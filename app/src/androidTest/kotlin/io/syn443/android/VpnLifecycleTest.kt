@@ -523,6 +523,41 @@ class VpnLifecycleTest {
             await { stoppedForFixture() }
         }
     }
+    @Test fun policyExpiryDuringUnderlayWaitReturnsToPolicySupervisor() {
+        await { wifiPresent(requireValidated = true) }
+        call("test-reset")
+        call("test-native-start", "missing-underlay")
+        val requestCount = tunnels.get()
+        try {
+            call("connect")
+            await {
+                val current = status()
+                current.optString("phase") == "NoNetwork" && current.optInt("testNativeUnderlayChecks") >= 1
+            }
+            val waiting = status()
+            call("test-native-start", "expired-policy")
+            // This fixture changes only the gate result. It sends no reconcile
+            // command, updates no policy record and makes no network change.
+            await {
+                val current = status()
+                current.optString("phase") == "BlockedByPolicy" && current.optBoolean("testNativeUnderlayPolicyTick")
+            }
+            val blocked = status()
+            assertEquals(waiting.getLong("networkEpoch"), blocked.getLong("networkEpoch"))
+            assertEquals(waiting.getInt("attempt"), blocked.getInt("attempt"))
+            assertEquals(waiting.getLong("nextWallMs"), blocked.getLong("nextWallMs"))
+            assertEquals(waiting.getJSONArray("heavyWallMs").length(), blocked.getJSONArray("heavyWallMs").length())
+            assertTrue(blocked.getBoolean("desiredOn"))
+            assertFalse(blocked.getBoolean("engineActive"))
+            assertNull(pid())
+            assertEquals(requestCount, tunnels.get())
+        } finally {
+            call("disconnect")
+            call("test-native-start", "release")
+            await { stoppedForFixture() }
+        }
+    }
+
     @Test fun stopDuringForegroundServiceStartupNeverCrashesController() {
         repeat(3) { call("connect"); call("disconnect") }
         await { !status().optBoolean("desiredOn") && pid() == null }

@@ -672,11 +672,17 @@ class TunnelService : VpnService() {
             return@Runnable
         }
         if (probeContext?.network?.validated != true) return@Runnable
+        val fixture = if (wait.fixture) nativeStartFixture() else ""
         val policyEligible = runCatching {
-            !policies.managed() || policies.awaitingInitialPermit() || runCatching { policies.config { null } }.isSuccess
+            fixture != "expired-policy" &&
+                (!policies.managed() || policies.awaitingInitialPermit() || runCatching { policies.config { null } }.isSuccess)
         }.getOrDefault(false)
         if (!policyEligible) {
             phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", wait.generation)
+            // Interface polling no longer owns the wake. Restart the normal
+            // policy supervisor so it can pick up a replacement lease.
+            handler.removeCallbacks(tick)
+            handler.post(tick)
             return@Runnable
         }
         if (liveUnderlayCandidate(wait.network)?.validated != true) {
@@ -685,7 +691,7 @@ class TunnelService : VpnService() {
             scheduleUnderlayRecheck(wait)
             return@Runnable
         }
-        val mockMissing = wait.fixture && nativeStartFixture() == "missing-underlay"
+        val mockMissing = fixture == "missing-underlay"
         if (wait.fixture) store.updateCurrent(wait.generation) {
             it.put("testNativeUnderlayChecks", it.optInt("testNativeUnderlayChecks") + 1)
         }
@@ -749,7 +755,10 @@ class TunnelService : VpnService() {
                 }
                 return
             }
-            val raw = try { store.config() } catch (_: Exception) {
+            val raw = try {
+                check(nativeStartFixture() != "expired-policy")
+                store.config()
+            } catch (_: Exception) {
                 blackhole(); phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", cp.generation); return
             }
             if (currentNativeUnderlay(cp.generation) == null) return
@@ -1175,6 +1184,9 @@ class TunnelService : VpnService() {
     }
     private fun policyTick() = store.serialized {
         policyStep()
+        if (nativeStartFixture() == "expired-policy" && store.read().optString("phase") == "BlockedByPolicy") {
+            store.update { it.put("testNativeUnderlayPolicyTick", true) }
+        }
         if (host != null && ready && !retiring) {
             val deadline = runCatching { policies.leaseDeadline(runningConfigHash) }.getOrDefault(1L)
             if (deadline == 1L) {

@@ -221,13 +221,15 @@ validated, one in-process timer rechecks local link availability with backoff
 from one second to one minute. It holds no wake lock, sends no packets and
 spends no native restart budget. Network callbacks retain control of path
 selection and cancel the previous timer. Stop, loss of VPN consent and a
-blocked policy cancel the timer as well. Full startup checks run again before
-the engine can use a recovered interface.
+blocked policy cancel the timer as well. An invalid lease hands control back
+to the normal policy refresh cycle so a replacement policy can be fetched.
+Full startup checks run again before the engine can use a recovered interface.
 
 The emulator exercises this timing before and after the native bind. The
 same-network case restores the interface lookup after at least seven seconds
 without reconnecting Wi-Fi. The other case recovers after a fresh Wi-Fi link
-observation.
+observation. A synthetic policy expiry during the local wait also verifies
+that the policy supervisor runs while the native engine stays stopped.
 
 The VPN screen shows the system sign-in instruction and a distinct
 message under lockdown. The app never opens a bypass socket or changes
