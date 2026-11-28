@@ -2,6 +2,7 @@ package io.syn443.identity
 
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
+import io.syn443.policy.VerifiedMeasurementScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.security.interfaces.ECPublicKey
@@ -45,7 +46,7 @@ data class OverlayDeliveryReply(val envelope:String?,val consumed:Boolean,val ti
     override fun toString()="OverlayDeliveryReply([redacted])"
 }
 data class PolicyReply(val envelope:String,val time:TrustedTime,val deviceSourceFetch:Boolean=false,val deviceSourceValidators:Boolean=false,
-    val technicalTelemetry:Boolean=false) {
+    val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null) {
     override fun toString()="PolicyReply([redacted])"
 }
 
@@ -174,9 +175,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class DeviceSubscriptionUnavailable:Exception()
     private class TelemetryUnavailable:Exception()
     private class RuntimeObservationUnavailable:Exception()
-    private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,maxReply:Int=if(body==null)524_288 else 65_536):Delivered =
-        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply)
-    private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,maxReply:Int):Delivered {
+    private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
+        maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false):Delivered =
+        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope)
+    private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
+        maxReply:Int, acceptMeasurementScope:Boolean=false):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
@@ -187,6 +190,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val start=elapsed();val proof=Identity.proof(key.publicKey,key::sign,method,url,floor.proofSecond(boot(),start),token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
+            if(acceptMeasurementScope) {
+                check(path=="/v1/device/policy" && body==null)
+                headers["X-SYN443-Accept-Measurement-Scope"]="1"
+            }
             val reply=request(scope,method,url,headers,body,maxReply)
             if(reply.status==401 && attempt==0 && json(reply)["code"]?.text()=="use_dpop_nonce") {
                 currentNonce=challenge(reply);continue
@@ -279,18 +286,22 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             refresh(IdentityOperation.refresh(),current,scope) else current
         api(op.path,op.body,live.session.accessToken,live.session.nonce,live.time,scope).time
     }
-    fun policy(current:SessionReply,scope:IdentityScope):PolicyReply=checked {
+    fun policy(current:SessionReply,scope:IdentityScope,acceptMeasurementScope:Boolean=false):PolicyReply=checked {
         bound(current)
         require(current.time.window(boot(),elapsed()).upperMs<current.session.accessUntilMs)
-        val result=api("/v1/device/policy",null,current.session.accessToken,current.session.nonce,current.time,scope)
+        val result=api("/v1/device/policy",null,current.session.accessToken,current.session.nonce,current.time,scope,
+            acceptMeasurementScope=acceptMeasurementScope)
         require(result.reply.single("content-type")=="application/jose")
         val envelope=Policy.utf8(result.reply.body)
         val upper=result.time.window(boot(),elapsed()).upperMs
-        Policy.verifyBound(envelope,bootstrap.roots,current.session.deviceId,thumbprint,upper)
+        val policy=Policy.verifyBound(envelope,bootstrap.roots,current.session.deviceId,thumbprint,upper)
         val fetch=runCatching {result.reply.single("x-syn443-device-source-fetch")=="1"}.getOrDefault(false)
         val validators=fetch && runCatching {result.reply.single("x-syn443-device-source-validators")=="1"}.getOrDefault(false)
         val telemetry=runCatching {result.reply.single("x-syn443-telemetry")=="1"}.getOrDefault(false)
-        PolicyReply(envelope,result.time,fetch,validators,telemetry)
+        val measurementScope=if(acceptMeasurementScope)runCatching {
+            result.reply.single("x-syn443-measurement-scope")?.let { VerifiedMeasurementScope.verify(it,policy,bootstrap.roots) }
+        }.getOrNull() else null
+        PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope)
     }
     fun controlPanelUntilElapsed(current:SessionReply,scope:IdentityScope):Long=checked {
         bound(current)

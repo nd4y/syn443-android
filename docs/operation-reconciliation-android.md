@@ -101,7 +101,7 @@ Seven new production types join the same90% per-class gate:
 source-name self-tests prevent optional or substituted evidence.
 
 The Go tests require the actual pinned producer source
-`164347d5c387d05077f43dde07f677d2bc6de47a` to regenerate eight original
+`1c0475db803b7d7f75b1fddf29380e57355b59c2` to regenerate eight original
 envelopes and36 outcomes during the same Actions invocation. The corpus lives
 only in the owned direct child of `RUNNER_TEMP` with bounded regular-file and
 source checks. It contains an ephemeral synthetic preview root and actual Go
