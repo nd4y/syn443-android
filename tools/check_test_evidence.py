@@ -197,6 +197,8 @@ if mode=="emulator":
     assert {
         ("io.syn443.android.TechnicalTelemetryDiskTest","firstOrdinaryEventAfterEmptyOptInUsesTheExistingTickAndKeepsRetryLimits"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","encryptedQueueRestartsWithoutExposingAnotherEnrollment"),
+        ("io.syn443.android.TechnicalTelemetryDiskTest","legacyEncryptedQueueUpgradesAndPersistsLossesAfterRestartAndAcknowledgment"),
+        ("io.syn443.android.TechnicalTelemetryDiskTest","productionNetworkTransitionsUseThePriorityEventVocabulary"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","consentFenceDropsPriorEventsAndRawDiagnosticStrings"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","onlyConfirmedRouteSelectionCarriesItsPolicyAndAlgorithmRevisions"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","adaptiveAcknowledgementKeepsLifecycleAndAttributesOnlyCurrentSignedEvents"),
@@ -250,6 +252,9 @@ if mode=="identity":
         ("io.syn443.identity.AuthProtocolTest","telemetryRetryAdviceAcceptsOnlyOneBoundedDeltaOnPressureResponses"),
         ("io.syn443.identity.TelemetryTest","acknowledgmentRemovesOnlyTheOriginalPrefixAndNeverAnotherScope"),
         ("io.syn443.identity.TelemetryTest","queueCapsBatchesAndExpiresOldEvidenceWithoutReordering"),
+        ("io.syn443.identity.TelemetryTest","protectedEventsDisplaceTheOldestLowerPriorityWithoutReordering"),
+        ("io.syn443.identity.TelemetryTest","refusedCaptureIsCountedOnceAndAcknowledgmentPreservesItsLocalMetadata"),
+        ("io.syn443.identity.TelemetryTest","captureExpiresBeforeEvictionAndKeepsTheSevenDayAndClockBoundaries"),
     } <= {(c.get("classname"),c.get("name")) for c in cases}, "Required telemetry queue or wire cases missing"
     assert ('io.syn443.identity.BootstrapTrustTest','appLinkUnwrapsOnlyAnExactHttpsCarrierAndRetainsInstallationTrust') in {
         (c.get('classname'),c.get('name')) for c in cases}, 'Required HTTPS enrollment carrier case missing'

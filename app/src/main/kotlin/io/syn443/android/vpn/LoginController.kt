@@ -1087,10 +1087,9 @@ class LoginController private constructor(private val context:android.app.Applic
             val now=window.upperMs
             val queueKey=Identity.hash(("syn443/telemetry-queue/"+authority.scope+"/"+consent.session).toByteArray(Charsets.US_ASCII))
             val old=telemetryDisk.read(queueKey)
-            var queue=old
-            val (new,through)=telemetryCapture.sample(state().read(),consent,io.syn443.android.BuildConfig.VERSION_CODE)
-            for(event in new)queue=queue.offer(queueKey,event)
-            queue=queue.expired(queueKey,now)
+            val capture = consent.copy(through = maxOf(consent.through, old.capturedThrough))
+            val (new, through) = telemetryCapture.sample(state().read(), capture, io.syn443.android.BuildConfig.VERSION_CODE)
+            val queue = old.capture(queueKey, new, through, now)
             currentConsent()
             if(queue!=old)telemetryDisk.write(queueKey,queue)
             val batch = queue.peek(queueKey)
@@ -1200,7 +1199,8 @@ class LoginController private constructor(private val context:android.app.Applic
         val cachedTime = runCatching { cachedSession.time.window(boot(), elapsed()) }.getOrNull()
         if (cachedTime != null && telemetryCapture.retryDelay(consent, cachedTime.lowerMs) > 0) return true
         val old = telemetryDisk.read(queueKey)
-        val (events, through) = telemetryCapture.sample(stopped, consent, io.syn443.android.BuildConfig.VERSION_CODE)
+        val capture = consent.copy(through = maxOf(consent.through, old.capturedThrough))
+        val (events, through) = telemetryCapture.sample(stopped, capture, io.syn443.android.BuildConfig.VERSION_CODE)
         if (events.isEmpty() && old.entries.isEmpty()) {
             return through == consent.through || telemetryCapture.recorded(consent, through)
         }
@@ -1233,9 +1233,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 if (!permission.technicalTelemetry) return@withProtocol true
                 val window = permission.time.window(boot(),elapsed())
                 val now = window.upperMs
-                var queue = old
-                for (event in events) queue = queue.offer(queueKey, event)
-                queue = queue.expired(queueKey, now)
+                val queue = old.capture(queueKey, events, through, now)
                 if (queue != old) telemetryDisk.write(queueKey, queue)
                 if (!telemetryCapture.recorded(consent, through)) return@withProtocol true
                 val batch = queue.peek(queueKey) ?: return@withProtocol true

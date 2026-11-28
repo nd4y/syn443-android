@@ -8,7 +8,20 @@ logout and opt-out cancel delivery and erase the local queue.
 The pilot maps VPN states and selected failure codes to a fixed technical
 schema. It does not transmit raw logs, hostnames, addresses, profile names
 or credentials. On the identity worker it copies eligible events into an
-encrypted, scoped queue of at most 128 entries. Event IDs survive retries.
+encrypted, scoped queue of at most 128 entries in a 64 KiB encrypted frame.
+Crash and unexpected exit events have the highest retention priority. Network
+changes, policy events and VPN permission loss follow. When the queue is full,
+it drops the oldest event at the lowest priority, or rejects the incoming
+event if the queue holds only higher-priority events. It keeps the surviving
+events in capture order.
+
+Before accepting a new sample, the queue drops entries older than seven days
+and entries more than five minutes ahead of trusted time. It counts those two
+causes and capacity losses separately. The same encrypted write saves the
+sample cursor and counts so collection can resume after process death or a
+failed preference write without counting the same loss again. Older v1 frames
+load with zero counts and no saved sample cursor. The counts stay in the local
+queue and are erased on opt-out or logout. Event IDs survive retries.
 Only a committed acknowledgement with the exact submitted IDs in order
 removes the prefix. An empty success or mismatching acknowledgement leaves
 the queue intact.

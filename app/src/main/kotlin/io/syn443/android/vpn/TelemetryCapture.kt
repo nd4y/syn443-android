@@ -118,6 +118,7 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
             through=sequence
             val eventCode = row.optString("code")
             val (kind,code)=criticalEvent(eventCode) ?: when(eventCode) {
+                "network_changed", "network_capabilities_changed" -> "network" to "changed"
                 "dns_resolution_failed" -> "probe" to "dns_failure"
                 "dns_timeout" -> "probe" to "dns_timeout"
                 "tcp_timeout" -> "probe" to "tcp_timeout"
