@@ -127,12 +127,13 @@ class VpnLifecycleTest {
     }
     private fun pid() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
         ?.firstOrNull { it.processName == "${context.packageName}:engine" }?.pid
-    private fun wifiPresent(): Boolean {
+    private fun wifiPresent(requireValidated: Boolean = false): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         return connectivity.allNetworks.any {
             connectivity.getNetworkCapabilities(it)?.let { caps ->
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    (!requireValidated || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             } == true
         }
     }
@@ -476,6 +477,7 @@ class VpnLifecycleTest {
     @Test fun staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         for (duringBind in listOf(false, true)) {
+            if (!duringBind) await { wifiPresent(requireValidated = true) }
             call("test-reset")
             val before = status()
             val requestCount = tunnels.get()
@@ -497,11 +499,23 @@ class VpnLifecycleTest {
                 assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
                 assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
                 assertEquals(requestCount, tunnels.get())
-                shell("svc wifi disable")
-                await { !wifiPresent() }
+                if (duringBind) {
+                    shell("svc wifi disable")
+                    await { !wifiPresent() }
+                } else {
+                    // Three failed reads span 1 + 2 + 4 seconds. Release only
+                    // the getter fault and keep the same Android network.
+                    await(20_000) { status().optInt("testNativeUnderlayChecks") >= 3 }
+                    assertEquals(waiting.getInt("attempt"), status().getInt("attempt"))
+                    assertEquals(waiting.getLong("nextWallMs"), status().getLong("nextWallMs"))
+                    assertEquals(waiting.getJSONArray("heavyWallMs").length(), status().getJSONArray("heavyWallMs").length())
+                    call("test-native-start", "release")
+                    await(30_000) { status().optBoolean("testNativeUnderlayRechecked") }
+                    assertEquals(waiting.getLong("networkEpoch"), status().getLong("networkEpoch"))
+                }
             } finally {
                 call("test-native-start", "release")
-                restoreFixtureWiFi()
+                if (duringBind) restoreFixtureWiFi()
             }
             await(60_000) { status().optString("phase") == "Online" }
             assertTrue(tunnels.get() > requestCount)

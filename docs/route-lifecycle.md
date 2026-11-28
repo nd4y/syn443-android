@@ -216,9 +216,18 @@ The controller retains an established TUN while the user's VPN intent remains on
 emulator fixture delays the bound startup, removes Wi-Fi, verifies the wait
 and unchanged retry budget, then checks recovery through the VPN on Wi-Fi.
 The same wait applies when Android still reports a selected network but its
-interface has already disappeared. The controller keeps the ordered callbacks
-as its source of network changes and resumes after a fresh link observation.
-The emulator also exercises this timing before and after the native bind.
+interface has already disappeared. While the selected network remains
+validated, one in-process timer rechecks local link availability with backoff
+from one second to one minute. It holds no wake lock, sends no packets and
+spends no native restart budget. Network callbacks retain control of path
+selection and cancel the previous timer. Stop, loss of VPN consent and a
+blocked policy cancel the timer as well. Full startup checks run again before
+the engine can use a recovered interface.
+
+The emulator exercises this timing before and after the native bind. The
+same-network case restores the interface lookup after at least seven seconds
+without reconnecting Wi-Fi. The other case recovers after a fresh Wi-Fi link
+observation.
 
 The VPN screen shows the system sign-in instruction and a distinct
 message under lockdown. The app never opens a bypass socket or changes

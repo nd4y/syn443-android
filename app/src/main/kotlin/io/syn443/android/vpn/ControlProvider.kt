@@ -506,7 +506,11 @@ class ControlProvider : ContentProvider() {
                         android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
                     require(arg in setOf("hold", "missing-underlay", "release"))
                     store.update { value ->
-                        value.remove("testMissingNativeUnderlayObserved")
+                        if (arg != "release") {
+                            value.remove("testMissingNativeUnderlayObserved")
+                            value.remove("testNativeUnderlayChecks")
+                            value.remove("testNativeUnderlayRechecked")
+                        }
                         if (arg == "release") value.remove("testNativeStart") else value.put("testNativeStart", arg)
                     }
                 }
@@ -528,6 +532,8 @@ class ControlProvider : ContentProvider() {
                         store.put(value, Recovery.command(isolated, false))
                         value.remove("testNativeStart")
                         value.remove("testMissingNativeUnderlayObserved")
+                        value.remove("testNativeUnderlayChecks")
+                        value.remove("testNativeUnderlayRechecked")
                     }
                 }
                 "policy-test-reset" -> {
