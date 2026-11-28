@@ -90,6 +90,7 @@ class TunnelService : VpnService() {
     private var networkWaitReason = "network_unavailable"
     private data class PendingFailover(val scope: RouteScope, val receipt: String, val decision: RouteDecisionStamp)
     private var pendingFailover: PendingFailover? = null
+    private var failoverMeasurements: RouteSnapshot.FailoverMeasurements? = null
     private var adaptiveRoutes:ManagedAdaptiveRoutes?=null
     private data class MixedContext(val scope: RouteScope, val mode: NetworkMode, val overrideUntil: Long, val activationStart: Long?)
     private var mixedContext: MixedContext? = null
@@ -266,21 +267,24 @@ class TunnelService : VpnService() {
         if (!queued && mixedAdmission === admission) mixedAdmission = null
     }
 
-    private fun routeScope() = token?.let {RouteScope(boundGeneration,epoch,policies.read().journal.activationGeneration,it,runningConfigHash)}
+    private fun routeScope(state: RuntimePolicies.Snapshot? = null) = token?.let {
+        RouteScope(boundGeneration,epoch,(state ?: policies.read()).journal.activationGeneration,it,runningConfigHash)
+    }
     private fun failoverWifi(): Boolean = probeContext?.network?.let {
         it.transport == PhysicalTransport.WIFI && it.validated
     } == true
-    private fun managedFailoverPolicy():io.syn443.policy.Verified? {
+    private fun managedFailoverPolicy(state: RuntimePolicies.Snapshot? = null):io.syn443.policy.Verified? {
         if(!failoverWifi())return null
-        val state=policies.read()
-        if(!state.enrolled || state.journal.phase !in setOf("committed","degraded","rolled_back"))return null
-        return policies.allowed(state.journal.active,state)?.takeIf {
+        val current = state ?: policies.read()
+        if(!current.enrolled || current.journal.phase !in setOf("committed","degraded","rolled_back"))return null
+        return policies.allowed(current.journal.active,current)?.takeIf {
             it.payload.contentHash==runningConfigHash && "route.failover.v1" in it.payload.requiredCapabilities
         }
     }
     private fun checkRoutes(force:Boolean=false,only:String?=null,activation:Boolean=false,manual:Boolean=false,stamp:String?=null) {
         if(!ready || network==null || pendingReadyNetwork!=null || retiring || !Recovery.current(store.checkpoint(),boundGeneration))return
-        val scope=routeScope() ?: return
+        val policyState=policies.read()
+        val scope=routeScope(policyState) ?: return
         RouteSnapshot.owner(scope)
         if(only!=null) {
             val tag=RouteSnapshot.resolveManualCheck(scope,only,stamp) ?: return
@@ -294,17 +298,18 @@ class TunnelService : VpnService() {
         if(adaptiveRoutes!=null) {adaptiveTick(force);return}
         val confirmation=RouteSnapshot.confirmingFailover(scope) && failoverWifi()
         val awaitingValidated=only==null && !activation && RouteSnapshot.awaitingValidatedBatch(scope)
-        val validatedPolicy=if(awaitingValidated)managedFailoverPolicy() else null
+        val validatedPolicy=if(awaitingValidated)managedFailoverPolicy(policyState) else null
         if(!force && validatedPolicy==null && !RouteSnapshot.due(if(activation||confirmation)10_000 else 60_000))return
         val activePolicy=when {
             manual || activation -> null
             awaitingValidated -> validatedPolicy
-            else -> managedFailoverPolicy()
+            else -> managedFailoverPolicy(policyState)
         }
         val deferCoolingReserves=activePolicy?.payload?.requiredCapabilities?.contains(Policy.RESERVE_PROBE_COOLDOWN)==true
         val meteredMaintenance = activePolicy != null && probeContext?.network?.metered != false
+        val measurement = activePolicy?.let { policies.failoverMeasurementBinding(it.envelope, policyState) }
         RouteSnapshot.request(scope,only,force || activation || confirmation,deferCoolingReserves,
-            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance)
+            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance,measurement=measurement)
             ?.let {request->runCatching {host?.checkRoutes(checkNotNull(token),request)}}
     }
     internal fun cancelNetBirdDiagnostic(generation: Long, jobId: String): Boolean {
@@ -558,6 +563,7 @@ class TunnelService : VpnService() {
                 else null
             internetHealthy=false
             pendingFailover = null
+            failoverMeasurements = null
             RouteSnapshot.cancelled(true)
             token?.let {runCatching {host?.cancelRouteChecks(it)}}
             policyJob?.cancel()
@@ -945,7 +951,8 @@ class TunnelService : VpnService() {
         }}
         override fun routeState(session:String,raw:String) {handler.post {
             if(session!=token || retiring || !ready || !Recovery.current(store.checkpoint(),boundGeneration))return@post
-            val scope=routeScope() ?: return@post
+            val state=policies.read()
+            val scope=routeScope(state) ?: return@post
             val parsed=runCatching {org.json.JSONObject(raw)}.getOrNull()
             val rejected=parsed?.let {AdaptiveHandoff.parseRejection(it)}
             if(rejected!=null) {
@@ -983,7 +990,15 @@ class TunnelService : VpnService() {
             if(!runCatching {RouteSnapshot.update(scope,raw)}.getOrDefault(false))return@post
             if(internetHealthy)phase("Online","required_https_ok",boundGeneration)
             if(!RouteSnapshot.hasManagedFailover(scope))return@post
-            val policy=managedFailoverPolicy() ?: return@post
+            val policy = managedFailoverPolicy(state)
+            // Activation probes can establish the candidate's own gate but
+            // cannot import history. Keep the previous history detached here.
+            if (state.journal.phase !in setOf("prepared", "applying")) {
+                failoverMeasurements = RouteSnapshot.recordFailoverMeasurements(scope,
+                    policy?.let { policies.failoverMeasurementBinding(it.envelope, state) },
+                    physicalPathContinuity.currentToken, failoverMeasurements, SystemClock.elapsedRealtime())
+            }
+            if (policy == null) return@post
             val algorithm=FailoverAlgorithm.fromRevision(policy.payload.algorithmRevision) ?: return@post
             val trackReserves=Policy.RESERVE_PROBE_COOLDOWN in policy.payload.requiredCapabilities
             runCatching {RouteSnapshot.failoverAdvice(scope,trackReserves,algorithm,policy.decisionProgram)}.getOrNull()?.let {command->

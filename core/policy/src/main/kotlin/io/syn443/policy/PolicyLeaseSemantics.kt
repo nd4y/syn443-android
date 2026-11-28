@@ -54,7 +54,20 @@ object PolicyLeaseSemantics {
      * service/bootstrap identity and installation anchor participate. There is
      * no unsigned/unknown-signer fallback. Equal hashes do not renew a native
      * lease, revive an expired owner or bypass current-generation checks. */
-    fun authority(verified: Verified, roots: Map<String, String>, bootstrapAuthority: String, anchorFingerprint: String): String {
+    fun authority(verified: Verified, roots: Map<String, String>, bootstrapAuthority: String, anchorFingerprint: String): String =
+        authority(verified, roots, bootstrapAuthority, anchorFingerprint, measurementsOnly = false)
+
+    /** A separate identity for diagnostic durations. The caller compares the
+     * signed measurement scope and consecutive program revisions separately. */
+    fun failoverMeasurementAuthority(verified: Verified, roots: Map<String, String>,
+        bootstrapAuthority: String, anchorFingerprint: String): String {
+        require(verified.payload.algorithmRevision == Policy.CONFIRMED_ALGORITHM && verified.decisionProgram != null)
+        require("overlay.credentials.v1" !in verified.payload.requiredCapabilities)
+        return authority(verified, roots, bootstrapAuthority, anchorFingerprint, measurementsOnly = true)
+    }
+
+    private fun authority(verified: Verified, roots: Map<String, String>, bootstrapAuthority: String,
+        anchorFingerprint: String, measurementsOnly: Boolean): String {
         require(digestIdentity(bootstrapAuthority) && digestIdentity(anchorFingerprint))
         require(roots.size in 1..4 && roots.keys.all(keyID::matches))
         val raw = verified.envelope
@@ -84,7 +97,9 @@ object PolicyLeaseSemantics {
         if (verified.payload.decisionBundle.isNotEmpty()) {
             val program = VerifiedFailoverProgram.verify(verified.payload, roots, verified.payload.notBeforeMs)
             require(program == verified.decisionProgram)
-            semanticFields["decisionBundle"] = JsonArray(listOf(JsonPrimitive(program.signer), JsonPrimitive(program.policyHash)))
+            semanticFields["decisionBundle"] = JsonArray(if (measurementsOnly) listOf(
+                JsonPrimitive(program.signer), JsonPrimitive(program.minSwitchIntervalMs),
+            ) else listOf(JsonPrimitive(program.signer), JsonPrimitive(program.policyHash)))
         } else require(verified.decisionProgram == null)
         val semantic = JsonObject(semanticFields)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -93,7 +108,7 @@ object PolicyLeaseSemantics {
             digest.update(ByteBuffer.allocate(4).putInt(bytes.size).array())
             digest.update(bytes)
         }
-        put("syn443-policy-lease-authority-v1")
+        put(if (measurementsOnly) "syn443-failover-measurement-authority-v1" else "syn443-policy-lease-authority-v1")
         put(Canonical.encode(semantic))
         put(verified.engineConfig)
         put(kid)

@@ -29,7 +29,7 @@ import org.junit.Test
 
 /** Actual signed assignment/receipt/worker admission, with a virtual boot clock.
  * No network, native SDK, device credentials, wall-clock or packet evidence. */
-internal class AssignedPolicyContinuityFixture(val raw: String) : Closeable {
+internal class AssignedPolicyContinuityFixture(val raw: String, initialConfirmations: Int? = null) : Closeable {
     private val worker=Executors.newSingleThreadExecutor { job -> Thread(job, "synthetic-assignment-worker") }
     private fun key()=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
     private val roots=mapOf("fixture-root" to key(), "fixture-reserve" to key())
@@ -63,28 +63,82 @@ internal class AssignedPolicyContinuityFixture(val raw: String) : Closeable {
     })
     var state=AssignmentState()
         private set
+    private var pendingDelivery: PolicyReply? = null
+    private val defaultMeasurementScope = Policy.hash("synthetic-fixed-measurement-cohort")
     var policy=Payload(2, 1, 0, 0, login.deviceId, "syn443-device", utc, utc, utc+300_000, utc+3_600_000,
         IdentityOperation.requiredCapabilities+listOf("route.health.v1", Policy.ROUTE_DECISION, Policy.ROUTE_ADAPTIVE_TCP),
         Policy.ADAPTIVE_ALGORITHM, Identity.encode(raw.toByteArray()), Policy.hash(raw),
         Gate(30, false, listOf(Check("internet", "https_204", "https://health.example.invalid/generate_204"))), keyThumbprint=thumb)
         private set
-    init { receive(policy, "fixture-root"); activate(); publish() }
+    init {
+        val first = if (initialConfirmations == null) policy else fixedFailover(policy, "fixture-root", initialConfirmations)
+        receive(first, "fixture-root", if (initialConfirmations == null) null else defaultMeasurementScope)
+        activate()
+        publish()
+    }
     private fun utcNow()=utc+elapsed-1000
     private fun time()=TrustedTime(boot, elapsed, utcNow(), utcNow()+1000)
     private fun signed(p: Payload, kid: String, signer: KeyPair = roots.getValue(kid)): String {
-        val header="""{"alg":"ES256","kid":"$kid","typ":"syn443-policy+jws"}"""
         val body=Canonical.encode(Canonical.parse(Policy.json.encodeToString(p)))
+        return sign(body, kid, "syn443-policy+jws", signer)
+    }
+    private fun sign(body: String, kid: String, type: String, signer: KeyPair = roots.getValue(kid)): String {
+        val header="""{"alg":"ES256","kid":"$kid","typ":"$type"}"""
         val input=Identity.encode(header.toByteArray())+"."+Identity.encode(body.toByteArray())
         val der=Signature.getInstance("SHA256withECDSA").run {initSign(signer.private); update(input.toByteArray()); sign()}
         return input+"."+Identity.encode(Identity.derToRaw(der))
     }
-    private fun receive(p: Payload, kid: String) {
-        receive(signed(p, kid))
+    private fun fixedFailover(base: Payload, kid: String, confirmations: Int?, programRevision: Long = 7): Payload {
+        val capabilities = base.requiredCapabilities - Policy.ROUTE_ADAPTIVE_TCP - Policy.DECISION_BUNDLE
+        val policy = base.copy(algorithmRevision = Policy.CONFIRMED_ALGORITHM,
+            requiredCapabilities = (capabilities + "route.failover.v1").distinct(), decisionBundle = "")
+        if (confirmations == null) return policy
+        val program = buildJsonObject {
+            put("revision", programRevision)
+            put("confirmations", confirmations)
+            put("minSwitchIntervalMs", 120_000)
+        }
+        val document = buildJsonObject {
+            put("schemaVersion", 1)
+            put("algorithmId", Policy.CONFIRMED_ALGORITHM)
+            put("evaluatorMin", 1)
+            put("evaluatorMax", 1)
+            put("requiredCapabilities", buildJsonArray { add(Policy.DECISION_BUNDLE); add(Policy.ROUTE_DECISION) })
+            put("targetDevice", policy.targetDevice)
+            put("keyThumbprint", policy.keyThumbprint)
+            put("configHash", policy.contentHash)
+            put("notBeforeMs", policy.notBeforeMs)
+            put("expiresMs", policy.offlineUntilMs)
+            put("policyHash", Policy.hash(Canonical.encode(program)))
+            put("program", program)
+        }
+        return policy.copy(requiredCapabilities = policy.requiredCapabilities + Policy.DECISION_BUNDLE,
+            decisionBundle = sign(Canonical.encode(document), kid, "syn443-decision+jws"))
+    }
+    private fun receive(p: Payload, kid: String, measurementScope: String? = null) {
+        val envelope = signed(p, kid)
+        val witness = if (p.decisionBundle.isNotEmpty() && measurementScope != null) {
+            val body = buildJsonObject {
+                put("schemaVersion", 1)
+                put("policySha256", Policy.hash(envelope))
+                put("scope", measurementScope)
+                put("targetDevice", p.targetDevice)
+                put("keyThumbprint", p.keyThumbprint)
+                put("policyRevision", p.revision)
+                put("notBeforeMs", p.notBeforeMs)
+                put("expiresMs", p.offlineUntilMs)
+            }
+            val verified = Policy.verifyBound(envelope, bootstrap.roots, login.deviceId, login.thumbprint, p.notBeforeMs)
+            VerifiedMeasurementScope.verify(sign(Canonical.encode(body), kid, "syn443-measurement-scope+jws"), verified, bootstrap.roots)
+        } else null
+        receive(envelope, witness)
         policy=p
     }
-    private fun receive(envelope: String) {
-        state=Assignments.receive(state, login, payload, PolicyReply(envelope, time()), boot, elapsed)
+    private fun receive(envelope: String, scope: VerifiedMeasurementScope? = null) {
+        val delivery = PolicyReply(envelope, time(), measurementScope = scope)
+        state=Assignments.receive(state, login, payload, delivery, boot, elapsed)
         login=LoginRecovery.policyCached(login, login.generation, Assignments.receipt(state, login, payload, boot, elapsed), login.protectedHash)
+        pendingDelivery=delivery
     }
     private fun activate() {
         state=Assignments.begin(state, login, payload, listOf(false), boot, elapsed)
@@ -92,7 +146,10 @@ internal class AssignedPolicyContinuityFixture(val raw: String) : Closeable {
         check(state.journal.phase=="committed")
     }
     fun publish(): AssignedPolicyRuntime.Prepared {
-        val prepared=worker.submit<AssignedPolicyRuntime.Prepared> { runtime.prepare(login, payload, state) }.get(30, TimeUnit.SECONDS)
+        val prepared=worker.submit<AssignedPolicyRuntime.Prepared> {
+            runtime.prepare(login, payload, state, pendingDelivery)
+        }.get(30, TimeUnit.SECONDS)
+        pendingDelivery=null
         runtime.publish(prepared)
         return prepared
     }
@@ -122,6 +179,30 @@ internal class AssignedPolicyContinuityFixture(val raw: String) : Closeable {
         state=Assignments.begin(state, login, payload, listOf(false), boot, elapsed)
         publish()
     }
+    fun stageFailover(confirmations: Int?, kid: String = "fixture-root", programRevision: Long = 8,
+        measurementScope: String? = defaultMeasurementScope, change: (Payload) -> Payload = { it }) {
+        elapsed+=1_000
+        receive(fixedFailover(change(nextPayload()), kid, confirmations, programRevision), kid, measurementScope)
+        publish()
+    }
+    fun refetchWithoutMeasurementScope() = offer(checkNotNull(state.journal.active))
+    fun replaceLoginReusingPublication(newPrincipal: Boolean = false) {
+        val envelope = checkNotNull(state.journal.active)
+        val oldWitness = runtime.read(login).measurementScopes.getValue(envelope)
+        login = login.copy(generation = if (newPrincipal) login.generation else login.generation + 1,
+            revision = login.revision + 1, phase = LoginPhase.PROVISIONING, policyHash = "",
+            ownerTag = if (newPrincipal) LoginRecovery.ownerTag(bootstrap, "different-synthetic-principal") else login.ownerTag)
+        state = AssignmentState()
+        receive(envelope, oldWitness)
+        activate()
+        publish()
+    }
+    fun finishActivation() {
+        state = Assignments.finish(state, login, payload, listOf(true), true, boot, elapsed)
+        check(state.journal.phase == "committed")
+        publish()
+    }
+    fun measurementBinding() = runtime.failoverMeasurementBinding(login, checkNotNull(state.journal.active), runtime.ticket(login))
     fun binding()=checkNotNull(runtime.adaptiveBinding(login, state.journal.active, runtime.ticket(login)))
     fun read(raw: String?=state.journal.active, intent: LoginIntent=login, ticket: AssignedPolicyRuntime.Ticket=runtime.ticket(login))=
         runtime.adaptiveBinding(intent, raw, ticket)

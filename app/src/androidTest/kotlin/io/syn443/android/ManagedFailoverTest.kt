@@ -12,7 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ManagedFailoverTest {
-    private val config="""{
+    internal val config="""{
       "outbounds":[{"tag":"primary","type":"http"},{"tag":"reserve","type":"socks"},
         {"tag":"internal","type":"selector","outbounds":["primary","reserve"],"interrupt_exist_connections":false},
         {"tag":"public","type":"direct"}],

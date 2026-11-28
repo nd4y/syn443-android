@@ -3,6 +3,7 @@ package io.syn443.android.vpn
 import android.os.Looper
 import io.syn443.identity.*
 import io.syn443.policy.Verified
+import io.syn443.policy.VerifiedMeasurementScope
 import io.syn443.policy.Policy
 import io.syn443.policy.PolicyLeaseSemantics
 import io.syn443.policy.Canonical
@@ -22,6 +23,29 @@ internal fun needsForegroundRenewal(phase:String,reason:String,assignment:JSONOb
         assignment!=null && assignment.optString("phase") in setOf("committed","rolled_back","degraded") &&
         assignment.opt("runtimeAuthorized")==false && assignment.opt("candidateValidated")==false
 
+internal class MeasurementContinuity {
+    @Volatile var valid: Boolean = true
+        private set
+
+    fun invalidate() { valid = false }
+    override fun toString() = "MeasurementContinuity([redacted])"
+}
+
+internal data class FailoverMeasurementBinding(
+    val revision: Long,
+    val activation: Long,
+    val contentHash: String,
+    val authority: String,
+    val scope: String,
+    val continuity: MeasurementContinuity,
+    val programRevision: Long,
+    val confirmations: Int,
+    val boot: Int,
+    val leaseDeadlineElapsed: Long,
+) {
+    override fun toString() = "FailoverMeasurementBinding([redacted])"
+}
+
 /** Immutable worker-built view. Binder/native reads never decrypt or verify signatures. */
 internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapsed:()->Long,
     private val anchorFingerprint:()->String?={null},
@@ -34,12 +58,18 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     internal class Prepared internal constructor(val login:LoginIntent,val state:AssignmentState,val candidate:Verified?,
         val candidateDeadline:Long,val permit:AssignmentPermit?,
         val candidateBinding:AdaptivePolicyBinding?,val permitBinding:AdaptivePolicyBinding?,
-        val lastWorking:Assignments.LastWorkingPolicy?=null) {
+        val lastWorking:Assignments.LastWorkingPolicy?=null,
+        val failoverMeasurements: FailoverMeasurementBinding? = null,
+        val measurementScopes: Map<String, VerifiedMeasurementScope> = emptyMap(),
+        val measurementContinuity: MeasurementContinuity = MeasurementContinuity()) {
         override fun toString()="AssignedPolicyView([redacted])"
     }
     @Volatile private var value:Prepared?=null
-    fun clear() {value=null}
-    fun prepare(login:LoginIntent,payload:LoginPayload,state:AssignmentState):Prepared {
+    fun clear() {
+        value?.measurementContinuity?.invalidate()
+        value=null
+    }
+    fun prepare(login:LoginIntent,payload:LoginPayload,state:AssignmentState,delivery:PolicyReply?=null):Prepared {
         check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
         payload.requireBound(login)
         val currentBoot=boot();val now=elapsed()
@@ -72,24 +102,57 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
             return AdaptivePolicyBinding(value.payload.revision,value.payload.contentHash,authority,deadline,currentBoot,value.homeProof,value.modeSelection)
         }
         val candidateBinding=binding(candidate,candidateDeadline)
-        val permitBinding=permit?.let {binding(it.authorized(login,state,currentBoot,now),it.deadlineElapsed)}
+        val active=permit?.authorized(login,state,currentBoot,now)
+        val permitBinding=permit?.let {binding(active,it.deadlineElapsed)}
+        val previous = value?.takeIf { sameIdentity(login, it.login) }
+        val entries = setOfNotNull(state.journal.active, state.journal.candidate)
+        val scopes = previous?.measurementScopes.orEmpty().filterKeys { it in entries }.toMutableMap()
+        val received = delivery?.let { reply ->
+            reply.measurementScope?.takeIf { it.envelope == reply.envelope && it.envelope in entries }
+        }
+        if (delivery != null) {
+            if (received == null) scopes.remove(delivery.envelope) else scopes[received.envelope] = received
+        }
+        // An omitted or replaced witness revokes reuse of an already detached
+        // history, even if no probe callback has observed this delivery yet.
+        val priorScope = previous?.let { view -> view.state.journal.desired?.let { view.measurementScopes[it] } }
+        val continuity = previous?.measurementContinuity?.takeIf {
+            delivery == null || received != null && received.scope == priorScope?.scope && received.signer == priorScope?.signer
+        } ?: MeasurementContinuity()
+        val activeScope = active?.let { scopes[it.envelope] }
+        val failoverMeasurements=if (anchor != null && permit != null && active != null && activeScope != null &&
+            state.journal.phase == "committed" && active.envelope == state.journal.active) {
+            active.decisionProgram?.let { program ->
+                runCatching {
+                    FailoverMeasurementBinding(active.payload.revision, state.journal.activationGeneration, active.payload.contentHash,
+                        PolicyLeaseSemantics.failoverMeasurementAuthority(active,payload.bootstrap.roots,login.authority,anchor),
+                        activeScope.scope, continuity, program.revision, program.confirmations, currentBoot, permit.deadlineElapsed)
+                }.getOrNull()
+            }
+        } else null
         val lastWorking = state.journal.lastGood?.let { raw ->
             val known = candidate?.takeIf { it.envelope == raw }
                 ?: permit?.authorized(login,state,currentBoot,now)?.takeIf { it.envelope == raw }
             if (known != null) known.payload.let { Assignments.LastWorkingPolicy(it.revision,it.algorithmRevision,it.offlineUntilMs) }
             else runCatching { Assignments.lastWorkingPolicy(state,login,payload,currentBoot,now) }.getOrNull()
         }
-        return Prepared(login,state,candidate,candidateDeadline,permit,candidateBinding,permitBinding,lastWorking)
+        return Prepared(login,state,candidate,candidateDeadline,permit,candidateBinding,permitBinding,lastWorking,
+            failoverMeasurements,scopes,continuity)
     }
     /** Caller must hold its current-generation fence; preparation never holds that lock. */
-    fun publish(prepared:Prepared) {value=prepared}
+    fun publish(prepared:Prepared) {
+        value?.measurementContinuity?.takeUnless { it === prepared.measurementContinuity }?.invalidate()
+        value=prepared
+    }
+    private fun sameIdentity(a: LoginIntent, b: LoginIntent): Boolean =
+        a.generation == b.generation && a.authority == b.authority && a.deviceId == b.deviceId &&
+            a.thumbprint == b.thumbprint && a.ownerTag == b.ownerTag && a.reauthRevision == b.reauthRevision
+
     private fun current(login:LoginIntent):Prepared {
         LoginRecovery.validate(login)
         require(login.phase==LoginPhase.POLICY_CACHED || login.phase==LoginPhase.REFRESHING && login.refreshReturnPhase==LoginPhase.POLICY_CACHED)
         val view=checkNotNull(value)
-        require(login.generation==view.login.generation && login.authority==view.login.authority &&
-            login.deviceId==view.login.deviceId && login.thumbprint==view.login.thumbprint &&
-            login.policyHash==view.login.policyHash && login.reauthRevision==view.login.reauthRevision)
+        require(sameIdentity(login, view.login) && login.policyHash==view.login.policyHash)
         return view
     }
     fun ticket(login:LoginIntent):Ticket {
@@ -126,6 +189,18 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val now=elapsed();val currentBoot=boot()
         require(value===view && binding.revision==verified.payload.revision && binding.contentHash==verified.payload.contentHash &&
             view.state.time?.boot==currentBoot && binding.boot==currentBoot && now>=checkNotNull(view.state.time).elapsedMs && now<binding.leaseDeadlineElapsed)
+        binding
+    }.getOrNull()
+    fun failoverMeasurementBinding(login: LoginIntent, raw: String, expected: Ticket): FailoverMeasurementBinding? = runCatching {
+        val view = current(login)
+        require(ticket(login) == expected && view.state.journal.phase == "committed" && view.state.journal.active == raw)
+        val now = elapsed()
+        val currentBoot = boot()
+        val verified = checkNotNull(view.permit).authorized(login, view.state, currentBoot, now)
+        val binding = checkNotNull(view.failoverMeasurements)
+        require(value === view && verified.envelope == raw && binding.revision == verified.payload.revision &&
+            binding.activation == expected.activation &&
+            binding.contentHash == verified.payload.contentHash && binding.boot == currentBoot && now < binding.leaseDeadlineElapsed)
         binding
     }.getOrNull()
     fun config(login:LoginIntent):String {

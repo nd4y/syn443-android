@@ -711,7 +711,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun fetchAssignment(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
         current(s)
         lastAssignmentFetch=elapsed()
-        val response=protocol.policy(checkNotNull(p.session),scope)
+        val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true)
         var previous=journal.readAssignment(s)?:AssignmentState()
         if(s.phase==LoginPhase.PROVISIONING && s.reauthRevision>0 && previous.journal.phase=="applying")
             previous=Assignments.abort(previous,s,p,"interrupted_activation")
@@ -719,7 +719,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val receipt=Assignments.receipt(next,s,p,boot(),elapsed())
         val target=if(s.phase==LoginPhase.POLICY_CACHED && s.policyHash==receipt)s
             else LoginRecovery.policyCached(s,s.generation,receipt,s.protectedHash)
-        val accepted=persistAssignment(s,p,next,target)
+        val accepted=persistAssignment(s,p,next,target,delivery=response)
         synchronized(commands) {
             current(accepted)
             deviceSourceAuthority=if(response.deviceSourceFetch)DeviceSourceAuthority(accepted.generation,accepted.sessionGeneration,
@@ -732,8 +732,9 @@ class LoginController private constructor(private val context:android.app.Applic
         reconcileTelemetrySchedule(response.technicalTelemetry)
         prepareOverlays(accepted,p,next,protocol,scope)
     }
-    private fun persistAssignment(s:LoginIntent,p:LoginPayload,next:AssignmentState,target:LoginIntent=s,canCommit:()->Boolean={true}):LoginIntent {
-        val runtime=assignedRuntime.prepare(target,p,next)
+    private fun persistAssignment(s:LoginIntent,p:LoginPayload,next:AssignmentState,target:LoginIntent=s,
+        delivery:PolicyReply?=null,canCommit:()->Boolean={true}):LoginIntent {
+        val runtime=assignedRuntime.prepare(target,p,next,delivery)
         var accepted=target
         journal.prepareAssignment(s,next).use {prepared->state().serialized {synchronized(commands) {
             current(s);if(!canCommit())throw LoginStorageException(LoginStorageFailure.STALE)

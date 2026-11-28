@@ -132,6 +132,7 @@ class LoginControllerTest {
         val activationReports=java.util.Collections.synchronizedList(mutableListOf<DeviceActivationReport>())
         @Volatile var engineTag="direct"
         @Volatile var policyStatus=200
+        @Volatile var dropPolicyResponse=false
         @Volatile var policyProblem="test_failure"
         @Volatile var shortAccess=false
         @Volatile var dropRefresh=false
@@ -270,6 +271,7 @@ class LoginControllerTest {
                 return reply(panelStatus,"""{"schemaVersion":1,"untilMs":${if(panelGrant)now()+60_000 else 0}}""")
             }
             if(url.endsWith("/device/policy")) {
+                if(dropPolicyResponse)throw DeliveryException(DeliveryFailure.EOF)
                 if(policyStatus!=200)return reply(policyStatus,org.json.JSONObject().put("code",policyProblem).toString())
                 if(!policyReady)return reply(202,"""{"code":"provisioning_pending"}""")
                 val session=sessions.getValue(thumb);check(headers.getValue("Authorization")=="DPoP "+session.accessToken)
@@ -678,6 +680,40 @@ class LoginControllerTest {
         assertFalse(assignmentRefreshDue(-1,null,true))
         assertFalse(assignmentRefreshDue(4_999,0,true))
         assertTrue(assignmentRefreshDue(5_000,600_000,true))
+    }
+    @Test fun failedPolicyFetchPreservesCommittedBytesAndMakesNoAdditionalRequest()=fixture { f ->
+        f.server.policyReady=true
+        f.controller.callback(f.begin());f.idle()
+        val ticket=f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+        val active=f.journal.snapshot()
+        val assignment=checkNotNull(f.journal.readAssignment(active))
+        val ciphertext=File(context.noBackupFilesDir,"login/${f.namespace}/assignment.bin")
+        val stored=ciphertext.readBytes()
+        assertTrue(f.controller.allowsConnect())
+        assertEquals("committed",assignment.journal.phase)
+
+        var before=f.server.paths.size
+        f.server.dropPolicyResponse=true
+        f.controller.retry(active.generation);f.idle()
+        assertEquals(listOf("/v1/device/policy"),f.server.paths.drop(before))
+        assertEquals(active,f.journal.snapshot())
+        assertEquals(assignment,f.journal.readAssignment(active))
+        assertArrayEquals(stored,ciphertext.readBytes())
+        assertTrue(f.controller.allowsConnect())
+
+        before=f.server.paths.size
+        f.server.dropPolicyResponse=false
+        f.server.policyStatus=403
+        f.controller.retry(active.generation);f.idle()
+        assertEquals(listOf("/v1/device/policy"),f.server.paths.drop(before))
+        val denied=f.journal.snapshot()
+        assertEquals(LoginPhase.NEEDS_REAUTH,denied.phase)
+        assertEquals(active.policyHash,denied.policyHash)
+        assertEquals(active.deviceId,denied.deviceId)
+        assertArrayEquals(stored,ciphertext.readBytes())
+        assertFalse(f.controller.allowsConnect())
     }
     @Test fun foregroundPollRenewsExpiredCommittedPolicyWithoutStartingVpnOrChangingIdentity()=fixture {f->
         f.server.policyLifetimeMs=15_000
