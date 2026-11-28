@@ -1885,10 +1885,12 @@
       "text": "Очередь локальная, ограниченная, с шифрованием на диске и приоритетом crash/config/network-change событий. Начальные значения: 32 MiB или 7 суток; вытеснение сначала низкоприоритетных записей; счётчик потерь обязателен. Успешный HTTP upload без подтверждения event IDs не считается доставкой.",
       "status": "partial",
       "evidence": [
-        "docs/technical-telemetry.md"
+        "docs/technical-telemetry.md",
+        "core/identity/src/test/kotlin/io/syn443/identity/TelemetryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/TechnicalTelemetryDiskTest.kt"
       ],
-      "implementationScope": "Bounded encrypted queue, expiry, stable IDs and exact receipt verification.",
-      "remainingScope": "Priority, loss counters, product retention limits and full queue failure acceptance."
+      "implementationScope": "The encrypted pilot queue retains crash and configuration/network events ahead of routine events, preserves capture order and records capacity and age losses with a durable sample cursor. Older v1 snapshots load and acknowledgments still remove the exact submitted prefix.",
+      "remainingScope": "Product 32 MiB retention limit and full queue failure acceptance beyond the 128-record pilot."
     },
     {
       "id": "TEL-10",

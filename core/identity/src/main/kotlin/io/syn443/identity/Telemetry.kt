@@ -11,6 +11,7 @@ object TechnicalTelemetry {
     const val MAX_QUEUE=128
     private const val MAX_TIME=9_007_199_254_740_991L
     private const val RETRY_WINDOW=7*24*60*60*1000L
+    private const val FUTURE_TOLERANCE=300_000L
     private val opaque=Regex("[A-Za-z0-9_-]{43}")
     private val wire=Json { encodeDefaults=false; explicitNulls=false }
     private val modes=setOf("unknown","home_wifi","wifi","cellular_restricted","cellular")
@@ -53,27 +54,105 @@ object TechnicalTelemetry {
     }
     @Serializable data class Queued(val key:Key,val event:Event) {
         override fun toString()="TechnicalQueueEvent([redacted])"
+
+        internal fun validate() {
+            event.validate()
+            require(opaque.matches(key.session) && key.build in 1..2_100_000_000 &&
+                key.policyRevision in 0..MAX_TIME && key.algorithmRevision in 1..1_000_000)
+        }
     }
-    @Serializable data class Snapshot(val version:Int,val scope:String,val entries:List<Queued>) {
+
+    @Serializable data class Losses(val overflow: Long = 0, val expired: Long = 0, val future: Long = 0) {
+        internal fun validate() {
+            require(overflow in 0..MAX_TIME && expired in 0..MAX_TIME && future in 0..MAX_TIME)
+        }
+
+        internal fun withOverflow() = copy(overflow = (overflow + 1).coerceAtMost(MAX_TIME))
+        internal fun withAgeLosses(expiredCount: Int, futureCount: Int) = copy(
+            expired = (expired + expiredCount).coerceAtMost(MAX_TIME),
+            future = (future + futureCount).coerceAtMost(MAX_TIME),
+        )
+    }
+
+    private enum class Retention { ROUTINE, CHANGE, CRASH }
+
+    private fun retention(event: Event): Retention = when (event.kind) {
+        "engine" -> when (event.code) {
+            "java_crash", "native_crash", "unexpected_exit" -> Retention.CRASH
+            else -> Retention.ROUTINE
+        }
+        "policy", "network" -> Retention.CHANGE
+        "vpn" -> if (event.code == "permission_revoked") Retention.CHANGE else Retention.ROUTINE
+        else -> Retention.ROUTINE
+    }
+
+    // Defaulted fields allow queues written by earlier v1 clients to load.
+    @Serializable data class Snapshot(
+        val version: Int,
+        val scope: String,
+        val entries: List<Queued>,
+        val losses: Losses = Losses(),
+        val capturedThrough: Long = 0,
+    ) {
         override fun toString()="TechnicalQueueSnapshot([redacted])"
         fun validate() {
-            require(version==1 && opaque.matches(scope) && entries.size<=MAX_QUEUE)
+            require(version==1 && opaque.matches(scope) && entries.size<=MAX_QUEUE && capturedThrough>=0)
             require(entries.map {it.event.id}.toSet().size==entries.size)
-            for((key,event) in entries) {
-                event.validate()
-                require(opaque.matches(key.session) && key.build in 1..2_100_000_000 &&
-                    key.policyRevision in 0..MAX_TIME && key.algorithmRevision in 1..1_000_000)
-            }
+            entries.forEach(Queued::validate)
+            losses.validate()
         }
+
         fun offer(current:String,item:Queued):Snapshot {
             validate();require(current==scope)
             if(entries.any {it.event.id==item.event.id})return this
-            return copy(entries=(entries+item).takeLast(MAX_QUEUE)).also(Snapshot::validate)
+            item.validate()
+            return append(item)
         }
+
+        private fun append(item: Queued): Snapshot {
+            if (entries.size < MAX_QUEUE) return copy(entries = entries + item)
+            val oldestLowest = entries.indices.minBy { retention(entries[it].event) }
+            val survivors = if (retention(item.event) < retention(entries[oldestLowest].event)) entries
+                else entries.filterIndexed { index, _ -> index != oldestLowest } + item
+            return copy(entries = survivors, losses = losses.withOverflow())
+        }
+
+        private fun ageWindow(nowMs: Long): LongRange {
+            require(nowMs in 1..(MAX_TIME - FUTURE_TOLERANCE))
+            return (nowMs - RETRY_WINDOW)..(nowMs + FUTURE_TOLERANCE)
+        }
+
         fun expired(current:String,nowMs:Long):Snapshot {
-            validate();require(current==scope && nowMs in 1..(MAX_TIME-300_000))
-            return copy(entries=entries.filter {it.event.atMs in (nowMs-RETRY_WINDOW)..(nowMs+300_000)})
+            validate();require(current==scope)
+            val window = ageWindow(nowMs)
+            val (retained, dropped) = entries.partition { it.event.atMs in window }
+            if (dropped.isEmpty()) return this
+            val stale = dropped.count { it.event.atMs < window.first }
+            return copy(entries = retained, losses = losses.withAgeLosses(stale, dropped.size - stale))
         }
+
+        /** Commit the capture cursor with losses so a retry cannot recount discarded events. */
+        fun capture(current: String, items: List<Queued>, through: Long, nowMs: Long): Snapshot {
+            require(through >= capturedThrough)
+            var queue = expired(current, nowMs)
+            if (through == capturedThrough || items.isEmpty()) return queue
+
+            val window = ageWindow(nowMs)
+            val seen = entries.mapTo(HashSet()) { it.event.id }
+            var stale = 0
+            var future = 0
+            for (item in items) {
+                if (!seen.add(item.event.id)) continue
+                item.validate()
+                when {
+                    item.event.atMs < window.first -> stale++
+                    item.event.atMs > window.last -> future++
+                    else -> queue = queue.append(item)
+                }
+            }
+            return queue.copy(capturedThrough = through, losses = queue.losses.withAgeLosses(stale, future))
+        }
+
         fun peek(current:String):Batch? {
             validate();require(current==scope)
             val first=entries.firstOrNull() ?: return null

@@ -8,8 +8,14 @@ import io.syn443.decision.NetworkMode
 import io.syn443.android.vpn.TelemetryCapture
 import io.syn443.identity.Identity
 import io.syn443.identity.TechnicalTelemetry
+import io.syn443.policy.Canonical
 import java.io.File
+import java.security.KeyStore
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -266,5 +272,80 @@ class TechnicalTelemetryDiskTest {
             reopened.erase()
             assertTrue(reopened.read(owner).entries.isEmpty())
         }finally {first.erase()}
+    }
+
+    @Test fun legacyEncryptedQueueUpgradesAndPersistsLossesAfterRestartAndAcknowledgment() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "test-loss-" + UUID.randomUUID().toString().replace("-", "")
+        val scope = Identity.hash("synthetic queue scope".toByteArray())
+        val other = Identity.hash("synthetic different queue scope".toByteArray())
+        val key = TechnicalTelemetry.Key(Identity.random(), 52, 0, 1)
+        val now = 1_800_000_000_000L
+        val week = 7 * 24 * 60 * 60 * 1000L
+        fun queued(sequence: Int, kind: String, code: String, time: Long = now): TechnicalTelemetry.Queued {
+            val id = Identity.hash("synthetic frame event $sequence".toByteArray())
+            return TechnicalTelemetry.Queued(key, TechnicalTelemetry.Event(id, time, sequence.toLong(), 1, kind, code, "wifi"))
+        }
+        val crash = queued(1, "engine", "native_crash")
+        val changes = (2..TechnicalTelemetry.MAX_QUEUE).map { queued(it, "network", "changed") }
+        val original = TechnicalTelemetry.Snapshot(1, scope, listOf(crash) + changes)
+        val disk = TechnicalTelemetryDisk(context, namespace)
+        val file = File(context.noBackupFilesDir, "$namespace.bin")
+        try {
+            // Let the real storage path create its own key, then write the exact pre-upgrade v1 plaintext shape.
+            disk.write(scope, original)
+            val oldFields = Canonical.json.encodeToJsonElement(TechnicalTelemetry.Snapshot.serializer(), original).jsonObject
+            val plaintext = JsonObject(oldFields.filterKeys { it in setOf("version", "scope", "entries") }).toString()
+            val secret = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey("syn443-$namespace", null) as SecretKey
+            val frame = Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.ENCRYPT_MODE, secret)
+                updateAAD("syn443/technical-telemetry/$namespace".toByteArray(Charsets.US_ASCII))
+                byteArrayOf(1) + iv + doFinal(plaintext.toByteArray(Charsets.UTF_8))
+            }
+            file.writeBytes(frame)
+            assertEquals(original, TechnicalTelemetryDisk(context, namespace).read(scope))
+
+            val routine = queued(500, "probe", "ok")
+            val stale = queued(501, "engine", "java_crash", now - week - 1)
+            val captured = disk.read(scope).capture(scope, listOf(routine, stale), 250, now)
+            assertEquals(original.entries, captured.entries)
+            assertEquals(TechnicalTelemetry.Losses(overflow = 1, expired = 1), captured.losses)
+            disk.write(scope, captured)
+            val reopened = TechnicalTelemetryDisk(context, namespace)
+            val loaded = reopened.read(scope)
+            assertEquals(captured, loaded)
+            assertEquals(loaded, loaded.capture(scope, listOf(routine, stale), 250, now))
+            assertEquals(TechnicalTelemetry.Snapshot(1, other, emptyList()), reopened.read(other))
+            assertFalse(file.readBytes().decodeToString().contains("capturedThrough"))
+            assertFalse(file.readBytes().decodeToString().contains(crash.event.id))
+
+            val batch = checkNotNull(loaded.peek(scope))
+            val acknowledged = loaded.acknowledged(scope, batch)
+            assertEquals(loaded.losses, acknowledged.losses)
+            val emptyWithLosses = acknowledged.expired(scope, now + week + 1)
+            assertTrue(emptyWithLosses.entries.isEmpty())
+            reopened.write(scope, emptyWithLosses)
+            assertEquals(emptyWithLosses, disk.read(scope))
+            reopened.erase()
+            assertFalse(file.exists())
+            assertEquals(TechnicalTelemetry.Snapshot(1, scope, emptyList()), disk.read(scope))
+        } finally { disk.erase() }
+    }
+
+    @Test fun productionNetworkTransitionsUseThePriorityEventVocabulary() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val capture = TelemetryCapture(context, "test-network-" + UUID.randomUUID().toString().replace("-", ""))
+        val owner = Identity.random()
+        try {
+            capture.enable(owner, 0)
+            val consent = checkNotNull(capture.consent(owner))
+            val rows = listOf("network_changed", "network_capabilities_changed", "policy_rollback").mapIndexed { index, code ->
+                JSONObject().put("sequence", index + 1).put("at", 1_800_000_000_000L).put("elapsed", 10)
+                    .put("networkEpoch", 1).put("phase", "Recovering").put("code", code)
+            }
+            val state = JSONObject().put("events", JSONArray(rows))
+            val events = capture.sample(state, consent, 132).first.map { it.event.kind to it.event.code }
+            assertEquals(listOf("network" to "changed", "network" to "changed", "policy" to "rolled_back"), events)
+        } finally { capture.disable() }
     }
 }
