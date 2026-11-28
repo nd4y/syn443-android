@@ -341,11 +341,13 @@ class TunnelService : VpnService() {
     private var startNetworkEpoch = -1L
     private class NetworkObservation {
         var candidate: PhysicalCandidate? = null
+        var interfaceName: String? = null
         var linkSignature: String? = null
         var families: PhysicalLinkFamilies? = null
     }
     private val networkObservations = linkedMapOf<Network, NetworkObservation>()
     private var probeContext: PhysicalProbeContext? = null // RAM only. Never log link properties.
+    private var underlayWaitEpoch: Long? = null
     private val physicalPathContinuity=PhysicalPathContinuity()
 
     // Use the ordered callback values. A synchronous snapshot can skip a
@@ -367,9 +369,10 @@ class TunnelService : VpnService() {
         }
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
             val observation = networkObservations[network] ?: return
+            observation.interfaceName = properties.interfaceName
             observation.linkSignature = properties.interfaceName?.let { properties.toString() }
             observation.families = PhysicalLinkFamilies.observe(properties)
-            refreshNetwork()
+            refreshNetwork(linkEvent = network)
         }
     }
 
@@ -476,7 +479,7 @@ class TunnelService : VpnService() {
             .addAction(android.app.Notification.Action.Builder(null, "Отключить", stop).build()).build()
         startForeground(443, notification)
     }
-    private fun refreshNetwork() {
+    private fun refreshNetwork(linkEvent: Network? = null) {
         if (destroyed) return
         val incumbent = network
         val ordered = sequenceOf(incumbent).filterNotNull() + networkObservations.keys.asSequence().filter { it != incumbent }
@@ -494,6 +497,11 @@ class TunnelService : VpnService() {
             if(selected==null && networkWaitReason!=waiting) {
                 networkWaitReason=waiting
                 if(store.checkpoint().desiredOn)phase("NoNetwork",waiting)
+            }
+            if (selected != null && selected == linkEvent && underlayWaitEpoch == epoch) {
+                underlayWaitEpoch = null
+                handler.removeCallbacks(tick)
+                handler.post(tick)
             }
             return
         }
@@ -515,6 +523,7 @@ class TunnelService : VpnService() {
             networkWaitReason=waiting
             network = selected
             epoch++
+            underlayWaitEpoch = null
             OverlaySnapshot.clear()
             selectedLinkReport = if (selected != null && context != null)
                 networkObservations[selected]?.families?.let { PhysicalLinkReport(epoch, context.network.transport, it) }
@@ -565,7 +574,8 @@ class TunnelService : VpnService() {
                 if (ready && network != null && now - lastProbe >= 10_000) probe()
                 if(ready && network!=null)checkRoutes()
             } else reconcile()
-            if (host == null && (network == null || store.read().optString("phase") in setOf("NeedsAction", "NeedsPermission"))) return
+            if (host == null && (network == null || underlayWaitEpoch == epoch ||
+                store.read().optString("phase") in setOf("NeedsAction", "NeedsPermission"))) return
             val delay = when {
                 host == null && store.read().optString("phase") == "BlockedByPolicy" -> 60_000L
                 host == null -> (maxOf(store.checkpoint().nextWallMs, firstPolicyWakeAt) -
@@ -577,8 +587,8 @@ class TunnelService : VpnService() {
         }
     }
     private fun reportTransportWait(generation: Long): Boolean {
-        if (network == null) {
-            phase("NoNetwork", networkWaitReason, generation)
+        if (network == null || underlayWaitEpoch == epoch) {
+            phase("NoNetwork", if (network == null) networkWaitReason else "network_unavailable", generation)
             return true
         }
         if (prepare(this) != null) {
@@ -586,6 +596,25 @@ class TunnelService : VpnService() {
             return true
         }
         return false
+    }
+    private data class NativeUnderlay(val name: String, val index: Int)
+    private fun nativeStartFixture(): String =
+        if (io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+            store.read().optString("testNativeStart") else ""
+
+    private fun currentNativeUnderlay(generation: Long): NativeUnderlay? {
+        val selected = network ?: return null
+        val mockMissing = nativeStartFixture() == "missing-underlay"
+        val name = if (mockMissing) null else connectivity.getLinkProperties(selected)?.interfaceName
+        val index = name?.takeIf { it == networkObservations[selected]?.interfaceName }
+            ?.let { runCatching { NetworkInterface.getByName(it)?.index }.getOrNull() }
+        if (name != null && index != null && index > 0) return NativeUnderlay(name, index)
+        // Keep the ordered observations intact. Android may already have lost
+        // the link even though the corresponding callback is still queued.
+        underlayWaitEpoch = epoch
+        if (mockMissing) store.update { it.put("testMissingNativeUnderlayObserved", true) }
+        phase("NoNetwork", "network_unavailable", generation)
+        return null
     }
     private fun reconcile() {
         firstPolicyWakeAt = 0L
@@ -606,8 +635,7 @@ class TunnelService : VpnService() {
             phase("Recovering", "awaiting_identity_release"); return
         }
         try {
-            val n = checkNotNull(network)
-            val properties = checkNotNull(connectivity.getLinkProperties(n))
+            if (currentNativeUnderlay(cp.generation) == null) return
             // The worker has validated a first assignment but has not published
             // its activation permit yet. Keep traffic blocked without treating
             // this bounded preparation as an invalid lease.
@@ -845,13 +873,12 @@ class TunnelService : VpnService() {
                 pidIdentity = processIdentity(hostPid)
                 check(verifiedPid())
                 binder.linkToDeath({ handler.post { if (session == token && !retiring) failed("native_died") } }, 0)
-                if (io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") &&
-                    store.read().optBoolean("testHoldNativeStart")) {
+                if (nativeStartFixture() == "hold") {
                     val holdUntil = SystemClock.uptimeMillis() + 8_000
                     handler.post(object : Runnable {
                         override fun run() {
                             if (destroyed || session != token || retiring) return
-                            if (store.read().optBoolean("testHoldNativeStart") && SystemClock.uptimeMillis() < holdUntil) {
+                            if (nativeStartFixture() == "hold" && SystemClock.uptimeMillis() < holdUntil) {
                                 handler.postDelayed(this, 100)
                             } else startConnectedEngine(session, generation)
                         }
@@ -878,14 +905,12 @@ class TunnelService : VpnService() {
                     phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", generation)
                     return@effectCurrent
                 }
-                val properties = checkNotNull(connectivity.getLinkProperties(checkNotNull(network)))
-                val iface = checkNotNull(properties.interfaceName)
-                val index = checkNotNull(NetworkInterface.getByName(iface)).index
+                val underlay = currentNativeUnderlay(generation) ?: return@effectCurrent
                 startNetworkEpoch = epoch
                 appliedLeaseDeadline = deadline
                 val config = checkNotNull(pendingConfig)
                 checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
-                    session, iface, index, deadline, platform)
+                    session, underlay.name, underlay.index, deadline, platform)
                 pendingConfig = null // The controller never retains a serialized setup-key copy after dispatch.
                 authorized = true
             }
@@ -1076,15 +1101,16 @@ class TunnelService : VpnService() {
             phase("BlockedByPolicy", "policy_store_unavailable"); return
         }
         if(!d.managed)return
-        if(d.enrolled && network!=null && policies.refreshAssigned(forcePolicyFetch))forcePolicyFetch=false
-        if (!d.enrolled && network != null && !policyFetchRunning && policies.admitFetch(forcePolicyFetch)) {
+        val physical = network?.takeUnless { underlayWaitEpoch == epoch }
+        if(d.enrolled && physical!=null && policies.refreshAssigned(forcePolicyFetch))forcePolicyFetch=false
+        if (!d.enrolled && physical != null && !policyFetchRunning && policies.admitFetch(forcePolicyFetch)) {
             val delivery = checkNotNull(d.binding)
             policyFetchRunning = true; forcePolicyFetch = false
-            val generation = store.checkpoint().generation; val physical = network; val currentEpoch = epoch
+            val generation = store.checkpoint().generation; val currentEpoch = epoch
             val activation = d.journal.activationGeneration
             policyWorker.execute {
                 val response = runCatching {
-                    val c = policies.deliveryConnection(checkNotNull(physical), delivery)
+                    val c = policies.deliveryConnection(physical, delivery)
                     try {
                         c.connectTimeout = 5_000; c.readTimeout = 5_000; c.instanceFollowRedirects = false
                         val cancel = Runnable { c.disconnect() }; handler.postDelayed(cancel, 12_000)

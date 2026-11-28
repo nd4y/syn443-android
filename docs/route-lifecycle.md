@@ -212,9 +212,13 @@ The controller rechecks the eligible physical network, Android VPN consent
 and the policy lease immediately before starting a bound native engine. If
 these conditions change during binding, the controller reports the applicable
 wait state and retires the pending owner without charging a restart attempt.
-The controller retains the TUN while the user's VPN intent remains on. The
+The controller retains an established TUN while the user's VPN intent remains on. The
 emulator fixture delays the bound startup, removes Wi-Fi, verifies the wait
 and unchanged retry budget, then checks recovery through the VPN on Wi-Fi.
+The same wait applies when Android still reports a selected network but its
+interface has already disappeared. The controller keeps the ordered callbacks
+as its source of network changes and resumes after a fresh link observation.
+The emulator also exercises this timing before and after the native bind.
 
 The VPN screen shows the system sign-in instruction and a distinct
 message under lockdown. The app never opens a bypass socket or changes

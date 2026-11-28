@@ -446,7 +446,7 @@ class VpnLifecycleTest {
     @Test fun networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         val before = status()
-        call("test-native-start-hold", "hold")
+        call("test-native-start", "hold")
         try {
             call("connect")
             await { pid() != null && status().optString("phase") == "Connecting" }
@@ -454,7 +454,7 @@ class VpnLifecycleTest {
             shell("svc wifi disable")
             await { status().optString("phase") == "NoNetwork" }
             assertNotNull("Loss must be observed while the native startup is held", pid())
-            call("test-native-start-hold", "release")
+            call("test-native-start", "release")
             await {
                 val observed = status()
                 pid() == null && !observed.optBoolean("engineActive") && observed.optString("phase") == "NoNetwork"
@@ -466,11 +466,48 @@ class VpnLifecycleTest {
             assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
             assertEquals(0, tunnels.get())
         } finally {
-            call("test-native-start-hold", "release")
+            call("test-native-start", "release")
             restoreFixtureWiFi()
         }
         await(60_000) { status().optString("phase") == "Online" }
         assertTrue(tunnels.get() > 0)
+    }
+
+    @Test fun staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        for (duringBind in listOf(false, true)) {
+            call("test-reset")
+            val before = status()
+            val requestCount = tunnels.get()
+            call("test-native-start", if (duringBind) "hold" else "missing-underlay")
+            try {
+                call("connect")
+                if (duringBind) {
+                    await { pid() != null && status().optString("phase") == "Connecting" }
+                    call("test-native-start", "missing-underlay")
+                }
+                await {
+                    val current = status()
+                    pid() == null && !current.optBoolean("engineActive") && current.optString("phase") == "NoNetwork" &&
+                        current.optBoolean("testMissingNativeUnderlayObserved")
+                }
+                assertTrue("Platform Wi-Fi observation must still exist", wifiPresent())
+                val waiting = status()
+                assertEquals("network_unavailable", waiting.getString("reason"))
+                assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
+                assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
+                assertEquals(requestCount, tunnels.get())
+                shell("svc wifi disable")
+                await { !wifiPresent() }
+            } finally {
+                call("test-native-start", "release")
+                restoreFixtureWiFi()
+            }
+            await(60_000) { status().optString("phase") == "Online" }
+            assertTrue(tunnels.get() > requestCount)
+            call("disconnect")
+            await { stoppedForFixture() }
+        }
     }
     @Test fun stopDuringForegroundServiceStartupNeverCrashesController() {
         repeat(3) { call("connect"); call("disconnect") }

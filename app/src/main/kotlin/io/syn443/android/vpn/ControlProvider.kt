@@ -501,12 +501,13 @@ class ControlProvider : ContentProvider() {
                     require(arg != "synthetic-http" || android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
                     store.update { it.put("testHealth", arg == "synthetic-http") }
                 }
-                "test-native-start-hold" -> {
+                "test-native-start" -> {
                     require(io.syn443.android.BuildConfig.DEBUG && caller == Process.myUid() &&
                         android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
-                    require(arg == "hold" || arg == "release")
+                    require(arg in setOf("hold", "missing-underlay", "release"))
                     store.update { value ->
-                        if (arg == "hold") value.put("testHoldNativeStart", true) else value.remove("testHoldNativeStart")
+                        value.remove("testMissingNativeUnderlayObserved")
+                        if (arg == "release") value.remove("testNativeStart") else value.put("testNativeStart", arg)
                     }
                 }
                 "test-reset-ready" -> {
@@ -525,7 +526,8 @@ class ControlProvider : ContentProvider() {
                         require(!store.checkpoint(value).desiredOn && !value.optBoolean("engineActive"))
                         val isolated = io.syn443.recovery.Checkpoint(generation = store.checkpoint(value).generation)
                         store.put(value, Recovery.command(isolated, false))
-                        value.remove("testHoldNativeStart")
+                        value.remove("testNativeStart")
+                        value.remove("testMissingNativeUnderlayObserved")
                     }
                 }
                 "policy-test-reset" -> {
