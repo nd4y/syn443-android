@@ -1451,8 +1451,14 @@
     {
       "id": "BAD-09",
       "text": "Новая decision policy не стирает все наблюдения автоматически, но её derived decisions/cooldown не загрязняют контрольную группу. Для совместимых raw observations возможен reuse; несовместимые версии evidence/health plan требуют пересчёта. Telemetry upload failure сам по себе не ухудшает proxy health.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/route-lifecycle.md#keeping-measurements-across-a-threshold-change",
+        "app/src/androidTest/kotlin/io/syn443/android/FailoverMeasurementContinuityTest.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/MeasurementScopeGoInteropTest.kt"
+      ],
+      "implementationScope": "The fixed internal Wi-Fi selector can retain recent successful application probe durations across consecutive signed threshold revisions. Both publications supply the same verified diagnostic scope, and the current committed policy dispatches and receives a fresh proof from the same concrete path. Existing route selection and cooldown use current evidence.",
+      "remainingScope": "General adaptive evidence migration across decision-program and probe-profile changes, persistent raw history, and physical acceptance across all network modes remain open."
     },
     {
       "id": "BAD-10",

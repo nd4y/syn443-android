@@ -270,6 +270,23 @@ that the current measurement completed within one millisecond. The route
 screen labels failed attempts and historical paths separately from successful
 checks. An exit-country mismatch identifies a failed country condition.
 
+### Keeping measurements across a threshold change
+
+The fixed internal Wi-Fi selector can keep recent successful probe durations
+when a signed decision program advances exactly one revision and changes the
+confirmation threshold. Both policies need a valid signed diagnostic scope
+from the Control Plane. The Android checks also require the same signer,
+identity, configuration, route, network and native owner.
+
+The new committed policy must dispatch and complete a successful check on the
+same concrete path before the previous durations appear in the local chart.
+The chart uses the existing 15-minute, 20-sample limit. A missing or changed
+scope removes imported durations. Route readiness, cooldown and selection
+use evidence from the current policy.
+
+GitHub Actions verifies the signed transition in the Android emulator matrix
+and passes a synthetic policy from the Go publisher to the Kotlin verifier.
+
 ## Checking one route
 
 In an active VPN, the route diagnostic screen offers a check on each supported row. The equivalent ADB command is `routes-check --route route-2`. The action applies to the displayed configuration, VPN session and physical network. If these change, refresh the list and select the route again.
