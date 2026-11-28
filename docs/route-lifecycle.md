@@ -208,6 +208,14 @@ network callbacks without issuing route checks or starting a native
 owner. A running owner is handled as on ordinary network loss, with new
 socket protection fenced to the current eligible network.
 
+The controller rechecks the eligible physical network, Android VPN consent
+and the policy lease immediately before starting a bound native engine. If
+these conditions change during binding, the controller reports the applicable
+wait state and retires the pending owner without charging a restart attempt.
+The controller retains the TUN while the user's VPN intent remains on. The
+emulator fixture delays the bound startup, removes Wi-Fi, verifies the wait
+and unchanged retry budget, then checks recovery through the VPN on Wi-Fi.
+
 The VPN screen shows the system sign-in instruction and a distinct
 message under lockdown. The app never opens a bypass socket or changes
 Android lockdown. Unknown reachability without Android's captive flag is

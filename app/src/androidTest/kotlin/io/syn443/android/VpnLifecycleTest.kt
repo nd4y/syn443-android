@@ -442,6 +442,36 @@ class VpnLifecycleTest {
         assertEquals(old, pid())
         assertTrue(status().optLong("networkEpoch") > epoch)
     }
+
+    @Test fun networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        val before = status()
+        call("test-native-start-hold", "hold")
+        try {
+            call("connect")
+            await { pid() != null && status().optString("phase") == "Connecting" }
+            assertEquals(0, tunnels.get())
+            shell("svc wifi disable")
+            await { status().optString("phase") == "NoNetwork" }
+            assertNotNull("Loss must be observed while the native startup is held", pid())
+            call("test-native-start-hold", "release")
+            await {
+                val observed = status()
+                pid() == null && !observed.optBoolean("engineActive") && observed.optString("phase") == "NoNetwork"
+            }
+            val waiting = status()
+            assertTrue(waiting.getBoolean("desiredOn"))
+            assertEquals("network_unavailable", waiting.getString("reason"))
+            assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
+            assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
+            assertEquals(0, tunnels.get())
+        } finally {
+            call("test-native-start-hold", "release")
+            restoreFixtureWiFi()
+        }
+        await(60_000) { status().optString("phase") == "Online" }
+        assertTrue(tunnels.get() > 0)
+    }
     @Test fun stopDuringForegroundServiceStartupNeverCrashesController() {
         repeat(3) { call("connect"); call("disconnect") }
         await { !status().optBoolean("desiredOn") && pid() == null }

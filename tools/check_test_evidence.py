@@ -412,6 +412,7 @@ if mode=="emulator":
               "idleFaultClientClosesWithoutFalseHealthOrEscapingItsWorker",
               "resetReadinessIsReadOnlyAndCannotAuthorizeAnActiveOwner",
               "closingActivityDoesNotStopVpn", "lostNetworkCannotRemainSelectedFromAStaleSystemSnapshot",
+              "networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget",
               "uiProcessDeathKeepsRealTunTraffic", "controllerDeathRetiresFrozenNativeAndPreservesIntent",
               "stopDuringForegroundServiceStartupNeverCrashesController", "twoHopTunTrafficCrossesBothProxies",
               "ingressFailureRecoversWithoutNativeRestart", "egressFailureRecoversWithoutNativeRestart",

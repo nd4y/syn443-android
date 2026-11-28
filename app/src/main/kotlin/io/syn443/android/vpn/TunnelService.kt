@@ -576,6 +576,17 @@ class TunnelService : VpnService() {
             handler.postDelayed(this, delay)
         }
     }
+    private fun reportTransportWait(generation: Long): Boolean {
+        if (network == null) {
+            phase("NoNetwork", networkWaitReason, generation)
+            return true
+        }
+        if (prepare(this) != null) {
+            phase("NeedsPermission", "vpn_permission_required", generation)
+            return true
+        }
+        return false
+    }
     private fun reconcile() {
         firstPolicyWakeAt = 0L
         if (destroyed) return
@@ -586,8 +597,7 @@ class TunnelService : VpnService() {
         if (store.read().optBoolean("resumeRequired")) { phase("NeedsAction", "explicit_resume_required"); return }
         if (host != null && boundGeneration != cp.generation) { retire(false); return }
         if (host != null || binding || retiring) return
-        if (network == null) { phase("NoNetwork", networkWaitReason); return }
-        if (prepare(this) != null) { phase("NeedsPermission", "vpn_permission_required"); return }
+        if (reportTransportWait(cp.generation)) return
         if (store.read().optString("phase") == "NeedsAction") return
         if (!ownerReleased()) {
             val orphan = getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
@@ -835,28 +845,52 @@ class TunnelService : VpnService() {
                 pidIdentity = processIdentity(hostPid)
                 check(verifiedPid())
                 binder.linkToDeath({ handler.post { if (session == token && !retiring) failed("native_died") } }, 0)
-                val properties = checkNotNull(connectivity.getLinkProperties(checkNotNull(network)))
-                val iface = checkNotNull(properties.interfaceName)
-                val index = checkNotNull(NetworkInterface.getByName(iface)).index
-                startNetworkEpoch = epoch
-                var authorized = false
-                store.effectCurrent(generation) {
-                    val deadline = runCatching { policies.leaseDeadline(runningConfigHash) }.getOrNull()
-                    if (deadline != null) {
-                        appliedLeaseDeadline = deadline
-                        val config = checkNotNull(pendingConfig)
-                        checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
-                            checkNotNull(token), iface, index, deadline, platform)
-                        pendingConfig=null // The controller never retains a serialized setup-key copy after dispatch.
-                        authorized = true
-                    }
+                if (io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") &&
+                    store.read().optBoolean("testHoldNativeStart")) {
+                    val holdUntil = SystemClock.uptimeMillis() + 8_000
+                    handler.post(object : Runnable {
+                        override fun run() {
+                            if (destroyed || session != token || retiring) return
+                            if (store.read().optBoolean("testHoldNativeStart") && SystemClock.uptimeMillis() < holdUntil) {
+                                handler.postDelayed(this, 100)
+                            } else startConnectedEngine(session, generation)
+                        }
+                    })
+                } else {
+                    startConnectedEngine(session, generation)
                 }
-                if (!authorized) retire(false)
             } catch (_: Exception) { failed("native_handshake_failed") }
         }
         override fun onServiceDisconnected(name: ComponentName) { if (session == token && !retiring) failed("native_disconnected") }
         override fun onBindingDied(name: ComponentName) { if (session == token && !retiring) failed("native_binding_died") }
         override fun onNullBinding(name: ComponentName) { if (session == token) failed("native_null_binding") }
+    }
+    private fun startConnectedEngine(session: String, generation: Long) {
+        if (destroyed || session != token || retiring) return
+        try {
+            var authorized = false
+            store.effectCurrent(generation) {
+                // A bind can finish after a loss/portal callback or after
+                // consent changed. Waiting does not consume a restart.
+                if (reportTransportWait(generation)) return@effectCurrent
+                val deadline = runCatching { policies.leaseDeadline(runningConfigHash) }.getOrNull()
+                if (deadline == null) {
+                    phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", generation)
+                    return@effectCurrent
+                }
+                val properties = checkNotNull(connectivity.getLinkProperties(checkNotNull(network)))
+                val iface = checkNotNull(properties.interfaceName)
+                val index = checkNotNull(NetworkInterface.getByName(iface)).index
+                startNetworkEpoch = epoch
+                appliedLeaseDeadline = deadline
+                val config = checkNotNull(pendingConfig)
+                checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
+                    session, iface, index, deadline, platform)
+                pendingConfig = null // The controller never retains a serialized setup-key copy after dispatch.
+                authorized = true
+            }
+            if (!authorized) retire(false)
+        } catch (_: Exception) { failed("native_handshake_failed", generation) }
     }
     private fun processIdentity(pid: Int): String? = runCatching {
         val cmd = File("/proc/$pid/cmdline").readText().trimEnd('\u0000')
