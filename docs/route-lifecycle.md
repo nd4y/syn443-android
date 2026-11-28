@@ -231,6 +231,16 @@ without reconnecting Wi-Fi. The other case recovers after a fresh Wi-Fi link
 observation. A synthetic policy expiry during the local wait also verifies
 that the policy supervisor runs while the native engine stays stopped.
 
+For a running engine, the controller retains the latest undelivered network
+change while the local interface lookup is unavailable. The same in-process
+backoff retries it without a new Android callback. A changed network epoch
+replaces the pending update. Stop and native-owner retirement discard it.
+Health and route probes wait until the update has been sent to the current
+owner. The emulator holds the interface lookup after real Wi-Fi recovery,
+injects missing and throwing results, then checks one delivery, stable
+native ownership and renewed VPN traffic. A separate case stops the VPN
+before replacing the owner.
+
 The VPN screen shows the system sign-in instruction and a distinct
 message under lockdown. The app never opens a bypass socket or changes
 Android lockdown. Unknown reachability without Android's captive flag is

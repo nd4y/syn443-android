@@ -504,13 +504,17 @@ class ControlProvider : ContentProvider() {
                 "test-native-start" -> {
                     require(io.syn443.android.BuildConfig.DEBUG && caller == Process.myUid() &&
                         android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
-                    require(arg in setOf("hold", "missing-underlay", "expired-policy", "release"))
+                    require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing", "ready-lookup-error", "release"))
                     store.update { value ->
                         if (arg != "release") {
                             value.remove("testMissingNativeUnderlayObserved")
                             value.remove("testNativeUnderlayChecks")
                             value.remove("testNativeUnderlayRechecked")
                             value.remove("testNativeUnderlayPolicyTick")
+                            value.remove("testReadyNetworkBlockedEpoch")
+                            value.remove("testReadyNetworkDeliveredEpoch")
+                            value.remove("testReadyNetworkDeliveryCount")
+                            value.remove("testReadyNetworkDeliveredByTimer")
                         }
                         if (arg == "release") value.remove("testNativeStart") else value.put("testNativeStart", arg)
                     }
@@ -536,6 +540,10 @@ class ControlProvider : ContentProvider() {
                         value.remove("testNativeUnderlayChecks")
                         value.remove("testNativeUnderlayRechecked")
                         value.remove("testNativeUnderlayPolicyTick")
+                        value.remove("testReadyNetworkBlockedEpoch")
+                        value.remove("testReadyNetworkDeliveredEpoch")
+                        value.remove("testReadyNetworkDeliveryCount")
+                        value.remove("testReadyNetworkDeliveredByTimer")
                     }
                 }
                 "policy-test-reset" -> {

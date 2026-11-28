@@ -558,6 +558,81 @@ class VpnLifecycleTest {
         }
     }
 
+    private fun reconnectWithReadyNetworkLookupFault(): JSONObject {
+        val previousEpoch = status().getLong("networkEpoch")
+        try {
+            shell("svc wifi disable")
+            await { status().optString("phase") == "NoNetwork" }
+        } finally {
+            restoreFixtureWiFi()
+        }
+        await(60_000) {
+            val current = status()
+            val selectedEpoch = current.optLong("networkEpoch")
+            selectedEpoch > previousEpoch && current.optLong("testReadyNetworkBlockedEpoch", -1) == selectedEpoch &&
+                current.optString("phase") == "Recovering" && wifiPresent(requireValidated = true)
+        }
+        return status()
+    }
+
+    @Test fun runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        connect()
+        val owner = checkNotNull(pid())
+        for (fixture in listOf("ready-missing", "ready-lookup-error")) {
+            val before = status()
+            call("test-native-start", fixture)
+            try {
+                var waiting = reconnectWithReadyNetworkLookupFault()
+                if (fixture == "ready-lookup-error") {
+                    val obsoleteEpoch = waiting.getLong("networkEpoch")
+                    waiting = reconnectWithReadyNetworkLookupFault()
+                    assertTrue(waiting.getLong("networkEpoch") > obsoleteEpoch)
+                }
+                assertEquals(owner, pid())
+                assertEquals(before.getLong("generation"), waiting.getLong("generation"))
+                assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
+                assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
+                assertEquals(before.getJSONArray("heavyWallMs").length(), waiting.getJSONArray("heavyWallMs").length())
+                val requests = tunnels.get()
+                val selectedEpoch = waiting.getLong("networkEpoch")
+                call("test-native-start", "release")
+                await {
+                    val current = status()
+                    current.optLong("testReadyNetworkDeliveredEpoch") == selectedEpoch &&
+                        current.optBoolean("testReadyNetworkDeliveredByTimer")
+                }
+                await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
+                assertEquals(owner, pid())
+                assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+            } finally {
+                call("test-native-start", "release")
+            }
+        }
+    }
+
+    @Test fun stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        connect()
+        val owner = checkNotNull(pid())
+        call("test-native-start", "ready-missing")
+        try {
+            val waiting = reconnectWithReadyNetworkLookupFault()
+            assertEquals(owner, pid())
+            call("disconnect")
+            await { stoppedForFixture() }
+            assertEquals(0, status().optInt("testReadyNetworkDeliveryCount"))
+            call("test-native-start", "release")
+            connect()
+            assertTrue(status().getLong("generation") > waiting.getLong("generation"))
+            assertNotNull(pid())
+            assertTrue(owner != pid())
+            assertEquals(0, status().optInt("testReadyNetworkDeliveryCount"))
+        } finally {
+            call("test-native-start", "release")
+        }
+    }
+
     @Test fun stopDuringForegroundServiceStartupNeverCrashesController() {
         repeat(3) { call("connect"); call("disconnect") }
         await { !status().optBoolean("desiredOn") && pid() == null }

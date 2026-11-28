@@ -1340,7 +1340,7 @@
         "docs/route-lifecycle.md#captive-portal-wait",
         "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt"
       ],
-      "implementationScope": "The pending native start rechecks the physical network, Android consent and policy lease. A gate change preserves the wait state and restart budget. The emulator fixture covers Wi-Fi loss before native startup and recovery of the same validated network after at least seven seconds without a new callback. The controller rechecks interface availability with backoff capped at one minute while the current intent, permission, network and policy remain eligible. Remaining acceptance covers combined independent traffic classes and physical portal and lockdown cases."
+      "implementationScope": "The pending native start rechecks the physical network, Android consent and policy lease. A gate change preserves the wait state and restart budget. The emulator fixture covers Wi-Fi loss before native startup and recovery of the same validated network after at least seven seconds without a new callback. The controller rechecks interface availability with backoff capped at one minute while the current intent, permission, network and policy remain eligible. An already running engine receives the latest eligible interface update after a transient unavailable or throwing lookup. Tests cover superseded epochs and cancellation by Stop before a new owner starts. Remaining acceptance covers combined independent traffic classes and physical portal and lockdown cases."
     },
     {
       "id": "ALG-22",

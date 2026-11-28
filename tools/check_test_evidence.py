@@ -420,6 +420,8 @@ if mode=="emulator":
               "networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget",
               "staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind",
               "policyExpiryDuringUnderlayWaitReturnsToPolicySupervisor",
+              "runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback",
+              "stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner",
               "uiProcessDeathKeepsRealTunTraffic", "controllerDeathRetiresFrozenNativeAndPreservesIntent",
               "stopDuringForegroundServiceStartupNeverCrashesController", "twoHopTunTrafficCrossesBothProxies",
               "ingressFailureRecoversWithoutNativeRestart", "egressFailureRecoversWithoutNativeRestart",

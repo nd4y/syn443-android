@@ -279,7 +279,7 @@ class TunnelService : VpnService() {
         }
     }
     private fun checkRoutes(force:Boolean=false,only:String?=null,activation:Boolean=false,manual:Boolean=false,stamp:String?=null) {
-        if(!ready || network==null || retiring || !Recovery.current(store.checkpoint(),boundGeneration))return
+        if(!ready || network==null || pendingReadyNetwork!=null || retiring || !Recovery.current(store.checkpoint(),boundGeneration))return
         val scope=routeScope() ?: return
         RouteSnapshot.owner(scope)
         if(only!=null) {
@@ -354,6 +354,13 @@ class TunnelService : VpnService() {
         var nextDelayMs = 1_000L
     }
     private var underlayWait: UnderlayWait? = null
+    private class ReadyNetworkUpdate(
+        val network: Network, val epoch: Long, val generation: Long, val session: String, val fixture: Boolean
+    ) {
+        var nextDelayMs = 1_000L
+    }
+    private var pendingReadyNetwork: ReadyNetworkUpdate? = null
+    private var deliveredReadyNetworkEpoch = -1L
     private val physicalPathContinuity=PhysicalPathContinuity()
 
     // Use the ordered callback values. A synchronous snapshot can skip a
@@ -466,7 +473,10 @@ class TunnelService : VpnService() {
         val previous = store.read()
         if (generation != null && !Recovery.current(store.checkpoint(previous), generation)) return
         if (!previous.optBoolean("desiredOn") && name != "Off") return
-        if (name == "BlockedByPolicy" || name == "NeedsPermission" || name == "NeedsAction") clearUnderlayWait()
+        if (name == "BlockedByPolicy" || name == "NeedsPermission" || name == "NeedsAction") {
+            clearUnderlayWait()
+            clearReadyNetworkUpdate()
+        }
         if (decision != null || previous.optString("phase") != name || previous.optString("reason") != reason) {
             if (!store.event(name, reason, epoch, generation ?: previous.optLong("generation"), decision)) return
         }
@@ -521,6 +531,8 @@ class TunnelService : VpnService() {
             return
         }
         val pathChanged = PhysicalProbeContext.pathChanged(probeContext, context)
+        val updateReadyNetwork = pathChanged || pendingReadyNetwork != null
+        clearReadyNetworkUpdate()
         // Includes NoNetwork/captive/validation-only changes. A synchronous
         // bounded control call revokes old native receipts before Java exposes
         // the new epoch; the SDK worker is never entered by this call.
@@ -556,19 +568,13 @@ class TunnelService : VpnService() {
             }
         }
         if (selected == null) { RouteSnapshot.owner(null);phase("NoNetwork", networkWaitReason); return }
-        if (pathChanged) {
-            setUnderlyingNetworks(arrayOf(selected))
-            val name = connectivity.getLinkProperties(selected)?.interfaceName
-            val index = name?.let { runCatching { NetworkInterface.getByName(it)?.index }.getOrNull() }
-            if (ready && name != null && index != null) {
-                runCatching { host?.networkChanged(checkNotNull(token), name, index) }.onFailure { failed("network_update_failed") }
-            }
-        }
+        if (pathChanged) setUnderlyingNetworks(arrayOf(selected))
         if (ready) {
             phase("Recovering", if (pathChanged) "network_changed" else "network_capabilities_changed")
-            RouteSnapshot.owner(routeScope())
-            checkRoutes()
-            probe()
+            if (updateReadyNetwork) queueReadyNetworkUpdate() else {
+                checkRoutes()
+                probe()
+            }
         }
         reconcile()
         handler.removeCallbacks(tick)
@@ -621,7 +627,7 @@ class TunnelService : VpnService() {
         return false
     }
     private data class NativeUnderlay(val name: String, val index: Int)
-    private fun nativeStartFixture(): String =
+    private fun nativeUnderlayFixture(): String =
         if (io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
             store.read().optString("testNativeStart") else ""
 
@@ -648,12 +654,90 @@ class TunnelService : VpnService() {
         runCatching { connectivity.getNetworkCapabilities(selected) }.getOrNull()
             ?.let { physicalCandidate(selected, it) }?.takeIf { !it.captive }
 
-    private fun readNativeUnderlay(selected: Network, mockMissing: Boolean): NativeUnderlay? {
-        if (mockMissing) return null
-        val name = runCatching { connectivity.getLinkProperties(selected)?.interfaceName }.getOrNull()
-            ?.takeIf { it == networkObservations[selected]?.interfaceName } ?: return null
-        val index = runCatching { NetworkInterface.getByName(name)?.index }.getOrNull()
-        return index?.takeIf { it > 0 }?.let { NativeUnderlay(name, it) }
+    private fun readNativeUnderlay(
+        selected: Network, mockMissing: Boolean = false, mockLookupError: Boolean = false
+    ): NativeUnderlay? = runCatching {
+        if (mockMissing) return@runCatching null
+        if (mockLookupError) throw java.net.SocketException("synthetic interface lookup failure")
+        val name = connectivity.getLinkProperties(selected)?.interfaceName
+            ?.takeIf { it == networkObservations[selected]?.interfaceName } ?: return@runCatching null
+        val index = NetworkInterface.getByName(name)?.index ?: return@runCatching null
+        index.takeIf { it > 0 }?.let { NativeUnderlay(name, it) }
+    }.getOrNull()
+
+    private fun eligibleLiveUnderlay(selected: Network): Boolean {
+        val live = liveUnderlayCandidate(selected) ?: return false
+        return probeContext?.network?.validated != true || live.validated
+    }
+
+    private fun clearReadyNetworkUpdate() {
+        if (pendingReadyNetwork == null) return
+        pendingReadyNetwork = null
+        handler.removeCallbacks(retryReadyNetworkUpdate)
+    }
+
+    private val retryReadyNetworkUpdate = Runnable {
+        pendingReadyNetwork?.let { deliverReadyNetwork(it, fromRetry = true) }
+    }
+
+    private fun queueReadyNetworkUpdate() {
+        val selected = network ?: return
+        val session = token ?: return
+        if (retiring || !ready || deliveredReadyNetworkEpoch == epoch || pendingReadyNetwork != null) return
+        val fixture = nativeUnderlayFixture()
+        val update = ReadyNetworkUpdate(selected, epoch, boundGeneration, session,
+            fixture == "ready-missing" || fixture == "ready-lookup-error")
+        pendingReadyNetwork = update
+        deliverReadyNetwork(update, fromRetry = false)
+    }
+
+    private fun deliverReadyNetwork(update: ReadyNetworkUpdate, fromRetry: Boolean) {
+        if (pendingReadyNetwork !== update) return
+        if (destroyed || !ready || retiring || epoch != update.epoch || network != update.network ||
+            token != update.session || boundGeneration != update.generation ||
+            !Recovery.current(store.checkpoint(), update.generation) ||
+            appliedLeaseDeadline > 0 && SystemClock.elapsedRealtime() >= appliedLeaseDeadline) {
+            clearReadyNetworkUpdate()
+            return
+        }
+        val currentHost = host ?: run { clearReadyNetworkUpdate(); return }
+        if (prepare(this) != null) {
+            phase("NeedsPermission", "vpn_permission_required", update.generation)
+            return
+        }
+        val fixture = if (update.fixture) nativeUnderlayFixture() else ""
+        val lookupAllowed = eligibleLiveUnderlay(update.network)
+        val underlay = if (lookupAllowed) readNativeUnderlay(update.network,
+            mockMissing = fixture == "ready-missing", mockLookupError = fixture == "ready-lookup-error") else null
+        if (underlay == null) {
+            if (lookupAllowed && update.fixture && fixture.isNotEmpty()) store.updateCurrent(update.generation) {
+                it.put("testReadyNetworkBlockedEpoch", update.epoch)
+            }
+            // Only the newest ordered network can have a wake pending. A local
+            // lookup may recover while that network remains unchanged.
+            handler.postDelayed(retryReadyNetworkUpdate, update.nextDelayMs)
+            update.nextDelayMs = (2 * update.nextDelayMs).coerceAtMost(60_000L)
+            return
+        }
+        val delivered = try {
+            store.effectCurrent(update.generation) {
+                currentHost.networkChanged(update.session, underlay.name, underlay.index)
+                deliveredReadyNetworkEpoch = update.epoch
+            }
+        } catch (_: Exception) {
+            clearReadyNetworkUpdate()
+            failed("network_update_failed", update.generation)
+            return
+        }
+        clearReadyNetworkUpdate()
+        if (!delivered) return
+        if (update.fixture) store.updateCurrent(update.generation) {
+            it.put("testReadyNetworkDeliveredEpoch", update.epoch)
+            it.put("testReadyNetworkDeliveryCount", it.optInt("testReadyNetworkDeliveryCount") + 1)
+            it.put("testReadyNetworkDeliveredByTimer", fromRetry)
+        }
+        checkRoutes()
+        probe()
     }
 
     private val underlayRecheck = Runnable {
@@ -672,7 +756,7 @@ class TunnelService : VpnService() {
             return@Runnable
         }
         if (probeContext?.network?.validated != true) return@Runnable
-        val fixture = if (wait.fixture) nativeStartFixture() else ""
+        val fixture = if (wait.fixture) nativeUnderlayFixture() else ""
         val policyEligible = runCatching {
             fixture != "expired-policy" &&
                 (!policies.managed() || policies.awaitingInitialPermit() || runCatching { policies.config { null } }.isSuccess)
@@ -707,10 +791,9 @@ class TunnelService : VpnService() {
 
     private fun currentNativeUnderlay(generation: Long): NativeUnderlay? {
         val selected = network ?: return null
-        val mockMissing = nativeStartFixture() == "missing-underlay"
-        val live = liveUnderlayCandidate(selected)
+        val mockMissing = nativeUnderlayFixture() == "missing-underlay"
         val orderedValidated = probeContext?.network?.validated == true
-        if (live != null && (!orderedValidated || live.validated)) {
+        if (eligibleLiveUnderlay(selected)) {
             readNativeUnderlay(selected, mockMissing)?.let { return it }
         }
         // Keep the ordered observations intact. Android may already have lost
@@ -756,7 +839,7 @@ class TunnelService : VpnService() {
                 return
             }
             val raw = try {
-                check(nativeStartFixture() != "expired-policy")
+                check(nativeUnderlayFixture() != "expired-policy")
                 store.config()
             } catch (_: Exception) {
                 blackhole(); phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", cp.generation); return
@@ -945,16 +1028,10 @@ class TunnelService : VpnService() {
                     if (transition.snapshot.phase == HostFence.Phase.RUNNING) {
                         ready = true; lastPulse = SystemClock.uptimeMillis()
                         ReadyConfig.publish(startingConfig)
-                        if (epoch != startNetworkEpoch && network != null) {
-                            val properties = connectivity.getLinkProperties(checkNotNull(network))
-                            val name = properties?.interfaceName
-                            val index = name?.let { NetworkInterface.getByName(it)?.index }
-                            if (name != null && index != null) runCatching { host?.networkChanged(session, name, index) }
-                                .onFailure { failed("network_update_failed") }
+                        if (epoch != startNetworkEpoch && network != null) queueReadyNetworkUpdate() else {
+                            checkRoutes()
+                            probe()
                         }
-                        RouteSnapshot.owner(routeScope())
-                        checkRoutes()
-                        probe()
                     }
                     else { terminateOwned(); failed("native_late_start") }
                 }
@@ -983,12 +1060,12 @@ class TunnelService : VpnService() {
                 pidIdentity = processIdentity(hostPid)
                 check(verifiedPid())
                 binder.linkToDeath({ handler.post { if (session == token && !retiring) failed("native_died") } }, 0)
-                if (nativeStartFixture() == "hold") {
+                if (nativeUnderlayFixture() == "hold") {
                     val holdUntil = SystemClock.uptimeMillis() + 8_000
                     handler.post(object : Runnable {
                         override fun run() {
                             if (destroyed || session != token || retiring) return
-                            if (nativeStartFixture() == "hold" && SystemClock.uptimeMillis() < holdUntil) {
+                            if (nativeUnderlayFixture() == "hold" && SystemClock.uptimeMillis() < holdUntil) {
                                 handler.postDelayed(this, 100)
                             } else startConnectedEngine(session, generation)
                         }
@@ -1049,6 +1126,8 @@ class TunnelService : VpnService() {
         }
     }.getOrDefault(false)
     private fun retire(heavy: Boolean) {
+        clearReadyNetworkUpdate()
+        deliveredReadyNetworkEpoch = -1L
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
         startingConfig = null
@@ -1109,7 +1188,8 @@ class TunnelService : VpnService() {
     }
     private fun probe() {
         if (policyJob != null && internetHealthy) return
-        if (healthJob != null || !ready || network == null || System.currentTimeMillis() < store.checkpoint().nextWallMs) return
+        if (healthJob != null || !ready || network == null || pendingReadyNetwork != null ||
+            System.currentTimeMillis() < store.checkpoint().nextWallMs) return
         val remaining = 5_000 - (SystemClock.uptimeMillis() - lastProbe)
         if (lastProbe > 0 && remaining > 0) {
             handler.removeCallbacks(earlyProbe)
@@ -1184,7 +1264,7 @@ class TunnelService : VpnService() {
     }
     private fun policyTick() = store.serialized {
         policyStep()
-        if (nativeStartFixture() == "expired-policy" && store.read().optString("phase") == "BlockedByPolicy") {
+        if (nativeUnderlayFixture() == "expired-policy" && store.read().optString("phase") == "BlockedByPolicy") {
             store.update { it.put("testNativeUnderlayPolicyTick", true) }
         }
         if (host != null && ready && !retiring) {
