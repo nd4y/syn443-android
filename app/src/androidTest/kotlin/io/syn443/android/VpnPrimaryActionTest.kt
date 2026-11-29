@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import android.service.quicksettings.Tile
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +15,8 @@ import io.syn443.android.vpn.VpnHomeStatus
 import io.syn443.android.vpn.VpnPrimaryAction
 import io.syn443.android.vpn.VpnSnapshotDiagnostics
 import io.syn443.android.vpn.VpnStatusSummary
+import io.syn443.android.vpn.VpnTilePresentation
+import io.syn443.android.vpn.VpnTileStatusRefresh
 import io.syn443.android.vpn.hasBlockedAccountPolicy
 import io.syn443.android.vpn.readyPolicyConnectId
 import io.syn443.android.vpn.reconcileForegroundVpn
@@ -132,6 +135,141 @@ class VpnPrimaryActionTest {
         assertNull(vpnTileIntent(null))
         expect("Проверяем состояние VPN")
         assertEquals("Состояние VPN временно недоступно", vpnStatusLabel(JSONObject(), false, false))
+    }
+
+    @Test fun tileRefreshTracksLiveVpnWithoutReopeningQuickSettings() {
+        val tile = TileRefreshFixture()
+        tile.refresh.startListening()
+        tile.refresh.startListening()
+        assertEquals(1, tile.reads)
+        tile.finish(tileStatus(7L, "Connecting", true, false))
+        assertEquals(VpnTilePresentation(Tile.STATE_ACTIVE, "Подключаемся"), tile.lastDisplay)
+        assertEquals(1_500L, tile.nextDelay)
+        tile.advance()
+        tile.finish(tileStatus(7L, "Online", true, true))
+        assertEquals(VpnTilePresentation(Tile.STATE_ACTIVE, "Работает"), tile.lastDisplay)
+        assertEquals(6_000L, tile.nextDelay)
+        tile.advance()
+        tile.finish(tileStatus(7L, "NoNetwork", true, true))
+        assertEquals(VpnTilePresentation(Tile.STATE_ACTIVE, "Ожидание сети"), tile.lastDisplay)
+        tile.advance()
+        tile.finish(tileStatus(7L, "Recovering", true, false))
+        assertEquals(1_500L, tile.nextDelay)
+
+        val displays = tile.displays.size
+        repeat(8) {
+            tile.advance()
+            tile.finish(tileStatus(7L, "Recovering", true, false))
+        }
+        assertEquals(displays, tile.displays.size)
+        assertEquals(6_000L, tile.nextDelay)
+        tile.refresh.stopListening()
+        assertNull(tile.nextDelay)
+        assertNull(tile.inFlight)
+    }
+
+    @Test fun tileRefreshDropsLateReadsAcrossActionsAndListenerLifetimes() {
+        val tile = TileRefreshFixture()
+        tile.refresh.startListening()
+        tile.finish(tileStatus(7L, "Online", true, true))
+        tile.advance()
+        tile.refresh.refresh(tileStatus(8L, "Off", false, true))
+        assertEquals(2, tile.reads)
+        assertNull(tile.nextDelay)
+        assertEquals(VpnTilePresentation(Tile.STATE_INACTIVE, "Проверяем состояние VPN"), tile.lastDisplay)
+        tile.finish(tileStatus(7L, "Online", true, true))
+        assertEquals(3, tile.reads)
+        assertEquals(VpnTilePresentation(Tile.STATE_INACTIVE, "Проверяем состояние VPN"), tile.lastDisplay)
+        tile.finish(tileStatus(7L, "Online", true, true))
+        assertEquals(VpnTilePresentation(Tile.STATE_UNAVAILABLE, "Состояние VPN временно недоступно"), tile.lastDisplay)
+        tile.advance()
+
+        tile.refresh.stopListening()
+        tile.refresh.startListening()
+        assertEquals(4, tile.reads)
+        assertNull(tile.nextDelay)
+        val before = tile.displays.size
+        tile.finish(tileStatus(8L, "Online", true, true))
+        assertEquals(5, tile.reads)
+        assertEquals(before, tile.displays.size)
+        tile.finish(tileStatus(8L, "Off", false, false))
+        assertEquals(VpnTilePresentation(Tile.STATE_INACTIVE, "Отключён"), tile.lastDisplay)
+        tile.advance()
+        tile.refresh.stopListening()
+        val closedDisplays = tile.displays.size
+        tile.finish(tileStatus(9L, "Online", true, true))
+        assertEquals(closedDisplays, tile.displays.size)
+        assertEquals(6, tile.reads)
+        assertNull(tile.nextDelay)
+    }
+
+    @Test fun tileRefreshRetriesUnappliedDisplayWhenAndroidTileAppears() {
+        val tile = TileRefreshFixture()
+        tile.canRender = false
+        tile.refresh.startListening()
+        val online = tileStatus(7L, "Online", true, true)
+        tile.finish(online)
+        assertEquals(2, tile.renderAttempts)
+        assertTrue(tile.displays.isEmpty())
+
+        tile.canRender = true
+        tile.advance()
+        tile.finish(online)
+        assertEquals(3, tile.renderAttempts)
+        assertEquals(VpnTilePresentation(Tile.STATE_ACTIVE, "Работает"), tile.lastDisplay)
+        tile.advance()
+        tile.finish(online)
+        assertEquals(3, tile.renderAttempts)
+    }
+
+    private fun tileStatus(generation: Long, phase: String, on: Boolean, active: Boolean) =
+        JSONObject().put("generation", generation).put("phase", phase).put("desiredOn", on)
+            .put("engineStateKnown", true).put("engineActive", active)
+
+    private class TileRefreshFixture {
+        private var now = 0L
+        private var scheduled: Pair<Runnable, Long>? = null
+        var inFlight: ((JSONObject?) -> Unit)? = null
+            private set
+        var reads = 0
+            private set
+        var canRender = true
+        var renderAttempts = 0
+            private set
+        val displays = mutableListOf<VpnTilePresentation>()
+        val lastDisplay get() = displays.last()
+        val nextDelay get() = scheduled?.second
+        val refresh = VpnTileStatusRefresh(
+            uptimeMs = { now },
+            schedule = { task, delay ->
+                assertNull(scheduled)
+                scheduled = task to delay
+            },
+            unschedule = { if (scheduled?.first === it) scheduled = null },
+            readStatus = {
+                assertNull(inFlight)
+                reads++
+                inFlight = it
+            },
+            render = { display ->
+                renderAttempts++
+                if (canRender) displays += display
+                canRender
+            },
+        )
+
+        fun advance() {
+            val (task, delay) = checkNotNull(scheduled)
+            scheduled = null
+            now += delay
+            task.run()
+        }
+
+        fun finish(status: JSONObject?) {
+            val callback = checkNotNull(inFlight)
+            inFlight = null
+            callback(status)
+        }
     }
 
     @Test fun waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff() {
