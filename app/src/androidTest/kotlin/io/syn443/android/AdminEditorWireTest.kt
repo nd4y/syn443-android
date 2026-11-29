@@ -64,6 +64,24 @@ class AdminEditorWireTest {
         assertArrayEquals(preserved,AdminEditorWire.encode(AdminEditorWire.decode(bytes(" \n$reordered\t"))))
     }
 
+    @Test fun serverDraftMetadataFrameRejectsCrossPhaseDuplicateAndUnboundRows()=worker {
+        val binding=encoded(ByteArray(32) {3})
+        val original=AdminEditorModel(device="synthetic-device",phase=AdminEditorPhase.SERVER_DRAFTS,readOnly=true,
+            draftSelectionBinding=binding,savedDrafts=listOf(AdminSavedDraft("synthetic-draft",4,1_800_000_000_000L)))
+        val raw=AdminEditorWire.encode(original).toString(Charsets.UTF_8)
+        val parsed=AdminEditorWire.decode(bytes(raw))
+        assertEquals(binding,parsed.draftSelectionBinding)
+        assertEquals("synthetic-draft",parsed.savedDrafts.single().id)
+        assertEquals(4L,parsed.savedDrafts.single().revision)
+        assertFalse(parsed.savedDrafts.single().toString().contains("synthetic-draft"))
+        assertTrue(parsed.pages.isEmpty())
+        val row="""{"id":"synthetic-draft","revision":4,"savedAtMs":1800000000000}"""
+        failure {AdminEditorWire.decode(bytes(raw.replace(row,"$row,$row")))}
+        failure {AdminEditorWire.decode(bytes(raw.replace(row,row.replace("\"revision\":4","\"revision\":4,\"revision\":5"))))}
+        failure {AdminEditorWire.decode(bytes(raw.replace(binding,"")))}
+        failure {AdminEditorWire.decode(bytes(raw.replace("SERVER_DRAFTS","EDITING")))}
+    }
+
     @Test fun exactUtf8TransportLimitAndAllCollectionBoundariesRoundTripWithoutTruncation()=worker {
         // The encrypted store accepts arbitrary/incomplete UTF8 text. JSON
         // escaping must never make its full 262144-byte proposal unreopenable.

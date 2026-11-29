@@ -69,6 +69,7 @@ class AdminEditorCoordinatorTest {
         val originals=mutableMapOf<String,Pair<String,String>>()
         val terminals=mutableMapOf<String,String>()
         var saved:JSONObject?=null
+        private val remoteDrafts=linkedMapOf<String,JSONObject>()
         private val offline=ec()
         private val online=ec()
         private val proof=ec()
@@ -151,6 +152,22 @@ class AdminEditorCoordinatorTest {
                 binding?:current?.binding?:"",section,offset,row,side,page,choice),access)
         }
         fun record()=worker {val o=protocol.layerOwnership(session);checkNotNull(store().recoverOwned(o.serviceHash,o.actor))}
+        fun recordOrNull()=worker {val o=protocol.layerOwnership(session);store().recoverOwned(o.serviceHash,o.actor)}
+        fun seedRemoteDraft(id:String,revision:Long,ageMs:Long=0):String=worker {
+            val base=AdminLayerControl.parseReply(AdminLayerControl.inventory(device,Identity.random()),inventory(),TimeWindow(wall,wall)) as AdminLayerInventory
+            val proposal=AdminLayerControl.newDeviceDraft(base,id,base.approvalUntilMs)
+            val current=JSONObject(proposal.wireJson()).put("draftRevision",revision)
+            remoteDrafts[id]=JSONObject().put("id",id).put("revision",revision).put("proposal",current).put("savedAtMs",wall-ageMs)
+            current.toString()
+        }
+        fun openSaved(model:AdminEditorModel,id:String,revision:Long):AdminEditorModel=worker {
+            coordinator.execute(AdminEditorCoordinator.Command(AdminEditorCoordinator.Kind.OPEN_SAVED,
+                model.device,model.draftSelectionBinding,savedDraftId=id,savedDraftRevision=revision),access)
+        }
+        fun createCompetingOnWorker() {
+            val o=protocol.layerOwnership(session)
+            store().create(AdminEditorOwner(o.serviceHash,o.actor,device,"local-only"),"{}".toByteArray())
+        }
         private fun authenticate() {
             val issuer=protocol.discover(IdentityScope());loginGeneration++
             pending=protocol.newPending(loginGeneration);protocol.authorization(pending,loginGeneration)
@@ -210,8 +227,16 @@ class AdminEditorCoordinatorTest {
                 "configuration.inventory.get"->inventory().also {afterInventory?.invoke()}
                 "configuration.history.get"->{val captured=checkNotNull(inventories[payload.getLong("revision")]);captured.dropLast(1)+",\"historical\":true}"}
                 "configuration.layers.drafts.list"->{if(failList)throw AdminException(AdminFailure.ACCESS_DENIED)
-                    JSONObject().put("targetKind","device").put("targetId",device).put("drafts",JSONArray().also {rows->saved?.let {rows.put(JSONObject().put("id",it.getString("id")).put("revision",it.getLong("revision")).put("savedAtMs",it.getLong("savedAtMs")))}}).toString()}
-                "configuration.layers.draft.get"->checkNotNull(saved).toString()
+                    assertEquals(device,payload.getString("targetId"))
+                    val summaries=(remoteDrafts.values+listOfNotNull(saved)).sortedWith(
+                        compareByDescending<JSONObject> {it.getLong("savedAtMs")}.thenBy {it.getString("id")})
+                    JSONObject().put("targetKind","device").put("targetId",device).put("drafts",JSONArray().also {rows->
+                        summaries.forEach {rows.put(JSONObject().put("id",it.getString("id")).put("revision",it.getLong("revision")).put("savedAtMs",it.getLong("savedAtMs")))}
+                    }).toString()}
+                "configuration.layers.draft.get"->{
+                    val draftId=payload.getString("id")
+                    (remoteDrafts[draftId]?:saved?.takeIf {it.getString("id")==draftId}?:throw AdminException(AdminFailure.ACCESS_DENIED)).toString()
+                }
                 "configuration.layers.draft.put"->{val d=payload.getJSONObject("draft");assertEquals(saved?.getLong("revision")?:0,d.getLong("revision"))
                     saved=JSONObject(d.toString()).put("revision",d.getLong("revision")+1).put("savedAtMs",wall);checkNotNull(saved).toString()}
                 "configuration.preview.request"->{val normal=ready(request);val v=JSONObject(normal);val job=v.getString("id")
@@ -264,6 +289,68 @@ class AdminEditorCoordinatorTest {
             val beforePublish=f.sent.size;m=f.run(AdminEditorCoordinator.Kind.PUBLISH,m);assertEquals(AdminEditorPhase.PUBLISHED,m.phase);assertTrue(m.readOnly);assertEquals(beforePublish+1,f.sent.size);assertNull(f.record().pending)
             assertEquals(3L,m.desiredHeadRevision);assertEquals(3L,f.desiredRevision)
             assertTrue(f.sent.all {it.second.size<=262_144})
+        }
+    }
+    @Test fun selectingAnExistingServerDraftOpensOnlyThatExactPrivateRevision() {
+        Fixture().use {f->
+            f.seedRemoteDraft("saved-recent",7)
+            f.seedRemoteDraft("saved-earlier",3,100)
+            val chooser=f.run(AdminEditorCoordinator.Kind.FIND_SAVED)
+            assertEquals(AdminEditorPhase.SERVER_DRAFTS,chooser.phase)
+            assertEquals(listOf("saved-recent","saved-earlier"),chooser.savedDrafts.map {it.id})
+            assertTrue(chooser.readOnly);assertTrue(chooser.pages.isEmpty());assertNull(f.recordOrNull())
+            val opened=f.openSaved(chooser,"saved-earlier",3)
+            assertEquals(AdminEditorPhase.EDITING,opened.phase)
+            assertEquals("saved-earlier",f.record().owner.draftId)
+            assertEquals(3L,opened.privateDraftRevision)
+            assertEquals(3L,JSONObject(opened.pages.joinToString("")).getLong("draftRevision"))
+            assertFalse(opened.readOnly);assertTrue(opened.reviewBinding.isEmpty());assertTrue(f.sent.isEmpty())
+            assertEquals(listOf(AdminLayerAction.DRAFT_LIST,AdminLayerAction.DRAFT_GET,AdminLayerAction.INVENTORY),f.calls)
+        }
+    }
+    @Test fun savedDraftSelectionRejectsStaleRevisionOrReplacedChooserWithoutLocalWrites() {
+        Fixture().use {f->
+            f.seedRemoteDraft("saved-recent",1)
+            val before=f.run(AdminEditorCoordinator.Kind.FIND_SAVED)
+            f.seedRemoteDraft("saved-recent",2)
+            val changed=f.openSaved(before,"saved-recent",1)
+            assertEquals("SERVER_DRAFT_CHANGED",changed.error);assertTrue(changed.savedDrafts.isEmpty())
+            assertTrue(changed.draftSelectionBinding.isEmpty());assertNull(f.recordOrNull())
+            val refreshed=f.run(AdminEditorCoordinator.Kind.FIND_SAVED,changed)
+            assertEquals(2L,refreshed.savedDrafts.single().revision)
+            val calls=f.calls.toList()
+            assertEquals("SERVER_DRAFT_CHANGED",f.openSaved(before,"saved-recent",1).error)
+            assertEquals(calls,f.calls);assertNull(f.recordOrNull());assertTrue(f.sent.isEmpty())
+        }
+    }
+    @Test fun savedDraftReadDistinguishesDeniedFromEmptyAndPreservesCompetingLocalBytes() {
+        Fixture().use {f->
+            val empty=f.run(AdminEditorCoordinator.Kind.FIND_SAVED)
+            assertEquals(AdminEditorPhase.SERVER_DRAFTS,empty.phase)
+            assertTrue(empty.savedDrafts.isEmpty());assertTrue(empty.draftSelectionBinding.isNotEmpty())
+            f.failList=true
+            val denied=f.run(AdminEditorCoordinator.Kind.FIND_SAVED,empty)
+            assertEquals("ACCESS_DENIED",denied.error);assertTrue(denied.draftSelectionBinding.isEmpty())
+            f.failList=false;f.seedRemoteDraft("saved-other",1)
+            val chooser=f.run(AdminEditorCoordinator.Kind.FIND_SAVED,denied)
+            f.afterInventory={f.createCompetingOnWorker()}
+            val blocked=f.openSaved(chooser,"saved-other",1)
+            assertEquals("LOCAL_DRAFT_OPEN",blocked.error)
+            assertEquals("local-only",f.record().owner.draftId)
+            assertArrayEquals("{}".toByteArray(),f.record().proposal)
+            assertTrue(f.sent.isEmpty())
+        }
+    }
+    @Test fun revocationDuringSavedDraftReadInvalidatesSelectionWithoutWritingTheLocalCopy() {
+        Fixture().use {f->
+            f.seedRemoteDraft("saved-recent",1)
+            val chooser=f.run(AdminEditorCoordinator.Kind.FIND_SAVED)
+            f.revokeNext=true
+            val blocked=f.openSaved(chooser,"saved-recent",1)
+            assertEquals(AdminEditorPhase.NEEDS_REAUTH,blocked.phase)
+            assertTrue(blocked.savedDrafts.isEmpty());assertTrue(blocked.pages.isEmpty())
+            assertFalse(File(f.directory,"editor.bin").exists())
+            assertTrue(f.sent.isEmpty())
         }
     }
     @Test fun freshQueuedJobsNeedExplicitPollAndOriginalReviewBindingBeforePublication() {

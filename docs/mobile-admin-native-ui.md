@@ -1,10 +1,11 @@
-# Separate native administrative read-only UI
+# Native administration inventory and navigation
 
-This source slice adds a dark-by-default Material3 administrative screen,
-separate administrative browser/callback navigation and a same-UID controller
-bridge. It requires the independently integrated manifest/controller/API gates.
-No live login, mobile client registration, MFA, server ACL, physical UI or
-configuration publication is established by preparing these files.
+The dark-by-default Material3 administrative screen uses separate administrative
+browser/callback navigation and a same-UID controller bridge. The device card
+also opens the [layered editor](mobile-layered-editor-contract.md) or lists the
+administrator's saved server drafts for the selected device. These are separate
+explicit actions with the same administrative session. Live native login,
+MFA, server ACL and device acceptance have their own evidence.
 
 Use the device ID field to search the entire inventory visible to the current administrator. Tap Find or use the keyboard search action. Prefixes are case-insensitive. Underscores and hyphens match literally. Each request returns up to 32 devices and the next page uses the same prefix. Typing makes no network request. Select All devices to clear the search. Leaving the foreground clears both the text and the result.
 
@@ -60,7 +61,7 @@ no VPN command or ordinary device-login callback.
 `AdminNativeUiTest` uses immutable synthetic models and callback injection only;
 `AdminLoginBrowserTest` checks URI/intent semantics without launching a browser.
 Decoder cases cover the full byte limit, invalid UTF-8, surrogate-safe chunking,
-foreign-device bodies and32-row pagination. These cases need Actions execution
-and mandatory evidence registration; they do not prove a real administrative
-session or phone acceptance. Editor/preview/publish and full native mobile
-administration remain later slices.
+foreign-device bodies and32-row pagination. GitHub Actions covers those
+checks separately from an administrative session on a physical device. See the
+[layered editor contract](mobile-layered-editor-contract.md) for the native
+editing and publication path and the remaining acceptance gates.
