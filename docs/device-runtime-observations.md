@@ -70,6 +70,11 @@ before sending or retrying with a DPoP nonce.
 
 Actions requires the identity wire and queue cases, the Android selector proof
 cases and the three-API lifecycle matrix.
+The cross-repository check uses protected Control Plane
+`2dc3dd7c4324c63eed0f453d9eff2c8bcedb0f7f`. It projects the
+Go fixture in Kotlin, then gives the actual Kotlin request bytes to the Go
+decoder. The fixture and request live only inside the runner's owned temp
+directory. The reports contain named outcomes and the source commit.
 The runtime core has an independently checked90% line gate. Actual SQL and
 browser cases belong to the shared server contract. Exact-source CI, upgrade,
 queue/cancellation and private Xperia USB/Wi-Fi report/readback acceptance
