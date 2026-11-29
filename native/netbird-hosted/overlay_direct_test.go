@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"net"
 	"net/netip"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/embed"
 	combined "github.com/netbirdio/netbird/combined/cmd"
+	netbird "io.syn443/engine-netbird"
 )
 
 const (
@@ -120,6 +122,7 @@ func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide) {
 	waitDirect(t, ctx, "combined fixture management did not answer", func() bool {
 		return hostedManagementAt(ctx, ca, directControlAddress)
 	})
+	writeDirectMarker(t, side.name+".diag-mgmt-rpc")
 
 	if side.name == "a" {
 		directFixtureSYN443(t, ctx, side, ca, string(key))
@@ -139,8 +142,10 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	if !ok {
 		t.Fatal("registered SYN443 direct outbound is missing")
 	}
+	writeDirectMarker(t, "a.diag-outbound-ready")
 	var endpoint netip.AddrPort
 	waitDirect(t, ctx, "receiver overlay endpoint did not start", func() bool {
+		observeSYN443Fixture(t)
 		raw, err := os.ReadFile(filepath.Join(directFixtureExchange, "b.overlay"))
 		if err != nil || len(raw) > 64 {
 			return false
@@ -148,8 +153,19 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 		endpoint, err = netip.ParseAddrPort(string(raw))
 		return err == nil && endpoint.Addr().Is4() && endpoint.Port() != 0
 	})
+	writeDirectMarker(t, "a.diag-overlay-target")
 	waitDirect(t, ctx, "SYN443 did not deliver a nonce over P2P", func() bool {
-		return hostedPeerTransport(endpoint.Addr(), "direct", "", false) && hostedProbe(ctx, mesh, endpoint, 1)
+		observeSYN443Fixture(t)
+		if !hostedPeerTransport(endpoint.Addr(), "direct", "", false) {
+			return false
+		}
+		recordDirectDiagnostic(t, "a.diag-first-probe")
+		if !hostedProbe(ctx, mesh, endpoint, 1) {
+			recordDirectDiagnostic(t, "a.diag-first-probe-no-nonce")
+			return false
+		}
+		recordDirectDiagnostic(t, "a.diag-first-nonce")
+		return true
 	})
 	writeDirectMarker(t, "a.p2p")
 	requireDirectLoss(t, ctx, side, ca)
@@ -175,9 +191,14 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 		WireguardPort: &wgPort, LazyConnectionEnabled: &lazy, DisableIPv6: true,
 		StatePath: filepath.Join(directFixtureState, "sdk.json"),
 	})
-	if err != nil || client.Start(ctx) != nil {
+	if err != nil {
+		t.Fatal("receiver SDK could not be constructed")
+	}
+	writeDirectMarker(t, "b.diag-sdk-constructed")
+	if client.Start(ctx) != nil {
 		t.Fatal("receiver SDK did not start")
 	}
+	writeDirectMarker(t, "b.diag-sdk-started")
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
@@ -200,8 +221,14 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	endpoint := netip.AddrPortFrom(address, 18101)
 	go hostedEcho(listener, 1)
 	writeHostedPrivate(t, filepath.Join(directFixtureExchange, "b.overlay"), []byte(endpoint.String()))
+	writeDirectMarker(t, "b.diag-overlay-listening")
 	var original directIdentity
+	var nextObservation time.Time
 	waitDirect(t, ctx, "receiver did not see a host ICE handshake and P2P payload", func() bool {
+		if now := time.Now(); now.After(nextObservation) {
+			nextObservation = now.Add(2 * time.Second)
+			observeDirectReceiver(t, client)
+		}
 		if !hasDirectMarker("a.p2p") || hostedDeliveryCount(directFixtureState, 1) != 1 {
 			return false
 		}
@@ -222,6 +249,88 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	})
 	writeDirectMarker(t, "b.relay")
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
+}
+
+func recordDirectDiagnostic(t *testing.T, marker string) {
+	t.Helper()
+	if !hasDirectMarker(marker) {
+		writeDirectMarker(t, marker)
+	}
+}
+
+func observeSYN443Fixture(t *testing.T) {
+	t.Helper()
+	var observation struct {
+		Phase     string `json:"phase"`
+		PeerState struct {
+			Management bool `json:"management_connected"`
+			Signal     bool `json:"signal_connected"`
+			Peers      []struct {
+				State   string `json:"state"`
+				Relayed bool   `json:"relayed"`
+			} `json:"peers"`
+		} `json:"peer_state"`
+	}
+	if json.Unmarshal([]byte(netbird.DeferredStatus()), &observation) != nil {
+		recordDirectDiagnostic(t, "a.diag-status-unavailable")
+		return
+	}
+	if observation.Phase == "Started" {
+		recordDirectDiagnostic(t, "a.diag-sdk-started")
+	}
+	if observation.PeerState.Management {
+		recordDirectDiagnostic(t, "a.diag-management-connected")
+	}
+	if observation.PeerState.Signal {
+		recordDirectDiagnostic(t, "a.diag-signal-connected")
+	}
+	for _, peer := range observation.PeerState.Peers {
+		recordDirectDiagnostic(t, "a.diag-peer-observed")
+		if peer.State == "connected" {
+			recordDirectDiagnostic(t, "a.diag-transport-"+directTransportKind(peer.Relayed))
+		}
+	}
+}
+
+func observeDirectReceiver(t *testing.T, client *embed.Client) {
+	t.Helper()
+	status, err := client.Status()
+	if err != nil {
+		recordDirectDiagnostic(t, "b.diag-status-unavailable")
+		return
+	}
+	if status.ManagementState.Connected {
+		recordDirectDiagnostic(t, "b.diag-management-connected")
+	}
+	if status.SignalState.Connected {
+		recordDirectDiagnostic(t, "b.diag-signal-connected")
+	}
+	for _, peer := range status.Peers {
+		recordDirectDiagnostic(t, "b.diag-peer-observed")
+		recordDirectDiagnostic(t, "b.diag-local-candidate-"+directCandidateKind(peer.LocalIceCandidateType))
+		recordDirectDiagnostic(t, "b.diag-remote-candidate-"+directCandidateKind(peer.RemoteIceCandidateType))
+		if peer.ConnStatus == embed.PeerStatusConnected {
+			recordDirectDiagnostic(t, "b.diag-transport-"+directTransportKind(peer.Relayed))
+		}
+	}
+}
+
+func directCandidateKind(kind string) string {
+	switch kind {
+	case "host", "srflx", "prflx", "relay":
+		return kind
+	case "":
+		return "unavailable"
+	default:
+		return "other"
+	}
+}
+
+func directTransportKind(relayed bool) string {
+	if relayed {
+		return "relayed"
+	}
+	return "p2p"
 }
 
 func directPeerIdentity(client *embed.Client, relayed bool) (directIdentity, bool) {

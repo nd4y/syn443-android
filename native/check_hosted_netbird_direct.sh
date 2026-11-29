@@ -17,8 +17,30 @@ owned_containers=()
 owned_networks=()
 umask 077
 
+emit_direct_diagnostics() {
+    local marker kind
+    local markers=(
+        a.diag-mgmt-rpc a.diag-outbound-ready a.diag-overlay-target a.diag-sdk-started
+        a.diag-management-connected a.diag-signal-connected a.diag-peer-observed
+        a.diag-transport-p2p a.diag-transport-relayed a.diag-status-unavailable
+        a.diag-first-probe a.diag-first-probe-no-nonce a.diag-first-nonce
+        b.diag-mgmt-rpc b.diag-sdk-constructed b.diag-sdk-started b.diag-overlay-listening
+        b.diag-management-connected b.diag-signal-connected b.diag-peer-observed
+        b.diag-transport-p2p b.diag-transport-relayed b.diag-status-unavailable
+    )
+    for kind in unavailable host srflx prflx relay other; do
+        markers+=("b.diag-local-candidate-$kind" "b.diag-remote-candidate-$kind")
+    done
+    for marker in "${markers[@]}"; do
+        if [[ -f "$scratch/exchange/$marker" && ! -L "$scratch/exchange/$marker" ]] &&
+            [[ "$(head -c 3 "$scratch/exchange/$marker")" == ok ]]; then
+            printf 'Direct SDK stage: %s\n' "$marker"
+        fi
+    done
+}
 cleanup() {
     local result=$? container_id network_id
+    emit_direct_diagnostics
     for container_id in "${owned_containers[@]}"; do
         timeout 10s docker container rm --force "$container_id" >/dev/null 2>&1 || result=1
     done
