@@ -581,6 +581,56 @@ func TestCheckPlanV2AdaptiveRuntimeAndHubRetainMandatoryCountryGate(t *testing.T
 	}
 }
 
+func TestCheckPlanV2AdaptiveLocalTLSDeadlineCannotReportDefinitiveFailure(t *testing.T) {
+	var now atomic.Int64
+	now.Store(bootMillis())
+	var handshakes atomic.Int32
+	target := listenWire(t, func(conn net.Conn) {
+		var clientHello [1]byte
+		if _, err := io.ReadFull(conn, clientHello[:]); err == nil {
+			handshakes.Add(1)
+			now.Add(3000)
+		}
+	})
+	address := target.listener.Addr().String()
+	proxy := httpWire(t, address, "", "")
+	ref, instance := privateAdaptiveOutboundFixture(t, map[string]string{"managed": "inside"}, nil)
+	catalogue := privateAdaptiveOutboundCatalogue(t, ref.ctx, instance.Router(), map[string]map[string]any{"one": proxy.node("http", "one")})
+	path := []string{"one"}
+	program := checkPlanProgram(t, []routeCheck{{Method: "tls", Target: "https://" + address}}, []string{"l0"}, []routeCheckExpr{})
+	lease := &leaseGuard{clock: now.Load}
+	_ = lease.set(now.Load() + 1_000_000)
+	metadata := privateAdaptiveMetadata(t, [][]string{path}, "INTERNAL", []string{"TCP", "IPV4"})
+	hub, err := newPrivateAdaptiveHubWithPrograms(catalogue, metadata, map[string]*routeCheckProgram{"inside": program}, strings.Repeat("a", 64), "WIFI", 5, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanupPrivatePool(t, hub.pool)
+	t.Cleanup(hub.Close)
+	if !ref.initialize(hub) {
+		t.Fatal("reference initialization failed")
+	}
+	owner, err := newPrivateAdaptiveOwner(ref, strings.Repeat("b", 64), "WIFI", strings.Repeat("c", 64), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	if err := instance.Start(); err != nil {
+		t.Fatal(err)
+	}
+	epoch, scope, _ := owner.context()
+	if !owner.start("local-deadline", epoch, scope, "inside", path) {
+		t.Fatal("owned profile request was denied")
+	}
+	report := awaitPrivateAdaptiveOwner(t, owner)
+	if handshakes.Load() != 1 || proxy.calls.Load() != 1 ||
+		report.Code != "probe_unavailable" || report.CheckCode != "" || report.CheckCompletedBootMS != 0 ||
+		report.Receipt != "" || report.GroupSelected || report.CheckPlan == nil || report.CheckPlan.Outcome != checkUnknown ||
+		len(report.CheckPlan.Leaves) != 1 || report.CheckPlan.Leaves[0].Outcome != checkUnknown || report.CheckPlan.Leaves[0].Code != "check_timeout" {
+		t.Fatal("owned TLS deadline became a definitive adaptive result or authorized another probe")
+	}
+}
+
 func TestCheckPlanV2OwnerReportsArePassiveBoundedAndFresh(t *testing.T) {
 	target := listenWire(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
 	address := target.listener.Addr().String()

@@ -629,6 +629,7 @@ func setRouteFailureCause(cause *string, stage string, err error) {
 
 // A route check uses one connection and one request for all response blocks.
 const maxRouteInformationalResponses = 4
+const routeProbeLimit = 3 * time.Second
 
 func interimRouteStatus(code int) bool {
 	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
@@ -652,21 +653,25 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	if started < 0 || started == math.MaxInt64 {
 		return "probe_unavailable", false
 	}
+	if !validRouteCheck(c) {
+		return "unsupported", false
+	}
+	ctx, cancel := context.WithTimeout(parent, routeProbeLimit)
+	defer cancel()
 	defer func() {
 		now := clock()
-		if now < started || now-started > 3000 {
-			code = "check_timeout"
-			complete = false
+		// Both deadlines bound the observation. A socket error can retain its
+		// typed cause only while the check context and BOOTTIME are current.
+		switch {
+		case parent.Err() != nil:
+			code, complete = "cancelled", false
+		case ctx.Err() != nil || now < started || now-started >= routeProbeLimit.Milliseconds():
+			code, complete = "check_timeout", false
 		}
 		if cause != nil && (!complete || code != "dial_failed" && code != "tls_failed") {
 			*cause = ""
 		}
 	}()
-	if !validRouteCheck(c) {
-		return "unsupported", false
-	}
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
-	defer cancel()
 	target := c.Target
 	var u *url.URL
 	if c.Method == "tls" || c.Method == "https_204" || c.Method == "https_exit_ip" || c.Method == "https_exit_country" || c.Method == "https_status" {
@@ -697,7 +702,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		return "cancelled", false
 	}
 	if ctx.Err() != nil {
-		return "check_timeout", true
+		return "check_timeout", false
 	}
 	if c.Method == "tcp" {
 		if N.NeedHandshakeForWrite(conn) {
@@ -707,7 +712,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 			}
 		}
 		if ctx.Err() != nil {
-			return "check_timeout", true
+			return "check_timeout", false
 		}
 		return "ok", true
 	}
@@ -724,7 +729,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 			return "cancelled", false
 		}
 		if ctx.Err() != nil {
-			return "check_timeout", true
+			return "check_timeout", false
 		}
 		if err != nil || !strings.HasPrefix(raw, "SSH-2.0-") {
 			return "ssh_banner_mismatch", true
@@ -740,7 +745,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		return "tls_failed", true
 	}
 	if ctx.Err() != nil {
-		return "check_timeout", true
+		return "check_timeout", false
 	}
 	if c.Method == "tls" {
 		return "ok", true
@@ -775,7 +780,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		return "cancelled", false
 	}
 	if ctx.Err() != nil {
-		return "check_timeout", true
+		return "check_timeout", false
 	}
 	if err != nil {
 		return "response_failed", true
