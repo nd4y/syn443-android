@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.syn443.android.vpn.DeviceKey
 import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.android.vpn.LoginController
+import io.syn443.android.vpn.admitDeferredFirstTunnel
 import io.syn443.android.vpn.assignmentRefreshDue
 import io.syn443.android.vpn.needsForegroundRenewal
 import io.syn443.android.vpn.LoginJournal
@@ -773,6 +774,7 @@ class LoginControllerTest {
             f.server.clockAdvanceMs = advance.get()
             assertFalse(f.controller.allowsConnect())
             assertTrue(f.controller.canRenewForConnect())
+            assertFalse(f.controller.hasRenewedConnectPermit())
             block(f, advance)
         }
     }
@@ -791,6 +793,7 @@ class LoginControllerTest {
         assertEquals(reads + 1, f.server.paths.count { it == "/v1/device/policy" })
         assertEquals(before.deviceId, f.journal.snapshot().deviceId)
         assertEquals(before.keyAlias, f.journal.snapshot().keyAlias)
+        assertTrue(f.controller.hasRenewedConnectPermit())
         assertTrue(checkNotNull(f.controller.pendingPolicyConnect(vpnGeneration)).ready)
         var commands = 0
         assertTrue(f.controller.completePolicyConnect(vpnGeneration, request.id) { commands++ })
@@ -859,9 +862,33 @@ class LoginControllerTest {
         assertTrue(f.controller.pollProvisioning(f.journal.snapshot().generation)); f.idle()
         val assignment = f.controller.status().getJSONObject("assignedPolicy")
         assertEquals("prepared", assignment.getString("phase"))
+        assertFalse(f.controller.hasRenewedConnectPermit())
         assertTrue(assignment.getBoolean("candidateValidated"))
         assertFalse(assignment.getBoolean("runtimeAuthorized"))
         assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { error("Candidate only") })
+    }
+
+    @Test fun firstServiceTunnelRechecksTheAcceptedPermitAndPreservesSystemIsolation() = expiredConnectFixture { f, advance ->
+        val generation = 7L
+        val request = checkNotNull(f.controller.requestPolicyConnect(generation))
+        f.server.policyLifetimeMs = 60_000
+        f.server.policyRevision = 2
+        assertTrue(f.controller.pollProvisioning(f.journal.snapshot().generation)); f.idle()
+        var accepted = false
+        assertTrue(f.controller.completePolicyConnect(generation, request.id) { accepted = true })
+        assertTrue(accepted)
+        val config = f.controller.assignedRuntime.config(f.journal.snapshot())
+        val exact = Policy.hash(config)
+        fun serviceAdmits(isolation: Boolean, hash: String?) =
+            admitDeferredFirstTunnel(isolation, hash, f.controller::hasRenewedConnectPermit)
+        assertTrue(serviceAdmits(false, exact))
+        assertFalse(serviceAdmits(false, Policy.hash("different engine")))
+
+        advance.addAndGet(61_000)
+        assertFalse(serviceAdmits(false, null))
+        assertFalse(serviceAdmits(false, exact))
+        assertTrue(serviceAdmits(true, null))
+        assertFalse(serviceAdmits(true, exact))
     }
     @Test fun lostCapabilityAckAndUnavailableEndpointKeepCurrentAssignmentAndStopStillWins()=fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle();val first=f.journal.snapshot();f.legacyCache()
