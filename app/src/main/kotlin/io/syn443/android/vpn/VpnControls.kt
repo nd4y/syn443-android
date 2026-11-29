@@ -149,9 +149,9 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             homeStatus = homeStatus.afterPoll(current)
             // An ordinary status read has no effect without the unconsumed
             // receipt from a tap and a current permit. The Activity owns start.
-            val pending = homeStatus.status.pendingPolicyConnectId()
-            if (pending != null && homeStatus.available == true && homeStatus.status.optBoolean("pendingPolicyConnectReady") &&
-                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            val pending = homeStatus.status.readyPolicyConnectId(
+                homeStatus.available == true && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            if (pending != null) {
                 command("connect-renewed", pending)?.let(::finishConnect)
             }
             delay(1_000)
