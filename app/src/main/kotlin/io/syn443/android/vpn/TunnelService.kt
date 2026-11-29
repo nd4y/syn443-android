@@ -1328,7 +1328,7 @@ class TunnelService : VpnService() {
         decision: InternetCheckDecision): ReportedPhase? {
         var reported: ReportedPhase? = null
         store.effectCurrent(generation) {
-            decision.applyIfCurrent {
+            decision.applyIfCurrent(store) {
                 PolicyChecks.recordInternet(result, generation, networkEpoch, activation, decision)
                 val report = if (!result.complete) {
                     internetHealthy = false

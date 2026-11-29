@@ -31,7 +31,9 @@ targets and assignment ticket in one authorized view. The queued worker checks
 that authority before starting its batch. Publishing a result checks the
 same VPN intent, owner, network epoch, activation and live authorized view.
 The same decision gates recovery accounting and the reported VPN phase.
+Assignment replacement and revocation are ordered with this local settlement.
 Diagnostic readback applies the same live authority check to retained results.
+For policies with an overlay, the live check also consults its admission state.
 
 If an authorized renewal arrives while a check is running, its earlier result
 is discarded and the existing probe interval governs the next observation.

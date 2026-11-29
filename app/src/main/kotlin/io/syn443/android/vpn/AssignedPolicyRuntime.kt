@@ -73,7 +73,9 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         override fun toString()="AssignedPolicyView([redacted])"
     }
     @Volatile private var value:Prepared?=null
-    fun clear() {
+    // The innermost lock for a view replacement or an already VPN-fenced health settlement.
+    private val internetSettlement = Any()
+    fun clear() = synchronized(internetSettlement) {
         value?.measurementContinuity?.invalidate()
         value=null
     }
@@ -148,7 +150,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
             failoverMeasurements,scopes,continuity)
     }
     /** Caller must hold its current-generation fence; preparation never holds that lock. */
-    fun publish(prepared:Prepared) {
+    fun publish(prepared:Prepared) = synchronized(internetSettlement) {
         value?.measurementContinuity?.takeUnless { it === prepared.measurementContinuity }?.invalidate()
         value=prepared
     }
@@ -188,7 +190,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val viewIdentity = view.internetCheckIdentity
         val deadline = permit.deadlineElapsed
         val overlayRequired = "overlay.credentials.v1" in verified.payload.requiredCapabilities
-        return InternetCheckPolicyRead(activation, authority, view.state.journal.phase) {
+        return InternetCheckPolicyRead(activation, authority, view.state.journal.phase, internetSettlement) {
             value?.internetCheckIdentity === viewIdentity && elapsed() in admittedAt until deadline &&
                 (!overlayRequired || overlay(hash)?.authorized() == true)
         }

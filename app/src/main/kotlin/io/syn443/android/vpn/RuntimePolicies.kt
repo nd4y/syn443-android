@@ -34,15 +34,22 @@ internal data class InternetCheckPolicyRead(
     val activation: Long?,
     val authority: InternetCheckAuthority?,
     val policyPhase: String = "blocked",
+    val settlementLock: Any? = null,
     val stillAuthorized: () -> Boolean = { true },
 )
 internal enum class InternetCheckReview { CURRENT, OBSOLETE, SUPERSEDED_ACTIVATION, DENIED }
 
 internal class InternetCheckDecision(val verdict: InternetCheckReview, val policyPhase: String = "blocked",
-    private val stillAuthorized: () -> Boolean = { false }) {
+    private val settlementLock: Any? = null, private val stillAuthorized: () -> Boolean = { false }) {
     fun isCurrent(): Boolean = verdict == InternetCheckReview.CURRENT && stillAuthorized()
 
-    fun applyIfCurrent(apply: () -> Unit): Boolean {
+    /** Settle only in the already-owned VPN store. The callback performs local writes and must avoid policy reads. */
+    fun applyIfCurrent(owner: StateStore, apply: () -> Unit): Boolean {
+        check(Thread.holdsLock(owner))
+        return if (settlementLock == null) applyCurrent(apply) else synchronized(settlementLock) { applyCurrent(apply) }
+    }
+
+    private fun applyCurrent(apply: () -> Unit): Boolean {
         if (!isCurrent()) return false
         apply()
         return true
@@ -118,14 +125,15 @@ internal class RuntimePolicies(private val context:Context,
 
     /** Return the authorization decision before the caller takes any VPN state lock. */
     fun reviewInternetCheck(expected: InternetCheckAuthority, hash: String, synthetic: Boolean = false): InternetCheckDecision = runCatching {
-        val (activation, current, policyPhase, stillAuthorized) = readInternetCheckPolicy(hash, synthetic, enrolledOnly = expected.enrolled)
+        val (activation, current, policyPhase, settlementLock, stillAuthorized) =
+            readInternetCheckPolicy(hash, synthetic, enrolledOnly = expected.enrolled)
         val verdict = when {
             activation != null && activation != expected.activation -> InternetCheckReview.SUPERSEDED_ACTIVATION
             current == null -> InternetCheckReview.DENIED
             current != expected -> InternetCheckReview.OBSOLETE
             else -> InternetCheckReview.CURRENT
         }
-        InternetCheckDecision(verdict, policyPhase, stillAuthorized)
+        InternetCheckDecision(verdict, policyPhase, settlementLock, stillAuthorized)
     }.getOrElse { InternetCheckDecision(InternetCheckReview.DENIED) }
 
     fun leaseDeadline(hash:String):Long = if(login.ownsPolicy())login.assignedRead {login.assignedRuntime.leaseDeadline(it,hash)} else legacy.leaseDeadline(hash)

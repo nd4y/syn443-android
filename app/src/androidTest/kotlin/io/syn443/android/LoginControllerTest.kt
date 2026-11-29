@@ -19,6 +19,7 @@ import io.syn443.android.vpn.ManagedOverlayStorage
 import io.syn443.android.vpn.OverlayVault
 import io.syn443.android.vpn.PolicyCheckSnapshot
 import io.syn443.android.vpn.RuntimePolicies
+import io.syn443.android.vpn.StateStore
 import io.syn443.android.vpn.internetDnsFailures
 import io.syn443.health.Batch
 import io.syn443.health.CheckObservation
@@ -58,6 +59,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -1556,14 +1558,17 @@ class LoginControllerTest {
         val passedCheck = Batch(listOf(Outcome.PASS), listOf(CheckObservation(Outcome.PASS)))
         var checkpoint = Checkpoint(desiredOn = true, generation = 3)
         var phase = "Connecting"
-        fun consume(decision: InternetCheckDecision, batch: Batch) = decision.applyIfCurrent {
-            diagnostics.record(batch, 3, 5, before.activation, decision::isCurrent)
-            if (batch.values().all { it }) {
-                checkpoint = Recovery.stable(checkpoint, 30_000, 3)
-                phase = "Online"
-            } else {
-                checkpoint = Recovery.failed(checkpoint, 100_000, 0.5)
-                phase = "Recovering"
+        val owner = StateStore.get(context)
+        fun consume(decision: InternetCheckDecision, batch: Batch) = owner.serialized {
+            decision.applyIfCurrent(owner) {
+                diagnostics.record(batch, 3, 5, before.activation, decision::isCurrent)
+                if (batch.values().all { it }) {
+                    checkpoint = Recovery.stable(checkpoint, 30_000, 3)
+                    phase = "Online"
+                } else {
+                    checkpoint = Recovery.failed(checkpoint, 100_000, 0.5)
+                    phase = "Recovering"
+                }
             }
         }
         assertTrue(consume(beforePublication, failedCheck))
@@ -1607,6 +1612,56 @@ class LoginControllerTest {
         f.controller.cancel(); f.idle()
         assertEquals(LoginPhase.SIGNED_OUT, f.journal.snapshot().phase)
         assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(renewed, hash).verdict)
+    }
+
+    @Test fun enrolledInternetSettlementOrdersRuntimeRevocationAndRejectsLateEffects() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin()); f.idle()
+        assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(), listOf(false))); f.idle()
+        assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(), listOf(true), true)); f.idle()
+        val policies = RuntimePolicies(context) { f.controller }
+        val hash = Policy.hash(f.controller.assignedRuntime.config(f.journal.snapshot()))
+        val authority = checkNotNull(policies.internetCheckAuthority(hash))
+        val decision = policies.reviewInternetCheck(authority, hash)
+        val owner = StateStore.get(context)
+        assertThrows(IllegalStateException::class.java) { decision.applyIfCurrent(owner) { fail("Missing VPN owner lock") } }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val failures = AtomicReference<Throwable?>()
+        val effects = AtomicLong()
+        val consume = Thread {
+            runCatching {
+                owner.serialized {
+                    assertTrue(decision.applyIfCurrent(owner) {
+                        entered.countDown()
+                        assertTrue(release.await(10, TimeUnit.SECONDS))
+                        assertTrue(decision.isCurrent())
+                        effects.incrementAndGet()
+                    })
+                }
+            }.onFailure { failures.compareAndSet(null, it) }
+        }.apply { isDaemon = true }
+        val revoke = Thread { f.controller.assignedRuntime.clear() }.apply { isDaemon = true }
+        try {
+            consume.start()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            revoke.start()
+            until { revoke.state == Thread.State.BLOCKED || !revoke.isAlive }
+            assertEquals(Thread.State.BLOCKED, revoke.state)
+            assertTrue(decision.isCurrent()) // Lock-free diagnostic readback still completes.
+        } finally {
+            release.countDown()
+            consume.join(5_000)
+            revoke.join(5_000)
+        }
+        assertFalse(consume.isAlive)
+        assertFalse(revoke.isAlive)
+        assertNull(failures.get())
+        assertEquals(1L, effects.get())
+        assertFalse(decision.isCurrent())
+        assertFalse(owner.serialized { decision.applyIfCurrent(owner) { effects.incrementAndGet() } })
+        assertEquals(1L, effects.get())
+        assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(authority, hash).verdict)
     }
 
     @Test fun internetCheckRequiresAnUnexpiredApplyingPermitEvenWithAValidSignedCandidate() {
