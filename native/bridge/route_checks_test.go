@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -23,6 +24,73 @@ import (
 func routeTestDial(ctx context.Context, _ string, d M.Socksaddr) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "tcp", d.String())
 }
+
+type routeHandshakeAbortConn struct {
+	net.Conn
+	abort func() error
+	wrote bool
+}
+
+func (c *routeHandshakeAbortConn) Write(p []byte) (int, error) {
+	if len(p) != 0 {
+		c.wrote = true
+	}
+	return len(p), nil
+}
+
+func (c *routeHandshakeAbortConn) Read([]byte) (int, error) { return 0, c.abort() }
+
+func TestRouteOwnedDeadlineDoesNotBecomeTransportFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, cause string
+		elapsedMS         int64
+		expire, cancel    bool
+		complete          bool
+	}{
+		{name: "exact-boottime-bound", elapsedMS: 3000, code: "check_timeout"},
+		{name: "owned-timer-ends-real-handshake", expire: true, code: "check_timeout"},
+		{name: "socket-timeout-before-either-bound", elapsedMS: 1000, code: "tls_failed", cause: "timeout", complete: true},
+		{name: "parent-cancellation-at-clock-bound", elapsedMS: 3001, cancel: true, code: "cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			now := int64(100)
+			client, peer := net.Pipe()
+			defer client.Close()
+			defer peer.Close()
+			var read bool
+			conn := &routeHandshakeAbortConn{Conn: client}
+			dial := func(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
+				conn.abort = func() error {
+					read = true
+					now += tc.elapsedMS
+					if tc.cancel {
+						cancel()
+					}
+					if tc.expire {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return os.ErrDeadlineExceeded
+				}
+				return conn, nil
+			}
+			var cause string
+			code, complete := probeRouteWithDetail(parent, dial, routeCheck{Method: "tls", Target: "https://192.0.2.1"}, nil, func() int64 { return now }, &cause)
+			if !conn.wrote || !read || code != tc.code || complete != tc.complete || cause != tc.cause {
+				t.Fatalf("TLS terminal result = %q, complete %t, cause %q", code, complete, cause)
+			}
+		})
+	}
+	var cause string
+	dial := func(context.Context, string, M.Socksaddr) (net.Conn, error) { return nil, os.ErrDeadlineExceeded }
+	code, complete := probeRouteWithDetail(context.Background(), dial, routeCheck{Method: "tcp", Target: "192.0.2.1:443"}, nil, func() int64 { return 100 }, &cause)
+	if code != "dial_failed" || !complete || cause != "timeout" {
+		t.Fatal("early typed TCP socket timeout lost its transport classification")
+	}
+}
+
 func TestRouteProbeUsesChosenDialerWithoutDirectFallback(t *testing.T) {
 	calls := 0
 	dial := func(context.Context, string, M.Socksaddr) (net.Conn, error) {
