@@ -50,6 +50,7 @@ go tool test2json -t -p io.syn443/netbird-hosted \
         --security-opt no-new-privileges --read-only --pids-limit 96 \
         --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
         --env HOME=/tmp --env USER=fixture --env GOMAXPROCS=2 \
+        --env NB_DISABLE_GEOLOCATION=true \
         --env SYN443_HOSTED_NETBIRD_FIXTURE=1 "$image" \
         -test.v=test2json -test.run '^TestHostedNetBirdEmergencyRelay$' -test.timeout=115s \
     >"$temporary/runner-local.jsonl" 2>&1 || status=$?
