@@ -1053,11 +1053,12 @@
         "docs/non-lte-acceptance-20261115.md",
         "docs/journal-memory-bounds.md",
         "docs/chat-acceptance-20261115.md",
-        "docs/non-lte-acceptance-20261116.md"
+        "docs/non-lte-acceptance-20261116.md",
+        "docs/route-lifecycle.md#connecting-after-an-enrolled-policy-expires-while-vpn-is-off"
       ],
       "text": "Одно нажатие «Подключиться» в приложении или плитке Android транзакционно сохраняет desiredOn=true, ссылку на проверенную желаемую конфигурацию/configRevision, режим и монотонный intentGeneration до запуска побочных эффектов. UI, плитка, уведомление и разрешённый ADB/API используют один сериализованный контракт команд и один источник состояния; создание Activity не является командой подключения. Намерение и конфигурация переживают смерть UI/контроллера/сервиса и допустимый ОС перезапуск, не зависят от памяти процесса и восстанавливаются с проверкой schema/signature/lease/capability и доступности ключей. Ошибка записи намерения явно возвращается, ложное подтверждение отсутствует. Недоступная или невалидная конфигурация не заменяется произвольным профилем и не сбрасывает намерение; серверный desired pointer и пользовательское намерение имеют разные области версионирования.",
-      "implementationScope": "Earlier byte-bounded streaming journal and controller contributions remain. The dated v82 source/USB-Wi-Fi checkpoint adds installed-APK upgrade preservation with the same device binding/configuration, consent and check methods; its virtual coordinator cases are not physical lifecycle proofs.",
-      "remainingScope": "Full normative lifecycle and excluded physical/operational gates remain required; the preserved cleanup RuntimeError cause is NOT_VERIFIED despite later independent restored-runtime samples."
+      "implementationScope": "The v82 USB and Wi-Fi checkpoint covers upgrade preservation of binding, configuration, consent and check methods. After an expired committed permit, an explicit Android tap can wait while VPN stays Off. The current permit authorizes the durable intent, Android permission result and first TUN within their accepted generation.",
+      "remainingScope": "Physical acceptance of one tap after permit expiry, the full normative lifecycle and excluded operational gates remain open. The preserved cleanup RuntimeError cause is NOT_VERIFIED despite later independent restored-runtime samples."
     },
     {
       "id": "REC-02",
@@ -2144,9 +2145,11 @@
       "evidence": [
         "docs/device-runtime-observations.md",
         "app/src/main/kotlin/io/syn443/android/vpn/VpnControls.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
+        "docs/route-lifecycle.md#connecting-after-an-enrolled-policy-expires-while-vpn-is-off"
       ],
-      "remainingScope": "The home status distinguishes unconfirmed, limited, recovering and stopping states. Incident creation, update actions and physical acceptance of the complete one-button flow remain open."
+      "implementationScope": "Home status distinguishes unconfirmed, limited, recovering and stopping states. An explicit connection awaiting valid policy displays an option to cancel, and a rejected Android foreground start shows an explicit retry.",
+      "remainingScope": "Physical acceptance of the complete one-button flow and coverage of all incident and update actions remain open."
     },
     {
       "id": "OWN-03",
@@ -2564,7 +2567,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/ManagedNetworkModeTest.kt",
         "tools/test_syn443ctl.py"
       ],
-      "implementationScope": "Explicit-device debug CLI for status, events, diagnostics, route/overlay checks, VPN intent and guarded local configuration preview/apply.",
+      "implementationScope": "Explicit-device debug CLI for status, events, diagnostics, route and overlay checks, VPN intent and guarded local configuration preview/apply. A VPN start requiring foreground policy refresh returns a typed rejection and a local action.",
       "remainingScope": "Debug shell mode-get and mode-set use a live policy scope and an expiring choice. Managed configuration export, render, import and atomic reconnect remain open."
     },
     {

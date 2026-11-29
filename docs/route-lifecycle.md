@@ -135,6 +135,12 @@ resumed screen start the ordinary VPN flow after Android is unlocked. Stop, a ne
 reauthentication, a policy denial or expiry retires the request. A staged
 candidate follows the existing activation path.
 
+The Android permission result applies to the accepted VPN intent generation.
+A foreground start rejected by Android shows an explicit retry action. Before
+creating an initial TUN for the renewed request, the service verifies the
+current committed permit against the rendered engine configuration. Existing
+tunnels and Android Always-on or lockdown still retain fail-closed isolation.
+
 ### First policy while restart budget is occupied
 
 The first enrolled assignment keeps the TUN closed to user traffic until a
