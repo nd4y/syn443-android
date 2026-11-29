@@ -286,18 +286,15 @@ func TestParentCancellationIsIncompleteNotAProxyFailure(t *testing.T) {
 func TestRouteDialReturningAfterItsDeadlineCannotBecomeSuccess(t *testing.T) {
 	var peer net.Conn
 	var elapsed int64 = 100
-	dial := func(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
-		<-ctx.Done()
+	dial := func(_ context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
+		// Simulate BOOTTIME advancing during suspension while the Go timer
+		// and parent remain live. The returned connection is already late.
 		elapsed += 4000
 		a, b := net.Pipe()
 		peer = b
 		return a, nil
 	}
-	// The boot-time budget makes late observations incomplete, including when
-	// a suspended or uncooperative dial returns a connection after cancellation.
-	parent, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	code, complete := probeRouteWithClock(parent, dial, routeCheck{Method: "tcp", Target: "192.0.2.1:443"}, nil, func() int64 { return elapsed })
+	code, complete := probeRouteWithClock(context.Background(), dial, routeCheck{Method: "tcp", Target: "192.0.2.1:443"}, nil, func() int64 { return elapsed })
 	if peer != nil {
 		peer.Close()
 	}
