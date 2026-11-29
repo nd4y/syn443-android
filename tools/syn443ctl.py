@@ -44,7 +44,9 @@ CONFIG = {"config-plan", "config-apply"}
 MAX_CONFIG = 262_144
 STAGE = "run-as io.syn443.android sh -c 'umask 077; base64 -d > no_backup/operator-local-config-{}.json'"
 CLEANUP = "run-as io.syn443.android rm -f no_backup/operator-local-config-{}.json"
-REJECTED = {"local_consent_required": 4, "needs_unlock": 4, "command_rejected": 4, "unauthorized": 4}
+POLICY_REFRESH_REJECTION = "policy_refresh_requires_foreground"
+REJECTED = {"local_consent_required": 4, "needs_unlock": 4, "command_rejected": 4, "unauthorized": 4,
+            POLICY_REFRESH_REJECTION: 4}
 NUMBERS = ("generation", "networkEpoch", "activationGeneration", "eventSequence")
 PHASES = {"Off", "NeedsLogin", "NeedsPermission", "NeedsUnlock", "NeedsAction", "NoNetwork",
           "Portal", "Detecting", "Connecting", "Online", "Degraded", "Recovering", "BlockedByPolicy"}
@@ -325,6 +327,8 @@ class Device:
         rejected = re.fullmatch(r"ok=false, error=([a-z_]+)|error=([a-z_]+), ok=false", content)
         if rejected:
             code = (rejected[1] or rejected[2])
+            if code == POLICY_REFRESH_REJECTION and operation != "vpn-start":
+                code = "command_rejected"
             code = code if code in REJECTED else "command_rejected"
             raise ControlError(code, REJECTED[code])
         if content.startswith("ok=true, json="):
@@ -977,7 +981,10 @@ def main(argv=None):
         emit({"schemaVersion": 1, "operation": args.operation, "result": data})
         return 0
     except ControlError as err:
-        emit({"schemaVersion": 1, "operation": args.operation, "error": err.code})
+        reply = {"schemaVersion": 1, "operation": args.operation, "error": err.code}
+        if err.code == POLICY_REFRESH_REJECTION:
+            reply["hint"] = "Open SYN443 to refresh the VPN policy, then connect."
+        emit(reply)
         return err.exit_status
     except KeyboardInterrupt:
         return 130

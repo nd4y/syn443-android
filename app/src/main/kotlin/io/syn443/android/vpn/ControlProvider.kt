@@ -14,6 +14,8 @@ import io.syn443.recovery.Recovery
 
 /** One durable command writer in :controller. Shell access exists in debug builds only. */
 class ControlProvider : ContentProvider() {
+    private class ForegroundPolicyRenewalRequired : IllegalStateException()
+
     private val resources by lazy { ResourceDiagnostics(checkNotNull(context).applicationContext) }
     private val bundleShell = io.syn443.android.support.BundleShellConnection()
     companion object { @Volatile var explicitConnectInProcess = false }
@@ -438,8 +440,15 @@ class ControlProvider : ContentProvider() {
                             }
                             else -> {
                                 waiting = login.connectOrDefer(current.generation, canDefer = {
-                                    caller == Process.myUid() && arg == null && extras == null && !current.desiredOn &&
+                                    val localTap = caller == Process.myUid()
+                                    val debugCommand = io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&
+                                        (extras == null || extras.isEmpty)
+                                    val vpnOff = arg == null && !current.desiredOn &&
                                         LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false
+                                    if (debugCommand && vpnOff && login.canRenewForConnect()) {
+                                        throw ForegroundPolicyRenewalRequired()
+                                    }
+                                    localTap && extras == null && vpnOff
                                 }, writeIntent = ::writeIntent)
                             }
                         }
@@ -589,6 +598,8 @@ class ControlProvider : ContentProvider() {
                 for(key in listOf("alwaysOn","lockdown"))result.put(key,if(os.optBoolean("known"))os.getBoolean(key) else org.json.JSONObject.NULL)
             }
             Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+        } catch (_: ForegroundPolicyRenewalRequired) {
+            Bundle().apply { putBoolean("ok", false); putString("error", "policy_refresh_requires_foreground") }
         } catch (_: Exception) {
             Bundle().apply { putBoolean("ok", false); putString("error", "command_rejected") }
         }
