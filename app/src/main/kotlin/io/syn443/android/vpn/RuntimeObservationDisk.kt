@@ -56,7 +56,7 @@ internal class RuntimeObservationDisk(context:Context,private val namespace:Stri
         worker();return load()?.takeIf {it.scope==scope} ?: RuntimeObservation.empty(scope)
     }
     @Synchronized fun write(scope:String,snapshot:RuntimeObservation.Snapshot) {
-        worker();require(snapshot.scope==scope);snapshot.validate()
+        worker();require(snapshot.scope==scope && snapshot.pending?.version != 2);snapshot.validate()
         val plain=Canonical.json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
         val frame=try {
             require(plain.size<=4067)

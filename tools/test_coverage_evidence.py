@@ -122,19 +122,19 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({'identity', 'emulator'}, set(editor))
         self.assertEqual({'identity', 'emulator'}, set(comparison))
         required = {}
-        for mode, old_count, new_count in [('identity', 43, 14), ('emulator', 46, 21)]:
-            self.assertEqual(old_count, len(editor[mode]))
-            self.assertEqual(new_count, len(comparison[mode]))
+        for mode, editor_count, comparison_count in [('identity', 44, 14), ('emulator', 52, 21)]:
+            self.assertEqual(editor_count, len(editor[mode]))
+            self.assertEqual(comparison_count, len(comparison[mode]))
             self.assertFalse(set(editor[mode]) & set(comparison[mode]))
             required[mode] = editor[mode] + comparison[mode]
         expected = {'identity': set(), 'emulator': set()}
         for mode, folder, classes in [
             ('identity', 'core/identity/src/test/kotlin/io/syn443/identity', {
-                'AdminLayerControlTest': 23, 'AdminLayerJsonTest': 4,
+                'AdminLayerControlTest': 24, 'AdminLayerJsonTest': 4,
                 'AdminLayerProtocolTest': 7, 'AdminLayerOwnershipTest': 4, 'AdminLayerComparisonTest': 14}),
             ('emulator', 'app/src/androidTest/kotlin/io/syn443/android', {
-                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 5, 'AdminEditorUiTest': 12,
-                'AdminEditorCoordinatorTest': 15, 'AdminEditorRouteTest': 4,
+                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 6, 'AdminEditorUiTest': 12,
+                'AdminEditorCoordinatorTest': 19, 'AdminEditorRouteTest': 5,
                 'AdminComparisonUiTest': 7, 'AdminComparisonWireTest': 5, 'AdminComparisonRouteTest': 4}),
         ]:
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
@@ -156,8 +156,8 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('io.syn443.android.AdminLoginBrowserTest', 'fixedMaximumAuthenticationAgeRejectsMissingChangedAndDuplicateBrowserParameters'),
         })
         for mode, count, floor, folder in [
-            ('identity', 57, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 67, 524, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('identity', 58, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 73, 524, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))

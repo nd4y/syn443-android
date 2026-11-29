@@ -52,7 +52,7 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
 }
 internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={},val logout:()->Unit={},
     val refresh:()->Unit={},val page:(String)->Unit={},val select:(String)->Unit={},val web:()->Unit={},
-    val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},
+    val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},val findSavedDrafts:()->Unit={},
     val typePrefix:(String)->Unit={},val search:(String)->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge) {
@@ -143,14 +143,18 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
     fun editCommand(kind:io.syn443.android.vpn.AdminEditorCoordinator.Kind,pages:List<String> = emptyList(),
-        review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="") {
+        review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="",selectedDraft:AdminSavedDraft?=null) {
         val captured=model.editor?:return
+        if(selectedDraft!=null && (captured.phase!=AdminEditorPhase.SERVER_DRAFTS ||
+            captured.savedDrafts.none {it.id==selectedDraft.id && it.revision==selectedDraft.revision}))return
         val generation=model.status.generation
         execute {ticket->
-            val command=io.syn443.android.vpn.AdminEditorCoordinator.Command(kind,captured.device,captured.documentBinding,
-                captured.localRevision,pages,review,deadline,comparisonBinding,operationBinding)
+            val binding=if(selectedDraft==null)captured.documentBinding else captured.draftSelectionBinding
+            val command=io.syn443.android.vpn.AdminEditorCoordinator.Command(kind,captured.device,binding,
+                captured.localRevision,pages,review,deadline,comparisonBinding,operationBinding,selectedDraft?.id.orEmpty(),selectedDraft?.revision?:0)
             val next=bridge.editor(generation,command)
-            if(current(ticket,generation) && model.editor?.documentBinding==captured.documentBinding)
+            if(current(ticket,generation) && model.editor?.documentBinding==captured.documentBinding &&
+                model.editor?.draftSelectionBinding==captured.draftSelectionBinding)
                 model=model.copy(editor=if(kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE && next.localRevision==0L)null else next,comparison=null)
         }
     }
@@ -224,6 +228,11 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN,device=selected))
             if(current(ticket,generation))model=model.copy(editor=next)
         }},
+        findSavedDrafts={val selected=model.selected;val generation=model.status.generation;execute {ticket->
+            val next=bridge.editor(generation,io.syn443.android.vpn.AdminEditorCoordinator.Command(
+                io.syn443.android.vpn.AdminEditorCoordinator.Kind.FIND_SAVED,device=selected))
+            if(current(ticket,generation) && model.selected==selected)model=model.copy(editor=next)
+        }},
     )
     val editor=model.editor
     val comparison=model.comparison
@@ -249,6 +258,8 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         poll={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.POLL)},
         retryExact={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.RETRY_EXACT)},
         checkOutcome={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CHECK_OUTCOME,operationBinding=model.editor?.operationBinding?:"")},
+        findSavedDrafts={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.FIND_SAVED)},
+        openSavedDraft={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN_SAVED,selectedDraft=it)},
         sealPending={binding->editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.SEAL_PENDING,operationBinding=binding)},
         comparison={comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.LOAD)},
         rebase={comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.LOAD)},
@@ -330,6 +341,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if(model.selected.isNotEmpty()) {
                 item {HorizontalDivider();Text("Устройство: "+model.selected,Modifier.testTag("admin-selected"),style=MaterialTheme.typography.titleMedium)}
                 item {OutlinedButton(actions.edit,enabled=!busy,modifier=Modifier.testTag("admin-edit-configuration")) {Text("Редактировать конфигурацию")}}
+                item {OutlinedButton(actions.findSavedDrafts,enabled=!busy,modifier=Modifier.testTag("admin-server-drafts")) {Text("Серверные черновики")}}
                 item {Text("Конфигурация",style=MaterialTheme.typography.titleMedium)}
                 if(model.configuration==null)item {Text("Конфигурация ещё не получена.",Modifier.testTag("admin-config-unknown"))}
                 else {

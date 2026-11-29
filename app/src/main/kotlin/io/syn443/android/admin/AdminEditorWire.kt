@@ -21,6 +21,7 @@ internal object AdminEditorWire {
     private val fields=setOf("schemaVersion","device","privateDraftRevision","desiredHeadRevision","localRevision",
         "phase","busy","readOnly","unassigned","documentBinding","pages64","parents","reviewBinding",
         "reviewDeadlineElapsed","recipients","diffSummaries64","error","comparisonBinding","operationBinding","operationOutcome","canSeal")
+    private val selectionFields=setOf("draftSelectionBinding","savedDrafts")
 
     private fun utf8Size(value:String):Int {
         val raw=value.toByteArray(Charsets.UTF_8)
@@ -119,6 +120,19 @@ internal object AdminEditorWire {
             field("operationBinding") {out.text(value.operationBinding)}
             field("operationOutcome") {out.text(value.operationOutcome)}
             field("canSeal") {out.raw(value.canSeal.toString())}
+            if(value.phase==AdminEditorPhase.SERVER_DRAFTS) {
+                field("draftSelectionBinding") {out.text(value.draftSelectionBinding)}
+                field("savedDrafts") {
+                    out.raw("[")
+                    value.savedDrafts.forEachIndexed {index,draft->
+                        if(index>0)out.raw(",")
+                        out.raw("{\"id\":");out.text(draft.id)
+                        out.raw(",\"revision\":");out.raw(draft.revision.toString())
+                        out.raw(",\"savedAtMs\":");out.raw(draft.savedAtMs.toString());out.raw("}")
+                    }
+                    out.raw("]")
+                }
+            }
             out.raw("}");out.body()
         }
     }
@@ -212,6 +226,26 @@ internal object AdminEditorWire {
             }while(take(','))
             expect(']');return result
         }
+        private fun savedDraftRows():List<AdminSavedDraft> {
+            expect('[');val result=ArrayList<AdminSavedDraft>()
+            if(take(']'))return result
+            do {
+                require(result.size<64);expect('{');val seen=HashSet<String>()
+                var draftId="";var revision=0L;var savedAtMs=0L
+                do {
+                    val name=text(16);require(seen.add(name));expect(':')
+                    when(name) {
+                        "id"->draftId=text(64)
+                        "revision"->revision=integer()
+                        "savedAtMs"->savedAtMs=integer()
+                        else->error("unknown_saved_draft")
+                    }
+                }while(take(','))
+                expect('}');require(seen==setOf("id","revision","savedAtMs"))
+                result+=AdminSavedDraft(draftId,revision,savedAtMs)
+            }while(take(','))
+            expect(']');return result
+        }
         fun model():AdminEditorModel {
             expect('{');val seen=HashSet<String>()
             var device="";var privateRevision=0L;var desiredRevision=0L;var localRevision=0L
@@ -219,8 +253,9 @@ internal object AdminEditorWire {
             var document="";var pages:List<String> = emptyList();var parents:List<AdminEditorParent> = emptyList()
             var review="";var deadline=0L;var recipients:List<String> = emptyList();var differences:List<String> = emptyList();var error="";var comparison=""
             var operation="";var outcome="";var canSeal=false
+            var selection="";var drafts:List<AdminSavedDraft> = emptyList()
             do {
-                val name=text(32);require(name in fields && seen.add(name));expect(':')
+                val name=text(32);require((name in fields || name in selectionFields) && seen.add(name));expect(':')
                 when(name) {
                     "schemaVersion"->require(integer()==1L)
                     "device"->device=text(64)
@@ -243,13 +278,17 @@ internal object AdminEditorWire {
                     "operationBinding"->operation=text(43)
                     "operationOutcome"->outcome=text(32)
                     "canSeal"->canSeal=boolean()
+                    "draftSelectionBinding"->selection=text(43)
+                    "savedDrafts"->drafts=savedDraftRows()
                 }
             }while(take(','))
-            expect('}');space();require(at==source.length && seen==fields)
+            expect('}');space()
+            val required=if(phase==AdminEditorPhase.SERVER_DRAFTS)fields+selectionFields else fields
+            require(at==source.length && seen==required)
             return AdminEditorModel(device=device,privateDraftRevision=privateRevision,desiredHeadRevision=desiredRevision,
                 localRevision=localRevision,phase=phase,busy=busy,readOnly=readOnly,unassigned=unassigned,documentBinding=document,
                 pages=pages,parents=parents,reviewBinding=review,reviewDeadlineElapsed=deadline,recipients=recipients,diffSummaries=differences,error=error,comparisonBinding=comparison,
-                operationBinding=operation,operationOutcome=outcome,canSeal=canSeal)
+                operationBinding=operation,operationOutcome=outcome,canSeal=canSeal,draftSelectionBinding=selection,savedDrafts=drafts)
         }
     }
 }

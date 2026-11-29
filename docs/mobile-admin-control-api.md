@@ -1,12 +1,13 @@
 # Typed read-only native administrative API
 
-This source slice adds three administrative reads on the guarded
+This page describes three administrative reads on the guarded
 `AdminProtocol`: `listDevices(after, session, scope)`,
 `deviceConfiguration(id, session, scope)` and `deviceRuntime(id, session, scope)`.
-It adds no Android screen, controller mailbox, key/journal restoration, user
-search, draft edit, publication, rollback or configuration mutation. Executable
-tests and builds belong in Actions; injected protocol outcomes are not live
-Keycloak/ACL/gateway or physical native-admin acceptance.
+The [layered editor](mobile-layered-editor-contract.md) defines the separate
+typed draft and publication operations. The Android UI and controller bridge
+are described in [native administration](mobile-admin-native-ui.md).
+Executable tests and builds belong in Actions. Live Keycloak, ACL and physical
+native-admin acceptance require their own evidence.
 
 Every call targets exactly the signed `AdminBootstrap.apiOrigin` plus
 `/v1/control/action`. There is no arbitrary public action/body/URL method,

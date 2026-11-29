@@ -40,17 +40,41 @@ authority/device/key scope starts its own queue; login never reuses another
 scope's pending body or RAM delay.
 
 `POST /v1/device/runtime` uses the existing DPoP session, body hash and nonce
-retry. The closed nine-field body is at most1024 bytes. Only an empty204 is
-acknowledged. An older server backs off for an hour; sequence conflicts and
-rate limits back off for five minutes without changing VPN or login state.
+retry. The version 1 body has nine fields and the limit is 1024 bytes.
+An empty 204 acknowledges it. An older server backs off for an hour.
+Sequence conflicts and rate limits back off for five minutes.
 The server keeps one SQL row per device. Its console separately attributes
 the report to the client and expires freshness at the earlier of sample and
 receipt plus180 seconds. Thus metered or suspended clients can become stale;
 there is no guarantee of a final Off report or continuous background delivery.
 The activation receipt remains a historical record and is never rewritten.
 
-Actions must retain the existing gates and all nine named identity wire/queue
-cases, seven additional Android cases and the three-API lifecycle matrix.
+## Measured selector member
+
+A verified policy response can advertise the singleton headers
+`X-SYN443-Telemetry: 1` and `X-SYN443-Runtime-Observation: 2`.
+With current user consent, the app can include one confirmed member of the
+fixed managed Wi-Fi selector. The native probe must have completed through the
+selected member within 60 seconds. Its intent, physical network, activation,
+engine and signed configuration must still match the running VPN.
+
+Version 2 adds `selectedRoute` with `selectorIndex`, `memberIndex` and
+`observedAtMs`. The indices follow the filtered order of the signed policy's
+console outbounds. The measurement describes that selector at the observed
+time. It carries no proxy name, endpoint, probe destination or traffic record.
+
+An absent capability, unavailable proof or ambiguous projection uses version 1.
+The sensitive section stays in the live attempt. The stored queue retains the
+sequence and retry deadline, and the transport rechecks consent and proof
+before sending or retrying with a DPoP nonce.
+
+Actions requires the identity wire and queue cases, the Android selector proof
+cases and the three-API lifecycle matrix.
+The cross-repository check uses protected Control Plane
+`2dc3dd7c4324c63eed0f453d9eff2c8bcedb0f7f`. It projects the
+Go fixture in Kotlin, then gives the actual Kotlin request bytes to the Go
+decoder. The fixture and request live only inside the runner's owned temp
+directory. The reports contain named outcomes and the source commit.
 The runtime core has an independently checked90% line gate. Actual SQL and
 browser cases belong to the shared server contract. Exact-source CI, upgrade,
 queue/cancellation and private Xperia USB/Wi-Fi report/readback acceptance

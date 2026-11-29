@@ -7,7 +7,28 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 sourceSets { test { resources.srcDir(rootProject.file("contracts/v1")) } }
-tasks.test { finalizedBy(tasks.jacocoTestReport) }
+tasks.test {
+    exclude("**/RuntimeSelectorGoInteropTest.class")
+    finalizedBy(tasks.jacocoTestReport)
+}
+val runtimeSelectorFixture = providers.environmentVariable("SYN443_RUNTIME_SELECTOR_INTEROP_OUTPUT")
+val androidRuntimeBody = providers.environmentVariable("SYN443_RUNTIME_SELECTOR_INTEROP_VALIDATE")
+tasks.register<Test>("runtimeSelectorInteropTest") {
+    description = "Verify the Go-issued synthetic selector with the Android projector and emit its exact request body"
+    dependsOn(tasks.testClasses)
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    filter.includeTestsMatching("io.syn443.identity.RuntimeSelectorGoInteropTest")
+    filter.setFailOnNoMatchingTests(true)
+    inputs.file(runtimeSelectorFixture.map { file(it) }).withPathSensitivity(PathSensitivity.NONE)
+    outputs.file(androidRuntimeBody.map { file(it) })
+    outputs.upToDateWhen { false }
+    doFirst {
+        check(System.getenv("GITHUB_ACTIONS") == "true")
+        environment("SYN443_RUNTIME_SELECTOR_INTEROP_OUTPUT", runtimeSelectorFixture.get())
+        environment("SYN443_RUNTIME_SELECTOR_INTEROP_VALIDATE", androidRuntimeBody.get())
+    }
+}
 tasks.jacocoTestReport { dependsOn(tasks.test); reports { xml.required.set(true); html.required.set(true) } }
 jacoco { toolVersion = "0.8.13" }
 tasks.jacocoTestCoverageVerification {

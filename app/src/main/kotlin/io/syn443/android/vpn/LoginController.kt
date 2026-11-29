@@ -100,7 +100,10 @@ class LoginController private constructor(private val context:android.app.Applic
     private var deviceSourcePollAfter=0L
     private data class DeviceSourceAuthority(val generation:Long,val session:Long,val conditional:Boolean)
     private var deviceSourceAuthority:DeviceSourceAuthority?=null
-    private data class TelemetryAuthority(val generation:Long,val sessionGeneration:Long,val scope:String)
+    private data class TelemetryAuthority(val generation:Long,val sessionGeneration:Long,val scope:String,
+        val runtimeV2Envelope: String? = null) {
+        override fun toString() = "TelemetryAuthority([redacted])"
+    }
     @Volatile private var telemetryAuthority:TelemetryAuthority?=null
     private val telemetryCapture by lazy {
         if(namespace=="device-login-v1")TelemetryCapture(context) else TelemetryCapture(context,"$namespace-consent")
@@ -808,7 +811,8 @@ class LoginController private constructor(private val context:android.app.Applic
                 response.deviceSourceValidators) else null
             telemetryAuthority=if(response.technicalTelemetry) {
                 val session=checkNotNull(p.session)
-                TelemetryAuthority(accepted.generation,accepted.sessionGeneration,telemetryKey(session))
+                TelemetryAuthority(accepted.generation,accepted.sessionGeneration,telemetryKey(session),
+                    response.envelope.takeIf { response.runtimeObservationV2 })
             } else null
         }
         reconcileTelemetrySchedule(response.technicalTelemetry)
@@ -1314,6 +1318,14 @@ class LoginController private constructor(private val context:android.app.Applic
                 val verified = Assignments.receive(previous, current, p, permission, boot(), elapsed())
                 Assignments.receipt(verified, current, p, boot(), elapsed())
                 route.check()
+                synchronized(commands) {
+                    val authority = telemetryFor(current)
+                    if (authority?.runtimeV2Envelope != null &&
+                        (!permission.runtimeObservationV2 || authority.runtimeV2Envelope != permission.envelope)) {
+                        telemetryAuthority = if (permission.technicalTelemetry) authority.copy(runtimeV2Envelope = null) else null
+                        runtimeTransport.get()?.cancel()
+                    }
+                }
                 if (!permission.technicalTelemetry) return@withProtocol true
                 val window = permission.time.window(boot(),elapsed())
                 val now = window.upperMs
@@ -1356,13 +1368,34 @@ class LoginController private constructor(private val context:android.app.Applic
             // to stale in the console rather than causing extra radio wakeups.
             val interval=if(physical.unmetered)60_000L else 300_000L
             synchronized(commands) {currentConsent();nextRuntimeElapsed=elapsed()+interval}
-            val time=session.time.window(boot(),elapsed())
+            val capturedAt = elapsed()
+            val time=session.time.window(boot(),capturedAt)
             val sampleTime=io.syn443.identity.RuntimeObservation.sampleTime(time)
-            val checkpoint=state().checkpoint();require(checkpoint.desiredOn)
-            val revision=assignedRuntime.read(expected).state.journal.active?.let {assignedRuntime.allowed(expected,it)?.payload?.revision} ?: 0
-            val status=LifecycleAccess.engineStatus(context,state().read())
-            val sample=RuntimeObservationCapture.sample(status,revision,physical.networkKind,sampleTime,
+            val stored = state().read()
+            val checkpoint=state().checkpoint(stored);require(checkpoint.desiredOn)
+            val active = assignedRuntime.read(expected).state.journal.active?.let { assignedRuntime.allowed(expected, it) }
+            val revision=active?.payload?.revision ?: 0
+            val status=LifecycleAccess.engineStatus(context,stored)
+            val basic = RuntimeObservationCapture.sample(status,revision,physical.networkKind,sampleTime,
                 io.syn443.android.BuildConfig.VERSION_CODE)
+            fun currentMeasuredSelection(now: Long): RouteSnapshot.MeasuredSelection? = state().serialized {
+                if (authority.runtimeV2Envelope == null || active == null || physical.networkKind != "wifi" ||
+                    active.envelope != authority.runtimeV2Envelope || "route.failover.v1" !in active.payload.requiredCapabilities)
+                    return@serialized null
+                currentConsent()
+                val view = assignedRuntime.read(expected)
+                if (view.state.journal.phase != "committed" || view.state.journal.active != active.envelope ||
+                    assignedRuntime.allowed(expected, active.envelope) == null) return@serialized null
+                val live = LifecycleAccess.engineStatus(context, state().read())
+                if (live.opt("desiredOn") != true || live.vpnIntentGeneration() != checkpoint.generation ||
+                    live.optString("phase") != "Online" || live.opt("engineActive") != true ||
+                    live.opt("engineStateKnown") != true) return@serialized null
+                LifecycleAccess.measuredSelection(checkpoint.generation, live.optLong("networkEpoch", -1),
+                    view.state.journal.activationGeneration, active.payload.contentHash, physical.networkHandle, now)
+            }
+            val proof = if (basic.phase == "online") currentMeasuredSelection(capturedAt) else null
+            val selected = proof?.let { RuntimeObservationCapture.selectedRoute(checkNotNull(active).engineConfig, it, capturedAt, sampleTime) }
+            val sample = selected?.let { basic.copy(version = 2, selectedRoute = it) } ?: basic
             val queueKey=Identity.hash(("syn443/runtime/"+expected.authority+"/"+session.session.deviceId+"/"+session.keyThumbprint).toByteArray(Charsets.US_ASCII))
             val prepared=runtimeDisk.read(queueKey).offer(queueKey,sample)
             if(!prepared.ready(queueKey,time.lowerMs)) {
@@ -1376,12 +1409,15 @@ class LoginController private constructor(private val context:android.app.Applic
                 return@submitIfIdle
             }
             val report=checkNotNull(prepared.pending)
-            val queue=prepared.attempted(queueKey,report,time,interval)
+            // A sensitive v2 is scoped to this live attempt. Persist its sequence and
+            // backoff before sending, while keeping the encrypted queue readable by v1.
+            val queue = prepared.attempted(queueKey, report, time, interval)
             val route=object:HttpRoute {
                 override fun resolve(host:String)=physical.resolve(host)
                 override fun bind(socket:java.net.Socket)=physical.bind(socket)
                 override fun check() {
                     currentConsent();require(state().checkpoint().let {it.desiredOn && it.generation==checkpoint.generation})
+                    if (report.version == 2) require(proof != null && currentMeasuredSelection(elapsed()) == proof)
                     physical.check()
                 }
             }
@@ -1390,10 +1426,13 @@ class LoginController private constructor(private val context:android.app.Applic
                 check(runtimeTransport.compareAndSet(null,scope))
                 try {
                     route.check()
-                    val result=protocol.reportRuntime(report,session,scope)
+                    val result=protocol.reportRuntime(report,session,scope,allowSelectedRoute=selected!=null)
                     route.check()
                     when(result) {
-                        AuthProtocol.RuntimeResult.ACKNOWLEDGED->runtimeDisk.write(queueKey,queue.acknowledged(queueKey,report))
+                        AuthProtocol.RuntimeResult.ACKNOWLEDGED->{
+                            if (report.version == 1) runtimeDisk.write(queueKey,queue.acknowledged(queueKey,report))
+                            else Unit
+                        }
                         AuthProtocol.RuntimeResult.CONFLICT->{
                             runtimeDisk.write(queueKey,queue.discard(queueKey).deferred(queueKey,session.time.window(boot(),elapsed()),300_000))
                             nextRuntimeElapsed=elapsed()+300_000
