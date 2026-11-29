@@ -17,7 +17,7 @@ import java.util.Base64
  * No specimen resources, live roots or signed wire values enter diagnostics. */
 class AdminOperationGoConformanceTest {
     companion object {
-        private const val SOURCE="1c0475db803b7d7f75b1fddf29380e57355b59c2"
+        private const val SOURCE="2dc3dd7c4324c63eed0f453d9eff2c8bcedb0f7f"
         private val names=listOf("draft-put","draft-discard","preview","publish")
         private val actions=listOf(AdminLayerAction.DRAFT_PUT,AdminLayerAction.DRAFT_DISCARD,AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH)
         private fun must(value:Boolean,code:String) {if(!value)throw AssertionError(code)}

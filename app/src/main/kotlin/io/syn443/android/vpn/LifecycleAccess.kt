@@ -31,6 +31,9 @@ object LifecycleAccess {
     }
     internal fun ownsReadyEngine(generation: Long): Boolean = service?.get()?.ownsReadyEngine(generation) == true
 
+    internal fun measuredSelection(generation: Long, network: Long, activation: Long, config: String, handle: Long, now: Long) =
+        service?.get()?.measuredSelection(generation, network, activation, config, handle, now)
+
     internal fun physicalLink(status: JSONObject): JSONObject? =
         if (status.optBoolean("desiredOn")) service?.get()?.physicalLinkReport(
             status.optLong("generation", -1), status.optLong("networkEpoch", -1)) else null

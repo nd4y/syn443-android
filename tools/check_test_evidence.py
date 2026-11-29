@@ -1,5 +1,5 @@
 from pathlib import Path
-import re,sys,xml.etree.ElementTree as ET
+import json,re,sys,xml.etree.ElementTree as ET
 root=Path(__file__).resolve().parent.parent
 mode=sys.argv[1]
 if mode=="jvm":
@@ -26,6 +26,7 @@ elif mode=="health":
     minimum=23
 elif mode=="identity":
     paths=list((root/"core/identity/build/test-results/test").glob("TEST-*.xml"))
+    paths.extend((root/"core/identity/build/test-results/runtimeSelectorInteropTest").glob("TEST-*.xml"))
     minimum=249
     from coverage_evidence import IDENTITY_CLASSES, verify_classes
     verify_classes(root/"core/identity/build/reports/jacoco/test/jacocoTestReport.xml", IDENTITY_CLASSES)
@@ -248,6 +249,11 @@ if mode=="identity":
         "runtimeObservationBindsTheExactRetryBodyAndRequiresAnEmptyAcknowledgment",
         "optionalRuntimeFailuresDoNotReplaceAuthorityAndReauthenticationIsStillRequired"}})
     assert runtime_required <= {(c.get("classname"),c.get("name")) for c in cases}, "Runtime wire/queue evidence missing"
+    assert {
+        ("io.syn443.identity.RuntimeObservationTest", "selectedRouteV2IsClosedAndOnlyItsCursorAndRetryFloorSurvive"),
+        ("io.syn443.identity.AuthProtocolTest", "runtimeV2RequiresExplicitAdmissionAndProofBindsItsActualBody"),
+        ("io.syn443.identity.AuthProtocolTest", "policyRequiresJoseAndActualSignatureDeviceAndLocalKeyAtConservativeTime"),
+    } <= {(c.get("classname"),c.get("name")) for c in cases}, "Negotiated runtime selector wire or control evidence missing"
     assert {
         ("io.syn443.identity.AuthProtocolTest","technicalTelemetryIsProofBoundAndDisabledEndpointDoesNotAcknowledge"),
         ("io.syn443.identity.AuthProtocolTest","telemetryRetryAdviceAcceptsOnlyOneBoundedDeltaOnPressureResponses"),
@@ -539,6 +545,17 @@ if mode == "identity":
 if mode == "policy":
     assert ("io.syn443.policy.MeasurementScopeGoInteropTest", "acceptsExactGoPublishedMeasurementScope") in identities, \
         "Missing actual Go-to-Kotlin published measurement-scope outcome"
+if mode == "identity":
+    assert ("io.syn443.identity.RuntimeSelectorGoInteropTest", "projectsGoIssuedSelectorAndEmitsTheActualKotlinRuntimeBody") in identities, \
+        "Missing actual Kotlin runtime selector interop outcome"
+    runtime_selector_conformance = json.loads((root / "core/identity/build/reports/runtime-selector-conformance.json").read_text(encoding="utf-8"))
+    assert runtime_selector_conformance == {
+        "schemaVersion": 1,
+        "controlPlaneSource": "2dc3dd7c4324c63eed0f453d9eff2c8bcedb0f7f",
+        "goTest": "TestRuntimeRouteSelectionInteropFixture",
+        "generate": "PASS",
+        "validate": "PASS",
+    }, "Missing exact Go runtime selector generation and validation outcomes"
 
 if mode == "emulator":
     assert ("io.syn443.android.AssignedPolicyRuntimeContinuityTest",
@@ -1222,6 +1239,12 @@ if mode == "emulator":
         ("io.syn443.android.VpnPrimaryActionTest", "foregroundStartDenialOnlyRequestsActionForItsCurrentGeneration"),
         ("io.syn443.android.LoginControllerTest", "firstServiceTunnelRechecksTheAcceptedPermitAndPreservesSystemIsolation"),
     } <= set(identities), "Missing explicit connection renewal outcomes"
+
+if mode == "emulator":
+    assert {
+        ("io.syn443.android.ManagedFailoverTest", "reportsMeasuredNativeSelectorMemberOnlyForCurrentFreshCompletedProof"),
+        ("io.syn443.android.ManagedFailoverTest", "selectorIndicesUseTheRedactedSignedOutboundOrderAndRejectAmbiguousProjection"),
+    } <= set(identities), "Missing verified selector observation outcomes"
 
 JOURNAL_REQUIRED = {
     "observability": {

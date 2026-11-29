@@ -1,6 +1,8 @@
 package io.syn443.android.vpn
 
 import io.syn443.identity.RuntimeObservation
+import io.syn443.identity.RuntimeSelectorProjection
+import io.syn443.policy.Policy
 import org.json.JSONObject
 
 internal object RuntimeObservationCapture {
@@ -17,5 +19,14 @@ internal object RuntimeObservationCapture {
             else->"unknown"
         }
         return RuntimeObservation.Report(1,1,build,phase,revision,known,active,network,time).also {it.validate()}
+    }
+
+    fun selectedRoute(
+        engine: String, selection: RouteSnapshot.MeasuredSelection, now: Long, sampledAtMs: Long,
+    ): RuntimeObservation.SelectedRoute? {
+        val age = now - selection.sampledElapsedMs
+        if (age !in 0L..RuntimeObservation.SELECTED_ROUTE_MAX_AGE_MS || sampledAtMs <= age ||
+            Policy.hash(engine) != selection.scope.config) return null
+        return RuntimeSelectorProjection.project(engine, selection.selector, selection.member, sampledAtMs - age)
     }
 }

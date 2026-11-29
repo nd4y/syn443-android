@@ -18,6 +18,29 @@ import java.util.Base64
 import java.util.Locale
 
 class AuthProtocolTest {
+    @Test fun runtimeV2RequiresExplicitAdmissionAndProofBindsItsActualBody() {
+        val f = Fixture()
+        val current = f.current()
+        val report = RuntimeObservation.Report(2, 17, 75, "online", 4, true, true, "wifi", now,
+            RuntimeObservation.SelectedRoute(3, 1, now - 10))
+        var dispatches = 0
+        f.handler = { method, url, headers, raw, _, limit ->
+            dispatches++
+            assertEquals("POST", method)
+            assertEquals(b.apiOrigin + RuntimeObservation.PATH, url)
+            assertEquals(1024, limit)
+            val sent = checkNotNull(raw)
+            assertArrayEquals(report.body(), sent)
+            val proof = Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+            assertEquals(Identity.hash(sent), proof.getValue("req_hash").jsonPrimitive.content)
+            json(204, text = "")
+        }
+        error(AuthFailure.INVALID_REPLY) { f.client.reportRuntime(report, current, IdentityScope()) }
+        assertEquals(0, dispatches)
+        assertEquals(AuthProtocol.RuntimeResult.ACKNOWLEDGED,
+            f.client.reportRuntime(report, current, IdentityScope(), allowSelectedRoute = true))
+        assertEquals(1, dispatches)
+    }
     @Test fun runtimeObservationBindsTheExactRetryBodyAndRequiresAnEmptyAcknowledgment() {
         val f=Fixture();val current=f.current();val report=RuntimeObservation.Report(1,17,75,"online",4,true,true,"wifi",now)
         var response=json(204,text="")
@@ -726,6 +749,26 @@ class AuthProtocolTest {
         val isolated=AuthProtocol(b.copy(roots=mutableRoots),key,IdentityExchange {m,u,h,body,scope,max->f.handler(m,u,h,body,scope,max)},{f.boot},{f.elapsed})
         mutableRoots.clear();assertEquals(valid,isolated.policy(f.current(),IdentityScope()).envelope)
         val original=f.handler
+        for ((capability, telemetry, allowed) in listOf(
+            Triple(listOf("2"), listOf("1"), true),
+            Triple(emptyList<String>(), listOf("1"), false),
+            Triple(listOf("2", "2"), listOf("1"), false),
+            Triple(listOf("2, 2"), listOf("1"), false),
+            Triple(listOf("3"), listOf("1"), false),
+            Triple(listOf("2"), emptyList<String>(), false),
+            Triple(listOf("2"), listOf("1", "1"), false),
+        )) {
+            f.handler={m,u,h,body,scope,max->
+                val reply = original(m,u,h,body,scope,max)
+                val headers = reply.headers.toMutableMap()
+                if (capability.isNotEmpty()) headers["x-syn443-runtime-observation"] = capability
+                if (telemetry.isNotEmpty()) headers["x-syn443-telemetry"] = telemetry
+                reply.copy(headers = headers)
+            }
+            val policy = f.client.policy(f.current(), IdentityScope())
+            assertEquals(valid, policy.envelope)
+            assertEquals(allowed, policy.runtimeObservationV2)
+        }
         for(wire in listOf(signed(thumb=Identity.random()),signed(device=Identity.random()),valid.dropLast(2)+"xx")) {
             f.handler={m,u,h,body,scope,max->original(m,u,h,body,scope,max).copy(body=wire.toByteArray())};error(AuthFailure.INVALID_REPLY) {f.client.policy(f.current(),IdentityScope())}
         }

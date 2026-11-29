@@ -1,6 +1,9 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package io.syn443.identity
 
 import io.syn443.policy.Canonical
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 
 /** Coarse client evidence, never a traffic attestation or an authority renewal. */
@@ -8,17 +11,28 @@ object RuntimeObservation {
     const val PATH = "/v1/device/runtime"
     const val MAX_BYTES = 1024
     private const val MAX_INTEGER = 9_007_199_254_740_991L
+    const val SELECTED_ROUTE_MAX_AGE_MS = 60_000L
+    @Serializable data class SelectedRoute(val selectorIndex: Int, val memberIndex: Int, val observedAtMs: Long) {
+        fun validate(sampledAtMs: Long) {
+            require(selectorIndex in 0..255 && memberIndex in 0..255 && selectorIndex != memberIndex)
+            require(observedAtMs in 1..sampledAtMs && sampledAtMs - observedAtMs <= SELECTED_ROUTE_MAX_AGE_MS)
+        }
+        override fun toString() = "RuntimeSelectedRoute([redacted])"
+    }
     @Serializable data class Report(val version:Int, val sequence:Long, val build:Int,
         val phase:String, val policyRevision:Long, val engineKnown:Boolean,
-        val engineActive:Boolean, val network:String, val sampledAtMs:Long) {
+        val engineActive:Boolean, val network:String, val sampledAtMs:Long,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val selectedRoute: SelectedRoute? = null) {
         fun validate() {
-            require(version==1 && sequence in 1..MAX_INTEGER && build in 1..2_100_000_000)
+            require((version == 1 && selectedRoute == null || version == 2 && selectedRoute != null && phase == "online") &&
+                sequence in 1..MAX_INTEGER && build in 1..2_100_000_000)
             require(policyRevision in 0..MAX_INTEGER && sampledAtMs in 1..MAX_INTEGER)
             require(engineKnown || !engineActive)
             require(phase in setOf("off","starting","online","recovering","no_network","blocked","unknown"))
             require(phase!="online" || engineKnown && engineActive && policyRevision>0)
             require(phase!="off" || engineKnown && !engineActive)
             require(network in setOf("none","wifi","cellular","unknown"))
+            selectedRoute?.validate(sampledAtMs)
         }
         fun body():ByteArray {
             validate()
@@ -55,12 +69,13 @@ object RuntimeObservation {
             validate();require(current==scope && lowerMs in 1..MAX_INTEGER)
             return lowerMs>=notBeforeMs
         }
-        /** Persist before dispatch. Use upper-at-attempt and lower-at-retry so
-         * neither clock uncertainty nor a new controller/boot buys radio work. */
+        /** Persist before dispatch. The selected route stays in this live attempt,
+         * while the cursor and retry floor survive consent loss or process death. */
         fun attempted(current:String,sent:Report,time:TimeWindow,intervalMs:Long):Snapshot {
             validate();require(pending==sent && ready(current,time.lowerMs))
             require(intervalMs==60_000L || intervalMs==300_000L)
-            return deferred(current,time,intervalMs)
+            val reserved = deferred(current,time,intervalMs)
+            return if (sent.version == 2) reserved.discard(current) else reserved
         }
         fun deferred(current:String,time:TimeWindow,delayMs:Long):Snapshot {
             validate();require(current==scope);sampleTime(time)

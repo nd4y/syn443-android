@@ -3,6 +3,7 @@ package io.syn443.android
 import android.os.SystemClock
 import io.syn443.android.vpn.EngineConfig
 import io.syn443.android.vpn.RouteSnapshot
+import io.syn443.android.vpn.RuntimeObservationCapture
 import io.syn443.decision.FailoverAlgorithm
 import io.syn443.policy.Policy
 import io.syn443.recovery.RouteScope
@@ -23,6 +24,83 @@ class ManagedFailoverTest {
         {"outbound":"reserve","required":false,"checks":[{"method":"tcp","target":"home.example.invalid:22"}]}],
       "route_failover":{"selector":"internal","network_mode":"wifi","intent":"INTERNAL","members":["primary","reserve"]}
     }"""
+
+    @Test fun reportsMeasuredNativeSelectorMemberOnlyForCurrentFreshCompletedProof() {
+        val engine = JSONObject(config)
+        val checks = engine.getJSONArray("route_checks")
+        for (i in 0 until checks.length()) {
+            checks.getJSONObject(i).getJSONArray("checks").getJSONObject(0)
+                .put("method", "https_204").put("target", "https://home.example.invalid/generate_204")
+        }
+        val raw = engine.toString()
+        EngineConfig.validate(raw)
+        val scope = RouteScope(10, 20, 30, "synthetic-selector-transport", Policy.hash(raw))
+        RouteSnapshot.configure(raw, scope.config)
+        RouteSnapshot.owner(scope)
+        try {
+            val request = JSONObject(checkNotNull(RouteSnapshot.request(scope, force = true)))
+            val sampled = SystemClock.elapsedRealtime()
+            val results = request.getJSONArray("routes")
+            val group = (0 until results.length()).map { results.getJSONObject(it) }
+                .single { it.getString("outbound") == "internal" }.getString("id")
+            val primary = (0 until results.length()).map { results.getJSONObject(it) }
+                .single { it.getString("outbound") == "primary" }.getString("id")
+            fun native(running: Boolean, path: List<String>) = JSONObject()
+                .put("request", request.getString("request")).put("running", running)
+                .put("results", JSONArray().put(JSONObject().put("id", group).put("complete", true).put("ok", true)
+                    .put("code", "ok").put("elapsedMs", 15).put("sampledElapsedMs", sampled).put("path", JSONArray(path))))
+                .toString()
+            assertNull(RouteSnapshot.measuredSelection(scope, sampled))
+            assertTrue(RouteSnapshot.update(scope, native(true, listOf(group, primary))))
+            assertNull(RouteSnapshot.measuredSelection(scope, sampled))
+            assertTrue(RouteSnapshot.update(scope, native(false, listOf(group, primary))))
+            val proof = checkNotNull(RouteSnapshot.measuredSelection(scope, sampled))
+            val projected = checkNotNull(RuntimeObservationCapture.selectedRoute(raw, proof, sampled + 1, 1_800_000_000_000))
+            assertEquals("internal", proof.selector)
+            assertEquals("primary", proof.member)
+            assertEquals(2, projected.selectorIndex)
+            assertEquals(0, projected.memberIndex)
+            assertEquals(1_799_999_999_999L, projected.observedAtMs)
+            for (stale in listOf(
+                scope.copy(intent = 11), scope.copy(network = 21), scope.copy(activation = 31),
+                scope.copy(engine = "other-engine"), scope.copy(config = Policy.hash(config)),
+            )) assertNull(RouteSnapshot.measuredSelection(stale, sampled))
+            assertNull(RouteSnapshot.measuredSelection(scope, sampled - 1))
+            assertNull(RouteSnapshot.measuredSelection(scope, sampled + 60_001))
+            RouteSnapshot.cancelled()
+            assertNull(RouteSnapshot.measuredSelection(scope, sampled))
+        } finally {
+            RouteSnapshot.owner(null)
+            RouteSnapshot.configure(null, "")
+        }
+    }
+
+    @Test fun selectorIndicesUseTheRedactedSignedOutboundOrderAndRejectAmbiguousProjection() {
+        val filtered = """{"outbounds":[
+          {"type":"unknown-node","tag":"unsupported"},
+          {"type":"http","tag":"tag.ineligible"},
+          {"type":"socks","tag":"member"},
+          {"type":"selector","tag":"group","outbounds":["member"]},
+          {"type":"direct","tag":"direct"}
+        ]}"""
+        val proof = RouteSnapshot.MeasuredSelection(RouteScope(1, 2, 3, "engine", Policy.hash(filtered)),
+            "group", "member", 1000, "synthetic-receipt")
+        val result = checkNotNull(RuntimeObservationCapture.selectedRoute(filtered, proof, 1000, 1_800_000_000_000))
+        assertEquals(1, result.selectorIndex)
+        assertEquals(0, result.memberIndex)
+        for (ambiguous in listOf(
+            filtered.replace("\"tag\":\"group\"", "\"tag\":\"group\",\"Tag\":\"other\""),
+            filtered.replace("\"tag\":\"group\"", "\"tag\":\"group\",\"tag\":\"group\""),
+            filtered.replace("\"tag\":\"direct\"", "\"tag\":\"member\""),
+            filtered.replace("[\"member\"]", "[\"direct\"]"),
+            filtered.replace("\"type\":\"selector\"", "\"type\":\"urltest\""),
+        )) {
+            val currentScope = proof.copy(scope = proof.scope.copy(config = Policy.hash(ambiguous)))
+            assertNull(RuntimeObservationCapture.selectedRoute(ambiguous, currentScope, 1000, 1_800_000_000_000))
+        }
+        assertNull(RuntimeObservationCapture.selectedRoute(filtered, proof.copy(scope = proof.scope.copy(config = "")),
+            1000, 1_800_000_000_000))
+    }
 
     @Test fun twoSameScopeBatchesSelectOnlyTheVerifiedConcreteReserve() =
         assertSelection(FailoverAlgorithm.BASELINE)

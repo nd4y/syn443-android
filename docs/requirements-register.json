@@ -1832,10 +1832,11 @@
       "status": "partial",
       "evidence": [
         "docs/technical-telemetry.md",
-        "docs/device-runtime-observations.md"
+        "docs/device-runtime-observations.md",
+        "docs/device-runtime-observations.md#measured-selector-member"
       ],
-      "implementationScope": "Typed event envelope carries ID, UTC/monotonic time, build, session and epoch.",
-      "remainingScope": "Full build/core/algorithm/policy/cohort/decision metadata and clock-skew analysis."
+      "implementationScope": "Typed event envelope carries ID, UTC/monotonic time, build, session and epoch. A negotiated protocol can report one fresh native measured selector member as redacted indices under active consent and current signed policy.",
+      "remainingScope": "Combined server, client, and physical verification of the selector report, plus full build/core/algorithm/policy/cohort/decision metadata and clock-skew analysis."
     },
     {
       "id": "TEL-03",
