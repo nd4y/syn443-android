@@ -327,6 +327,14 @@ class TunnelService : VpnService() {
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
 
+    internal fun measuredSelection(generation: Long, networkEpoch: Long, activation: Long, config: String,
+        handle: Long, now: Long): RouteSnapshot.MeasuredSelection? {
+        val session = token ?: return null
+        if (!ownsReadyEngine(generation) || epoch != networkEpoch || runningConfigHash != config ||
+            network?.networkHandle != handle || pendingReadyNetwork != null || !failoverWifi()) return null
+        return RouteSnapshot.measuredSelection(RouteScope(generation, networkEpoch, activation, session, config), now)
+    }
+
     @Volatile private var selectedLinkReport: PhysicalLinkReport? = null
     internal fun physicalLinkReport(generation: Long, networkEpoch: Long) =
         if (ownsReadyEngine(generation)) selectedLinkReport?.forStatus(networkEpoch)?.also { link ->
@@ -369,7 +377,7 @@ class TunnelService : VpnService() {
         var nextDelayMs = 1_000L
         var fixtureLookupFailed = false
     }
-    private var pendingReadyNetwork: ReadyNetworkUpdate? = null
+    @Volatile private var pendingReadyNetwork: ReadyNetworkUpdate? = null
     private var deliveredReadyNetworkEpoch = -1L
     private val physicalPathContinuity=PhysicalPathContinuity()
 

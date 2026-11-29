@@ -46,7 +46,8 @@ data class OverlayDeliveryReply(val envelope:String?,val consumed:Boolean,val ti
     override fun toString()="OverlayDeliveryReply([redacted])"
 }
 data class PolicyReply(val envelope:String,val time:TrustedTime,val deviceSourceFetch:Boolean=false,val deviceSourceValidators:Boolean=false,
-    val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null) {
+    val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null,
+    val runtimeObservationV2:Boolean=false) {
     override fun toString()="PolicyReply([redacted])"
 }
 
@@ -301,7 +302,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val measurementScope=if(acceptMeasurementScope)runCatching {
             result.reply.single("x-syn443-measurement-scope")?.let { VerifiedMeasurementScope.verify(it,policy,bootstrap.roots) }
         }.getOrNull() else null
-        PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope)
+        val runtimeV2 = telemetry && runCatching { result.reply.single("x-syn443-runtime-observation") == "2" }.getOrDefault(false)
+        PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope,runtimeV2)
     }
     fun controlPanelUntilElapsed(current:SessionReply,scope:IdentityScope):Long=checked {
         bound(current)
@@ -366,7 +368,9 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         }finally {body.fill(0)}
     }
     enum class RuntimeResult { ACKNOWLEDGED, UNSUPPORTED, CONFLICT, THROTTLED }
-    fun reportRuntime(report:RuntimeObservation.Report,current:SessionReply,scope:IdentityScope):RuntimeResult=checked {
+    fun reportRuntime(report:RuntimeObservation.Report,current:SessionReply,scope:IdentityScope,
+        allowSelectedRoute: Boolean = false):RuntimeResult=checked {
+        require(report.version == 1 || allowSelectedRoute)
         bound(current)
         require(current.time.window(boot(),elapsed()).upperMs<current.session.accessUntilMs)
         val body=report.body()

@@ -6,6 +6,16 @@ useDefault = true
 id = "generic-api-key"
 
 [[rules.allowlists]]
+description = "Recomputed SHA-256 of the public runtime selector observation API contracts"
+condition = "AND"
+paths = ['''^contracts/lock\.json$''']
+regexTarget = "line"
+regexes = [
+  '''^\s*"enrollment-openapi\.json": "6a4adb2a23879b3a7d6ef6206217d4b3a316c532849a4b4a100982a1d7e33dba",?\s*$''',
+  '''^\s*"control-openapi\.json": "640844ac3df0c3408158496aaf47f20fea6321b55504349e23ba349a2f295442",?\s*$''',
+]
+
+[[rules.allowlists]]
 description = "Recomputed SHA-256 of the public opt-in measurement-scope enrollment contract"
 condition = "AND"
 paths = ['''^contracts/lock\.json$''']
