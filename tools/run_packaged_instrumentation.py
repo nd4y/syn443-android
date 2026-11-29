@@ -188,7 +188,18 @@ def main():
             or not re.fullmatch(rb'emulator-[0-9]+', subprocess.check_output([*adb, 'get-serialno']).strip())
             or subprocess.check_output([*adb, 'emu', 'avd', 'name']).splitlines() != [b'syn443-ci', b'OK']):
         raise ValueError('The test runner requires the disposable CI emulator')
-    command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
+    expected = {
+        ('io.syn443.android.LoginControllerTest', 'explicitConnectWaitsForTheCurrentCommittedPermitAndCompletesOnce'),
+        ('io.syn443.android.LoginControllerTest', 'cancelledConnectRejectsAResultThatArrivesFromAnAlreadyRunningRenewal'),
+        ('io.syn443.android.LoginControllerTest', 'waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial'),
+        ('io.syn443.android.LoginControllerTest', 'waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists'),
+        ('io.syn443.android.VpnPrimaryActionTest', 'waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff'),
+        ('io.syn443.android.VpnPrimaryActionTest', 'staleConsentResultCannotLaunchAfterStopOrReplacementIntent'),
+        ('io.syn443.android.VpnPrimaryActionTest', 'foregroundStartDenialOnlyRequestsActionForItsCurrentGeneration'),
+        ('io.syn443.android.LoginControllerTest', 'firstServiceTunnelRechecksTheAcceptedPermitAndPreservesSystemIsolation'),
+    }
+    selected = ','.join(f'{owner}#{method}' for owner, method in sorted(expected))
+    command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'class', selected, '-e', 'listener',
                'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
                'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
     try:
@@ -203,6 +214,10 @@ def main():
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
     if any(suite.find('.//' + tag) is not None for tag in ('failure', 'error', 'skipped')):
         raise SystemExit('Packaged instrumentation had unsuccessful tests')
+    cases = [(case.get('classname'), case.get('name')) for case in suite.iter('testcase')]
+    if len(cases) != len(expected) or set(cases) != expected:
+        raise SystemExit('Missing or duplicate explicit-connect probe results')
+    print(f'{len(expected)} explicit-connect test outcomes passed')
 
 
 if __name__ == '__main__':
