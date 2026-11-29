@@ -7,6 +7,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.syn443.android.vpn.DeviceKey
 import io.syn443.android.vpn.BootstrapTrustStore
+import io.syn443.android.vpn.InternetCheckDecision
+import io.syn443.android.vpn.InternetCheckReview
 import io.syn443.android.vpn.LoginController
 import io.syn443.android.vpn.admitDeferredFirstTunnel
 import io.syn443.android.vpn.assignmentRefreshDue
@@ -15,12 +17,24 @@ import io.syn443.android.vpn.LoginJournal
 import io.syn443.android.vpn.LoginStorageException
 import io.syn443.android.vpn.ManagedOverlayStorage
 import io.syn443.android.vpn.OverlayVault
+import io.syn443.android.vpn.PolicyCheckSnapshot
+import io.syn443.android.vpn.RuntimePolicies
+import io.syn443.android.vpn.StateStore
+import io.syn443.android.vpn.internetDnsFailures
+import io.syn443.health.Batch
+import io.syn443.health.CheckObservation
+import io.syn443.health.DnsResult
+import io.syn443.health.Failure
+import io.syn443.health.Outcome
+import io.syn443.health.Stage
 import io.syn443.identity.*
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import io.syn443.policy.Payload
 import io.syn443.policy.Gate
 import io.syn443.policy.Check
+import io.syn443.recovery.Checkpoint
+import io.syn443.recovery.Recovery
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -45,6 +59,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -1525,12 +1540,161 @@ class LoginControllerTest {
         assertEquals(renewed.journal,f.journal.readAssignment(restored)!!.journal)
         assertEquals(config,f.controller.assignedRuntime.config(restored));assertTrue(f.controller.allowsConnect())
     }
+    @Test fun sameContentSignedRenewalInvalidatesOnlyObsoleteInternetCheckEvidence() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin()); f.idle()
+        val policies = RuntimePolicies(context) { f.controller }
+        val prepared = policies.read()
+        val hash = checkNotNull(policies.allowed(prepared.journal.candidate, prepared)).payload.contentHash
+        assertNull(policies.internetCheckAuthority(hash))
+        assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(), listOf(false))); f.idle()
+        assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(), listOf(true), true)); f.idle()
+        val before = checkNotNull(policies.internetCheckAuthority(hash))
+        val beforePublication = policies.reviewInternetCheck(before, hash)
+        assertEquals(InternetCheckReview.CURRENT, beforePublication.verdict)
+        assertTrue(beforePublication.isCurrent())
+        val diagnostics = PolicyCheckSnapshot { 100L }
+        val failedCheck = Batch(listOf(Outcome.FAIL), listOf(CheckObservation(Outcome.FAIL, Failure.DNS, Stage.RESOLVE, DnsResult.NXDOMAIN)))
+        val passedCheck = Batch(listOf(Outcome.PASS), listOf(CheckObservation(Outcome.PASS)))
+        var checkpoint = Checkpoint(desiredOn = true, generation = 3)
+        var phase = "Connecting"
+        val owner = StateStore.get(context)
+        fun consume(decision: InternetCheckDecision, batch: Batch) = owner.serialized {
+            decision.applyIfCurrent(owner) {
+                diagnostics.record(batch, 3, 5, before.activation, decision::isCurrent)
+                if (batch.values().all { it }) {
+                    checkpoint = Recovery.stable(checkpoint, 30_000, 3)
+                    phase = "Online"
+                } else {
+                    checkpoint = Recovery.failed(checkpoint, 100_000, 0.5)
+                    phase = "Recovering"
+                }
+            }
+        }
+        assertTrue(consume(beforePublication, failedCheck))
+        assertEquals(1, internetDnsFailures(diagnostics.read(3, 5, before.activation, true)).size)
+        val afterCurrentFailure = checkpoint
+
+        f.server.policyRevision = 2
+        f.controller.retry(f.journal.snapshot().generation); f.idle()
+        val renewed = checkNotNull(policies.internetCheckAuthority(hash))
+        assertEquals(before.activation, renewed.activation)
+        assertEquals(before.checks, renewed.checks)
+        assertNotEquals(before, renewed)
+        assertFalse(beforePublication.isCurrent())
+        assertFalse(consume(beforePublication, passedCheck))
+        assertFalse(consume(beforePublication, failedCheck))
+        assertEquals("Recovering", phase)
+        assertEquals(afterCurrentFailure, checkpoint)
+        assertFalse(diagnostics.read(3, 5, renewed.activation, true).getBoolean("current"))
+        assertTrue(internetDnsFailures(diagnostics.read(3, 5, renewed.activation, true)).isEmpty())
+        assertEquals(InternetCheckReview.OBSOLETE, policies.reviewInternetCheck(before, hash).verdict)
+        val renewedPublication = policies.reviewInternetCheck(renewed, hash)
+        assertTrue(renewedPublication.isCurrent())
+        assertTrue(consume(renewedPublication, passedCheck))
+        assertEquals("Online", phase)
+        assertEquals(0, checkpoint.attempt)
+        assertTrue(diagnostics.read(3, 5, renewed.activation, true).getBoolean("current"))
+        assertFalse(diagnostics.read(3, 5, renewed.activation + 1, true).getBoolean("current"))
+
+        assertNull(policies.internetCheckAuthority("foreign"))
+        assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(renewed, "foreign").verdict)
+        f.server.policyStatus = 403
+        f.controller.retry(f.journal.snapshot().generation); f.idle()
+        assertEquals(LoginPhase.NEEDS_REAUTH, f.journal.snapshot().phase)
+        assertNull(policies.internetCheckAuthority(hash))
+        assertFalse(renewedPublication.isCurrent())
+        assertFalse(consume(renewedPublication, failedCheck))
+        assertEquals(0, checkpoint.attempt)
+        assertFalse(diagnostics.read(3, 5, renewed.activation, true).getBoolean("current"))
+        assertTrue(internetDnsFailures(diagnostics.read(3, 5, renewed.activation, true)).isEmpty())
+        assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(renewed, hash).verdict)
+        f.controller.cancel(); f.idle()
+        assertEquals(LoginPhase.SIGNED_OUT, f.journal.snapshot().phase)
+        assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(renewed, hash).verdict)
+    }
+
+    @Test fun enrolledInternetSettlementOrdersRuntimeRevocationAndRejectsLateEffects() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin()); f.idle()
+        assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(), listOf(false))); f.idle()
+        assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(), listOf(true), true)); f.idle()
+        val policies = RuntimePolicies(context) { f.controller }
+        val hash = Policy.hash(f.controller.assignedRuntime.config(f.journal.snapshot()))
+        val authority = checkNotNull(policies.internetCheckAuthority(hash))
+        val decision = policies.reviewInternetCheck(authority, hash)
+        val owner = StateStore.get(context)
+        assertThrows(IllegalStateException::class.java) { decision.applyIfCurrent(owner) { fail("Missing VPN owner lock") } }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val failures = AtomicReference<Throwable?>()
+        val effects = AtomicLong()
+        val consume = Thread {
+            runCatching {
+                owner.serialized {
+                    assertTrue(decision.applyIfCurrent(owner) {
+                        entered.countDown()
+                        assertTrue(release.await(10, TimeUnit.SECONDS))
+                        assertTrue(decision.isCurrent())
+                        effects.incrementAndGet()
+                    })
+                }
+            }.onFailure { failures.compareAndSet(null, it) }
+        }.apply { isDaemon = true }
+        val revoke = Thread { f.controller.assignedRuntime.clear() }.apply { isDaemon = true }
+        try {
+            consume.start()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            revoke.start()
+            until { revoke.state == Thread.State.BLOCKED || !revoke.isAlive }
+            assertEquals(Thread.State.BLOCKED, revoke.state)
+            assertTrue(decision.isCurrent()) // Lock-free diagnostic readback still completes.
+        } finally {
+            release.countDown()
+            consume.join(5_000)
+            revoke.join(5_000)
+        }
+        assertFalse(consume.isAlive)
+        assertFalse(revoke.isAlive)
+        assertNull(failures.get())
+        assertEquals(1L, effects.get())
+        assertFalse(decision.isCurrent())
+        assertFalse(owner.serialized { decision.applyIfCurrent(owner) { effects.incrementAndGet() } })
+        assertEquals(1L, effects.get())
+        assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(authority, hash).verdict)
+    }
+
+    @Test fun internetCheckRequiresAnUnexpiredApplyingPermitEvenWithAValidSignedCandidate() {
+        val clock = AtomicLong(-1)
+        fixture(monotonicMillis = { clock.get().takeIf { it >= 0 } ?: SystemClock.elapsedRealtime() }) { f ->
+            f.server.policyReady = true
+            f.controller.callback(f.begin()); f.idle()
+            val policies = RuntimePolicies(context) { f.controller }
+            val prepared = policies.read()
+            val hash = checkNotNull(policies.allowed(prepared.journal.candidate, prepared)).payload.contentHash
+            assertNull(policies.internetCheckAuthority(hash))
+            assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(), listOf(false))); f.idle()
+            val applying = policies.read()
+            val admitted = checkNotNull(policies.internetCheckAuthority(hash))
+            val beforePublication = policies.reviewInternetCheck(admitted, hash)
+            assertTrue(beforePublication.isCurrent())
+            clock.set(applying.applyDeadlineElapsed)
+            assertNotNull(policies.allowed(applying.journal.candidate, applying))
+            assertNull(policies.internetCheckAuthority(hash))
+            assertFalse(beforePublication.isCurrent())
+            assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(admitted, hash).verdict)
+        }
+    }
+
     @Test fun assignedFailedReplacementRollsBackAndRejectsStaleActivationResults() = fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val first=f.controller.assignmentTicket()
         assertTrue(f.controller.beginAssignment(first,listOf(false)));f.idle()
         assertTrue(f.controller.finishAssignment(first,listOf(true),true));f.idle()
         val config=f.controller.assignedRuntime.config(f.journal.snapshot())
+        val policies = RuntimePolicies(context) { f.controller }
+        val hash = Policy.hash(config)
+        val oldHealth = checkNotNull(policies.internetCheckAuthority(hash))
         f.server.policyRevision=2;f.server.engineTag="replacement"
         f.controller.retry(f.journal.snapshot().generation);f.idle();val second=f.controller.assignmentTicket()
         assertNotEquals(first,second)
@@ -1539,6 +1703,8 @@ class LoginControllerTest {
         assertEquals(config,f.controller.assignedRuntime.config(f.journal.snapshot()))
         assertTrue(f.controller.beginAssignment(second,listOf(true)));f.idle()
         assertNotEquals(config,f.controller.assignedRuntime.config(f.journal.snapshot()))
+        assertNull(policies.internetCheckAuthority(hash))
+        assertEquals(InternetCheckReview.SUPERSEDED_ACTIVATION, policies.reviewInternetCheck(oldHealth, hash).verdict)
         assertTrue(f.controller.finishAssignment(second,listOf(false),true));f.idle()
         val failed=f.journal.readAssignment(f.journal.snapshot())!!
         assertEquals("rolled_back",failed.journal.phase);assertEquals(listOf(2L),failed.journal.failedRevisions)

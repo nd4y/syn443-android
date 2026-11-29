@@ -5,13 +5,55 @@ import io.syn443.android.support.EffectiveConfig
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import io.syn443.identity.LoginIntent
+import io.syn443.identity.LoginPhase
+import io.syn443.policy.Check
 import io.syn443.policy.Journal
+import io.syn443.policy.Policy
 import io.syn443.policy.Verified
 import org.json.JSONObject
 
 /** Both public coordinates come from the same still-authorized committed envelope. */
 internal fun Verified?.lastGoodPair(): JSONObject? = this?.payload?.takeIf { it.operation == "configure" }?.let {
     JSONObject().put("configRevision", it.revision).put("algorithmRevision", it.algorithmRevision)
+}
+
+internal data class InternetCheckAuthority(
+    val activation: Long,
+    val checks: List<Check>,
+    private val runningHash: String,
+    private val ticket: AssignedPolicyRuntime.Ticket?,
+    private val policyRevision: Long?,
+    private val signedOutGeneration: Long? = null,
+) {
+    val enrolled get() = ticket != null
+    override fun toString() = "InternetCheckAuthority([redacted])"
+}
+
+internal data class InternetCheckPolicyRead(
+    val activation: Long?,
+    val authority: InternetCheckAuthority?,
+    val policyPhase: String = "blocked",
+    val settlementLock: Any? = null,
+    val stillAuthorized: () -> Boolean = { true },
+)
+internal enum class InternetCheckReview { CURRENT, OBSOLETE, SUPERSEDED_ACTIVATION, DENIED }
+
+internal class InternetCheckDecision(val verdict: InternetCheckReview, val policyPhase: String = "blocked",
+    private val settlementLock: Any? = null, private val stillAuthorized: () -> Boolean = { false }) {
+    fun isCurrent(): Boolean = verdict == InternetCheckReview.CURRENT && stillAuthorized()
+
+    /** Settle only in the already-owned VPN store. The callback performs local writes and must avoid policy reads. */
+    fun applyIfCurrent(owner: StateStore, apply: () -> Unit): Boolean {
+        check(Thread.holdsLock(owner))
+        return if (settlementLock == null) applyCurrent(apply) else synchronized(settlementLock) { applyCurrent(apply) }
+    }
+
+    private fun applyCurrent(apply: () -> Unit): Boolean {
+        if (!isCurrent()) return false
+        apply()
+        return true
+    }
 }
 
 /** The legacy operator journal and enrolled journal are exclusive authorities, never mirrors. */
@@ -42,15 +84,58 @@ internal class RuntimePolicies(private val context:Context,
     }
 
     fun config(original:()->String?):String? = if(login.ownsPolicy())login.assignedRead {login.assignedRuntime.config(it)} else legacy.config(original())
-    fun internetChecks(hash:String,synthetic:Boolean=false):List<io.syn443.policy.Check> {
-        val d=read()
-        // Only the legacy operator path may measure an unsigned first baseline.
-        val baseline=!d.enrolled && d.journal.phase=="prepared" && d.journal.active==null
-        // Release retains the old envelope for revision history but drops its binding.
-        if(!d.managed || baseline)return io.syn443.policy.Policy.internetChecks(false,null,hash,synthetic)
-        val raw=if(d.journal.phase=="applying")d.journal.candidate else d.journal.active
-        return io.syn443.policy.Policy.internetChecks(true,allowed(raw,d),hash,synthetic)
+    private fun readInternetCheckPolicy(hash: String, synthetic: Boolean, enrolledOnly: Boolean): InternetCheckPolicyRead {
+        val controller = login
+        val boot = runCatching { controller.assignedRuntime.readBootForInternetCheck() }.getOrDefault(-1)
+        var signedOut: LoginIntent? = null
+        val account = controller.assignedRead { session ->
+            when {
+                session.phase != LoginPhase.SIGNED_OUT -> controller.assignedRuntime.internetCheckPolicy(session, hash, boot)
+                // An already enrolled probe cannot cross into the fallback authority on logout.
+                enrolledOnly -> InternetCheckPolicyRead(null, null)
+                else -> {
+                    signedOut = session
+                    null
+                }
+            }
+        }
+        if (account != null) return account
+
+        // Read legacy storage without the account command lock. Reject the
+        // selection if the signed-out session changed while it was being read.
+        val d = legacy.read()
+        val baseline = d.journal.phase == "prepared" && d.journal.active == null
+        val signed = d.binding != null && !baseline
+        val raw = if (d.journal.phase == "applying") d.journal.candidate else d.journal.active
+        val activation = d.journal.activationGeneration
+        val authority = runCatching {
+            val verified = if (signed) legacy.allowed(raw, d) else null
+            InternetCheckAuthority(activation, Policy.internetChecks(signed, verified, hash, synthetic), hash,
+                null, verified?.payload?.revision, checkNotNull(signedOut).generation)
+        }.getOrNull()
+        return controller.assignedRead { session ->
+            if (session == signedOut) InternetCheckPolicyRead(activation, authority, d.journal.phase) else InternetCheckPolicyRead(null, null)
+        }
     }
+    fun internetCheckAuthority(hash: String, synthetic: Boolean = false): InternetCheckAuthority? =
+        runCatching { readInternetCheckPolicy(hash, synthetic, enrolledOnly = false).authority }.getOrNull()
+
+    fun internetChecks(hash: String, synthetic: Boolean = false): List<Check> =
+        checkNotNull(internetCheckAuthority(hash, synthetic)).checks
+
+    /** Return the authorization decision before the caller takes any VPN state lock. */
+    fun reviewInternetCheck(expected: InternetCheckAuthority, hash: String, synthetic: Boolean = false): InternetCheckDecision = runCatching {
+        val (activation, current, policyPhase, settlementLock, stillAuthorized) =
+            readInternetCheckPolicy(hash, synthetic, enrolledOnly = expected.enrolled)
+        val verdict = when {
+            activation != null && activation != expected.activation -> InternetCheckReview.SUPERSEDED_ACTIVATION
+            current == null -> InternetCheckReview.DENIED
+            current != expected -> InternetCheckReview.OBSOLETE
+            else -> InternetCheckReview.CURRENT
+        }
+        InternetCheckDecision(verdict, policyPhase, settlementLock, stillAuthorized)
+    }.getOrElse { InternetCheckDecision(InternetCheckReview.DENIED) }
+
     fun leaseDeadline(hash:String):Long = if(login.ownsPolicy())login.assignedRead {login.assignedRuntime.leaseDeadline(it,hash)} else legacy.leaseDeadline(hash)
     fun render(raw: String?, root: java.io.File, observe: (EffectiveConfig) -> Unit): String =
         if (login.ownsPolicy()) login.renderAssigned(checkNotNull(raw), root, observe) else EngineConfig.renderObserved(raw, root, observe)

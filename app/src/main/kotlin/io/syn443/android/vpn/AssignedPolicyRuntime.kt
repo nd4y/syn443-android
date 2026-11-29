@@ -69,10 +69,13 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val failoverMeasurements: FailoverMeasurementBinding? = null,
         val measurementScopes: Map<String, VerifiedMeasurementScope> = emptyMap(),
         val measurementContinuity: MeasurementContinuity = MeasurementContinuity()) {
+        val internetCheckIdentity = Any()
         override fun toString()="AssignedPolicyView([redacted])"
     }
     @Volatile private var value:Prepared?=null
-    fun clear() {
+    // The innermost lock for a view replacement or an already VPN-fenced health settlement.
+    private val internetSettlement = Any()
+    fun clear() = synchronized(internetSettlement) {
         value?.measurementContinuity?.invalidate()
         value=null
     }
@@ -147,7 +150,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
             failoverMeasurements,scopes,continuity)
     }
     /** Caller must hold its current-generation fence; preparation never holds that lock. */
-    fun publish(prepared:Prepared) {
+    fun publish(prepared:Prepared) = synchronized(internetSettlement) {
         value?.measurementContinuity?.takeUnless { it === prepared.measurementContinuity }?.invalidate()
         value=prepared
     }
@@ -165,6 +168,32 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     fun ticket(login:LoginIntent):Ticket {
         val view=current(login)
         return Ticket(login.generation,login.policyHash,view.state.journal.activationGeneration,login.reauthRevision)
+    }
+    fun readBootForInternetCheck(): Int = boot()
+
+    /** Read the worker-verified configuration, its run permit and its ticket from one view under assignedRead. */
+    fun internetCheckPolicy(login: LoginIntent, hash: String, currentBoot: Int): InternetCheckPolicyRead {
+        val view = current(login)
+        val activation = view.state.journal.activationGeneration
+        val admittedAt = elapsed()
+        val permit = view.permit ?: return InternetCheckPolicyRead(activation, null)
+        val verified = runCatching { permit.authorized(login, view.state, currentBoot, admittedAt) }.getOrNull()
+            ?: return InternetCheckPolicyRead(activation, null)
+        val checks = runCatching { Policy.internetChecks(true, verified, hash) }.getOrNull()
+            ?: return InternetCheckPolicyRead(activation, null)
+        if (!usable(verified)) return InternetCheckPolicyRead(activation, null)
+        val ticket = Ticket(login.generation, login.policyHash, activation, login.reauthRevision)
+        val authority = InternetCheckAuthority(activation, checks, hash, ticket, verified.payload.revision)
+        // The current process cannot survive reboot. Only volatile views,
+        // overlay admission and elapsed time are touched at publication/readback.
+        // Retain only the view identity and timing coordinates in diagnostics.
+        val viewIdentity = view.internetCheckIdentity
+        val deadline = permit.deadlineElapsed
+        val overlayRequired = "overlay.credentials.v1" in verified.payload.requiredCapabilities
+        return InternetCheckPolicyRead(activation, authority, view.state.journal.phase, internetSettlement) {
+            value?.internetCheckIdentity === viewIdentity && elapsed() in admittedAt until deadline &&
+                (!overlayRequired || overlay(hash)?.authorized() == true)
+        }
     }
     fun contains(login:LoginIntent,state:AssignmentState):Boolean = runCatching {current(login).state==state}.getOrDefault(false)
     fun read(login:LoginIntent):Prepared = current(login)
