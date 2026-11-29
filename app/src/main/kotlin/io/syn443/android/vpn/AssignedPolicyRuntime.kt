@@ -19,9 +19,13 @@ internal fun assignmentRefreshDue(sinceLastMs:Long,untilSignedDeadlineMs:Long?,f
 
 /** An already accepted policy can lose its permit while the VPN is off. */
 internal fun needsForegroundRenewal(phase:String,reason:String,assignment:JSONObject?):Boolean =
-    phase=="POLICY_CACHED" && policyRenewalRetryable(reason) &&
+    (phase=="POLICY_CACHED" || phase=="REFRESHING") && policyRenewalRetryable(reason) &&
         assignment!=null && assignment.optString("phase") in setOf("committed","rolled_back","degraded") &&
         assignment.opt("runtimeAuthorized")==false && assignment.opt("candidateValidated")==false
+
+/** Only a refresh of an already assigned session owns the cached policy. */
+internal fun LoginIntent.hasCachedPolicyPhase(): Boolean =
+    phase == LoginPhase.POLICY_CACHED || phase == LoginPhase.REFRESHING && refreshReturnPhase == LoginPhase.POLICY_CACHED
 
 internal fun policyRenewalRetryable(reason: String): Boolean =
     reason in setOf("", "TRANSPORT", "THROTTLED", "UNAVAILABLE", "PENDING")
@@ -153,7 +157,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
 
     private fun current(login:LoginIntent):Prepared {
         LoginRecovery.validate(login)
-        require(login.phase==LoginPhase.POLICY_CACHED || login.phase==LoginPhase.REFRESHING && login.refreshReturnPhase==LoginPhase.POLICY_CACHED)
+        require(login.hasCachedPolicyPhase())
         val view=checkNotNull(value)
         require(sameIdentity(login, view.login) && login.policyHash==view.login.policyHash)
         return view

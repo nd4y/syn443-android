@@ -522,6 +522,13 @@ polling and that the VPN remains off. Foreground retries share the existing
 provisioning budget and backoff. A manual refresh is available on the same
 screen while a cached policy has no usable permit.
 
+The explicit Connect tests also cover a device session refresh already in
+progress and recovery after a lost refresh response. They hold the actual
+session request, check that repeated taps keep one intent, and verify that the
+ordinary retry replays the same request under the original device key. The VPN
+stays off until a current signed permit is ready. Cancellation, initial device
+provisioning, and a denied refresh each prevent the held request from starting VPN.
+
 ## Known-policy startup on Wi-Fi
 
 The normal enrolled emulator suite measures three starts for each Android API in the

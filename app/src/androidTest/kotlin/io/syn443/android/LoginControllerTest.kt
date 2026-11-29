@@ -138,6 +138,8 @@ class LoginControllerTest {
         @Volatile var policyDelay: Pair<CountDownLatch, CountDownLatch>? = null
         @Volatile var shortAccess=false
         @Volatile var dropRefresh=false
+        @Volatile var refreshStatus=200
+        @Volatile var refreshDelay: Pair<CountDownLatch, CountDownLatch>? = null
         @Volatile var subject="synthetic-owner"
         @Volatile var replaceRegisteredDevice=false
         @Volatile var chatStatus=200
@@ -251,6 +253,11 @@ class LoginControllerTest {
             }
             if(url.endsWith("/device/session/refresh")) {
                 val text=checkNotNull(body).toString(Charsets.UTF_8);refreshBodies.add(text)
+                refreshDelay?.let { (entered, release) ->
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+                if(refreshStatus!=200)return reply(refreshStatus)
                 val oldToken=headers.getValue("Authorization").removePrefix("DPoP ")
                 val receipt=refreshReceipts.getOrPut(text) {
                     val old=sessions.getValue(thumb);check(oldToken==old.refreshToken)
@@ -758,12 +765,13 @@ class LoginControllerTest {
         val vpn=org.json.JSONObject(status.getString("json")!!)
         assertEquals("Off",vpn.getString("phase"));assertFalse(vpn.getBoolean("desiredOn"))
     }
-    private fun expiredConnectFixture(block: (Fixture, AtomicLong) -> Unit) {
+    private fun expiredConnectFixture(shortAccess: Boolean = false, block: (Fixture, AtomicLong) -> Unit) {
         val advance = AtomicLong()
         fixture(monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
             assertNull(f.controller.requestPolicyConnect(7))
             f.server.policyLifetimeMs = 15_000
             f.server.policyReady = true
+            f.server.shortAccess = shortAccess
             f.controller.callback(f.begin()); f.idle()
             val ticket = f.controller.assignmentTicket()
             assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
@@ -821,6 +829,135 @@ class LoginControllerTest {
         f.idle()
         assertTrue(f.controller.allowsConnect())
         assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { error("Cancelled intent") })
+    }
+
+    @Test fun explicitConnectJoinsAnAlreadyRunningCachedSessionRefresh() = expiredConnectFixture(shortAccess = true) { f, _ ->
+        val before = f.journal.snapshot()
+        val vpnGeneration = 7L
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val refreshes = f.server.refreshBodies.size
+        val enrollments = f.server.enrollBodies.size
+        val policyReads = f.server.paths.count { it == "/v1/device/policy" }
+        f.server.policyLifetimeMs = 3_600_000
+        f.server.policyRevision = 2
+        f.server.refreshDelay = entered to release
+        val request = try {
+            assertTrue(f.controller.pollProvisioning(before.generation))
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            val refreshing = f.journal.snapshot()
+            assertEquals(LoginPhase.REFRESHING, refreshing.phase)
+            assertEquals(LoginPhase.POLICY_CACHED, refreshing.refreshReturnPhase)
+            assertTrue(f.controller.canRenewForConnect())
+            val pending = checkNotNull(f.controller.connectOrDefer(vpnGeneration, canDefer = { true }) { error("No permit") })
+            assertFalse(pending.ready)
+            assertEquals(pending.id, f.controller.requestPolicyConnect(vpnGeneration)?.id)
+            assertFalse(f.controller.completePolicyConnect(vpnGeneration, pending.id) { error("No permit") })
+            assertFalse(f.controller.pollProvisioning(before.generation))
+            pending
+        } finally {
+            f.server.refreshDelay = null
+            release.countDown()
+        }
+        f.idle()
+        val renewed = f.journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED, renewed.phase)
+        assertEquals(before.generation, renewed.generation)
+        assertEquals(before.deviceId, renewed.deviceId)
+        assertEquals(before.keyAlias, renewed.keyAlias)
+        assertEquals(before.thumbprint, renewed.thumbprint)
+        assertEquals(before.authority, renewed.authority)
+        assertEquals(before.ownerTag, renewed.ownerTag)
+        assertEquals(enrollments, f.server.enrollBodies.size)
+        assertEquals(refreshes + 1, f.server.refreshBodies.size)
+        assertEquals(policyReads + 1, f.server.paths.count { it == "/v1/device/policy" })
+        assertTrue(f.controller.hasRenewedConnectPermit())
+        var commands = 0
+        assertTrue(f.controller.completePolicyConnect(vpnGeneration, request.id) { commands++ })
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { commands++ })
+        assertEquals(1, commands)
+    }
+
+    @Test fun cachedSessionRefreshRetriesItsOriginalRequestWithoutRevivingACancelledTap() = expiredConnectFixture(shortAccess = true) { f, advance ->
+        val before = f.journal.snapshot()
+        val refreshes = f.server.refreshBodies.size
+        val enrollments = f.server.enrollBodies.size
+        val policyReads = f.server.paths.count { it == "/v1/device/policy" }
+        f.server.dropRefresh = true
+        assertTrue(f.controller.pollProvisioning(before.generation)); f.idle()
+        val refreshing = f.journal.snapshot()
+        assertEquals(LoginPhase.REFRESHING, refreshing.phase)
+        assertEquals(LoginPhase.POLICY_CACHED, refreshing.refreshReturnPhase)
+        val status = f.controller.status()
+        assertEquals("TRANSPORT", status.getString("reason"))
+        assertFalse(status.getBoolean("busy"))
+        assertTrue(needsForegroundRenewal(status.getString("phase"), status.getString("reason"), status.getJSONObject("assignedPolicy")))
+        assertFalse(f.controller.pollProvisioning(before.generation))
+        val vpnGeneration = 7L
+        val request = checkNotNull(f.controller.connectOrDefer(vpnGeneration, canDefer = { true }) { error("No permit") })
+        assertFalse(request.ready)
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { error("No permit") })
+        f.server.policyLifetimeMs = 3_600_000
+        f.server.policyRevision = 2
+        f.server.clockAdvanceMs = advance.addAndGet(11_000)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        f.server.refreshDelay = entered to release
+        try {
+            assertTrue(f.controller.pollProvisioning(before.generation))
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            assertFalse(f.controller.pollProvisioning(before.generation))
+            f.controller.cancelPolicyConnect()
+            assertNull(f.controller.pendingPolicyConnect(vpnGeneration))
+        } finally {
+            f.server.refreshDelay = null
+            release.countDown()
+        }
+        f.idle()
+        assertEquals(2, f.server.refreshBodies.drop(refreshes).size)
+        assertEquals(f.server.refreshBodies[refreshes], f.server.refreshBodies.last())
+        assertEquals(policyReads + 1, f.server.paths.count { it == "/v1/device/policy" })
+        assertEquals(enrollments, f.server.enrollBodies.size)
+        assertTrue(f.controller.hasRenewedConnectPermit())
+        assertEquals(before.deviceId, f.journal.snapshot().deviceId)
+        assertEquals(before.keyAlias, f.journal.snapshot().keyAlias)
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { error("Cancelled intent") })
+    }
+
+    @Test fun refreshingInitialProvisioningCannotBorrowAnExplicitConnectOrCachedRetry() = fixture { f ->
+        f.server.shortAccess = true
+        f.controller.callback(f.begin()); f.idle()
+        val original = f.journal.snapshot()
+        assertEquals(LoginPhase.PROVISIONING, original.phase)
+        f.server.dropRefresh = true
+        f.controller.retry(original.generation); f.idle()
+        val refreshing = f.journal.snapshot()
+        assertEquals(LoginPhase.REFRESHING, refreshing.phase)
+        assertEquals(LoginPhase.PROVISIONING, refreshing.refreshReturnPhase)
+        val status = f.controller.status()
+        assertEquals("TRANSPORT", status.getString("reason"))
+        assertFalse(needsForegroundRenewal(status.getString("phase"), status.getString("reason"), status.getJSONObject("assignedPolicy")))
+        assertFalse(f.controller.canRenewForConnect())
+        assertNull(f.controller.requestPolicyConnect(7))
+        assertFalse(f.controller.pollProvisioning(original.generation))
+    }
+
+    @Test fun cachedSessionRefreshDenialInvalidatesTheWaitingConnect() = expiredConnectFixture(shortAccess = true) { f, advance ->
+        val original = f.journal.snapshot()
+        f.server.dropRefresh = true
+        assertTrue(f.controller.pollProvisioning(original.generation)); f.idle()
+        assertEquals(LoginPhase.REFRESHING, f.journal.snapshot().phase)
+        val request = checkNotNull(f.controller.requestPolicyConnect(7))
+        f.server.refreshStatus = 403
+        f.server.clockAdvanceMs = advance.addAndGet(11_000)
+        assertTrue(f.controller.pollProvisioning(original.generation)); f.idle()
+        assertEquals("ACCESS_DENIED", f.controller.status().getString("reason"))
+        assertEquals(LoginPhase.NEEDS_REAUTH, f.journal.snapshot().phase)
+        assertFalse(f.controller.canRenewForConnect())
+        assertFalse(f.controller.pollProvisioning(original.generation))
+        assertFalse(f.controller.completePolicyConnect(7, request.id) { error("Denied session") })
+        assertEquals(original.deviceId, f.journal.snapshot().deviceId)
+        assertEquals(original.keyAlias, f.journal.snapshot().keyAlias)
     }
 
     @Test fun waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial() = expiredConnectFixture { f, advance ->
