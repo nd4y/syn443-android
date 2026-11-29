@@ -360,7 +360,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private var waitingConnect: WaitingConnect? = null
 
     private fun canRenewForConnect(login: LoginIntent): Boolean {
-        if (login.phase != LoginPhase.POLICY_CACHED || login.generation == cancelledGeneration) return false
+        if (!login.hasCachedPolicyPhase() || login.generation == cancelledGeneration) return false
         val assignment = assignedRuntime.status(login)
         return assignment.optString("phase") == "committed" && needsForegroundRenewal(login.phase.name, error, assignment)
     }
@@ -413,7 +413,7 @@ class LoginController private constructor(private val context:android.app.Applic
             login.ownerTag == old.ownerTag && login.keyAlias == old.keyAlias && login.thumbprint == old.thumbprint &&
             login.authority == old.authority
         if (elapsed() - pending.started in 0L until 120_000L &&
-            same && login.phase in setOf(LoginPhase.POLICY_CACHED, LoginPhase.REFRESHING) && policyRenewalRetryable(error)) {
+            same && login.hasCachedPolicyPhase() && policyRenewalRetryable(error)) {
             val assignment = assignedRuntime.status(login)
             if (assignment.optString("phase") == "committed" && assignment.opt("candidateValidated") == false) {
                 return@synchronized PolicyConnect(pending.id,
@@ -1052,13 +1052,14 @@ class LoginController private constructor(private val context:android.app.Applic
     fun pollProvisioning(expectedGeneration:Long):Boolean {
         val expected=journal.snapshot()
         if(expected.generation!=expectedGeneration)return false
-        val assignment=if(expected.phase==LoginPhase.POLICY_CACHED)assignedRuntime.status(expected) else null
+        val assignment=if(expected.hasCachedPolicyPhase())assignedRuntime.status(expected) else null
         var next:ProvisioningRetry?=null
         return submitIfIdle(admit={
             val s=journal.snapshot()
             val provisioning=s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.INVITING,LoginPhase.ENROLLING) &&
                 error in setOf("PENDING","TRANSPORT","THROTTLED","UNAVAILABLE")
-            if(s!=expected || !(provisioning || needsForegroundRenewal(s.phase.name,error,assignment)))false
+            val cachedRenewal=s.generation!=cancelledGeneration && needsForegroundRenewal(s.phase.name,error,assignment)
+            if(s!=expected || !(provisioning || cachedRenewal))false
             else {
                 next=provisioningRetry.admit(s.generation,elapsed(),lastAssignmentFetch.coerceAtLeast(0),error=="THROTTLED")
                 next!=null

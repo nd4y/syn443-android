@@ -1211,6 +1211,10 @@ if mode == "emulator":
     assert {
         ("io.syn443.android.LoginControllerTest", "explicitConnectWaitsForTheCurrentCommittedPermitAndCompletesOnce"),
         ("io.syn443.android.LoginControllerTest", "cancelledConnectRejectsAResultThatArrivesFromAnAlreadyRunningRenewal"),
+        ("io.syn443.android.LoginControllerTest", "explicitConnectJoinsAnAlreadyRunningCachedSessionRefresh"),
+        ("io.syn443.android.LoginControllerTest", "cachedSessionRefreshRetriesItsOriginalRequestWithoutRevivingACancelledTap"),
+        ("io.syn443.android.LoginControllerTest", "refreshingInitialProvisioningCannotBorrowAnExplicitConnectOrCachedRetry"),
+        ("io.syn443.android.LoginControllerTest", "cachedSessionRefreshDenialInvalidatesTheWaitingConnect"),
         ("io.syn443.android.LoginControllerTest", "waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial"),
         ("io.syn443.android.LoginControllerTest", "waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists"),
         ("io.syn443.android.VpnPrimaryActionTest", "waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff"),
