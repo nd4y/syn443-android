@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import android.content.ContentProvider
+import android.app.KeyguardManager
 import android.content.ContentValues
 import android.content.Intent
 import android.database.Cursor
@@ -431,6 +432,7 @@ class ControlProvider : ContentProvider() {
                             }
                             method == "connect-renewed" -> {
                                 require(caller == Process.myUid() && extras == null && !current.desiredOn && arg?.length == 43)
+                                require(context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false)
                                 require(LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false)
                                 require(login.completePolicyConnect(current.generation, requireNotNull(arg), ::writeIntent))
                             }
@@ -604,7 +606,8 @@ class ControlProvider : ContentProvider() {
                         result.put("policyConnectAvailable", result.opt("engineActive") == false && login.canRenewForConnect())
                         if (pending != null) {
                             result.put("pendingPolicyConnect", pending.id)
-                                .put("pendingPolicyConnectReady", pending.ready && result.opt("engineActive") == false)
+                                .put("pendingPolicyConnectReady", pending.ready && result.opt("engineActive") == false &&
+                                    context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false)
                         }
                     }
                 }

@@ -131,7 +131,7 @@ permission checks. The screen uses the existing account policy refresh.
 
 The request stays in memory for up to two minutes and keeps VPN off while it
 waits. A renewed active permit for the same account, device and key lets the
-foreground screen start the ordinary VPN flow. Stop, a new VPN generation,
+resumed screen start the ordinary VPN flow after Android is unlocked. Stop, a new VPN generation,
 reauthentication, a policy denial or expiry retires the request. A staged
 candidate follows the existing activation path.
 

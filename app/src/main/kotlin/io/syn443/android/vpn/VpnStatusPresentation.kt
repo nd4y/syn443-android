@@ -55,6 +55,9 @@ internal fun JSONObject.hasBlockedAccountPolicy(): Boolean =
 internal fun JSONObject.pendingPolicyConnectId(): String? =
     (opt("pendingPolicyConnect") as? String)?.takeIf { it.length == 43 }
 
+internal fun JSONObject.readyPolicyConnectId(activityResumed: Boolean): String? =
+    pendingPolicyConnectId()?.takeIf { activityResumed && opt("pendingPolicyConnectReady") == true }
+
 internal fun vpnTileIntent(status: JSONObject?): Boolean? =
     status?.takeUnless { it.optString("phase") == "NeedsUnlock" }?.opt("desiredOn") as? Boolean
 

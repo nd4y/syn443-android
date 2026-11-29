@@ -15,6 +15,7 @@ import io.syn443.android.vpn.VpnPrimaryAction
 import io.syn443.android.vpn.VpnSnapshotDiagnostics
 import io.syn443.android.vpn.VpnStatusSummary
 import io.syn443.android.vpn.hasBlockedAccountPolicy
+import io.syn443.android.vpn.readyPolicyConnectId
 import io.syn443.android.vpn.vpnStatusLabel
 import io.syn443.android.vpn.vpnTileCommand
 import io.syn443.android.vpn.vpnTileIntent
@@ -95,6 +96,11 @@ class VpnPrimaryActionTest {
         assertEquals(false, vpnTileIntent(status))
         assertEquals("disconnect", vpnTileCommand(status))
         assertEquals("Обновляем политику VPN", vpnStatusLabel(status, true, true))
+        status.put("pendingPolicyConnectReady", false)
+        assertNull(status.readyPolicyConnectId(activityResumed = true))
+        status.put("pendingPolicyConnectReady", true)
+        assertNull(status.readyPolicyConnectId(activityResumed = false))
+        assertEquals("f".repeat(43), status.readyPolicyConnectId(activityResumed = true))
         var stops = 0
         compose.setContent {
             MaterialTheme { VpnPrimaryAction(false, true, { error("Repeated Connect") }, { stops++ }, waitingForPolicy = true) }
