@@ -12,9 +12,10 @@ import java.util.Collections
  * conservative: cancellation/unknown replies never make them safe to replace. */
 internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorStore,
     private val boot:()->Int,private val elapsed:()->Long) {
-    enum class Kind { OPEN, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
+    enum class Kind { OPEN, FIND_SAVED, OPEN_SAVED, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
     class Command(val kind:Kind,val device:String="",val binding:String="",val localRevision:Long=0,
-        pages:List<String> = emptyList(),val reviewBinding:String="",val reviewDeadline:Long=0,val comparisonBinding:String="",val operationBinding:String="") {
+        pages:List<String> = emptyList(),val reviewBinding:String="",val reviewDeadline:Long=0,val comparisonBinding:String="",val operationBinding:String="",
+        val savedDraftId:String="",val savedDraftRevision:Long=0) {
         val pages:List<String> = Collections.unmodifiableList(ArrayList(pages))
         override fun toString()="AdminEditorCommand([redacted])"
     }
@@ -58,6 +59,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private var diffs=emptyList<String>()
     private var operationOutcome=""
     private var sealBinding=""
+    private class SavedDraftSelection(val binding:String,val rows:List<AdminSavedDraft>)
+    private var pickerDevice=""
+    private var draftSelection:SavedDraftSelection?=null
     private class ComparisonCache(val comparison:AdminLayerComparison?,val diff:AdminLayerDiff?,val current:AdminLayerInventory,val currentFacts:String,val baseRevision:Long,
         val saved:Long,val localRevision:Long,val document:String,val proposalHash:String,val service:String,val actor:String,val origin:String,
         val boot:Int,val sessionUntil:Long,val binding:String,val readOnly:Boolean,val review:String="",val reviewDeadline:Long=0)
@@ -72,7 +76,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun clearReview() {preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
     private fun clearComparison() {comparisonCache=null;preparedDiff=null}
     private fun clearOutcome() {operationOutcome="";sealBinding=""}
-    private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
+    private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1;pickerDevice="";draftSelection=null}
     private fun admitted(access:Access):AdminLayerOwnership {
         access.check();val owned=access.ownership();access.check()
         val now=elapsed()
@@ -81,7 +85,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         if(ownedService.isNotEmpty() && (owned.serviceHash!=ownedService || owned.actor!=ownedActor || owned.apiOrigin!=ownedOrigin || owned.bootCount!=ownedBoot)) {
             clearRam();fail("REAUTHENTICATE")
         }
-        if(ownedSessionUntil>=0 && ownedSessionUntil!=owned.sessionUntilElapsedMs){clearReview();clearComparison();clearOutcome();activeOperation=null}
+        if(ownedSessionUntil>=0 && ownedSessionUntil!=owned.sessionUntilElapsedMs){
+            clearReview();clearComparison();clearOutcome();activeOperation=null;draftSelection=null
+        }
         ownedSessionUntil=owned.sessionUntilElapsedMs
         ownedService=owned.serviceHash;ownedActor=owned.actor;ownedOrigin=owned.apiOrigin;ownedBoot=owned.bootCount;lastElapsed=now
         return owned
@@ -112,19 +118,22 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
     private fun proposal():AdminLayerProposal=try {AdminLayerControl.proposal(text())}catch(_:Exception){fail("INVALID_PROPOSAL")}
     private fun currentInventory(device:String,access:Access)=remote(AdminLayerControl.inventory(device,Identity.random()),access) as? AdminLayerInventory ?:fail("INVALID_REPLY")
-    private fun scope(proposal:AdminLayerProposal,r:AdminEditorRecord):JSONObject {
-        if(proposal.draftId!=r.owner.draftId || proposal.targetKind!="device" || proposal.targetId!=r.owner.deviceId)fail("INVALID_PROPOSAL")
+    private fun scope(proposal:AdminLayerProposal,owner:AdminEditorOwner):JSONObject {
+        if(proposal.draftId!=owner.draftId || proposal.targetKind!="device" || proposal.targetId!=owner.deviceId)fail("INVALID_PROPOSAL")
         val bundles=JSONObject(proposal.wireJson()).getJSONArray("bundles")
         if(bundles.length()!=1)fail("INVALID_PROPOSAL")
-        return bundles.getJSONObject(0).also {if(it.getString("device")!=r.owner.deviceId)fail("INVALID_PROPOSAL")}
+        return bundles.getJSONObject(0).also {if(it.getString("device")!=owner.deviceId)fail("INVALID_PROPOSAL")}
+    }
+    private fun resolveBase(device:String,revision:Long,hash:String,current:AdminLayerInventory,access:Access):AdminLayerInventory {
+        if(current.revision==revision && current.hash==hash)return current
+        return remote(AdminLayerControl.history(device,revision,hash,Identity.random()),access) as? AdminLayerInventory ?:fail("INVALID_REPLY")
     }
     private fun capturedBase(proposal:AdminLayerProposal,access:Access):AdminLayerInventory {
-        val r=checkNotNull(record);val bundle=scope(proposal,r)
+        val r=checkNotNull(record);val bundle=scope(proposal,r.owner)
         val revision=bundle.getLong("baseRevision");val hash=bundle.getString("baseHash")
         base?.let {if(it.device==r.owner.deviceId && it.revision==revision && it.hash==hash)return it}
         val current=head?.takeIf {it.device==r.owner.deviceId} ?:currentInventory(r.owner.deviceId,access).also {head=it}
-        val captured=if(current.revision==revision && current.hash==hash)current else
-            remote(AdminLayerControl.history(r.owner.deviceId,revision,hash,Identity.random()),access) as? AdminLayerInventory ?:fail("INVALID_REPLY")
+        val captured=resolveBase(r.owner.deviceId,revision,hash,current,access)
         base=captured
         return captured
     }
@@ -141,6 +150,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
     private fun open(command:Command,access:Access) {
         require(command.device.matches(Regex("[A-Za-z0-9_-]{1,64}")))
+        pickerDevice="";draftSelection=null
         clearReview();clearComparison();activeOperation=null;publishedRevision=0
         val owned=admitted(access)
         record=null;base=null;head=null;savedRevision=null;dirty=true
@@ -177,6 +187,49 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             admitted(access)
         }finally {bytes.fill(0)}
         base=current;savedRevision=0;dirty=true;phase=AdminEditorPhase.EDITING
+    }
+    private fun findSaved(device:String,access:Access) {
+        require(device.matches(Regex("[A-Za-z0-9_-]{1,64}")))
+        clearRam()
+        pickerDevice=device
+        val inventory=remote(AdminLayerControl.listDrafts("device",device,Identity.random()),access) as? AdminLayerDraftList ?:fail("INVALID_REPLY")
+        require(inventory.targetKind=="device" && inventory.targetId==device)
+        draftSelection=SavedDraftSelection(Identity.random(),inventory.drafts.map {AdminSavedDraft(it.id,it.revision,it.savedAtMs)})
+        phase=AdminEditorPhase.SERVER_DRAFTS
+    }
+    private fun openSaved(command:Command,access:Access) {
+        val owned=admitted(access)
+        val selection=draftSelection?.takeIf {it.binding==command.binding && pickerDevice==command.device}
+            ?:fail("SERVER_DRAFT_CHANGED")
+        val selected=selection.rows.singleOrNull {it.id==command.savedDraftId && it.revision==command.savedDraftRevision}
+            ?:fail("SERVER_DRAFT_CHANGED")
+        try {
+            if(store.recoverOwned(owned.serviceHash,owned.actor)!=null)fail("LOCAL_DRAFT_OPEN")
+        }catch(e:AdminEditorStorageException) {
+            if(e.reason==AdminEditorStorageFailure.OWNER_MISMATCH)fail("LOCAL_DRAFT_OPEN")
+            throw e
+        }
+        val saved=remote(AdminLayerControl.getDraft(selected.id,"device",command.device,Identity.random()),access) as? AdminLayerDraft
+            ?:fail("INVALID_REPLY")
+        if(saved.id!=selected.id || saved.revision!=selected.revision || saved.savedAtMs!=selected.savedAtMs)fail("SERVER_DRAFT_CHANGED")
+        val owner=AdminEditorOwner(owned.serviceHash,owned.actor,command.device,selected.id)
+        val bundle=scope(saved.proposal,owner)
+        val current=currentInventory(command.device,access)
+        if(current.revision==0L)fail("SERVER_DRAFT_CHANGED")
+        val captured=resolveBase(command.device,bundle.getLong("baseRevision"),bundle.getString("baseHash"),current,access)
+        admitted(access)
+        if(draftSelection!==selection)fail("SERVER_DRAFT_CHANGED")
+        val bytes=saved.proposal.wireJson().toByteArray(Charsets.UTF_8)
+        try {
+            record=try {store.create(owner,bytes)}catch(e:AdminEditorStorageException) {
+                if(e.reason==AdminEditorStorageFailure.ALREADY_EXISTS)fail("LOCAL_DRAFT_OPEN")
+                throw e
+            }
+            admitted(access)
+        }finally {bytes.fill(0)}
+        pickerDevice="";draftSelection=null
+        base=captured;head=current;savedRevision=saved.revision;dirty=false
+        phase=if(captured.revision==current.revision && captured.hash==current.hash)AdminEditorPhase.EDITING else AdminEditorPhase.CONFLICT
     }
     private fun persistPrepared(candidate:AdminLayerProposal,access:Access) {
         if(candidate.wireJson()==text())return
@@ -358,7 +411,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun freshComparison(command:ComparisonCommand,access:Access):ComparisonCache {
         val r=comparisonSelected(command);if(r.pending!=null)fail("PENDING")
         sameStoredRecord(r,access);clearReview();clearComparison()
-        val candidate=proposal();val bundle=scope(candidate,r)
+        val candidate=proposal();val bundle=scope(candidate,r.owner)
         val current=currentInventory(r.owner.deviceId,access)
         val revision=bundle.getLong("baseRevision");val hash=bundle.getString("baseHash")
         val captured=if(current.revision==revision && current.hash==hash)current else
@@ -477,12 +530,15 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         worker();error=""
         try {
             admitted(access)
-            if(command.kind==Kind.OPEN)open(command,access) else {
+            if(command.kind==Kind.OPEN)open(command,access)
+            else if(command.kind==Kind.FIND_SAVED)findSaved(command.device,access)
+            else if(command.kind==Kind.OPEN_SAVED)openSaved(command,access)
+            else {
                 val r=selected(command)
                 if(command.kind !in setOf(Kind.POLL,Kind.RETRY_EXACT,Kind.CHECK_OUTCOME,Kind.SEAL_PENDING) && r.pending!=null)fail("PENDING")
                 if(command.kind !in setOf(Kind.CHECK_OUTCOME,Kind.SEAL_PENDING))clearOutcome()
                 when(command.kind) {
-                    Kind.OPEN->Unit
+                    Kind.OPEN,Kind.FIND_SAVED,Kind.OPEN_SAVED->Unit
                     Kind.SAVE_LOCAL->{
                         require(command.pages.size<=64 && command.pages.all {it.length<=8192 && editorUnicode(it)})
                         val raw=command.pages.joinToString("");val bytes=raw.toByteArray(Charsets.UTF_8)
@@ -526,6 +582,15 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 else->"INVALID_PROPOSAL"
             }
             error=code
+            if(command.kind in setOf(Kind.FIND_SAVED,Kind.OPEN_SAVED) && command.device.matches(Regex("[A-Za-z0-9_-]{1,64}"))) {
+                clearRam()
+                if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED")) {
+                    phase=AdminEditorPhase.NEEDS_REAUTH
+                    return model(false)
+                }
+                pickerDevice=command.device;phase=AdminEditorPhase.SERVER_DRAFTS
+                return model()
+            }
             if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED")){activeOperation=null;clearComparison();clearOutcome()}
             if(e is AdminEditorStorageException && e.reason==AdminEditorStorageFailure.OWNER_MISMATCH)clearRam()
             phase=when {
@@ -549,6 +614,8 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         require(pages.size<=64);return pages
     }
     private fun model(showBody:Boolean=true):AdminEditorModel {
+        if(phase==AdminEditorPhase.SERVER_DRAFTS)return AdminEditorModel(device=pickerDevice,phase=phase,readOnly=true,error=error,
+            draftSelectionBinding=draftSelection?.binding.orEmpty(),savedDrafts=draftSelection?.rows.orEmpty())
         val current=record
         val body=if(showBody && current!=null)text() else ""
         val privateRevision=if(body.isEmpty())0 else try {AdminLayerControl.proposal(body).draftRevision}catch(_:Exception){0}

@@ -101,7 +101,7 @@ class AdminEditorRouteTest {
     private fun content(bridge:Bridge,mounted:State<Boolean>) {
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {if(mounted.value)AdminRoute(bridge)}}
     }
-    private fun open(bridge:Bridge) {
+    private fun selectDevice(bridge:Bridge) {
         val tag="admin-device-${bridge.device}"
         // A title can precede the foreground status/page response. Wait for
         // the actual authorized row; scrolling never dispatches a command.
@@ -116,6 +116,9 @@ class AdminEditorRouteTest {
             }
         }
         compose.onNodeWithTag("admin-device-${bridge.device}").assertIsEnabled().performClick()
+    }
+    private fun open(bridge:Bridge) {
+        selectDevice(bridge)
         adminScroll("admin-edit-configuration");compose.onNodeWithTag("admin-edit-configuration").assertIsEnabled().performClick()
         waitNode("editor-title");phase("Локальная копия готова к редактированию")
     }
@@ -125,6 +128,43 @@ class AdminEditorRouteTest {
     }
     private fun change(value:String) {
         editorScroll("editor-page-input");compose.onNodeWithTag("editor-page-input").performTextReplacement(value)
+    }
+    @Test fun routeRefreshesEmptyServerDraftsAndOpensOnlyTheSelectedRevision() {
+        val bridge=Bridge()
+        val reads=AtomicInteger()
+        val binding=io.syn443.identity.Identity.hash("synthetic-chooser".toByteArray())
+        bridge.intercept={command->
+            when(command.kind) {
+                Kind.FIND_SAVED->AdminEditorModel(device=bridge.device,phase=AdminEditorPhase.SERVER_DRAFTS,readOnly=true,
+                    draftSelectionBinding=binding,savedDrafts=if(reads.incrementAndGet()==1)emptyList()
+                    else listOf(AdminSavedDraft("synthetic-saved-draft",6,1_800_000_000_000L)))
+                Kind.OPEN_SAVED->bridge.normal(Command(Kind.OPEN,device=bridge.device))
+                else->error("unexpected_saved_draft_operation")
+            }
+        }
+        content(bridge,mutableStateOf(true))
+        selectDevice(bridge)
+        adminScroll("admin-server-drafts")
+        compose.onNodeWithTag("admin-server-drafts").assertIsEnabled().performClick()
+        waitNode("editor-saved-empty")
+        compose.onNodeWithTag("editor-saved-empty").assertIsDisplayed()
+        compose.onNodeWithTag("editor-saved-refresh").assertIsEnabled().performClick()
+        compose.waitUntil(5000) {
+            try {
+                compose.onNodeWithTag("editor-saved-list").performScrollToNode(hasTestTag("editor-saved-draft"))
+                true
+            }catch(_:AssertionError) {false}
+        }
+        compose.onNodeWithTag("editor-saved-draft").assertIsEnabled().performClick()
+        waitNode("editor-title")
+        compose.runOnIdle {
+            assertEquals(listOf(Kind.FIND_SAVED,Kind.FIND_SAVED,Kind.OPEN_SAVED),bridge.commands.map {it.kind})
+            val selected=bridge.commands.last()
+            assertEquals(bridge.device,selected.device)
+            assertEquals(binding,selected.binding)
+            assertEquals("synthetic-saved-draft",selected.savedDraftId)
+            assertEquals(6L,selected.savedDraftRevision)
+        }
     }
 
     @Test fun routeReadsDeviceAndExplicitlySavesPreviewsAndConfirmsOneBoundPublication() {

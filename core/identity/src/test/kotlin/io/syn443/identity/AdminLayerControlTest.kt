@@ -204,6 +204,20 @@ class AdminLayerControlTest {
         assertEquals(latestAccepted,(AdminLayerControl.parseReply(save,boundary,f.time) as AdminLayerDraft).savedAtMs)
         invalid {AdminLayerControl.parseReply(save,boundary.replace("\"savedAtMs\":$latestAccepted","\"savedAtMs\":${latestAccepted+1}"),f.time)}
     }
+    @Test fun selectedExistingDraftUsesOnlyTheCurrentDeviceAndExactListedIdentity() {
+        val f=Fixture()
+        val proposal=f.proposal()
+        val index=AdminLayerControl.listDrafts("device",f.device,Identity.random())
+        val listing="""{"targetKind":"device","targetId":"${f.device}","drafts":[{"id":"later-draft","revision":9,"savedAtMs":${f.now}},{"id":"${proposal.draftId}","revision":${proposal.draftRevision},"savedAtMs":${f.now-1}}]}"""
+        val selected=(AdminLayerControl.parseReply(index,listing,f.time) as AdminLayerDraftList).drafts.last()
+        val read=AdminLayerControl.getDraft(selected.id,"device",f.device,Identity.random())
+        val exact=AdminLayerControl.parseReply(read,f.draft(proposal).replace("\"savedAtMs\":${f.now}","\"savedAtMs\":${f.now-1}"),f.time) as AdminLayerDraft
+        assertEquals(selected.id,exact.id)
+        assertEquals(selected.revision,exact.revision)
+        assertEquals(selected.savedAtMs,exact.savedAtMs)
+        invalid {AdminLayerControl.parseReply(read,f.draft(proposal).replace(proposal.draftId,"later-draft"),f.time)}
+        invalid {AdminLayerControl.parseReply(read,f.draft(proposal).replace(f.device,"foreign-device"),f.time)}
+    }
     @Test fun portableShapesEnforceActualLayerPermissionChangesAndScopeBounds() {
         val f=Fixture();val good=f.proposal().wireJson()
         for(bad in listOf(good.replace("\"targetKind\":\"device\"","\"targetKind\":\"local\""),
