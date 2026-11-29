@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -103,10 +104,32 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
+    var consentPending by rememberSaveable { mutableStateOf(-1L) }
+    var consentApproved by rememberSaveable { mutableStateOf(-1L) }
+    var tileConsentHandled by rememberSaveable { mutableStateOf(-1L) }
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            if (command("resume") != null) askNotifications()
-        } else message = "Нужно разрешение Android на VPN"
+        val generation = consentPending
+        consentPending = -1L
+        if (generation >= 0) {
+            if (result.resultCode == Activity.RESULT_OK) consentApproved = generation
+            else message = "Нужно разрешение Android на VPN"
+        }
+    }
+    fun requestConsent(generation: Long): Boolean {
+        if (consentPending >= 0 || consentApproved >= 0) return false
+        val intent = VpnService.prepare(context)
+        if (intent == null) {
+            consentApproved = generation
+        } else {
+            consentPending = generation
+            try {
+                consent.launch(intent)
+            } catch (_: RuntimeException) {
+                consentPending = -1L
+                message = "Откройте системное разрешение VPN ещё раз"
+            }
+        }
+        return true
     }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -130,12 +153,14 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         }
     }
     fun finishConnect(accepted: Bundle) {
-        if (accepted.vpnStatusObject()?.pendingPolicyConnectId() != null) {
-            return
-        }
+        val state = accepted.vpnStatusObject() ?: return
+        if (state.pendingPolicyConnectId() != null) return
         updateIntent(accepted)
-        val intent = VpnService.prepare(context)
-        if (intent != null) consent.launch(intent) else askNotifications()
+        when (state.optString("phase")) {
+            "NeedsPermission" -> state.vpnIntentGeneration()?.let(::requestConsent)
+            "NeedsAction" -> Unit
+            else -> askNotifications()
+        }
     }
     LaunchedEffect(visible) {
         // Opening UI is never Connect, including after an Android Force stop.
@@ -147,12 +172,28 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         while (visible) {
             val current = withContext(Dispatchers.IO) { readStatus() }
             homeStatus = homeStatus.afterPoll(current)
+            val foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
             // An ordinary status read has no effect without the unconsumed
             // receipt from a tap and a current permit. The Activity owns start.
-            val pending = homeStatus.status.readyPolicyConnectId(
-                homeStatus.available == true && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            val pending = homeStatus.status.readyPolicyConnectId(homeStatus.available == true && foreground)
             if (pending != null) {
                 command("connect-renewed", pending)?.let(::finishConnect)
+            }
+            val approved = consentApproved
+            if (approved >= 0 && foreground) {
+                consentApproved = -1L
+                val resumed = command("resume", approved.toString())
+                if (resumed != null) {
+                    updateIntent(resumed)
+                    if (resumed.vpnStatusObject()?.optString("phase") != "NeedsAction") askNotifications()
+                } else message = "Ожидание разрешения закончено. Проверьте состояние VPN."
+            }
+            if (foreground && homeStatus.available == true && consentGeneration >= 0 &&
+                consentGeneration != tileConsentHandled && homeStatus.status.opt("desiredOn") == true &&
+                homeStatus.status.vpnIntentGeneration() == consentGeneration &&
+                homeStatus.status.optString("phase") == "NeedsPermission" && requestConsent(consentGeneration)) {
+                tileConsentHandled = consentGeneration
             }
             delay(1_000)
         }
@@ -164,13 +205,6 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             return
         }
         finishConnect(accepted)
-    }
-    LaunchedEffect(consentGeneration) {
-        if (consentGeneration >= 0) {
-            val current = withContext(Dispatchers.IO) { readStatus() } ?: return@LaunchedEffect
-            if (current.opt("desiredOn") == true && current.vpnIntentGeneration() == consentGeneration)
-                VpnService.prepare(context)?.let { consent.launch(it) }
-        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val desiredOn = status.opt("desiredOn") as? Boolean
@@ -203,9 +237,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         }, modifier = Modifier.testTag("report-problem")) { Text("Сообщить о проблеме") }
         if (statusAvailable == true && desiredOn == true) {
             if (phase == "NeedsPermission") TextButton(onClick = {
-                val intent = VpnService.prepare(context)
-                if (intent != null) consent.launch(intent)
-                else if (command("resume") != null) askNotifications()
+                status.vpnIntentGeneration()?.let(::requestConsent)
             }) { Text("Разрешить VPN") }
             if (phase == "NeedsAction" && (status.optBoolean("resumeRequired") || reason == "os_start_restricted"))
                 TextButton(onClick = ::requestConnect) { Text("Возобновить подключение") }

@@ -106,6 +106,7 @@ class StateStore private constructor(private val application: Application) {
 
     @Synchronized internal fun event(
         phase: String, code: String, epoch: Long, generation: Long? = null, decision: RouteDecisionStamp? = null,
+        requireExplicitResume: Boolean = false,
     ): Boolean {
         if (generation != null) {
             val cp = checkpoint()
@@ -114,6 +115,7 @@ class StateStore private constructor(private val application: Application) {
         }
         var recorded: JSONObject? = null
         update { value ->
+            if (requireExplicitResume) value.put("resumeRequired", true)
             value.put("phase", phase).put("reason", code).put("networkEpoch", epoch)
             val event = appendEvent(value, phase, code, epoch)
             if (decision != null && code == "managed_route_recheck") {

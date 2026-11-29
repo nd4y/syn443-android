@@ -1196,6 +1196,9 @@ if mode == "emulator":
         ("io.syn443.android.LoginControllerTest", "waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial"),
         ("io.syn443.android.LoginControllerTest", "waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists"),
         ("io.syn443.android.VpnPrimaryActionTest", "waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff"),
+        ("io.syn443.android.VpnPrimaryActionTest", "staleConsentResultCannotLaunchAfterStopOrReplacementIntent"),
+        ("io.syn443.android.VpnPrimaryActionTest", "foregroundStartDenialOnlyRequestsActionForItsCurrentGeneration"),
+        ("io.syn443.android.LoginControllerTest", "firstServiceTunnelRechecksTheAcceptedPermitAndPreservesSystemIsolation"),
     } <= set(identities), "Missing explicit connection renewal outcomes"
 
 JOURNAL_REQUIRED = {

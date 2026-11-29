@@ -90,7 +90,8 @@ internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPoli
             "Recovering" -> "Восстанавливаем соединение"
             "Starting", "Connecting" -> "Подключаемся"
             "NeedsPermission" -> "Нужно разрешение Android на VPN"
-            "NeedsAction" -> "Требуется действие пользователя"
+            "NeedsAction" -> if (status.optString("reason") == "os_start_restricted")
+                "Android отложил запуск VPN. Возобновите подключение." else "Требуется действие пользователя"
             "NeedsLogin" -> "Требуется вход в аккаунт"
             else -> checking
         }

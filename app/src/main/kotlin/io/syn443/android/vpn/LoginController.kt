@@ -367,6 +367,19 @@ class LoginController private constructor(private val context:android.app.Applic
 
     internal fun canRenewForConnect(): Boolean = synchronized(commands) { canRenewForConnect(journal.snapshot()) }
 
+    internal fun hasRenewedConnectPermit(expectedHash: String? = null): Boolean = synchronized(commands) {
+        runCatching {
+            val login = journal.snapshot()
+            login.phase == LoginPhase.POLICY_CACHED && login.generation != cancelledGeneration &&
+                isRenewedConnectPermit(assignedRuntime.status(login)) &&
+                (expectedHash == null || assignedRuntime.leaseDeadline(login, expectedHash) > elapsed())
+        }.getOrDefault(false)
+    }
+
+    private fun isRenewedConnectPermit(assignment: JSONObject): Boolean =
+        assignment.optString("phase") == "committed" && assignment.opt("candidateValidated") == false &&
+            assignment.opt("runtimeAuthorized") == true
+
     internal fun connectOrDefer(vpnGeneration: Long, canDefer: () -> Boolean, writeIntent: () -> Unit): PolicyConnect? =
         synchronized(commands) {
             if (allowsConnect()) {
@@ -404,7 +417,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val assignment = assignedRuntime.status(login)
             if (assignment.optString("phase") == "committed" && assignment.opt("candidateValidated") == false) {
                 return@synchronized PolicyConnect(pending.id,
-                    login.phase == LoginPhase.POLICY_CACHED && assignment.opt("runtimeAuthorized") == true)
+                    login.phase == LoginPhase.POLICY_CACHED && isRenewedConnectPermit(assignment))
             }
         }
         waitingConnect = null

@@ -11,6 +11,24 @@ import android.os.Bundle
 import android.os.Process
 import android.util.Base64
 import io.syn443.recovery.Recovery
+import org.json.JSONObject
+
+/** The caller holds the intent writer's lock through admission, launch and any failure write. */
+internal fun reconcileForegroundVpn(
+    generation: Long, state: () -> JSONObject, consentResult: Boolean, start: () -> Unit, onRestricted: (Long) -> Unit,
+): Boolean {
+    fun current(value: JSONObject): Boolean = value.opt("desiredOn") == true &&
+        value.vpnIntentGeneration() == generation && !value.optBoolean("resumeRequired")
+    val value = state()
+    if (!current(value) || (consentResult && value.optString("phase") != "NeedsPermission")) return false
+    try {
+        start()
+    } catch (failure: RuntimeException) {
+        if (failure !is IllegalStateException && failure !is SecurityException) throw failure
+        if (current(state())) onRestricted(generation)
+    }
+    return true
+}
 
 /** One durable command writer in :controller. Shell access exists in debug builds only. */
 class ControlProvider : ContentProvider() {
@@ -18,7 +36,7 @@ class ControlProvider : ContentProvider() {
 
     private val resources by lazy { ResourceDiagnostics(checkNotNull(context).applicationContext) }
     private val bundleShell = io.syn443.android.support.BundleShellConnection()
-    companion object { @Volatile var explicitConnectInProcess = false }
+    private var explicitConnectGeneration = -1L
     private var initialized=false
     @Synchronized private fun initializeUnlocked() {
         if(initialized)return
@@ -40,6 +58,28 @@ class ControlProvider : ContentProvider() {
         }
         context.startForegroundService(Intent(context, TunnelService::class.java).setAction(action))
     }
+    private fun reconcileExplicit(context: android.content.Context, store: StateStore, generation: Long, consentResult: Boolean = false): Boolean =
+        store.serialized {
+            reconcileForegroundVpn(generation, store::read, consentResult, start = {
+                val state = store.read()
+                val login = LoginController.get(context)
+                val permitOnly = state.optBoolean("permitOnlyConnect")
+                val foreground = context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+                val allowed = when {
+                    permitOnly -> foreground && login.hasRenewedConnectPermit()
+                    consentResult -> foreground && login.allowsConnect()
+                    else -> true
+                }
+                if (allowed) {
+                    if (consentResult) store.update { it.put("phase", "Connecting").put("reason", "") }
+                    requestReconcile(context, store)
+                } else store.event("NeedsAction", "explicit_resume_required", state.optLong("networkEpoch"), generation,
+                    requireExplicitResume = true)
+            }, onRestricted = { attempted ->
+                store.event("NeedsAction", "os_start_restricted", store.read().optLong("networkEpoch"), attempted,
+                    requireExplicitResume = true)
+            })
+        }
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
@@ -336,13 +376,20 @@ class ControlProvider : ContentProvider() {
                 }
                 "status" -> Unit
                 "foreground-open" -> {
+                    require(caller == Process.myUid() && extras == null)
                     val generation = arg?.toLongOrNull()
                     val cp = store.checkpoint()
                     val serviceExists = checkNotNull(context.getSystemService(android.app.ActivityManager::class.java)).getRunningServices(16)
                         .any { it.service.className == TunnelService::class.java.name }
-                    if (cp.desiredOn && cp.generation == generation && !serviceExists && !explicitConnectInProcess) {
-                        store.update { it.put("resumeRequired", true) }
-                        store.event("NeedsAction", "explicit_resume_required", store.read().optLong("networkEpoch"))
+                    if (generation != null && cp.desiredOn && !serviceExists) {
+                        store.effectCurrent(generation) {
+                            val current = store.read()
+                            if (explicitConnectGeneration != generation && current.optString("phase") != "NeedsPermission" &&
+                                !current.optBoolean("resumeRequired")) {
+                                store.event("NeedsAction", "explicit_resume_required", current.optLong("networkEpoch"), generation,
+                                    requireExplicitResume = true)
+                            }
+                        }
                     }
                 }
                 "policy-bind-file", "policy-stage-file" -> {
@@ -420,10 +467,19 @@ class ControlProvider : ContentProvider() {
                     val login = LoginController.get(context)
                     var cancelledWait = false
                     var waiting: LoginController.PolicyConnect? = null
+                    var acceptedGeneration = -1L
                     store.serialized {
                         val current = store.checkpoint()
                         fun writeIntent() {
-                            store.update { store.put(it, Recovery.command(store.checkpoint(it), on)); OsIntentGate.command(context, it, on); it.put("phase", if (on) "Connecting" else "Off") }
+                            val accepted = Recovery.command(current, on)
+                            store.update {
+                                store.put(it, accepted)
+                                OsIntentGate.command(context, it, on)
+                                if (method == "connect-renewed") it.put("permitOnlyConnect", true) else it.remove("permitOnlyConnect")
+                                it.put("phase", if (on) "Connecting" else "Off")
+                            }
+                            acceptedGeneration = accepted.generation
+                            explicitConnectGeneration = if (on) acceptedGeneration else -1L
                         }
                         when {
                             !on -> {
@@ -454,17 +510,32 @@ class ControlProvider : ContentProvider() {
                         }
                     }
                     waiting?.let { pending ->
-                        val response = store.read().put("pendingPolicyConnect", pending.id)
+                        val response = store.serialized {
+                            val current = store.read()
+                            val checkpoint = store.checkpoint(current)
+                            require(!checkpoint.desiredOn && login.pendingPolicyConnect(checkpoint.generation)?.id == pending.id)
+                            current.put("pendingPolicyConnect", pending.id)
+                        }
                         return Bundle().apply { putBoolean("ok", true); putString("json", response.toString()) }
                     }
-                    explicitConnectInProcess = on
                     val intent = Intent(context, TunnelService::class.java).setAction(TunnelService.RECONCILE)
-                    if (on) requestReconcile(context, store) else if (!cancelledWait) context.startService(intent)
+                    if (on) require(reconcileExplicit(context, store, acceptedGeneration))
+                    else if (!cancelledWait) context.startService(intent)
+                    val response = store.read()
+                    require(response.vpnIntentGeneration() == acceptedGeneration)
+                    return Bundle().apply { putBoolean("ok", true); putString("json", response.toString()) }
                 }
                 "resume" -> {
-                    require(store.checkpoint().desiredOn) { "newer Stop wins" }
-                    require(!store.read().optBoolean("resumeRequired")) { "explicit_connect_required" }
-                    requestReconcile(context, store)
+                    require(extras == null || extras.isEmpty)
+                    val fromConsent = caller == Process.myUid()
+                    if (fromConsent) require(context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false)
+                    val generation = if (fromConsent) checkNotNull(arg?.toLongOrNull())
+                        else store.checkpoint().generation.also { require(arg == null) }
+                    if (fromConsent) require(android.net.VpnService.prepare(context) == null)
+                    require(reconcileExplicit(context, store, generation, fromConsent))
+                    val response = store.read()
+                    require(response.vpnIntentGeneration() == generation)
+                    return Bundle().apply { putBoolean("ok", true); putString("json", response.toString()) }
                 }
                 "fault-revoke" -> {
                     require(io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&

@@ -47,6 +47,10 @@ import io.syn443.policy.Policy
 import io.syn443.recovery.RouteScope
 import io.syn443.policy.Preparation
 
+internal fun admitDeferredFirstTunnel(
+    isolationRequired: Boolean, engineHash: String?, activePermit: (String?) -> Boolean,
+): Boolean = (engineHash == null && isolationRequired) || activePermit(engineHash)
+
 /** Sole TUN owner, durable intent reconciler and native-process watchdog. Never loads Go. */
 class TunnelService : VpnService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -584,6 +588,7 @@ class TunnelService : VpnService() {
         if (!cp.desiredOn) return
         if (!OsIntentGate.allowed(this, store)) { store.update { it.put("resumeRequired", true) }; phase("NeedsAction", "explicit_resume_required"); return }
         if (store.read().optBoolean("resumeRequired")) { phase("NeedsAction", "explicit_resume_required"); return }
+        if (!store.serialized { allowsDeferredFirstTunnel(cp.generation) }) return
         if (host != null && boundGeneration != cp.generation) { retire(false); return }
         if (host != null || binding || retiring) return
         if (network == null) { phase("NoNetwork", networkWaitReason); return }
@@ -603,7 +608,7 @@ class TunnelService : VpnService() {
             // this bounded preparation as an invalid lease.
             if (policies.awaitingInitialPermit()) {
                 val retryAt = Recovery.replacementReadyAt(cp, now)
-                if (store.effectCurrent(cp.generation) { blackhole() }) {
+                if (blackhole(cp.generation)) {
                     if (retryAt > now) {
                         firstPolicyWakeAt = retryAt
                         phase("Recovering", "policy_waiting_restart_budget", cp.generation)
@@ -612,7 +617,8 @@ class TunnelService : VpnService() {
                 return
             }
             val raw = try { store.config() } catch (_: Exception) {
-                blackhole(); phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", cp.generation); return
+                if (blackhole(cp.generation)) phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", cp.generation)
+                return
             }
             var summary: EffectiveConfig? = null
             val rendered = policies.render(raw, noBackupFilesDir) { summary = it }
@@ -632,7 +638,7 @@ class TunnelService : VpnService() {
                 }
                 if (!allowed) { phase("Recovering", "native_restart_budget"); return }
             }
-            blackhole()
+            if (!blackhole(cp.generation, runningConfigHash)) return
             appliedLeaseDeadline = pendingLeaseDeadline
             token = UUID.randomUUID().toString()
             stableSince = 0; successes = 0; lastProbe = 0
@@ -1006,13 +1012,29 @@ class TunnelService : VpnService() {
         }
     }
     private val earlyProbe = Runnable { probe() }
-    private fun blackhole() {
-        tun = tun ?: Builder().setSession("SYN443").setMtu(1400)
+    private fun allowsDeferredFirstTunnel(generation: Long, engineHash: String? = null): Boolean {
+        val state = store.read()
+        if (!Recovery.current(store.checkpoint(state), generation)) return false
+        if (!state.optBoolean("permitOnlyConnect")) return true
+        val isolation = tun != null || isAlwaysOn || isLockdownEnabled
+        if (admitDeferredFirstTunnel(isolation, engineHash, LoginController.get(this)::hasRenewedConnectPermit))
+            return true
+        if (!isolation && !state.optBoolean("resumeRequired"))
+            store.event("NeedsAction", "explicit_resume_required", epoch, generation, requireExplicitResume = true)
+        return false
+    }
+    private fun blackhole(generation: Long = store.checkpoint().generation, engineHash: String? = null): Boolean = store.serialized {
+        if (!allowsDeferredFirstTunnel(generation, engineHash)) return@serialized false
+        if (tun == null) tun = Builder().setSession("SYN443").setMtu(1400)
             .addAddress("192.0.2.1", 30).addAddress("fd00:443::1", 126)
             .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("192.0.2.2")
             .setBlocking(false).establish() ?: error("VPN unavailable")
+        if (engineHash != null && store.read().optBoolean("permitOnlyConnect"))
+            store.update { it.remove("permitOnlyConnect") }
+        true
     }
     private fun policyTick() = store.serialized {
+        if (!allowsDeferredFirstTunnel(store.checkpoint().generation)) return@serialized
         policyStep()
         if (host != null && ready && !retiring) {
             val deadline = runCatching { policies.leaseDeadline(runningConfigHash) }.getOrDefault(1L)
@@ -1083,7 +1105,7 @@ class TunnelService : VpnService() {
         if (d.journal.phase !in setOf("prepared", "applying")) {
             if (runCatching { policies.config {null} }.isFailure) {
                 if (host != null) { terminateOwned(); retire(false) }
-                if (prepare(this) == null) runCatching { blackhole() }
+                if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
                 phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid")
             }
             return
@@ -1095,7 +1117,7 @@ class TunnelService : VpnService() {
             }
             if (runCatching { policies.allowed(d.journal.active, d) }.getOrNull() == null) {
                 if (host != null) { terminateOwned(); retire(false) }
-                if (prepare(this) == null) runCatching { blackhole() }
+                if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
                 phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid")
             }
             return
@@ -1109,7 +1131,7 @@ class TunnelService : VpnService() {
                 Preparation.BEGIN_WITHOUT_BASELINE -> { policies.begin(List(candidate.payload.activation.checks.size) { false }); return }
                 Preparation.WAIT -> {
                     if (d.journal.active != null && !activeAuthorized) {
-                        if (prepare(this) == null) runCatching { blackhole() }
+                        if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
                         phase("BlockedByPolicy", "policy_waiting_restart_budget")
                     }
                     return
