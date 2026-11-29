@@ -21,7 +21,7 @@ class VpnTileService : TileService() {
         qsTile?.apply {
             state = when (desiredOn) {
                 true -> Tile.STATE_ACTIVE
-                false -> Tile.STATE_INACTIVE
+                false -> if (current?.pendingPolicyConnectId() != null) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
                 null -> Tile.STATE_UNAVAILABLE
             }
             subtitle = vpnStatusLabel(current ?: JSONObject(), current != null, current?.hasBlockedAccountPolicy() == true)
@@ -36,15 +36,18 @@ class VpnTileService : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated") // PendingIntent overload exists only on API34+; guarded legacy branch is required on API29-33.
     override fun onClick() {
         val current = status() ?: return onStartListening()
-        val desiredOn = vpnTileIntent(current) ?: return onStartListening()
-        if (desiredOn && !current.optBoolean("resumeRequired")) {
-            command("disconnect")
+        val action = vpnTileCommand(current) ?: return onStartListening()
+        if (action == "disconnect") {
+            command(action)
         } else {
-            val result = command("connect")
-            if (result?.getBoolean("ok") != true || android.net.VpnService.prepare(this) == null) { onStartListening(); return }
-            val generation = runCatching { JSONObject(checkNotNull(result.getString("json"))).getLong("generation") }
-                .getOrNull()?.takeIf { it >= 0 } ?: return onStartListening()
-            val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("syn443.consentGeneration", generation)
+            val result = command(action)
+            if (result?.getBoolean("ok") != true) return onStartListening()
+            val state = runCatching { JSONObject(checkNotNull(result.getString("json"))) }.getOrNull() ?: return onStartListening()
+            val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (state.pendingPolicyConnectId() == null) {
+                if (android.net.VpnService.prepare(this) == null) return onStartListening()
+                intent.putExtra("syn443.consentGeneration", state.vpnIntentGeneration() ?: return onStartListening())
+            }
             if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 443, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             else startActivityAndCollapse(intent)
         }

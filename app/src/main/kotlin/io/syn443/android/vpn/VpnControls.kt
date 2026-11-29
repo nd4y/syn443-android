@@ -129,6 +129,14 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             }
         }
     }
+    fun finishConnect(accepted: Bundle) {
+        if (accepted.vpnStatusObject()?.pendingPolicyConnectId() != null) {
+            return
+        }
+        updateIntent(accepted)
+        val intent = VpnService.prepare(context)
+        if (intent != null) consent.launch(intent) else askNotifications()
+    }
     LaunchedEffect(visible) {
         // Opening UI is never Connect, including after an Android Force stop.
         if (visible) withContext(Dispatchers.IO) { runCatching {
@@ -139,6 +147,13 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         while (visible) {
             val current = withContext(Dispatchers.IO) { readStatus() }
             homeStatus = homeStatus.afterPoll(current)
+            // An ordinary status read has no effect without the unconsumed
+            // receipt from a tap and a current permit. The Activity owns start.
+            val pending = homeStatus.status.pendingPolicyConnectId()
+            if (pending != null && homeStatus.available == true && homeStatus.status.optBoolean("pendingPolicyConnectReady") &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                command("connect-renewed", pending)?.let(::finishConnect)
+            }
             delay(1_000)
         }
     }
@@ -148,9 +163,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             message = "Подключение недоступно. Проверьте вход и конфигурацию VPN."
             return
         }
-        updateIntent(accepted)
-        val intent = VpnService.prepare(context)
-        if (intent != null) consent.launch(intent) else askNotifications()
+        finishConnect(accepted)
     }
     LaunchedEffect(consentGeneration) {
         if (consentGeneration >= 0) {
@@ -166,6 +179,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         val portal = statusAvailable == true && phase == "NoNetwork" && reason == "captive_portal"
         val policy = status.optJSONObject("policy")
         val accountPolicyBlocked = status.hasBlockedAccountPolicy()
+        val waitingForPolicy = statusAvailable == true && status.pendingPolicyConnectId() != null
         Text(when (desiredOn) {
             true -> "VPN включён"
             false -> "VPN выключен"
@@ -177,9 +191,10 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         }
         VpnPrimaryAction(
             desiredOn = desiredOn,
-            connectEnabled = statusAvailable == true && !accountPolicyBlocked,
+            connectEnabled = statusAvailable == true && (!accountPolicyBlocked || status.optBoolean("policyConnectAvailable")),
             onConnect = ::requestConnect,
             onStop = { command("disconnect")?.let(::updateIntent) },
+            waitingForPolicy = waitingForPolicy,
         )
         TextButton(onClick = {
             context.startActivity(android.content.Intent(context, io.syn443.android.chat.SupportActivity::class.java)
@@ -365,9 +380,12 @@ internal fun VpnStatusSummary(status: JSONObject, available: Boolean?, accountPo
 }
 
 @Composable
-internal fun VpnPrimaryAction(desiredOn: Boolean?, connectEnabled: Boolean, onConnect: () -> Unit, onStop: () -> Unit) {
-    if (desiredOn == true) {
-        Button(onClick = onStop, modifier = Modifier.fillMaxWidth().testTag("vpn-disconnect")) { Text("Отключить") }
+internal fun VpnPrimaryAction(desiredOn: Boolean?, connectEnabled: Boolean, onConnect: () -> Unit, onStop: () -> Unit,
+    waitingForPolicy: Boolean = false) {
+    if (desiredOn == true || waitingForPolicy) {
+        Button(onClick = onStop, modifier = Modifier.fillMaxWidth().testTag("vpn-disconnect")) {
+            Text(if (waitingForPolicy) "Отменить подключение" else "Отключить")
+        }
     } else {
         Button(onClick = onConnect, enabled = desiredOn == false && connectEnabled,
             modifier = Modifier.fillMaxWidth().testTag("vpn-connect")) { Text("Подключиться") }
