@@ -1314,8 +1314,14 @@
     {
       "id": "ALG-18",
       "text": "Нужна явная классификация исключений: transient, path-specific, destination-specific, authentication/configuration, permission/policy, cancellation/stale, resource exhaustion и unknown. Каждая ветка определяет retry/cooldown/reconfigure/rollback/stop, лимит повторов и диагностический код. Cancellation штатна и не ухудшает рейтинг.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/health-attribution.md",
+        "native/bridge/route_checks_test.go",
+        "native/bridge/route_check_profile_runtime_test.go"
+      ],
+      "implementationScope": "A native check's own three-second deadline yields an incomplete observation. Parent cancellation remains distinct. Socket and certificate errors observed within the deadline keep their finite codes. The adaptive result cannot attribute the expired leaf as a path failure.",
+      "remainingScope": "Complete exception taxonomy and all recovery branches across network modes, plus live acceptance."
     },
     {
       "id": "ALG-19",

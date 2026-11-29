@@ -16,6 +16,8 @@ PATH_REQUIRED = {
     'TestPrivateCheckedFailureRequiresAdmittedDispatchWithoutRevokingActiveFlows',
     'TestPrivateProbeDialObservationRejectsLocalQuotaPanicAndNilResults',
     'TestPrivateAdaptiveOwnerReportsFreshCheckFailuresWithoutProofOrProxyVerdict',
+    'TestRouteOwnedDeadlineDoesNotBecomeTransportFailure',
+    'TestCheckPlanV2AdaptiveLocalTLSDeadlineCannotReportDefinitiveFailure',
     'TestPrivateAdaptiveWireStrictClosedShapeAndCanonicalOwnership',
     'TestPrivateAdaptiveWireRejectsUnboundGroupsAndUnsafeCatalogue',
     'TestPrivateAdaptiveWireParserAndByteBounds',
