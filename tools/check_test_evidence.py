@@ -1206,6 +1206,8 @@ if mode == "emulator":
     assert ("io.syn443.android.RouteSnapshotTest", "currentFailedProbeOnlyShowsKnownCauseForItsStage") in identities
     assert ("io.syn443.android.RouteFailureLabelTest", "routeScreenExplainsEachFailureAndClearsItAfterRecovery") in identities
     assert ("io.syn443.android.LoginControllerTest", "foregroundPollRenewsExpiredCommittedPolicyWithoutStartingVpnOrChangingIdentity") in identities
+
+if mode == "emulator":
     assert {
         ("io.syn443.android.LoginControllerTest", "explicitConnectWaitsForTheCurrentCommittedPermitAndCompletesOnce"),
         ("io.syn443.android.LoginControllerTest", "cancelledConnectRejectsAResultThatArrivesFromAnAlreadyRunningRenewal"),

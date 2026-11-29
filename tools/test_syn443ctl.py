@@ -166,6 +166,21 @@ class AdbControlTest(unittest.TestCase):
                 syn443ctl.Device("synthetic-device", 3).call("status")
         self.assertEqual((timeout.exception.code, timeout.exception.exit_status), ("adb_timeout", 3))
 
+    def test_vpn_start_explains_foreground_policy_refresh_without_claiming_success(self):
+        wire = b"Result: Bundle[{ok=false, error=policy_refresh_requires_foreground}]\n"
+        for operation, expected in (
+            ("vpn-start", {"error": "policy_refresh_requires_foreground",
+                           "hint": "Open SYN443 to refresh the VPN policy, then connect."}),
+            ("status", {"error": "command_rejected"}),
+        ):
+            with self.subTest(operation=operation), patch(
+                "syn443ctl.subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire, b"")
+            ) as run, contextlib.redirect_stdout(io.StringIO()) as out:
+                code = syn443ctl.main(["--serial", "synthetic", operation])
+            self.assertEqual(code, 4)
+            run.assert_called_once()
+            self.assertEqual(json.loads(out.getvalue()), {"schemaVersion": 1, "operation": operation, **expected})
+
     def test_wifi_bundle_keeps_only_public_link_facts_and_portal_reason(self):
         link = {"transport": "WIFI", "homeProof": "verified", "ipv4Address": True,
                 "ipv4Default": False, "ipv6Default": "invalid", "ssid": "private-fixture",

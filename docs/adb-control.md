@@ -97,6 +97,12 @@ Debug shell supports unmanaged local configuration planning and application.
 The ordinary release supports the passive reads listed above after local
 consent. Keep device output private.
 
+If the managed VPN is Off and its committed policy needs a foreground refresh,
+`vpn-start` returns `policy_refresh_requires_foreground` with exit status 4.
+Open SYN443 to refresh its policy, then connect. A rejected ADB command leaves
+the VPN Off. An explicit connection in the app or its Quick Settings tile can
+wait for that refresh and finish through the unlocked app.
+
 ## Offline archive in debug builds
 
 Use `diagnostic-bundle` for the bounded JSON snapshot. To use a local ZIP, run
