@@ -44,7 +44,11 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 140*time.Second)
 	defer cancel()
-	switch os.Getenv(directFixtureRole) {
+	role := os.Getenv(directFixtureRole)
+	if role == "server" || role == "a" || role == "b" {
+		waitDirect(t, ctx, "runner did not verify the initial owned bridges", func() bool { return hasDirectMarker("topology.ready") })
+	}
+	switch role {
 	case "prepare":
 		requireHostedNetBirdIsolation(t)
 		prepareDirectFixture(t, ctx)
