@@ -501,6 +501,34 @@ class ControlProvider : ContentProvider() {
                     require(arg != "synthetic-http" || android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
                     store.update { it.put("testHealth", arg == "synthetic-http") }
                 }
+                "test-native-start" -> {
+                    require(io.syn443.android.BuildConfig.DEBUG && caller == Process.myUid() &&
+                        android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+                    val releaseEpoch = arg?.takeIf { it.startsWith("ready-release:") && it.length <= 32 }
+                        ?.substringAfter(':')?.toLongOrNull()?.takeIf { it >= 1L }
+                    require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing",
+                        "ready-lookup-error", "release") || releaseEpoch != null)
+                    store.update { value ->
+                        if (releaseEpoch != null) {
+                            value.put("testReadyNetworkReleaseEpoch", releaseEpoch)
+                            return@update
+                        }
+                        value.remove("testReadyNetworkReleaseEpoch")
+                        if (arg != "release") {
+                            value.remove("testMissingNativeUnderlayObserved")
+                            value.remove("testNativeUnderlayChecks")
+                            value.remove("testNativeUnderlayRechecked")
+                            value.remove("testNativeUnderlayPolicyTick")
+                            value.remove("testReadyNetworkBlockedEpoch")
+                            value.remove("testReadyNetworkFailedRetryEpoch")
+                            value.remove("testReadyNetworkRejectedReleaseEpoch")
+                            value.remove("testReadyNetworkDeliveredEpoch")
+                            value.remove("testReadyNetworkDeliveryCount")
+                            value.remove("testReadyNetworkDeliveredByTimer")
+                        }
+                        if (arg == "release") value.remove("testNativeStart") else value.put("testNativeStart", arg)
+                    }
+                }
                 "test-reset-ready" -> {
                     require(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
                     // Owner-only serialized snapshot: no foreign process reads AtomicFile
@@ -517,6 +545,18 @@ class ControlProvider : ContentProvider() {
                         require(!store.checkpoint(value).desiredOn && !value.optBoolean("engineActive"))
                         val isolated = io.syn443.recovery.Checkpoint(generation = store.checkpoint(value).generation)
                         store.put(value, Recovery.command(isolated, false))
+                        value.remove("testNativeStart")
+                        value.remove("testMissingNativeUnderlayObserved")
+                        value.remove("testNativeUnderlayChecks")
+                        value.remove("testNativeUnderlayRechecked")
+                        value.remove("testNativeUnderlayPolicyTick")
+                        value.remove("testReadyNetworkBlockedEpoch")
+                        value.remove("testReadyNetworkReleaseEpoch")
+                        value.remove("testReadyNetworkFailedRetryEpoch")
+                        value.remove("testReadyNetworkRejectedReleaseEpoch")
+                        value.remove("testReadyNetworkDeliveredEpoch")
+                        value.remove("testReadyNetworkDeliveryCount")
+                        value.remove("testReadyNetworkDeliveredByTimer")
                     }
                 }
                 "policy-test-reset" -> {

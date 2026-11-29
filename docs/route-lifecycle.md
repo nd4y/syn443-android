@@ -208,6 +208,39 @@ network callbacks without issuing route checks or starting a native
 owner. A running owner is handled as on ordinary network loss, with new
 socket protection fenced to the current eligible network.
 
+The controller rechecks the eligible physical network, Android VPN consent
+and the policy lease immediately before starting a bound native engine. If
+these conditions change during binding, the controller reports the applicable
+wait state and retires the pending owner without charging a restart attempt.
+The controller retains an established TUN while the user's VPN intent remains on. The
+emulator fixture delays the bound startup, removes Wi-Fi, verifies the wait
+and unchanged retry budget, then checks recovery through the VPN on Wi-Fi.
+The same wait applies when Android still reports a selected network but its
+interface has already disappeared. While the selected network remains
+validated, one in-process timer rechecks local link availability with backoff
+from one second to one minute. It holds no wake lock, sends no packets and
+spends no native restart budget. Network callbacks retain control of path
+selection and cancel the previous timer. Stop, loss of VPN consent and a
+blocked policy cancel the timer as well. An invalid lease hands control back
+to the normal policy refresh cycle so a replacement policy can be fetched.
+Full startup checks run again before the engine can use a recovered interface.
+
+The emulator exercises this timing before and after the native bind. The
+same-network case restores the interface lookup after at least seven seconds
+without reconnecting Wi-Fi. The other case recovers after a fresh Wi-Fi link
+observation. A synthetic policy expiry during the local wait also verifies
+that the policy supervisor runs while the native engine stays stopped.
+
+For a running engine, the controller retains the latest undelivered network
+change while the local interface lookup is unavailable. The same in-process
+backoff retries it without a new Android callback. A changed network epoch
+replaces the pending update. Stop and native-owner retirement discard it.
+Health and route probes wait until the update has been sent to the current
+owner. The emulator holds the interface lookup after real Wi-Fi recovery,
+injects missing and throwing results, then checks one delivery, stable
+native ownership and renewed VPN traffic. A separate case stops the VPN
+before replacing the owner.
+
 The VPN screen shows the system sign-in instruction and a distinct
 message under lockdown. The app never opens a bypass socket or changes
 Android lockdown. Unknown reachability without Android's captive flag is

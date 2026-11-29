@@ -127,12 +127,13 @@ class VpnLifecycleTest {
     }
     private fun pid() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
         ?.firstOrNull { it.processName == "${context.packageName}:engine" }?.pid
-    private fun wifiPresent(): Boolean {
+    private fun wifiPresent(requireValidated: Boolean = false): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         return connectivity.allNetworks.any {
             connectivity.getNetworkCapabilities(it)?.let { caps ->
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    (!requireValidated || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             } == true
         }
     }
@@ -442,6 +443,218 @@ class VpnLifecycleTest {
         assertEquals(old, pid())
         assertTrue(status().optLong("networkEpoch") > epoch)
     }
+
+    @Test fun networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        val before = status()
+        call("test-native-start", "hold")
+        try {
+            call("connect")
+            await { pid() != null && status().optString("phase") == "Connecting" }
+            assertEquals(0, tunnels.get())
+            shell("svc wifi disable")
+            await { status().optString("phase") == "NoNetwork" }
+            assertNotNull("Loss must be observed while the native startup is held", pid())
+            call("test-native-start", "release")
+            await {
+                val observed = status()
+                pid() == null && !observed.optBoolean("engineActive") && observed.optString("phase") == "NoNetwork"
+            }
+            val waiting = status()
+            assertTrue(waiting.getBoolean("desiredOn"))
+            assertEquals("network_unavailable", waiting.getString("reason"))
+            assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
+            assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
+            assertEquals(0, tunnels.get())
+        } finally {
+            call("test-native-start", "release")
+            restoreFixtureWiFi()
+        }
+        await(60_000) { status().optString("phase") == "Online" }
+        assertTrue(tunnels.get() > 0)
+    }
+
+    @Test fun staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        for (duringBind in listOf(false, true)) {
+            if (!duringBind) await { wifiPresent(requireValidated = true) }
+            call("test-reset")
+            val before = status()
+            val requestCount = tunnels.get()
+            call("test-native-start", if (duringBind) "hold" else "missing-underlay")
+            try {
+                call("connect")
+                if (duringBind) {
+                    await { pid() != null && status().optString("phase") == "Connecting" }
+                    call("test-native-start", "missing-underlay")
+                }
+                await {
+                    val current = status()
+                    pid() == null && !current.optBoolean("engineActive") && current.optString("phase") == "NoNetwork" &&
+                        current.optBoolean("testMissingNativeUnderlayObserved")
+                }
+                assertTrue("Platform Wi-Fi observation must still exist", wifiPresent())
+                val waiting = status()
+                assertEquals("network_unavailable", waiting.getString("reason"))
+                assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
+                assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
+                assertEquals(requestCount, tunnels.get())
+                if (duringBind) {
+                    shell("svc wifi disable")
+                    await { !wifiPresent() }
+                } else {
+                    // Three failed reads span 1 + 2 + 4 seconds. Release only
+                    // the getter fault and keep the same Android network.
+                    await(20_000) { status().optInt("testNativeUnderlayChecks") >= 3 }
+                    assertEquals(waiting.getInt("attempt"), status().getInt("attempt"))
+                    assertEquals(waiting.getLong("nextWallMs"), status().getLong("nextWallMs"))
+                    assertEquals(waiting.getJSONArray("heavyWallMs").length(), status().getJSONArray("heavyWallMs").length())
+                    call("test-native-start", "release")
+                    await(30_000) { status().optBoolean("testNativeUnderlayRechecked") }
+                    assertEquals(waiting.getLong("networkEpoch"), status().getLong("networkEpoch"))
+                }
+            } finally {
+                call("test-native-start", "release")
+                if (duringBind) restoreFixtureWiFi()
+            }
+            await(60_000) { status().optString("phase") == "Online" }
+            assertTrue(tunnels.get() > requestCount)
+            call("disconnect")
+            await { stoppedForFixture() }
+        }
+    }
+    @Test fun policyExpiryDuringUnderlayWaitReturnsToPolicySupervisor() {
+        await { wifiPresent(requireValidated = true) }
+        call("test-reset")
+        call("test-native-start", "missing-underlay")
+        val requestCount = tunnels.get()
+        try {
+            call("connect")
+            await {
+                val current = status()
+                current.optString("phase") == "NoNetwork" && current.optInt("testNativeUnderlayChecks") >= 1
+            }
+            val waiting = status()
+            call("test-native-start", "expired-policy")
+            // This fixture changes only the gate result. It sends no reconcile
+            // command, updates no policy record and makes no network change.
+            await {
+                val current = status()
+                current.optString("phase") == "BlockedByPolicy" && current.optBoolean("testNativeUnderlayPolicyTick")
+            }
+            val blocked = status()
+            assertEquals(waiting.getLong("networkEpoch"), blocked.getLong("networkEpoch"))
+            assertEquals(waiting.getInt("attempt"), blocked.getInt("attempt"))
+            assertEquals(waiting.getLong("nextWallMs"), blocked.getLong("nextWallMs"))
+            assertEquals(waiting.getJSONArray("heavyWallMs").length(), blocked.getJSONArray("heavyWallMs").length())
+            assertTrue(blocked.getBoolean("desiredOn"))
+            assertFalse(blocked.getBoolean("engineActive"))
+            assertNull(pid())
+            assertEquals(requestCount, tunnels.get())
+        } finally {
+            call("disconnect")
+            call("test-native-start", "release")
+            await { stoppedForFixture() }
+        }
+    }
+
+    private fun reconnectWithReadyNetworkLookupFault(): JSONObject {
+        val previousEpoch = status().getLong("networkEpoch")
+        try {
+            shell("svc wifi disable")
+            await { status().optString("phase") == "NoNetwork" }
+        } finally {
+            restoreFixtureWiFi()
+        }
+        await(60_000) {
+            val current = status()
+            val selectedEpoch = current.optLong("networkEpoch")
+            selectedEpoch > previousEpoch && current.optLong("testReadyNetworkBlockedEpoch", -1) == selectedEpoch &&
+                current.optString("phase") == "Recovering" && wifiPresent(requireValidated = true)
+        }
+        return status()
+    }
+
+    private fun releaseReadyNetworkOnTimer(generation: Long, minimumEpoch: Long) {
+        var armedEpoch = -1L
+        await(45_000) {
+            val current = status()
+            val epoch = current.getLong("networkEpoch")
+            assertEquals(generation, current.getLong("generation"))
+            val delivered = current.optLong("testReadyNetworkDeliveredEpoch", -1)
+            if (epoch == armedEpoch && delivered == epoch && current.optBoolean("testReadyNetworkDeliveredByTimer"))
+                return@await true
+            if (epoch >= minimumEpoch && epoch != armedEpoch &&
+                current.optLong("testReadyNetworkFailedRetryEpoch", -1) == epoch) {
+                // Control only releases the exact observed failed lookup. It
+                // does not send a network event or a reconcile command.
+                call("test-native-start", "ready-release:$epoch")
+                armedEpoch = epoch
+            }
+            false
+        }
+        assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+    }
+
+    @Test fun runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        connect()
+        val owner = checkNotNull(pid())
+        for (fixture in listOf("ready-missing", "ready-lookup-error")) {
+            val before = status()
+            call("test-native-start", fixture)
+            try {
+                var waiting = reconnectWithReadyNetworkLookupFault()
+                if (fixture == "ready-lookup-error") {
+                    val obsoleteEpoch = waiting.getLong("networkEpoch")
+                    waiting = reconnectWithReadyNetworkLookupFault()
+                    assertTrue(waiting.getLong("networkEpoch") > obsoleteEpoch)
+                    call("test-native-start", "ready-release:$obsoleteEpoch")
+                    await {
+                        val current = status()
+                        current.optLong("testReadyNetworkRejectedReleaseEpoch", -1) == obsoleteEpoch &&
+                            current.optLong("testReadyNetworkDeliveredEpoch", -1) < 0
+                    }
+                }
+                assertEquals(owner, pid())
+                assertEquals(before.getLong("generation"), waiting.getLong("generation"))
+                assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
+                assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
+                assertEquals(before.getJSONArray("heavyWallMs").length(), waiting.getJSONArray("heavyWallMs").length())
+                val requests = tunnels.get()
+                releaseReadyNetworkOnTimer(waiting.getLong("generation"), waiting.getLong("networkEpoch"))
+                call("test-native-start", "release")
+                await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
+                assertEquals(owner, pid())
+                assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+            } finally {
+                call("test-native-start", "release")
+            }
+        }
+    }
+
+    @Test fun stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        connect()
+        val owner = checkNotNull(pid())
+        call("test-native-start", "ready-missing")
+        try {
+            val waiting = reconnectWithReadyNetworkLookupFault()
+            assertEquals(owner, pid())
+            call("disconnect")
+            await { stoppedForFixture() }
+            assertEquals(0, status().optInt("testReadyNetworkDeliveryCount"))
+            call("test-native-start", "release")
+            connect()
+            assertTrue(status().getLong("generation") > waiting.getLong("generation"))
+            assertNotNull(pid())
+            assertTrue(owner != pid())
+            assertEquals(0, status().optInt("testReadyNetworkDeliveryCount"))
+        } finally {
+            call("test-native-start", "release")
+        }
+    }
+
     @Test fun stopDuringForegroundServiceStartupNeverCrashesController() {
         repeat(3) { call("connect"); call("disconnect") }
         await { !status().optBoolean("desiredOn") && pid() == null }
