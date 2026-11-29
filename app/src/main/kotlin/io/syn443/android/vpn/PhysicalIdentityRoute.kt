@@ -25,6 +25,7 @@ internal class PhysicalIdentityRoute private constructor(private val source:Phys
     private val selected:PhysicalSnapshot):HttpRoute {
     val networkKind:String get()=when {selected.wifi->"wifi";selected.cellular->"cellular";else->"unknown"}
     val unmetered:Boolean get()=selected.unmetered
+    internal val networkHandle: Long get() = selected.handle
     companion object {
         private fun unavailable():Nothing=throw DeliveryException(DeliveryFailure.TRANSPORT)
         private fun inventory(source:PhysicalNetworks):List<PhysicalSnapshot> = source.snapshots().also {

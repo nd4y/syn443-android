@@ -2,6 +2,7 @@ package io.syn443.identity
 
 import io.syn443.policy.Canonical
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,6 +19,39 @@ class RuntimeObservationTest {
         report.copy(phase="off",engineActive=false,policyRevision=0,network="none").validate()
         report.copy(phase="unknown",engineKnown=false,engineActive=false,network="cellular").validate()
         report.copy(network="unknown").validate()
+    }
+    @Test fun selectedRouteV2IsClosedAndOnlyItsCursorAndRetryFloorSurvive() {
+        val base = sample()
+        val at = base.sampledAtMs
+        val selected = RuntimeObservation.SelectedRoute(3, 255, at - 60_000)
+        val report = base.copy(version = 2, selectedRoute = selected)
+        val wire = Identity.objectJSON(report.body().decodeToString())
+        assertEquals(Identity.objectJSON(base.body().decodeToString()).keys + "selectedRoute", wire.keys)
+        assertEquals("2", wire.getValue("version").jsonPrimitive.content)
+        assertEquals(setOf("selectorIndex", "memberIndex", "observedAtMs"), wire.getValue("selectedRoute").jsonObject.keys)
+        for (invalid in listOf(
+            report.copy(version = 1), report.copy(phase = "recovering"), report.copy(policyRevision = 0),
+            report.copy(selectedRoute = selected.copy(memberIndex = 3)),
+            report.copy(selectedRoute = selected.copy(selectorIndex = -1)),
+            report.copy(selectedRoute = selected.copy(memberIndex = 256)),
+            report.copy(selectedRoute = selected.copy(observedAtMs = at + 1)),
+            report.copy(selectedRoute = selected.copy(observedAtMs = at - 60_001)),
+        )) assertThrows(IllegalArgumentException::class.java) { invalid.body() }
+
+        val old = RuntimeObservation.empty(owner).offer(owner, base)
+        val offered = old.offer(owner, report)
+        assertTrue(offered.cursor > old.cursor)
+        val dispatched = offered.attempted(owner, checkNotNull(offered.pending), TimeWindow(at, at), 60_000)
+        assertNull(dispatched.pending)
+        assertEquals(offered.cursor, dispatched.cursor)
+        val safe = Canonical.json.encodeToString(dispatched)
+        assertFalse(safe.contains("selectedRoute"))
+        val restored = Canonical.json.decodeFromString<RuntimeObservation.Snapshot>(safe)
+        assertFalse(restored.ready(owner, at + 59_999))
+        assertTrue(restored.ready(owner, at + 60_000))
+        val serverNoLongerSupportsV2 = restored.offer(owner, base)
+        assertTrue(serverNoLongerSupportsV2.cursor > offered.cursor)
+        assertEquals(1, serverNoLongerSupportsV2.pending?.version)
     }
     @Test fun invalidNumbersPhasesAndContradictoryEvidenceNeverProduceARequest() {
         for(bad in listOf(sample().copy(version=2),sample().copy(sequence=0),sample().copy(sequence=9_007_199_254_740_992),

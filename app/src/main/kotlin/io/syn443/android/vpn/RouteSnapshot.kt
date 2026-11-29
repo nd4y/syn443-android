@@ -23,6 +23,10 @@ import java.util.UUID
 /** Controller RAM only. Labels/targets are never written to events or native output. */
 object RouteSnapshot {
     internal data class FailoverCommand(val receipt:String,val checkId:String,val group:String,val previous:String,val candidate:String)
+    internal data class MeasuredSelection(val scope: RouteScope, val selector: String, val member: String,
+        val sampledElapsedMs: Long, val receipt: String) {
+        override fun toString() = "MeasuredSelection([redacted])"
+    }
     internal class FailoverMeasurements(
         val scope: RouteScope,
         val binding: FailoverMeasurementBinding,
@@ -129,6 +133,7 @@ object RouteSnapshot {
     private var failoverShadow:FailoverShadow?=null
     private var batchSequence=0L
     private var completedReceipt=""
+    private var selectionChangingReceipt = ""
     private var requestedMeasurement: FailoverMeasurementBinding? = null
     private var confirmingFailure=false
     private var skippedMeteredReserves=false
@@ -229,7 +234,7 @@ object RouteSnapshot {
     }
 
     @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
-        completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null}
+        completedReceipt="";selectionChangingReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
         require(intervalMs in 10_000..60_000)
         return rows.any {it.configured()} && SystemClock.elapsedRealtime()-lastStarted>=intervalMs
@@ -425,6 +430,30 @@ object RouteSnapshot {
     @Synchronized fun cancelled(resetInterval:Boolean=false){pending="";queued=emptySet();current=null;completedReceipt="";requestedMeasurement=null;reserveRecovery=null;confirmingFailure=false;skippedMeteredReserves=false;if(resetInterval)lastStarted=-60_000}
     @Synchronized internal fun confirmingFailover(scope:RouteScope):Boolean=live==scope && confirmingFailure
     @Synchronized internal fun hasManagedFailover(scope:RouteScope):Boolean=live==scope && failover!=null && completedReceipt.isNotEmpty()
+
+    private fun measuredMember(group: Row, plan: ManagedFailoverPlan, receipt: String): Row? {
+        if (receipts[group.id] != receipt) return null
+        val path = measuredPaths[group.id] ?: return null
+        if (path.length() < 2 || path.getString(0) != group.id) return null
+        val member = rows.singleOrNull { it.id == path.getString(1) && it.tag in plan.members } ?: return null
+        return member.takeIf { path.length() == it.chain.size + 1 && it.chain.indices.all { n -> path.optString(n + 1) == it.chain[n] } }
+    }
+
+    /** A planned/default member and a successful check of a reserve are not selector evidence. */
+    @Synchronized internal fun measuredSelection(scope: RouteScope, now: Long): MeasuredSelection? {
+        val plan = failover ?: return null
+        val receipt = completedReceipt
+        if (scope != live || scope != current || scope.config != revision || receipt.isEmpty() ||
+            receipt == selectionChangingReceipt) return null
+        val group = rows.singleOrNull { it.tag == plan.selector && it.type == "selector" && it.hasSingleApplicationCheck() }
+            ?: return null
+        val sample = observations[group.id]?.takeIf {
+            it.scope == scope && it.complete && it.ok && it.elapsedMs > 0 &&
+                now - it.elapsedMs in 0L..io.syn443.identity.RuntimeObservation.SELECTED_ROUTE_MAX_AGE_MS
+        } ?: return null
+        val member = measuredMember(group, plan, receipt) ?: return null
+        return MeasuredSelection(scope, group.tag, member.tag, sample.elapsedMs, receipt)
+    }
     /** Preserve only the displayed distribution. Route observations, receipt
      * ownership and failover admission remain entirely in the current scope. */
     @Synchronized internal fun recordFailoverMeasurements(
@@ -469,11 +498,7 @@ object RouteSnapshot {
         val receipt=completedReceipt
         if(live!=scope || current!=scope || receipt.isEmpty())return null
         val group=rows.singleOrNull {it.tag==plan.selector} ?: return null
-        if(receipts[group.id]!=receipt)return null
-        val path=measuredPaths[group.id] ?: return null
-        if(path.length()<2 || path.getString(0)!=group.id)return null
-        val selected=rows.singleOrNull {it.id==path.getString(1) && it.tag in plan.members} ?: return null
-        if(path.length()!=selected.chain.size+1 || selected.chain.indices.any {path.optString(it+1)!=selected.chain[it]})return null
+        val selected=measuredMember(group,plan,receipt) ?: return null
         val groupSample=observations[group.id]?.takeIf {it.scope==scope} ?: return null
         val now=SystemClock.elapsedRealtime()
         val comparison="internal-check"
@@ -527,6 +552,8 @@ object RouteSnapshot {
         if(reserveRecovery!=null)confirmingFailure=true
         if(choice==null)return null
         val candidate=rows.singleOrNull {it.tag==choice.candidate} ?: return null
+        // The receipt cannot survive asynchronous replacement of the native member.
+        selectionChangingReceipt = receipt
         return FailoverCommand(choice.receipt,candidate.id,group.tag,choice.previous,choice.candidate)
     }
     @Synchronized fun read(on:Boolean,ready:Boolean,scope:RouteScope?):JSONObject {

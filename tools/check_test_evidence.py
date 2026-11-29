@@ -249,6 +249,11 @@ if mode=="identity":
         "optionalRuntimeFailuresDoNotReplaceAuthorityAndReauthenticationIsStillRequired"}})
     assert runtime_required <= {(c.get("classname"),c.get("name")) for c in cases}, "Runtime wire/queue evidence missing"
     assert {
+        ("io.syn443.identity.RuntimeObservationTest", "selectedRouteV2IsClosedAndOnlyItsCursorAndRetryFloorSurvive"),
+        ("io.syn443.identity.AuthProtocolTest", "runtimeV2RequiresExplicitAdmissionAndProofBindsItsActualBody"),
+        ("io.syn443.identity.AuthProtocolTest", "policyRequiresJoseAndActualSignatureDeviceAndLocalKeyAtConservativeTime"),
+    } <= {(c.get("classname"),c.get("name")) for c in cases}, "Negotiated runtime selector wire or control evidence missing"
+    assert {
         ("io.syn443.identity.AuthProtocolTest","technicalTelemetryIsProofBoundAndDisabledEndpointDoesNotAcknowledge"),
         ("io.syn443.identity.AuthProtocolTest","telemetryRetryAdviceAcceptsOnlyOneBoundedDeltaOnPressureResponses"),
         ("io.syn443.identity.TelemetryTest","acknowledgmentRemovesOnlyTheOriginalPrefixAndNeverAnotherScope"),
@@ -1218,6 +1223,12 @@ if mode == "emulator":
         ("io.syn443.android.VpnPrimaryActionTest", "foregroundStartDenialOnlyRequestsActionForItsCurrentGeneration"),
         ("io.syn443.android.LoginControllerTest", "firstServiceTunnelRechecksTheAcceptedPermitAndPreservesSystemIsolation"),
     } <= set(identities), "Missing explicit connection renewal outcomes"
+
+if mode == "emulator":
+    assert {
+        ("io.syn443.android.ManagedFailoverTest", "reportsMeasuredNativeSelectorMemberOnlyForCurrentFreshCompletedProof"),
+        ("io.syn443.android.ManagedFailoverTest", "selectorIndicesUseTheRedactedSignedOutboundOrderAndRejectAmbiguousProjection"),
+    } <= set(identities), "Missing verified selector observation outcomes"
 
 JOURNAL_REQUIRED = {
     "observability": {

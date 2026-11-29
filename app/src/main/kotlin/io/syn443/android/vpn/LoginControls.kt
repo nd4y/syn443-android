@@ -146,7 +146,7 @@ import org.json.JSONObject
         }
         val telemetryEnabled=status.optBoolean("telemetryEnabled")
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
-            Text("Техническая телеметрия помогает разбирать сбои VPN. Отправляются коды событий, состояние VPN, версия приложения и тип сети без истории сайтов, адресов и учётных данных. Сводка состояния доступна вашему администратору. Её можно отключить этой кнопкой.")
+            Text("Техническая телеметрия помогает разбирать сбои VPN. Администратор видит коды событий, состояние VPN, версию приложения, тип сети и подтверждённый выбор прокси в управляемом маршруте. История сайтов, адреса и учётные данные не отправляются. Телеметрию можно отключить здесь.")
             Button(enabled=!status.optBoolean("busy"),onClick={scope.launch {
                 val reply=command("auth-telemetry","$generation:${!telemetryEnabled}")
                 if(reply?.getBoolean("ok")!=true)message="Не удалось изменить настройку телеметрии."
