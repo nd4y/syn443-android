@@ -358,6 +358,7 @@ class TunnelService : VpnService() {
         val network: Network, val epoch: Long, val generation: Long, val session: String, val fixture: Boolean
     ) {
         var nextDelayMs = 1_000L
+        var fixtureLookupFailed = false
     }
     private var pendingReadyNetwork: ReadyNetworkUpdate? = null
     private var deliveredReadyNetworkEpoch = -1L
@@ -685,8 +686,7 @@ class TunnelService : VpnService() {
         val session = token ?: return
         if (retiring || !ready || deliveredReadyNetworkEpoch == epoch || pendingReadyNetwork != null) return
         val fixture = nativeUnderlayFixture()
-        val update = ReadyNetworkUpdate(selected, epoch, boundGeneration, session,
-            fixture == "ready-missing" || fixture == "ready-lookup-error")
+        val update = ReadyNetworkUpdate(selected, epoch, boundGeneration, session, fixture.startsWith("ready-"))
         pendingReadyNetwork = update
         deliverReadyNetwork(update, fromRetry = false)
     }
@@ -706,12 +706,26 @@ class TunnelService : VpnService() {
             return
         }
         val fixture = if (update.fixture) nativeUnderlayFixture() else ""
+        val releaseEpoch = if (update.fixture) store.read().optLong("testReadyNetworkReleaseEpoch", -1) else -1L
+        // A test release only allows the scheduled read for the exact failed
+        // update. A later Android callback cannot borrow it for another epoch.
+        val fixtureHeld = fixture.isNotEmpty() &&
+            !(fromRetry && update.fixtureLookupFailed && releaseEpoch == update.epoch)
         val lookupAllowed = eligibleLiveUnderlay(update.network)
         val underlay = if (lookupAllowed) readNativeUnderlay(update.network,
-            mockMissing = fixture == "ready-missing", mockLookupError = fixture == "ready-lookup-error") else null
+            mockMissing = fixtureHeld && fixture == "ready-missing",
+            mockLookupError = fixtureHeld && fixture == "ready-lookup-error") else null
         if (underlay == null) {
-            if (lookupAllowed && update.fixture && fixture.isNotEmpty()) store.updateCurrent(update.generation) {
-                it.put("testReadyNetworkBlockedEpoch", update.epoch)
+            if (lookupAllowed && fixtureHeld) {
+                update.fixtureLookupFailed = true
+                store.updateCurrent(update.generation) {
+                    it.put("testReadyNetworkBlockedEpoch", update.epoch)
+                    if (fromRetry) {
+                        it.put("testReadyNetworkFailedRetryEpoch", update.epoch)
+                        if (releaseEpoch >= 1 && releaseEpoch != update.epoch)
+                            it.put("testReadyNetworkRejectedReleaseEpoch", releaseEpoch)
+                    }
+                }
             }
             // Only the newest ordered network can have a wake pending. A local
             // lookup may recover while that network remains unchanged.
@@ -732,8 +746,10 @@ class TunnelService : VpnService() {
         clearReadyNetworkUpdate()
         if (!delivered) return
         if (update.fixture) store.updateCurrent(update.generation) {
+            val count = if (it.optLong("testReadyNetworkDeliveredEpoch") == update.epoch)
+                it.optInt("testReadyNetworkDeliveryCount") + 1 else 1
             it.put("testReadyNetworkDeliveredEpoch", update.epoch)
-            it.put("testReadyNetworkDeliveryCount", it.optInt("testReadyNetworkDeliveryCount") + 1)
+            it.put("testReadyNetworkDeliveryCount", count)
             it.put("testReadyNetworkDeliveredByTimer", fromRetry)
         }
         checkRoutes()

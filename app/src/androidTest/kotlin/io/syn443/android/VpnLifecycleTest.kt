@@ -575,6 +575,27 @@ class VpnLifecycleTest {
         return status()
     }
 
+    private fun releaseReadyNetworkOnTimer(generation: Long, minimumEpoch: Long) {
+        var armedEpoch = -1L
+        await(45_000) {
+            val current = status()
+            val epoch = current.getLong("networkEpoch")
+            assertEquals(generation, current.getLong("generation"))
+            val delivered = current.optLong("testReadyNetworkDeliveredEpoch", -1)
+            if (epoch == armedEpoch && delivered == epoch && current.optBoolean("testReadyNetworkDeliveredByTimer"))
+                return@await true
+            if (epoch >= minimumEpoch && epoch != armedEpoch &&
+                current.optLong("testReadyNetworkFailedRetryEpoch", -1) == epoch) {
+                // Control only releases the exact observed failed lookup. It
+                // does not send a network event or a reconcile command.
+                call("test-native-start", "ready-release:$epoch")
+                armedEpoch = epoch
+            }
+            false
+        }
+        assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+    }
+
     @Test fun runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         connect()
@@ -588,6 +609,12 @@ class VpnLifecycleTest {
                     val obsoleteEpoch = waiting.getLong("networkEpoch")
                     waiting = reconnectWithReadyNetworkLookupFault()
                     assertTrue(waiting.getLong("networkEpoch") > obsoleteEpoch)
+                    call("test-native-start", "ready-release:$obsoleteEpoch")
+                    await {
+                        val current = status()
+                        current.optLong("testReadyNetworkRejectedReleaseEpoch", -1) == obsoleteEpoch &&
+                            current.optLong("testReadyNetworkDeliveredEpoch", -1) < 0
+                    }
                 }
                 assertEquals(owner, pid())
                 assertEquals(before.getLong("generation"), waiting.getLong("generation"))
@@ -595,13 +622,8 @@ class VpnLifecycleTest {
                 assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
                 assertEquals(before.getJSONArray("heavyWallMs").length(), waiting.getJSONArray("heavyWallMs").length())
                 val requests = tunnels.get()
-                val selectedEpoch = waiting.getLong("networkEpoch")
+                releaseReadyNetworkOnTimer(waiting.getLong("generation"), waiting.getLong("networkEpoch"))
                 call("test-native-start", "release")
-                await {
-                    val current = status()
-                    current.optLong("testReadyNetworkDeliveredEpoch") == selectedEpoch &&
-                        current.optBoolean("testReadyNetworkDeliveredByTimer")
-                }
                 await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
                 assertEquals(owner, pid())
                 assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))

@@ -504,14 +504,24 @@ class ControlProvider : ContentProvider() {
                 "test-native-start" -> {
                     require(io.syn443.android.BuildConfig.DEBUG && caller == Process.myUid() &&
                         android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
-                    require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing", "ready-lookup-error", "release"))
+                    val releaseEpoch = arg?.takeIf { it.startsWith("ready-release:") && it.length <= 32 }
+                        ?.substringAfter(':')?.toLongOrNull()?.takeIf { it >= 1L }
+                    require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing",
+                        "ready-lookup-error", "release") || releaseEpoch != null)
                     store.update { value ->
+                        if (releaseEpoch != null) {
+                            value.put("testReadyNetworkReleaseEpoch", releaseEpoch)
+                            return@update
+                        }
+                        value.remove("testReadyNetworkReleaseEpoch")
                         if (arg != "release") {
                             value.remove("testMissingNativeUnderlayObserved")
                             value.remove("testNativeUnderlayChecks")
                             value.remove("testNativeUnderlayRechecked")
                             value.remove("testNativeUnderlayPolicyTick")
                             value.remove("testReadyNetworkBlockedEpoch")
+                            value.remove("testReadyNetworkFailedRetryEpoch")
+                            value.remove("testReadyNetworkRejectedReleaseEpoch")
                             value.remove("testReadyNetworkDeliveredEpoch")
                             value.remove("testReadyNetworkDeliveryCount")
                             value.remove("testReadyNetworkDeliveredByTimer")
@@ -541,6 +551,9 @@ class ControlProvider : ContentProvider() {
                         value.remove("testNativeUnderlayRechecked")
                         value.remove("testNativeUnderlayPolicyTick")
                         value.remove("testReadyNetworkBlockedEpoch")
+                        value.remove("testReadyNetworkReleaseEpoch")
+                        value.remove("testReadyNetworkFailedRetryEpoch")
+                        value.remove("testReadyNetworkRejectedReleaseEpoch")
                         value.remove("testReadyNetworkDeliveredEpoch")
                         value.remove("testReadyNetworkDeliveryCount")
                         value.remove("testReadyNetworkDeliveredByTimer")
