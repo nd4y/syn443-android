@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/netbirdio/netbird/client/embed"
+	combined "github.com/netbirdio/netbird/combined/cmd"
+	management "github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/sagernet/sing-box/adapter"
+	M "github.com/sagernet/sing/common/metadata"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	netbird "io.syn443/engine-netbird"
+)
+
+const (
+	hostedFixtureEnv = "SYN443_HOSTED_NETBIRD_FIXTURE"
+	hostedRoleEnv    = "SYN443_HOSTED_NETBIRD_ROLE"
+	hostedServerAddr = "127.0.0.1:17001"
+	hostedServerURL  = "https://" + hostedServerAddr
+)
+
+func TestHostedNetBirdEmergencyRelay(t *testing.T) {
+	requireHostedNetBirdIsolation(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	t.Cleanup(cancel)
+	root := t.TempDir()
+	ca, firstKey, secondKey := prepareHostedNetBird(t, ctx, root)
+	t.Setenv("SSL_CERT_FILE", filepath.Join(root, "server.crt"))
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("XDG_STATE_HOME", root)
+	t.Setenv("XDG_CACHE_HOME", root)
+
+	hostedNetBirdChild(t, ctx, root, "server")
+	// Both peers also prove setup-key login on the actual management
+	// protocol. A listener alone receives no named test result.
+	hostedUntil(t, ctx, "local management did not return a server key over TLS", func() bool {
+		return hostedManagementLive(ctx, ca)
+	})
+	writeHostedPrivate(t, filepath.Join(root, "peer.key"), []byte(secondKey))
+	hostedNetBirdChild(t, ctx, root, "peer")
+	var endpoints [2]netip.AddrPort
+	hostedUntil(t, ctx, "second SDK peer did not publish both userspace listeners", func() bool {
+		raw, err := os.ReadFile(filepath.Join(root, "peer.ready"))
+		if err != nil || len(raw) > 256 || json.Unmarshal(raw, &endpoints) != nil {
+			return false
+		}
+		return endpoints[0].Addr().Is4() && endpoints[0].Addr() == endpoints[1].Addr() &&
+			!endpoints[0].Addr().IsLoopback() && endpoints[0].Port() != 0 && endpoints[1].Port() != 0 &&
+			endpoints[0].Port() != endpoints[1].Port()
+	})
+
+	entry, _ := vlessWire(t, "tls")
+	// Observe real encrypted bytes at the loopback entrance to the registered
+	// VLESS server. No application payload or identity is written to logs.
+	vlessPort, ok := entry["server_port"].(int)
+	if !ok {
+		t.Fatal("invalid VLESS server fixture")
+	}
+	ingress := newHostedIngress(t, netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(vlessPort)))
+	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+	box := wireBox(t, entry, map[string]any{
+		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
+		"management_url": hostedServerURL, "setup_key": firstKey,
+		"hostname": "hosted-peer-a", "state_directory": filepath.Join(root, "peer-a"),
+	})
+	mesh, ok := box.Outbound().Outbound("mesh")
+	if !ok {
+		t.Fatal("registered NetBird outbound missing")
+	}
+	hostedUntil(t, ctx, "management, signal and the same relayed SDK peer were not observed", func() bool {
+		return hostedRelayPeer(endpoints[0].Addr())
+	})
+
+	before := ingress.forwarded.Load()
+	t.Run("first_overlay_endpoint", func(t *testing.T) {
+		if !hostedProbe(ctx, mesh, endpoints[0], 1) {
+			t.Fatal("first nonce was not returned through the overlay")
+		}
+		if hostedDeliveryCount(root, 1) != 1 {
+			t.Fatal("first SDK listener did not receive exactly one nonce")
+		}
+	})
+	t.Run("second_overlay_endpoint", func(t *testing.T) {
+		if !hostedProbe(ctx, mesh, endpoints[1], 2) {
+			t.Fatal("second nonce was not returned through the overlay")
+		}
+		if hostedDeliveryCount(root, 2) != 1 {
+			t.Fatal("second SDK listener did not receive exactly one nonce")
+		}
+	})
+	if !hostedRelayPeer(endpoints[0].Addr()) || ingress.forwarded.Load() <= before {
+		t.Fatal("successful endpoint probes lack corroborating relay and VLESS ingress evidence")
+	}
+	t.Run("closed_vless_no_direct_fallback", func(t *testing.T) {
+		ingress.close()
+		if !hostedManagementLive(ctx, ca) {
+			t.Fatal("fixture management unexpectedly stopped with the VLESS entrance")
+		}
+		if hostedProbe(ctx, mesh, endpoints[0], 1) || hostedDeliveryCount(root, 1) != 1 {
+			t.Fatal("a fresh overlay nonce crossed after closing the only VLESS entrance")
+		}
+	})
+}
+
+// Each embedded SDK is owned by a distinct process because its underlay and
+// environment are process-global. The combined server is the pinned upstream
+// binary entry point, with its real management, signal and authenticated relay.
+func TestHostedNetBirdChild(t *testing.T) {
+	requireHostedNetBirdIsolation(t)
+	switch os.Getenv(hostedRoleEnv) {
+	case "server":
+		combined.RootCmd().SetArgs([]string{"--config", "combined.json"})
+		if err := combined.Execute(); err != nil {
+			t.Fatal("combined server exited unsuccessfully")
+		}
+	case "peer":
+		runHostedReceiver(t)
+	default:
+		t.Fatal("unknown fixture child role")
+	}
+}
+
+func requireHostedNetBirdIsolation(t *testing.T) {
+	t.Helper()
+	if os.Getenv(hostedFixtureEnv) != "1" {
+		t.Fatal("run this fixture only in the dedicated hosted test")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil || os.Geteuid() == 0 || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 {
+		t.Fatal("fixture requires a non-root process with only loopback available")
+	}
+}
+
+func hostedNetBirdChild(t *testing.T, ctx context.Context, dir, role string) {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal("cannot locate the test executable")
+	}
+	command := exec.CommandContext(ctx, binary, "-test.run=^TestHostedNetBirdChild$", "-test.timeout=110s")
+	command.Dir = dir
+	command.Env = append(os.Environ(), hostedRoleEnv+"="+role)
+	// Upstream verbose logs may include ephemeral bootstrap material.
+	command.Stdout, command.Stderr = io.Discard, io.Discard
+	if err := command.Start(); err != nil {
+		t.Fatal("cannot start fixture child")
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- command.Wait() }()
+	t.Cleanup(func() {
+		select {
+		case <-exited:
+			t.Errorf("fixture child %s exited before teardown", role)
+			return
+		default:
+		}
+		_ = command.Process.Signal(os.Interrupt)
+		select {
+		case <-exited:
+		case <-time.After(3 * time.Second):
+			_ = command.Process.Kill()
+			<-exited
+		}
+	})
+}
+
+func runHostedReceiver(t *testing.T) {
+	key, err := os.ReadFile("peer.key")
+	if err != nil || len(key) != 36 {
+		t.Fatal("invalid disposable receiver registration")
+	}
+	if err := os.Remove("peer.key"); err != nil {
+		t.Fatal("cannot retire disposable receiver registration file")
+	}
+	port := 0
+	lazy := false
+	peer, err := embed.New(embed.Options{
+		DeviceName: "hosted-peer-b", SetupKey: string(key), ManagementURL: hostedServerURL,
+		WireguardPort: &port, LazyConnectionEnabled: &lazy, DisableIPv6: true, LogOutput: io.Discard,
+	})
+	if err != nil {
+		t.Fatal("cannot construct second SDK peer")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	if err := peer.Start(ctx); err != nil {
+		t.Fatal("second SDK peer did not start")
+	}
+	status, err := peer.Status()
+	if err != nil {
+		t.Fatal("second SDK peer did not report an overlay address")
+	}
+	ip, _, _ := strings.Cut(status.LocalPeerState.IP, "/")
+	overlayAddress, err := netip.ParseAddr(ip)
+	if err != nil || !overlayAddress.Is4() || overlayAddress.IsLoopback() {
+		t.Fatal("second SDK peer did not report a valid overlay IPv4 address")
+	}
+	var endpoints [2]string
+	for index, address := range []string{":18101", ":18102"} {
+		listener, err := peer.ListenTCP(address)
+		if err != nil {
+			t.Fatal("cannot open userspace overlay listener")
+		}
+		defer listener.Close()
+		_, port, err := net.SplitHostPort(listener.Addr().String())
+		if err != nil {
+			t.Fatal("second SDK listener did not report its port")
+		}
+		listeningPort, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || listeningPort == 0 {
+			t.Fatal("second SDK listener did not report a valid port")
+		}
+		endpoints[index] = netip.AddrPortFrom(overlayAddress, uint16(listeningPort)).String()
+		go hostedEcho(listener, byte(index+1))
+	}
+	ready, err := json.Marshal(endpoints)
+	if err != nil {
+		t.Fatal("cannot encode deterministic test endpoints")
+	}
+	writeHostedPrivate(t, "peer.ready", ready)
+	// The parent owns cancellation for both child processes.
+	<-time.After(105 * time.Second)
+}
+
+func hostedEcho(listener net.Listener, label byte) {
+	deliveries := 0
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+		var nonce [24]byte
+		if _, err := io.ReadFull(conn, nonce[:]); err == nil {
+			deliveries++
+			path := "endpoint." + strconv.Itoa(int(label)) + ".deliveries"
+			if os.WriteFile(path, []byte(strconv.Itoa(deliveries)), 0o600) == nil {
+				_, _ = conn.Write(append([]byte{label}, nonce[:]...))
+			}
+		}
+		_ = conn.Close()
+	}
+}
+
+func hostedDeliveryCount(root string, label int) int {
+	raw, err := os.ReadFile(filepath.Join(root, "endpoint."+strconv.Itoa(label)+".deliveries"))
+	if err != nil || len(raw) > 2 {
+		return -1
+	}
+	deliveries, err := strconv.Atoi(string(raw))
+	if err != nil {
+		return -1
+	}
+	return deliveries
+}
+
+func hostedProbe(parent context.Context, mesh adapter.Outbound, endpoint netip.AddrPort, want byte) bool {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	conn, err := mesh.DialContext(ctx, "tcp", M.ParseSocksaddr(endpoint.String()))
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	var nonce [24]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return false
+	}
+	if written, err := conn.Write(nonce[:]); err != nil || written != len(nonce) {
+		return false
+	}
+	var reply [25]byte
+	_, err = io.ReadFull(conn, reply[:])
+	return err == nil && reply[0] == want && bytes.Equal(reply[1:], nonce[:])
+}
+
+func hostedUntil(t *testing.T, parent context.Context, failure string, check func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
+	defer cancel()
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	for !check() {
+		select {
+		case <-ctx.Done():
+			t.Fatal(failure)
+		case <-tick.C:
+		}
+	}
+}
+
+func hostedManagementLive(parent context.Context, ca *x509.CertPool) bool {
+	ctx, cancel := context.WithTimeout(parent, time.Second)
+	defer cancel()
+	transport := credentials.NewTLS(&tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12})
+	conn, err := grpc.NewClient(hostedServerAddr, grpc.WithTransportCredentials(transport), grpc.WithNoProxy())
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	key, err := management.NewManagementServiceClient(conn).GetServerKey(ctx, &management.Empty{})
+	return err == nil && key.GetKey() != ""
+}
+
+func hostedRelayPeer(address netip.Addr) bool {
+	var status struct {
+		Phase     string `json:"phase"`
+		PeerState struct {
+			Mode          string `json:"mode"`
+			Management    bool   `json:"management_connected"`
+			Signal        bool   `json:"signal_connected"`
+			SelectedProxy string `json:"selected_proxy"`
+			Peers         []struct {
+				IP      string `json:"ip"`
+				State   string `json:"state"`
+				Relayed bool   `json:"relayed"`
+			} `json:"peers"`
+		} `json:"peer_state"`
+	}
+	if json.Unmarshal([]byte(netbird.DeferredStatus()), &status) != nil {
+		return false
+	}
+	peerState := status.PeerState
+	if status.Phase != "Started" || peerState.Mode != "vless" || peerState.SelectedProxy != "exit" || !peerState.Management || !peerState.Signal {
+		return false
+	}
+	for _, peer := range peerState.Peers {
+		ip, _, _ := strings.Cut(peer.IP, "/")
+		if ip == address.String() && peer.State == "connected" && peer.Relayed {
+			return true
+		}
+	}
+	return false
+}
+
+type hostedIngress struct {
+	listener  net.Listener
+	forwarded atomic.Int64
+	mu        sync.Mutex
+	closed    bool
+	active    map[net.Conn]struct{}
+}
+
+func newHostedIngress(t *testing.T, target netip.AddrPort) *hostedIngress {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal("cannot start isolated VLESS entrance")
+	}
+	ingress := &hostedIngress{listener: listener, active: make(map[net.Conn]struct{})}
+	t.Cleanup(ingress.close)
+	go ingress.serve(target.String())
+	return ingress
+}
+
+func (i *hostedIngress) serve(target string) {
+	for {
+		client, err := i.listener.Accept()
+		if err != nil {
+			return
+		}
+		i.mu.Lock()
+		if i.closed {
+			i.mu.Unlock()
+			_ = client.Close()
+			return
+		}
+		i.active[client] = struct{}{}
+		i.mu.Unlock()
+		go i.forward(client, target)
+	}
+}
+
+func (i *hostedIngress) forward(client net.Conn, target string) {
+	defer func() {
+		_ = client.Close()
+		i.mu.Lock()
+		delete(i.active, client)
+		i.mu.Unlock()
+	}()
+	backend, err := net.DialTimeout("tcp", target, time.Second)
+	if err != nil {
+		return
+	}
+	defer backend.Close()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(client, backend)
+		_ = client.Close()
+		close(done)
+	}()
+	_, _ = io.Copy(hostedCountWriter{backend, &i.forwarded}, client)
+	_ = backend.Close()
+	<-done
+}
+
+func (i *hostedIngress) close() {
+	_ = i.listener.Close()
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.closed = true
+	for conn := range i.active {
+		_ = conn.Close()
+	}
+}
+
+type hostedCountWriter struct {
+	io.Writer
+	bytes *atomic.Int64
+}
+
+func (w hostedCountWriter) Write(data []byte) (int, error) {
+	n, err := w.Writer.Write(data)
+	w.bytes.Add(int64(n))
+	return n, err
+}

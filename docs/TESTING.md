@@ -529,6 +529,26 @@ ordinary retry replays the same request under the original device key. The VPN
 stays off until a current signed permit is ready. Cancellation, initial device
 provisioning, and a denied refresh each prevent the held request from starting VPN.
 
+## NetBird emergency relay integration
+
+The native Actions job runs a separate Linux fixture against the same pinned
+NetBird source and patch used by the AAR. The fixture starts the upstream
+combined management, signal and authenticated WebSocket relay services on
+loopback. A disposable SQLite account issues two single-use setup keys. Two SDK
+peers own separate processes and use userspace WireGuard.
+
+The SYN443 peer uses its emergency VLESS outbound. The test checks its reported
+management, signal and relayed peer state, then sends a fresh nonce to each of
+two overlay TCP listeners and checks their receipts and the VLESS ingress byte
+count. It closes the VLESS entrance and its active connections before trying a
+fresh request, while the same TLS-verified management RPC still succeeds.
+
+The test container has only loopback, runs without Linux capabilities, and uses
+temporary files for the local CA, registration keys and SQLite. Only named test
+outcomes reach the public job log. This covers the emergency transport portion
+of AC14. P2P-first followed by controlled direct loss, current Cloud assignments,
+and phone Wi-Fi or LTE acceptance are tracked separately.
+
 ## Known-policy startup on Wi-Fi
 
 The normal enrolled emulator suite measures three starts for each Android API in the
