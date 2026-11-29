@@ -108,9 +108,33 @@ owned_containers+=("$peer_b")
 topology() {
     local node="$1"
     shift
-    local attached
-    attached="$(docker container inspect --format '{{range .NetworkSettings.Networks}}{{println .NetworkID}}{{end}}' "$node" | sort)"
-    [[ "$attached" == "$(printf '%s\n' "$@" | sort)" ]]
+    docker container inspect --format '{{json .NetworkSettings.Networks}}' "$node" |
+        python3 -c '
+import json
+import re
+import sys
+
+def valid_networks(expected):
+    payload = sys.stdin.read(8193)
+    if len(payload) > 8192:
+        return False
+    try:
+        networks = json.loads(payload)
+    except ValueError:
+        return False
+    if not isinstance(networks, dict) or len(networks) != len(expected):
+        return False
+    ids = [entry.get("NetworkID") for entry in networks.values() if isinstance(entry, dict)]
+    return (
+        len(ids) == len(expected)
+        and all(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) for value in ids)
+        and len(set(ids)) == len(expected)
+        and set(ids) == set(expected)
+    )
+
+if not valid_networks(sys.argv[1:]):
+    sys.exit("Direct fixture topology membership readback mismatch")
+' "$@"
 }
 running_actor() {
     docker container inspect --format '{{.State.Running}} {{.State.Pid}} {{.State.StartedAt}}' "$1"
@@ -133,6 +157,7 @@ wait_direct_proof() {
     return 1
 }
 
+printf 'Direct fixture: starting workers on primary bridges\n'
 docker start "$server_id" "$peer_a" "$peer_b" >/dev/null
 topology "$server_id" "$control_a"
 topology "$peer_a" "$control_a"
@@ -141,10 +166,12 @@ server_actor="$(running_actor "$server_id")"
 a_actor="$(running_actor "$peer_a")"
 b_actor="$(running_actor "$peer_b")"
 [[ "$server_actor" == true* && "$a_actor" == true* && "$b_actor" == true* ]]
+printf 'Direct fixture: isolated primary memberships verified\n'
 
 # The three Go workers are alive but are waiting for topology.ready. Connect
 # secondaries using exact IDs in the running-container API before allowing any
 # worker to open a network socket.
+printf 'Direct fixture: attaching owned secondary bridges\n'
 timeout 12s docker network connect --ip 198.51.100.2 "$control_b" "$server_id"
 timeout 12s docker network connect --ip 203.0.113.2 "$direct_bridge" "$peer_a"
 timeout 12s docker network connect --ip 203.0.113.3 "$direct_bridge" "$peer_b"
@@ -152,7 +179,9 @@ topology "$server_id" "$control_a" "$control_b"
 topology "$peer_a" "$control_a" "$direct_bridge"
 topology "$peer_b" "$control_b" "$direct_bridge"
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
+printf 'Direct fixture: secondary memberships and actors verified\n'
 release_phase topology.ready
+printf 'Direct fixture: released workers on verified topology\n'
 wait_direct_proof before-isolation
 wait_direct_proof p2p
 printf 'TestHostedNetBirdDirectBridge/confirmed_p2p_before_loss PASS\n'
@@ -164,6 +193,7 @@ topology "$server_id" "$control_a" "$control_b"
 topology "$peer_a" "$control_a" "$direct_bridge"
 topology "$peer_b" "$control_b"
 release_phase direct.detached
+printf 'Direct fixture: detached only the receiver direct bridge\n'
 wait_direct_proof after-isolation
 printf 'TestHostedNetBirdDirectBridge/isolated_p2p_loss_preserves_control PASS\n'
 wait_direct_proof relay
