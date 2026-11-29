@@ -187,6 +187,10 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
             putLong("reviewDeadline",command.reviewDeadline)
             putString("comparisonBinding",command.comparisonBinding)
             putString("operationBinding",command.operationBinding)
+            if(command.kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN_SAVED) {
+                putString("savedDraftId",command.savedDraftId)
+                putLong("savedDraftRevision",command.savedDraftRevision)
+            }
         }
         AdminEditorWire.decode(editorReply(generation,"admin-editor-start",input,AdminEditorWire.MAX_BODY))
     }

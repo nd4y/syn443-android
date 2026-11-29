@@ -6,7 +6,7 @@ import java.util.Base64
 
 internal enum class AdminEditorPhase {
     INVENTORY, EDITING, LOCAL_DIRTY, SAVING, PREVIEWING, REVIEW, PUBLISHING,
-    PUBLISHED, UNCERTAIN, CONFLICT, NEEDS_REAUTH, LIMITED, UNAVAILABLE
+    PUBLISHED, UNCERTAIN, CONFLICT, NEEDS_REAUTH, LIMITED, UNAVAILABLE, SERVER_DRAFTS
 }
 
 /** Worker-prepared value snapshots. Construction/whole-document validation must
@@ -19,12 +19,14 @@ internal class AdminEditorModel(
     pages:List<String> = emptyList(),parents:List<AdminEditorParent> = emptyList(),
     val reviewBinding:String="",val reviewDeadlineElapsed:Long=0,
     recipients:List<String> = emptyList(),diffSummaries:List<String> = emptyList(),
-    val error:String="",val comparisonBinding:String="",val operationBinding:String="",val operationOutcome:String="",val canSeal:Boolean=false
+    val error:String="",val comparisonBinding:String="",val operationBinding:String="",val operationOutcome:String="",val canSeal:Boolean=false,
+    val draftSelectionBinding:String="",savedDrafts:List<AdminSavedDraft> = emptyList()
 ) {
     val pages:List<String> = Collections.unmodifiableList(ArrayList(pages))
     val parents:List<AdminEditorParent> = Collections.unmodifiableList(ArrayList(parents))
     val recipients:List<String> = Collections.unmodifiableList(ArrayList(recipients))
     val diffSummaries:List<String> = Collections.unmodifiableList(ArrayList(diffSummaries))
+    val savedDrafts:List<AdminSavedDraft> = Collections.unmodifiableList(ArrayList(savedDrafts))
     init {
         require(device.isEmpty() || editorId.matches(device))
         require(privateDraftRevision in 0..EDITOR_MAX_INTEGER && desiredHeadRevision in 0..EDITOR_MAX_INTEGER && localRevision in 0..EDITOR_MAX_INTEGER)
@@ -39,8 +41,22 @@ internal class AdminEditorModel(
         require(!canSeal || operationBinding.isNotEmpty() && operationOutcome=="UNKNOWN" && phase==AdminEditorPhase.UNCERTAIN)
         require(reviewDeadlineElapsed>=0 && recipients.size<=64 && recipients.all {editorId.matches(it)} && recipients.toSet().size==recipients.size)
         require(diffSummaries.size<=64 && diffSummaries.all {it.length<=512 && editorUnicode(it)})
+        require(draftSelectionBinding.isEmpty() || editorDigest(draftSelectionBinding))
+        require(savedDrafts.size<=64 && savedDrafts.map {it.id}.toSet().size==savedDrafts.size)
+        require(savedDrafts.isEmpty() || draftSelectionBinding.isNotEmpty())
+        require(if(phase==AdminEditorPhase.SERVER_DRAFTS)readOnly && device.isNotEmpty() &&
+            localRevision==0L && documentBinding.isEmpty() && pages.isEmpty()
+        else draftSelectionBinding.isEmpty() && savedDrafts.isEmpty())
     }
     override fun toString()="AdminEditorModel([redacted])"
+}
+
+@Immutable
+internal class AdminSavedDraft(val id:String,val revision:Long,val savedAtMs:Long) {
+    init {
+        require(editorId.matches(id) && revision in 1..EDITOR_MAX_INTEGER && savedAtMs in 1..EDITOR_MAX_INTEGER)
+    }
+    override fun toString()="AdminSavedDraft([redacted])"
 }
 
 @Immutable
@@ -57,13 +73,16 @@ internal class AdminEditorActions(
     val preview:()->Unit={},val publish:(String,Long)->Unit={_,_->},
     val poll:()->Unit={},val retryExact:()->Unit={},val login:()->Unit={},
     val comparison:()->Unit={},val rebase:()->Unit={},val web:()->Unit={},val back:()->Unit={},val close:()->Unit={},val viewComparison:()->Unit={},
-    val checkOutcome:()->Unit={},val sealPending:(String)->Unit={}
+    val checkOutcome:()->Unit={},val sealPending:(String)->Unit={},
+    val findSavedDrafts:()->Unit={},val openSavedDraft:(AdminSavedDraft)->Unit={}
 )
 
 internal fun AdminEditorModel.withBusy(value:Boolean)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
-    phase,value,readOnly,unassigned,documentBinding,pages,parents,reviewBinding,reviewDeadlineElapsed,recipients,diffSummaries,error,comparisonBinding,operationBinding,operationOutcome,canSeal)
+    phase,value,readOnly,unassigned,documentBinding,pages,parents,reviewBinding,reviewDeadlineElapsed,recipients,diffSummaries,error,
+    comparisonBinding,operationBinding,operationOutcome,canSeal,draftSelectionBinding,savedDrafts)
 internal fun AdminEditorModel.withFailure(code:String)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
-    AdminEditorPhase.UNAVAILABLE,false,true,unassigned,documentBinding,pages,parents,error=code)
+    if(phase==AdminEditorPhase.SERVER_DRAFTS)phase else AdminEditorPhase.UNAVAILABLE,false,true,unassigned,
+    documentBinding,pages,parents,error=code)
 
 internal fun adminEditorErrorText(code:String):String=when(if(code.length in 1..64)code.uppercase() else "") {
     "DENIED","ACCESS_DENIED"->"Недостаточно прав для этой операции."
@@ -72,6 +91,8 @@ internal fun adminEditorErrorText(code:String):String=when(if(code.length in 1..
     "REAUTHENTICATE","REAUTHENTICATION_REQUIRED","SESSION_EXPIRED"->"Нужно снова подтвердить административный доступ. Локальная копия сохранена."
     "REVIEW_EXPIRED"->"Срок проверки истёк. Запросите новую проверку перед публикацией."
     "BUSY"->"Предыдущая операция ещё выполняется."
+    "SERVER_DRAFT_CHANGED"->"Черновик изменился или больше недоступен. Обновите список."
+    "LOCAL_DRAFT_OPEN"->"На телефоне уже открыта локальная копия. Завершите работу с ней перед открытием другого черновика."
     "OUTCOME_UNKNOWN"->"Сервер пока не подтвердил результат. Исходные запрос и локальная копия сохранены."
     "OUTCOME_CHECK_REQUIRED"->"Сначала проверьте результат этой операции."
     "RESULT_UNAVAILABLE"->"Сервер зарегистрировал операцию, но её результат уже недоступен. Сверьте текущую конфигурацию в панели; автоматический повтор не выполняется."

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -14,11 +15,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import java.text.DateFormat
+import java.util.Date
 import java.util.Collections
 
 /** Presentation only. No RPC, JSON parsing, storage, OAuth or VPN action. */
 @Composable
 internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions,elapsed:()->Long={SystemClock.elapsedRealtime()}) {
+    if(model.phase==AdminEditorPhase.SERVER_DRAFTS) {
+        AdminSavedDraftScreen(model,actions)
+        return
+    }
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
     val latestElapsed by rememberUpdatedState(elapsed)
@@ -235,6 +242,45 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     }
 }
 
+@Composable
+private fun AdminSavedDraftScreen(model:AdminEditorModel,actions:AdminEditorActions) {
+    val current by rememberUpdatedState(model)
+    val latestActions by rememberUpdatedState(actions)
+    BackHandler {if(!current.busy)latestActions.back()}
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp).testTag("editor-saved-list"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        item {Text("Серверные черновики",style=MaterialTheme.typography.titleLarge)}
+        item {Text("Устройство ${model.device}",style=MaterialTheme.typography.bodyMedium)}
+        item {
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick={if(!current.busy)latestActions.back()},enabled=!model.busy,
+                    modifier=Modifier.testTag("editor-saved-back")) {Text("Назад")}
+                OutlinedButton(onClick={if(!current.busy)latestActions.findSavedDrafts()},enabled=!model.busy,
+                    modifier=Modifier.testTag("editor-saved-refresh")) {Text("Обновить список")}
+            }
+        }
+        if(model.busy)item {CircularProgressIndicator(Modifier.size(24.dp))}
+        if(model.error.isNotEmpty())item {
+            Text(adminEditorErrorText(model.error),color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("editor-saved-error"))
+        }
+        if(model.error.isEmpty() && model.draftSelectionBinding.isNotEmpty() && model.savedDrafts.isEmpty())item {
+            Text("Сохранённых черновиков для этого устройства нет.",modifier=Modifier.testTag("editor-saved-empty"))
+        }
+        items(model.savedDrafts,key={it.id}) {draft->
+            val saved=remember(draft.savedAtMs) {DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(draft.savedAtMs))}
+            OutlinedButton(onClick={
+                if(!current.busy && current.draftSelectionBinding==model.draftSelectionBinding &&
+                    current.device==model.device)latestActions.openSavedDraft(draft)
+            },enabled=!model.busy && model.draftSelectionBinding.isNotEmpty(),
+                modifier=Modifier.fillMaxWidth().testTag("editor-saved-draft")) {
+                Column {
+                    Text(draft.id)
+                    Text("Ревизия ${draft.revision} · ${saved}",style=MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
 private class EditorConfirmation(val binding:String,val deadline:Long,val openedAt:Long)
 private fun editorBusy(model:AdminEditorModel)=model.busy || model.phase in setOf(AdminEditorPhase.SAVING,AdminEditorPhase.PREVIEWING,AdminEditorPhase.PUBLISHING)
 private fun editorEditable(model:AdminEditorModel)=!model.readOnly && !model.unassigned && model.phase in setOf(
@@ -255,4 +301,5 @@ private fun editorPhaseText(phase:AdminEditorPhase)=when(phase) {
     AdminEditorPhase.NEEDS_REAUTH->"Нужно подтвердить административный доступ"
     AdminEditorPhase.LIMITED->"Доступен ограниченный режим"
     AdminEditorPhase.UNAVAILABLE->"Редактор временно недоступен"
+    AdminEditorPhase.SERVER_DRAFTS->"Серверные черновики"
 }

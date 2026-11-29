@@ -19,6 +19,24 @@ after fresh head, saved-draft CAS and actual encrypted-record checks. Initial
 assignment, broad user/server administration and the remaining full workflows
 use the web panel. This is not completion of the full specification.
 
+## Open a saved server draft
+
+On a selected device card, **Серверные черновики** performs the existing
+actor-private list read. The list includes at most 64 IDs, revisions and save
+times. Selecting a row reads that draft and verifies its ID, revision, save
+time, target device and original base before opening an encrypted local copy.
+The current `syn443.control` administrative DPoP session and the server's
+scoped `configuration.drafts.read` grant are required. The server also
+requires fresh MFA for reading a draft's contents and a historical base.
+Loading the current or historical base requires its existing read permissions.
+
+If the saved revision changes, refresh the list before selecting again. If a
+local editor record already exists, including an unresolved operation, it
+remains intact. Opening the saved draft sends reads only. The existing save,
+preview and publish steps require separate actions. The draft list is held in
+foreground RAM and cleared when the administrative owner changes. Empty
+results and denied or unavailable reads are shown separately.
+
 ## Existing operations
 
 `AdminLayerAction` contains only the existing fixed actions:
