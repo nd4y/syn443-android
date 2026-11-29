@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Actions-only lifetime owner for a generated, unpublished Go wire specimen.
+# Actions-only lifetime owner for generated, unpublished Go wire specimens.
 set -euo pipefail
 if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_TEMP:-}" != /* || "${RUNNER_TEMP:-}" == / || ! -d "$RUNNER_TEMP" || -L "$RUNNER_TEMP" || "$#" -lt 1 || "$1" != ./gradlew ]]; then
   echo 'operation_conformance_admission_failed' >&2
@@ -9,12 +9,17 @@ case " $* " in
   *' :core:identity:check '*|*' :core:identity:test '*) ;;
   *) echo 'operation_conformance_identity_command_required' >&2; exit 1 ;;
 esac
+case " $* " in
+  *' :core:policy:measurementScopeInteropTest '*) ;;
+  *) echo 'measurement_scope_interop_command_required' >&2; exit 1 ;;
+esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=164347d5c387d05077f43dde07f677d2bc6de47a
+SYN443_OPERATION_SOURCE_SHA=1c0475db803b7d7f75b1fddf29380e57355b59c2
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
-export SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE
-readonly SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE
+SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
+export SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
+readonly SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
 cleanup_operation_conformance() {
   local status=$?
   trap - EXIT
@@ -35,7 +40,7 @@ import tarfile
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-assert source == '164347d5c387d05077f43dde07f677d2bc6de47a'
+assert source == '1c0475db803b7d7f75b1fddf29380e57355b59c2'
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
 assert owned.is_dir() and not owned.is_symlink() and owned.parent.resolve(strict=True) == runner
@@ -89,12 +94,15 @@ fi
 (
   cd "$SYN443_OPERATION_OWNED/source"
   GOTOOLCHAIN=local GOWORK=off go run -mod=readonly ./cmd/layer-fixture --operations > "$SYN443_OPERATION_FIXTURE"
+  GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly bash tools/test_enrollment.sh --measurement-scope
 )
 python3 - <<'PY'
 import os
 from pathlib import Path
 path = Path(os.environ['SYN443_OPERATION_FIXTURE'])
 assert path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 65536, 'operation_conformance_fixture_missing_or_unbounded'
+scope = Path(os.environ['SYN443_MEASUREMENT_INTEROP_OUTPUT'])
+assert scope.parent == path.parent and scope.is_file() and not scope.is_symlink() and 0 < scope.stat().st_size <= 65536, 'measurement_scope_fixture_missing_or_unbounded'
 PY
 # Preserve the original Gradle command/status. Do not exec: EXIT owns cleanup.
 set +e

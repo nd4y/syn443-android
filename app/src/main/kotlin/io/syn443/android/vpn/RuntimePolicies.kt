@@ -75,6 +75,14 @@ internal class RuntimePolicies(private val context:Context,
             login.assignedRuntime.adaptiveBinding(s,raw,checkNotNull(d.ticket))
         }}.getOrNull()
     }
+    fun failoverMeasurementBinding(raw: String, d: Snapshot): FailoverMeasurementBinding? {
+        if (!d.enrolled || d.journal.phase != "committed" || raw != d.journal.active) return null
+        return runCatching { login.assignedRead { s ->
+            require(login.assignedRuntime.ticket(s) == d.ticket)
+            require(login.assignedRuntime.read(s).state.journal == d.journal)
+            login.assignedRuntime.failoverMeasurementBinding(s, raw, checkNotNull(d.ticket))
+        } }.getOrNull()
+    }
     fun now(d:Snapshot):Long {
         if(!d.enrolled)return legacy.now(checkNotNull(d.legacy))
         return login.assignedRead {s->require(login.assignedRuntime.ticket(s)==d.ticket)

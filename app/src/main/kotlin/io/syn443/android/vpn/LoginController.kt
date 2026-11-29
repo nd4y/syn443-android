@@ -352,6 +352,88 @@ class LoginController private constructor(private val context:android.app.Applic
             it.optBoolean("candidateValidated") || it.optBoolean("runtimeAuthorized")
         }
     }.getOrDefault(false)
+
+    internal class PolicyConnect(val id: String, val ready: Boolean) {
+        override fun toString() = "PolicyConnect([redacted])"
+    }
+    private class WaitingConnect(val id: String, val vpnGeneration: Long, val login: LoginIntent, val started: Long)
+    private var waitingConnect: WaitingConnect? = null
+
+    private fun canRenewForConnect(login: LoginIntent): Boolean {
+        if (login.phase != LoginPhase.POLICY_CACHED || login.generation == cancelledGeneration) return false
+        val assignment = assignedRuntime.status(login)
+        return assignment.optString("phase") == "committed" && needsForegroundRenewal(login.phase.name, error, assignment)
+    }
+
+    internal fun canRenewForConnect(): Boolean = synchronized(commands) { canRenewForConnect(journal.snapshot()) }
+
+    internal fun hasRenewedConnectPermit(expectedHash: String? = null): Boolean = synchronized(commands) {
+        runCatching {
+            val login = journal.snapshot()
+            login.phase == LoginPhase.POLICY_CACHED && login.generation != cancelledGeneration &&
+                isRenewedConnectPermit(assignedRuntime.status(login)) &&
+                (expectedHash == null || assignedRuntime.leaseDeadline(login, expectedHash) > elapsed())
+        }.getOrDefault(false)
+    }
+
+    private fun isRenewedConnectPermit(assignment: JSONObject): Boolean =
+        assignment.optString("phase") == "committed" && assignment.opt("candidateValidated") == false &&
+            assignment.opt("runtimeAuthorized") == true
+
+    internal fun connectOrDefer(vpnGeneration: Long, canDefer: () -> Boolean, writeIntent: () -> Unit): PolicyConnect? =
+        synchronized(commands) {
+            if (allowsConnect()) {
+                waitingConnect = null
+                writeIntent()
+                null
+            } else {
+                check(canDefer())
+                checkNotNull(requestPolicyConnect(vpnGeneration))
+            }
+        }
+
+    /** This holds an explicit tap. Only the ordinary active permit can turn
+     * it into a VPN command, even if the policy worker has a valid candidate. */
+    internal fun requestPolicyConnect(vpnGeneration: Long): PolicyConnect? = synchronized(commands) {
+        val login = journal.snapshot()
+        pendingPolicyConnect(vpnGeneration)?.let { return@synchronized it }
+        if (!canRenewForConnect(login)) return@synchronized null
+        val pending = WaitingConnect(Identity.random(), vpnGeneration, login, elapsed())
+        waitingConnect = pending
+        PolicyConnect(pending.id, false)
+    }
+
+    internal fun pendingPolicyConnect(vpnGeneration: Long): PolicyConnect? = synchronized(commands) {
+        val pending = waitingConnect ?: return@synchronized null
+        if (pending.vpnGeneration != vpnGeneration) return@synchronized null
+        val old = pending.login
+        val login = journal.snapshot()
+        val same = login.generation == old.generation && login.generation != cancelledGeneration &&
+            login.reauthRevision == old.reauthRevision && login.deviceId == old.deviceId &&
+            login.ownerTag == old.ownerTag && login.keyAlias == old.keyAlias && login.thumbprint == old.thumbprint &&
+            login.authority == old.authority
+        if (elapsed() - pending.started in 0L until 120_000L &&
+            same && login.phase in setOf(LoginPhase.POLICY_CACHED, LoginPhase.REFRESHING) && policyRenewalRetryable(error)) {
+            val assignment = assignedRuntime.status(login)
+            if (assignment.optString("phase") == "committed" && assignment.opt("candidateValidated") == false) {
+                return@synchronized PolicyConnect(pending.id,
+                    login.phase == LoginPhase.POLICY_CACHED && isRenewedConnectPermit(assignment))
+            }
+        }
+        waitingConnect = null
+        null
+    }
+
+    internal fun completePolicyConnect(vpnGeneration: Long, id: String, writeIntent: () -> Unit): Boolean = synchronized(commands) {
+        val pending = pendingPolicyConnect(vpnGeneration)
+        if (pending == null || pending.id != id || !pending.ready) return@synchronized false
+        writeIntent()
+        waitingConnect = null
+        true
+    }
+
+    internal fun cancelPolicyConnect() = synchronized(commands) { waitingConnect = null }
+
     // null includes a command which has not yet published its browser URL.
     private fun browserCurrent(s:LoginIntent):Boolean? {
         if (s.phase!=LoginPhase.BROWSER || browser?.first!=s.generation) return null
@@ -711,7 +793,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun fetchAssignment(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
         current(s)
         lastAssignmentFetch=elapsed()
-        val response=protocol.policy(checkNotNull(p.session),scope)
+        val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true)
         var previous=journal.readAssignment(s)?:AssignmentState()
         if(s.phase==LoginPhase.PROVISIONING && s.reauthRevision>0 && previous.journal.phase=="applying")
             previous=Assignments.abort(previous,s,p,"interrupted_activation")
@@ -719,7 +801,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val receipt=Assignments.receipt(next,s,p,boot(),elapsed())
         val target=if(s.phase==LoginPhase.POLICY_CACHED && s.policyHash==receipt)s
             else LoginRecovery.policyCached(s,s.generation,receipt,s.protectedHash)
-        val accepted=persistAssignment(s,p,next,target)
+        val accepted=persistAssignment(s,p,next,target,delivery=response)
         synchronized(commands) {
             current(accepted)
             deviceSourceAuthority=if(response.deviceSourceFetch)DeviceSourceAuthority(accepted.generation,accepted.sessionGeneration,
@@ -732,8 +814,9 @@ class LoginController private constructor(private val context:android.app.Applic
         reconcileTelemetrySchedule(response.technicalTelemetry)
         prepareOverlays(accepted,p,next,protocol,scope)
     }
-    private fun persistAssignment(s:LoginIntent,p:LoginPayload,next:AssignmentState,target:LoginIntent=s,canCommit:()->Boolean={true}):LoginIntent {
-        val runtime=assignedRuntime.prepare(target,p,next)
+    private fun persistAssignment(s:LoginIntent,p:LoginPayload,next:AssignmentState,target:LoginIntent=s,
+        delivery:PolicyReply?=null,canCommit:()->Boolean={true}):LoginIntent {
+        val runtime=assignedRuntime.prepare(target,p,next,delivery)
         var accepted=target
         journal.prepareAssignment(s,next).use {prepared->state().serialized {synchronized(commands) {
             current(s);if(!canCommit())throw LoginStorageException(LoginStorageFailure.STALE)

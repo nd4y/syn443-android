@@ -52,8 +52,18 @@ internal class VpnHomeStatus private constructor(
 internal fun JSONObject.hasBlockedAccountPolicy(): Boolean =
     optJSONObject("policy")?.let { it.optString("source") == "account" && it.optString("phase") == "blocked" } == true
 
+internal fun JSONObject.pendingPolicyConnectId(): String? =
+    (opt("pendingPolicyConnect") as? String)?.takeIf { it.length == 43 }
+
+internal fun JSONObject.readyPolicyConnectId(activityResumed: Boolean): String? =
+    pendingPolicyConnectId()?.takeIf { activityResumed && opt("pendingPolicyConnectReady") == true }
+
 internal fun vpnTileIntent(status: JSONObject?): Boolean? =
     status?.takeUnless { it.optString("phase") == "NeedsUnlock" }?.opt("desiredOn") as? Boolean
+
+internal fun vpnTileCommand(status: JSONObject): String? = vpnTileIntent(status)?.let { on ->
+    if (status.pendingPolicyConnectId() != null || on && !status.optBoolean("resumeRequired")) "disconnect" else "connect"
+}
 
 internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean): String {
     val known = status.optBoolean("engineStateKnown")
@@ -64,6 +74,7 @@ internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPoli
         available == null -> checking
         !available -> "Состояние VPN временно недоступно"
         phase == "NeedsUnlock" -> "Нужно разблокировать телефон"
+        status.opt("desiredOn") == false && status.pendingPolicyConnectId() != null -> "Обновляем политику VPN"
         status.opt("desiredOn") == false -> when {
             known && active -> "Останавливаем VPN"
             !known -> checking
@@ -79,7 +90,8 @@ internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPoli
             "Recovering" -> "Восстанавливаем соединение"
             "Starting", "Connecting" -> "Подключаемся"
             "NeedsPermission" -> "Нужно разрешение Android на VPN"
-            "NeedsAction" -> "Требуется действие пользователя"
+            "NeedsAction" -> if (status.optString("reason") == "os_start_restricted")
+                "Android отложил запуск VPN. Возобновите подключение." else "Требуется действие пользователя"
             "NeedsLogin" -> "Требуется вход в аккаунт"
             else -> checking
         }

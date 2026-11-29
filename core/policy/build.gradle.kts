@@ -6,6 +6,23 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 sourceSets { test { resources.srcDir(rootProject.file("contracts/v1")) } }
-tasks.test { finalizedBy(tasks.jacocoTestReport) }
+tasks.test {
+    exclude("**/MeasurementScopeGoInteropTest.class")
+    finalizedBy(tasks.jacocoTestReport)
+}
+val measurementFixture = providers.environmentVariable("SYN443_MEASUREMENT_INTEROP_OUTPUT")
+tasks.register<Test>("measurementScopeInteropTest") {
+    description = "Verify the synthetic Control Plane publication with the Kotlin policy verifier"
+    dependsOn(tasks.testClasses)
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    filter.includeTestsMatching("io.syn443.policy.MeasurementScopeGoInteropTest")
+    filter.setFailOnNoMatchingTests(true)
+    inputs.file(measurementFixture.map { file(it) }).withPathSensitivity(PathSensitivity.NONE)
+    doFirst {
+        check(System.getenv("GITHUB_ACTIONS") == "true")
+        environment("SYN443_MEASUREMENT_INTEROP_OUTPUT", measurementFixture.get())
+    }
+}
 tasks.jacocoTestReport { dependsOn(tasks.test); reports { xml.required.set(true); html.required.set(true) } }
 jacoco { toolVersion = "0.8.13" }

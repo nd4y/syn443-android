@@ -23,6 +23,14 @@ import java.util.UUID
 /** Controller RAM only. Labels/targets are never written to events or native output. */
 object RouteSnapshot {
     internal data class FailoverCommand(val receipt:String,val checkId:String,val group:String,val previous:String,val candidate:String)
+    internal class FailoverMeasurements(
+        val scope: RouteScope,
+        val binding: FailoverMeasurementBinding,
+        val physical: PhysicalPathToken,
+        val durations: Map<String, RouteProbeDurations>,
+    ) {
+        override fun toString() = "FailoverMeasurements([redacted])"
+    }
     private data class Row(val id: String,val tag: String,val type: String,val required: Boolean,val checks: JSONArray,val profile: RouteCheckProfile?,val chain: List<String>,val rules: Int)
     private fun Row.confirmedExitClass(): String? {
         if (profile != null) {
@@ -121,6 +129,7 @@ object RouteSnapshot {
     private var failoverShadow:FailoverShadow?=null
     private var batchSequence=0L
     private var completedReceipt=""
+    private var requestedMeasurement: FailoverMeasurementBinding? = null
     private var confirmingFailure=false
     private var skippedMeteredReserves=false
     private val methods=setOf("tcp","tls","https_204","ssh_banner","https_exit_ip","https_exit_country","https_status")
@@ -220,7 +229,7 @@ object RouteSnapshot {
     }
 
     @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
-        completedReceipt="";reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null}
+        completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
         require(intervalMs in 10_000..60_000)
         return rows.any {it.configured()} && SystemClock.elapsedRealtime()-lastStarted>=intervalMs
@@ -316,8 +325,9 @@ object RouteSnapshot {
     @Synchronized internal fun awaitingValidatedBatch(scope:RouteScope):Boolean =
         live==scope && failover!=null && validatedBatch!=scope
 
-    @Synchronized fun request(scope:RouteScope, only:String?=null, force:Boolean=false, deferCoolingReserves:Boolean=false,
-                              validatedManagedWifi:Boolean=false, meteredMaintenance:Boolean=false):String? {
+    @Synchronized internal fun request(scope:RouteScope, only:String?=null, force:Boolean=false, deferCoolingReserves:Boolean=false,
+                              validatedManagedWifi:Boolean=false, meteredMaintenance:Boolean=false,
+                              measurement:FailoverMeasurementBinding?=null):String? {
         val now=SystemClock.elapsedRealtime()
         if(pending.isNotEmpty() && now-startedAt<35_000) return null
         val firstValidated=only==null && validatedManagedWifi && awaitingValidatedBatch(scope)
@@ -344,6 +354,7 @@ object RouteSnapshot {
         skippedMeteredReserves=omittedReserves.isNotEmpty()
         // Never stamp a previous observation with this new scope.
         current=scope;pending=request;startedAt=now;lastStarted=now;queued=selected.map {it.id}.toSet()
+        requestedMeasurement=measurement
         if(firstValidated)validatedBatch=scope
         completedReceipt="";batchSequence++
         return wire
@@ -411,9 +422,47 @@ object RouteSnapshot {
         checkPlans = checkPlans - id
         receipts = receipts - id
     }
-    @Synchronized fun cancelled(resetInterval:Boolean=false){pending="";queued=emptySet();current=null;completedReceipt="";reserveRecovery=null;confirmingFailure=false;skippedMeteredReserves=false;if(resetInterval)lastStarted=-60_000}
+    @Synchronized fun cancelled(resetInterval:Boolean=false){pending="";queued=emptySet();current=null;completedReceipt="";requestedMeasurement=null;reserveRecovery=null;confirmingFailure=false;skippedMeteredReserves=false;if(resetInterval)lastStarted=-60_000}
     @Synchronized internal fun confirmingFailover(scope:RouteScope):Boolean=live==scope && confirmingFailure
     @Synchronized internal fun hasManagedFailover(scope:RouteScope):Boolean=live==scope && failover!=null && completedReceipt.isNotEmpty()
+    /** Preserve only the displayed distribution. Route observations, receipt
+     * ownership and failover admission remain entirely in the current scope. */
+    @Synchronized internal fun recordFailoverMeasurements(
+        scope: RouteScope,
+        binding: FailoverMeasurementBinding?,
+        physical: PhysicalPathToken?,
+        previous: FailoverMeasurements?,
+        now: Long,
+    ): FailoverMeasurements? {
+        val plan = failover ?: return null
+        if (binding == null || !binding.continuity.valid || physical == null || live != scope || current != scope || binding.activation != scope.activation ||
+            scope.config != revision || binding.contentHash != scope.config || now >= binding.leaseDeadlineElapsed) return null
+        // An in-flight activation probe can finish after the commit. Only
+        // probes requested under the committed witness can import old times.
+        if (completedReceipt.isEmpty() || requestedMeasurement != binding) return previous
+        val carry = previous?.takeIf {
+            it.physical === physical && it.scope.intent == scope.intent && it.scope.network == scope.network &&
+                it.scope.engine == scope.engine && it.scope.config == scope.config && scope.activation > it.scope.activation &&
+                scope.activation - it.scope.activation == 1L && it.binding.boot == binding.boot &&
+                it.binding.authority == binding.authority && it.binding.scope == binding.scope &&
+                it.binding.continuity === binding.continuity && it.binding.revision < binding.revision &&
+                binding.programRevision > it.binding.programRevision && binding.programRevision - it.binding.programRevision == 1L &&
+                it.binding.confirmations != binding.confirmations && now < it.binding.leaseDeadlineElapsed
+        }
+        val currentDurations = rows.filter { it.tag in plan.members }.mapNotNull { row ->
+            if (receipts[row.id] != completedReceipt) return@mapNotNull null
+            val observation = observations[row.id] ?: return@mapNotNull null
+            val path = measuredPaths[row.id] ?: return@mapNotNull null
+            if (observation.scope != scope || !observation.complete || !observation.ok ||
+                now - observation.elapsedMs !in 0L until RouteEvidence.DEFAULT_TTL_MS ||
+                path.length() != row.chain.size || row.chain.indices.any { path.optString(it) != row.chain[it] }) return@mapNotNull null
+            val fresh = durations[row.id] ?: return@mapNotNull null
+            val combined = carry?.durations?.get(row.id)?.let { fresh.withPriorMeasurements(it, binding.continuity) } ?: fresh
+            row.id to combined
+        }.toMap()
+        durations = durations + currentDurations
+        return FailoverMeasurements(scope, binding, physical, currentDurations.mapValues { it.value.measurementsOnly() })
+    }
     @Synchronized internal fun failoverAdvice(scope:RouteScope,trackReserveFailures:Boolean=false,
         algorithm:FailoverAlgorithm=FailoverAlgorithm.BASELINE, program:io.syn443.policy.VerifiedFailoverProgram?=null):FailoverCommand? {
         val plan=failover ?: return null

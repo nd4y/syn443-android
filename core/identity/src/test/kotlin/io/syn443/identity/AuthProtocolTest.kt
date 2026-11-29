@@ -732,4 +732,92 @@ class AuthProtocolTest {
         f.handler={_,_,_,_,_,_->json(text=valid)};error(AuthFailure.INVALID_REPLY) {f.client.policy(f.current(),IdentityScope())}
         val current=f.current();f.elapsed+=600_000;error(AuthFailure.INVALID_REPLY) {f.client.policy(current,IdentityScope())}
     }
+
+    @Test fun policyAcceptsOnlyOptedInMeasurementScopeSignedForTheExactEnvelope() {
+        val fixture = Fixture()
+        val second = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val bootstrap = b.copy(roots = b.roots + ("second-root" to Base64.getEncoder().encodeToString(second.public.encoded)))
+        val current = fixture.current().copy(authority = Identity.bootstrapAuthority(bootstrap))
+        val client = AuthProtocol(bootstrap, key, IdentityExchange { m, u, h, body, scope, max ->
+            fixture.handler(m, u, h, body, scope, max)
+        }, { fixture.boot }, { fixture.elapsed })
+        fun sign(body: String, type: String, kid: String = "test-root", signer: java.security.PrivateKey = root.private): String {
+            val header = """{"alg":"ES256","kid":"$kid","typ":"$type"}"""
+            val input = Identity.encode(header.toByteArray()) + "." + Identity.encode(body.toByteArray())
+            val signature = Signature.getInstance("SHA256withECDSAinP1363Format").run {
+                initSign(signer); update(input.toByteArray()); sign()
+            }
+            return input + "." + Identity.encode(signature)
+        }
+        val config = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},"route_failover":{}}"""
+        val payload = Payload(2, 17, 0, 0, current.session.deviceId, "syn443-device", now - 1_000, now - 1_000,
+            now + 300_000, now + 600_000, IdentityOperation.requiredCapabilities + listOf(
+                "route.health.v1", "route.failover.v1", Policy.ROUTE_DECISION, Policy.DECISION_BUNDLE),
+            Policy.CONFIRMED_ALGORITHM, Identity.encode(config.toByteArray()), Policy.hash(config),
+            Gate(30, false, listOf(Check("internet", "https_204", "https://health.example.invalid/generate_204"))),
+            keyThumbprint = current.keyThumbprint)
+        val program = buildJsonObject { put("revision", 8); put("confirmations", 5); put("minSwitchIntervalMs", 120_000) }
+        val decision = buildJsonObject {
+            put("schemaVersion", 1); put("algorithmId", Policy.CONFIRMED_ALGORITHM); put("evaluatorMin", 1); put("evaluatorMax", 1)
+            put("requiredCapabilities", buildJsonArray { add(Policy.DECISION_BUNDLE); add(Policy.ROUTE_DECISION) })
+            put("targetDevice", payload.targetDevice); put("keyThumbprint", payload.keyThumbprint); put("configHash", payload.contentHash)
+            put("notBeforeMs", payload.notBeforeMs); put("expiresMs", payload.offlineUntilMs)
+            put("policyHash", Policy.hash(Canonical.encode(program))); put("program", program)
+        }
+        val bundled = payload.copy(decisionBundle = sign(Canonical.encode(decision), "syn443-decision+jws"))
+        val envelope = sign(Canonical.encode(Canonical.parse(Policy.json.encodeToString(bundled))), "syn443-policy+jws")
+        val expected = Policy.hash("synthetic-approved-treatment")
+        val body = buildJsonObject {
+            put("schemaVersion", 1); put("policySha256", Policy.hash(envelope)); put("scope", expected)
+            put("targetDevice", payload.targetDevice); put("keyThumbprint", payload.keyThumbprint); put("policyRevision", payload.revision)
+            put("notBeforeMs", payload.notBeforeMs); put("expiresMs", payload.offlineUntilMs)
+        }
+        val type = "syn443-measurement-scope+jws"
+        val good = sign(Canonical.encode(body), type)
+        var scopeHeaders = listOf(good)
+        var optIn = true
+        fixture.handler = { method, url, headers, raw, _, _ ->
+            assertEquals("GET", method)
+            assertEquals(bootstrap.apiOrigin + "/v1/device/policy", url)
+            assertNull(raw)
+            assertTrue(headers.containsKey("DPoP"))
+            assertEquals(if (optIn) "1" else null, headers["X-SYN443-Accept-Measurement-Scope"])
+            val wire = buildString {
+                append("HTTP/1.1 200 OK\r\nContent-Type: application/jose\r\nDate: ${date()}\r\n")
+                scopeHeaders.forEach { append("X-SYN443-Measurement-Scope: ").append(it).append("\r\n") }
+                append("Content-Length: ${envelope.length}\r\n\r\n").append(envelope)
+            }
+            response(wire.byteInputStream(Charsets.ISO_8859_1), 524_288)
+        }
+        fun fetch() = client.policy(current, IdentityScope(), acceptMeasurementScope = optIn)
+        val accepted = checkNotNull(fetch().measurementScope)
+        assertEquals(expected, accepted.scope)
+        assertEquals(envelope, accepted.envelope)
+        assertFalse(accepted.toString().contains(expected))
+        optIn = false
+        assertNull(fetch().measurementScope)
+        optIn = true
+        val damaged = good.substringBeforeLast('.') + "." + "A".repeat(86)
+        val rejected = listOf(emptyList(), listOf(good, good), listOf(damaged), listOf("x".repeat(2049)),
+            listOf(sign(Canonical.encode(body), type, "second-root", second.private)),
+            listOf(sign(Canonical.encode(body), "syn443-decision+jws"))) +
+            mapOf("policySha256" to JsonPrimitive(Policy.hash("a different envelope")),
+                "targetDevice" to JsonPrimitive(Identity.random()), "keyThumbprint" to JsonPrimitive(Identity.random()),
+                "policyRevision" to JsonPrimitive(payload.revision + 1), "notBeforeMs" to JsonPrimitive(payload.notBeforeMs + 1),
+                "expiresMs" to JsonPrimitive(payload.offlineUntilMs + 1), "scope" to JsonPrimitive(expected.uppercase()),
+                "unexpected" to JsonPrimitive(true)).map { (key, value) ->
+                    listOf(sign(Canonical.encode(JsonObject(body + (key to value))), type))
+                }
+        for (headers in rejected) {
+            scopeHeaders = headers
+            val fallback = fetch()
+            assertEquals(envelope, fallback.envelope)
+            assertNull(fallback.measurementScope)
+        }
+        // Optional JWS validation starts only after a valid HTTP frame.
+        for (invalid in listOf("\u0000", "\u00ff", "\r", "\n")) {
+            scopeHeaders = listOf(good + invalid)
+            error(AuthFailure.TRANSPORT) { fetch() }
+        }
+    }
 }

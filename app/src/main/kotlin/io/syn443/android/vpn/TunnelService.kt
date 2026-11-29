@@ -47,6 +47,10 @@ import io.syn443.policy.Policy
 import io.syn443.recovery.RouteScope
 import io.syn443.policy.Preparation
 
+internal fun admitDeferredFirstTunnel(
+    isolationRequired: Boolean, engineHash: String?, activePermit: (String?) -> Boolean,
+): Boolean = (engineHash == null && isolationRequired) || activePermit(engineHash)
+
 /** Sole TUN owner, durable intent reconciler and native-process watchdog. Never loads Go. */
 class TunnelService : VpnService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -90,6 +94,7 @@ class TunnelService : VpnService() {
     private var networkWaitReason = "network_unavailable"
     private data class PendingFailover(val scope: RouteScope, val receipt: String, val decision: RouteDecisionStamp)
     private var pendingFailover: PendingFailover? = null
+    private var failoverMeasurements: RouteSnapshot.FailoverMeasurements? = null
     private var adaptiveRoutes:ManagedAdaptiveRoutes?=null
     private data class MixedContext(val scope: RouteScope, val mode: NetworkMode, val overrideUntil: Long, val activationStart: Long?)
     private var mixedContext: MixedContext? = null
@@ -266,21 +271,24 @@ class TunnelService : VpnService() {
         if (!queued && mixedAdmission === admission) mixedAdmission = null
     }
 
-    private fun routeScope() = token?.let {RouteScope(boundGeneration,epoch,policies.read().journal.activationGeneration,it,runningConfigHash)}
+    private fun routeScope(state: RuntimePolicies.Snapshot? = null) = token?.let {
+        RouteScope(boundGeneration,epoch,(state ?: policies.read()).journal.activationGeneration,it,runningConfigHash)
+    }
     private fun failoverWifi(): Boolean = probeContext?.network?.let {
         it.transport == PhysicalTransport.WIFI && it.validated
     } == true
-    private fun managedFailoverPolicy():io.syn443.policy.Verified? {
+    private fun managedFailoverPolicy(state: RuntimePolicies.Snapshot? = null):io.syn443.policy.Verified? {
         if(!failoverWifi())return null
-        val state=policies.read()
-        if(!state.enrolled || state.journal.phase !in setOf("committed","degraded","rolled_back"))return null
-        return policies.allowed(state.journal.active,state)?.takeIf {
+        val current = state ?: policies.read()
+        if(!current.enrolled || current.journal.phase !in setOf("committed","degraded","rolled_back"))return null
+        return policies.allowed(current.journal.active,current)?.takeIf {
             it.payload.contentHash==runningConfigHash && "route.failover.v1" in it.payload.requiredCapabilities
         }
     }
     private fun checkRoutes(force:Boolean=false,only:String?=null,activation:Boolean=false,manual:Boolean=false,stamp:String?=null) {
         if(!ready || network==null || pendingReadyNetwork!=null || retiring || !Recovery.current(store.checkpoint(),boundGeneration))return
-        val scope=routeScope() ?: return
+        val policyState=policies.read()
+        val scope=routeScope(policyState) ?: return
         RouteSnapshot.owner(scope)
         if(only!=null) {
             val tag=RouteSnapshot.resolveManualCheck(scope,only,stamp) ?: return
@@ -294,17 +302,18 @@ class TunnelService : VpnService() {
         if(adaptiveRoutes!=null) {adaptiveTick(force);return}
         val confirmation=RouteSnapshot.confirmingFailover(scope) && failoverWifi()
         val awaitingValidated=only==null && !activation && RouteSnapshot.awaitingValidatedBatch(scope)
-        val validatedPolicy=if(awaitingValidated)managedFailoverPolicy() else null
+        val validatedPolicy=if(awaitingValidated)managedFailoverPolicy(policyState) else null
         if(!force && validatedPolicy==null && !RouteSnapshot.due(if(activation||confirmation)10_000 else 60_000))return
         val activePolicy=when {
             manual || activation -> null
             awaitingValidated -> validatedPolicy
-            else -> managedFailoverPolicy()
+            else -> managedFailoverPolicy(policyState)
         }
         val deferCoolingReserves=activePolicy?.payload?.requiredCapabilities?.contains(Policy.RESERVE_PROBE_COOLDOWN)==true
         val meteredMaintenance = activePolicy != null && probeContext?.network?.metered != false
+        val measurement = activePolicy?.let { policies.failoverMeasurementBinding(it.envelope, policyState) }
         RouteSnapshot.request(scope,only,force || activation || confirmation,deferCoolingReserves,
-            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance)
+            validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance,measurement=measurement)
             ?.let {request->runCatching {host?.checkRoutes(checkNotNull(token),request)}}
     }
     internal fun cancelNetBirdDiagnostic(generation: Long, jobId: String): Boolean {
@@ -558,6 +567,7 @@ class TunnelService : VpnService() {
                 else null
             internetHealthy=false
             pendingFailover = null
+            failoverMeasurements = null
             RouteSnapshot.cancelled(true)
             token?.let {runCatching {host?.cancelRouteChecks(it)}}
             policyJob?.cancel()
@@ -830,6 +840,7 @@ class TunnelService : VpnService() {
         if (!cp.desiredOn) return
         if (!OsIntentGate.allowed(this, store)) { store.update { it.put("resumeRequired", true) }; phase("NeedsAction", "explicit_resume_required"); return }
         if (store.read().optBoolean("resumeRequired")) { phase("NeedsAction", "explicit_resume_required"); return }
+        if (!store.serialized { allowsDeferredFirstTunnel(cp.generation) }) return
         if (host != null && boundGeneration != cp.generation) { retire(false); return }
         if (host != null || binding || retiring) return
         if (reportTransportWait(cp.generation)) return
@@ -846,7 +857,7 @@ class TunnelService : VpnService() {
             // this bounded preparation as an invalid lease.
             if (policies.awaitingInitialPermit()) {
                 val retryAt = Recovery.replacementReadyAt(cp, now)
-                if (store.effectCurrent(cp.generation) { blackhole() }) {
+                if (blackhole(cp.generation)) {
                     if (retryAt > now) {
                         firstPolicyWakeAt = retryAt
                         phase("Recovering", "policy_waiting_restart_budget", cp.generation)
@@ -858,7 +869,8 @@ class TunnelService : VpnService() {
                 check(nativeUnderlayFixture() != "expired-policy")
                 store.config()
             } catch (_: Exception) {
-                blackhole(); phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", cp.generation); return
+                if (blackhole(cp.generation)) phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid", cp.generation)
+                return
             }
             if (currentNativeUnderlay(cp.generation) == null) return
             var summary: EffectiveConfig? = null
@@ -879,7 +891,7 @@ class TunnelService : VpnService() {
                 }
                 if (!allowed) { phase("Recovering", "native_restart_budget"); return }
             }
-            blackhole()
+            if (!blackhole(cp.generation, runningConfigHash)) return
             appliedLeaseDeadline = pendingLeaseDeadline
             token = UUID.randomUUID().toString()
             stableSince = 0; successes = 0; lastProbe = 0
@@ -945,7 +957,8 @@ class TunnelService : VpnService() {
         }}
         override fun routeState(session:String,raw:String) {handler.post {
             if(session!=token || retiring || !ready || !Recovery.current(store.checkpoint(),boundGeneration))return@post
-            val scope=routeScope() ?: return@post
+            val state=policies.read()
+            val scope=routeScope(state) ?: return@post
             val parsed=runCatching {org.json.JSONObject(raw)}.getOrNull()
             val rejected=parsed?.let {AdaptiveHandoff.parseRejection(it)}
             if(rejected!=null) {
@@ -983,7 +996,15 @@ class TunnelService : VpnService() {
             if(!runCatching {RouteSnapshot.update(scope,raw)}.getOrDefault(false))return@post
             if(internetHealthy)phase("Online","required_https_ok",boundGeneration)
             if(!RouteSnapshot.hasManagedFailover(scope))return@post
-            val policy=managedFailoverPolicy() ?: return@post
+            val policy = managedFailoverPolicy(state)
+            // Activation probes can establish the candidate's own gate but
+            // cannot import history. Keep the previous history detached here.
+            if (state.journal.phase !in setOf("prepared", "applying")) {
+                failoverMeasurements = RouteSnapshot.recordFailoverMeasurements(scope,
+                    policy?.let { policies.failoverMeasurementBinding(it.envelope, state) },
+                    physicalPathContinuity.currentToken, failoverMeasurements, SystemClock.elapsedRealtime())
+            }
+            if (policy == null) return@post
             val algorithm=FailoverAlgorithm.fromRevision(policy.payload.algorithmRevision) ?: return@post
             val trackReserves=Policy.RESERVE_PROBE_COOLDOWN in policy.payload.requiredCapabilities
             runCatching {RouteSnapshot.failoverAdvice(scope,trackReserves,algorithm,policy.decisionProgram)}.getOrNull()?.let {command->
@@ -1272,13 +1293,29 @@ class TunnelService : VpnService() {
         }
     }
     private val earlyProbe = Runnable { probe() }
-    private fun blackhole() {
-        tun = tun ?: Builder().setSession("SYN443").setMtu(1400)
+    private fun allowsDeferredFirstTunnel(generation: Long, engineHash: String? = null): Boolean {
+        val state = store.read()
+        if (!Recovery.current(store.checkpoint(state), generation)) return false
+        if (!state.optBoolean("permitOnlyConnect")) return true
+        val isolation = tun != null || isAlwaysOn || isLockdownEnabled
+        if (admitDeferredFirstTunnel(isolation, engineHash, LoginController.get(this)::hasRenewedConnectPermit))
+            return true
+        if (!isolation && !state.optBoolean("resumeRequired"))
+            store.event("NeedsAction", "explicit_resume_required", epoch, generation, requireExplicitResume = true)
+        return false
+    }
+    private fun blackhole(generation: Long = store.checkpoint().generation, engineHash: String? = null): Boolean = store.serialized {
+        if (!allowsDeferredFirstTunnel(generation, engineHash)) return@serialized false
+        if (tun == null) tun = Builder().setSession("SYN443").setMtu(1400)
             .addAddress("192.0.2.1", 30).addAddress("fd00:443::1", 126)
             .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("192.0.2.2")
             .setBlocking(false).establish() ?: error("VPN unavailable")
+        if (engineHash != null && store.read().optBoolean("permitOnlyConnect"))
+            store.update { it.remove("permitOnlyConnect") }
+        true
     }
     private fun policyTick() = store.serialized {
+        if (!allowsDeferredFirstTunnel(store.checkpoint().generation)) return@serialized
         policyStep()
         if (nativeUnderlayFixture() == "expired-policy" && store.read().optString("phase") == "BlockedByPolicy") {
             store.update { it.put("testNativeUnderlayPolicyTick", true) }
@@ -1354,7 +1391,7 @@ class TunnelService : VpnService() {
         if (d.journal.phase !in setOf("prepared", "applying")) {
             if (runCatching { policies.config {null} }.isFailure) {
                 if (host != null) { terminateOwned(); retire(false) }
-                if (prepare(this) == null) runCatching { blackhole() }
+                if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
                 phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid")
             }
             return
@@ -1366,7 +1403,7 @@ class TunnelService : VpnService() {
             }
             if (runCatching { policies.allowed(d.journal.active, d) }.getOrNull() == null) {
                 if (host != null) { terminateOwned(); retire(false) }
-                if (prepare(this) == null) runCatching { blackhole() }
+                if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
                 phase("BlockedByPolicy", "policy_lease_time_or_scope_invalid")
             }
             return
@@ -1380,7 +1417,7 @@ class TunnelService : VpnService() {
                 Preparation.BEGIN_WITHOUT_BASELINE -> { policies.begin(List(candidate.payload.activation.checks.size) { false }); return }
                 Preparation.WAIT -> {
                     if (d.journal.active != null && !activeAuthorized) {
-                        if (prepare(this) == null) runCatching { blackhole() }
+                        if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
                         phase("BlockedByPolicy", "policy_waiting_restart_budget")
                     }
                     return

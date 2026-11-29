@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import android.content.ContentProvider
+import android.app.KeyguardManager
 import android.content.ContentValues
 import android.content.Intent
 import android.database.Cursor
@@ -10,12 +11,32 @@ import android.os.Bundle
 import android.os.Process
 import android.util.Base64
 import io.syn443.recovery.Recovery
+import org.json.JSONObject
+
+/** The caller holds the intent writer's lock through admission, launch and any failure write. */
+internal fun reconcileForegroundVpn(
+    generation: Long, state: () -> JSONObject, consentResult: Boolean, start: () -> Unit, onRestricted: (Long) -> Unit,
+): Boolean {
+    fun current(value: JSONObject): Boolean = value.opt("desiredOn") == true &&
+        value.vpnIntentGeneration() == generation && !value.optBoolean("resumeRequired")
+    val value = state()
+    if (!current(value) || (consentResult && value.optString("phase") != "NeedsPermission")) return false
+    try {
+        start()
+    } catch (failure: RuntimeException) {
+        if (failure !is IllegalStateException && failure !is SecurityException) throw failure
+        if (current(state())) onRestricted(generation)
+    }
+    return true
+}
 
 /** One durable command writer in :controller. Shell access exists in debug builds only. */
 class ControlProvider : ContentProvider() {
+    private class ForegroundPolicyRenewalRequired : IllegalStateException()
+
     private val resources by lazy { ResourceDiagnostics(checkNotNull(context).applicationContext) }
     private val bundleShell = io.syn443.android.support.BundleShellConnection()
-    companion object { @Volatile var explicitConnectInProcess = false }
+    private var explicitConnectGeneration = -1L
     private var initialized=false
     @Synchronized private fun initializeUnlocked() {
         if(initialized)return
@@ -37,6 +58,28 @@ class ControlProvider : ContentProvider() {
         }
         context.startForegroundService(Intent(context, TunnelService::class.java).setAction(action))
     }
+    private fun reconcileExplicit(context: android.content.Context, store: StateStore, generation: Long, consentResult: Boolean = false): Boolean =
+        store.serialized {
+            reconcileForegroundVpn(generation, store::read, consentResult, start = {
+                val state = store.read()
+                val login = LoginController.get(context)
+                val permitOnly = state.optBoolean("permitOnlyConnect")
+                val foreground = context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+                val allowed = when {
+                    permitOnly -> foreground && login.hasRenewedConnectPermit()
+                    consentResult -> foreground && login.allowsConnect()
+                    else -> true
+                }
+                if (allowed) {
+                    if (consentResult) store.update { it.put("phase", "Connecting").put("reason", "") }
+                    requestReconcile(context, store)
+                } else store.event("NeedsAction", "explicit_resume_required", state.optLong("networkEpoch"), generation,
+                    requireExplicitResume = true)
+            }, onRestricted = { attempted ->
+                store.event("NeedsAction", "os_start_restricted", store.read().optLong("networkEpoch"), attempted,
+                    requireExplicitResume = true)
+            })
+        }
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
@@ -333,13 +376,20 @@ class ControlProvider : ContentProvider() {
                 }
                 "status" -> Unit
                 "foreground-open" -> {
+                    require(caller == Process.myUid() && extras == null)
                     val generation = arg?.toLongOrNull()
                     val cp = store.checkpoint()
                     val serviceExists = checkNotNull(context.getSystemService(android.app.ActivityManager::class.java)).getRunningServices(16)
                         .any { it.service.className == TunnelService::class.java.name }
-                    if (cp.desiredOn && cp.generation == generation && !serviceExists && !explicitConnectInProcess) {
-                        store.update { it.put("resumeRequired", true) }
-                        store.event("NeedsAction", "explicit_resume_required", store.read().optLong("networkEpoch"))
+                    if (generation != null && cp.desiredOn && !serviceExists) {
+                        store.effectCurrent(generation) {
+                            val current = store.read()
+                            if (explicitConnectGeneration != generation && current.optString("phase") != "NeedsPermission" &&
+                                !current.optBoolean("resumeRequired")) {
+                                store.event("NeedsAction", "explicit_resume_required", current.optLong("networkEpoch"), generation,
+                                    requireExplicitResume = true)
+                            }
+                        }
                     }
                 }
                 "policy-bind-file", "policy-stage-file" -> {
@@ -412,20 +462,80 @@ class ControlProvider : ContentProvider() {
                     store.importConfig(raw)
                     RouteSnapshot.configure(raw,store.read().optString("configRevision"))
                 }
-                "connect", "disconnect" -> {
-                    val on = method == "connect"
+                "connect", "disconnect", "connect-renewed" -> {
+                    val on = method != "disconnect"
+                    val login = LoginController.get(context)
+                    var cancelledWait = false
+                    var waiting: LoginController.PolicyConnect? = null
+                    var acceptedGeneration = -1L
                     store.serialized {
-                        require(!on || LoginController.get(context).allowsConnect())
-                        store.update { store.put(it, Recovery.command(store.checkpoint(it), on)); OsIntentGate.command(context, it, on); it.put("phase", if (on) "Connecting" else "Off") }
+                        val current = store.checkpoint()
+                        fun writeIntent() {
+                            val accepted = Recovery.command(current, on)
+                            store.update {
+                                store.put(it, accepted)
+                                OsIntentGate.command(context, it, on)
+                                if (method == "connect-renewed") it.put("permitOnlyConnect", true) else it.remove("permitOnlyConnect")
+                                it.put("phase", if (on) "Connecting" else "Off")
+                            }
+                            acceptedGeneration = accepted.generation
+                            explicitConnectGeneration = if (on) acceptedGeneration else -1L
+                        }
+                        when {
+                            !on -> {
+                                cancelledWait = !current.desiredOn && login.pendingPolicyConnect(current.generation) != null &&
+                                    LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false
+                                login.cancelPolicyConnect()
+                                writeIntent()
+                            }
+                            method == "connect-renewed" -> {
+                                require(caller == Process.myUid() && extras == null && !current.desiredOn && arg?.length == 43)
+                                require(context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false)
+                                require(LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false)
+                                require(login.completePolicyConnect(current.generation, requireNotNull(arg), ::writeIntent))
+                            }
+                            else -> {
+                                waiting = login.connectOrDefer(current.generation, canDefer = {
+                                    val localTap = caller == Process.myUid()
+                                    val debugCommand = io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&
+                                        (extras == null || extras.isEmpty)
+                                    val vpnOff = arg == null && !current.desiredOn &&
+                                        LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false
+                                    if (debugCommand && vpnOff && login.canRenewForConnect()) {
+                                        throw ForegroundPolicyRenewalRequired()
+                                    }
+                                    localTap && extras == null && vpnOff
+                                }, writeIntent = ::writeIntent)
+                            }
+                        }
                     }
-                    explicitConnectInProcess = on
+                    waiting?.let { pending ->
+                        val response = store.serialized {
+                            val current = store.read()
+                            val checkpoint = store.checkpoint(current)
+                            require(!checkpoint.desiredOn && login.pendingPolicyConnect(checkpoint.generation)?.id == pending.id)
+                            current.put("pendingPolicyConnect", pending.id)
+                        }
+                        return Bundle().apply { putBoolean("ok", true); putString("json", response.toString()) }
+                    }
                     val intent = Intent(context, TunnelService::class.java).setAction(TunnelService.RECONCILE)
-                    if (on) requestReconcile(context, store) else context.startService(intent)
+                    if (on) require(reconcileExplicit(context, store, acceptedGeneration))
+                    else if (!cancelledWait) context.startService(intent)
+                    val response = store.read()
+                    require(response.vpnIntentGeneration() == acceptedGeneration)
+                    return Bundle().apply { putBoolean("ok", true); putString("json", response.toString()) }
                 }
                 "resume" -> {
-                    require(store.checkpoint().desiredOn) { "newer Stop wins" }
-                    require(!store.read().optBoolean("resumeRequired")) { "explicit_connect_required" }
-                    requestReconcile(context, store)
+                    require(extras == null || extras.isEmpty)
+                    val fromConsent = caller == Process.myUid()
+                    if (fromConsent) require(context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false)
+                    val generation = if (fromConsent) checkNotNull(arg?.toLongOrNull())
+                        else store.checkpoint().generation.also { require(arg == null) }
+                    if (fromConsent) require(android.net.VpnService.prepare(context) == null)
+                    require(reconcileExplicit(context, store, generation, fromConsent))
+                    val response = store.read()
+                    require(response.vpnIntentGeneration() == generation)
+                    return Bundle().apply { putBoolean("ok", true); putString("json", response.toString()) }
                 }
                 "fault-revoke" -> {
                     require(io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&
@@ -569,6 +679,18 @@ class ControlProvider : ContentProvider() {
             val result = store.read()
             if (method == "status") {
                 LifecycleAccess.engineStatus(context,result)
+                if (caller == Process.myUid() && result.opt("desiredOn") == false) {
+                    result.vpnIntentGeneration()?.let { generation ->
+                        val login = LoginController.get(context)
+                        val pending = login.pendingPolicyConnect(generation)
+                        result.put("policyConnectAvailable", result.opt("engineActive") == false && login.canRenewForConnect())
+                        if (pending != null) {
+                            result.put("pendingPolicyConnect", pending.id)
+                                .put("pendingPolicyConnectReady", pending.ready && result.opt("engineActive") == false &&
+                                    context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false)
+                        }
+                    }
+                }
                 result.put("physicalLink", LifecycleAccess.physicalLink(result) ?: org.json.JSONObject.NULL)
                 result.put("netbirdDiagnosticCancellation", true).put("overlayProviderHealth", true)
                 result.put("localConfigControl",io.syn443.android.BuildConfig.DEBUG)
@@ -587,6 +709,8 @@ class ControlProvider : ContentProvider() {
                 for(key in listOf("alwaysOn","lockdown"))result.put(key,if(os.optBoolean("known"))os.getBoolean(key) else org.json.JSONObject.NULL)
             }
             Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+        } catch (_: ForegroundPolicyRenewalRequired) {
+            Bundle().apply { putBoolean("ok", false); putString("error", "policy_refresh_requires_foreground") }
         } catch (_: Exception) {
             Bundle().apply { putBoolean("ok", false); putString("error", "command_rejected") }
         }

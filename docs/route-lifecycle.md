@@ -122,6 +122,25 @@ verify supported reboot/update/force-stop/system-policy behavior and real extern
 internal traffic. LTE, natural unplugged battery/Doze/endurance and complete M1-M5
 acceptance are explicitly outside this stage. Green CI is not physical acceptance.
 
+### Connecting after an enrolled policy expires while VPN is off
+
+The main button and Quick Settings tile can keep an explicit connection
+request while a previously committed account policy renews. The tile opens
+the SYN443 screen so Android can apply its ordinary foreground and VPN
+permission checks. The screen uses the existing account policy refresh.
+
+The request stays in memory for up to two minutes and keeps VPN off while it
+waits. A renewed active permit for the same account, device and key lets the
+resumed screen start the ordinary VPN flow after Android is unlocked. Stop, a new VPN generation,
+reauthentication, a policy denial or expiry retires the request. A staged
+candidate follows the existing activation path.
+
+The Android permission result applies to the accepted VPN intent generation.
+A foreground start rejected by Android shows an explicit retry action. Before
+creating an initial TUN for the renewed request, the service verifies the
+current committed permit against the rendered engine configuration. Existing
+tunnels and Android Always-on or lockdown still retain fail-closed isolation.
+
 ### First policy while restart budget is occupied
 
 The first enrolled assignment keeps the TUN closed to user traffic until a
@@ -269,6 +288,23 @@ previous path and check-plan results are cleared. A duration of zero means
 that the current measurement completed within one millisecond. The route
 screen labels failed attempts and historical paths separately from successful
 checks. An exit-country mismatch identifies a failed country condition.
+
+### Keeping measurements across a threshold change
+
+The fixed internal Wi-Fi selector can keep recent successful probe durations
+when a signed decision program advances exactly one revision and changes the
+confirmation threshold. Both policies need a valid signed diagnostic scope
+from the Control Plane. The Android checks also require the same signer,
+identity, configuration, route, network and native owner.
+
+The new committed policy must dispatch and complete a successful check on the
+same concrete path before the previous durations appear in the local chart.
+The chart uses the existing 15-minute, 20-sample limit. A missing or changed
+scope removes imported durations. Route readiness, cooldown and selection
+use evidence from the current policy.
+
+GitHub Actions verifies the signed transition in the Android emulator matrix
+and passes a synthetic policy from the Go publisher to the Kotlin verifier.
 
 ## Checking one route
 

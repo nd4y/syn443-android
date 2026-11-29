@@ -15,7 +15,10 @@ import io.syn443.android.vpn.VpnPrimaryAction
 import io.syn443.android.vpn.VpnSnapshotDiagnostics
 import io.syn443.android.vpn.VpnStatusSummary
 import io.syn443.android.vpn.hasBlockedAccountPolicy
+import io.syn443.android.vpn.readyPolicyConnectId
+import io.syn443.android.vpn.reconcileForegroundVpn
 import io.syn443.android.vpn.vpnStatusLabel
+import io.syn443.android.vpn.vpnTileCommand
 import io.syn443.android.vpn.vpnTileIntent
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +32,49 @@ import org.junit.Test
 
 class VpnPrimaryActionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun staleConsentResultCannotLaunchAfterStopOrReplacementIntent() {
+        fun intent(generation: Long, phase: String, on: Boolean) =
+            JSONObject().put("generation", generation).put("phase", phase).put("desiredOn", on)
+        var current = intent(11, "Off", false)
+        var launches = 0
+        fun deliver(generation: Long) = reconcileForegroundVpn(generation, { current }, consentResult = true,
+            start = { launches++; current.put("phase", "Connecting") },
+            onRestricted = { error("No platform failure was injected") })
+
+        assertFalse(deliver(10))
+        current = intent(12, "NeedsPermission", true)
+        assertFalse(deliver(10))
+        assertEquals(0, launches)
+        assertTrue(deliver(12))
+        assertFalse(deliver(12))
+        assertEquals(1, launches)
+    }
+
+    @Test fun foregroundStartDenialOnlyRequestsActionForItsCurrentGeneration() {
+        var current = JSONObject().put("generation", 20).put("phase", "Connecting").put("desiredOn", true)
+        val restricted = mutableListOf<Long>()
+        fun markDenied(generation: Long) {
+            restricted += generation
+            current.put("phase", "NeedsAction").put("reason", "os_start_restricted").put("resumeRequired", true)
+        }
+        assertTrue(reconcileForegroundVpn(20, { current }, consentResult = false,
+            start = { throw IllegalStateException("Android foreground start restricted") }, onRestricted = ::markDenied))
+        assertEquals(listOf(20L), restricted)
+        assertEquals("Android отложил запуск VPN. Возобновите подключение.", vpnStatusLabel(current, true, false))
+        assertFalse(reconcileForegroundVpn(20, { current }, consentResult = false,
+            start = { error("The same generation needs explicit Connect") }, onRestricted = ::markDenied))
+
+        current = JSONObject().put("generation", 21).put("phase", "Connecting").put("desiredOn", true)
+        assertTrue(reconcileForegroundVpn(21, { current }, consentResult = false, start = {
+            current = JSONObject().put("generation", 22).put("phase", "Off").put("desiredOn", false)
+            throw IllegalStateException("Late platform rejection")
+        }, onRestricted = ::markDenied))
+        assertEquals(listOf(20L), restricted)
+        assertEquals("Off", current.getString("phase"))
+        assertFalse(current.getBoolean("desiredOn"))
+        assertFalse(current.has("resumeRequired"))
+    }
 
     @Test fun statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible() {
         val status = mutableStateOf(JSONObject())
@@ -86,6 +132,26 @@ class VpnPrimaryActionTest {
         assertNull(vpnTileIntent(null))
         expect("Проверяем состояние VPN")
         assertEquals("Состояние VPN временно недоступно", vpnStatusLabel(JSONObject(), false, false))
+    }
+
+    @Test fun waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff() {
+        val status = JSONObject().put("phase", "Off").put("desiredOn", false).put("engineActive", false)
+            .put("pendingPolicyConnect", "f".repeat(43)).put("engineStateKnown", true)
+        assertEquals(false, vpnTileIntent(status))
+        assertEquals("disconnect", vpnTileCommand(status))
+        assertEquals("Обновляем политику VPN", vpnStatusLabel(status, true, true))
+        status.put("pendingPolicyConnectReady", false)
+        assertNull(status.readyPolicyConnectId(activityResumed = true))
+        status.put("pendingPolicyConnectReady", true)
+        assertNull(status.readyPolicyConnectId(activityResumed = false))
+        assertEquals("f".repeat(43), status.readyPolicyConnectId(activityResumed = true))
+        var stops = 0
+        compose.setContent {
+            MaterialTheme { VpnPrimaryAction(false, true, { error("Repeated Connect") }, { stops++ }, waitingForPolicy = true) }
+        }
+        compose.onNodeWithTag("vpn-connect").assertDoesNotExist()
+        compose.onNodeWithTag("vpn-disconnect").assertTextEquals("Отменить подключение").performClick()
+        compose.runOnIdle { assertEquals(1, stops) }
     }
 
     @Test fun diagnosticsHideCachedResultsAndActionsUntilTheControllerRecovers() {
