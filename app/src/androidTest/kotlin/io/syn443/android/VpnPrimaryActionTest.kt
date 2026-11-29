@@ -16,6 +16,7 @@ import io.syn443.android.vpn.VpnSnapshotDiagnostics
 import io.syn443.android.vpn.VpnStatusSummary
 import io.syn443.android.vpn.hasBlockedAccountPolicy
 import io.syn443.android.vpn.vpnStatusLabel
+import io.syn443.android.vpn.vpnTileCommand
 import io.syn443.android.vpn.vpnTileIntent
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,6 +87,21 @@ class VpnPrimaryActionTest {
         assertNull(vpnTileIntent(null))
         expect("Проверяем состояние VPN")
         assertEquals("Состояние VPN временно недоступно", vpnStatusLabel(JSONObject(), false, false))
+    }
+
+    @Test fun waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff() {
+        val status = JSONObject().put("phase", "Off").put("desiredOn", false).put("engineActive", false)
+            .put("pendingPolicyConnect", "f".repeat(43)).put("engineStateKnown", true)
+        assertEquals(false, vpnTileIntent(status))
+        assertEquals("disconnect", vpnTileCommand(status))
+        assertEquals("Обновляем политику VPN", vpnStatusLabel(status, true, true))
+        var stops = 0
+        compose.setContent {
+            MaterialTheme { VpnPrimaryAction(false, true, { error("Repeated Connect") }, { stops++ }, waitingForPolicy = true) }
+        }
+        compose.onNodeWithTag("vpn-connect").assertDoesNotExist()
+        compose.onNodeWithTag("vpn-disconnect").assertTextEquals("Отменить подключение").performClick()
+        compose.runOnIdle { assertEquals(1, stops) }
     }
 
     @Test fun diagnosticsHideCachedResultsAndActionsUntilTheControllerRecovers() {

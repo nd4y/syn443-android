@@ -133,6 +133,7 @@ class LoginControllerTest {
         @Volatile var engineTag="direct"
         @Volatile var policyStatus=200
         @Volatile var policyProblem="test_failure"
+        @Volatile var policyDelay: Pair<CountDownLatch, CountDownLatch>? = null
         @Volatile var shortAccess=false
         @Volatile var dropRefresh=false
         @Volatile var subject="synthetic-owner"
@@ -270,6 +271,10 @@ class LoginControllerTest {
                 return reply(panelStatus,"""{"schemaVersion":1,"untilMs":${if(panelGrant)now()+60_000 else 0}}""")
             }
             if(url.endsWith("/device/policy")) {
+                policyDelay?.let { (entered, release) ->
+                    entered.countDown()
+                    check(release.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                }
                 if(policyStatus!=200)return reply(policyStatus,org.json.JSONObject().put("code",policyProblem).toString())
                 if(!policyReady)return reply(202,"""{"code":"provisioning_pending"}""")
                 val session=sessions.getValue(thumb);check(headers.getValue("Authorization")=="DPoP "+session.accessToken)
@@ -715,6 +720,112 @@ class LoginControllerTest {
         val status=context.contentResolver.call("content://io.syn443.control".toUri(),"status",null,null)!!
         val vpn=org.json.JSONObject(status.getString("json")!!)
         assertEquals("Off",vpn.getString("phase"));assertFalse(vpn.getBoolean("desiredOn"))
+    }
+    private fun expiredConnectFixture(block: (Fixture, AtomicLong) -> Unit) {
+        val advance = AtomicLong()
+        fixture(monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
+            assertNull(f.controller.requestPolicyConnect(7))
+            f.server.policyLifetimeMs = 15_000
+            f.server.policyReady = true
+            f.controller.callback(f.begin()); f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            assertTrue(f.controller.allowsConnect())
+            assertNull(f.controller.requestPolicyConnect(7))
+            advance.set(20_000)
+            f.server.clockAdvanceMs = advance.get()
+            assertFalse(f.controller.allowsConnect())
+            assertTrue(f.controller.canRenewForConnect())
+            block(f, advance)
+        }
+    }
+
+    @Test fun explicitConnectWaitsForTheCurrentCommittedPermitAndCompletesOnce() = expiredConnectFixture { f, _ ->
+        val vpnGeneration = 7L
+        val before = f.journal.snapshot()
+        val request = checkNotNull(f.controller.connectOrDefer(vpnGeneration, canDefer = { true }) { error("No permit") })
+        assertFalse(request.ready)
+        assertEquals(request.id, f.controller.requestPolicyConnect(vpnGeneration)?.id)
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { error("No permit") })
+        val reads = f.server.paths.count { it == "/v1/device/policy" }
+        f.server.policyLifetimeMs = 3_600_000
+        f.server.policyRevision = 2
+        assertTrue(f.controller.pollProvisioning(before.generation)); f.idle()
+        assertEquals(reads + 1, f.server.paths.count { it == "/v1/device/policy" })
+        assertEquals(before.deviceId, f.journal.snapshot().deviceId)
+        assertEquals(before.keyAlias, f.journal.snapshot().keyAlias)
+        assertTrue(checkNotNull(f.controller.pendingPolicyConnect(vpnGeneration)).ready)
+        var commands = 0
+        assertTrue(f.controller.completePolicyConnect(vpnGeneration, request.id) { commands++ })
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { commands++ })
+        assertEquals(1, commands)
+    }
+
+    @Test fun cancelledConnectRejectsAResultThatArrivesFromAnAlreadyRunningRenewal() = expiredConnectFixture { f, _ ->
+        val vpnGeneration = 7L
+        val request = checkNotNull(f.controller.requestPolicyConnect(vpnGeneration))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        f.server.policyDelay = entered to release
+        f.server.policyLifetimeMs = 3_600_000
+        f.server.policyRevision = 2
+        try {
+            assertTrue(f.controller.pollProvisioning(f.journal.snapshot().generation))
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            f.controller.cancelPolicyConnect()
+            assertNull(f.controller.pendingPolicyConnect(vpnGeneration))
+        } finally {
+            f.server.policyDelay = null
+            release.countDown()
+        }
+        f.idle()
+        assertTrue(f.controller.allowsConnect())
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { error("Cancelled intent") })
+    }
+
+    @Test fun waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial() = expiredConnectFixture { f, advance ->
+        val vpnGeneration = 7L
+        val expired = checkNotNull(f.controller.requestPolicyConnect(vpnGeneration))
+        advance.addAndGet(60_000)
+        assertEquals(expired.id, f.controller.requestPolicyConnect(vpnGeneration)?.id)
+        advance.addAndGet(60_001)
+        f.server.clockAdvanceMs = advance.get()
+        assertNull(f.controller.pendingPolicyConnect(vpnGeneration))
+        val superseded = checkNotNull(f.controller.requestPolicyConnect(vpnGeneration))
+        assertNotEquals(expired.id, superseded.id)
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration + 1, superseded.id) { error("Obsolete generation") })
+        val denied = checkNotNull(f.controller.requestPolicyConnect(vpnGeneration + 1))
+        assertNull(f.controller.pendingPolicyConnect(vpnGeneration))
+        assertEquals(denied.id, f.controller.pendingPolicyConnect(vpnGeneration + 1)?.id)
+        val before = f.journal.snapshot()
+        f.server.policyStatus = 403
+        assertTrue(f.controller.pollProvisioning(f.journal.snapshot().generation)); f.idle()
+        assertEquals(LoginPhase.NEEDS_REAUTH, f.journal.snapshot().phase)
+        assertFalse(f.controller.canRenewForConnect())
+        assertFalse(f.controller.allowsConnect())
+        f.server.policyStatus = 200
+        f.server.policyLifetimeMs = 3_600_000
+        f.server.policyRevision = 2
+        f.controller.callback(f.repeatLogin()); f.idle()
+        assertTrue(f.controller.allowsConnect())
+        assertEquals(before.deviceId, f.journal.snapshot().deviceId)
+        assertTrue(f.journal.snapshot().reauthRevision > before.reauthRevision)
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration + 1, denied.id) { error("Denied policy") })
+    }
+
+    @Test fun waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists() = expiredConnectFixture { f, _ ->
+        val vpnGeneration = 7L
+        val request = checkNotNull(f.controller.requestPolicyConnect(vpnGeneration))
+        f.server.policyLifetimeMs = 3_600_000
+        f.server.policyRevision = 2
+        f.server.engineTag = "replacement"
+        assertTrue(f.controller.pollProvisioning(f.journal.snapshot().generation)); f.idle()
+        val assignment = f.controller.status().getJSONObject("assignedPolicy")
+        assertEquals("prepared", assignment.getString("phase"))
+        assertTrue(assignment.getBoolean("candidateValidated"))
+        assertFalse(assignment.getBoolean("runtimeAuthorized"))
+        assertFalse(f.controller.completePolicyConnect(vpnGeneration, request.id) { error("Candidate only") })
     }
     @Test fun lostCapabilityAckAndUnavailableEndpointKeepCurrentAssignmentAndStopStillWins()=fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle();val first=f.journal.snapshot();f.legacyCache()

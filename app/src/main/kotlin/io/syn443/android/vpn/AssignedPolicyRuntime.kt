@@ -18,9 +18,12 @@ internal fun assignmentRefreshDue(sinceLastMs:Long,untilSignedDeadlineMs:Long?,f
 
 /** An already accepted policy can lose its permit while the VPN is off. */
 internal fun needsForegroundRenewal(phase:String,reason:String,assignment:JSONObject?):Boolean =
-    phase=="POLICY_CACHED" && reason in setOf("","TRANSPORT","THROTTLED","UNAVAILABLE","PENDING") &&
+    phase=="POLICY_CACHED" && policyRenewalRetryable(reason) &&
         assignment!=null && assignment.optString("phase") in setOf("committed","rolled_back","degraded") &&
         assignment.opt("runtimeAuthorized")==false && assignment.opt("candidateValidated")==false
+
+internal fun policyRenewalRetryable(reason: String): Boolean =
+    reason in setOf("", "TRANSPORT", "THROTTLED", "UNAVAILABLE", "PENDING")
 
 /** Immutable worker-built view. Binder/native reads never decrypt or verify signatures. */
 internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapsed:()->Long,

@@ -412,15 +412,43 @@ class ControlProvider : ContentProvider() {
                     store.importConfig(raw)
                     RouteSnapshot.configure(raw,store.read().optString("configRevision"))
                 }
-                "connect", "disconnect" -> {
-                    val on = method == "connect"
+                "connect", "disconnect", "connect-renewed" -> {
+                    val on = method != "disconnect"
+                    val login = LoginController.get(context)
+                    var cancelledWait = false
+                    var waiting: LoginController.PolicyConnect? = null
                     store.serialized {
-                        require(!on || LoginController.get(context).allowsConnect())
-                        store.update { store.put(it, Recovery.command(store.checkpoint(it), on)); OsIntentGate.command(context, it, on); it.put("phase", if (on) "Connecting" else "Off") }
+                        val current = store.checkpoint()
+                        fun writeIntent() {
+                            store.update { store.put(it, Recovery.command(store.checkpoint(it), on)); OsIntentGate.command(context, it, on); it.put("phase", if (on) "Connecting" else "Off") }
+                        }
+                        when {
+                            !on -> {
+                                cancelledWait = !current.desiredOn && login.pendingPolicyConnect(current.generation) != null &&
+                                    LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false
+                                login.cancelPolicyConnect()
+                                writeIntent()
+                            }
+                            method == "connect-renewed" -> {
+                                require(caller == Process.myUid() && extras == null && !current.desiredOn && arg?.length == 43)
+                                require(LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false)
+                                require(login.completePolicyConnect(current.generation, requireNotNull(arg), ::writeIntent))
+                            }
+                            else -> {
+                                waiting = login.connectOrDefer(current.generation, canDefer = {
+                                    caller == Process.myUid() && arg == null && extras == null && !current.desiredOn &&
+                                        LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false
+                                }, writeIntent = ::writeIntent)
+                            }
+                        }
+                    }
+                    waiting?.let { pending ->
+                        val response = store.read().put("pendingPolicyConnect", pending.id)
+                        return Bundle().apply { putBoolean("ok", true); putString("json", response.toString()) }
                     }
                     explicitConnectInProcess = on
                     val intent = Intent(context, TunnelService::class.java).setAction(TunnelService.RECONCILE)
-                    if (on) requestReconcile(context, store) else context.startService(intent)
+                    if (on) requestReconcile(context, store) else if (!cancelledWait) context.startService(intent)
                 }
                 "resume" -> {
                     require(store.checkpoint().desiredOn) { "newer Stop wins" }
@@ -529,6 +557,17 @@ class ControlProvider : ContentProvider() {
             val result = store.read()
             if (method == "status") {
                 LifecycleAccess.engineStatus(context,result)
+                if (caller == Process.myUid() && result.opt("desiredOn") == false) {
+                    result.vpnIntentGeneration()?.let { generation ->
+                        val login = LoginController.get(context)
+                        val pending = login.pendingPolicyConnect(generation)
+                        result.put("policyConnectAvailable", result.opt("engineActive") == false && login.canRenewForConnect())
+                        if (pending != null) {
+                            result.put("pendingPolicyConnect", pending.id)
+                                .put("pendingPolicyConnectReady", pending.ready && result.opt("engineActive") == false)
+                        }
+                    }
+                }
                 result.put("physicalLink", LifecycleAccess.physicalLink(result) ?: org.json.JSONObject.NULL)
                 result.put("netbirdDiagnosticCancellation", true).put("overlayProviderHealth", true)
                 result.put("localConfigControl",io.syn443.android.BuildConfig.DEBUG)

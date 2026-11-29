@@ -1188,6 +1188,13 @@ if mode == "emulator":
     assert ("io.syn443.android.RouteSnapshotTest", "currentFailedProbeOnlyShowsKnownCauseForItsStage") in identities
     assert ("io.syn443.android.RouteFailureLabelTest", "routeScreenExplainsEachFailureAndClearsItAfterRecovery") in identities
     assert ("io.syn443.android.LoginControllerTest", "foregroundPollRenewsExpiredCommittedPolicyWithoutStartingVpnOrChangingIdentity") in identities
+    assert {
+        ("io.syn443.android.LoginControllerTest", "explicitConnectWaitsForTheCurrentCommittedPermitAndCompletesOnce"),
+        ("io.syn443.android.LoginControllerTest", "cancelledConnectRejectsAResultThatArrivesFromAnAlreadyRunningRenewal"),
+        ("io.syn443.android.LoginControllerTest", "waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial"),
+        ("io.syn443.android.LoginControllerTest", "waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists"),
+        ("io.syn443.android.VpnPrimaryActionTest", "waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff"),
+    } <= set(identities), "Missing explicit connection renewal outcomes"
 
 JOURNAL_REQUIRED = {
     "observability": {

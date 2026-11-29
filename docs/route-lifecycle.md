@@ -122,6 +122,19 @@ verify supported reboot/update/force-stop/system-policy behavior and real extern
 internal traffic. LTE, natural unplugged battery/Doze/endurance and complete M1-M5
 acceptance are explicitly outside this stage. Green CI is not physical acceptance.
 
+### Connecting after an enrolled policy expires while VPN is off
+
+The main button and Quick Settings tile can keep an explicit connection
+request while a previously committed account policy renews. The tile opens
+the SYN443 screen so Android can apply its ordinary foreground and VPN
+permission checks. The screen uses the existing account policy refresh.
+
+The request stays in memory for up to two minutes and keeps VPN off while it
+waits. A renewed active permit for the same account, device and key lets the
+foreground screen start the ordinary VPN flow. Stop, a new VPN generation,
+reauthentication, a policy denial or expiry retires the request. A staged
+candidate follows the existing activation path.
+
 ### First policy while restart budget is occupied
 
 The first enrolled assignment keeps the TUN closed to user traffic until a
