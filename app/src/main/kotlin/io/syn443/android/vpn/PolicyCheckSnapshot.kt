@@ -8,7 +8,10 @@ import org.json.JSONObject
 internal class PolicyCheckSnapshot(private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
     private var sample: String? = null
     private var ownerCurrent = false
-    @Synchronized fun record(batch: Batch, intent: Long, network: Long, activation: Long) {
+    // Internet evidence uses a lock-free live authorization predicate.
+    private var stillAuthorized: (() -> Boolean)? = null
+    @Synchronized fun record(batch: Batch, intent: Long, network: Long, activation: Long,
+        stillAuthorized: (() -> Boolean)? = null) {
         require(intent >= 0 && network >= 0 && activation >= 0)
         require(batch.observations.size in 1..8 && batch.observations.map { it.outcome } == batch.outcomes)
         sample = JSONObject().put("sampledElapsedMs", clock()).put("intentGeneration", intent)
@@ -20,8 +23,9 @@ internal class PolicyCheckSnapshot(private val clock: () -> Long = { android.os.
                     .also { row -> value.dnsResult?.let { row.put("dnsResult",it.name) } }
             })).toString()
         ownerCurrent = true
+        this.stillAuthorized = stillAuthorized
     }
-    @Synchronized fun invalidate() { ownerCurrent = false }
+    @Synchronized fun invalidate() { ownerCurrent = false; stillAuthorized = null }
     /** Historical export only. No caller-supplied authority can mark it current. */
     @Synchronized internal fun passiveSnapshot(): JSONObject {
         val value = sample?.let(::JSONObject)
@@ -34,7 +38,8 @@ internal class PolicyCheckSnapshot(private val clock: () -> Long = { android.os.
         val value = sample?.let(::JSONObject)
         val age = value?.let { clock() - it.getLong("sampledElapsedMs") }
         val current = ownerCurrent && active && value != null && age != null && age in 0L..30_000L && value.getLong("intentGeneration") == intent &&
-            value.getLong("networkEpoch") == network && value.getLong("activationGeneration") == activation
+            value.getLong("networkEpoch") == network && value.getLong("activationGeneration") == activation &&
+            stillAuthorized?.invoke() != false
         return JSONObject().put("schemaVersion", 1).put("current", current).put("ageMs", age?.takeIf { it >= 0 } ?: JSONObject.NULL)
             .put("lastBatch", value ?: JSONObject.NULL)
     }

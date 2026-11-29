@@ -1235,18 +1235,22 @@ class TunnelService : VpnService() {
         }
         handler.removeCallbacks(earlyProbe)
         val currentToken = token; val currentEpoch = epoch; val generation = boundGeneration
-        val activation = policies.read().journal.activationGeneration
+        val runningHash = runningConfigHash
         val synthetic = io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")
-        val targets=runCatching {policies.internetChecks(runningConfigHash,synthetic)}.getOrElse {
-            internetHealthy=false
-            phase("BlockedByPolicy","health_policy_not_authorized",generation)
+        val authority = policies.internetCheckAuthority(runningHash, synthetic)
+        if (authority == null) {
+            internetHealthy = false
+            PolicyChecks.invalidateInternet()
+            phase("BlockedByPolicy", "health_policy_not_authorized", generation)
             return
         }
         val job = PolicyChecks(synthetic); healthJob = job
         lastProbe = SystemClock.uptimeMillis()
         checks.execute {
-            val result = job.run(targets)
-            val ok = result.complete && result.values().all {it}
+            // A queued worker must still have the exact authorization before it makes any request.
+            val dispatch = Recovery.current(store.checkpoint(), generation) &&
+                policies.reviewInternetCheck(authority, runningHash, synthetic).isCurrent()
+            val result = if (dispatch) job.run(authority.checks) else null
             val code = when (job.failure) {
                 io.syn443.health.Failure.DNS -> "dns_resolution_failed"
                 io.syn443.health.Failure.TLS -> "tls_failed"
@@ -1265,15 +1269,47 @@ class TunnelService : VpnService() {
             handler.post {
                 if (healthJob !== job) return@post
                 healthJob = null
-                if (destroyed || retiring || !ready || currentToken != token || currentEpoch != epoch || activation != policies.read().journal.activationGeneration || !Recovery.current(store.checkpoint(), generation)) return@post
-                if(runCatching {policies.internetChecks(runningConfigHash,synthetic)==targets}.getOrDefault(false).not()) {
-                    internetHealthy=false
-                    phase("BlockedByPolicy","health_policy_not_authorized",generation)
-                    return@post
+                if (destroyed || retiring || !ready || network == null || pendingReadyNetwork != null ||
+                    currentToken != token || currentEpoch != epoch ||
+                    runningHash != runningConfigHash) return@post
+                if (!Recovery.current(store.checkpoint(), generation)) return@post
+                val decision = policies.reviewInternetCheck(authority, runningHash, synthetic)
+                var verdict = decision.verdict
+                if (verdict == InternetCheckReview.CURRENT && result != null) {
+                    var recorded = false
+                    if (!store.effectCurrent(generation) {
+                        if (decision.isCurrent()) {
+                            PolicyChecks.recordInternet(result, generation, currentEpoch, authority.activation, decision)
+                            recorded = true
+                        }
+                    }) return@post
+                    if (!recorded) {
+                        val latest = policies.reviewInternetCheck(authority, runningHash, synthetic).verdict
+                        verdict = if (latest == InternetCheckReview.CURRENT) InternetCheckReview.OBSOLETE else latest
+                    }
                 }
-                PolicyChecks.recordInternet(result,generation,currentEpoch,activation)
-                if (!result.complete) { internetHealthy=false;phase("Recovering", "health_check_" + checkNotNull(result.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), generation); return@post }
-                if (ok) {
+                when (verdict) {
+                    InternetCheckReview.SUPERSEDED_ACTIVATION -> return@post
+                    InternetCheckReview.DENIED -> {
+                        internetHealthy = false
+                        PolicyChecks.invalidateInternet()
+                        phase("BlockedByPolicy", "health_policy_not_authorized", generation)
+                        return@post
+                    }
+                    InternetCheckReview.CURRENT, InternetCheckReview.OBSOLETE ->
+                        if (verdict == InternetCheckReview.OBSOLETE || result == null) {
+                            internetHealthy = false
+                            PolicyChecks.invalidateInternet()
+                            phase("Connecting", "policy_gate_pending", generation)
+                            // The normal probe path enforces the existing interval and owner gates.
+                            handler.removeCallbacks(earlyProbe)
+                            handler.post(earlyProbe)
+                            return@post
+                        }
+                }
+                val checked = checkNotNull(result)
+                if (!checked.complete) { internetHealthy=false;phase("Recovering", "health_check_" + checkNotNull(checked.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), generation); return@post }
+                if (checked.values().all { it }) {
                     internetHealthy=true
                     val now = SystemClock.uptimeMillis()
                     if (stableSince == 0L) stableSince = now

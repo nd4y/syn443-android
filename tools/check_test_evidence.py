@@ -1209,6 +1209,12 @@ if mode == "emulator":
 
 if mode == "emulator":
     assert {
+        ("io.syn443.android.LoginControllerTest", "sameContentSignedRenewalInvalidatesOnlyObsoleteInternetCheckEvidence"),
+        ("io.syn443.android.LoginControllerTest", "internetCheckRequiresAnUnexpiredApplyingPermitEvenWithAValidSignedCandidate"),
+    } <= set(identities), "Missing signed internet check authorization outcomes"
+
+if mode == "emulator":
+    assert {
         ("io.syn443.android.LoginControllerTest", "explicitConnectWaitsForTheCurrentCommittedPermitAndCompletesOnce"),
         ("io.syn443.android.LoginControllerTest", "cancelledConnectRejectsAResultThatArrivesFromAnAlreadyRunningRenewal"),
         ("io.syn443.android.LoginControllerTest", "explicitConnectJoinsAnAlreadyRunningCachedSessionRefresh"),

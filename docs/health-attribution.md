@@ -23,3 +23,19 @@ endpoint. Existing platform trust, SNI/hostname verification and no-redirect rul
 remain. Required JVM/Android cases exercise family ordering, bounds, attribution,
 socket ownership, cancellation and certificate failure. Actual Wi-Fi family
 availability and final device checks remain separate acceptance evidence.
+
+## Signed authority for internet checks
+
+Enrolled internet checks capture the running configuration hash, exact check
+targets and assignment ticket in one authorized view. The queued worker checks
+that authority before starting its batch. Publishing a result checks the
+same VPN intent, owner, network epoch, activation and live authorized view.
+Diagnostic readback applies the same live authority check to retained results.
+
+If an authorized renewal arrives while a check is running, its earlier result
+is discarded and the existing probe interval governs the next observation.
+An enrolled account requires a current permit for the running hash and uses
+the signed targets. Synthetic Android cases exercise same-content renewal,
+changed activation, wrong hash, revocation and expiry at the earlier activation
+deadline. Identifying the cause of an observed device error requires a
+scope-matched observation.
