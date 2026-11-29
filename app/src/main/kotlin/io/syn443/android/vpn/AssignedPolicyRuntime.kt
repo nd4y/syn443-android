@@ -188,7 +188,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val viewIdentity = view.internetCheckIdentity
         val deadline = permit.deadlineElapsed
         val overlayRequired = "overlay.credentials.v1" in verified.payload.requiredCapabilities
-        return InternetCheckPolicyRead(activation, authority) {
+        return InternetCheckPolicyRead(activation, authority, view.state.journal.phase) {
             value?.internetCheckIdentity === viewIdentity && elapsed() in admittedAt until deadline &&
                 (!overlayRequired || overlay(hash)?.authorized() == true)
         }

@@ -33,12 +33,20 @@ internal data class InternetCheckAuthority(
 internal data class InternetCheckPolicyRead(
     val activation: Long?,
     val authority: InternetCheckAuthority?,
+    val policyPhase: String = "blocked",
     val stillAuthorized: () -> Boolean = { true },
 )
 internal enum class InternetCheckReview { CURRENT, OBSOLETE, SUPERSEDED_ACTIVATION, DENIED }
 
-internal class InternetCheckDecision(val verdict: InternetCheckReview, private val stillAuthorized: () -> Boolean = { false }) {
+internal class InternetCheckDecision(val verdict: InternetCheckReview, val policyPhase: String = "blocked",
+    private val stillAuthorized: () -> Boolean = { false }) {
     fun isCurrent(): Boolean = verdict == InternetCheckReview.CURRENT && stillAuthorized()
+
+    fun applyIfCurrent(apply: () -> Unit): Boolean {
+        if (!isCurrent()) return false
+        apply()
+        return true
+    }
 }
 
 /** The legacy operator journal and enrolled journal are exclusive authorities, never mirrors. */
@@ -99,7 +107,7 @@ internal class RuntimePolicies(private val context:Context,
                 null, verified?.payload?.revision, checkNotNull(signedOut).generation)
         }.getOrNull()
         return controller.assignedRead { session ->
-            if (session == signedOut) InternetCheckPolicyRead(activation, authority) else InternetCheckPolicyRead(null, null)
+            if (session == signedOut) InternetCheckPolicyRead(activation, authority, d.journal.phase) else InternetCheckPolicyRead(null, null)
         }
     }
     fun internetCheckAuthority(hash: String, synthetic: Boolean = false): InternetCheckAuthority? =
@@ -110,14 +118,14 @@ internal class RuntimePolicies(private val context:Context,
 
     /** Return the authorization decision before the caller takes any VPN state lock. */
     fun reviewInternetCheck(expected: InternetCheckAuthority, hash: String, synthetic: Boolean = false): InternetCheckDecision = runCatching {
-        val (activation, current, stillAuthorized) = readInternetCheckPolicy(hash, synthetic, enrolledOnly = expected.enrolled)
+        val (activation, current, policyPhase, stillAuthorized) = readInternetCheckPolicy(hash, synthetic, enrolledOnly = expected.enrolled)
         val verdict = when {
             activation != null && activation != expected.activation -> InternetCheckReview.SUPERSEDED_ACTIVATION
             current == null -> InternetCheckReview.DENIED
             current != expected -> InternetCheckReview.OBSOLETE
             else -> InternetCheckReview.CURRENT
         }
-        InternetCheckDecision(verdict, stillAuthorized)
+        InternetCheckDecision(verdict, policyPhase, stillAuthorized)
     }.getOrElse { InternetCheckDecision(InternetCheckReview.DENIED) }
 
     fun leaseDeadline(hash:String):Long = if(login.ownsPolicy())login.assignedRead {login.assignedRuntime.leaseDeadline(it,hash)} else legacy.leaseDeadline(hash)

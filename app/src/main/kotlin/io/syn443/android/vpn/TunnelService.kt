@@ -26,6 +26,7 @@ import android.os.Process
 import android.os.SystemClock
 import io.syn443.android.MainActivity
 import io.syn443.android.R
+import io.syn443.health.Batch
 import io.syn443.recovery.PhysicalCandidate
 import io.syn443.recovery.PhysicalNetworkSelection
 import io.syn443.recovery.PhysicalProbeContext
@@ -475,21 +476,39 @@ class TunnelService : VpnService() {
         handler.post(tick)
         return START_STICKY
     }
+    private data class ReportedPhase(val name: String, val reason: String)
+
+    private fun onlinePhase(reason: String, policyPhase: String): ReportedPhase = when {
+        policyPhase == "applying" -> ReportedPhase("Connecting", "policy_gate_pending")
+        policyPhase == "degraded" -> ReportedPhase("Degraded", "policy_baseline_degraded")
+        !RouteSnapshot.view(store.read()).optBoolean("requiredReady", true) -> ReportedPhase("Degraded", "required_route_unverified_or_failed")
+        else -> ReportedPhase("Online", reason)
+    }
+
     private fun phase(name: String, reason: String, generation: Long? = null, decision: RouteDecisionStamp? = null) {
-        val policyPhase = runCatching { policies.read().journal.phase }.getOrDefault("blocked")
-        if (name == "Online" && policyPhase == "applying") { phase("Connecting", "policy_gate_pending", generation); return }
-        if (name == "Online" && policyPhase == "degraded") { phase("Degraded", "policy_baseline_degraded", generation); return }
-        if(name=="Online" && !RouteSnapshot.view(store.read()).optBoolean("requiredReady",true)) {phase("Degraded","required_route_unverified_or_failed",generation);return}
+        val report = if (name == "Online") onlinePhase(reason, runCatching { policies.read().journal.phase }.getOrDefault("blocked"))
+            else ReportedPhase(name, reason)
+        if (persistPhase(report, generation, decision.takeIf { report.name == name })) notifyPhase(report)
+    }
+
+    /** State only. The caller can settle a fenced health result without rereading account policy. */
+    private fun persistPhase(report: ReportedPhase, generation: Long?, decision: RouteDecisionStamp? = null): Boolean {
+        val (name, reason) = report
         val previous = store.read()
-        if (generation != null && !Recovery.current(store.checkpoint(previous), generation)) return
-        if (!previous.optBoolean("desiredOn") && name != "Off") return
+        if (generation != null && !Recovery.current(store.checkpoint(previous), generation)) return false
+        if (!previous.optBoolean("desiredOn") && name != "Off") return false
         if (name == "BlockedByPolicy" || name == "NeedsPermission" || name == "NeedsAction") {
             clearUnderlayWait()
             clearReadyNetworkUpdate()
         }
         if (decision != null || previous.optString("phase") != name || previous.optString("reason") != reason) {
-            if (!store.event(name, reason, epoch, generation ?: previous.optLong("generation"), decision)) return
+            if (!store.event(name, reason, epoch, generation ?: previous.optLong("generation"), decision)) return false
         }
+        return true
+    }
+
+    private fun notifyPhase(report: ReportedPhase) {
+        val (name, reason) = report
         val text = when (name) {
             "Online" -> "Работает"
             "NoNetwork" -> if(reason=="captive_portal") "Войдите в сеть Wi-Fi" else "Ожидание сети"
@@ -1276,17 +1295,14 @@ class TunnelService : VpnService() {
                 val decision = policies.reviewInternetCheck(authority, runningHash, synthetic)
                 var verdict = decision.verdict
                 if (verdict == InternetCheckReview.CURRENT && result != null) {
-                    var recorded = false
-                    if (!store.effectCurrent(generation) {
-                        if (decision.isCurrent()) {
-                            PolicyChecks.recordInternet(result, generation, currentEpoch, authority.activation, decision)
-                            recorded = true
-                        }
-                    }) return@post
-                    if (!recorded) {
-                        val latest = policies.reviewInternetCheck(authority, runningHash, synthetic).verdict
-                        verdict = if (latest == InternetCheckReview.CURRENT) InternetCheckReview.OBSOLETE else latest
+                    val reported = settleInternetCheck(result, code, generation, currentEpoch, authority.activation, decision)
+                    if (reported != null) {
+                        if (Recovery.current(store.checkpoint(), generation) && decision.isCurrent()) notifyPhase(reported)
+                        return@post
                     }
+                    if (!Recovery.current(store.checkpoint(), generation)) return@post
+                    val latest = policies.reviewInternetCheck(authority, runningHash, synthetic).verdict
+                    verdict = if (latest == InternetCheckReview.CURRENT) InternetCheckReview.OBSOLETE else latest
                 }
                 when (verdict) {
                     InternetCheckReview.SUPERSEDED_ACTIVATION -> return@post
@@ -1296,37 +1312,47 @@ class TunnelService : VpnService() {
                         phase("BlockedByPolicy", "health_policy_not_authorized", generation)
                         return@post
                     }
-                    InternetCheckReview.CURRENT, InternetCheckReview.OBSOLETE ->
-                        if (verdict == InternetCheckReview.OBSOLETE || result == null) {
-                            internetHealthy = false
-                            PolicyChecks.invalidateInternet()
-                            phase("Connecting", "policy_gate_pending", generation)
-                            // The normal probe path enforces the existing interval and owner gates.
-                            handler.removeCallbacks(earlyProbe)
-                            handler.post(earlyProbe)
-                            return@post
-                        }
-                }
-                val checked = checkNotNull(result)
-                if (!checked.complete) { internetHealthy=false;phase("Recovering", "health_check_" + checkNotNull(checked.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), generation); return@post }
-                if (checked.values().all { it }) {
-                    internetHealthy=true
-                    val now = SystemClock.uptimeMillis()
-                    if (stableSince == 0L) stableSince = now
-                    successes++
-                    if (!store.updateCurrent(generation) { store.put(it, Recovery.stable(store.checkpoint(it), now - stableSince, successes)) }) return@post
-                    phase("Online", "required_https_ok", generation)
-                } else {
-                    internetHealthy=false
-                    stableSince = 0; successes = 0
-                    if (!store.updateCurrent(generation) { store.put(it, Recovery.failed(store.checkpoint(it), System.currentTimeMillis(), Math.random())) }) return@post
-                    val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
-                    val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
-                    phase(if(partial)"Degraded" else "Recovering", code, generation)
-                    // A target/network failure is not evidence that the native process must restart.
+                    InternetCheckReview.CURRENT, InternetCheckReview.OBSOLETE -> {
+                        internetHealthy = false
+                        PolicyChecks.invalidateInternet()
+                        phase("Connecting", "policy_gate_pending", generation)
+                        // The normal probe path enforces the existing interval and owner gates.
+                        handler.removeCallbacks(earlyProbe)
+                        handler.post(earlyProbe)
+                    }
                 }
             }
         }
+    }
+    private fun settleInternetCheck(result: Batch, code: String, generation: Long, networkEpoch: Long, activation: Long,
+        decision: InternetCheckDecision): ReportedPhase? {
+        var reported: ReportedPhase? = null
+        store.effectCurrent(generation) {
+            decision.applyIfCurrent {
+                PolicyChecks.recordInternet(result, generation, networkEpoch, activation, decision)
+                val report = if (!result.complete) {
+                    internetHealthy = false
+                    ReportedPhase("Recovering", "health_check_" + checkNotNull(result.incompleteOutcome).name.lowercase(java.util.Locale.ROOT))
+                } else if (result.values().all { it }) {
+                    internetHealthy = true
+                    val now = SystemClock.uptimeMillis()
+                    if (stableSince == 0L) stableSince = now
+                    successes++
+                    store.update { store.put(it, Recovery.stable(store.checkpoint(it), now - stableSince, successes)) }
+                    onlinePhase("required_https_ok", decision.policyPhase)
+                } else {
+                    internetHealthy = false
+                    stableSince = 0; successes = 0
+                    store.update { store.put(it, Recovery.failed(store.checkpoint(it), System.currentTimeMillis(), Math.random())) }
+                    val routes = RouteSnapshot.view(store.read()).getJSONArray("routes")
+                    val partial = (0 until routes.length()).any { routes.getJSONObject(it).optString("state") == "working" }
+                    // A target/network failure leaves the current native owner running.
+                    ReportedPhase(if (partial) "Degraded" else "Recovering", code)
+                }
+                if (persistPhase(report, generation)) reported = report
+            }
+        }
+        return reported
     }
     private val earlyProbe = Runnable { probe() }
     private fun allowsDeferredFirstTunnel(generation: Long, engineHash: String? = null): Boolean {

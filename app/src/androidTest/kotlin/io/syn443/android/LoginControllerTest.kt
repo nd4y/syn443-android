@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.syn443.android.vpn.DeviceKey
 import io.syn443.android.vpn.BootstrapTrustStore
+import io.syn443.android.vpn.InternetCheckDecision
 import io.syn443.android.vpn.InternetCheckReview
 import io.syn443.android.vpn.LoginController
 import io.syn443.android.vpn.admitDeferredFirstTunnel
@@ -31,6 +32,8 @@ import io.syn443.policy.Policy
 import io.syn443.policy.Payload
 import io.syn443.policy.Gate
 import io.syn443.policy.Check
+import io.syn443.recovery.Checkpoint
+import io.syn443.recovery.Recovery
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -1549,9 +1552,23 @@ class LoginControllerTest {
         assertEquals(InternetCheckReview.CURRENT, beforePublication.verdict)
         assertTrue(beforePublication.isCurrent())
         val diagnostics = PolicyCheckSnapshot { 100L }
-        val batch = Batch(listOf(Outcome.FAIL), listOf(CheckObservation(Outcome.FAIL, Failure.DNS, Stage.RESOLVE, DnsResult.NXDOMAIN)))
-        diagnostics.record(batch, 3, 5, before.activation, beforePublication::isCurrent)
+        val failedCheck = Batch(listOf(Outcome.FAIL), listOf(CheckObservation(Outcome.FAIL, Failure.DNS, Stage.RESOLVE, DnsResult.NXDOMAIN)))
+        val passedCheck = Batch(listOf(Outcome.PASS), listOf(CheckObservation(Outcome.PASS)))
+        var checkpoint = Checkpoint(desiredOn = true, generation = 3)
+        var phase = "Connecting"
+        fun consume(decision: InternetCheckDecision, batch: Batch) = decision.applyIfCurrent {
+            diagnostics.record(batch, 3, 5, before.activation, decision::isCurrent)
+            if (batch.values().all { it }) {
+                checkpoint = Recovery.stable(checkpoint, 30_000, 3)
+                phase = "Online"
+            } else {
+                checkpoint = Recovery.failed(checkpoint, 100_000, 0.5)
+                phase = "Recovering"
+            }
+        }
+        assertTrue(consume(beforePublication, failedCheck))
         assertEquals(1, internetDnsFailures(diagnostics.read(3, 5, before.activation, true)).size)
+        val afterCurrentFailure = checkpoint
 
         f.server.policyRevision = 2
         f.controller.retry(f.journal.snapshot().generation); f.idle()
@@ -1560,12 +1577,18 @@ class LoginControllerTest {
         assertEquals(before.checks, renewed.checks)
         assertNotEquals(before, renewed)
         assertFalse(beforePublication.isCurrent())
+        assertFalse(consume(beforePublication, passedCheck))
+        assertFalse(consume(beforePublication, failedCheck))
+        assertEquals("Recovering", phase)
+        assertEquals(afterCurrentFailure, checkpoint)
         assertFalse(diagnostics.read(3, 5, renewed.activation, true).getBoolean("current"))
         assertTrue(internetDnsFailures(diagnostics.read(3, 5, renewed.activation, true)).isEmpty())
         assertEquals(InternetCheckReview.OBSOLETE, policies.reviewInternetCheck(before, hash).verdict)
         val renewedPublication = policies.reviewInternetCheck(renewed, hash)
         assertTrue(renewedPublication.isCurrent())
-        diagnostics.record(batch, 3, 5, renewed.activation, renewedPublication::isCurrent)
+        assertTrue(consume(renewedPublication, passedCheck))
+        assertEquals("Online", phase)
+        assertEquals(0, checkpoint.attempt)
         assertTrue(diagnostics.read(3, 5, renewed.activation, true).getBoolean("current"))
         assertFalse(diagnostics.read(3, 5, renewed.activation + 1, true).getBoolean("current"))
 
@@ -1576,6 +1599,8 @@ class LoginControllerTest {
         assertEquals(LoginPhase.NEEDS_REAUTH, f.journal.snapshot().phase)
         assertNull(policies.internetCheckAuthority(hash))
         assertFalse(renewedPublication.isCurrent())
+        assertFalse(consume(renewedPublication, failedCheck))
+        assertEquals(0, checkpoint.attempt)
         assertFalse(diagnostics.read(3, 5, renewed.activation, true).getBoolean("current"))
         assertTrue(internetDnsFailures(diagnostics.read(3, 5, renewed.activation, true)).isEmpty())
         assertEquals(InternetCheckReview.DENIED, policies.reviewInternetCheck(renewed, hash).verdict)

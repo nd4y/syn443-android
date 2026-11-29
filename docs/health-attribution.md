@@ -30,10 +30,13 @@ Enrolled internet checks capture the running configuration hash, exact check
 targets and assignment ticket in one authorized view. The queued worker checks
 that authority before starting its batch. Publishing a result checks the
 same VPN intent, owner, network epoch, activation and live authorized view.
+The same decision gates recovery accounting and the reported VPN phase.
 Diagnostic readback applies the same live authority check to retained results.
 
 If an authorized renewal arrives while a check is running, its earlier result
 is discarded and the existing probe interval governs the next observation.
+If an Online phase was already committed before an equivalent renewal, the
+ordinary health cycle updates that phase after its next current observation.
 An enrolled account requires a current permit for the running hash and uses
 the signed targets. Synthetic Android cases exercise same-content renewal,
 changed activation, wrong hash, revocation and expiry at the earlier activation
