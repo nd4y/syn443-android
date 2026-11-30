@@ -1321,6 +1321,10 @@ if mode == "emulator":
         "expiredRevokedOrReversedSamplesNeverEnterTheHistoryQueue",
         "sameBootCiphertextRecoversAndExpiresWithoutAffectingOtherOwners",
         "countIsCappedAndCorruptOrRolledBackRecordsStayUnavailable",
+        "clockAnchorsTheSampleRatherThanTheConfirmationAndHonorsTheSignedWindow",
+        "crossBootRequiresNonOverlappingTrustAndNeverRestampsTheObservation",
+        "transientReadFailureRetriesOnlyAfterReopeningOrReceivingAnOwnedSample",
+        "existingV1CiphertextIsVisibleOnlyInItsOwnBootWithoutEpochInference",
     )}
     route_history.add(("io.syn443.android.VpnPrimaryActionTest", "diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical"))
     assert route_history <= set(identities), "Missing bounded historical route failure evidence"

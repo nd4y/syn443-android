@@ -96,8 +96,11 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         val accepted = reply.vpnStatusObject() ?: return
         homeStatus = homeStatus.afterIntent(accepted)
     }
-    fun readStatus(includeHistory: Boolean = false): JSONObject? = runCatching {
-        val extras = if (includeHistory) Bundle().apply { putBoolean("includeRouteFailureHistory", true) } else null
+    fun readStatus(includeHistory: Boolean = false, retryHistory: Boolean = false): JSONObject? = runCatching {
+        val extras = if (includeHistory) Bundle().apply {
+            putBoolean("includeRouteFailureHistory", true)
+            putBoolean("retryRouteFailureHistory", retryHistory)
+        } else null
         context.contentResolver.call(controlUri, "status", null, extras)?.vpnStatusObject()
     }.getOrNull()
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -175,7 +178,8 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         while (visible) {
             val includeHistory = detailsOpen
             val readHistoryView = historyView
-            val current = withContext(Dispatchers.IO) { readStatus(includeHistory) }
+            val retryHistory = includeHistory && currentHistoryView !== readHistoryView
+            val current = withContext(Dispatchers.IO) { readStatus(includeHistory, retryHistory) }
             homeStatus = homeStatus.afterPoll(current)
             currentHistoryView = readHistoryView.takeIf { includeHistory && detailsOpen && historyView === it }
             val foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -400,7 +404,7 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
         Text("Политика: $policyPhase", Modifier.testTag("policy-status"))
         val historicalFailures = policy.opt("historicalRouteFailures") as? Int
         if (showRouteHistory && accountPolicy && historicalFailures != null && historicalFailures in 0..RouteFailureHistory.MAX_RECORDS) {
-            Text("Сохранено подтверждённых сбоев за текущий запуск Android (до 7 суток) — $historicalFailures",
+            Text("Сохранено подтверждённых сбоев за последние 7 суток - $historicalFailures",
                 Modifier.testTag("route-failure-history"))
         }
         Text("Желаемая: ${policy.optString("desiredRevision", "-")}; активная: ${policy.optString("activeRevision", "-")}; рабочая: ${policy.optString("lastKnownGoodRevision", "-")}")

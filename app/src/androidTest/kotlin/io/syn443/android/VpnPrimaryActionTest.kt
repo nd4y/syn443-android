@@ -305,11 +305,11 @@ class VpnPrimaryActionTest {
             }
         }
         val label = compose.onNodeWithTag("route-failure-history")
-        label.assertTextEquals("Сохранено подтверждённых сбоев за текущий запуск Android (до 7 суток) — 3")
+        label.assertTextEquals("Сохранено подтверждённых сбоев за последние 7 суток - 3")
         compose.runOnIdle { shown.value = false }
         label.assertDoesNotExist()
         compose.runOnIdle { shown.value = true }
-        label.assertTextEquals("Сохранено подтверждённых сбоев за текущий запуск Android (до 7 суток) — 3")
+        label.assertTextEquals("Сохранено подтверждённых сбоев за последние 7 суток - 3")
         compose.runOnIdle { status.value = snapshot("account", "3") }
         label.assertDoesNotExist()
         compose.runOnIdle { status.value = snapshot("account", 5_001) }

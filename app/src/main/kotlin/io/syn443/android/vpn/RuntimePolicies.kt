@@ -110,7 +110,7 @@ internal class RuntimePolicies(private val context:Context,
     fun deliveryConnection(network:android.net.Network,binding:PolicyBinding)=legacy.deliveryConnection(network,binding)
     fun received(raw:String,time:Long,original:String?) {require(!login.ownsPolicy());legacy.received(raw,time,original)}
     fun refreshAssigned(force:Boolean)=runCatching {login.refreshAssignment(force)}.getOrDefault(false)
-    fun status(includeRollbackPreflight:Boolean=false, includeHistory:Boolean=false):JSONObject {
+    fun status(includeRollbackPreflight:Boolean=false, includeHistory:Boolean=false, retryHistory:Boolean=false):JSONObject {
         if(!login.ownsPolicy())return legacy.status()
         val d=read();val j=d.journal
         val showPreflight=includeRollbackPreflight && j.phase=="prepared"
@@ -120,7 +120,7 @@ internal class RuntimePolicies(private val context:Context,
             require(state.journal==j)
             val lastWorking=login.assignedRuntime.lastWorkingPolicy(s,state)
             Triple(lastWorking, showPreflight && login.assignedRuntime.rollbackLeaseCoversCandidate(s),
-                if (includeHistory) login.historicalRouteFailures(s) else null)
+                if (includeHistory) login.historicalRouteFailures(s, retryHistory) else null)
         }}.getOrDefault(Triple(null, false, null))
         // Revision metadata is read only from worker-verified values. No envelope parsing here.
         return JSONObject().put("managed",true).put("source","account").put("phase",j.phase).put("reason",j.reason)
