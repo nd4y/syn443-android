@@ -692,6 +692,7 @@ ADMIN_LAYER_EDITOR_REQUIRED = {
         ('io.syn443.identity.AdminLayerProtocolTest', 'malformedOversizedOrStaleLayerRepliesCannotReachCallerOrExtendTheAccessLease'),
         ('io.syn443.identity.AdminLayerOwnershipTest', 'offlineOwnershipOutlivesAccessWithoutIoSigningOrExtendingOriginalSessionLease'),
         ('io.syn443.identity.AdminLayerOwnershipTest', 'ownershipRejectsRemovedExpiredForeignBootClockAndConsumedFamiliesWithoutIo'),
+        ('io.syn443.identity.AdminLayerOwnershipTest', 'localSessionContinuityRequiresSameOpenFamilyAndExactScope'),
         ('io.syn443.identity.AdminLayerOwnershipTest', 'ownershipUsesAcceptedTimeFloorAndRefreshPreservesOriginalLeaseAndLogoutFamilyFence'),
         ('io.syn443.identity.AdminLayerOwnershipTest', 'parsedPreviewReviewDeadlineNeverRenewsAndRejectsForeignActorOriginAndReplay'),
         ('io.syn443.identity.AdminIdentityTest', 'initialAuthenticationTimeHonorsBothTrustedWindowEdgesAtExactSecondBoundaries'),
