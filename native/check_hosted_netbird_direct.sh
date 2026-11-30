@@ -30,7 +30,12 @@ emit_direct_diagnostics() {
     )
     for kind in unavailable host srflx prflx relay other; do
         markers+=("b.diag-local-candidate-$kind" "b.diag-remote-candidate-$kind")
+        markers+=("b.diag-proof-p2p-local-candidate-$kind" "b.diag-proof-p2p-remote-candidate-$kind")
     done
+    for kind in unparseable shared-bridge mapped-shared-bridge control-bridge outside-owned-bridges; do
+        markers+=("b.diag-proof-p2p-local-endpoint-$kind" "b.diag-proof-p2p-remote-endpoint-$kind")
+    done
+    markers+=("b.diag-proof-p2p-shared-bridge-endpoints")
     for phase in p2p relay; do
         for stage in sender-ready exact-deliveries status control-connected single-peer transport \
             handshake bidirectional-bytes owned-endpoints identity-valid; do
