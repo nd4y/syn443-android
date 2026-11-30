@@ -48,6 +48,10 @@ DIAGNOSTIC_WINDOW_REQUIRED = {
         ("io.syn443.android.DiagnosticWindowPanelTest", "diagnosticWindowReviewRequiresExplicitCheckConsentAndRevocation"),
         ("io.syn443.android.DiagnosticWindowPanelTest", "leavingDiagnosticsRevokesTheOfferWithoutAcceptingOrRestartingOnReturn"),
         ("io.syn443.android.LoginControllerTest", "diagnosticWindowOwnerDeathFencesOldRequestsAndAdmitsANewOwner"),
+        ("io.syn443.android.DiagnosticWindowCountersTest", "acceptanceCountsOnlyNewTypedLifecycleAndEngineEvents"),
+        ("io.syn443.android.DiagnosticWindowCountersTest", "exactOwnerRetirementAndLeaseBoundaryDropCountersBeforeDisplay"),
+        ("io.syn443.android.DiagnosticWindowCountersTest", "counterLimitSaturatesWithoutMutatingEarlierViewOrAcceptingUnknownFields"),
+        ("io.syn443.android.LoginJournalTest", "diagnosticCounterFenceStopsAtAssignmentRewriteAndAccountRetirement"),
     ],
 }
 if mode in DIAGNOSTIC_WINDOW_REQUIRED:

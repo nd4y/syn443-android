@@ -89,6 +89,14 @@ button records consent in the controller's memory. The current device session,
 boot, policy permit and trusted time must still match at acceptance. The
 controller binds the review to the screen's private Binder. Closing the
 screen, loss of its process, or revoking consent cancels that request.
-An expired or stale record cannot block a new review. This slice reviews
-permission only. Local collection, a separate upload decision and live delivery
-from the Control Plane remain separate. Source tests use synthetic signatures.
+An expired or stale record cannot block a new review. Source tests use synthetic signatures.
+
+After consent the controller counts up to 4096 new events in seven fixed
+categories from its existing typed lifecycle and engine journal entry points.
+The count contains no event detail, timestamps, identifiers or destinations.
+The screen displays a local snapshot on request. Counts live in RAM and are
+discarded on revoke, owner loss, login/assignment replacement or expiry.
+The per-event check uses volatile session and permit fences. It does not
+reopen the login journal, contact the server or add network probes. Display
+and counting have no upload path. Separate transfer consent and live delivery
+from the Control Plane remain separate acceptance work.

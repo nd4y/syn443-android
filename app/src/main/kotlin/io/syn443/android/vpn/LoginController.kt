@@ -4,6 +4,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 import io.syn443.android.support.EffectiveConfig
+import io.syn443.android.observability.DiagnosticWindowCounters
 
 import android.content.Context
 import android.os.IBinder
@@ -137,6 +138,8 @@ class LoginController private constructor(private val context:android.app.Applic
         var recipient=""
     }
     private var diagnosticRequest:DiagnosticRequest?=null
+    private val diagnosticCounters = if(namespace=="device-login-v1") DiagnosticWindowCounters.live
+        else DiagnosticWindowCounters(::elapsed)
 
     private fun diagnosticUnlocked():Boolean =
         LifecycleAccess.unlocked(context) &&
@@ -156,6 +159,7 @@ class LoginController private constructor(private val context:android.app.Applic
         if(diagnosticRequest!==request)return
         diagnosticRequest=null
         request.ownerLive.set(false)
+        diagnosticCounters.revoke(request)
         runCatching { request.owner.unlinkToDeath(request.deathRecipient,0) }
         request.transport?.cancel()
         request.transport=null
@@ -175,6 +179,24 @@ class LoginController private constructor(private val context:android.app.Applic
             else -> false
         }
     }.getOrDefault(false)
+
+    private fun beginDiagnosticCounters(request:DiagnosticRequest,now:Long):Boolean {
+        val offer=checkNotNull(request.reply)
+        val permit=checkNotNull(request.permit)
+        val loginFence=journal.captureDiagnosticFence(request.login)
+        val latest=offer.time.window(request.boot,now)
+        val remaining=minOf(request.authorizedUntil,offer.window.expiresAtMs)-latest.upperMs
+        if(remaining<=1)return false
+        // TrustedTime admits up to 200 ppm drift. Keep event admission within
+        // the lease without observing boot settings or trust on every event.
+        val budget=remaining-(remaining+4_999)/5_000-1
+        val deadline=minOf(request.deadline,Math.addExact(now,budget))
+        val accepted=diagnosticCounters.begin(request,deadline) {
+            request.ownerLive.get() && journal.ownsDiagnosticFence(loginFence) && assignedRuntime.hasDiagnosticPermit(permit)
+        }
+        if(accepted)request.deadline=deadline
+        return accepted
+    }
 
     private fun admitDiagnosticRequest(id:String,owner:IBinder):DiagnosticRequest? {
         val login=journal.snapshot()
@@ -276,12 +298,24 @@ class LoginController private constructor(private val context:android.app.Applic
             request?.let(::closeDiagnosticRequest)
             return@synchronized JSONObject().put("state","unavailable")
         }
-        if(accept && request.state=="offer")request.state="accepted"
+        if(accept && request.state=="offer") {
+            if(!runCatching { beginDiagnosticCounters(request,now) }.getOrDefault(false)) {
+                closeDiagnosticRequest(request)
+                return@synchronized JSONObject().put("state","unavailable")
+            }
+            request.state="accepted"
+        }
+        val counts=if(request.state=="accepted")diagnosticCounters.snapshot(request) else null
+        if(request.state=="accepted" && counts==null) {
+            closeDiagnosticRequest(request)
+            return@synchronized JSONObject().put("state","unavailable")
+        }
         JSONObject().put("state",request.state).apply {
             if(request.state in setOf("offer","accepted")) {
                 put("remainingMs",request.deadline-now)
                 put("recipient",request.recipient)
             }
+            if(counts!=null)put("counters",counts.view())
         }
     }
 

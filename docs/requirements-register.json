@@ -1895,9 +1895,11 @@
         "docs/technical-telemetry.md#review-a-signed-diagnostics-request",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowPanelTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowPanelTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowCountersTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt"
       ],
-      "remainingScope": "Signed offer review and temporary local consent are source-covered. Live device delivery, bounded additional capture, abuse limits and independent upload consent remain open."
+      "remainingScope": "Signed offer review, temporary consent and bounded local counters from existing controller events are source-covered. Live device delivery, separately consented transfer and operational abuse and retention checks remain open."
     },
     {
       "id": "TEL-09",
