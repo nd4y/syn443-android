@@ -1,0 +1,235 @@
+package io.syn443.android
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import io.syn443.android.admin.*
+import io.syn443.android.chat.ChatComposer
+import io.syn443.android.support.DiagnosticArchive
+import io.syn443.android.support.DiagnosticBundleControls
+import io.syn443.android.vpn.NetBirdControls
+import io.syn443.android.vpn.VpnPrimaryAction
+import java.util.Base64
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+/** Scoped UI-01/AC81 presentation contract, not full Activity/startup acceptance.
+ * Synthetic snapshots and owned callbacks only: no account, network, provider,
+ * global display settings, persisted data or actual publication/export/send.
+ */
+class LargeTextViewportTest {
+    @get:Rule val compose = createComposeRule()
+    private val scale = mutableStateOf(1f)
+
+    private fun content(scroll: Boolean = false, surface: @Composable () -> Unit) {
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, scale.value)) {
+                Syn443Theme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
+                        Surface(Modifier.width(320.dp).fillMaxHeight().testTag(VIEWPORT)) {
+                            if (scroll) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                                surface()
+                            } else surface()
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp)
+    }
+
+    private fun textLayout(node: SemanticsNodeInteraction, expectedScale: Float): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals("One actual component Text layout is required", 1, layouts.size)
+        return layouts.single().also {
+            assertEquals("The component must consume the local font scale", expectedScale, it.layoutInput.density.fontScale, .001f)
+            assertFalse("Actual component text must not overflow", it.hasVisualOverflow)
+        }
+    }
+
+    /** Re-resolves nodes after recomposition/scroll, measuring product Text, not a test probe. */
+    private fun growsAtLargeText(node: () -> SemanticsNodeInteraction, reveal: () -> Unit = {}) {
+        reveal()
+        val ordinary = textLayout(node(), 1f)
+        compose.runOnIdle { scale.value = 2f }
+        reveal()
+        val large = textLayout(node(), 2f)
+        assertEquals("Resize must measure the same actual component text", ordinary.layoutInput.text, large.layoutInput.text)
+        assertTrue("Actual text height must grow at font scale 2", large.size.height > ordinary.size.height)
+        compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp)
+    }
+
+    private fun lazyReveal(container: String, tag: String) {
+        compose.onNodeWithTag(container).performScrollToNode(hasTestTag(tag))
+    }
+
+    private fun label(tag: String, value: String) = compose.onNode(
+        hasText(value) and (hasTestTag(tag) or hasAnyAncestor(hasTestTag(tag))) and
+            SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+        useUnmergedTree = true,
+    )
+
+    /** Unclipped bounds catch horizontal overflow that a clipped visible box would hide. */
+    private fun action(tag: String, value: String, inDialog: Boolean = false): SemanticsNodeInteraction {
+        val node = compose.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        val bounds = node.getUnclippedBoundsInRoot()
+        assertTrue("$tag needs at least a 48 dp target width", bounds.width >= 48.dp)
+        assertTrue("$tag needs at least a 48 dp target height", bounds.height >= 48.dp)
+        val viewport = if (inDialog) compose.onNode(
+            isRoot() and hasAnyDescendant(hasTestTag(tag)), useUnmergedTree = true,
+        ).getUnclippedBoundsInRoot() else compose.onNodeWithTag(VIEWPORT).getUnclippedBoundsInRoot()
+        assertTrue("$tag must fit horizontally inside its window/viewport", bounds.left >= viewport.left - 1.dp && bounds.right <= viewport.right + 1.dp)
+        assertTrue("$tag must fit vertically inside its window/viewport", bounds.top >= viewport.top - 1.dp && bounds.bottom <= viewport.bottom + 1.dp)
+        assertEquals("The action must expose its own readable label", value, textLayout(label(tag, value), 2f).layoutInput.text.text)
+        return node
+    }
+
+    @Test fun vpnPrimaryActionAtLargeTextKeepsStopReachable() {
+        val desiredOn = mutableStateOf(false)
+        val waiting = mutableStateOf(false)
+        val calls = mutableListOf<String>()
+        content(scroll = true) {
+            VpnPrimaryAction(desiredOn.value, true,
+                { calls += "connect"; desiredOn.value = true },
+                { calls += "stop"; desiredOn.value = false; waiting.value = false },
+                waitingForPolicy = waiting.value)
+        }
+        growsAtLargeText({ label("vpn-connect", "Подключиться") })
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        action("vpn-connect", "Подключиться").performClick()
+        action("vpn-disconnect", "Отключить").performClick()
+        compose.runOnIdle { waiting.value = true }
+        action("vpn-disconnect", "Отменить подключение").performClick()
+        compose.runOnIdle { assertEquals(listOf("connect", "stop", "stop"), calls) }
+    }
+
+    @Test fun adminInventoryAtLargeTextKeepsExplicitNavigationReachable() {
+        val calls = mutableListOf<String>()
+        val model = AdminUiModel(status = AdminUiStatus(8, AdminUiPhase.AUTHENTICATED),
+            page = AdminDevicesPage(listOf(AdminDeviceRow(DEVICE, 4, 4, "Соединение неизвестно")), "", 1000))
+        content {
+            AdminScreen(model, AdminUiActions(select = { calls += it }, web = { calls += "web" }))
+        }
+        growsAtLargeText({ compose.onNodeWithTag("admin-title", useUnmergedTree = true) },
+            { lazyReveal("admin-content", "admin-title") })
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        lazyReveal("admin-content", "admin-full-web")
+        action("admin-full-web", "Полная веб-панель").performClick()
+        lazyReveal("admin-content", "admin-device-$DEVICE")
+        action("admin-device-$DEVICE", DEVICE).performClick()
+        compose.runOnIdle { assertEquals(listOf("web", DEVICE), calls) }
+    }
+
+    @Test fun adminEditorAtLargeTextKeepsReviewedConfirmationReachable() {
+        val calls = mutableListOf<Pair<String, Long>>()
+        val model = AdminEditorModel(device = DEVICE, privateDraftRevision = 1, desiredHeadRevision = 4,
+            localRevision = 1, phase = AdminEditorPhase.REVIEW, documentBinding = "synthetic-document",
+            pages = listOf("{\"synthetic\":1}"), reviewBinding = "synthetic-review", reviewDeadlineElapsed = 90_000,
+            recipients = listOf(DEVICE), diffSummaries = listOf("device: /synthetic (set)"))
+        content { AdminEditorScreen(model, AdminEditorActions(publish = { binding, deadline -> calls += binding to deadline }), elapsed = { 1000 }) }
+        growsAtLargeText({ compose.onNodeWithTag("editor-title", useUnmergedTree = true) },
+            { lazyReveal("editor-content", "editor-title") })
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        lazyReveal("editor-content", "editor-publish")
+        action("editor-publish", "Опубликовать после подтверждения").performClick()
+        compose.onNodeWithTag("editor-confirm-dialog").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        action("editor-confirm-publish", "Опубликовать желаемую конфигурацию", inDialog = true).performClick()
+        compose.runOnIdle { assertEquals(listOf("synthetic-review" to 90_000L), calls) }
+    }
+
+    @Test fun adminComparisonAtLargeTextKeepsLocalConfirmationReachable() {
+        val binding = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).apply { this[31] = 1 })
+        val calls = mutableListOf<Pair<String, Long>>()
+        val model = AdminComparisonModel(device = DEVICE, binding = binding, localRevision = 3,
+            ready = true, baseRevision = 2, currentRevision = 4)
+        content { AdminComparisonScreen(model, AdminComparisonActions(apply = { id, revision -> calls += id to revision })) }
+        growsAtLargeText({ compose.onNodeWithTag("comparison-title", useUnmergedTree = true) },
+            { lazyReveal("comparison-content", "comparison-title") })
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        lazyReveal("comparison-content", "comparison-apply")
+        action("comparison-apply", "Применить к локальной копии").performClick()
+        compose.onNodeWithTag("comparison-confirm-dialog").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        action("comparison-confirm-apply", "Применить локально", inDialog = true).performClick()
+        compose.runOnIdle { assertEquals(listOf(binding to 3L), calls) }
+    }
+
+    @Test fun diagnosticBundleAtLargeTextKeepsExplicitExportReachable() {
+        val archive = DiagnosticArchive.create(emptyList())
+        val value = JSONObject().put("state", "ready").put("id", "b".repeat(32)).put("bytes", archive.bytes.size)
+            .put("sha256", "c".repeat(64)).put("manifest", archive.manifest)
+        val calls = mutableListOf<String>()
+        content(scroll = true) {
+            DiagnosticBundleControls(value, false, "", { calls += "collect" }, { calls += "refresh" },
+                { calls += "cancel" }, { calls += "export" })
+        }
+        growsAtLargeText({ compose.onNodeWithTag("bundle-title", useUnmergedTree = true) },
+            { compose.onNodeWithTag("bundle-title").performScrollTo() })
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithTag("bundle-export").performScrollTo()
+        action("bundle-export", "Экспортировать ZIP").performClick()
+        compose.onNodeWithTag("bundle-not-sent").performScrollTo().assertTextEquals("В SYN443 не отправлен")
+        compose.runOnIdle { assertEquals(listOf("export"), calls) }
+    }
+
+    @Test fun netbirdAtLargeTextKeepsDiagnosticsAndPagingReachable() {
+        val calls = mutableListOf<Pair<String, String?>>()
+        val overlay = NetBirdReportFixture.overlay(total = 17, retained = 17)
+        content(scroll = true) { NetBirdControls(overlay) { name, payload -> calls += name to payload } }
+        growsAtLargeText({ compose.onNodeWithTag("netbird-status", useUnmergedTree = true) },
+            { compose.onNodeWithTag("netbird-status").performScrollTo() })
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithTag("netbird-peers-next").performScrollTo()
+        action("netbird-peers-next", "Далее").performClick()
+        compose.onNodeWithTag("netbird-diagnose").performScrollTo()
+        action("netbird-diagnose", "Проверить пиры NetBird").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("netbird-view", "netbird-diagnose"), calls.map { it.first })
+            val request = JSONObject(requireNotNull(calls[0].second))
+            assertEquals("peers", request.getString("section"))
+            assertEquals(1, request.getInt("page"))
+            assertTrue(request.getString("request").isNotEmpty())
+            assertNull(calls[1].second)
+        }
+    }
+
+    @Test fun chatComposerAtLargeTextKeepsExplicitSendReachable() {
+        val calls = mutableListOf<String>()
+        content(scroll = true) {
+            ChatComposer(TextFieldValue("Синтетическое сообщение"), { calls += "change" }, false, 0,
+                { calls += "media" }, { calls += "document" }, { calls += it })
+        }
+        // EditableText exposes its own layout action on the field node; the
+        // floating label's descendant topology can differ between Compose versions.
+        growsAtLargeText({ label("chat-text", "Синтетическое сообщение") })
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithTag("chat-send").performScrollTo()
+        action("chat-send", "Отправить").performClick()
+        compose.runOnIdle { assertEquals(listOf("Синтетическое сообщение"), calls) }
+    }
+
+    private companion object {
+        const val VIEWPORT = "large-text-viewport"
+        const val DEVICE = "synthetic-device"
+    }
+}
