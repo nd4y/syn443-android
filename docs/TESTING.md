@@ -586,6 +586,18 @@ The added return phase needs its own hosted result. It exercises the SDK's
 automatic reoffer with a shortened fixture poll interval. Real NetBird Cloud
 assignments and physical Wi-Fi and LTE acceptance remain open.
 
+## Registered device-session refresh diagnostics
+
+Registered device-session refreshes add closed local evidence to the explicit
+diagnostic archive. The event distinguishes an expired interrupted replay, a
+local precondition, an observed terminal HTTP refusal, an indeterminate failure,
+and a session rotation after durable commit. A DPoP nonce challenge supplies
+no refusal evidence. These records follow the existing encrypted same-boot
+retention and archive export grant. The local projection exposes only phase,
+outcome, optional reason and the archive's local event timing, with no device,
+account, request or correlation identifiers. Diagnostic window counters
+exclude these rows.
+
 ## Known-policy startup on Wi-Fi
 
 The normal enrolled emulator suite measures three starts for each Android API in the

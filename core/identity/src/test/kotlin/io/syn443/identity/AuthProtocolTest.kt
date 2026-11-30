@@ -18,6 +18,39 @@ import java.util.Base64
 import java.util.Locale
 
 class AuthProtocolTest {
+    @Test fun onlyTerminalEnrollmentRefreshRepliesProveHttpRefusal() {
+        val operation = IdentityOperation.refresh()
+        val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
+        val denied = listOf(
+            json(401, """{"code":"identity_invalid"}""") to AuthFailure.REAUTHENTICATE,
+            json(403) to AuthFailure.ACCESS_DENIED,
+            json(409, """{"code":"reauthentication_required"}""") to AuthFailure.REAUTHENTICATE,
+        )
+        for ((response, reason) in denied) for (afterNonce in listOf(false, true)) {
+            val f = Fixture()
+            val session = f.current()
+            var requests = 0
+            f.handler = { _, _, _, _, _, _ -> if (++requests == 1 && afterNonce) nonce else response }
+            val failure = runCatching { f.client.refresh(operation, session, IdentityScope()) }.exceptionOrNull() as AuthException
+            assertEquals(reason, failure.reason)
+            assertTrue(failure.observedRefreshRefusal)
+            assertEquals(if (afterNonce) 2 else 1, requests)
+        }
+        val f = Fixture()
+        val session = f.current()
+        f.handler = { _, _, _, _, _, _ -> nonce }
+        val exhausted = runCatching { f.client.refresh(operation, session, IdentityScope()) }.exceptionOrNull() as AuthException
+        assertEquals(AuthFailure.REAUTHENTICATE, exhausted.reason)
+        assertFalse(exhausted.observedRefreshRefusal)
+        assertEquals(2, f.requests.size)
+        val local = runCatching {
+            f.client.refresh(operation, session, IdentityScope()) { _, _ -> throw AuthException(AuthFailure.REAUTHENTICATE) }
+        }.exceptionOrNull() as AuthException
+        assertEquals(AuthFailure.REAUTHENTICATE, local.reason)
+        assertFalse(local.observedRefreshRefusal)
+        assertEquals(2, f.requests.size)
+    }
+
     @Test fun runtimeObservationBindsTheExactRetryBodyAndRequiresAnEmptyAcknowledgment() {
         val f=Fixture();val current=f.current();val report=RuntimeObservation.Report(1,17,75,"online",4,true,true,"wifi",now)
         var response=json(204,text="")

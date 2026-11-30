@@ -6,6 +6,9 @@ import kotlin.coroutines.resume
 import io.syn443.android.support.EffectiveConfig
 import io.syn443.android.support.DiagnosticWindowSendFence
 import io.syn443.android.observability.DiagnosticWindowCounters
+import io.syn443.android.observability.LocalDiagnosticJournal
+import io.syn443.observability.EventDetail.DeviceSessionRefresh
+import io.syn443.observability.EventDetail.DeviceSessionRefresh.Outcome
 
 import android.content.Context
 import android.os.IBinder
@@ -33,6 +36,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
@@ -79,7 +83,9 @@ class LoginController private constructor(private val context:android.app.Applic
     private val worker=ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,ArrayBlockingQueue(1),
         {r->Thread(r,"syn443-login").apply {isDaemon=true}},ThreadPoolExecutor.AbortPolicy()).apply {allowCoreThreadTimeOut(true)}
     // Trust anchors are public material. This private, no-backup file never contains credentials.
-    private val setup=AtomicFile(File(context.noBackupFilesDir,if(namespace=="device-login-v1")"identity-bootstrap.json" else "$namespace-bootstrap.json"))
+    private val loginBase=context.noBackupFilesDir
+    private val setup=AtomicFile(File(loginBase,if(namespace=="device-login-v1")"identity-bootstrap.json" else "$namespace-bootstrap.json"))
+    private var observedStaleRefresh:Pair<Long,Long>?=null // Login worker only.
     @Volatile private var configured=false
     @Volatile private var error=""
     @Volatile private var browser:Pair<Long,String>?=null
@@ -1862,16 +1868,44 @@ class LoginController private constructor(private val context:android.app.Applic
             throw AuthException(AuthFailure.REAUTHENTICATE)
     }
 
+    private fun observeRegisteredRefresh(login: LoginIntent, outcome: Outcome, reason: AuthFailure? = null) {
+        if (namespace != "device-login-v1" || testExchange != null || !login.maybeRegistered ||
+            workerEpoch != commandEpoch || login.generation == cancelledGeneration) return
+        val phase = DeviceSessionRefresh.Phase.entries.firstOrNull { it.name == login.phase.name } ?: return
+        val projected = reason?.let { input ->
+            DeviceSessionRefresh.Reason.entries.firstOrNull { it.name == input.name } ?: return
+        }
+        try {
+            LocalDiagnosticJournal.registeredRefresh(context, loginBase, DeviceSessionRefresh(phase, outcome, projected))
+        } catch (_: Exception) { /* Diagnostics cannot change login or policy state. */ }
+    }
+
+    private fun observeRefreshFailure(login: LoginIntent, failure: AuthException, local: Boolean) {
+        val outcome = when {
+            failure.observedRefreshRefusal -> Outcome.HTTP_REFUSAL
+            failure.reason == AuthFailure.REFRESH_REPLAY_EXPIRED -> Outcome.REPLAY_EXPIRED
+            local || failure.reason == AuthFailure.SESSION_EXPIRED -> Outcome.LOCAL_PRECONDITION
+            else -> Outcome.INDETERMINATE
+        }
+        observeRegisteredRefresh(login, outcome, failure.reason)
+    }
+
     private fun resumeSession(initial:LoginIntent,original:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,fetch:Boolean=true) {
         var s=initial;var p=original;var session=checkNotNull(p.session)
-        if(s.phase==LoginPhase.REFRESHING)requireRefreshReplay(s)
+        if(s.phase==LoginPhase.REFRESHING)try { requireRefreshReplay(s) } catch (e: AuthException) {
+            observeRefreshFailure(s, e, local = true)
+            throw e
+        }
         val currentBoot=boot();val now=elapsed()
         val reanchor=session.time.boot!=currentBoot
-        val trustedUpper=if(reanchor)null else {
+        val trustedUpper=if(reanchor)null else try {
             if(!session.time.isCurrent(currentBoot,now))throw AuthException(AuthFailure.SESSION_EXPIRED)
             session.time.window(currentBoot,now).upperMs.also {
                 if(it>=session.session.refreshUntilMs)throw AuthException(AuthFailure.SESSION_EXPIRED)
             }
+        } catch (e: AuthException) {
+            observeRefreshFailure(s, e, local = true)
+            throw e
         }
         val refresh=s.phase==LoginPhase.REFRESHING || trustedUpper==null ||
             Math.addExact(trustedUpper,30_000)>=session.session.accessUntilMs
@@ -1885,13 +1919,20 @@ class LoginController private constructor(private val context:android.app.Applic
             val refreshing=s
             val refreshEpoch=workerEpoch
             val refreshFence=journal.captureDiagnosticFence(refreshing)
+            val rejectedDispatch = AtomicReference<AuthFailure?>()
             val reply=try {
                 protocol.refresh(operation,session,scope) { dispatchBoot,dispatchElapsed ->
-                    requireRefreshReplay(refreshing,dispatchBoot,dispatchElapsed)
-                    if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==refreshing.generation ||
-                        !journal.ownsDiagnosticFence(refreshFence))throw AuthException(AuthFailure.CANCELLED)
+                    try {
+                        requireRefreshReplay(refreshing,dispatchBoot,dispatchElapsed)
+                        if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==refreshing.generation ||
+                            !journal.ownsDiagnosticFence(refreshFence))throw AuthException(AuthFailure.CANCELLED)
+                    } catch (e: AuthException) {
+                        rejectedDispatch.set(e.reason)
+                        throw e
+                    }
                 }
             } catch(e:AuthException) {
+                observeRefreshFailure(refreshing, e, local = rejectedDispatch.get() == e.reason)
                 // Optional consumers can swallow failures, but a known server denial must retire the shared permit.
                 if(e.reason in setOf(AuthFailure.REAUTHENTICATE,AuthFailure.ACCESS_DENIED))handleSessionFailure(e.reason)
                 throw e
@@ -1899,6 +1940,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val refreshed=p.copy(session=reply)
             val previous=s
             s=protect(previous,refreshed) {hash->LoginRecovery.refreshed(previous,previous.generation,operation.body,reply,hash)}
+            observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=refreshed
         }
         if(p.advertisedCapabilities!=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)) {
@@ -1948,13 +1990,24 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         // Keep the installed same-boot permit under its own deadline. The
         // immutable stale record also forbids session replay after recreation.
-        if(refreshReplayExpired(s))return
+        if(refreshReplayExpired(s)) {
+            val revision=s.generation to s.revision
+            if(observedStaleRefresh!=revision) {
+                observedStaleRefresh=revision
+                observeRegisteredRefresh(s, Outcome.REPLAY_EXPIRED, AuthFailure.REFRESH_REPLAY_EXPIRED)
+            }
+            return
+        }
         when(LoginRecovery.resume(s,true,true,boot(),elapsed(),p.pending,p.user?.time?.boot?:p.session?.time?.boot?: -1)) {
             LoginResume.RETRY_INVITATION->resumeInvitation(s,p)
             LoginResume.BROWSER->synchronized(commands) {current(s);browser=s.generation to Identity.authorization(p.bootstrap,checkNotNull(p.pending),p.registration!=null)}
             LoginResume.AUTHENTICATED,LoginResume.RETRY_CLEANUP,LoginResume.RETRY_ENROLLMENT->withProtocol(s,p.bootstrap) {protocol,scope->provision(s,p,protocol,scope)}
             LoginResume.SESSION,LoginResume.REANCHOR_SESSION,LoginResume.RETRY_REFRESH->withProtocol(s,p.bootstrap) {protocol,scope->resumeSession(s,p,protocol,scope)}
-            else->reauthenticate(s)
+            else->{
+                if(s.phase==LoginPhase.REFRESHING)
+                    observeRegisteredRefresh(s, Outcome.LOCAL_PRECONDITION, AuthFailure.REAUTHENTICATE)
+                reauthenticate(s)
+            }
         }
     }
     fun retry(expectedGeneration:Long) {submit {

@@ -6,6 +6,7 @@ import io.syn443.observability.EventClock
 import io.syn443.observability.EventCode
 import io.syn443.observability.EventCorrelation
 import io.syn443.observability.EventDetail
+import io.syn443.observability.EventDetail.DeviceSessionRefresh
 import io.syn443.observability.EventGenerations
 import io.syn443.observability.EventLevel
 import io.syn443.observability.EventPhase
@@ -87,9 +88,11 @@ internal object StructuredJournalCodec {
     fun projectedLine(event: StructuredEvent): ByteArray {
         val result = JSONObject().put("sequence", event.sequence)
             .put("boot", event.clock.boot).put("at", event.clock.wallMs).put("elapsed", event.clock.elapsedMs)
-            .put("correlationId", correlation(event.correlation))
-            .put("intentGeneration", event.generations.intent).put("networkEpoch", event.generations.network)
-            .put("channel", event.channel.wire).put("level", event.level.wire)
+        if (event.detail !is DeviceSessionRefresh) {
+            result.put("correlationId", correlation(event.correlation))
+                .put("intentGeneration", event.generations.intent).put("networkEpoch", event.generations.network)
+        }
+        result.put("channel", event.channel.wire).put("level", event.level.wire)
             .put("source", event.source.name.lowercase(java.util.Locale.ROOT))
         event.generations.activation?.let { result.put("activationGeneration", it) }
         event.generations.engine?.let { result.put("engineGeneration", it) }
@@ -99,6 +102,10 @@ internal object StructuredJournalCodec {
                 detail.decision?.let { result.put("policyRevision", it.policyRevision).put("algorithmRevision", it.algorithmRevision) }
             }
             is EventDetail.Engine -> result.put("engineSignal", detail.signal.wire)
+            is DeviceSessionRefresh -> {
+                result.put("refreshPhase", detail.phase.name).put("refreshOutcome", detail.outcome.name)
+                detail.reason?.let { result.put("refreshReason", it.name) }
+            }
         }
         return (result.toString() + "\n").toByteArray(Charsets.UTF_8).also { require(it.size <= 2048) }
     }
@@ -112,6 +119,8 @@ internal object StructuredJournalCodec {
                 input.decision?.let { out.put("decision", JSONObject().put("policyRevision", it.policyRevision).put("algorithmRevision", it.algorithmRevision)) }
             }
             is EventDetail.Engine -> JSONObject().put("kind", "engine").put("signal", input.signal.wire)
+            is DeviceSessionRefresh -> JSONObject().put("kind", "device_session_refresh").put("phase", input.phase.name)
+                .put("outcome", input.outcome.name).also { out -> input.reason?.let { out.put("reason", it.name) } }
         }
         return JSONObject().put("sequence", event.sequence).put("clock", clock(event.clock))
             .put("correlation", correlation(event.correlation)).put("generations", generations)
@@ -140,6 +149,12 @@ internal object StructuredJournalCodec {
             "engine" -> {
                 keys(detail, setOf("kind", "signal"))
                 EventDetail.Engine(checkNotNull(EngineSignal.fromWire(string(detail, "signal"))))
+            }
+            "device_session_refresh" -> {
+                keys(detail, if (detail.has("reason")) setOf("kind", "phase", "outcome", "reason") else setOf("kind", "phase", "outcome"))
+                DeviceSessionRefresh(DeviceSessionRefresh.Phase.valueOf(string(detail, "phase")),
+                    DeviceSessionRefresh.Outcome.valueOf(string(detail, "outcome")),
+                    if (detail.has("reason")) DeviceSessionRefresh.Reason.valueOf(string(detail, "reason")) else null)
             }
             else -> error("journal_invalid")
         }
