@@ -75,7 +75,11 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         item {TextButton(onClick={navigate("BACK")},enabled=!activeBusy,
             modifier=Modifier.testTag("editor-back")) {Text("К устройствам")}}
         item {Text("Устройство: ${model.device.ifEmpty {"не выбрано"}}",Modifier.testTag("editor-device"),fontFamily=FontFamily.Monospace)}
-        item {Text("Ревизия частного черновика: ${model.privateDraftRevision}; желаемая ревизия устройства: ${model.desiredHeadRevision}",Modifier.testTag("editor-revisions"))}
+        item {
+            val revisions=if(model.phase==AdminEditorPhase.LOCAL_OFFLINE) "Локальная ревизия: ${model.localRevision}"
+            else "Ревизия частного черновика: ${model.privateDraftRevision}; желаемая ревизия устройства: ${model.desiredHeadRevision}"
+            Text(revisions,Modifier.testTag("editor-revisions"))
+        }
         item {Text(editorPhaseText(model.phase),Modifier.testTag("editor-phase"))}
         if(activeBusy)item {LinearProgressIndicator(Modifier.fillMaxWidth().testTag("editor-progress"))}
         if(model.error.isNotEmpty() || localError.isNotEmpty())item {
@@ -129,12 +133,18 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             if(model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.CONFLICT,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LIMITED,AdminEditorPhase.UNAVAILABLE)) {
                 item {Button(onClick={if(dirty && editable)actions.saveLocal(Collections.unmodifiableList(ArrayList(pages)))},
                     enabled=dirty && editable,modifier=Modifier.fillMaxWidth().testTag("editor-save-local")) {Text("Сохранить локальную копию")}}
-                item {OutlinedButton(onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.saveDraft()},
-                    enabled=editorMutationAllowed(model) && !dirty,modifier=Modifier.fillMaxWidth().testTag("editor-save-draft")) {Text("Сохранить черновик на сервере")}}
-                item {OutlinedButton(onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.preview()},
-                    enabled=editorMutationAllowed(model) && !dirty,modifier=Modifier.fillMaxWidth().testTag("editor-preview")) {Text("Проверить предложение")}}
+                if(model.phase!=AdminEditorPhase.LOCAL_OFFLINE) {
+                    item {OutlinedButton(onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.saveDraft()},
+                        enabled=editorMutationAllowed(model) && !dirty,modifier=Modifier.fillMaxWidth().testTag("editor-save-draft")) {Text("Сохранить черновик на сервере")}}
+                    item {OutlinedButton(onClick={if(editorMutationAllowed(latestModel) && !dirty)latestActions.preview()},
+                        enabled=editorMutationAllowed(model) && !dirty,modifier=Modifier.fillMaxWidth().testTag("editor-preview")) {Text("Проверить предложение")}}
+                }
             }
         } else if(!model.unassigned)item {Text("Предложение ещё не загружено.",Modifier.testTag("editor-no-document"))}
+        if(model.phase==AdminEditorPhase.LOCAL_OFFLINE)item {
+            OutlinedButton(onClick={if(latestModel.phase==AdminEditorPhase.LOCAL_OFFLINE && !dirty && !editorBusy(latestModel))latestActions.revalidate()},
+                enabled=!dirty && !activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-revalidate")) {Text("Перепроверить на сервере")}
+        }
         if(model.phase==AdminEditorPhase.REVIEW && !model.unassigned) {
             item {Text("Проверьте получателей и изменения перед публикацией.",Modifier.testTag("editor-review"))}
             if(model.comparisonBinding.isNotEmpty())item {
@@ -165,8 +175,10 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         if(model.phase==AdminEditorPhase.PUBLISHED)item {
             Text("Желаемая конфигурация опубликована. Применение на устройстве и работа VPN проверяются отдельно.",Modifier.testTag("editor-published"))
         }
-        item {TextButton(onClick={navigate("WEB")},enabled=!activeBusy,modifier=Modifier.testTag("editor-full-web")) {Text("Полная веб-панель")}}
-        if(model.localRevision>0 && model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.NEEDS_REAUTH))item {
+        if(model.phase!=AdminEditorPhase.LOCAL_OFFLINE)item {
+            TextButton(onClick={navigate("WEB")},enabled=!activeBusy,modifier=Modifier.testTag("editor-full-web")) {Text("Полная веб-панель")}
+        }
+        if(model.localRevision>0 && model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LOCAL_OFFLINE))item {
             TextButton(onClick={closeConfirmation=true},enabled=!activeBusy,modifier=Modifier.testTag("editor-close")) {Text("Закрыть локальную копию")}
         }
     }
@@ -238,13 +250,14 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
 private class EditorConfirmation(val binding:String,val deadline:Long,val openedAt:Long)
 private fun editorBusy(model:AdminEditorModel)=model.busy || model.phase in setOf(AdminEditorPhase.SAVING,AdminEditorPhase.PREVIEWING,AdminEditorPhase.PUBLISHING)
 private fun editorEditable(model:AdminEditorModel)=!model.readOnly && !model.unassigned && model.phase in setOf(
-    AdminEditorPhase.INVENTORY,AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY,AdminEditorPhase.REVIEW,AdminEditorPhase.PUBLISHED)
+    AdminEditorPhase.INVENTORY,AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY,AdminEditorPhase.LOCAL_OFFLINE,AdminEditorPhase.REVIEW,AdminEditorPhase.PUBLISHED)
 private fun editorMutationAllowed(model:AdminEditorModel)=!model.readOnly && !model.unassigned && !editorBusy(model) && model.pages.isNotEmpty() &&
     model.phase in setOf(AdminEditorPhase.INVENTORY,AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY)
 private fun editorPhaseText(phase:AdminEditorPhase)=when(phase) {
     AdminEditorPhase.INVENTORY->"Загружена конфигурация и её происхождение"
     AdminEditorPhase.EDITING->"Локальная копия готова к редактированию"
     AdminEditorPhase.LOCAL_DIRTY->"Локальные изменения ещё не опубликованы"
+    AdminEditorPhase.LOCAL_OFFLINE->"Сервер недоступен. Открыта сохранённая локальная копия."
     AdminEditorPhase.SAVING->"Сохранение черновика"
     AdminEditorPhase.PREVIEWING->"Сервер проверяет предложение"
     AdminEditorPhase.REVIEW->"Проверка готова; требуется подтверждение"

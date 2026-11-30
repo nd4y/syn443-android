@@ -5,7 +5,7 @@ import java.util.Collections
 import java.util.Base64
 
 internal enum class AdminEditorPhase {
-    INVENTORY, EDITING, LOCAL_DIRTY, SAVING, PREVIEWING, REVIEW, PUBLISHING,
+    INVENTORY, EDITING, LOCAL_DIRTY, LOCAL_OFFLINE, SAVING, PREVIEWING, REVIEW, PUBLISHING,
     PUBLISHED, UNCERTAIN, CONFLICT, NEEDS_REAUTH, LIMITED, UNAVAILABLE
 }
 
@@ -57,7 +57,7 @@ internal class AdminEditorActions(
     val preview:()->Unit={},val publish:(String,Long)->Unit={_,_->},
     val poll:()->Unit={},val retryExact:()->Unit={},val login:()->Unit={},
     val comparison:()->Unit={},val rebase:()->Unit={},val web:()->Unit={},val back:()->Unit={},val close:()->Unit={},val viewComparison:()->Unit={},
-    val checkOutcome:()->Unit={},val sealPending:(String)->Unit={}
+    val checkOutcome:()->Unit={},val sealPending:(String)->Unit={},val revalidate:()->Unit={}
 )
 
 internal fun AdminEditorModel.withBusy(value:Boolean)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
@@ -71,6 +71,7 @@ internal fun adminEditorErrorText(code:String):String=when(if(code.length in 1..
     "INVALID_PROPOSAL","INVALID_REPLY"->"Не удалось проверить предложение. Исправьте локальную копию или загрузите данные заново."
     "REAUTHENTICATE","REAUTHENTICATION_REQUIRED","SESSION_EXPIRED"->"Нужно снова подтвердить административный доступ. Локальная копия сохранена."
     "REVIEW_EXPIRED"->"Срок проверки истёк. Запросите новую проверку перед публикацией."
+    "OFFLINE_ONLY"->"Проверьте конфигурацию на сервере, чтобы продолжить."
     "BUSY"->"Предыдущая операция ещё выполняется."
     "OUTCOME_UNKNOWN"->"Сервер пока не подтвердил результат. Исходные запрос и локальная копия сохранены."
     "OUTCOME_CHECK_REQUIRED"->"Сначала проверьте результат этой операции."

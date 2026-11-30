@@ -2115,12 +2115,15 @@
     {
       "id": "EDIT-10",
       "text": "Пока панель недоступна, разрешённый локальный эксперимент может работать в границах действующей политики и lease; очередь публикации хранит черновик. При восстановлении сети администратор видит итоговый diff и актуальные права до публикации. Неактуальное административное право или lease не продлевается офлайн-черновиком.",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
-        "docs/operation-reconciliation-android.md"
+        "docs/operation-reconciliation-android.md",
+        "docs/mobile-layered-editor-contract.md#resume-an-existing-draft-offline",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorUiTest.kt"
       ],
-      "implementationScope": "Source-pending operation lookup and explicit confirmed absence sealing retain exact encrypted pending bytes, version, body hash and local CAS. Current authenticated receipts distinguish UNKNOWN, NO_EFFECT and recorded metadata without inventing a new preview, publication or lease. Stable aV2 editor ownership survives signed lease/floor updates; migration accepts only the exact currently verified legacy binding and leaves unknown historical owners opaque. The new46 JVM and29 Android roots require Actions before acceptance.",
-      "remainingScope": "Full offline experiment, reconnection diff, current rights and operational acceptance remain open. Generic transport, malformed replies, unsupported legacy absence and uncertain outcomes retain pending state; live administrator SSO/MFA, publication and reconciliation still require separate acceptance."
+      "implementationScope": "Operation lookup and explicit absence sealing retain the exact encrypted pending body, version, hash and local CAS. Stable aV2 owner binding supports verified service renewals and migration of only the current verified legacy binding. After successful online revalidation of a saved draft in the current controller, a transport-only failure can reopen it under the same original live administrator session. Offline saves affect local bytes only. Explicit server recheck refreshes remote state and shows changed-head conflicts before review.",
+      "remainingScope": "Cold offline discovery, bounded local VPN experiments and rollback, and live administrator revalidation and publication acceptance remain open. The four source regression cases require GitHub Actions evidence."
     },
     {
       "id": "EDIT-11",
@@ -3241,8 +3244,12 @@
     {
       "id": "AC30",
       "specRow": " Офлайн-черновик, истёкшая/отозванная admin-сессия | Черновик сохранён, скрытой публикации нет, сервер повторно проверяет роль и revision после возврата сети |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorUiTest.kt"
+      ],
+      "remainingScope": "Source fixtures cover local resume and save, session replacement, cold restart after denial, preservation of uncertain requests and explicit conflict readback. GitHub Actions and a live offline-to-reconnected administrator run remain separate."
     },
     {
       "id": "AC31",

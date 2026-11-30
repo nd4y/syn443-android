@@ -52,6 +52,30 @@ class AdminEditorUiTest {
         compose.onNodeWithTag("vpn-connect").assertDoesNotExist();compose.onNodeWithTag("vpn-disconnect").assertDoesNotExist()
     }
 
+    @Test fun offlineDraftNeedsExplicitSavedRecheckAndOffersNoServerMutation() {
+        fun offline(binding:String,proposal:String)=AdminEditorModel(device="device-a",localRevision=1,
+            phase=AdminEditorPhase.LOCAL_OFFLINE,documentBinding=binding,pages=listOf(proposal))
+        val state=mutableStateOf(offline("document-a","saved local draft"))
+        val actions=mutableListOf<String>()
+        compose.setContent {MaterialTheme {AdminEditorScreen(state.value,AdminEditorActions(
+            saveLocal={pages->actions+="save";state.value=offline("document-b",pages.single())},
+            revalidate={actions+="recheck"},saveDraft={actions+="server-draft"},preview={actions+="preview"},
+            publish={_,_->actions+="publish"},retryExact={actions+="retry"}),elapsed={1000})}}
+        compose.onNodeWithTag("editor-phase").assertTextContains("Сервер недоступен",substring=true)
+        compose.onNodeWithTag("editor-revisions").assertTextEquals("Локальная ревизия: 1")
+        scroll("editor-page-input")
+        compose.onNodeWithTag("editor-page-input").performTextReplacement("changed local draft")
+        scroll("editor-revalidate");compose.onNodeWithTag("editor-revalidate").assertIsNotEnabled()
+        compose.onNodeWithTag("editor-save-draft").assertDoesNotExist()
+        compose.onNodeWithTag("editor-preview").assertDoesNotExist()
+        compose.onNodeWithTag("editor-publish").assertDoesNotExist()
+        compose.onNodeWithTag("editor-retry-exact").assertDoesNotExist()
+        compose.runOnIdle {assertTrue(actions.isEmpty())}
+        scroll("editor-save-local");compose.onNodeWithTag("editor-save-local").assertIsEnabled().performClick()
+        scroll("editor-revalidate");compose.onNodeWithTag("editor-revalidate").assertIsEnabled().performClick()
+        compose.runOnIdle {assertEquals(listOf("save","recheck"),actions)}
+    }
+
     @Test fun sixtyFourPagesExposeFullRangeWithoutTruncatingOrJoiningProposalOnMain() {
         val pages=List(64){index->("page-%02d:".format(index)+"x".repeat(8184)).take(8192)}
         val saved=mutableListOf<List<String>>()

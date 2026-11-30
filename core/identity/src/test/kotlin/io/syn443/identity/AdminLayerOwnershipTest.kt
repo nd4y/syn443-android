@@ -82,6 +82,40 @@ class AdminLayerOwnershipTest {
         noIo(f) {AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) {f.oauth.client.layerOwnership(session)}}
     }
 
+    @Test fun localSessionContinuityRequiresSameOpenFamilyAndExactScope() {
+        val f=AdminControlFixture(lifetime=2_000_000)
+        val session=f.login()
+        val admitted=f.client.layerOwnership(session)
+        fun checkedSnapshot(family:AdminSessionFamily?=session.family,service:String=admitted.serviceHash,
+            actor:String=admitted.actor,origin:String=admitted.apiOrigin,boot:Int=admitted.bootCount,
+            deadline:Long=admitted.sessionUntilElapsedMs)=AdminLayerOwnership(
+                service,actor,origin,admitted.time,boot,admitted.observedElapsedMs+1,deadline,
+                admitted.legacyServiceHash,family,
+            )
+        noIo(f) {
+            val continuous=checkedSnapshot()
+            assertTrue(admitted.sameLocalSession(continuous))
+            assertTrue(continuous.sameLocalSession(admitted))
+            val invalid=listOf(
+                checkedSnapshot(family=null),
+                checkedSnapshot(family=AdminSessionFamily()),
+                checkedSnapshot(service=Identity.hash("other synthetic service".toByteArray())),
+                checkedSnapshot(actor=Identity.hash("other synthetic actor".toByteArray())),
+                checkedSnapshot(origin="https://other-admin.example.invalid"),
+                checkedSnapshot(boot=admitted.bootCount+1),
+                checkedSnapshot(deadline=admitted.sessionUntilElapsedMs-1),
+                checkedSnapshot(deadline=admitted.sessionUntilElapsedMs+1),
+            )
+            for(other in invalid) {
+                assertFalse(admitted.sameLocalSession(other))
+                assertFalse(other.sameLocalSession(admitted))
+            }
+            f.client.logout(session)
+            assertFalse(admitted.sameLocalSession(continuous))
+            assertFalse(continuous.sameLocalSession(admitted))
+        }
+    }
+
     @Test fun ownershipUsesAcceptedTimeFloorAndRefreshPreservesOriginalLeaseAndLogoutFamilyFence() {
         val f=AdminControlFixture();val session=f.login();val before=f.client.layerOwnership(session)
         val review=preview(f,session);val previousReviewDeadline=f.client.layerReviewDeadline(review.value,session)
@@ -95,6 +129,7 @@ class AdminLayerOwnershipTest {
             assertTrue(f.client.layerReviewDeadline(review.value,session)<=previousReviewDeadline-10_000)
         }
         val rotated=AdminControlFixture(lifetime=2_000_000);val previous=rotated.login()
+        val originalOwner=rotated.client.layerOwnership(previous)
         rotated.oauth.elapsed+=60_000
         val issuer=rotated.client.discover(IdentityScope())
         val next=rotated.client.refresh(previous,issuer,IdentityScope())
@@ -104,7 +139,9 @@ class AdminLayerOwnershipTest {
             val fresh=rotated.client.layerOwnership(next)
             assertEquals(previous.sessionUntilElapsedMs,fresh.sessionUntilElapsedMs)
             assertEquals(Identity.hash((rotated.oauth.metadata.issuer+"\u0000"+next.subject).toByteArray()),fresh.actor)
+            assertTrue(originalOwner.sameLocalSession(fresh))
             rotated.client.logout(previous)
+            assertFalse(originalOwner.sameLocalSession(fresh))
             AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE) {rotated.client.layerOwnership(next)}
         }
     }
