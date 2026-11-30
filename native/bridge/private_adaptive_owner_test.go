@@ -327,6 +327,72 @@ func TestPrivateAdaptiveOwnerCancellationRetainsWorkerAndPermitUntilActualExit(t
 	}
 }
 
+func TestManualAdaptiveCancellationDrainsOnlyItsRequestAndPreservesSelection(t *testing.T) {
+	releasing, unblockRelease := make(chan struct{}), make(chan struct{})
+	var admitted atomic.Int32
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(unblockRelease) }) }
+	f := newPrivateAdaptiveOwnerFixture(t, func(bool) (func(), bool) {
+		if admitted.Add(1) == 2 {
+			return func() { close(releasing); <-unblockRelease }, true
+		}
+		return func() {}, true
+	})
+	t.Cleanup(unblock)
+	o := f.owner
+	epoch, scope, _ := o.context()
+	if !o.start("initial", epoch, scope, "inside", f.path) {
+		t.Fatal("initial path was not admitted")
+	}
+	initial := awaitPrivateAdaptiveOwner(t, o)
+	if initial.Code != "verified" || !o.commit("initial", initial.Receipt, epoch, scope, 1000) ||
+		o.cancelProbe("initial", epoch, scope) {
+		t.Fatal("applied selection could not be established or was cancellable")
+	}
+	conn, err := f.managed.DialContext(context.Background(), "tcp", M.ParseSocksaddr(f.address))
+	if err != nil {
+		t.Fatal("initial selected route did not carry traffic")
+	}
+	defer conn.Close()
+	if !o.start("manual", epoch, scope, "inside", f.path) {
+		t.Fatal("manual fixture worker was not admitted")
+	}
+	select {
+	case <-releasing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manual worker did not reach held admission release")
+	}
+	if o.cancelProbe("different", epoch, scope) || o.cancelProbe("manual", epoch+1, scope) ||
+		o.cancelProbe("manual", epoch, strings.Repeat("d", 64)) || !o.cancelProbe("manual", epoch, scope) {
+		t.Fatal("manual cancellation did not fence the exact request")
+	}
+	held := readPrivateAdaptiveOwner(t, o)
+	if held.Code != "cancelled" || !held.Running || held.Receipt != "" || !held.GroupSelected ||
+		o.start("too-early", epoch, scope, "inside", f.path) || admitted.Load() != 2 {
+		t.Fatal("cancellation released live ownership or changed the selected path")
+	}
+	unblock()
+	finished := awaitPrivateAdaptiveOwner(t, o)
+	if finished.Code != "cancelled" || finished.Receipt != "" || finished.CheckCompletedBootMS != 0 || !finished.GroupSelected {
+		t.Fatal("late native completion revived cancelled evidence")
+	}
+	if !o.start("verified", epoch, scope, "inside", f.path) || o.cancelProbe("manual", epoch, scope) {
+		t.Fatal("drained cancellation blocked the next eligible probe")
+	}
+	proof := awaitPrivateAdaptiveOwner(t, o)
+	if proof.Code != "verified" || !o.cancelProbe("verified", epoch, scope) ||
+		o.commit("verified", proof.Receipt, epoch, scope, 1000) {
+		t.Fatal("a previously verified and cancelled receipt committed")
+	}
+	privateAdaptiveEcho(t, conn, "selected-before-manual-cancel")
+	current, err := f.managed.DialContext(context.Background(), "tcp", M.ParseSocksaddr(f.address))
+	if err != nil {
+		t.Fatal("cancelled probes interrupted the applied path")
+	}
+	defer current.Close()
+	privateAdaptiveEcho(t, current, "selected-after-manual-cancel")
+}
+
 func TestPrivateAdaptiveOwnerLeaseUnknownConstructorAndAdmissionFailClosed(t *testing.T) {
 	t.Run("hard lease fences pending receipt and actual selected stream", func(t *testing.T) {
 		f := newPrivateAdaptiveOwnerFixture(t, nil)

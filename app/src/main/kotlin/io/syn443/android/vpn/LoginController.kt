@@ -62,6 +62,7 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
     private val journal=LoginJournal(context,namespace)
+    private val routeFailureHistory = RouteFailureHistory.open(context, namespace)
     private val bootstrapTrust=BootstrapTrustStore(context,if(namespace=="device-login-v1")"installation-trust-v1" else "$namespace-trust",testTrustAnchor)
     private data class InvitePreview(val id:String,val raw:String,val until:Long,var result:JSONObject?=null)
     private var invitePreview:InvitePreview?=null
@@ -546,7 +547,12 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun current(s:LoginIntent) {
         if(workerEpoch!=commandEpoch || cancelledGeneration==s.generation || !journal.isCurrent(s))throw LoginStorageException(LoginStorageFailure.STALE)
     }
-    private fun commit(s:LoginIntent,next:LoginIntent):LoginIntent=synchronized(commands) {current(s);journal.commit(s,next)}
+    private fun commit(s:LoginIntent,next:LoginIntent):LoginIntent=synchronized(commands) {
+        current(s)
+        journal.commit(s,next).also {
+            if (it.phase == LoginPhase.NEEDS_REAUTH || it.reauthRevision != s.reauthRevision) clearRouteFailureHistory()
+        }
+    }
     private fun state()=StateStore.get(context)
     private fun noVpn() {
         // The disposable fixture runs outside the controller process. Reading
@@ -611,6 +617,25 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     /** Memory/public-intent reads only. Never call StateStore, Keystore or network in this block. */
     internal fun <T> assignedRead(block:(LoginIntent)->T):T=synchronized(commands) {block(journal.snapshot())}
+
+    /** Only called under the enclosing status read fence. No history file IO on Binder. */
+    internal fun historicalRouteFailures(login: LoginIntent, retry: Boolean): Int? {
+        val now = elapsed()
+        val admission = assignedRuntime.historyPermit(login, now) ?: return null
+        return routeFailureHistory.count(admission.scope, now, admission.windowAt(now), retry)
+    }
+
+    internal fun recordConfirmedRouteFailure(ticket: AssignedPolicyRuntime.Ticket, contentHash: String, sampledAt: Long) {
+        val now = elapsed()
+        val admission = assignedRuntime.historyAdmission(ticket, contentHash, now) ?: return
+        routeFailureHistory.append(admission.scope, now, sampledAt, admission.windowAt(now),
+            admission.windowAt(sampledAt)) { admission.current(elapsed()) }
+    }
+
+    private fun clearRouteFailureHistory() {
+        assignedRuntime.revokeHistoryAdmission()
+        routeFailureHistory.clear()
+    }
     /** Same-UID UI projection. Only facts from the live registered session and committed policy leave the controller. */
     internal fun releaseContext():android.os.Bundle {
         val root = BootstrapTrust.installationProfile(io.syn443.android.BuildConfig.INSTALLATION_PROFILE).releaseAuthority
@@ -886,7 +911,11 @@ class LoginController private constructor(private val context:android.app.Applic
             val pending=Identity.newPending(generation,expected.thumbprint,boot(),elapsed())
             val protected=LoginPayload(old.bootstrap,pending=pending,registration=RegisteredLogin.from(next))
             val ready=protect(expected,protected) {hash->next.copy(protectedHash=hash)}
-            synchronized(commands) {current(ready);browser=generation to Identity.authorization(old.bootstrap,pending,registered)}
+            synchronized(commands) {
+                current(ready)
+                if (ready.reauthRevision != expected.reauthRevision) clearRouteFailureHistory()
+                browser=generation to Identity.authorization(old.bootstrap,pending,registered)
+            }
         }
     }
 
@@ -1917,6 +1946,7 @@ class LoginController private constructor(private val context:android.app.Applic
     /** Caller serializes this with VPN Stop. No network/Keystore wait is on this path. */
     fun cancel():LoginIntent = synchronized(commands) {
         diagnosticRequest?.let(::closeDiagnosticRequest)
+        clearRouteFailureHistory()
         commandEpoch++;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
         telemetryAuthority=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()
         // Even unreadable storage must not leave an in-memory operation/network request active.
