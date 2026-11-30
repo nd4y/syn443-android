@@ -1468,10 +1468,13 @@
       "evidence": [
         "docs/route-lifecycle.md",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
-        "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt"
+        "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt",
+        "tools/test_syn443ctl.py"
       ],
-      "implementationScope": "The Android UI and ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The current failover selector exposes a read-only remaining cooldown.",
-      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, and administrator reset of local assessments."
+      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields.",
+      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe and local assessment reset, and hosted verification of the consented cooldown read."
     },
     {
       "id": "RLP-01",

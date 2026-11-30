@@ -20,7 +20,8 @@ import zipfile
 URI = "content://io.syn443.control"
 LOCAL_READ_URI = "content://io.syn443.operator.read"
 LOCAL_READ_BASE = ("capabilities", "status", "logs")
-LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status", "config-render")
+LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status", "config-render",
+                                         "routes-cooldown-status")
 METHODS = {
     "auth-status": "auth-status", "status": "status", "logs": "logs", "routes-status": "routes-status",
     "routes-check": "routes-check", "routes-cancel": "routes-cancel",
@@ -34,7 +35,7 @@ METHODS = {
     "support-bundle-read": "bundle-read",
     "support-bundle-shell-state": "bundle-shell-state", "support-bundle-shell-release": "bundle-shell-release",
 }
-OPERATIONS = ("capabilities", "status", "auth-status", "logs", "diagnostic-bundle", "routes-status",
+OPERATIONS = ("capabilities", "status", "auth-status", "logs", "diagnostic-bundle", "routes-status", "routes-cooldown-status",
               "routes-check", "routes-cancel", "overlay-status", "netbird-status", "netbird-diagnose", "netbird-view", "netbird-cancel",
               "vpn-start", "vpn-stop", "vpn-resume", "config-plan", "config-apply", "mode-get", "mode-set",
               "support-bundle", "support-bundle-collect", "support-bundle-status",
@@ -207,6 +208,34 @@ def local_route_health(data):
         if "search" in row and (row["search"] not in ("WAITING_CONTEXT", "SEARCHING", "BUDGET_WAIT", "SEARCH_INCOMPLETE", "VERIFIED")
                                 or row["search"] == "VERIFIED" and row["state"] != "working"):
             raise ControlError("invalid_reply", 5)
+    return data
+
+
+def local_route_cooldown(data):
+    invalid = "invalid_reply"
+    if (set(data) != {"schemaVersion", "availability", "routes"}
+            or type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1
+            or data["availability"] not in ("current", "unavailable")
+            or not isinstance(data["routes"], list) or len(data["routes"]) > 64
+            or (data["availability"] == "unavailable" and data["routes"])):
+        raise ControlError(invalid, 5)
+    last_position = 0
+    base = {"position", "state", "retryInMs"}
+    evidence = {"evidenceAgeMs", "evidenceCause"}
+    causes = ("dns_not_found", "dns_timeout", "dns_failed", "connection_refused",
+              "certificate_name_mismatch", "certificate_untrusted", "certificate_not_current", "timeout")
+    for row in data["routes"]:
+        if (not isinstance(row, dict) or not base <= row.keys() or row.keys() - (base | evidence)
+                or type(row["position"]) is not int or not last_position < row["position"] <= 64
+                or row["state"] not in ("quarantined", "half_open", "revalidate")
+                or type(row["retryInMs"]) is not int or not 0 <= row["retryInMs"] <= 600_000
+                or (row["state"] == "revalidate") != (row["retryInMs"] == 0)):
+            raise ControlError(invalid, 5)
+        if "evidenceAgeMs" in row and (type(row["evidenceAgeMs"]) is not int or not 0 <= row["evidenceAgeMs"] <= 120_000):
+            raise ControlError(invalid, 5)
+        if "evidenceCause" in row and ("evidenceAgeMs" not in row or row["evidenceCause"] not in causes):
+            raise ControlError(invalid, 5)
+        last_position = row["position"]
     return data
 
 
@@ -895,7 +924,8 @@ def main(argv=None):
                 raise ControlError("invalid_arguments", 2)
         elif any(value is not None for value in mode_fields):
             raise ControlError("invalid_arguments", 2)
-        if (args.local_read and args.operation not in LOCAL_READ_OPERATIONS) or (args.operation == "config-render" and not args.local_read):
+        if (args.local_read and args.operation not in LOCAL_READ_OPERATIONS) or (
+                args.operation in ("config-render", "routes-cooldown-status") and not args.local_read):
             raise ControlError("unsupported_operation", 4)
         device = Device(args.serial, args.timeout, local_read=True) if args.local_read else Device(args.serial, args.timeout)
         if args.local_read and args.operation == "capabilities":
@@ -918,6 +948,10 @@ def main(argv=None):
             if "routes-status" not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)
             data = local_route_health(device.call("routes-status"))
+        elif args.operation == "routes-cooldown-status":
+            if "routes-cooldown-status" not in local_read_operations(device.call("capabilities")):
+                raise ControlError("unsupported_by_device", 4)
+            data = local_route_cooldown(device.call("routes-cooldown-status"))
         elif args.operation == "config-render":
             if "config-render" not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)

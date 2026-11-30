@@ -31,6 +31,11 @@ object LifecycleAccess {
     }
     internal fun ownsReadyEngine(generation: Long): Boolean = service?.get()?.ownsReadyEngine(generation) == true
 
+    internal fun routeCooldownRows(generation: Long, networkEpoch: Long): org.json.JSONArray? {
+        val owner = service?.get() ?: return null
+        return owner.routeCooldownRows(generation, networkEpoch)?.takeIf { service?.get() === owner }
+    }
+
     internal fun physicalLink(status: JSONObject): JSONObject? =
         if (status.optBoolean("desiredOn")) service?.get()?.physicalLinkReport(
             status.optLong("generation", -1), status.optLong("networkEpoch", -1)) else null
