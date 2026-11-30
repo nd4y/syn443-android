@@ -11,6 +11,18 @@ esac
 test "${GITHUB_ACTIONS:-}" = true
 test "${SYN443_CI_AVD:-}" = syn443-ci
 test "$(adb -e emu avd name | tr -d '\r')" = $'syn443-ci\nOK'
+# boot_completed can precede service registration on a cold Android image.
+# Wait without changing radios until all three commands have a live service.
+deadline=$((SECONDS + 45))
+for service in phone connectivity wifi; do
+  until [ "$(timeout 3s adb -e shell service check "$service" 2>/dev/null | tr -d '\r')" = "Service $service: found" ]; do
+    if (( SECONDS >= deadline )); then
+      printf 'Disposable emulator service not ready: %s\n' "$service" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+done
 adb -e shell svc data disable
 adb -e shell cmd connectivity airplane-mode enable
 test "$(adb -e shell cmd connectivity airplane-mode | tr -d '\r')" = enabled
