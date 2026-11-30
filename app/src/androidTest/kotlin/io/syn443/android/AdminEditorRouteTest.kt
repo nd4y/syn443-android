@@ -125,6 +125,20 @@ class AdminEditorRouteTest {
     }
     private fun change(value:String) {
         editorScroll("editor-page-input");compose.onNodeWithTag("editor-page-input").performTextReplacement(value)
+        assertInput(value)
+        editorScroll("editor-dirty");compose.onNodeWithTag("editor-dirty").assertIsDisplayed()
+    }
+    private fun requestWebWithUnsavedInput() {
+        editorScroll("editor-full-web")
+        val button=compose.onNodeWithTag("editor-full-web").assertIsDisplayed().assertIsEnabled()
+        val bounds=button.fetchSemanticsNode().boundsInRoot
+        val viewport=compose.onNodeWithTag("editor-content").fetchSemanticsNode().boundsInRoot
+        assertTrue("Web-panel action is outside the editor viewport",
+            bounds.top>=viewport.top && bounds.bottom<=viewport.bottom)
+        button.performClick()
+        waitNode("editor-leave-confirm")
+        compose.onNodeWithText("Оставить несохранённый ввод?").assertIsDisplayed()
+        compose.onNodeWithTag("editor-leave-confirm").assertIsDisplayed().assertIsEnabled()
     }
 
     @Test fun routeReadsDeviceAndExplicitlySavesPreviewsAndConfirmsOneBoundPublication() {
@@ -184,15 +198,15 @@ class AdminEditorRouteTest {
         compose.runOnIdle {assertEquals(listOf(Kind.OPEN),bridge.commands.map {it.kind})}
         open(bridge);assertInput("{\"synthetic\":1}")
         change("private unsaved input before stop")
-        editorScroll("editor-full-web");compose.onNodeWithTag("editor-full-web").performClick()
-        compose.onNodeWithText("Оставить несохранённый ввод?").assertIsDisplayed()
+        requestWebWithUnsavedInput()
         compose.runOnIdle {
             assertEquals(0,bridge.webCalls.get());assertEquals(listOf(Kind.OPEN,Kind.OPEN),bridge.commands.map {it.kind})
         }
         compose.onNodeWithText("Продолжить редактирование").performClick()
         assertInput("private unsaved input before stop")
         compose.runOnIdle {assertEquals(0,bridge.webCalls.get())}
-        editorScroll("editor-full-web");compose.onNodeWithTag("editor-full-web").performClick()
+        requestWebWithUnsavedInput()
+        compose.runOnIdle {assertEquals(0,bridge.webCalls.get())}
         compose.onNodeWithTag("editor-leave-confirm").performClick()
         phase("Редактор временно недоступен")
         assertInput("private unsaved input before stop")
