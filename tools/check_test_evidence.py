@@ -305,6 +305,19 @@ if mode=="identity":
         'uncertainExpiredLogoutRefreshNeverReenrollsOrSendsAnOldRevocationCredential',
         'substitutedOrCancelledLogoutRefreshCannotReachRevocation'}}
     assert logout_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required expired-access logout cases missing'
+    enrollment_refresh_required = {('io.syn443.identity.AuthProtocolTest', name) for name in {
+        'enrollmentRefreshProofFitsBothDeployedVerifierEdgesWithUnixRoundingAndDelay',
+        'enrollmentRefreshRejectsUnboundedServerTimeBeforeSendingCredentials',
+        'enrollmentRefreshNonceRetryRecomputesIssuedTimeAndPreservesRequestBytes',
+        'enrollmentRefreshDoesNotDispatchAfterSlowSigningOrRetryAfterExpiry',
+        'enrollmentRefreshAcceptsValidRotationAtExistingResponseDateBoundary',
+        'enrollmentRefreshChecksElapsedAndOwnerAfterPotentiallySlowBootRead',
+    }}
+    enrollment_refresh_required.add(('io.syn443.identity.BoundedHttpTest',
+        'enrollmentRefreshDispatchDeadlineStopsBeforeAuthorizationHeadersReachTlsPeer'))
+    enrollment_refresh_required.add(('io.syn443.identity.BoundedHttpTest',
+        'dispatchScopeRechecksCancellationAfterTheAdmissionCallback'))
+    assert enrollment_refresh_required <= set(identities), 'Required enrollment refresh proof cases missing'
     renewal_required={('io.syn443.identity.AssignmentsTest',name) for name in {
         'identicalExecutionRenewsDurablyWithoutCandidateActivationOrLossOfFailureHistory',
         'freshSignedLeaseCanAuthorizeKnownExpiredExecutionButNeverReviveItsExpiredReader',
@@ -323,9 +336,11 @@ if mode=="identity":
         'capabilityErrorsUnknownModulesCancellationAndMalformedApprovalDoNotGrantAccess'}})
     capability_required.update({('io.syn443.identity.LoginRecoveryTest',name) for name in {
         'recordedCapabilitiesPreserveActivationGenerationSessionAndOverlayClaims',
+        'legacyInterruptedRefreshExpiresOnlyInItsBootAndClearsAtomicallyOnExplicitLogin',
         'legacyEnrollmentCanBeSupersededOnlyAfterItsBoundAcknowledgement'}})
     capability_required.add(('io.syn443.identity.LoginPayloadTest','confirmedCapabilitiesAreProtectedCanonicalAndAbsentFromLegacyBytes'))
     assert capability_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability negotiation cases missing'
+    assert ("io.syn443.identity.AuthProtocolTest","localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch") in {(c.get("classname"),c.get("name")) for c in cases}, "Required expired refresh pre-dispatch fence case missing"
     assert ("io.syn443.identity.OverlayEnrollmentTest","newCapabilityAdvertisementPreservesExactLegacyEnrollmentAndInvitationRetries") in {(c.get("classname"),c.get("name")) for c in cases}, "Required capability migration case missing"
     assert {("io.syn443.identity.OverlayEnrollmentTest",name) for name in {"interruptedRegistrationErasesSetupBeforeKeylessProbeAndNeedsNativeProof","keylessProbeCannotBorrowAnotherIdentityOrInventFreshEnrollment"}} <= {(c.get("classname"),c.get("name")) for c in cases}, "Required keyless reconciliation ledger cases missing"
     login_overlay_required={'namespaceClaimSurvivesRefreshAndCancelUntilActualErasureCompletes','namespaceClaimsRejectUnsafePathsUnboundedSetsAndUnprovisionedAuthority','recoveryMetadataBeforeManagedOverlaysRetainsEmptyOwnershipClaims'}
@@ -1272,6 +1287,8 @@ if mode == "emulator":
         ("io.syn443.android.LoginControllerTest", "cachedSessionRefreshRetriesItsOriginalRequestWithoutRevivingACancelledTap"),
         ("io.syn443.android.LoginControllerTest", "refreshingInitialProvisioningCannotBorrowAnExplicitConnectOrCachedRetry"),
         ("io.syn443.android.LoginControllerTest", "cachedSessionRefreshDenialInvalidatesTheWaitingConnect"),
+        ("io.syn443.android.LoginControllerTest", "interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment"),
+        ("io.syn443.android.LoginControllerTest", "interruptedRefreshServerDenialCannotRestoreALiveSignedLeaseAfterRestart"),
         ("io.syn443.android.LoginControllerTest", "waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial"),
         ("io.syn443.android.LoginControllerTest", "waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists"),
         ("io.syn443.android.VpnPrimaryActionTest", "waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff"),

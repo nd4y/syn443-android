@@ -10,6 +10,7 @@ class AssignmentPermit internal constructor(private val identity:AssignmentIdent
     fun authorized(login:LoginIntent,state:AssignmentState,currentBoot:Int,elapsed:Long):Verified {
         LoginRecovery.validate(login);alive(currentBoot,elapsed)
         require(login.phase==LoginPhase.POLICY_CACHED || login.phase==LoginPhase.REFRESHING && login.refreshReturnPhase==LoginPhase.POLICY_CACHED)
+        require(!candidate || !LoginRecovery.refreshReplayExpired(login,currentBoot,elapsed))
         require(identity==AssignmentIdentity(login.authority,login.generation,login.deviceId,login.thumbprint) && state.identity==identity)
         require(login.policyHash==receipt && state.journal.activationGeneration==activation && login.reauthRevision==reauthRevision)
         require((state.journal.phase=="applying")==candidate)

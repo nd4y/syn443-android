@@ -12,7 +12,8 @@ import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-enum class AuthFailure { CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE }
+enum class AuthFailure { CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED,
+    REFRESH_REPLAY_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE }
 class AuthException(val reason:AuthFailure, val retryAfterSeconds: Int? = null):Exception(reason.name)
 
 interface ProofKey { val publicKey:ECPublicKey; fun sign(input:ByteArray):ByteArray }
@@ -25,9 +26,9 @@ class IdentityScope {
     private val cancelled=AtomicBoolean()
     private val current=AtomicReference<BoundedHttp.Scope?>()
     fun cancel() {cancelled.set(true);current.get()?.cancel()}
-    internal fun <T> request(block:(BoundedHttp.Scope)->T):T {
+    internal fun <T> request(checkDispatch: (() -> Unit)? = null, block:(BoundedHttp.Scope)->T):T {
         fun active() {if(cancelled.get())throw DeliveryException(DeliveryFailure.CANCELLED)}
-        active();val child=BoundedHttp.Scope();check(current.compareAndSet(null,child))
+        active();val child=BoundedHttp.Scope(checkDispatch);check(current.compareAndSet(null,child))
         try {active();return block(child).also {active()}}
         finally {child.cancel();current.compareAndSet(child,null)}
     }
@@ -134,8 +135,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     init {this.bootstrap.validate()}
     val thumbprint:String get()=Identity.thumbprint(key.publicKey)
     internal val authority:String=Identity.bootstrapAuthority(this.bootstrap)
-    private fun request(scope:IdentityScope,method:String,url:String,headers:Map<String,String>,body:ByteArray?,maxBody:Int):Reply =
-        scope.request {exchange.request(method,url,headers,body,it,maxBody)}
+    private fun request(scope:IdentityScope,method:String,url:String,headers:Map<String,String>,body:ByteArray?,maxBody:Int,
+        checkDispatch: (() -> Unit)? = null):Reply = scope.request(checkDispatch) { child ->
+        child.checkDispatch()
+        exchange.request(method,url,headers,body,child,maxBody)
+    }
     private val oidcBase=bootstrap.issuer+"/protocol/openid-connect"
     private fun json(reply:Reply):JsonObject {
         require(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
@@ -203,11 +207,14 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class RuntimeObservationUnavailable:Exception()
     private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false,
-        acceptDiagnosticWindow:Boolean=false):Delivered =
-        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,acceptDiagnosticWindow)
+        acceptDiagnosticWindow:Boolean=false, enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null):Delivered =
+        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,
+            acceptDiagnosticWindow,enrollmentRefreshUntilMs,beforeDispatch)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
-        maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false):Delivered {
+        maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
+        enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
+        check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
@@ -215,7 +222,26 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
-            val start=elapsed();val proof=Identity.proof(key.publicKey,key::sign,method,url,floor.proofSecond(boot(),start),token,currentNonce,body,limit)
+            val currentBoot = boot()
+            val start = elapsed()
+            val proofSecond = if (enrollmentRefreshUntilMs == null) floor.proofSecond(currentBoot, start) else {
+                if (floor.window(currentBoot, start).upperMs >= enrollmentRefreshUntilMs)
+                    throw AuthException(AuthFailure.SESSION_EXPIRED)
+                floor.enrollmentRefreshProofSecond(currentBoot, start)
+            }
+            val checkDispatch: (() -> Unit)? = enrollmentRefreshUntilMs?.let { deadline ->
+                {
+                    val dispatchBoot = try { boot() }
+                    catch (_: IllegalArgumentException) { throw DeliveryException(DeliveryFailure.DEADLINE) }
+                    val now = elapsed()
+                    if (dispatchBoot != currentBoot || now - start !in 0L until ENROLLMENT_REFRESH_PROOF_BUDGET_MS)
+                        throw DeliveryException(DeliveryFailure.DEADLINE)
+                    if (floor.window(currentBoot, now).upperMs >= deadline)
+                        throw AuthException(AuthFailure.SESSION_EXPIRED)
+                    beforeDispatch?.invoke(dispatchBoot, now)
+                }
+            }
+            val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
             if(acceptMeasurementScope) {
@@ -226,7 +252,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 check(path=="/v1/device/policy" && body==null && !acceptMeasurementScope)
                 headers["X-SYN443-Accept-Diagnostic-Window"]="1"
             }
-            val reply=request(scope,method,url,headers,body,maxReply)
+            val reply=request(scope,method,url,headers,body,maxReply,checkDispatch)
             if(reply.status==401 && attempt==0 && json(reply)["code"]?.text()=="use_dpop_nonce") {
                 currentNonce=challenge(reply);continue
             }
@@ -297,11 +323,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(op.path=="/v1/identity/devices/revoke" && user.keyThumbprint==thumbprint && user.authority==authority)
         api(op.path,op.body,user.accessToken,"",user.time,scope).time
     }
-    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope):SessionReply=checked {
+    /** The dispatch callback shares the verified clock sample and must use only in-memory owner checks. */
+    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope,beforeDispatch:(Int,Long)->Unit={_,_->}):SessionReply=checked {
         require(op.path=="/v1/device/session/refresh");bound(previous)
-        if(previous.time.window(boot(),elapsed()).upperMs>=previous.session.refreshUntilMs)
-            throw AuthException(AuthFailure.SESSION_EXPIRED)
-        val result=api(op.path,op.body,previous.session.refreshToken,previous.session.nonce,previous.time,scope)
+        val result=api(op.path,op.body,previous.session.refreshToken,previous.session.nonce,previous.time,scope,
+            enrollmentRefreshUntilMs=previous.session.refreshUntilMs,beforeDispatch=beforeDispatch)
         val next=session(result)
         require(next.deviceId==previous.session.deviceId && next.generation==Math.addExact(previous.session.generation,1) &&
             next.accessToken!=previous.session.accessToken && next.refreshToken!=previous.session.refreshToken && next.nonce!=previous.session.nonce &&

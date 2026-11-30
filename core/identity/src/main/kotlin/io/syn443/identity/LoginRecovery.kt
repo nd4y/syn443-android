@@ -40,6 +40,7 @@ enum class LoginResume { IDLE, KEY_RESERVATION, BROWSER, AUTHENTICATED, RETRY_CL
 /** Deterministic transition core; the Android single writer persists before performing effects. */
 object LoginRecovery {
     private const val maximum=9_007_199_254_740_991L
+    private const val replayWindowMs=180_000L
     private fun digest(value:String)=value.matches(Regex("[A-Za-z0-9_-]{43}")) &&
         runCatching {Policy.decode64(value).size==32}.getOrDefault(false)
     fun ownedAlias(alias:String)=alias.startsWith("syn443-dpop-") && digest(alias.removePrefix("syn443-dpop-"))
@@ -132,6 +133,15 @@ object LoginRecovery {
     fun canReauthenticate(s:LoginIntent)=s.method=="oidc" && s.deviceId.isNotEmpty() &&
         (s.phase==LoginPhase.NEEDS_REAUTH || s.phase==LoginPhase.BROWSER && s.reauthRevision>0)
 
+    /** Same-boot expiry of an interrupted operation is independent of the policy lease. */
+    fun refreshReplayExpired(s:LoginIntent,boot:Int,elapsed:Long):Boolean =
+        s.phase==LoginPhase.REFRESHING && s.operation?.path=="/v1/device/session/refresh" &&
+            boot>=0 && s.operationBoot==boot && s.operationElapsedMs>=0 && elapsed>=s.operationElapsedMs &&
+            elapsed-s.operationElapsedMs>=replayWindowMs
+
+    fun canReauthenticate(s:LoginIntent,boot:Int,elapsed:Long):Boolean =
+        canReauthenticate(s) || s.method=="oidc" && s.deviceId.isNotEmpty() && refreshReplayExpired(s,boot,elapsed)
+
     fun renewFirstBrowser(s:LoginIntent,generation:Long):LoginIntent {
         current(s,generation)
         require(s.phase==LoginPhase.BROWSER && s.method=="oidc" && !s.maybeRegistered && s.reauthRevision==0L)
@@ -140,6 +150,12 @@ object LoginRecovery {
     fun beginReauthentication(s:LoginIntent,generation:Long):LoginIntent {
         current(s,generation);require(canReauthenticate(s))
         return revised(s.copy(phase=LoginPhase.BROWSER,reauthRevision=next(s.revision)))
+    }
+
+    fun beginReauthentication(s:LoginIntent,generation:Long,boot:Int,elapsed:Long):LoginIntent {
+        if(!refreshReplayExpired(s,boot,elapsed))return beginReauthentication(s,generation)
+        current(s,generation);require(canReauthenticate(s,boot,elapsed))
+        return revised(withoutOperation(s).copy(phase=LoginPhase.BROWSER,reauthRevision=next(s.revision)))
     }
 
     fun invitationPrepared(s:LoginIntent,generation:Long,thumbprint:String,protectedHash:String):LoginIntent {
@@ -263,7 +279,7 @@ object LoginRecovery {
         if(s.phase==LoginPhase.RETIRING)return LoginResume.COMPLETE_RETIRE
         if(s.phase==LoginPhase.RESERVED)return LoginResume.KEY_RESERVATION
         if(!protectedStateMatches || !keyMatches)return LoginResume.CANCEL_AND_CLEANUP
-        fun retryable()=s.operationBoot==boot && elapsed>=s.operationElapsedMs && elapsed-s.operationElapsedMs<180_000
+        fun retryable()=s.operationBoot==boot && elapsed>=s.operationElapsedMs && elapsed-s.operationElapsedMs<replayWindowMs
         return when(s.phase) {
             LoginPhase.BROWSER->if(pending?.current(s.generation,boot,elapsed)==true && pending.thumbprint==s.thumbprint)LoginResume.BROWSER else LoginResume.REAUTHENTICATE
             LoginPhase.EXCHANGING,LoginPhase.NEEDS_REAUTH->LoginResume.REAUTHENTICATE
