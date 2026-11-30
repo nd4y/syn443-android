@@ -1,0 +1,121 @@
+"""Sanitized timing evidence for one isolated Linux VLESS emergency attempt."""
+import argparse
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+from recovery_slo import ROOT, unique_fields, write
+
+TEST = "TestHostedNetBirdEmergencyRelay"
+CASES = (TEST + "/first_overlay_endpoint", TEST + "/second_overlay_endpoint",
+         TEST + "/closed_vless_no_direct_fallback", TEST)
+SETUP_TIMEOUT_REASONS = {
+    "local management did not return a server key over TLS",
+    "second SDK peer did not publish both userspace listeners",
+}
+REASONS = SETUP_TIMEOUT_REASONS | {
+    "management, signal and the same relayed SDK peer were not observed",
+    "first nonce lacks relay and VLESS ingress evidence",
+    "successful endpoint probes lack corroborating relay and VLESS ingress evidence",
+}
+DESTINATION = ROOT / "public-evidence/netbird-emergency/emergency-slo.json"
+TARGET_MS = 30_000
+FIXTURE_TIMEOUT_MS = 115_000
+PREFIX = "SYN443_HOSTED_EMERGENCY"
+MARKER = re.compile(r"overlay_wire_test\.go:\d+: " + PREFIX + r" (start|(measured|failed|timeout) ([0-9]{1,6}))")
+
+
+def summarize(lines, exit_code):
+    results, phases, reasons = Counter(), [], set()
+    invalid, timed_out, setup_timed_out = False, False, False
+    for line in lines:
+        try:
+            record = json.loads(line, object_pairs_hook=unique_fields)
+        except (TypeError, ValueError):
+            if PREFIX in line:
+                invalid = True
+            continue
+        if not isinstance(record, dict):
+            continue
+        case, action = record.get("Test"), record.get("Action")
+        if case in CASES and action in ("pass", "fail", "skip"):
+            results[case, action] += 1
+        output = record.get("Output", "")
+        if not isinstance(output, str):
+            continue
+        observed = {reason for reason in REASONS if reason in output}
+        reasons.update(observed)
+        if case == TEST and action == "output" and observed & SETUP_TIMEOUT_REASONS:
+            setup_timed_out = True
+        timed_out |= output.startswith("panic: test timed out after ")
+        if PREFIX in output:
+            marker = MARKER.fullmatch(output.strip()) if case == TEST and action == "output" else None
+            if not marker or len(phases) >= 2:
+                invalid = True
+            elif marker[1] == "start":
+                phases.append(("start", None))
+            else:
+                phases.append((marker[2], int(marker[3])))
+
+    if invalid or (phases and phases[0][0] != "start"):
+        outcome, elapsed = "invalid_report", None
+    elif len(phases) == 2:
+        outcome, elapsed = phases[1]
+        if elapsed is None or not 0 < elapsed <= FIXTURE_TIMEOUT_MS:
+            outcome, elapsed = "invalid_report", None
+    elif phases:
+        outcome, elapsed = ("timeout" if timed_out else "interrupted"), None
+    else:
+        outcome, elapsed = ("setup_timeout" if timed_out or setup_timed_out else "not_started"), None
+    fixture_passed = exit_code == 0 and results == Counter({(case, "pass"): 1 for case in CASES})
+    return report(outcome, elapsed, fixture_passed), results, reasons
+
+
+def report(outcome, elapsed, fixture_passed):
+    p95 = elapsed if fixture_passed and outcome == "measured" else None
+    return {
+        "schemaVersion": 1,
+        "scenario": "hosted_linux_vless_emergency_overlay_start",
+        "environment": "isolated_linux_loopback_fixture",
+        "pathAvailability": "prepared_tls_vless_ingress_and_expected_sdk_peer",
+        "start": "emergency_overlay_adapter_start_requested",
+        "end": "first_nonce_echo_corroborated_by_expected_relay_and_vless_ingress",
+        "percentileRule": "nearest_rank",
+        "denominator": 1,
+        "targetMs": TARGET_MS,
+        "fixtureHardTimeoutMs": FIXTURE_TIMEOUT_MS,
+        "fixturePassed": fixture_passed,
+        "p95Ms": p95,
+        "targetMet": None if p95 is None else p95 <= TARGET_MS,
+        "samples": [{"outcome": outcome, "elapsedMs": elapsed}],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--consume", nargs=2, metavar=("RAW", "EXIT_CODE"))
+    mode.add_argument("--ensure-report", action="store_true")
+    args = parser.parse_args()
+    if args.ensure_report:
+        if not DESTINATION.exists():
+            write(DESTINATION, report("unobserved", None, False))
+        return
+    raw, status = args.consume
+    with Path(raw).open(encoding="utf-8") as stream:
+        value, results, reasons = summarize(stream, int(status))
+    write(DESTINATION, value)
+    for case in CASES:
+        print(case, "PASS" if results[case, "pass"] == 1 else "FAILED OR NOT REACHED")
+    for reason in sorted(reasons):
+        print(reason)
+    if not value["fixturePassed"]:
+        raise SystemExit("Hosted NetBird emergency relay proof failed")
+    if value["p95Ms"] is None:
+        raise SystemExit("Hosted NetBird emergency timing receipt missing or invalid")
+    print("Hosted Linux emergency overlay timing:", value["p95Ms"], "ms")
+
+
+if __name__ == "__main__":
+    main()
