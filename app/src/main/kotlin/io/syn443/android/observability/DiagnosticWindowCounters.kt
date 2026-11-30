@@ -28,7 +28,7 @@ internal class DiagnosticWindowCounters(private val elapsed: () -> Long) {
 
         companion object {
             fun decode(source: JSONObject): Snapshot {
-                require(source.keySet() == Category.entries.mapTo(mutableSetOf()) { it.wire })
+                require(source.keys().asSequence().toSet() == Category.entries.mapTo(mutableSetOf()) { it.wire })
                 val items = Category.entries.map {
                     val count = source.get(it.wire)
                     require(count is Int && count in 0..MAX_EVENTS)
