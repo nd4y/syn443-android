@@ -19,6 +19,19 @@ from policy_fixture import OPENSSL, Publisher, b64
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':')).encode()
 def digest(value):return b64(hashlib.sha256(value).digest())
 def decode(value):return base64.urlsafe_b64decode(value+'='*(-len(value)%4))
+
+DIAGNOSTIC_COUNTER_PATH = '/v1/device/diagnostic-window/counters'
+DIAGNOSTIC_COUNTER_KEYS = ('lifecycle', 'recovery', 'network', 'dns', 'transport', 'engine', 'engine_failure')
+
+
+def diagnostic_json(raw):
+    def unique(pairs):
+        value = dict(pairs)
+        assert len(value) == len(pairs)
+        return value
+    return json.loads(raw, object_pairs_hook=unique)
+
+
 def integer(value):
     raw=value.lstrip(b'\0') or b'\0'
     if raw[0]&128:raw=b'\0'+raw
@@ -94,6 +107,13 @@ class Fixture:
         self.telemetry_enabled=False
         self.telemetry_receipts=[]
         self.telemetry_requests=0
+        self.diagnostic_enabled = False
+        self.diagnostic_plain_pulls = 0
+        self.diagnostic_offers = 0
+        self.diagnostic_uploads = 0
+        self.diagnostic_grant = None
+        self.diagnostic_receipt = None
+        self.diagnostic_counters = None
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
     def close(self):
         self.server.shutdown();self.server.server_close();self.thread.join(timeout=3);self.publisher.close()
@@ -126,7 +146,10 @@ class Fixture:
         return thumb,claims
     def request(self,method,path,headers,body):
         parsed=urlsplit(path);oidc='/realms/test/protocol/openid-connect'
+        diagnostic_opt_in = headers.get_all('X-SYN443-Accept-Diagnostic-Window', []) if self.diagnostic_enabled else []
         if parsed.path=='/v1/device/telemetry':self.telemetry_requests+=1
+        if parsed.path==DIAGNOSTIC_COUNTER_PATH:
+            self.diagnostic_uploads += 1
         if method=='GET' and parsed.path.endswith('/.well-known/openid-configuration'):
             return 200,{'issuer':self.issuer,'authorization_endpoint':self.origin+oidc+'/auth',
                 'token_endpoint':self.origin+oidc+'/token','jwks_uri':self.origin+oidc+'/certs',
@@ -166,6 +189,8 @@ class Fixture:
                 accessUntilMs=int(time.time()*1000)+590000,generation=session['generation']+1,nonce=secrets.token_urlsafe(32))
             return 200,session,{}
         assert token==session['accessToken']
+        if parsed.path==DIAGNOSTIC_COUNTER_PATH:
+            return self.receive_diagnostic_counters(method,path,headers,body,thumb,session)
         if parsed.path=='/v1/device/capabilities':
             assert session['accessUntilMs']>int(time.time()*1000)
             return 200,self.capability_heads[thumb].respond(method,body),{}
@@ -212,7 +237,8 @@ class Fixture:
             self.publisher.device=session['deviceId']
             self.envelopes[key]=self.publisher.sign(self.config,revision=self.revision,key_thumbprint=thumb,ttl=self.policy_ttl_seconds,
                 degraded=getattr(self,'allow_degraded',False),checks=getattr(self,'policy_checks',None),
-                extra_capabilities=getattr(self,'extra_capabilities',()), decision_program=getattr(self,'decision_program',None))
+                extra_capabilities=getattr(self,'extra_capabilities',()), decision_program=getattr(self,'decision_program',None),
+                refresh_delay_seconds=240 if self.diagnostic_enabled else 10)
         headers={'Content-Type':'application/jose'}
         if self.telemetry_enabled:headers['X-Syn443-Telemetry']='1'
         envelope = self.envelopes[key]
@@ -220,7 +246,54 @@ class Fixture:
         if example is not None:
             envelope = example
             self.example_deliveries[example] = self.example_deliveries.get(example, 0) + 1
+        if self.diagnostic_enabled:
+            if not diagnostic_opt_in:
+                self.diagnostic_plain_pulls += 1
+            elif diagnostic_opt_in == ['1']:
+                assert not example and not parsed.query
+                headers['X-SYN443-Diagnostic-Window'] = self.issue_diagnostic_offer(envelope,session,thumb)
         return 200,envelope,headers
+
+    def issue_diagnostic_offer(self, envelope, session, thumb):
+        now = int(time.time())*1000
+        assigned = json.loads(decode(envelope.split('.')[1]))
+        assert assigned['schemaVersion']==2 and assigned['operation']=='configure'
+        assert assigned['targetDevice']==session['deviceId'] and assigned['keyThumbprint']==thumb
+        assert session['accessUntilMs'] > now
+        until = min(now + 180_000, session['accessUntilMs'], assigned['offlineUntilMs'])
+        assert until > now + 15_000
+        assert self.diagnostic_grant is None
+        window = dict(
+            schemaVersion=1, audience='syn443-diagnostic-window', scope='technical-counters.v1',
+            windowId=secrets.token_urlsafe(32), targetDevice=session['deviceId'], keyThumbprint=thumb,
+            securityEpoch=assigned['securityEpoch'], revocationFloor=assigned['revocationFloor'],
+            policyContentHash=assigned['contentHash'], requestedAtMs=now-3000, issuedAtMs=now-2000,
+            expiresAtMs=until,
+        )
+        self.diagnostic_grant = (window, self.revision, session['generation'])
+        self.diagnostic_offers += 1
+        return self.publisher.signed_document({'alg':'ES256','kid':'test-root','typ':'syn443-diagnostic-window+jws'},window)
+
+    def receive_diagnostic_counters(self, method, path, headers, body, thumb, session):
+        assert self.diagnostic_enabled and self.diagnostic_grant is not None
+        assert method == 'POST' and path == DIAGNOSTIC_COUNTER_PATH and 0 < len(body) <= 1024
+        assert headers.get_all('Content-Type') == ['application/json'] and 'Origin' not in headers
+        window, revision, session_generation = self.diagnostic_grant
+        assert thumb == window['keyThumbprint'] and session['deviceId'] == window['targetDevice']
+        assert self.revision == revision and session['generation'] == session_generation
+        assert int(time.time()*1000) < min(window['expiresAtMs'],session['accessUntilMs'])
+        value = diagnostic_json(body)
+        assert set(value) == {'windowId','counters'} and value['windowId'] == window['windowId']
+        counts = value['counters']
+        assert set(counts) == set(DIAGNOSTIC_COUNTER_KEYS)
+        assert all(type(count) is int and 0 <= count <= 4096 for count in counts.values())
+        assert sum(counts.values()) <= 4096
+        receipt = {'windowId':window['windowId'],'bodyHash':digest(body)}
+        if self.diagnostic_receipt is not None and self.diagnostic_receipt != receipt:
+            return 409,{'code':'idempotency_conflict'},{}
+        self.diagnostic_counters = counts
+        self.diagnostic_receipt = receipt
+        return 200,receipt,{}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
