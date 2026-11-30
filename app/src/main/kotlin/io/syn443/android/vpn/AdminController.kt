@@ -433,7 +433,8 @@ internal class AdminController private constructor(private val context:Applicati
     /** Same single controller worker and consume-once mailbox as administrative
      * reads. Binder never opens an editor, parses JSON or performs Keystore I/O. */
     fun editorStart(id:String,expectedGeneration:Long,command:AdminEditorCoordinator.Command):Boolean =
-        editorOperationStart(id,expectedGeneration,command.kind !in setOf(AdminEditorCoordinator.Kind.SAVE_LOCAL,AdminEditorCoordinator.Kind.CLOSE),
+        editorOperationStart(id,expectedGeneration,command.kind !in setOf(AdminEditorCoordinator.Kind.OPEN,
+            AdminEditorCoordinator.Kind.SAVE_LOCAL,AdminEditorCoordinator.Kind.CLOSE),
             if(command.kind==AdminEditorCoordinator.Kind.PUBLISH)command.reviewDeadline else null) {coordinator,access->
             io.syn443.android.admin.AdminEditorWire.encode(coordinator.execute(command,access))
         }
@@ -479,9 +480,9 @@ internal class AdminController private constructor(private val context:Applicati
                     owned.protocol.layerOwnership(session)
                     return session
                 }
-                // Offline writes use the original account lease; network commands
-                // refresh before the coordinator can prepare a durable mutation.
-                checkedSession(refreshAccess)
+                // Local recovery checks the original session first. An explicit
+                // server recheck refreshes only when the coordinator sends a read.
+                checkedSession(refreshAccess && editorCoordinator?.localRecoveryOnly()!=true)
                 val access=object:AdminEditorCoordinator.Access {
                     override fun ownership()=owned.protocol.layerOwnership(checkedSession(false))
                     override fun check() {checkedSession(false)}

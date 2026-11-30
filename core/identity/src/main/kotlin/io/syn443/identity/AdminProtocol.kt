@@ -297,7 +297,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
         validateSession(current)
         AdminLayerOwnership(identity.editorServiceHash,
             Identity.hash((identity.metadata.issuer+"\u0000"+current.subject).toByteArray(Charsets.UTF_8)),
-            identity.metadata.apiOrigin,window,boot(),now,current.sessionUntilElapsedMs,identity.serviceBinding)
+            identity.metadata.apiOrigin,window,boot(),now,current.sessionUntilElapsedMs,identity.serviceBinding,current.family)
     }
     /** Compute once on the controller worker after a checked response. UI clocks
      * cannot renew the review ticket by reopening a dialog or receiving it late. */
