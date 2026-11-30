@@ -187,9 +187,9 @@ func (c *privatePathCatalogue) create(child context.Context, id, tag, previous s
 	if !ok {
 		return nil, errPrivatePath
 	}
-	dialer := wrapper.TakeDialerOptions()
-	dialer.Detour = previous
-	wrapper.ReplaceDialerOptions(dialer)
+	dialerOptions := wrapper.TakeDialerOptions()
+	dialerOptions.Detour = previous
+	wrapper.ReplaceDialerOptions(dialerOptions)
 	registry := service.FromContext[adapter.OutboundRegistry](child)
 	if registry == nil || child.Err() != nil || c.ctx.Err() != nil {
 		return nil, errPrivatePath
