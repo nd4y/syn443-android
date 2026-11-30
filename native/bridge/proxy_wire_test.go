@@ -32,6 +32,7 @@ import (
 	"github.com/sagernet/sing-box/protocol/vless"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
+	netbird "io.syn443/engine-netbird"
 )
 
 // Real proxy client modules, real loopback handshakes and payloads. No TUN or
@@ -54,6 +55,7 @@ func wireNetworkBox(t *testing.T, listeners, nodes []map[string]any, network map
 	proxyssh.RegisterOutbound(registry)
 	group.RegisterSelector(registry)
 	group.RegisterURLTest(registry)
+	netbird.RegisterOutbound(registry)
 	ir := inbound.NewRegistry()
 	vless.RegisterInbound(ir)
 	dr := dns.NewTransportRegistry()
