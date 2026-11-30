@@ -57,6 +57,7 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 	switch role {
 	case "prepare":
 		requireHostedNetBirdIsolation(t)
+		t.Run("owned_direct_candidates", verifyDirectFixtureCandidates)
 		prepareDirectFixture(t, ctx)
 	case "server":
 		requireDirectAddresses(t, directControlIPA, "198.51.100.2")
@@ -261,7 +262,7 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	var original directIdentity
 	var nextObservation time.Time
 	p2pStage := directProofStages(t, "p2p")
-	waitDirect(t, ctx, "receiver did not see a host ICE handshake and P2P payload", func() bool {
+	waitDirect(t, ctx, "receiver did not see P2P on the owned bridge with a handshake and payload", func() bool {
 		if now := time.Now(); now.After(nextObservation) {
 			nextObservation = now.Add(2 * time.Second)
 			observeDirectReceiver(t, client)
@@ -436,13 +437,12 @@ func directReceiverProof(client *embed.Client, side directSide, relayed bool, st
 		stage("remote-candidate-" + directCandidateKind(peer.RemoteIceCandidateType))
 		stage("local-endpoint-" + directEndpointKind(local, localErr))
 		stage("remote-endpoint-" + directEndpointKind(remote, remoteErr))
-		if localErr != nil || remoteErr != nil || peer.LocalIceCandidateType != "host" || peer.RemoteIceCandidateType != "host" ||
-			local.Port() == 0 || remote.Port() == 0 ||
+		if localErr != nil || remoteErr != nil ||
 			!directFixtureSubnet.Contains(local.Addr()) || !directFixtureSubnet.Contains(remote.Addr()) {
 			return directIdentity{}, false
 		}
 		stage("shared-bridge-endpoints")
-		if local.Addr() != netip.MustParseAddr(side.directIP) || remote.Addr() != netip.MustParseAddr(side.peerDirectIP) {
+		if !ownedDirectCandidates(side, peer.LocalIceCandidateType, peer.RemoteIceCandidateType, local, remote) {
 			return directIdentity{}, false
 		}
 	}
@@ -453,6 +453,36 @@ func directReceiverProof(client *embed.Client, side directSide, relayed bool, st
 	}
 	stage("identity-valid")
 	return id, true
+}
+
+func ownedDirectCandidates(side directSide, localType, remoteType string, local, remote netip.AddrPort) bool {
+	// An authenticated ICE check may arrive before signaling delivers the
+	// candidate. ICE then records the actual sender as peer-reflexive.
+	return localType == "host" && (remoteType == "host" || remoteType == "prflx") &&
+		local.Port() != 0 && remote.Port() != 0 &&
+		local.Addr() == netip.MustParseAddr(side.directIP) && remote.Addr() == netip.MustParseAddr(side.peerDirectIP)
+}
+
+func verifyDirectFixtureCandidates(t *testing.T) {
+	local := netip.MustParseAddrPort("203.0.113.3:32701")
+	for _, test := range []struct {
+		name, localType, remoteType, remote string
+		want                                bool
+	}{
+		{"host", "host", "host", "203.0.113.2:32702", true},
+		{"authenticated peer-reflexive", "host", "prflx", "203.0.113.2:32702", true},
+		{"server-reflexive", "host", "srflx", "203.0.113.2:32702", false},
+		{"relay", "host", "relay", "203.0.113.2:32702", false},
+		{"unexpected local type", "prflx", "host", "203.0.113.2:32702", false},
+		{"other shared bridge endpoint", "host", "prflx", "203.0.113.4:32702", false},
+		{"control bridge", "host", "prflx", "192.0.2.3:32702", false},
+		{"mapped IPv4", "host", "prflx", "[::ffff:203.0.113.2]:32702", false},
+		{"zero port", "host", "prflx", "203.0.113.2:0", false},
+	} {
+		if got := ownedDirectCandidates(directB, test.localType, test.remoteType, local, netip.MustParseAddrPort(test.remote)); got != test.want {
+			t.Errorf("wrong acceptance for %s", test.name)
+		}
+	}
 }
 
 func directEndpointKind(endpoint netip.AddrPort, parseErr error) string {
