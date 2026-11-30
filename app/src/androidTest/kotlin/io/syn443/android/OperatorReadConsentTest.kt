@@ -37,6 +37,7 @@ class OperatorReadConsentTest {
         try {
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
+            assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
             assertTrue(shell("operator-read-access", privateUri, "grant").contains("ok=false"))
             assertTrue(shell("logs").contains("local_consent_required"))
             assertTrue(shell("overlay-status", argument = "netbird").contains("local_consent_required"))
@@ -53,6 +54,12 @@ class OperatorReadConsentTest {
             assertTrue(shell("capabilities").contains("routes-status"))
             assertTrue(shell("routes-status").contains("\"routes\""))
             assertTrue(shell("routes-status", argument = "unexpected").contains("ok=false"))
+            assertTrue(shell("capabilities").contains("routes-cooldown-status"))
+            val cooldown = shell("routes-cooldown-status")
+            assertTrue(cooldown.contains("ok=true") && cooldown.contains("\"availability\""))
+            assertFalse(listOf("configRevision", "checkContext", "target", "receipt").any { cooldown.contains(it) })
+            assertTrue(shell("routes-cooldown-status", argument = "unexpected").contains("ok=false"))
+            assertTrue(shell("routes-cooldown-status", privateUri).contains("ok=false"))
             val status = shell("status")
             assertTrue(status.contains("ok=true") && status.contains("\"phase\""))
             assertFalse(status.contains("configRevision") || status.contains("targetDevice"))
@@ -65,6 +72,7 @@ class OperatorReadConsentTest {
             ui.waitUntil(10000) { ui.onAllNodesWithText("Разрешить на 15 минут").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
+            assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
         } finally { local("revoke") }
     }
 

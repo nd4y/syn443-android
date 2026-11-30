@@ -135,6 +135,14 @@ resumed screen start the ordinary VPN flow after Android is unlocked. Stop, a ne
 reauthentication, a policy denial or expiry retires the request. A staged
 candidate follows the existing activation path.
 
+While Android listens to the Quick Settings tile, the tile refreshes its local
+controller status and keeps the button state tied to the saved intent. It
+shows connection and recovery transitions even while the panel stays open.
+The tile uses one asynchronous status read at a time, starts with a short
+refresh interval during transitions, and slows down during longer waits or
+settled states. When Android stops listening, pending reads cannot update the
+tile. A tap checks the current status separately before issuing a command.
+
 The Android permission result applies to the accepted VPN intent generation.
 A foreground start rejected by Android shows an explicit retry action. Before
 creating an initial TUN for the renewed request, the service verifies the
@@ -311,6 +319,8 @@ and passes a synthetic policy from the Go publisher to the Kotlin verifier.
 In an active VPN, the route diagnostic screen offers a check on each supported row. The equivalent ADB command is `routes-check --route route-2`. The action applies to the displayed configuration, VPN session and physical network. If these change, refresh the list and select the route again.
 
 For a managed adaptive route the scheduler queues the selected group. Repeated requests before the next eligible check coalesce. Other groups keep their deadlines and the usual capacity, cooldown and energy limits still apply. The button confirms submission. A route's status changes when the engine supplies measurement evidence. Retrieving cooldown details does not change the scheduler's clock.
+
+`syn443ctl --local-read routes-cooldown-status` reads the fixed selector's cooldown through the existing temporary diagnostics grant. The device advertises this as a separate optional operation. Each row contains the route ordinal, closed cooldown state and milliseconds remaining. A fresh completed failure observed on that same route may add its age and a closed cause code. These fields describe the observation and do not attribute the cooldown to that observation. The response becomes unavailable when the live VPN, exact assignment or validated Wi-Fi scope cannot be confirmed. The existing `routes-status` schema is unchanged.
 
 ## Measuring proxy recovery in Actions
 

@@ -32,7 +32,8 @@ def press(label):
 
 
 def denied(client):
-    for method, arg in (("status", None), ("overlay-status", "netbird"), ("routes-status", None), ("auth-status", None), ("config-render", None)):
+    for method, arg in (("status", None), ("overlay-status", "netbird"), ("routes-status", None),
+                        ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None)):
         try:
             client.call(method, arg)
         except ControlError as err:
@@ -113,7 +114,8 @@ def run():
             status = await_grant(client, True)
             capabilities = client.call("capabilities")
             assert capabilities["operations"] == ["capabilities", "status", "logs"]
-            assert capabilities["optionalOperations"] == ["overlay-status", "routes-status", "auth-status", "config-render"]
+            assert capabilities["optionalOperations"] == ["overlay-status", "routes-status", "auth-status",
+                                                           "config-render", "routes-cooldown-status"]
             netbird = client.call("overlay-status", "netbird")
             assert set(netbird) == {"schemaVersion", "provider", "implementation", "configured", "control", "controlTransport"}
             assert netbird["control"] == netbird["controlTransport"] == "unknown"
@@ -134,6 +136,10 @@ def run():
             route_health = client.call("routes-status")
             assert json.loads(subprocess.check_output(route_command, timeout=20))["result"] == route_health
             assert all(row["state"] == "off" for row in route_health["routes"])
+            cooldown_command = command[:command.index("overlay-status")] + ["routes-cooldown-status"]
+            empty_cooldown = {"schemaVersion": 1, "availability": "unavailable", "routes": []}
+            assert client.call("routes-cooldown-status") == empty_cooldown
+            assert json.loads(subprocess.check_output(cooldown_command, timeout=20))["result"] == empty_cooldown
             for reserved in ("tailscale", "zerotier"):
                 assert client.call("overlay-status", reserved) == {"schemaVersion":1,"provider":reserved,"implementation":"not_implemented"}
             assert (PACKAGE + ":engine").encode() not in adb("shell", "ps", "-A", "-o", "NAME").splitlines()
@@ -154,6 +160,7 @@ def run():
     print("ordinaryReleaseLocalOperatorGrantAndProcessRestart: passed", flush=True)
     print("ordinaryReleasePassiveOverlayWithoutNativeOwner: passed", flush=True)
     print("ordinaryReleasePassiveRouteHealthWithoutNativeOwner: passed", flush=True)
+    print("ordinaryReleasePassiveRouteCooldownWithoutNativeOwner: passed", flush=True)
     print("releaseAdbLoginStatusUsesConsentAndReturnsOnlyCurrentPublicFields: passed", flush=True)
     print("releaseAdbConsentDeniesForeignUidOnBothProviders: passed", flush=True)
     print("releaseConfigRenderRequiresConsentAndReportsUnavailableWithoutEngine: passed", flush=True)

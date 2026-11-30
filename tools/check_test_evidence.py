@@ -41,6 +41,26 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+DIAGNOSTIC_WINDOW_REQUIRED = {
+    "policy": [("io.syn443.policy.PolicyTest", "signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock")],
+    "identity": [
+        ("io.syn443.identity.AuthProtocolTest", "diagnosticWindowPullIsExplicitAndRequiresTheAuthenticatedCurrentPolicy"),
+        ("io.syn443.identity.BoundedHttpTest", "diagnosticUploadChecksConsentAgainBeforeItWritesAnyCounterBytes"),
+    ],
+    "emulator": [
+        ("io.syn443.android.DiagnosticWindowPanelTest", "diagnosticWindowReviewRequiresExplicitCheckConsentAndRevocation"),
+        ("io.syn443.android.DiagnosticWindowPanelTest", "leavingDiagnosticsRevokesTheOfferWithoutAcceptingOrRestartingOnReturn"),
+        ("io.syn443.android.DiagnosticWindowPanelTest", "frozenPreviewRequiresSeparateExplicitSendAndShowsConfirmedReceipt"),
+        ("io.syn443.android.DiagnosticWindowPanelTest", "foregroundLossClosesTheSendFenceAndNotifiesTheControllerWithoutPolling"),
+        ("io.syn443.android.LoginControllerTest", "diagnosticWindowOwnerDeathFencesOldRequestsAndAdmitsANewOwner"),
+        ("io.syn443.android.DiagnosticWindowCountersTest", "acceptanceCountsOnlyNewTypedLifecycleAndEngineEvents"),
+        ("io.syn443.android.DiagnosticWindowCountersTest", "exactOwnerRetirementAndLeaseBoundaryDropCountersBeforeDisplay"),
+        ("io.syn443.android.DiagnosticWindowCountersTest", "counterLimitSaturatesWithoutMutatingEarlierViewOrAcceptingUnknownFields"),
+        ("io.syn443.android.LoginJournalTest", "diagnosticCounterFenceStopsAtAssignmentRewriteAndAccountRetirement"),
+    ],
+}
+if mode in DIAGNOSTIC_WINDOW_REQUIRED:
+    assert set(DIAGNOSTIC_WINDOW_REQUIRED[mode]) <= set(identities), "Missing signed diagnostic window review outcomes"
 if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
@@ -174,7 +194,11 @@ if mode=="emulator":
         ("io.syn443.android.VpnPrimaryActionTest", "startRequiresKnownReadyStateAndStopDoesNotRequireReadiness"),
         ("io.syn443.android.VpnPrimaryActionTest", "statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileDistinguishesPortalLoginAndUnknownIntentWithoutACommandGuess"),
+        ("io.syn443.android.VpnPrimaryActionTest", "tileRefreshTracksLiveVpnWithoutReopeningQuickSettings"),
+        ("io.syn443.android.VpnPrimaryActionTest", "tileRefreshDropsLateReadsAcrossActionsAndListenerLifetimes"),
+        ("io.syn443.android.VpnPrimaryActionTest", "tileRefreshRetriesUnappliedDisplayWhenAndroidTileAppears"),
         ("io.syn443.android.VpnPrimaryActionTest", "diagnosticsHideCachedResultsAndActionsUntilTheControllerRecovers"),
+        ("io.syn443.android.VpnPrimaryActionTest", "diagnosticsDistinguishRollbackPermissionFromPanelReachabilityAndKeepFailuresVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "statusAcceptsOnlyTypedCurrentGenerationsOrExplicitLockedBoot"),
     } <= {(c.get("classname"),c.get("name")) for c in cases}, "Required VPN home UI cases missing"
     assert {("io.syn443.android.RouteSnapshotTest",name) for name in {
@@ -484,6 +508,8 @@ if mode=="emulator":
     required |= {"managedOverlayWithoutItsCredentialNamespaceCannotBecomeARuntimeCandidate", "assignedRuntimeViewIsWorkerPreparedAndCannotOutliveLogout"}
     required |= {"assignedActivationPersistsBeforeUseAndCommitsAcrossControllerRestart",
         "assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
+        "preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly",
+        "preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial",
         "assignedInterruptedActivationIsPoisonedBeforeRecoveryCanPublishIt",
         "assignedAbortAndLogoutFenceAcceptedButNotYetQueuedTransitions"}
     required |= {"assignedTransportOutageRetainsLeaseButConfirmedDenialWithdrawsIt",
@@ -494,6 +520,7 @@ if mode=="emulator":
         "enrolledLogoutRetiresFrozenNativeBeforeAcknowledging", "enrolledRejectedUpdatesRetainAuthorizedTunnel",
         "enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun", "enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath",
         "enrolledManagementOutageRetainsTunnelThroughControllerDeath",
+        "enrolledDiagnosticWindowSendsFrozenCountersOnce",
         "pendingPollFencesStaleGenerationAndCannotReviveLogout",
         "enrolledPendingAssignmentRetriesWhileVisible"}
     required |= {"encryptedRuntimeRetrySurvivesRestartAndConsentWithdrawalRetainsOnlyItsCursor",
@@ -1085,7 +1112,9 @@ if mode == "jvm":
 PATH_CONTINUITY_REQUIRED = {'jvm': [('io.syn443.decision.RouteHealthContinuityTest', 'samePathForkRetainsOnlyNegativeEntriesAndOriginalDeadlines'),
          ('io.syn443.decision.RouteHealthContinuityTest', 'repeatedForksRetainHalfOpenDebtAndRejectOldContextResults'),
          ('io.syn443.decision.RouteHealthContinuityTest',
-          'invalidForkContextClockAndCapacityCannotCreateFreshEvidence')],
+          'invalidForkContextClockAndCapacityCannotCreateFreshEvidence'),
+         ('io.syn443.decision.RouteHealthContinuityTest', 'nonadvancingNetworkEpochCannotResetAttemptOwnership'),
+         ('io.syn443.decision.RouteHealthContinuityTest', 'carriedEarlyTrialKeepsItsDeadlineWithoutClaimingASample')],
  'emulator': [('io.syn443.android.AdaptivePathContinuityTest',
                'metadataChangesRetainOpaqueTokenButLossPathAndTransportRotateIt'),
               ('io.syn443.android.AdaptivePathContinuityTest',
@@ -1101,7 +1130,7 @@ PATH_CONTINUITY_REQUIRED = {'jvm': [('io.syn443.decision.RouteHealthContinuityTe
               ('io.syn443.android.AdaptivePathContinuityTest', 'activationRequiresANewProbeWhenAnEarlierSelectionArrivesLate')]}
 if mode in PATH_CONTINUITY_REQUIRED:
     required = set(PATH_CONTINUITY_REQUIRED[mode])
-    assert len(required) == len(PATH_CONTINUITY_REQUIRED[mode]) == (3 if mode == "jvm" else 9), "Duplicate negative path continuity requirement"
+    assert len(required) == len(PATH_CONTINUITY_REQUIRED[mode]) == (5 if mode == "jvm" else 9), "Duplicate negative path continuity requirement"
     assert required <= set(identities), "Missing exact compatible negative path continuity outcomes"
     for classname in {classname for classname, _ in required}:
         folder = "core/decision/src/test/kotlin/io/syn443/decision" if mode == "jvm" else "app/src/androidTest/kotlin/io/syn443/android"

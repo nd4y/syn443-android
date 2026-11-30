@@ -15,7 +15,9 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestName
 import java.io.IOException
 import java.io.FileInputStream
 import java.net.InetAddress
@@ -35,6 +37,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Hermetic real TUN -> Go TCP/IP stack -> HTTP CONNECT proxy -> synthetic HTTP response. */
 class VpnLifecycleTest {
+    @get:Rule val testName = TestName()
+
     @Test fun intentSentinelIsNonWakeupAndCancelledByStop() {
         connect()
         val alarm = shell("dumpsys alarm").toString(Charsets.UTF_8)
@@ -133,41 +137,75 @@ class VpnLifecycleTest {
             connectivity.getNetworkCapabilities(it)?.let { caps ->
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
                     !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                    (!requireValidated || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    (!requireValidated || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             } == true
         }
     }
 
-    private fun restoreFixtureWiFi() {
+    private fun prepareFixtureWiFi() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        if (wifiPresent(requireValidated = true)) return
+        val started = android.os.SystemClock.elapsedRealtime()
+        enableFixtureWiFi()
+        // Prepare only the next independent test. An outage scenario must
+        // observe Android's own reassociation without this fallback.
+        if (Build.VERSION.SDK_INT >= 30 && !waitUntil(started + 12_000) { wifiPresent() }) {
+            shell("cmd wifi connect-network AndroidWifi open")
+        }
+        if (!waitUntil(started + 35_000) { wifiPresent(requireValidated = true) }) {
+            failDeadline("unavailable_before_test")
+        }
+    }
+
+    private fun enableFixtureWiFi() {
         shell("svc wifi enable")
-        if (Build.VERSION.SDK_INT < 30) return
-        // The fixture owns the stock open AP and is always in airplane mode.
-        // Reassociate only if the OS did not bring the known network back.
-        val deadline = android.os.SystemClock.elapsedRealtime() + 12_000
-        while (!wifiPresent() && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(250)
-        if (!wifiPresent()) shell("cmd wifi connect-network AndroidWifi open")
+    }
+
+    private fun awaitFixtureRecovery(predicate: () -> Boolean) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 60_000
+        if (!waitUntil(deadline) { wifiPresent(requireValidated = true) && predicate() }) {
+            val fixtureStage = if (wifiPresent(requireValidated = true)) null else "unavailable_after_enable"
+            failDeadline(fixtureStage)
+        }
     }
 
     private fun await(timeout: Long = 35_000, predicate: () -> Boolean) {
-        val end = android.os.SystemClock.elapsedRealtime() + timeout
-        while (android.os.SystemClock.elapsedRealtime() < end) {
+        if (!waitUntil(android.os.SystemClock.elapsedRealtime() + timeout, predicate)) failDeadline()
+    }
+
+    private fun waitUntil(deadline: Long, predicate: () -> Boolean): Boolean {
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
             fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure",it) }
-            if (predicate()) return
+            if (predicate()) return true
             Thread.sleep(200)
         }
+        return false
+    }
+
+    private fun failDeadline(fixtureWifiStage: String? = null) {
         val s = status()
         val wifi = runCatching { wifiPresent() }.getOrNull()?.toString() ?: "unknown"
+        val fixture = fixtureWifiStage?.let { ", fixtureWifi=$it" }.orEmpty()
         fail("VPN lifecycle deadline exceeded: phase=${s.optString("phase")}, reason=${s.optString("reason")}, " +
             "wifi=$wifi, desiredOn=${s.optBoolean("desiredOn")}, resumeRequired=${s.optBoolean("resumeRequired")}, " +
-            "attempt=${s.optInt("attempt")}, heavyCount=${s.optJSONArray("heavyWallMs")?.length()}, native=${pid()}, tunnels=${tunnels.get()}")
+            "attempt=${s.optInt("attempt")}, heavyCount=${s.optJSONArray("heavyWallMs")?.length()}, native=${pid()}, tunnels=${tunnels.get()}$fixture")
     }
     @Before fun setup() {
-        val emulator = Build.HARDWARE in setOf("ranchu", "goldfish") || Build.FINGERPRINT.startsWith("generic")
+        val emulator = Build.HARDWARE in setOf("ranchu", "goldfish")
         require(emulator) { "Hermetic tests may overwrite synthetic config; physical acceptance uses a separate operator driver" }
         scenario = ActivityScenario.launch(MainActivity::class.java)
         assertNull("Emulator harness must grant VPN permission before instrumentation starts", VpnService.prepare(context))
         call("disconnect")
         await { stoppedForFixture() }
+        if (testName.methodName !in setOf(
+                "externalConnectExtraCannotTurnVpnOn",
+                "duplicateEngineFieldsCannotReplaceConfiguration",
+                "idleFaultClientClosesWithoutFalseHealthOrEscapingItsWorker",
+                "debugShellReadsUnavailableModeAndCannotSelectAStaleNetwork",
+            )) prepareFixtureWiFi()
         // Each scenario starts with an independent synthetic budget. No reset
         // occurs inside a scenario; real-device and release calls are rejected.
         call("test-reset")
@@ -437,9 +475,9 @@ class VpnLifecycleTest {
             Thread.sleep(2_000)
             assertEquals("NoNetwork", status().optString("phase"))
         } finally {
-            restoreFixtureWiFi()
+            enableFixtureWiFi()
         }
-        await(60_000) { status().optString("phase") == "Online" }
+        awaitFixtureRecovery { status().optString("phase") == "Online" }
         assertEquals(old, pid())
         assertTrue(status().optLong("networkEpoch") > epoch)
     }
@@ -467,10 +505,13 @@ class VpnLifecycleTest {
             assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
             assertEquals(0, tunnels.get())
         } finally {
-            call("test-native-start", "release")
-            restoreFixtureWiFi()
+            try {
+                call("test-native-start", "release")
+            } finally {
+                enableFixtureWiFi()
+            }
         }
-        await(60_000) { status().optString("phase") == "Online" }
+        awaitFixtureRecovery { status().optString("phase") == "Online" }
         assertTrue(tunnels.get() > 0)
     }
 
@@ -514,10 +555,14 @@ class VpnLifecycleTest {
                     assertEquals(waiting.getLong("networkEpoch"), status().getLong("networkEpoch"))
                 }
             } finally {
-                call("test-native-start", "release")
-                if (duringBind) restoreFixtureWiFi()
+                try {
+                    call("test-native-start", "release")
+                } finally {
+                    if (duringBind) enableFixtureWiFi()
+                }
             }
-            await(60_000) { status().optString("phase") == "Online" }
+            if (duringBind) awaitFixtureRecovery { status().optString("phase") == "Online" }
+            else await(60_000) { status().optString("phase") == "Online" }
             assertTrue(tunnels.get() > requestCount)
             call("disconnect")
             await { stoppedForFixture() }
@@ -564,13 +609,13 @@ class VpnLifecycleTest {
             shell("svc wifi disable")
             await { status().optString("phase") == "NoNetwork" }
         } finally {
-            restoreFixtureWiFi()
+            enableFixtureWiFi()
         }
-        await(60_000) {
+        awaitFixtureRecovery {
             val current = status()
             val selectedEpoch = current.optLong("networkEpoch")
             selectedEpoch > previousEpoch && current.optLong("testReadyNetworkBlockedEpoch", -1) == selectedEpoch &&
-                current.optString("phase") == "Recovering" && wifiPresent(requireValidated = true)
+                current.optString("phase") == "Recovering"
         }
         return status()
     }

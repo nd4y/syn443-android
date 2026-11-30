@@ -124,6 +124,20 @@ in Actions. They do not by themselves establish actual managed-chain acceptance,
 unlimited search under changing network conditions, a common energy governor or
 a recovery reserve after routine checks consume the hourly budget.
 
+### Failure fence transfer
+
+When the live service has already proved an unchanged physical path and policy,
+the negative-history transfer also requires a strictly newer network epoch.
+It carries the original observation and deadlines, including an active
+half-open hold. The new owner cannot claim the previous trial's result, and
+the old hold still excludes another early retry. Verified readiness needs a
+new observation under the current owner.
+
+This transfer is process-local. Restart recovery requires an independently
+re-established physical-network identity and a checkpoint scoped to the
+authorized policy and monotonic clock. The existing storage for probe budgets
+does not provide that route-specific identity.
+
 ## Recovery capacity and passive symptoms
 
 The next candidate keeps the hard8/minute,128/hour and five-second start spacing.

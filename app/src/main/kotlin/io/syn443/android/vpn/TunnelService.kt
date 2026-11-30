@@ -327,6 +327,21 @@ class TunnelService : VpnService() {
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
 
+    internal fun routeCooldownRows(generation: Long, networkEpoch: Long): org.json.JSONArray? {
+        if (!ownsReadyEngine(generation) || epoch != networkEpoch) return null
+        val before = policies.read()
+        val scope = routeScope(before) ?: return null
+        val policy = managedFailoverPolicy(before) ?: return null
+        if (scope.intent != generation || scope.network != networkEpoch ||
+            Policy.RESERVE_PROBE_COOLDOWN !in policy.payload.requiredCapabilities) return null
+        val rows = RouteSnapshot.cooldownRows(scope) ?: return null
+        val after = policies.read()
+        return rows.takeIf {
+            ownsReadyEngine(generation) && routeScope(after) == scope && before.ticket == after.ticket &&
+                managedFailoverPolicy(after)?.envelope == policy.envelope
+        }
+    }
+
     @Volatile private var selectedLinkReport: PhysicalLinkReport? = null
     internal fun physicalLinkReport(generation: Long, networkEpoch: Long) =
         if (ownsReadyEngine(generation)) selectedLinkReport?.forStatus(networkEpoch)?.also { link ->
@@ -355,7 +370,7 @@ class TunnelService : VpnService() {
         var families: PhysicalLinkFamilies? = null
     }
     private val networkObservations = linkedMapOf<Network, NetworkObservation>()
-    private var probeContext: PhysicalProbeContext? = null // RAM only. Never log link properties.
+    @Volatile private var probeContext: PhysicalProbeContext? = null // RAM only. Never log link properties.
     private class UnderlayWait(
         val network: Network, val epoch: Long, val generation: Long, val fixture: Boolean
     ) {

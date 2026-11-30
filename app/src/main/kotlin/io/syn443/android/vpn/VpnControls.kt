@@ -385,10 +385,29 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
     if (reason.isNotEmpty()) Text("Диагностика: $reason")
     val policy = status.optJSONObject("policy")
     if (policy?.optBoolean("managed") == true) {
-        Text("Политика: ${policy.optString("phase")}", Modifier.testTag("policy-status"))
+        val policyPhase = policy.optString("phase")
+        val accountPolicy = policy.optString("source") == "account"
+        val policyReason = policy.optString("reason")
+        Text("Политика: $policyPhase", Modifier.testTag("policy-status"))
         Text("Желаемая: ${policy.optString("desiredRevision", "-")}; активная: ${policy.optString("activeRevision", "-")}; рабочая: ${policy.optString("lastKnownGoodRevision", "-")}")
-        if (policy.optString("reason").isNotEmpty()) Text("Политика: ${policy.optString("reason")}")
-        Button(enabled = status.optBoolean("desiredOn") || policy.optString("source") == "account",
+        if (accountPolicy && policyPhase == "prepared" && policy.has("rollbackLeaseConfirmed")) {
+            val rollback = if (policy.opt("rollbackLeaseConfirmed") == true) "Срок разрешения на возврат покрывает проверку при запуске сейчас"
+                else "Возможность возврата к рабочей политике не подтверждена"
+            Text(rollback, Modifier.testTag("policy-rollback-preflight"))
+            Text("Доступ к панели после изменения пока неизвестен", Modifier.testTag("policy-management-preflight"))
+        }
+        if (accountPolicy && policyPhase == "rolled_back") {
+            val failure = when (policyReason) {
+                "activation_deadline" -> "Истёк срок проверки политики"
+                "interrupted_activation" -> "Применение политики было прервано"
+                "candidate_expired_or_revoked" -> "Разрешение на новую политику истекло или было отозвано"
+                "required_route_failed" -> "Обязательный маршрут не прошёл проверку"
+                "native_activation_failed" -> "Движок не смог применить новую политику"
+                else -> "Новая политика не прошла проверку"
+            }
+            Text(failure, Modifier.testTag("policy-rollback-result"))
+        } else if (policyReason.isNotEmpty()) Text("Политика: $policyReason")
+        Button(enabled = status.optBoolean("desiredOn") || accountPolicy,
             onClick = { command("policy-refresh", null) }) { Text("Проверить обновление политики") }
     }
     status.optJSONObject("netbird")?.let { NetBirdControls(it, command) }

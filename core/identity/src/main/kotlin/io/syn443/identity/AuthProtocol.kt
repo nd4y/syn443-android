@@ -2,6 +2,8 @@ package io.syn443.identity
 
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
+import io.syn443.policy.Verified
+import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -45,9 +47,33 @@ class IssuerState internal constructor(internal val keys:Map<String,RSAPublicKey
 data class OverlayDeliveryReply(val envelope:String?,val consumed:Boolean,val time:TrustedTime) {
     override fun toString()="OverlayDeliveryReply([redacted])"
 }
+
+object DiagnosticCounterDelivery {
+    const val PATH = "/v1/device/diagnostic-window/counters"
+    const val MAX_BYTES = 1024
+    const val MAX_EVENTS = 4096
+    internal val categories = listOf("lifecycle", "recovery", "network", "dns", "transport", "engine", "engine_failure")
+
+    internal fun body(windowId: String, counters: Map<String, Int>): ByteArray {
+        require(windowId.matches(Regex("[A-Za-z0-9_-]{43}")))
+        require(counters.keys == categories.toSet())
+        require(counters.values.all { it in 0..MAX_EVENTS } && counters.values.sum() <= MAX_EVENTS)
+        return buildJsonObject {
+            put("windowId", windowId)
+            put("counters", buildJsonObject { for (name in categories) put(name, counters.getValue(name)) })
+        }.toString().toByteArray(Charsets.UTF_8).also { require(it.size <= MAX_BYTES) }
+    }
+
+    internal fun matchesReceipt(receipt: JsonObject, windowId: String, bodyHash: String): Boolean =
+        receipt.keys == setOf("windowId", "bodyHash") &&
+            receipt["windowId"] == JsonPrimitive(windowId) && receipt["bodyHash"] == JsonPrimitive(bodyHash)
+}
 data class PolicyReply(val envelope:String,val time:TrustedTime,val deviceSourceFetch:Boolean=false,val deviceSourceValidators:Boolean=false,
     val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null) {
     override fun toString()="PolicyReply([redacted])"
+}
+data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:TrustedTime) {
+    override fun toString()="DiagnosticWindowReply([redacted])"
 }
 
 /** Immutable request must be persisted before dispatch; retries retain the exact body and ID. */
@@ -176,16 +202,18 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class TelemetryUnavailable:Exception()
     private class RuntimeObservationUnavailable:Exception()
     private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
-        maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false):Delivered =
-        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope)
+        maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false,
+        acceptDiagnosticWindow:Boolean=false):Delivered =
+        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,acceptDiagnosticWindow)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
-        maxReply:Int, acceptMeasurementScope:Boolean=false):Delivered {
+        maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
             val sourceLimit=DeviceSubscription.resultLimit(path)
             val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
+                else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
             val start=elapsed();val proof=Identity.proof(key.publicKey,key::sign,method,url,floor.proofSecond(boot(),start),token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
@@ -193,6 +221,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             if(acceptMeasurementScope) {
                 check(path=="/v1/device/policy" && body==null)
                 headers["X-SYN443-Accept-Measurement-Scope"]="1"
+            }
+            if(acceptDiagnosticWindow) {
+                check(path=="/v1/device/policy" && body==null && !acceptMeasurementScope)
+                headers["X-SYN443-Accept-Diagnostic-Window"]="1"
             }
             val reply=request(scope,method,url,headers,body,maxReply)
             if(reply.status==401 && attempt==0 && json(reply)["code"]?.text()=="use_dpop_nonce") {
@@ -303,6 +335,25 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         }.getOrNull() else null
         PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope)
     }
+    /** This pull never returns a policy for staging or changes the device session. */
+    fun diagnosticWindow(current:SessionReply,active:Verified,scope:IdentityScope):DiagnosticWindowReply?=checked {
+        bound(current)
+        val device=current.session.deviceId
+        require(active.payload.targetDevice==device && active.payload.keyThumbprint==thumbprint)
+        val authorizedUntil=minOf(current.session.accessUntilMs,active.payload.offlineUntilMs)
+        require(current.time.window(boot(),elapsed()).upperMs<authorizedUntil)
+        val response=api("/v1/device/policy",null,current.session.accessToken,current.session.nonce,current.time,scope,
+            acceptDiagnosticWindow=true)
+        val raw=response.reply.single("x-syn443-diagnostic-window") ?: return@checked null
+        require(response.reply.single("content-type")=="application/jose")
+        val window=response.time.window(boot(),elapsed())
+        require(window.upperMs<authorizedUntil)
+        val delivered=Policy.verifyBound(Policy.utf8(response.reply.body),bootstrap.roots,device,thumbprint,window.upperMs)
+        val diagnostic=VerifiedDiagnosticWindow.verify(raw,active,bootstrap.roots)
+        require(diagnostic.matches(delivered))
+        require(diagnostic.current(window.lowerMs,window.upperMs))
+        DiagnosticWindowReply(diagnostic,response.time)
+    }
     fun controlPanelUntilElapsed(current:SessionReply,scope:IdentityScope):Long=checked {
         bound(current)
         require(bootstrap.controlPanelOrigin.isNotEmpty() && current.time.window(boot(),elapsed()).upperMs<current.session.accessUntilMs)
@@ -364,6 +415,25 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             receipt.keys==setOf("schemaVersion","eventIds") && receipt["schemaVersion"]==JsonPrimitive(1) &&
                 receipt["eventIds"]==JsonArray(batch.events.map {JsonPrimitive(it.id)})
         }finally {body.fill(0)}
+    }
+
+    fun uploadDiagnosticCounters(window: DiagnosticWindowReply, active: Verified, counters: Map<String, Int>,
+                                 current: SessionReply, scope: IdentityScope): Boolean = checked {
+        bound(current)
+        require(window.window.matches(active) && active.payload.targetDevice == current.session.deviceId &&
+            active.payload.keyThumbprint == thumbprint)
+        val deadline = minOf(current.session.accessUntilMs, active.payload.offlineUntilMs)
+        val before = window.time.window(boot(), elapsed())
+        require(before.upperMs < deadline && window.window.current(before.lowerMs, before.upperMs))
+        val body = DiagnosticCounterDelivery.body(window.window.id, counters)
+        try {
+            val hash = Identity.hash(body)
+            val receipt = apiBytes(DiagnosticCounterDelivery.PATH, body, current.session.accessToken,
+                current.session.nonce, window.time, scope, DiagnosticCounterDelivery.MAX_BYTES)
+            val now = receipt.time.window(boot(), elapsed())
+            require(now.upperMs < deadline && window.window.current(now.lowerMs, now.upperMs))
+            DiagnosticCounterDelivery.matchesReceipt(json(receipt.reply), window.window.id, hash)
+        } finally { body.fill(0) }
     }
     enum class RuntimeResult { ACKNOWLEDGED, UNSUPPORTED, CONFLICT, THROTTLED }
     fun reportRuntime(report:RuntimeObservation.Report,current:SessionReply,scope:IdentityScope):RuntimeResult=checked {

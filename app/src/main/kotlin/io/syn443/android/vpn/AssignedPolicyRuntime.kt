@@ -168,6 +168,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     }
     fun contains(login:LoginIntent,state:AssignmentState):Boolean = runCatching {current(login).state==state}.getOrDefault(false)
     fun read(login:LoginIntent):Prepared = current(login)
+    fun hasDiagnosticPermit(permit:AssignmentPermit):Boolean = value?.permit===permit
     fun lastWorkingPolicy(login:LoginIntent,expected:AssignmentState):Assignments.LastWorkingPolicy? = runCatching {
         val view=current(login)
         require(view.state==expected)
@@ -176,6 +177,28 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         require(window.upperMs < pair.offlineUntilMs)
         pair
     }.getOrNull()
+    /** Advisory only. Revision history and a staged candidate are not permits. */
+    fun rollbackLeaseCoversCandidate(login: LoginIntent): Boolean = runCatching {
+        val view = current(login)
+        val state = view.state
+        require(state.journal.phase == "prepared")
+        val candidate = checkNotNull(view.candidate)
+        require(candidate.envelope == state.journal.candidate && usable(candidate))
+        val now = elapsed()
+        val currentBoot = boot()
+        val time = checkNotNull(state.time)
+        require(time.isCurrent(currentBoot, now))
+        val deadline = Math.addExact(now, candidate.payload.activation.timeoutSeconds * 1000L)
+        require(deadline < view.candidateDeadline)
+        val permit = checkNotNull(view.permit)
+        val fallback = permit.authorized(login, state, currentBoot, deadline)
+        require(fallback.envelope == state.journal.lastGood)
+        // Managed overlays have independently changing credential authority.
+        require("overlay.credentials.v1" !in fallback.payload.requiredCapabilities)
+        val upper = time.window(currentBoot, deadline).upperMs
+        upper < minOf(candidate.payload.offlineUntilMs, fallback.payload.offlineUntilMs) && value === view
+    }.getOrDefault(false)
+
     fun allowed(login:LoginIntent,raw:String?):Verified? = runCatching {
         val view=current(login);require(raw!=null)
         val now=elapsed();val currentBoot=boot()

@@ -1429,7 +1429,9 @@
       "text": "Смена сети, IP family, спецификации, secret version или engine revision инвалидирует затронутую часть негативных знаний либо переводит её в recheck. Подтверждённый отказ в одной LTE сети не запрещает профиль на домашнем Wi-Fi. Сетевой fingerprint хранится локально и не требует IMEI, GPS или отправки SSID/BSSID.",
       "status": "partial",
       "evidence": [
-        "docs/route-frontier.md"
+        "docs/route-frontier.md",
+        "docs/managed-adaptive-runtime.md#failure-fence-transfer",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthContinuityTest.kt"
       ]
     },
     {
@@ -1468,10 +1470,13 @@
       "evidence": [
         "docs/route-lifecycle.md",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
-        "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt"
+        "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt",
+        "tools/test_syn443ctl.py"
       ],
-      "implementationScope": "The Android UI and ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The current failover selector exposes a read-only remaining cooldown.",
-      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, and administrator reset of local assessments."
+      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields.",
+      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe and local assessment reset, and hosted verification of the consented cooldown read."
     },
     {
       "id": "RLP-01",
@@ -1888,8 +1893,17 @@
     {
       "id": "TEL-08",
       "text": "Подробность не равна записи каждого пользовательского соединения. Допускаются счётчики по непрозрачному профилю/правилу и классу ошибки. Чтобы искать единичный баг, включается диагностическое окно с явным сроком, фильтром устройства и дополнительной очисткой.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/technical-telemetry.md#review-a-signed-diagnostics-request",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowPanelTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowCountersTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt"
+      ],
+      "implementationScope": "Source covers signed offer review, bounded local counts, separate preview and explicit one-shot transfer over validated unmetered Wi-Fi. The acknowledgment must bind the same window and request hash. The client has no background delivery or retry queue.",
+      "remainingScope": "Hosted execution, live device delivery and authorized support readback with operational abuse and retention checks remain open."
     },
     {
       "id": "TEL-09",
@@ -2127,7 +2141,13 @@
       "id": "EDIT-11",
       "text": "Неудачный локальный тест имеет deadline, сохраняет диагностику и возвращает последнюю рабочую разрешённую конфигурацию. Применение проверяется до критических сетевых изменений; путь доступа к серверу управления и возможность возврата показываются заранее. Автоматический restart не маскирует ошибку.",
       "status": "planned",
-      "evidence": []
+      "evidence": [
+        "docs/enrolled-vpn.md#rollback-permission-in-diagnostics",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt"
+      ],
+      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only.",
+      "remainingScope": "Local experiment authorization, path verification through the proposed configuration and end-to-end AC31 acceptance remain open. The source regression cases require GitHub Actions evidence."
     },
     {
       "id": "EDIT-12",

@@ -93,6 +93,46 @@ class AdbControlTest(unittest.TestCase):
                 if code == 0:
                     self.assertEqual(json.loads(out.getvalue())["result"], snapshot)
 
+    def test_consented_route_cooldown_is_discovered_and_accepts_only_ordinal_fresh_values(self):
+        caps = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE)}
+        current = dict(caps, optionalOperations=["routes-status", "routes-cooldown-status"])
+        row = {"position": 2, "state": "quarantined", "retryInMs": 36000,
+               "evidenceAgeMs": 20, "evidenceCause": "connection_refused"}
+        good = {"schemaVersion": 1, "availability": "current",
+                "routes": [row, {"position": 4, "state": "revalidate", "retryInMs": 0}]}
+        cases = [(current, good, 0), (current, dict(good, routes=[]), 0),
+                 (current, dict(good, availability="unavailable", routes=[]), 0),
+                 (current, dict(good, availability="unavailable"), 5), (caps, good, 4),
+                 (current, dict(good, routes=[row, row]), 5), (current, dict(good, routes=[row] * 65), 5),
+                 (current, dict(good, configRevision="private-test"), 5)]
+        bad_rows = [dict(row, position=True), dict(row, position=65), dict(row, state="working"),
+                    dict(row, retryInMs=0), dict(row, retryInMs=True), dict(row, retryInMs=600001),
+                    dict(row, evidenceAgeMs=120001), dict(row, evidenceAgeMs=True),
+                    dict(row, evidenceCause="private-test"), dict(row, receipt="private-test"),
+                    {key: value for key, value in row.items() if key != "evidenceAgeMs"}]
+        cases.extend((current, dict(good, routes=[invalid]), 5) for invalid in bad_rows)
+        for capability, snapshot, expected in cases:
+            with self.subTest(snapshot=snapshot, expected=expected):
+                replies = [("capabilities", capability), ("routes-cooldown-status", snapshot)]
+
+                def reply(command, **kwargs):
+                    method, payload = replies.pop(0)
+                    self.assertEqual(command[command.index("--uri") + 1], syn443ctl.LOCAL_READ_URI)
+                    self.assertEqual(command[command.index("--method") + 1], method)
+                    raw = ("Result: Bundle[{ok=true, json=" + json.dumps(payload) + "}]").encode()
+                    return subprocess.CompletedProcess(command, 0, raw, b"")
+
+                with patch("syn443ctl.subprocess.run", side_effect=reply), contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = syn443ctl.main(["--serial", "synthetic", "--local-read", "routes-cooldown-status"])
+                self.assertEqual(code, expected)
+                self.assertEqual(len(replies), int(expected == 4))
+                self.assertNotIn("private-test", out.getvalue())
+                if code == 0:
+                    self.assertEqual(json.loads(out.getvalue())["result"], snapshot)
+        with patch("syn443ctl.subprocess.run") as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(syn443ctl.main(["--serial", "synthetic", "routes-cooldown-status"]), 4)
+            run.assert_not_called()
+
     def test_local_grant_uses_only_the_separate_read_endpoint(self):
         def invoke(operation, payload):
             wire = ("Result: Bundle[{ok=true, json=" + json.dumps(payload) + "}]").encode()

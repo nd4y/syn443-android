@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package bridge
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	mdns "github.com/miekg/dns"
+	"github.com/netbirdio/netbird/client/embed"
+	"github.com/netbirdio/netbird/client/iface"
+	combined "github.com/netbirdio/netbird/combined/cmd"
+	netbird "io.syn443/engine-netbird"
+)
+
+const (
+	directFixtureRole     = "SYN443_NETBIRD_DIRECT_ROLE"
+	directControlHost     = "syn443-fixture-control"
+	directControlIPA      = "192.0.2.2"
+	directControlAddress  = directControlHost + ":17001"
+	directControlURL      = "https://" + directControlAddress
+	directFixtureState    = "/fixture/state"
+	directProfileDir      = directFixtureState + "/sdk"
+	directFixtureExchange = "/fixture/exchange"
+	directCanaryPort      = 17901
+)
+
+var directFixtureSubnet = netip.MustParsePrefix("203.0.113.0/28")
+
+type directSide struct {
+	name, controlIP, peerControlIP, directIP, peerDirectIP string
+}
+
+var directA = directSide{"a", "192.0.2.3", "198.51.100.3", "203.0.113.2", "203.0.113.3"}
+var directB = directSide{"b", "198.51.100.3", "192.0.2.3", "203.0.113.3", "203.0.113.2"}
+
+func TestHostedNetBirdDirectNode(t *testing.T) {
+	if os.Getenv(hostedFixtureEnv) != "1" || os.Geteuid() == 0 || os.Getenv("NB_ICE_FORCE_RELAY_CONN") != "" {
+		t.Fatal("direct fixture requires an unprivileged isolated runner without forced relay")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 140*time.Second)
+	defer cancel()
+	role := os.Getenv(directFixtureRole)
+	if role == "server" || role == "a" || role == "b" {
+		waitDirect(t, ctx, "runner did not verify the initial owned bridges", func() bool { return hasDirectMarker("topology.ready") })
+	}
+	switch role {
+	case "prepare":
+		requireHostedNetBirdIsolation(t)
+		prepareDirectFixture(t, ctx)
+	case "server":
+		requireDirectAddresses(t, directControlIPA, "198.51.100.2")
+		forward, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
+		if err != nil || strings.TrimSpace(string(forward)) != "0" {
+			t.Fatal("combined server must not forward IP between control networks")
+		}
+		t.Setenv("SSL_CERT_FILE", filepath.Join(directFixtureState, "server.crt"))
+		combined.RootCmd().SetArgs([]string{"--config", filepath.Join(directFixtureState, "combined.json")})
+		if err := combined.Execute(); err != nil {
+			t.Fatal("combined direct fixture server failed")
+		}
+	case "a":
+		runDirectFixturePeer(t, ctx, directA)
+	case "b":
+		runDirectFixturePeer(t, ctx, directB)
+	default:
+		t.Fatal("invalid isolated fixture role")
+	}
+}
+
+func prepareDirectFixture(t *testing.T, ctx context.Context) {
+	t.Helper()
+	server := filepath.Join(directFixtureState, "server")
+	_, keyA, keyB := prepareHostedNetBirdOn(t, ctx, server, directFixtureState, "0.0.0.0:17001", directControlURL, directControlHost, []int{3478})
+	ca, err := os.ReadFile(filepath.Join(server, "server.crt"))
+	if err != nil {
+		t.Fatal("cannot stage trust for isolated peers")
+	}
+	for _, peer := range []struct{ name, key string }{{"a", keyA}, {"b", keyB}} {
+		root := filepath.Join(directFixtureState, peer.name)
+		writeHostedPrivate(t, filepath.Join(root, "setup.key"), []byte(peer.key))
+		writeHostedPrivate(t, filepath.Join(root, "local-ca.crt"), ca)
+	}
+}
+
+func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide) {
+	t.Helper()
+	interfaces := requireDirectAddresses(t, side.controlIP, side.directIP)
+	controlInterface := interfaces[side.controlIP]
+	if strings.HasPrefix(interfaces[side.directIP], controlInterface) {
+		t.Fatal("fixture control exclusion would also match the direct interface")
+	}
+	writeDirectFixtureProfile(t, controlInterface)
+	t.Setenv("SSL_CERT_FILE", filepath.Join(directFixtureState, "local-ca.crt"))
+	root, err := os.ReadFile(filepath.Join(directFixtureState, "local-ca.crt"))
+	ca := x509.NewCertPool()
+	if err != nil || !ca.AppendCertsFromPEM(root) {
+		t.Fatal("isolated peer CA is invalid")
+	}
+	keyPath := filepath.Join(directFixtureState, "setup.key")
+	key, err := os.ReadFile(keyPath)
+	if err != nil || len(key) != 36 || os.Remove(keyPath) != nil {
+		t.Fatal("cannot consume disposable peer setup input")
+	}
+	canary, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.IPv4Unspecified(), directCanaryPort)))
+	if err != nil {
+		t.Fatal("cannot listen for owned UDP topology probes")
+	}
+	defer canary.Close()
+	go directCanaryResponder(canary)
+	other := "a"
+	if side.name == "a" {
+		other = "b"
+	}
+	writeDirectMarker(t, side.name+".canary")
+	waitDirect(t, ctx, "other UDP topology responder did not start", func() bool { return hasDirectMarker(other + ".canary") })
+	if !directUDPProbe(side.peerDirectIP) || directUDPProbe(side.peerControlIP) {
+		t.Fatal("expected direct bridge reachability and isolated control addresses")
+	}
+	writeDirectMarker(t, side.name+".before-isolation")
+	waitDirect(t, ctx, "combined fixture management did not answer", func() bool {
+		return hostedManagementAt(ctx, ca, directControlAddress)
+	})
+	writeDirectMarker(t, side.name+".diag-mgmt-rpc")
+
+	if side.name == "a" {
+		directFixtureSYN443(t, ctx, side, ca, string(key))
+		return
+	}
+	directFixtureReceiver(t, ctx, side, ca, string(key))
+}
+
+func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string) {
+	t.Helper()
+	previousResolver := netbird.PhysicalResolver
+	t.Cleanup(func() { netbird.PhysicalResolver = previousResolver })
+	// Run the same resolver adapter as the app. Docker's /etc/hosts entry serves
+	// the raw SDK receiver and management control probe, not the physical DNS callback.
+	installOverlayPlatform(dnsProtector{exchange: directFixtureDNS})
+	box := wireBox(t, map[string]any{
+		"type": "netbird", "tag": "mesh", "connection_mode": "direct",
+		"management_url": directControlURL, "setup_key": key,
+		"hostname": "direct-fixture-a", "state_directory": directProfileDir,
+	})
+	mesh, ok := box.Outbound().Outbound("mesh")
+	if !ok {
+		t.Fatal("registered SYN443 direct outbound is missing")
+	}
+	writeDirectMarker(t, "a.diag-outbound-ready")
+	var endpoint netip.AddrPort
+	waitDirect(t, ctx, "receiver overlay endpoint did not start", func() bool {
+		observeSYN443Fixture(t)
+		raw, err := os.ReadFile(filepath.Join(directFixtureExchange, "b.overlay"))
+		if err != nil || len(raw) > 64 {
+			return false
+		}
+		endpoint, err = netip.ParseAddrPort(string(raw))
+		return err == nil && endpoint.Addr().Is4() && endpoint.Port() != 0
+	})
+	writeDirectMarker(t, "a.diag-overlay-target")
+	waitDirect(t, ctx, "SYN443 did not deliver a nonce over P2P", func() bool {
+		observeSYN443Fixture(t)
+		if !hostedPeerTransport(endpoint.Addr(), "direct", "", false) {
+			return false
+		}
+		recordDirectDiagnostic(t, "a.diag-first-probe")
+		if !hostedProbe(ctx, mesh, endpoint, 1) {
+			recordDirectDiagnostic(t, "a.diag-first-probe-no-nonce")
+			return false
+		}
+		recordDirectDiagnostic(t, "a.diag-first-nonce")
+		return true
+	})
+	writeDirectMarker(t, "a.p2p")
+	requireDirectLoss(t, ctx, side, ca)
+	waitDirect(t, ctx, "same direct mode did not deliver a fresh nonce through relay", func() bool {
+		return hostedPeerTransport(endpoint.Addr(), "direct", "", true) && hostedProbe(ctx, mesh, endpoint, 1)
+	})
+	writeDirectMarker(t, "a.relay")
+	waitDirect(t, ctx, "receiver did not verify unchanged identity and new delivery", func() bool {
+		return hasDirectMarker("b.relay")
+	})
+	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
+}
+
+func directFixtureDNS(raw []byte) ([]byte, error) {
+	var query mdns.Msg
+	if err := query.Unpack(raw); err != nil {
+		return nil, err
+	}
+	if len(query.Question) != 1 {
+		return nil, errors.New("expected one isolated DNS question")
+	}
+	question := query.Question[0]
+	reply := new(mdns.Msg).SetReply(&query)
+	if question.Name != mdns.Fqdn(directControlHost) || question.Qclass != mdns.ClassINET {
+		reply.Rcode = mdns.RcodeNameError
+	} else if question.Qtype == mdns.TypeA {
+		reply.Answer = []mdns.RR{&mdns.A{
+			Hdr: mdns.RR_Header{Name: question.Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60},
+			A:   net.ParseIP(directControlIPA).To4(),
+		}}
+	}
+	return reply.Pack()
+}
+
+type directIdentity struct {
+	localKey, remoteKey, localIP, remoteIP string
+}
+
+func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string) {
+	t.Helper()
+	wgPort, lazy := 0, false
+	client, err := embed.New(embed.Options{
+		DeviceName: "direct-fixture-b", SetupKey: key, ManagementURL: directControlURL,
+		WireguardPort: &wgPort, LazyConnectionEnabled: &lazy, DisableIPv6: true,
+		ConfigPath: filepath.Join(directProfileDir, "config.json"),
+		StatePath:  filepath.Join(directFixtureState, "sdk.json"),
+	})
+	if err != nil {
+		t.Fatal("receiver SDK could not be constructed")
+	}
+	writeDirectMarker(t, "b.diag-sdk-constructed")
+	if client.Start(ctx) != nil {
+		t.Fatal("receiver SDK did not start")
+	}
+	writeDirectMarker(t, "b.diag-sdk-started")
+	defer func() {
+		stop, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		_ = client.Stop(stop)
+	}()
+	listener, err := client.ListenTCP(":18101")
+	if err != nil {
+		t.Fatal("receiver did not open its overlay listener")
+	}
+	defer listener.Close()
+	status, err := client.Status()
+	if err != nil {
+		t.Fatal("receiver did not report its assigned overlay address")
+	}
+	ip, _, _ := strings.Cut(status.LocalPeerState.IP, "/")
+	address, err := netip.ParseAddr(ip)
+	if err != nil || !address.Is4() || address.IsUnspecified() || address.IsLoopback() {
+		t.Fatal("receiver listener did not return an overlay IPv4 address")
+	}
+	endpoint := netip.AddrPortFrom(address, 18101)
+	go hostedEcho(listener, 1)
+	writeHostedPrivate(t, filepath.Join(directFixtureExchange, "b.overlay"), []byte(endpoint.String()))
+	writeDirectMarker(t, "b.diag-overlay-listening")
+	var original directIdentity
+	var nextObservation time.Time
+	p2pStage := directProofStages(t, "p2p")
+	waitDirect(t, ctx, "receiver did not see a host ICE handshake and P2P payload", func() bool {
+		if now := time.Now(); now.After(nextObservation) {
+			nextObservation = now.Add(2 * time.Second)
+			observeDirectReceiver(t, client)
+		}
+		id, ok := directReceiverProof(client, side, false, p2pStage)
+		if ok {
+			original = id
+		}
+		return ok
+	})
+	writeDirectMarker(t, "b.p2p")
+	requireDirectLoss(t, ctx, side, ca)
+	relayStage := directProofStages(t, "relay")
+	waitDirect(t, ctx, "receiver did not observe relay and exactly two deliveries with immutable identity", func() bool {
+		id, ok := directReceiverProof(client, side, true, relayStage)
+		if !ok || id != original {
+			return false
+		}
+		relayStage("identity-unchanged")
+		return true
+	})
+	writeDirectMarker(t, "b.relay")
+	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
+}
+
+func recordDirectDiagnostic(t *testing.T, marker string) {
+	t.Helper()
+	if !hasDirectMarker(marker) {
+		writeDirectMarker(t, marker)
+	}
+}
+
+func observeSYN443Fixture(t *testing.T) {
+	t.Helper()
+	var observation struct {
+		Phase     string `json:"phase"`
+		PeerState struct {
+			Management bool `json:"management_connected"`
+			Signal     bool `json:"signal_connected"`
+			Peers      []struct {
+				State   string `json:"state"`
+				Relayed bool   `json:"relayed"`
+			} `json:"peers"`
+		} `json:"peer_state"`
+	}
+	if json.Unmarshal([]byte(netbird.DeferredStatus()), &observation) != nil {
+		recordDirectDiagnostic(t, "a.diag-status-unavailable")
+		return
+	}
+	if observation.Phase == "Started" {
+		recordDirectDiagnostic(t, "a.diag-sdk-started")
+	}
+	if observation.PeerState.Management {
+		recordDirectDiagnostic(t, "a.diag-management-connected")
+	}
+	if observation.PeerState.Signal {
+		recordDirectDiagnostic(t, "a.diag-signal-connected")
+	}
+	for _, peer := range observation.PeerState.Peers {
+		recordDirectDiagnostic(t, "a.diag-peer-observed")
+		if peer.State == "connected" {
+			recordDirectDiagnostic(t, "a.diag-transport-"+directTransportKind(peer.Relayed))
+		}
+	}
+}
+
+func observeDirectReceiver(t *testing.T, client *embed.Client) {
+	t.Helper()
+	status, err := client.Status()
+	if err != nil {
+		recordDirectDiagnostic(t, "b.diag-status-unavailable")
+		return
+	}
+	if status.ManagementState.Connected {
+		recordDirectDiagnostic(t, "b.diag-management-connected")
+	}
+	if status.SignalState.Connected {
+		recordDirectDiagnostic(t, "b.diag-signal-connected")
+	}
+	for _, peer := range status.Peers {
+		recordDirectDiagnostic(t, "b.diag-peer-observed")
+		recordDirectDiagnostic(t, "b.diag-local-candidate-"+directCandidateKind(peer.LocalIceCandidateType))
+		recordDirectDiagnostic(t, "b.diag-remote-candidate-"+directCandidateKind(peer.RemoteIceCandidateType))
+		if peer.ConnStatus == embed.PeerStatusConnected {
+			recordDirectDiagnostic(t, "b.diag-transport-"+directTransportKind(peer.Relayed))
+		}
+	}
+}
+
+func directCandidateKind(kind string) string {
+	switch kind {
+	case "host", "srflx", "prflx", "relay":
+		return kind
+	case "":
+		return "unavailable"
+	default:
+		return "other"
+	}
+}
+
+func directTransportKind(relayed bool) string {
+	if relayed {
+		return "relayed"
+	}
+	return "p2p"
+}
+
+// Record each completed step once per phase. Subsequent step markers require
+// all earlier checks in the same poll. Classification markers report only
+// fixed categories from the poll that reached the relevant check.
+func directProofStages(t *testing.T, phase string) func(string) {
+	seen := make(map[string]bool)
+	return func(stage string) {
+		t.Helper()
+		if seen[stage] {
+			return
+		}
+		writeDirectMarker(t, "b.diag-proof-"+phase+"-"+stage)
+		seen[stage] = true
+	}
+}
+
+func directReceiverProof(client *embed.Client, side directSide, relayed bool, stage func(string)) (directIdentity, bool) {
+	phase, deliveries := "p2p", 1
+	if relayed {
+		phase, deliveries = "relay", 2
+	}
+	if !hasDirectMarker("a." + phase) {
+		return directIdentity{}, false
+	}
+	stage("sender-ready")
+	if hostedDeliveryCount(directFixtureState, 1) != deliveries {
+		return directIdentity{}, false
+	}
+	stage("exact-deliveries")
+
+	status, err := client.Status()
+	if err != nil {
+		return directIdentity{}, false
+	}
+	stage("status")
+	if !status.ManagementState.Connected || !status.SignalState.Connected {
+		return directIdentity{}, false
+	}
+	stage("control-connected")
+	if len(status.Peers) != 1 {
+		return directIdentity{}, false
+	}
+	stage("single-peer")
+	peer := status.Peers[0]
+	if peer.ConnStatus != embed.PeerStatusConnected || peer.Relayed != relayed {
+		return directIdentity{}, false
+	}
+	stage("transport")
+	if peer.LastWireguardHandshake.IsZero() {
+		return directIdentity{}, false
+	}
+	stage("handshake")
+	if peer.BytesRx <= 0 || peer.BytesTx <= 0 {
+		return directIdentity{}, false
+	}
+	stage("bidirectional-bytes")
+	if relayed {
+		relay, err := url.Parse(peer.RelayServerAddress)
+		if err != nil || relay.Scheme != "rels" || relay.Host != directControlAddress {
+			return directIdentity{}, false
+		}
+	} else {
+		local, localErr := netip.ParseAddrPort(peer.LocalIceCandidateEndpoint)
+		remote, remoteErr := netip.ParseAddrPort(peer.RemoteIceCandidateEndpoint)
+		stage("local-candidate-" + directCandidateKind(peer.LocalIceCandidateType))
+		stage("remote-candidate-" + directCandidateKind(peer.RemoteIceCandidateType))
+		stage("local-endpoint-" + directEndpointKind(local, localErr))
+		stage("remote-endpoint-" + directEndpointKind(remote, remoteErr))
+		if localErr != nil || remoteErr != nil || peer.LocalIceCandidateType != "host" || peer.RemoteIceCandidateType != "host" ||
+			local.Port() == 0 || remote.Port() == 0 ||
+			!directFixtureSubnet.Contains(local.Addr()) || !directFixtureSubnet.Contains(remote.Addr()) {
+			return directIdentity{}, false
+		}
+		stage("shared-bridge-endpoints")
+		if local.Addr() != netip.MustParseAddr(side.directIP) || remote.Addr() != netip.MustParseAddr(side.peerDirectIP) {
+			return directIdentity{}, false
+		}
+	}
+	stage("owned-endpoints")
+	id := directIdentity{status.LocalPeerState.PubKey, peer.PubKey, status.LocalPeerState.IP, peer.IP}
+	if id.localKey == "" || id.remoteKey == "" || id.localKey == id.remoteKey || id.localIP == "" || id.remoteIP == "" {
+		return directIdentity{}, false
+	}
+	stage("identity-valid")
+	return id, true
+}
+
+func directEndpointKind(endpoint netip.AddrPort, parseErr error) string {
+	addr := endpoint.Addr()
+	switch {
+	case parseErr != nil:
+		return "unparseable"
+	case directFixtureSubnet.Contains(addr):
+		return "shared-bridge"
+	case directFixtureSubnet.Contains(addr.Unmap()):
+		return "mapped-shared-bridge"
+	case addr.String() == directA.controlIP || addr.String() == directB.controlIP:
+		return "control-bridge"
+	default:
+		return "outside-owned-bridges"
+	}
+}
+
+func requireDirectLoss(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool) {
+	t.Helper()
+	waitDirect(t, ctx, "runner did not remove exactly the shared direct bridge from B", func() bool {
+		return hasDirectMarker("direct.detached")
+	})
+	if side.name == "a" {
+		requireDirectAddresses(t, side.controlIP, side.directIP)
+	} else {
+		requireDirectAddresses(t, side.controlIP)
+	}
+	if directUDPProbe(side.peerDirectIP) || directUDPProbe(side.peerControlIP) || !hostedManagementAt(ctx, ca, directControlAddress) {
+		t.Fatal("controlled P2P loss changed the wrong path or still permits direct UDP")
+	}
+	writeDirectMarker(t, side.name+".after-isolation")
+}
+
+func requireDirectAddresses(t *testing.T, expected ...string) map[string]string {
+	t.Helper()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal("cannot read isolated network interfaces")
+	}
+	found := make(map[string]string, len(expected))
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			t.Fatal("cannot read fixture interface addresses")
+		}
+		for _, addr := range addresses {
+			ip, err := netip.ParsePrefix(addr.String())
+			if err != nil || !ip.Addr().Is4() {
+				t.Fatal("unexpected non-IPv4 address on fixture bridge")
+			}
+			address := ip.Addr().String()
+			if _, duplicate := found[address]; duplicate {
+				t.Fatal("fixture has an ambiguous network path")
+			}
+			found[address] = iface.Name
+		}
+	}
+	if len(found) != len(expected) {
+		t.Fatal("fixture has an unexpected additional network path")
+	}
+	for _, address := range expected {
+		if _, present := found[address]; !present {
+			t.Fatal("fixture bridge address does not match its owned topology")
+		}
+	}
+	return found
+}
+
+func writeDirectFixtureProfile(t *testing.T, controlInterface string) {
+	t.Helper()
+	// Both peers have exactly two addressed Linux links and use userspace
+	// WireGuard. Exclude control and loopback only from ICE discovery. The
+	// control link still carries management, signal and relay sockets.
+	// Include the new-profile defaults that differ when an existing JSON
+	// profile is read. In particular, the legacy SSH default is enabled.
+	profile, err := json.Marshal(struct {
+		IFaceBlackList    []string
+		WgPort            int
+		ServerSSHAllowed  bool
+		RemoteJobsAllowed bool
+	}{
+		IFaceBlackList: []string{"lo", controlInterface},
+		WgPort:         iface.DefaultWgPort,
+	})
+	if err != nil || os.MkdirAll(directProfileDir, 0700) != nil {
+		t.Fatal("cannot initialize isolated peer profile")
+	}
+	writeHostedPrivate(t, filepath.Join(directProfileDir, "config.json"), profile)
+}
+
+func directCanaryResponder(conn *net.UDPConn) {
+	var payload [24]byte
+	for {
+		n, addr, err := conn.ReadFromUDPAddrPort(payload[:])
+		if err != nil {
+			return
+		}
+		if n == len(payload) {
+			_, _ = conn.WriteToUDPAddrPort(payload[:], addr)
+		}
+	}
+}
+
+func directUDPProbe(address string) bool {
+	endpoint := netip.AddrPortFrom(netip.MustParseAddr(address), directCanaryPort)
+	conn, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(endpoint))
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(900 * time.Millisecond))
+	var nonce, reply [24]byte
+	if _, err = rand.Read(nonce[:]); err != nil {
+		panic("cannot generate isolated canary nonce")
+	}
+	if n, err := conn.Write(nonce[:]); err != nil || n != len(nonce) {
+		return false
+	}
+	n, err := conn.Read(reply[:])
+	if err != nil {
+		return false
+	}
+	if n != len(reply) || reply != nonce {
+		panic("unexpected raw UDP response in isolated fixture")
+	}
+	return true
+}
+
+func waitDirect(t *testing.T, ctx context.Context, failure string, ready func() bool) {
+	t.Helper()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if ready() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	t.Fatal(failure)
+}
+
+func writeDirectMarker(t *testing.T, filename string) {
+	t.Helper()
+	path := filepath.Join(directFixtureExchange, filename)
+	writeHostedPrivate(t, path+".new", []byte("ok"))
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal("cannot record the isolated phase marker")
+	}
+}
+
+func hasDirectMarker(filename string) bool {
+	raw, err := os.ReadFile(filepath.Join(directFixtureExchange, filename))
+	return err == nil && string(raw) == "ok"
+}

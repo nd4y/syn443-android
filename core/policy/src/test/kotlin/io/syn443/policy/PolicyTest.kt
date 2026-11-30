@@ -103,6 +103,52 @@ class PolicyTest {
     }
     private fun verify(raw: String) = Policy.verify(raw, roots, "device-example", now)
     private fun invalid(block: () -> Unit) { try { block(); fail("invalid policy accepted") } catch (_: IllegalArgumentException) { } catch (_: NoSuchElementException) { } }
+
+    @Test fun signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock() {
+        val policy=payload().copy(
+            schemaVersion=2,targetDevice=enc(ByteArray(32) { 1 }),keyThumbprint=enc(ByteArray(32) { 2 }),
+            requiredCapabilities=payload().requiredCapabilities+"policy.keybound.v2",
+        )
+        val active=Policy.verifyBound(sign(policy),roots,policy.targetDevice,policy.keyThumbprint,now)
+        val id=enc(ByteArray(32) { 3 })
+        val body=buildJsonObject {
+            put("schemaVersion",1);put("audience","syn443-diagnostic-window");put("scope","technical-counters.v1")
+            put("windowId",id);put("targetDevice",policy.targetDevice);put("keyThumbprint",policy.keyThumbprint)
+            put("securityEpoch",policy.securityEpoch);put("revocationFloor",policy.revocationFloor)
+            put("policyContentHash",policy.contentHash);put("requestedAtMs",now-1_000)
+            put("issuedAtMs",now);put("expiresAtMs",now+60_000)
+        }
+        val type="syn443-diagnostic-window+jws"
+        fun window(claims:JsonObject=body,kid:String="test-root",typ:String=type)=signText(Canonical.encode(claims),
+            """{"alg":"ES256","kid":"$kid","typ":"$typ"}""")
+        val validated=VerifiedDiagnosticWindow.verify(window(),active,roots)
+        assertEquals(id,validated.id)
+        assertTrue(validated.current(now,now+59_999))
+        assertFalse(validated.current(now-1,now+59_999))
+        assertFalse(validated.current(now,now-1))
+        assertFalse(validated.current(now,now+60_000))
+        val renewed=Policy.verifyBound(sign(policy.copy(revision=2)),roots,policy.targetDevice,policy.keyThumbprint,now)
+        assertTrue(validated.matches(renewed))
+        assertFalse(validated.toString().contains(id))
+        val wrongClaims=mapOf(
+            "targetDevice" to JsonPrimitive(enc(ByteArray(32) { 4 })),
+            "keyThumbprint" to JsonPrimitive(enc(ByteArray(32) { 5 })),
+            "securityEpoch" to JsonPrimitive(-1),"revocationFloor" to JsonPrimitive(1),
+            "policyContentHash" to JsonPrimitive("f".repeat(64)),
+            "scope" to JsonPrimitive("raw-network-logs.v1"),"audience" to JsonPrimitive("syn443-device"),
+            "requestedAtMs" to JsonPrimitive(now+1),"expiresAtMs" to JsonPrimitive(now+901_000),
+            "issuedAtMs" to JsonPrimitive(now.toString()),"windowId" to JsonPrimitive("A".repeat(42)+"B"),
+            "target" to JsonPrimitive("https://unapproved.example.invalid"),
+        )
+        for((name,value) in wrongClaims) invalid {
+            VerifiedDiagnosticWindow.verify(window(JsonObject(body+(name to value))),active,roots)
+        }
+        val otherSigner=roots+("second-root" to roots.getValue("test-root"))
+        invalid { VerifiedDiagnosticWindow.verify(window(kid="second-root"),active,otherSigner) }
+        invalid { VerifiedDiagnosticWindow.verify(window(typ="syn443-policy+jws"),active,roots) }
+        invalid { VerifiedDiagnosticWindow.verify(window()+"x".repeat(2048),active,roots) }
+    }
+
     @Test fun signatureAudienceAndHash() {
         val signed = sign(); assertEquals(1, verify(signed).payload.revision)
         invalid { Policy.verify(signed, roots, "another-device", now) }

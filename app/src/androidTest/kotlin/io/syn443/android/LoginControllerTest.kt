@@ -1,6 +1,8 @@
 package io.syn443.android
 
 import android.content.Context
+import android.os.Binder
+import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
@@ -44,7 +46,9 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -1430,6 +1434,86 @@ class LoginControllerTest {
             directory.parentFile?.delete();directory.parentFile?.parentFile?.delete()
         }
     }
+    // Exercise the actual controller death callback and deliberately replay the
+    // old notification after a new owner has reserved the same request ID.
+    private class DiagnosticOwner : IBinder by Binder() {
+        @Volatile private var alive = true
+        @Volatile var death: IBinder.DeathRecipient? = null
+            private set
+
+        override fun isBinderAlive() = alive
+        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
+            check(alive && death == null)
+            death = recipient
+        }
+        override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean {
+            if (death !== recipient) return false
+            death = null
+            return true
+        }
+        fun die() {
+            alive = false
+            checkNotNull(death).binderDied()
+        }
+    }
+
+    @Test fun diagnosticWindowOwnerDeathFencesOldRequestsAndAdmitsANewOwner() {
+        val nextBarrier = AtomicReference<Pair<CountDownLatch, CountDownLatch>?>()
+        fixture(beforeQueue = {
+            nextBarrier.getAndSet(null)?.let { (entered, release) ->
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+        }) { f ->
+            f.server.policyReady = true
+            f.controller.callback(f.begin())
+            f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false)))
+            f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true))
+            f.idle()
+            val id = "a".repeat(32)
+            val old = DiagnosticOwner()
+            val replacement = DiagnosticOwner()
+            fun state(owner: IBinder, accept: Boolean = false) =
+                f.controller.diagnosticWindow(id, owner, accept).getString("state")
+            fun duringAdmission(owner: DiagnosticOwner, inspect: () -> Unit) {
+                val entered = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                check(nextBarrier.compareAndSet(null, entered to release))
+                val admissionResult = FutureTask { f.controller.startDiagnosticWindow(id, owner) }
+                Thread(admissionResult, "synthetic-diagnostic-owner").apply { isDaemon = true; start() }
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    inspect()
+                } finally {
+                    release.countDown()
+                    assertTrue(admissionResult.get(5, TimeUnit.SECONDS))
+                    f.idle()
+                }
+            }
+            var oldNotification: IBinder.DeathRecipient? = null
+            duringAdmission(old) {
+                assertEquals("pending", state(old))
+                oldNotification = checkNotNull(old.death)
+                old.die()
+                assertEquals("unavailable", state(old, accept = true))
+                assertNull(old.death)
+            }
+            duringAdmission(replacement) {
+                checkNotNull(oldNotification).binderDied()
+                f.controller.revokeDiagnosticWindow(id, old)
+                assertEquals("unavailable", state(old, accept = true))
+                assertEquals("pending", state(replacement))
+                assertNotNull(replacement.death)
+                f.controller.revokeDiagnosticWindow(id, replacement)
+                assertEquals("unavailable", state(replacement))
+                assertNull(replacement.death)
+            }
+        }
+    }
+
     @Test fun assignedRuntimeViewIsWorkerPreparedAndCannotOutliveLogout() = fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val s=f.journal.snapshot();val p=LoginPayload.decode(f.journal.readProtected(s),s)
@@ -1547,6 +1631,61 @@ class LoginControllerTest {
         assertEquals(failed.journal,f.journal.readAssignment(f.journal.snapshot())!!.journal)
         assertEquals(config,f.controller.assignedRuntime.config(f.journal.snapshot()))
     }
+    @Test fun preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin()); f.idle()
+        val policies = io.syn443.android.vpn.RuntimePolicies(context) { f.controller }
+        fun visibleStatus() = policies.status(includeRollbackPreflight = true)
+        val first = f.controller.assignmentTicket()
+        assertFalse(visibleStatus().getBoolean("rollbackLeaseConfirmed"))
+        assertTrue(f.controller.beginAssignment(first, listOf(false))); f.idle()
+        assertTrue(f.controller.finishAssignment(first, listOf(true), true)); f.idle()
+        val previous = f.journal.snapshot()
+        assertFalse(visibleStatus().has("rollbackLeaseConfirmed"))
+
+        f.server.policyRevision = 2
+        f.server.engineTag = "replacement"
+        f.controller.retry(previous.generation); f.idle()
+        val staged = f.journal.snapshot()
+        val assignment = f.journal.readAssignment(staged)
+        val paths = f.server.paths.toList()
+        assertTrue(visibleStatus().getBoolean("rollbackLeaseConfirmed"))
+        assertFalse(policies.status().has("rollbackLeaseConfirmed"))
+        assertFalse(f.controller.assignedRuntime.rollbackLeaseCoversCandidate(previous))
+        assertEquals(paths, f.server.paths.toList())
+        assertEquals(staged, f.journal.snapshot())
+        assertEquals(assignment, f.journal.readAssignment(staged))
+
+        f.server.policyStatus = 403
+        f.controller.retry(staged.generation); f.idle()
+        assertFalse(visibleStatus().has("rollbackLeaseConfirmed"))
+        assertFalse(f.controller.assignedRuntime.rollbackLeaseCoversCandidate(f.journal.snapshot()))
+    }
+
+    @Test fun preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial() {
+        val elapsed = SystemClock.elapsedRealtime()
+        fixture(monotonicMillis = { elapsed }) { f ->
+            f.server.policyReady = true
+            f.server.policyLifetimeMs = 25_000
+            f.controller.callback(f.begin()); f.idle()
+            val first = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(first, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(first, listOf(true), true)); f.idle()
+
+            f.server.policyRevision = 2
+            f.server.engineTag = "replacement"
+            f.server.policyLifetimeMs = 3_600_000
+            f.controller.retry(f.journal.snapshot().generation); f.idle()
+            val policies = io.syn443.android.vpn.RuntimePolicies(context) { f.controller }
+            val status = policies.status(includeRollbackPreflight = true)
+            assertEquals("prepared", status.getString("phase"))
+            assertEquals(1L, status.getLong("activeRevision"))
+            assertEquals(1L, status.getLong("lastKnownGoodRevision"))
+            assertEquals(2L, status.getLong("candidateRevision"))
+            assertFalse(status.getBoolean("rollbackLeaseConfirmed"))
+        }
+    }
+
     @Test fun assignedFinishRechecksLocalProofAfterEncryptedPreparation() = fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val ticket=f.controller.assignmentTicket()
