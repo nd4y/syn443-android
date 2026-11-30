@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import io.syn443.android.observability.DiagnosticWindowCounters
 import io.syn443.identity.Identity
 import io.syn443.policy.VerifiedDiagnosticWindow
 import kotlinx.coroutines.CancellationException
@@ -39,6 +40,7 @@ private class WindowReview(
     val state: WindowState,
     val remainingMs: Long = 0,
     val recipient: String = "",
+    val counters: DiagnosticWindowCounters.Snapshot? = null,
 ) {
     companion object {
         fun decode(value: JSONObject): WindowReview {
@@ -56,7 +58,10 @@ private class WindowReview(
             require(milliseconds in 1..VerifiedDiagnosticWindow.MAX_MILLIS)
             val recipient = value.get("recipient") as String
             require(recipient.length <= 512 && Identity.https(recipient).path.isEmpty())
-            return WindowReview(state, milliseconds, recipient)
+            val counters = if (state == WindowState.ACCEPTED) {
+                DiagnosticWindowCounters.Snapshot.decode(value.getJSONObject("counters"))
+            } else null
+            return WindowReview(state, milliseconds, recipient, counters)
         }
     }
 }
@@ -69,7 +74,7 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
     var visible by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var owner by remember { mutableStateOf<DiagnosticWindowScreenOwner?>(null) }
     var review by remember { mutableStateOf(WindowReview(WindowState.IDLE)) }
-    var accepting by remember { mutableStateOf(false) }
+    var updating by remember { mutableStateOf(false) }
     var requestJob by remember { mutableStateOf<Job?>(null) }
 
     fun clear(next: WindowState = WindowState.IDLE) {
@@ -77,8 +82,29 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
         requestJob?.cancel()
         requestJob = null
         owner = null
-        accepting = false
+        updating = false
         review = WindowReview(next)
+    }
+
+    fun updateAccepted(method: String) {
+        if (updating || !visible) return
+        val owned = owner ?: return
+        updating = true
+        scope.launch {
+            try {
+                val result = WindowReview.decode(rpc(method, owned))
+                if (owner === owned && visible) {
+                    if (result.state == WindowState.ACCEPTED) review = result
+                    else clear(WindowState.UNAVAILABLE)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (owner === owned) clear(WindowState.UNAVAILABLE)
+            } finally {
+                if (owner === owned) updating = false
+            }
+        }
     }
 
     DisposableEffect(lifecycle) {
@@ -147,32 +173,19 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
             Text("Категория: технические счётчики")
             Text("Получатель: ${review.recipient}", Modifier.testTag("diagnostic-window-recipient"))
             Text("Срок: до ${(review.remainingMs + 999) / 1000} сек.")
-            Text("Данные по этому разрешению пока не собираются и не отправляются.")
+            Text("Учитывается до ${DiagnosticWindowCounters.MAX_EVENTS} событий. Счётчики остаются на этом устройстве.")
             if (review.state == WindowState.ACCEPTED) {
                 Text("Согласие действует, пока этот экран открыт и срок не истёк.", Modifier.testTag("diagnostic-window-accepted"))
+                review.counters?.let { DiagnosticWindowCounterSummary(it) }
+                OutlinedButton(
+                    onClick = { if (review.state == WindowState.ACCEPTED) updateAccepted("diagnostic-window-status") },
+                    enabled = !updating && visible,
+                    modifier = Modifier.testTag("diagnostic-window-counter-refresh"),
+                ) { Text("Обновить счётчики") }
             } else {
                 Button(
-                    onClick = {
-                        if (accepting || !visible || review.state != WindowState.OFFER) return@Button
-                        val owned = owner ?: return@Button
-                        accepting = true
-                        scope.launch {
-                            try {
-                                val result = WindowReview.decode(rpc("diagnostic-window-accept", owned))
-                                if (owner === owned && visible) {
-                                    if (result.state == WindowState.ACCEPTED) review = result
-                                    else clear(WindowState.UNAVAILABLE)
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                if (owner === owned) clear(WindowState.UNAVAILABLE)
-                            } finally {
-                                if (owner === owned) accepting = false
-                            }
-                        }
-                    },
-                    enabled = !accepting && visible,
+                    onClick = { if (review.state == WindowState.OFFER) updateAccepted("diagnostic-window-accept") },
+                    enabled = !updating && visible,
                     modifier = Modifier.testTag("diagnostic-window-accept"),
                 ) { Text("Подтвердить согласие") }
             }
