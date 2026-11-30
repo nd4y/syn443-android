@@ -75,7 +75,7 @@ jobs:
       - run: SYN443_RACE=1 GOMEMLIMIT=3GiB ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724" bash native/build_engine.sh
       - name: Test real NetBird emergency relay through a local VLESS entry
         timeout-minutes: 10
-        run: bash native/check_hosted_netbird.sh
+        run: SYN443_HOSTED_NETBIRD_DIRECT_TEST=1 bash native/check_hosted_netbird.sh
       - run: python3 tools/check_native.py native/build/engine.aar
       - run: python3 tools/check_public_data.py native/build/engine.aar
       - run: bash tools/scan_secrets.sh native/build/engine.aar

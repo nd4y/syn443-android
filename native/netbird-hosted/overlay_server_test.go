@@ -23,7 +23,12 @@ import (
 
 func prepareHostedNetBird(t *testing.T, ctx context.Context, root string) (*x509.CertPool, string, string) {
 	t.Helper()
-	cert, key, ca := hostedNetBirdCA(t)
+	return prepareHostedNetBirdOn(t, ctx, root, root, hostedServerAddr, hostedServerURL, "localhost", []int{})
+}
+
+func prepareHostedNetBirdOn(t *testing.T, ctx context.Context, root, runtimeRoot, listenAddress, exposedURL, tlsName string, stunPorts []int) (*x509.CertPool, string, string) {
+	t.Helper()
+	cert, key, ca := hostedNetBirdCA(t, tlsName)
 	certPath, keyPath := filepath.Join(root, "server.crt"), filepath.Join(root, "server.key")
 	writeHostedPrivate(t, certPath, cert)
 	writeHostedPrivate(t, keyPath, key)
@@ -37,12 +42,15 @@ func prepareHostedNetBird(t *testing.T, ctx context.Context, root string) (*x509
 		t.Fatal("cannot generate disposable store encryption")
 	}
 	config, err := json.Marshal(map[string]any{"server": map[string]any{
-		"listenAddress": hostedServerAddr, "exposedAddress": hostedServerURL,
+		"listenAddress": listenAddress, "exposedAddress": exposedURL,
 		"healthcheckAddress": "127.0.0.1:17002", "metricsPort": 17003,
-		"dataDir": root, "logLevel": "error", "stunPorts": []int{},
-		"tls":        map[string]string{"certFile": certPath, "keyFile": keyPath},
+		"dataDir": runtimeRoot, "logLevel": "error", "stunPorts": stunPorts,
+		"tls": map[string]string{
+			"certFile": filepath.Join(runtimeRoot, "server.crt"),
+			"keyFile":  filepath.Join(runtimeRoot, "server.key"),
+		},
 		"authSecret": relaySecret, "disableAnonymousMetrics": true, "disableGeoliteUpdate": true,
-		"auth":  map[string]any{"issuer": hostedServerURL + "/oauth2"},
+		"auth":  map[string]any{"issuer": exposedURL + "/oauth2"},
 		"store": map[string]string{"engine": "sqlite", "encryptionKey": storeSecret},
 	}})
 	if err != nil {
@@ -95,16 +103,20 @@ func hostedSetupKey(t *testing.T, ctx context.Context, db store.Store, accountID
 	return plaintext
 }
 
-func hostedNetBirdCA(t *testing.T) ([]byte, []byte, *x509.CertPool) {
+func hostedNetBirdCA(t *testing.T, tlsName string) ([]byte, []byte, *x509.CertPool) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal("cannot generate the fixture TLS key")
 	}
 	now := time.Now()
+	dnsNames := []string{"localhost"}
+	if tlsName != "localhost" {
+		dnsNames = append(dnsNames, tlsName)
+	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, DNSNames: []string{"localhost"},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, DNSNames: dnsNames,
 		IsCA: true, BasicConstraintsValid: true,
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},

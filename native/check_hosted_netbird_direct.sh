@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Takes the scratch image already compiled by check_hosted_netbird.sh.
+# The direct test never builds a second image or consumes external inputs.
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux ]]
+[[ "$#" == 1 ]]
+runner_uid="$(id -u)"
+runner_gid="$(id -g)"
+[[ "$runner_uid" =~ ^[1-9][0-9]*$ && "$runner_gid" =~ ^[0-9]+$ ]]
+image_id="$(docker image inspect --format '{{.Id}}' "$1")"
+[[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+scratch="$(mktemp -d "${RUNNER_TEMP:?}/syn443-netbird-direct.XXXXXXXX")"
+suffix="${scratch##*.}"
+scope="syn443-netbird-direct-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${suffix,,}"
+owned_containers=()
+owned_networks=()
+umask 077
+
+emit_direct_diagnostics() {
+    local marker kind
+    local markers=(
+        a.diag-mgmt-rpc a.diag-outbound-ready a.diag-overlay-target a.diag-sdk-started
+        a.diag-management-connected a.diag-signal-connected a.diag-peer-observed
+        a.diag-transport-p2p a.diag-transport-relayed a.diag-status-unavailable
+        a.diag-first-probe a.diag-first-probe-no-nonce a.diag-first-nonce
+        b.diag-mgmt-rpc b.diag-sdk-constructed b.diag-sdk-started b.diag-overlay-listening
+        b.diag-management-connected b.diag-signal-connected b.diag-peer-observed
+        b.diag-transport-p2p b.diag-transport-relayed b.diag-status-unavailable
+    )
+    for kind in unavailable host srflx prflx relay other; do
+        markers+=("b.diag-local-candidate-$kind" "b.diag-remote-candidate-$kind")
+    done
+    for marker in "${markers[@]}"; do
+        if [[ -f "$scratch/exchange/$marker" && ! -L "$scratch/exchange/$marker" ]] &&
+            [[ "$(head -c 3 "$scratch/exchange/$marker")" == ok ]]; then
+            printf 'Direct SDK stage: %s\n' "$marker"
+        fi
+    done
+}
+cleanup() {
+    local result=$? container_id network_id
+    emit_direct_diagnostics
+    for container_id in "${owned_containers[@]}"; do
+        timeout 10s docker container rm --force "$container_id" >/dev/null 2>&1 || result=1
+    done
+    for network_id in "${owned_networks[@]}"; do
+        timeout 10s docker network rm "$network_id" >/dev/null 2>&1 || result=1
+    done
+    rm -rf -- "$scratch" || result=1
+    if (( result != 0 )); then
+        printf 'Direct NetBird fixture or its owned-resource cleanup failed\n' >&2
+    fi
+    exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+mkdir "$scratch/server" "$scratch/a" "$scratch/b" "$scratch/exchange"
+
+new_fixture_bridge() {
+    docker network create --driver bridge --internal --ipv6=false --subnet "$1" \
+        --opt com.docker.network.bridge.gateway_mode_ipv4=isolated \
+        --label "io.syn443.fixture=$scope" "$scope-$2"
+}
+control_a_name="$scope-control-a"
+control_b_name="$scope-control-b"
+direct_name="$scope-direct"
+control_a="$(new_fixture_bridge 192.0.2.0/28 control-a)"
+[[ "$control_a" =~ ^[0-9a-f]{64}$ ]]
+owned_networks+=("$control_a")
+control_b="$(new_fixture_bridge 198.51.100.0/28 control-b)"
+[[ "$control_b" =~ ^[0-9a-f]{64}$ ]]
+owned_networks+=("$control_b")
+direct_bridge="$(new_fixture_bridge 203.0.113.0/28 direct)"
+[[ "$direct_bridge" =~ ^[0-9a-f]{64}$ ]]
+owned_networks+=("$direct_bridge")
+verify_bridge() {
+    local descriptor
+    descriptor="$(docker network inspect --format '{{.Id}} {{.Name}} {{.Internal}} {{.EnableIPv6}} {{.Driver}} {{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}' "$1")"
+    [[ "$descriptor" == "$1 $2 true false bridge isolated" ]]
+}
+verify_bridge "$control_a" "$control_a_name"
+verify_bridge "$control_b" "$control_b_name"
+verify_bridge "$direct_bridge" "$direct_name"
+
+common=(
+    --label "io.syn443.fixture=$scope" --user "$runner_uid:$runner_gid"
+    --read-only --security-opt no-new-privileges --cap-drop ALL --pids-limit 96
+    --log-driver none --pull never --dns 127.0.0.1
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+    --env HOME=/tmp --env USER=fixture --env GOMAXPROCS=2
+    --env NB_DISABLE_GEOLOCATION=true --env SYN443_HOSTED_NETBIRD_FIXTURE=1
+)
+new_fixture_node() {
+    local role="$1"
+    shift
+    docker create --name "$scope-$role" "${common[@]}" --env "SYN443_NETBIRD_DIRECT_ROLE=$role" "$@" \
+        "$image_id" -test.run '^TestHostedNetBirdDirectNode$' -test.timeout=155s
+}
+
+prepare_id="$(new_fixture_node prepare --network none \
+    --mount "type=bind,source=$scratch,target=/fixture/state")"
+[[ "$prepare_id" =~ ^[0-9a-f]{64}$ ]]
+owned_containers+=("$prepare_id")
+timeout 25s docker start -a "$prepare_id" >/dev/null 2>&1
+[[ "$(docker container inspect --format '{{.State.ExitCode}}' "$prepare_id")" == 0 ]]
+
+server_id="$(new_fixture_node server \
+    --network "$control_a_name" --ip 192.0.2.2 \
+    --sysctl net.ipv4.ip_forward=0 --add-host syn443-fixture-control:127.0.0.1 \
+    --mount "type=bind,source=$scratch/server,target=/fixture/state" \
+    --mount "type=bind,source=$scratch/exchange,target=/fixture/exchange,readonly")"
+[[ "$server_id" =~ ^[0-9a-f]{64}$ ]]
+owned_containers+=("$server_id")
+peer_a="$(new_fixture_node a --network "$control_a_name" --ip 192.0.2.3 \
+    --add-host syn443-fixture-control:192.0.2.2 \
+    --workdir /fixture/state --mount "type=bind,source=$scratch/a,target=/fixture/state" \
+    --mount "type=bind,source=$scratch/exchange,target=/fixture/exchange" \
+    --env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10)"
+[[ "$peer_a" =~ ^[0-9a-f]{64}$ ]]
+owned_containers+=("$peer_a")
+peer_b="$(new_fixture_node b --network "$control_b_name" --ip 198.51.100.3 \
+    --add-host syn443-fixture-control:198.51.100.2 \
+    --workdir /fixture/state --mount "type=bind,source=$scratch/b,target=/fixture/state" \
+    --mount "type=bind,source=$scratch/exchange,target=/fixture/exchange" \
+    --env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10)"
+[[ "$peer_b" =~ ^[0-9a-f]{64}$ ]]
+owned_containers+=("$peer_b")
+
+topology() {
+    local node="$1"
+    shift
+    docker container inspect --format '{{json .NetworkSettings.Networks}}' "$node" |
+        python3 -c '
+import json
+import re
+import sys
+
+def valid_networks(expected):
+    payload = sys.stdin.read(8193)
+    if len(payload) > 8192:
+        return False
+    try:
+        networks = json.loads(payload)
+    except ValueError:
+        return False
+    if not isinstance(networks, dict) or len(networks) != len(expected):
+        return False
+    ids = [entry.get("NetworkID") for entry in networks.values() if isinstance(entry, dict)]
+    return (
+        len(ids) == len(expected)
+        and all(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) for value in ids)
+        and len(set(ids)) == len(expected)
+        and set(ids) == set(expected)
+    )
+
+if not valid_networks(sys.argv[1:]):
+    sys.exit("Direct fixture topology membership readback mismatch")
+' "$@"
+}
+running_actor() {
+    docker container inspect --format '{{.State.Running}} {{.State.Pid}} {{.State.StartedAt}}' "$1"
+}
+release_phase() {
+    printf ok >"$scratch/exchange/$1.new"
+    mv -- "$scratch/exchange/$1.new" "$scratch/exchange/$1"
+}
+wait_direct_proof() {
+    local phase="$1" deadline=$((SECONDS+65))
+    while (( SECONDS < deadline )); do
+        if [[ -f "$scratch/exchange/a.$phase" && -f "$scratch/exchange/b.$phase" ]] &&
+            [[ "$(<"$scratch/exchange/a.$phase")" == ok && "$(<"$scratch/exchange/b.$phase")" == ok ]]; then
+            return
+        fi
+        [[ "$(running_actor "$server_id")" == true* && "$(running_actor "$peer_a")" == true* && "$(running_actor "$peer_b")" == true* ]] || break
+        sleep 1
+    done
+    printf 'Direct fixture did not establish %s\n' "$phase" >&2
+    return 1
+}
+
+printf 'Direct fixture: starting workers on primary bridges\n'
+docker start "$server_id" "$peer_a" "$peer_b" >/dev/null
+topology "$server_id" "$control_a"
+topology "$peer_a" "$control_a"
+topology "$peer_b" "$control_b"
+server_actor="$(running_actor "$server_id")"
+a_actor="$(running_actor "$peer_a")"
+b_actor="$(running_actor "$peer_b")"
+[[ "$server_actor" == true* && "$a_actor" == true* && "$b_actor" == true* ]]
+printf 'Direct fixture: isolated primary memberships verified\n'
+
+# The three Go workers are alive but are waiting for topology.ready. Connect
+# secondaries using exact IDs in the running-container API before allowing any
+# worker to open a network socket.
+printf 'Direct fixture: attaching owned secondary bridges\n'
+timeout 12s docker network connect --ip 198.51.100.2 "$control_b" "$server_id"
+timeout 12s docker network connect --ip 203.0.113.2 "$direct_bridge" "$peer_a"
+timeout 12s docker network connect --ip 203.0.113.3 "$direct_bridge" "$peer_b"
+topology "$server_id" "$control_a" "$control_b"
+topology "$peer_a" "$control_a" "$direct_bridge"
+topology "$peer_b" "$control_b" "$direct_bridge"
+[[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
+printf 'Direct fixture: secondary memberships and actors verified\n'
+release_phase topology.ready
+printf 'Direct fixture: released workers on verified topology\n'
+wait_direct_proof before-isolation
+wait_direct_proof p2p
+printf 'TestHostedNetBirdDirectBridge/confirmed_p2p_before_loss PASS\n'
+
+# Detach only the receiver's owned direct endpoint. Peer A, both control
+# interfaces and all three processes remain live.
+docker network disconnect "$direct_bridge" "$peer_b"
+topology "$server_id" "$control_a" "$control_b"
+topology "$peer_a" "$control_a" "$direct_bridge"
+topology "$peer_b" "$control_b"
+release_phase direct.detached
+printf 'Direct fixture: detached only the receiver direct bridge\n'
+wait_direct_proof after-isolation
+printf 'TestHostedNetBirdDirectBridge/isolated_p2p_loss_preserves_control PASS\n'
+wait_direct_proof relay
+[[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
+release_phase runner.done
+[[ "$(timeout 30s docker wait "$peer_a")" == 0 && "$(timeout 30s docker wait "$peer_b")" == 0 ]]
+printf 'TestHostedNetBirdDirectBridge/same_peers_deliver_through_local_relay PASS\n'

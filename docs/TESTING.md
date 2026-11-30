@@ -549,6 +549,16 @@ outcomes reach the public job log. This covers the emergency transport portion
 of AC14. P2P-first followed by controlled direct loss, current Cloud assignments,
 and phone Wi-Fi or LTE acceptance are tracked separately.
 
+The opt-in `SYN443_HOSTED_NETBIRD_DIRECT_TEST=1` prototype uses the same compiled
+image and runs its two direct-mode peers on separate control bridges and a single
+shared direct bridge. Each direction has a UDP probe to the receiver before and
+after the runner detaches peer B from the direct bridge. The control-only peer
+IPs cannot exchange probes before or after the detach. Management and signal
+remain reachable while the two TCP nonce deliveries demonstrate first P2P and
+then the authenticated local relay. Each peer stays in its original process,
+with WireGuard public keys and assigned overlay addresses compared in memory.
+The opt-in test still needs a hosted run before it contributes AC14 evidence.
+
 ## Known-policy startup on Wi-Fi
 
 The normal enrolled emulator suite measures three starts for each Android API in the
