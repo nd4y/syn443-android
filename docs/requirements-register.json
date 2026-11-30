@@ -1513,8 +1513,15 @@
     {
       "id": "RLP-04",
       "text": "Локальные инварианты безопасности и ресурсные hard limits не отключаются policy: TLS, запрет недопустимого direct, права, остановка/cancel, единственность control loop, максимальные очереди и защитный rollback. Сбой policy не должен выключать watchdog или стирать last-known-good.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/EngineConfig.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSnapshotTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
+        "tools/check_test_evidence.py"
+      ],
+      "implementationScope": "Assigned mixed route configurations that put direct first require an explicit typed default outbound. A rejected candidate leaves the prior independently verified active policy and last-known-good reference intact.",
+      "remainingScope": "Verify all hard limits across every policy and native engine boundary, watchdog rollback and physical lifecycle paths."
     },
     {
       "id": "RLP-05",
