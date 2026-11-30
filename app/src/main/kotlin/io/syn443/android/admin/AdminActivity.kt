@@ -242,6 +242,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         back={model=model.copy(comparison=null)},
         reload={comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.LOAD)},web=actions.web))
     else AdminEditorScreen(editor,AdminEditorActions(
+        revalidate={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN)},
         saveLocal={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.SAVE_LOCAL,it)},
         saveDraft={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.SAVE_DRAFT)},
         preview={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.PREVIEW)},

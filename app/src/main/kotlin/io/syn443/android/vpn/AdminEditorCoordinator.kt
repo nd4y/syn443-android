@@ -34,7 +34,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
     private class Failure(val code:String):Exception(code)
     private val store by lazy(storeFactory)
+    private class LocalDraftValidation(val owner:AdminEditorOwner,val session:AdminLayerOwnership)
     private var record:AdminEditorRecord?=null
+    private var localValidation:LocalDraftValidation?=null
     private var base:AdminLayerInventory?=null
     private var head:AdminLayerInventory?=null
     private var savedRevision:Long?=null
@@ -72,7 +74,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun clearReview() {preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
     private fun clearComparison() {comparisonCache=null;preparedDiff=null}
     private fun clearOutcome() {operationOutcome="";sealBinding=""}
-    private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
+    private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;localValidation=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
     private fun admitted(access:Access):AdminLayerOwnership {
         access.check();val owned=access.ownership();access.check()
         val now=elapsed()
@@ -80,6 +82,13 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             fail("REAUTHENTICATE")
         if(ownedService.isNotEmpty() && (owned.serviceHash!=ownedService || owned.actor!=ownedActor || owned.apiOrigin!=ownedOrigin || owned.bootCount!=ownedBoot)) {
             clearRam();fail("REAUTHENTICATE")
+        }
+        if(localValidation?.session?.sameLocalSession(owned)==false) {
+            localValidation=null
+            if(localRecoveryOnly()) {
+                clearRam()
+                fail("REAUTHENTICATE")
+            }
         }
         if(ownedSessionUntil>=0 && ownedSessionUntil!=owned.sessionUntilElapsedMs){clearReview();clearComparison();clearOutcome();activeOperation=null}
         ownedSessionUntil=owned.sessionUntilElapsedMs
@@ -143,6 +152,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         require(command.device.matches(Regex("[A-Za-z0-9_-]{1,64}")))
         clearReview();clearComparison();activeOperation=null;publishedRevision=0
         val owned=admitted(access)
+        val expected=if(command.binding.isNotEmpty())selected(command) else null
         record=null;base=null;head=null;savedRevision=null;dirty=true
         val recovered=try {store.recoverOwned(owned.serviceHash,owned.actor,owned.legacyServiceHash)}catch(e:AdminEditorStorageException) {
             // A foreign owner is opaque. Only explicit create below may ask the
@@ -151,15 +161,36 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             null
         }
         admitted(access)
+        if(recovered?.owner!=localValidation?.owner)localValidation=null
+        if(expected!=null && recovered!=expected)fail("CONFLICT")
         if(recovered!=null) {
             record=recovered;base=null;head=null;savedRevision=null;dirty=true
-            if(recovered.pending!=null){phase=AdminEditorPhase.UNCERTAIN;return}
-            if(recovered.owner.deviceId!=command.device){phase=AdminEditorPhase.CONFLICT;error="OTHER_DRAFT_OPEN";return}
-            head=currentInventory(command.device,access)
-            loadSavedRevision(access)
-            val candidate=try {proposal()}catch(_:Failure){phase=AdminEditorPhase.LOCAL_DIRTY;error="INVALID_PROPOSAL";return}
-            val captured=capturedBase(candidate,access)
-            phase=if(captured.revision!=head?.revision || captured.hash!=head?.hash)AdminEditorPhase.CONFLICT else if(dirty)AdminEditorPhase.LOCAL_DIRTY else AdminEditorPhase.EDITING
+            if(recovered.pending!=null){localValidation=null;phase=AdminEditorPhase.UNCERTAIN;return}
+            if(recovered.owner.deviceId!=command.device){localValidation=null;phase=AdminEditorPhase.CONFLICT;error="OTHER_DRAFT_OPEN";return}
+            try {
+                head=currentInventory(command.device,access)
+                loadSavedRevision(access)
+                val candidate=try {proposal()}catch(_:Failure){phase=AdminEditorPhase.LOCAL_DIRTY;error="INVALID_PROPOSAL";return}
+                val captured=capturedBase(candidate,access)
+                val revalidated=admitted(access)
+                localValidation=if(owned.sameLocalSession(revalidated))LocalDraftValidation(recovered.owner,revalidated) else null
+                phase=if(captured.revision!=head?.revision || captured.hash!=head?.hash)AdminEditorPhase.CONFLICT else if(dirty)AdminEditorPhase.LOCAL_DIRTY else AdminEditorPhase.EDITING
+            } catch(e:AdminException) {
+                if(e.reason!=AdminFailure.TRANSPORT || localValidation?.owner!=recovered.owner) {
+                    clearRam()
+                    throw e
+                }
+                val current=admitted(access)
+                if(localValidation?.session?.sameLocalSession(current)!=true) {
+                    clearRam()
+                    throw e
+                }
+                base=null
+                head=null
+                savedRevision=null
+                dirty=true
+                phase=AdminEditorPhase.LOCAL_OFFLINE
+            }
             return
         }
         record=null;base=null;head=currentInventory(command.device,access);savedRevision=null
@@ -196,6 +227,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
     private fun pending(request:AdminLayerRequest,access:Access) {
         clearOutcome()
+        localValidation=null
         comparisonCache=null
         if(request.action!=AdminLayerAction.PREVIEW)preparedDiff=null
         val r=checkNotNull(record);val body=request.bodyBytes();val replay=AdminLayerControl.replayContext(request,ownedActor,ownedOrigin)
@@ -409,6 +441,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         worker()
         try {
             admitted(access)
+            if(localRecoveryOnly())fail("OFFLINE_ONLY")
             require(command.offset>=0 && command.page in 0..255)
             val c=if(command.kind==ComparisonKind.LOAD)freshComparison(command,access) else {
                 comparisonSelected(command)
@@ -444,7 +477,10 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             return result
         }catch(e:Exception) {
             val code=when(e){is Failure->e.code;is AdminException->e.reason.name;is AdminEditorStorageException->"STORAGE_"+e.reason.name;else->"INVALID_COMPARISON"}
-            if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED"))clearComparison()
+            if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED","ACCESS_DENIED")) {
+                localValidation=null
+                clearComparison()
+            }
             return AdminComparisonModel(error=code)
         }
     }
@@ -475,10 +511,16 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
     fun execute(command:Command,access:Access):AdminEditorModel {
         worker();error=""
+        val wasOffline=localRecoveryOnly()
         try {
             admitted(access)
             if(command.kind==Kind.OPEN)open(command,access) else {
                 val r=selected(command)
+                if(wasOffline && command.kind!=Kind.SAVE_LOCAL) {
+                    error="OFFLINE_ONLY"
+                    admitted(access)
+                    return model()
+                }
                 if(command.kind !in setOf(Kind.POLL,Kind.RETRY_EXACT,Kind.CHECK_OUTCOME,Kind.SEAL_PENDING) && r.pending!=null)fail("PENDING")
                 if(command.kind !in setOf(Kind.CHECK_OUTCOME,Kind.SEAL_PENDING))clearOutcome()
                 when(command.kind) {
@@ -487,7 +529,8 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         require(command.pages.size<=64 && command.pages.all {it.length<=8192 && editorUnicode(it)})
                         val raw=command.pages.joinToString("");val bytes=raw.toByteArray(Charsets.UTF_8)
                         try {require(bytes.size<=AdminEditorStore.MAX_TEXT);clearReview();clearComparison();record=store.edit(r,bytes);admitted(access)}finally {bytes.fill(0)}
-                        dirty=true;phase=AdminEditorPhase.LOCAL_DIRTY
+                        dirty=true
+                        if(!wasOffline)phase=AdminEditorPhase.LOCAL_DIRTY
                     }
                     Kind.SAVE_DRAFT->{clearReview();clearComparison();val candidate=prepared(access,true);val version=mutationVersion(access);val request=AdminLayerControl.saveDraft(checkNotNull(savedRevision),candidate,Identity.random(),version);pending(request,access);result(remote(request,access),access)}
                     Kind.PREVIEW->{
@@ -526,11 +569,14 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 else->"INVALID_PROPOSAL"
             }
             error=code
-            if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED")){activeOperation=null;clearComparison();clearOutcome()}
+            if(code=="ACCESS_DENIED")localValidation=null
+            if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED")){activeOperation=null;localValidation=null;clearComparison();clearOutcome()}
             if(e is AdminEditorStorageException && e.reason==AdminEditorStorageFailure.OWNER_MISMATCH)clearRam()
+            if(command.kind==Kind.OPEN && wasOffline)clearRam()
             phase=when {
                 code in setOf("REAUTHENTICATE","SESSION_EXPIRED","CANCELLED")->AdminEditorPhase.NEEDS_REAUTH
                 record?.pending!=null->AdminEditorPhase.UNCERTAIN
+                wasOffline && command.kind!=Kind.OPEN && record!=null->AdminEditorPhase.LOCAL_OFFLINE
                 code in setOf("CONFLICT","CONFIGURATION_CONFLICT","COMPARISON_STALE")->AdminEditorPhase.CONFLICT
                 code in setOf("INVALID_PROPOSAL","INVALID_CONFIGURATION","REVIEW_EXPIRED","REVIEW_REQUIRED")->AdminEditorPhase.LOCAL_DIRTY
                 code in setOf("LIMITED","NO_JOB","REBASE_REQUIRED","COMPARISON_REQUIRED","COMPARISON_READ_ONLY")->AdminEditorPhase.LIMITED
@@ -541,6 +587,11 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
     fun snapshot(access:Access):AdminEditorModel {
         worker();admitted(access);return model()
+    }
+
+    fun localRecoveryOnly():Boolean {
+        worker()
+        return phase==AdminEditorPhase.LOCAL_OFFLINE
     }
     private fun pages(raw:String):List<String> {
         if(raw.isEmpty())return listOf("")

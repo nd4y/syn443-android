@@ -56,6 +56,7 @@ class AdminEditorCoordinatorTest {
         var loseNext=false
         var revokeNext=false
         var failList=false
+        var unavailableRead:AdminLayerAction?=null
         var rejectPreview=""
         var remoteOwnValue:Int?=null
         var afterInventory:(()->Unit)?=null
@@ -88,6 +89,7 @@ class AdminEditorCoordinatorTest {
         private var loginGeneration=0L
         var coordinator:AdminEditorCoordinator
         val wall get()=WALL+now-1000
+        fun originalSessionDeadline():Long=worker {session.sessionUntilElapsedMs}
         val key=object:ProofKey {
             override val publicKey=proof.public as ECPublicKey
             override fun sign(input:ByteArray)=Signature.getInstance("SHA256withECDSA").run {initSign(proof.private);update(input);sign()}
@@ -98,6 +100,7 @@ class AdminEditorCoordinatorTest {
             override fun reviewDeadline(preview:AdminLayerPreview)=protocol.layerReviewDeadline(preview,session)
             override fun action(request:AdminLayerRequest):AdminLayerReply {
                 calls+=request.action
+                if(request.action==unavailableRead)throw AdminException(AdminFailure.TRANSPORT)
                 return protocol.layerAction(request,session,IdentityScope())
             }
         }
@@ -157,9 +160,9 @@ class AdminEditorCoordinatorTest {
             session=protocol.exchangeCallback(AdminBootstrap.CALLBACK+"?"+Identity.form(linkedMapOf("code" to "synthetic-code","state" to pending.state,"iss" to metadata.issuer)),
                 pending,loginGeneration,issuer,IdentityScope())
         }
-        fun loginAs(nextSubject:String)=worker {
+        fun loginAs(nextSubject:String,replaceCoordinator:Boolean=true)=worker {
             protocol.logout(session);subject=nextSubject;authenticate()
-            coordinator=newCoordinator() // Production retirement replaces its RAM coordinator too.
+            if(replaceCoordinator)coordinator=newCoordinator() // Production retirement replaces its RAM coordinator too.
         }
         private fun tokens():Reply {
             fun jwt(id:Boolean):String {
@@ -508,6 +511,135 @@ class AdminEditorCoordinatorTest {
             f.failList=false;m=f.run(AdminEditorCoordinator.Kind.OPEN);assertEquals(AdminEditorPhase.EDITING,m.phase)
             assertTrue(f.calls.contains(AdminLayerAction.DRAFT_LIST));assertTrue(f.calls.contains(AdminLayerAction.DRAFT_GET))
             m=f.run(AdminEditorCoordinator.Kind.SAVE_DRAFT,m);assertEquals(2L,m.privateDraftRevision);assertEquals(sent+1,f.sent.size)
+        }
+    }
+
+    @Test fun existingDraftAllowsOnlyLocalSaveOfflineAndReconnectChecksChangedHead() {
+        Fixture().use {f->
+            var model=f.run(AdminEditorCoordinator.Kind.OPEN)
+            model=f.run(AdminEditorCoordinator.Kind.SAVE_DRAFT,model)
+            assertEquals(1,f.sent.size)
+            f.coordinator=f.newCoordinator()
+            f.unavailableRead=AdminLayerAction.DRAFT_LIST
+            model=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.UNAVAILABLE,model.phase)
+            assertTrue(model.pages.isEmpty())
+            f.unavailableRead=null
+            assertEquals(AdminEditorPhase.EDITING,f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+            f.unavailableRead=AdminLayerAction.DRAFT_LIST
+            model=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.LOCAL_OFFLINE,model.phase)
+            assertEquals(0L,model.desiredHeadRevision)
+            assertTrue(model.parents.isEmpty())
+            assertEquals("",model.reviewBinding)
+            val edited=model.pages.joinToString("").replace("\"changes\":[],\"permissions\":[]",
+                "\"changes\":[{\"path\":\"/schemaVersion\",\"operation\":\"set\",\"value\":2}],\"permissions\":[]")
+            assertNotEquals(model.pages.joinToString(""),edited)
+            val calls=f.calls.size
+            val invalid=f.run(AdminEditorCoordinator.Kind.SAVE_LOCAL,model,revision=model.localRevision+1)
+            assertEquals(AdminEditorPhase.LOCAL_OFFLINE,invalid.phase)
+            assertEquals("CONFLICT",invalid.error)
+            model=f.run(AdminEditorCoordinator.Kind.SAVE_LOCAL,model,listOf(edited))
+            assertEquals(AdminEditorPhase.LOCAL_OFFLINE,model.phase)
+            assertEquals(edited,f.record().proposal.toString(Charsets.UTF_8))
+            for(kind in listOf(AdminEditorCoordinator.Kind.SAVE_DRAFT,AdminEditorCoordinator.Kind.PREVIEW,
+                AdminEditorCoordinator.Kind.PUBLISH,AdminEditorCoordinator.Kind.RETRY_EXACT,AdminEditorCoordinator.Kind.CLOSE)) {
+                val blocked=f.run(kind,model)
+                assertEquals(AdminEditorPhase.LOCAL_OFFLINE,blocked.phase)
+                assertEquals("OFFLINE_ONLY",blocked.error)
+            }
+            assertEquals("OFFLINE_ONLY",f.compare(AdminEditorCoordinator.ComparisonKind.LOAD,model).error)
+            assertEquals(calls,f.calls.size)
+            assertNull(f.record().pending)
+
+            f.unavailableRead=null;f.desiredRevision=3
+            model=f.run(AdminEditorCoordinator.Kind.OPEN,model)
+            assertEquals(AdminEditorPhase.CONFLICT,model.phase)
+            assertEquals(3L,model.desiredHeadRevision)
+            assertEquals(edited,model.pages.joinToString(""))
+            assertEquals(1,f.sent.size)
+        }
+    }
+
+    @Test fun offlineOpenNeverCreatesDraftOrReplacesUncertainMutationOrExpiredOwner() {
+        Fixture().use {f->
+            f.unavailableRead=AdminLayerAction.INVENTORY
+            val empty=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.UNAVAILABLE,empty.phase)
+            assertTrue(empty.pages.isEmpty())
+            assertFalse(File(f.directory,"editor.bin").exists())
+
+            f.unavailableRead=null
+            val opened=f.run(AdminEditorCoordinator.Kind.OPEN)
+            f.loseNext=true
+            val lost=f.run(AdminEditorCoordinator.Kind.SAVE_DRAFT,opened)
+            assertEquals(AdminEditorPhase.UNCERTAIN,lost.phase)
+            val pending=checkNotNull(f.record().pending)
+            val calls=f.calls.size
+            f.unavailableRead=AdminLayerAction.INVENTORY
+            f.coordinator=f.newCoordinator()
+            assertEquals(AdminEditorPhase.UNCERTAIN,f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+            assertEquals(calls,f.calls.size)
+            assertEquals(pending.requestId,f.record().pending?.requestId)
+            assertArrayEquals(pending.body,checkNotNull(f.record().pending).body)
+            f.boot++
+            val retired=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.NEEDS_REAUTH,retired.phase)
+            assertTrue(retired.pages.isEmpty())
+            assertEquals("",retired.operationBinding)
+            assertEquals(calls,f.calls.size)
+            assertEquals(1,f.sent.size)
+        }
+    }
+
+    @Test fun knownDeniedDraftCannotResumeOfflineUntilServerRevalidatesIt() {
+        Fixture().use {f->
+            f.run(AdminEditorCoordinator.Kind.OPEN)
+            val opened=f.run(AdminEditorCoordinator.Kind.OPEN)
+            val before=f.record().proposal
+            f.unavailableRead=AdminLayerAction.INVENTORY
+            var model=f.run(AdminEditorCoordinator.Kind.OPEN,opened)
+            assertEquals(AdminEditorPhase.LOCAL_OFFLINE,model.phase)
+            f.unavailableRead=null;f.failList=true
+            model=f.run(AdminEditorCoordinator.Kind.OPEN,model)
+            assertEquals(AdminEditorPhase.UNAVAILABLE,model.phase)
+            assertEquals("ACCESS_DENIED",model.error)
+            assertTrue(model.pages.isEmpty())
+            f.unavailableRead=AdminLayerAction.INVENTORY;f.failList=false
+            model=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.UNAVAILABLE,model.phase)
+            assertTrue(model.pages.isEmpty())
+            f.coordinator=f.newCoordinator()
+            model=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.UNAVAILABLE,model.phase)
+            assertTrue(model.pages.isEmpty())
+            assertArrayEquals(before,f.record().proposal)
+            assertTrue(f.sent.isEmpty())
+
+            f.unavailableRead=null
+            assertEquals(AdminEditorPhase.LOCAL_DIRTY,f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+            f.unavailableRead=AdminLayerAction.INVENTORY
+            var local=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.LOCAL_OFFLINE,local.phase)
+            val savedFile=File(f.directory,"editor.bin")
+            val retained=savedFile.readBytes()
+            f.loginAs("synthetic-admin",replaceCoordinator=false)
+            val replaced=f.run(AdminEditorCoordinator.Kind.SAVE_LOCAL,local,listOf("different session"))
+            assertEquals(AdminEditorPhase.NEEDS_REAUTH,replaced.phase)
+            assertTrue(replaced.pages.isEmpty())
+            assertArrayEquals(retained,savedFile.readBytes())
+
+            f.unavailableRead=null
+            assertEquals(AdminEditorPhase.LOCAL_DIRTY,f.run(AdminEditorCoordinator.Kind.OPEN).phase)
+            f.unavailableRead=AdminLayerAction.INVENTORY
+            local=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.LOCAL_OFFLINE,local.phase)
+            f.now=f.originalSessionDeadline()
+            val expired=f.run(AdminEditorCoordinator.Kind.SAVE_LOCAL,local,listOf("expired session"))
+            assertEquals(AdminEditorPhase.NEEDS_REAUTH,expired.phase)
+            assertTrue(expired.pages.isEmpty())
+            assertArrayEquals(retained,savedFile.readBytes())
+            assertTrue(f.sent.isEmpty())
         }
     }
     @Test fun verifiedServerTerminalErrorsResolveExactPendingAndExposeOnlyFiniteUppercaseCodes() {

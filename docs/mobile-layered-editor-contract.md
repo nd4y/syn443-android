@@ -232,6 +232,25 @@ ready preview cannot authorize a new publication. Only a matching verified
 terminal result resolves pending ownership. A closed empty tombstone can start a
 new owner while preserving the monotonically increasing local CAS and AES key.
 
+### Resume an existing draft offline
+
+For an already selected device, a transport failure during the read-only
+recheck can open its encrypted local draft after this controller has
+successfully read the current inventory, saved-draft state and captured base
+for that exact draft owner. The original authenticated session, current signed
+discovery, boot and session deadline must still match. A new controller,
+an expired or different session, or a known denial requires another successful
+online recheck before offline draft access. The disk record carries no offline
+access authority.
+
+The offline editor can save local text. Its separate recheck action requires
+the local changes to be saved and reads fresh inventory, saved-draft revision
+and base information. A changed head enters the normal conflict flow. The
+offline state does not retain a server revision, preview, or operation controls.
+Opening this way never starts a new draft, applies VPN configuration, or sends
+a mutation. An existing unknown operation remains in its reconciliation state
+with its original encrypted request.
+
 The native route presents local save, server-draft save, preview and publication
 as separate actions. Publication needs a fresh bounded review of the exact
 binding and explicit recipient confirmation; local changes invalidate that
