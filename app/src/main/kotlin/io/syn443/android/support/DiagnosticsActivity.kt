@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -26,7 +27,7 @@ import org.json.JSONObject
 class DiagnosticsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { Syn443Theme { Surface(Modifier.fillMaxSize()) { DiagnosticsRoute() } } }
+        setContent { Syn443Theme { Surface(Modifier.fillMaxSize()) { DiagnosticsRoute(windowLifecycle = lifecycle) } } }
     }
 }
 
@@ -34,6 +35,7 @@ class DiagnosticsActivity : ComponentActivity() {
 internal fun DiagnosticsRoute(
     rpc: (suspend (String, String?) -> JSONObject)? = null,
     exporter: (suspend (String, Uri, String, Int) -> Unit)? = null,
+    windowLifecycle: Lifecycle? = null,
 ) {
     val context = LocalContext.current
     val engines = remember(context.assets) { EmbeddedEngineBuilds.read(context.assets) }
@@ -147,6 +149,9 @@ internal fun DiagnosticsRoute(
             cancelling = cancelling,
         )
         LocalOperatorReadControls()
+        if (windowLifecycle != null) {
+            DiagnosticWindowPanel(windowLifecycle) { method, id -> diagnosticWindowCall(context, method, id) }
+        }
         Text(
             if (engines == null) "Сборки встроенных движков недоступны"
             else "Встроенные движки\nsing-box ${engines.singBoxRevision.take(12)}\nNetBird ${engines.netBirdRevision.take(12)}",

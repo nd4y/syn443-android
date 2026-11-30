@@ -41,6 +41,16 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+DIAGNOSTIC_WINDOW_REQUIRED = {
+    "policy": [("io.syn443.policy.PolicyTest", "signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock")],
+    "identity": [("io.syn443.identity.AuthProtocolTest", "diagnosticWindowPullIsExplicitAndRequiresTheAuthenticatedCurrentPolicy")],
+    "emulator": [
+        ("io.syn443.android.DiagnosticWindowPanelTest", "diagnosticWindowReviewRequiresExplicitCheckConsentAndRevocation"),
+        ("io.syn443.android.DiagnosticWindowPanelTest", "leavingDiagnosticsRevokesTheOfferWithoutAcceptingOrRestartingOnReturn"),
+    ],
+}
+if mode in DIAGNOSTIC_WINDOW_REQUIRED:
+    assert set(DIAGNOSTIC_WINDOW_REQUIRED[mode]) <= set(identities), "Missing signed diagnostic window review outcomes"
 if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"

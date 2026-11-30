@@ -74,3 +74,19 @@ acknowledgement cannot create another event. The local event retains the
 current VPN phase and reason. With telemetry enabled, the encrypted queue
 carries the policy revision, numeric algorithm ID 3 and the observed network
 mode. The event carries no route, address, group or peer identifier.
+
+## Review a signed diagnostics request
+
+The Diagnostics screen requests a device-scoped technical-counters window
+only when the user chooses to check. An authenticated policy GET carries the
+diagnostics opt-in header on the selected validated Wi-Fi route. The
+controller reads the separate compact JWS against the current committed
+assignment and the signed policy in the response. This does not update
+configuration, ownership, the policy content hash or VPN state.
+
+The screen shows the category, time remaining and control service. A separate
+button records consent in the controller's memory. The current device session,
+boot, policy permit and trusted time must still match at acceptance. Closing
+the screen or revoking consent cancels its request. This slice reviews
+permission only. Local collection, a separate upload decision and live delivery
+from the Control Plane remain separate. Source tests use synthetic signatures.
