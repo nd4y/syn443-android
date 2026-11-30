@@ -7,7 +7,7 @@ if mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=531
+    minimum=524
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
     minimum=11
@@ -56,6 +56,8 @@ if mode == "emulator":
     path = root / "app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt"
     methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
     assert len(methods) == len(set(methods)) == len(large_text) and set(methods) == large_text, "Large-text viewport test source inventory drift"
+    minimum += len(large_text)
+    assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 DIAGNOSTIC_WINDOW_REQUIRED = {
     "policy": [("io.syn443.policy.PolicyTest", "signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock")],
     "identity": [
