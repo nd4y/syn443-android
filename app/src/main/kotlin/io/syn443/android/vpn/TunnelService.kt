@@ -295,7 +295,7 @@ class TunnelService : VpnService() {
             val tag=RouteSnapshot.resolveManualCheck(scope,only,stamp) ?: return
             adaptiveRoutes?.let { routes ->
                 // The ordinary heartbeat handles this group under the same fairness and energy budget.
-                if (!routes.requestGroupCheck(scope,tag) && RouteSnapshot.isMixedRoute(scope, only)) mixedManual = scope to only
+                if (!routes.requestGroupCheck(scope,tag,manual=manual) && RouteSnapshot.isMixedRoute(scope, only)) mixedManual = scope to only
                 adaptiveTick()
                 return
             }
@@ -323,6 +323,18 @@ class TunnelService : VpnService() {
         return handler.post {
             if (ownsReadyEngine(generation) && session == token)
                 runCatching { host?.cancelNetBirdDiagnostic(session, jobId) }
+        }
+    }
+    internal fun cancelManualAdaptiveCheck(generation:Long,ticket:String):Boolean {
+        if(!ownsReadyEngine(generation) || !RouteSnapshot.canCancelAdaptiveManual(generation,ticket))return false
+        val session=token ?: return false
+        return handler.post {
+            if(ownsReadyEngine(generation) && session==token && Recovery.current(store.checkpoint(),generation))
+                routeScope()?.let { scope ->
+                    adaptiveRoutes?.cancelManual(scope,ticket,SystemClock.elapsedRealtime()) { command ->
+                        runCatching {host?.checkRoutes(session,command)}
+                    }
+                }
         }
     }
     internal fun ownsReadyEngine(generation: Long): Boolean =

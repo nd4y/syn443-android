@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import io.syn443.android.vpn.AdaptiveHandoff
 import io.syn443.android.vpn.ManagedAdaptiveRoutes
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.android.vpn.adaptiveNetworkMode
@@ -168,6 +169,11 @@ class ManagedAdaptiveRoutesTest {
         }
         fun starts(): List<JSONObject> = commands.filter { it.getString("command") == "start" }
         fun view(): JSONObject = RouteSnapshot.readAt(true, true, scope, displayTime)
+        fun manualStatus(own:Boolean=true):JSONObject? = RouteSnapshot.view(
+            JSONObject().put("desiredOn",true).put("engineActive",true).put("generation",scope.intent)
+                .put("networkEpoch",scope.network).put("configRevision",scope.config),includeManual=own,
+        ).optJSONObject("adaptiveManual")
+        fun cancelManual(ticket:String,now:Long,owner:RouteScope=scope) = controller.cancelManual(owner,ticket,now,dispatch)
         override fun close() { RouteSnapshot.owner(null); RouteSnapshot.configure(null, "") }
     }
 
@@ -429,6 +435,75 @@ class ManagedAdaptiveRoutesTest {
             h.selected(chosen,11000)
             assertNull(h.tick(16000,false,false))
             assertEquals(3,h.starts().size)
+        }
+    }
+
+    @Test fun queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork() {
+        Harness(config(groupCount=2,choices=1)).use { h ->
+            h.ready()
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            assertNull(h.manualStatus())
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            h.selected(checkNotNull(h.tick(6_000)),6_000)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val first=checkNotNull(h.manualStatus()).getString("ticket")
+            assertNull(h.manualStatus(own=false))
+            assertTrue(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,first))
+            assertFalse(h.cancelManual(first,6_100,h.scope.copy(network=h.scope.network+1)))
+            assertTrue(h.cancelManual(first,6_100))
+            assertNull(h.manualStatus())
+            assertNull(h.tick(11_000,false,false))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-01"))
+            val background=checkNotNull(h.tick(11_000,false,false))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-01",manual=true))
+            assertNull(h.manualStatus())
+            assertFalse(h.cancelManual(first,11_100))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val replacement=checkNotNull(h.manualStatus()).getString("ticket")
+            assertNotEquals(first,replacement)
+            assertFalse(h.cancelManual(first,11_100))
+            assertTrue(h.cancelManual(replacement,11_200))
+            assertTrue(h.commands.none {it.optString("command")=="cancel"})
+            assertEquals("commit",h.measured(background,11_300,90).getString("command"))
+            h.report(h.result(background,"selected",selected=true),11_400)
+            assertTrue(h.view().getBoolean("requiredReady"))
+        }
+    }
+
+    @Test fun cancelledManualProbeKeepsTheSelectedPathAndRejectsItsLateFrames() {
+        Harness(config(choices=1)).use { h ->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val ready=h.view().getJSONArray("routes").getJSONObject(0)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val ticket=checkNotNull(h.manualStatus()).getString("ticket")
+            val manual=checkNotNull(h.tick(6_000,false,false))
+            assertTrue(h.cancelManual(ticket,6_100))
+            val cancel=h.commands.last()
+            assertEquals(setOf("command","request","nativeEpoch","scope"),cancel.keys().asSequence().toSet())
+            assertEquals("cancel",cancel.getString("command"))
+            assertEquals(manual.getString("request"),cancel.getString("request"))
+            assertTrue(checkNotNull(h.manualStatus()).getBoolean("cancelling"))
+            assertFalse(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,ticket))
+            assertFalse(h.cancelManual(ticket,6_200))
+            h.report(h.result(manual,"verified",latency=10,selected=true),6_300)
+            h.report(h.result(manual,"selected",latency=10,selected=true),6_400)
+            assertEquals(1,h.commands.count {it.optString("command")=="commit"})
+            h.report(h.result(manual,"cancelled",selected=true).put("checkCode","").put("running",true),6_450)
+            assertTrue(checkNotNull(h.manualStatus()).getBoolean("cancelling"))
+            h.report(h.result(manual,"cancelled",selected=true).put("checkCode",""),6_500)
+            assertNull(h.manualStatus())
+            assertEquals(ready.getInt("latencyMs"),h.view().getJSONArray("routes").getJSONObject(0).getInt("latencyMs"))
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertNull(h.tick(11_000,false,false))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val rejectedTicket=checkNotNull(h.manualStatus()).getString("ticket")
+            val rejected=checkNotNull(h.tick(11_000,false,false))
+            assertTrue(h.cancelManual(rejectedTicket,11_100))
+            h.controller.rejectAdmission(AdaptiveHandoff.Rejection(rejected.getString("request"),
+                rejected.getLong("nativeEpoch"),rejected.getString("scope")),11_200)
+            assertNull(h.manualStatus())
+            assertTrue(h.view().getBoolean("requiredReady"))
         }
     }
 

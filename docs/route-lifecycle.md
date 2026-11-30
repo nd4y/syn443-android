@@ -320,6 +320,8 @@ In an active VPN, the route diagnostic screen offers a check on each supported r
 
 For a managed adaptive route the scheduler queues the selected group. Repeated requests before the next eligible check coalesce. Other groups keep their deadlines and the usual capacity, cooldown and energy limits still apply. The button confirms submission. A route's status changes when the engine supplies measurement evidence. Retrieving cooldown details does not change the scheduler's clock.
 
+The Android app can cancel a pending manual check of a currently selected adaptive path. The action applies to the exact displayed check and leaves the selected path, static batches and background recovery in place. An action that joins an existing background check or asks the scheduler to recover a missing path creates no manual cancellation ticket. If the native probe has started, the controller waits for the worker to release its slot. Once a selection command is sent, the cancel action is no longer available for that check.
+
 ### History of confirmed failures
 
 The account's VPN diagnostics can show confirmed failures retained over the last seven days. A failure contributes only when the adaptive controller attributes it after a fresh, independently verified replacement and receives the matching native selection acknowledgement. An ordinary recheck, an unconfirmed failure or a probe admission rejection does not contribute.
