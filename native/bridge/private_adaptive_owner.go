@@ -63,7 +63,17 @@ type privateAdaptiveOwnerReport struct {
 	SelectionToken       uint64                   `json:"selectionToken,omitempty"`
 	RecheckHints         []privatePathRecheckHint `json:"recheckHints"`
 	CheckPlan            *routeCheckPlanReport    `json:"checkPlan,omitempty"`
+	IngressFailure       *privateIngressFailure   `json:"ingressFailure,omitempty"`
 }
+
+// Backwards-compatible optional metadata. It cannot grant route authority.
+type privateIngressFailure struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	HopIndex      int    `json:"hopIndex"`
+	Kind          string `json:"kind"`
+}
+
+func (*privateIngressFailure) String() string { return "PrivateIngressFailure([redacted])" }
 
 func (privateAdaptiveOwnerReport) String() string     { return "PrivateAdaptiveOwnerReport([redacted])" }
 func (r privateAdaptiveOwnerReport) GoString() string { return r.String() }
@@ -348,6 +358,7 @@ func (o *privateAdaptiveOwner) run(ctx context.Context, cancel context.CancelFun
 		}
 		o.report.Code, o.report.CheckCode, o.report.CheckCompletedBootMS, o.report.ElapsedMS = "probe_unavailable", "", 0, 0
 		o.report.CheckPlan = nil
+		o.report.IngressFailure = nil
 		fresh := !panicked && released && ctx.Err() == nil && started >= 0 && now >= started && now-started < 30_000 && privateAdaptiveWorkCurrent(ctx, o.hub.pool.lease.clock)
 		profileReport := profileErrorReport(err)
 		if receipt != nil && receipt.proof != nil {
@@ -366,6 +377,9 @@ func (o *privateAdaptiveOwner) run(ctx context.Context, cancel context.CancelFun
 		if fresh && errors.As(err, &failure) && failure != nil && privateCheckedProbeCode(failure.code) &&
 			failure.completedBootMS > 0 && failure.completedBootMS >= started && failure.completedBootMS <= now && now-failure.completedBootMS <= 30_000 {
 			o.report.Code, o.report.CheckCode, o.report.CheckCompletedBootMS = "check_failed", failure.code, failure.completedBootMS
+			if failure.code == "dial_failed" && failure.ingressRefused {
+				o.report.IngressFailure = &privateIngressFailure{SchemaVersion: 1, HopIndex: 0, Kind: "tcp_refused"}
+			}
 		}
 		if now >= started && now-started <= 30_000 {
 			o.report.ElapsedMS = now - started
@@ -409,6 +423,7 @@ func (o *privateAdaptiveOwner) snapshot() string {
 			o.report.Code, o.report.CheckCode, o.report.CheckCompletedBootMS = "probe_unavailable", "", 0
 			report.Code, report.CheckCode, report.CheckCompletedBootMS = "probe_unavailable", "", 0
 			o.report.CheckPlan, report.CheckPlan = o.report.CheckPlan.unknown(), report.CheckPlan.unknown()
+			o.report.IngressFailure, report.IngressFailure = nil, nil
 		}
 	}
 	if o.busy {
@@ -431,6 +446,7 @@ func (o *privateAdaptiveOwner) snapshot() string {
 	o.hub.pool.mu.Unlock()
 	o.hub.mu.Unlock()
 	if !report.Ready {
+		report.IngressFailure = nil
 		report.Receipt = ""
 		report.SelectionToken = 0
 		o.report.CheckPlan, report.CheckPlan = o.report.CheckPlan.unknown(), report.CheckPlan.unknown()
@@ -504,6 +520,7 @@ func (o *privateAdaptiveOwner) cancelProbe(request string, expectedEpoch uint64,
 	}
 	o.receipt, o.report.Receipt, o.report.Code = nil, "", "cancelled"
 	o.report.CheckCode, o.report.CheckCompletedBootMS, o.report.CheckPlan = "", 0, nil
+	o.report.IngressFailure = nil
 	o.report.ProbeMS, o.report.ElapsedMS = 0, 0
 	return true
 }

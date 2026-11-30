@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sagernet/sing-box/common/dialer"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -24,6 +25,7 @@ type privateCheckedFailure struct {
 	code            string
 	completedBootMS int64
 	checkPlan       *routeCheckPlanReport
+	ingressRefused  bool
 }
 
 type privateProbeDialKey struct{}
@@ -32,6 +34,22 @@ type privateProbeDialKey struct{}
 // reached a physical network. No endpoint, raw error or credentials are kept.
 type privateProbeDialObservation struct {
 	dispatched, completed, returnedError, validConn, localRefusal atomic.Bool
+	ingress                                                       *dialer.RootTCPRefusalProbe
+	ingressRefused                                                atomic.Bool
+}
+
+func privateProbeContext(ctx context.Context, firstHop string) (context.Context, *privateProbeDialObservation) {
+	observation := &privateProbeDialObservation{ingress: dialer.NewRootTCPRefusalProbe(firstHop)}
+	ctx = context.WithValue(ctx, privateProbeDialKey{}, observation)
+	return dialer.WithRootTCPRefusalProbe(ctx, observation.ingress), observation
+}
+func (o *privateProbeDialObservation) observeIngress(err error) {
+	if o != nil && o.ingress != nil && o.ingress.IsRefusal(err) {
+		o.ingressRefused.Store(true)
+	}
+}
+func (o *privateProbeDialObservation) rootRefused() bool {
+	return o.observedFailure() && o.ingress != nil && !o.ingress.HadSuccess() && o.ingressRefused.Load()
 }
 
 func (o *privateProbeDialObservation) observedFailure() bool {
@@ -176,6 +194,7 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 		}
 	}()
 	var profileReport *routeCheckPlanReport
+	rootSucceeded := false
 	if s.program.profile != nil {
 		current := func() bool {
 			p.mu.Lock()
@@ -184,12 +203,11 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 			return fresh && now-started < s.program.profile.DeadlineMS
 		}
 		evaluation := evaluateRouteCheckProfile(ctx, s.program.profile, p.lease.clock, current, func(checkContext context.Context, check routeCheck) routeCheckProbeResult {
-			observation := &privateProbeDialObservation{}
-			checkContext = context.WithValue(checkContext, privateProbeDialKey{}, observation)
+			checkContext, observation := privateProbeContext(checkContext, candidate.entry.path.firstHop)
 			code, complete := probeRouteWithClock(checkContext, func(dialContext context.Context, network string, dst M.Socksaddr) (net.Conn, error) {
 				return candidate.dialTCP(s.scope, dialContext, network, dst)
 			}, check, roots, p.lease.clock)
-			return routeCheckProbeResult{code: code, complete: complete, witness: observation.observedFailure()}
+			return routeCheckProbeResult{code: code, complete: complete, witness: observation.observedFailure(), ingressRefused: code == "dial_failed" && observation.rootRefused(), ingressSucceeded: observation.ingress.HadSuccess()}
 		})
 		profileReport = evaluation.report
 		if profileReport.Outcome != checkTrue {
@@ -207,7 +225,7 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 				return nil, &routeCheckProfileError{cause: errPrivateExitMismatch, report: profileReport}
 			}
 			if profileReport.Outcome == checkFalse && evaluation.witness >= 0 && privateCheckedProbeCode(evaluation.code) {
-				return nil, &privateCheckedFailure{code: evaluation.code, completedBootMS: completed, checkPlan: profileReport}
+				return nil, &privateCheckedFailure{code: evaluation.code, completedBootMS: completed, checkPlan: profileReport, ingressRefused: evaluation.ingressRefused}
 			}
 			return nil, &routeCheckProfileError{cause: errPrivatePath, report: profileReport}
 		}
@@ -219,11 +237,11 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 			if !privateAdaptiveWorkCurrent(ctx, p.lease.clock) || now < started || now-started >= 12_000 {
 				return nil, errPrivatePath
 			}
-			observation := &privateProbeDialObservation{}
-			checkContext := context.WithValue(ctx, privateProbeDialKey{}, observation)
+			checkContext, observation := privateProbeContext(ctx, candidate.entry.path.firstHop)
 			code, complete := probeRouteWithClock(checkContext, func(ctx context.Context, network string, dst M.Socksaddr) (net.Conn, error) {
 				return candidate.dialTCP(s.scope, ctx, network, dst)
 			}, check, roots, p.lease.clock)
+			rootSucceeded = rootSucceeded || observation.ingress.HadSuccess()
 			if !complete || code != "ok" || ctx.Err() != nil {
 				if complete && ctx.Err() == nil && (check.Method == "https_exit_country" && code == "exit_country_mismatch" ||
 					check.Method == "https_exit_ip" && code == "exit_ip_mismatch") {
@@ -242,7 +260,7 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 					completed, fresh := s.freshProbeLocked(ctx, candidate.entry, previous, epoch, started)
 					p.mu.Unlock()
 					if fresh {
-						return nil, &privateCheckedFailure{code: code, completedBootMS: completed}
+						return nil, &privateCheckedFailure{code: code, completedBootMS: completed, ingressRefused: code == "dial_failed" && !rootSucceeded && observation.rootRefused()}
 					}
 				}
 				return nil, errPrivatePath

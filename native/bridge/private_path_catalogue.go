@@ -11,8 +11,10 @@ import (
 	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 )
 
@@ -192,7 +194,18 @@ func (c *privatePathCatalogue) create(child context.Context, id, tag, previous s
 	if registry == nil || child.Err() != nil || c.ctx.Err() != nil {
 		return nil, errPrivatePath
 	}
-	return registry.CreateOutbound(child, c.router, log.NewNOPFactory().Logger(), tag, opts.Type, opts.Options)
+	construction := child
+	if previous == "" {
+		var root struct {
+			Server string `json:"server"`
+			Port   uint16 `json:"server_port"`
+		}
+		if json.Unmarshal(raw, &root) != nil {
+			return nil, errPrivatePath
+		}
+		construction = dialer.WithRootTCPRefusalTarget(child, id, M.ParseSocksaddrHostPort(root.Server, root.Port))
+	}
+	return registry.CreateOutbound(construction, c.router, log.NewNOPFactory().Logger(), tag, opts.Type, opts.Options)
 }
 
 func (*privatePathCatalogue) String() string     { return "PrivatePathCatalogue([redacted])" }

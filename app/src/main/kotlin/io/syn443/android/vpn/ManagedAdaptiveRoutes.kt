@@ -80,7 +80,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val nativeEpoch:Long,val nativeScope:String,val frontierCandidate:FrontierCandidate?,
         val manual:ManualCheck?=null,
         var action:String="probe",var latency:Long=0,var receipt:String="",var retries:Int=0,
-         var recovery:CurrentFailure?=null,var checkPlan:JSONObject?=null,var retryUntil:Long?=null,var measuredAt:Long=startedAt)
+         var recovery:CurrentFailure?=null,var ingressRecovery:IngressReplacement?=null,
+         var checkPlan:JSONObject?=null,var retryUntil:Long?=null,var measuredAt:Long=startedAt)
     private data class PendingAdmission(val request:String,val group:String,val path:PlannedPath,val attempt:Long,
         val startedAt:Long,val context:Context,val scope:RouteScope?,val mode:NetworkMode,
         val nativeEpoch:Long,val nativeScope:String,val leaseDeadlineElapsed:Long?,val explore:Boolean,
@@ -92,6 +93,13 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     private var routeScope:RouteScope?=null
     private val stability = PathStabilityHistory()
     private var memory:RouteHealthMemory?=null
+    // Ephemeral dependency evidence, never a verdict about a downstream exit.
+    // The exact wire/profile identity is part of Context.dependencyHash.
+    private data class IngressKey(val context:Context,val route:RouteScope,val mode:NetworkMode,
+        val nativeEpoch:Long,val nativeScope:String,val policyScope:String,val firstHop:String)
+    private data class IngressReplacement(val key:IngressKey,val incumbent:String,val selectionToken:Long,
+        val selectedAt:Long,val until:Long)
+    private val ingressFences=HashMap<IngressKey,Long>()
     var homeProofUntil=0L
     var modeOverrideUntil=0L
     private var mode=NetworkMode.WIFI
@@ -184,6 +192,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         if(!sameEngine) {nativeEpoch=0;expectedResetEpoch=0;retireOwner=false}
         context=next;routeScope=scope;mode=networkMode;policyRevision=revision;policyScope=next.dependencyHash
         stability.clear()
+        ingressFences.clear()
         memory=nextMemory;pending=null;pendingAdmission=null;manualCheck=null;nativeReady=false;nativeScope="";observedNativeScope="";drainingSince=null
         groupCursor=0;cpuYields.clear()
         groups.values.forEach { it.prepareRecheck(lastNow, preserveFailures) }
@@ -307,6 +316,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
 
     private fun nativeOwnerChanged(now:Long) {
         stability.clear()
+        ingressFences.clear()
         drainingSince=pending?.startedAt ?: drainingSince ?: now
         pendingAdmission=null
         manualCheck=null
@@ -432,6 +442,10 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }
         if(code=="verified" && work.action!="probe") {
             if(raw.optString("receipt")!=work.receipt)return
+            // A previous commit may already have reached native. Expiry stops
+            // new sends, not a matching selected ACK for that earlier send.
+            if(work.action=="commit" && work.ingressRecovery!=null &&
+                work.ingressRecovery!=ingressReplacement(group,work,now))return
             if(now-lastCommandAt>=1000) {
                 if(retryExpired || work.retries>=3)work.action="discard"
                 if(work.retries>=6) {retireOwner=true;return}
@@ -460,13 +474,15 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             val same = active?.id == work.path.id
             if(same) {group.failure=null;group.recheckFailed=false}
             work.recovery=recoveryFailure(group,work,now)
+            work.ingressRecovery=ingressReplacement(group,work,now)
+            if(work.ingressRecovery!=null)work.recovery=null
             val candidateKey = key(work.group, work.path)
             val sampled = stability.observe(candidateKey, work.attempt, work.measuredAt, now, ProbeVerdict.VERIFIED)
             val incumbentDegraded = group.current?.let { stability.quality(key(work.group, it), now) } == PathStabilityHistory.Quality.DEGRADED
             val activeFresh=now-group.measuredAt in 0..120_000
             val faster=activeFresh && elapsed+15<group.latency && elapsed*5<=group.latency*4
             val commit=when {
-                active == null || same || work.recovery != null -> true
+                active == null || same || work.recovery != null || work.ingressRecovery != null -> true
                 !activeFresh || group.recheckFailed || group.urgentRecheck -> {
                     // A stale baseline or an expired failure can only request a new
                     // measurement of the incumbent. It cannot select a reserve.
@@ -484,6 +500,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 }
             }
             work.action=if(commit)"commit" else "discard"
+            if(work.action=="commit" && work.ingressRecovery!=null &&
+                work.ingressRecovery!=ingressReplacement(group,work,now))work.action="discard"
             send(frame(work.action).put("request",work.request).put("receipt",receipt),now,dispatch)
             return
         }
@@ -525,13 +543,31 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 if(value<=0 || value !in work.startedAt..now || now-value>30_000)return
                 value
             } else 0L
+            val ingressFailure=code=="check_failed" && raw.opt("checkCode")=="dial_failed" &&
+                raw.opt("receipt")=="" && !retryExpired && freshForActivation && now-checkedAt<30_000 &&
+                exactIngressFailure(raw.optJSONObject("ingressFailure"))
+            if(ingressFailure) {
+                // The completion stamp, not a later status poll, owns cooldown.
+                ingressKey(work.path)?.let {key->
+                    if(key in ingressFences || ingressFences.size<500)
+                        ingressFences[key]=maxOf(ingressFences[key] ?: 0L,checkedAt+30_000)
+                }
+                // A sibling may have left an uncommitted generic suspicion.
+                // Do not turn that suspicion into an exit/path penalty after
+                // independently locating this shared dependency failure.
+                groups.values.forEach {affected->
+                    affected.failure?.takeIf {it.nativeEpoch==nativeEpoch && it.nativeScope==nativeScope &&
+                        it.path.hops.firstOrNull()==work.path.hops.firstOrNull()}?.let {affected.failure=null}
+                    recoverIngress(affected,work.path.hops.first(),now)
+                }
+            }
             if(code=="exit_mismatch")recordFailure(work.group, work.path, work.attempt, work.startedAt, now)
             if(group.improvementPath?.id==work.path.id)group.clearImprovement()
             if(group.current?.id==work.path.id && !raw.optBoolean("groupSelected"))group.current=null
             if(group.current?.id==work.path.id) {
                 group.urgentRecheck=false
                 group.recheckFailed=code!="probe_unavailable"
-                group.failure=if(code=="check_failed")CurrentFailure(work.path,work.attempt,checkedAt,nativeEpoch,nativeScope) else null
+                group.failure=if(code=="check_failed" && !ingressFailure)CurrentFailure(work.path,work.attempt,checkedAt,nativeEpoch,nativeScope) else null
                 if(code=="check_failed") {group.clearImprovement()}
             } else if(group.current==null) {group.failure=null;group.recheckFailed=false}
             group.nextAt=now+5000
@@ -577,6 +613,43 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     }
 
     private fun key(group:String,path:PlannedPath)=PathHealthKey(path.id,checkNotNull(wire.graph.groupInfo(group)).intent,group)
+    private fun ingressKey(path:PlannedPath):IngressKey? {
+        val owner=context ?: return null
+        val route=routeScope ?: return null
+        val first=path.hops.firstOrNull() ?: return null
+        if(nativeEpoch<=0 || nativeScope.isEmpty())return null
+        return IngressKey(owner,route,mode,nativeEpoch,nativeScope,policyScope,first)
+    }
+    private fun ingressBlockedUntil(path:PlannedPath,now:Long):Long? =
+        ingressKey(path)?.let {ingressFences[it]}?.takeIf {now<it}
+    private fun ingressReplacement(group:Group,work:Pending,now:Long):IngressReplacement? {
+        val active=group.current ?: return null
+        if(active.id==work.path.id || active.hops.firstOrNull()==work.path.hops.firstOrNull() ||
+            work.nativeEpoch!=nativeEpoch || work.nativeScope!=nativeScope || work.startedAt<group.activationStarted)return null
+        val key=ingressKey(active) ?: return null
+        val until=ingressFences[key] ?: return null
+        val observed=until-30_000
+        if(now<observed || now>=until || work.startedAt<observed)return null
+        return IngressReplacement(key,active.id,group.selectionToken,group.selectedAt,until)
+    }
+    private fun recoverIngress(group:Group,firstHop:String,now:Long):Boolean {
+        if(group.current?.hops?.firstOrNull()!=firstHop)return false
+        // Keep the native selection/flows, but search for a fresh replacement
+        // rather than repeatedly preferring this unavailable dependency.
+        group.recheckFailed=true
+        group.urgentRecheck=false;group.forceCheck=false;group.clearImprovement()
+        group.nextAt=minOf(group.nextAt,now)
+        return true
+    }
+    private fun deferIngress(group:Group,path:PlannedPath,now:Long,frontier:FrontierCandidate?,manual:ManualCheck?):Boolean {
+        val until=ingressBlockedUntil(path,now) ?: return false
+        val recovering=recoverIngress(group,path.hops.first(),now)
+        group.firstRetryAt=minOf(group.firstRetryAt ?: until,until)
+        if(frontier!=null && group.frontierCandidate===frontier)group.frontierCandidate=null
+        group.nextAt=if(frontier!=null && !frontier.exhausted || frontier==null && recovering)now+1000 else until
+        finishManual(manual)
+        return true
+    }
     fun tick(now:Long,unmetered:Boolean,allowExplore:Boolean,dispatch:(String)->Unit) {
         tickGuarded(now,unmetered,allowExplore,{true},dispatch)
     }
@@ -683,6 +756,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }
         val frontierCandidate=group.frontierCandidate.takeIf {preferred==null}
         val candidate=preferred ?: checkNotNull(frontierCandidate).path
+        if(deferIngress(group,candidate,now,frontierCandidate,manual))return
         val rejectedTrial=group.frontierCandidate?.takeIf {it.path.id==candidate.id}?.rejectedTrialUntil
         if(rejectedTrial!=null && now<rejectedTrial) {
             // Force can request a fair turn, but cannot release this path's existing trial.
@@ -744,6 +818,9 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val now=admissionTime(work,result,result.observedAtMs) ?: return
         if(work.manual?.let {manualCheck!==it || now>=it.expiresAt || !manualPathCurrent(it,now)}==true)return
         val group=groups.getValue(work.group)
+        // Admission may complete later; revalidate the dependency before any
+        // half-open ownership or native handoff. No extra probe is created.
+        if(deferIngress(group,work.path,now,work.frontierCandidate,work.manual))return
         val health=checkNotNull(memory).view(work.context,key(work.group,work.path),now)
         if(health.readiness in setOf(PathReadiness.QUARANTINED,PathReadiness.HALF_OPEN,PathReadiness.CONFIG_CHANGE_REQUIRED))return
         val command=frame("start").put("request",work.request).put("group",work.group).put("hops",JSONArray(work.path.hops))
@@ -845,6 +922,15 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     fun requiresRetirement()=retireOwner
     override fun toString()="ManagedAdaptiveRoutes([redacted])"
     companion object {
+        private fun exactIngressFailure(value:JSONObject?):Boolean {
+            if(value==null || value.keys().asSequence().toSet()!=setOf("schemaVersion","hopIndex","kind"))return false
+            fun exactNumber(name:String,expected:Long):Boolean = when(val number=value.opt(name)) {
+                is Int -> number.toLong()==expected
+                is Long -> number==expected
+                else -> false
+            }
+            return exactNumber("schemaVersion",1) && exactNumber("hopIndex",0) && value.opt("kind")=="tcp_refused"
+        }
         private val checkedFailures=setOf("dial_failed","check_timeout","tls_failed","ssh_banner_mismatch","request_failed","response_failed","exit_evidence_invalid","http_response_mismatch")
         fun read(raw:String?,budget:AdaptiveProbeBudget=AdaptiveProbeBudget()):ManagedAdaptiveRoutes? =
             read(raw) {ImmediateAdaptiveStartAdmission(budget)}

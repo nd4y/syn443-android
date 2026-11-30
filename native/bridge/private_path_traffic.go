@@ -62,6 +62,9 @@ func (f *privateFlowOwner) endObserved(err error, panicked bool) bool {
 	p.mu.Lock()
 	valid := f.validLocked(p, e)
 	if valid {
+		if !panicked {
+			f.probe.observeIngress(err)
+		}
 		f.hint.observeLocked(p, e, err, panicked)
 	}
 	f.operations--
@@ -354,6 +357,7 @@ func privateSafeTCPDial(node adapter.Outbound, ctx context.Context, network stri
 	}
 	conn, err = node.DialContext(ctx, network, dst)
 	if observation != nil {
+		observation.observeIngress(err)
 		observation.validConn.Store(conn != nil)
 		observation.returnedError.Store(err != nil)
 		observation.completed.Store(true)

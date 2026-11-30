@@ -61,16 +61,19 @@ func (p *routeCheckProfile) emptyReport() *routeCheckPlanReport {
 }
 
 type routeCheckProbeResult struct {
-	code     string
-	cause    string
-	complete bool
-	witness  bool // This leaf's actual admitted dispatch only. Never a sibling's.
+	code             string
+	cause            string
+	complete         bool
+	witness          bool // This leaf's actual admitted dispatch only. Never a sibling's.
+	ingressRefused   bool
+	ingressSucceeded bool
 }
 type routeCheckEvaluation struct {
-	report   *routeCheckPlanReport
-	code     string
-	witness  int
-	hardExit bool
+	report         *routeCheckPlanReport
+	code           string
+	witness        int
+	hardExit       bool
+	ingressRefused bool
 }
 
 func (r routeCheckEvaluation) complete() bool {
@@ -97,12 +100,18 @@ func evaluateRouteCheckProfile(parent context.Context, p *routeCheckProfile, clo
 		last = now
 		return true
 	}
+	rootSucceeded := false
 	defer func() {
 		if recover() != nil || !valid() {
 			result.report, result.code, result.witness, result.hardExit = result.report.unknown(), "probe_unavailable", -1, false
+			result.ingressRefused = false
+		}
+		if rootSucceeded {
+			result.ingressRefused = false
 		}
 	}()
 	indices := make(map[string]int, len(p.Leaves))
+	rootRefusals := make([]bool, len(p.Leaves))
 	for i, leaf := range p.Leaves {
 		indices[leaf.ID] = i
 	}
@@ -118,6 +127,7 @@ func evaluateRouteCheckProfile(parent context.Context, p *routeCheckProfile, clo
 		// a global boundary stays UNKNOWN even if its result cannot be promoted.
 		result.report.Leaves[index].Outcome, result.report.Leaves[index].Code = checkUnknown, "probe_unavailable"
 		observed := probe(ctx, leaf.Check)
+		rootSucceeded = rootSucceeded || observed.ingressSucceeded
 		if !valid() {
 			invalid = true
 			return checkUnknown, -1
@@ -137,6 +147,7 @@ func evaluateRouteCheckProfile(parent context.Context, p *routeCheckProfile, clo
 		}
 		result.report.Leaves[index].Outcome, result.report.Leaves[index].Code = state, code
 		if state == checkFalse {
+			rootRefusals[index] = code == "dial_failed" && observed.ingressRefused
 			result.report.Leaves[index].cause = observed.cause
 			if code == "exit_ip_mismatch" || code == "exit_country_mismatch" {
 				result.hardExit = true
@@ -196,6 +207,7 @@ func evaluateRouteCheckProfile(parent context.Context, p *routeCheckProfile, clo
 			if witness >= 0 && result.report.Leaves[witness].Outcome == checkFalse {
 				result.report.Outcome, result.witness = checkFalse, witness
 				result.code = result.report.Leaves[witness].Code
+				result.ingressRefused = rootRefusals[witness]
 			}
 			return true
 		}
