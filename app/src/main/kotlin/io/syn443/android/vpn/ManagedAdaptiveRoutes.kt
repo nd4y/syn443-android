@@ -194,6 +194,33 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val group=groups.getValue(id)
         if(group.search!=AdaptiveSearchState.VERIFIED || lastNow-group.measuredAt !in 0..120_000)group.search=state
     }
+
+    /** Called only by the service handler. An observed incumbent must still be native-owned. */
+    fun advisoryCandidates(scope: RouteScope, revision: Long, now: Long): List<AdvisoryRouteCandidate> {
+        if (routeScope != scope || !nativeReady || retireOwner || drainingSince != null ||
+            nativeEpoch <= 0 || nativeScope.isEmpty() || nativeScope != observedNativeScope ||
+            expectedResetEpoch != 0L || revision != policyRevision || now < lastNow ||
+            now >= (boundPolicy?.leaseDeadlineElapsed ?: 0L) ||
+            mode == NetworkMode.HOME_WIFI && now >= homeProofUntil ||
+            mode != NetworkMode.HOME_WIFI && modeOverrideUntil > 0 && now >= modeOverrideUntil) return emptyList()
+        return order.mapNotNull { id -> advisoryCandidate(scope, id) }
+    }
+
+    fun resetAdvisory(expected: AdvisoryRouteCandidate, now: Long, authorize: (() -> Boolean) -> Boolean): Boolean {
+        if (expected !in advisoryCandidates(expected.scope, expected.policyRevision, now)) return false
+        val key = PathHealthKey(expected.path, checkNotNull(wire.graph.groupInfo(expected.group)).intent, expected.group)
+        // The admin owner must consume the receipt and execute this callback on
+        // this turn while its foreground/session fence is still held.
+        return authorize { stability.resetAdvisory(key, now) }
+    }
+
+    private fun advisoryCandidate(scope: RouteScope, id: String): AdvisoryRouteCandidate? {
+        val group = groups.getValue(id)
+        val path = group.current ?: return null
+        if (group.selectionToken <= 0) return null
+        return AdvisoryRouteCandidate(scope, id, path.id, wire.groupTags().getValue(id).take(80),
+            path.hops.joinToString(" → ").take(160), group.selectionToken, nativeEpoch, nativeScope, policyScope, policyRevision)
+    }
     /** Diagnostics only: never calls admission, changes selection or mints evidence. */
     private fun publishSearch() {
         val scope=routeScope ?: return

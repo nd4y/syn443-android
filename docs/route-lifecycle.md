@@ -322,6 +322,8 @@ For a managed adaptive route the scheduler queues the selected group. Repeated r
 
 `syn443ctl --local-read routes-cooldown-status` reads the fixed selector's cooldown through the existing temporary diagnostics grant. The device advertises this as a separate optional operation. Each row contains the route ordinal, closed cooldown state and milliseconds remaining. A fresh completed failure observed on that same route may add its age and a closed cause code. These fields describe the observation and do not attribute the cooldown to that observation. The response becomes unavailable when the live VPN, exact assignment or validated Wi-Fi scope cannot be confirmed. The existing `routes-status` schema is unchanged.
 
+The administrator can choose a currently routed local path in the Android admin screen and confirm a reset of its advisory stability evaluation. The app checks the existing online session and the exact device authorization before one local effect. Leaving the screen revokes the pending request. The active selection, policy gates, cooldown and probe budget keep their existing state. This action requires a Control Plane that supports the dedicated authorization.
+
 ## Measuring proxy recovery in Actions
 
 Each emulator run declares two samples before starting the existing two-hop

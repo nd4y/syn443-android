@@ -53,4 +53,24 @@ class PathStabilityHistoryTest {
         assertTrue(history.observe(path, 9, 600_011, 600_011, pass))
         assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, history.quality(path, 600_011))
     }
+
+    @Test fun advisoryResetKeepsOtherPathsAndRejectsLateOrReplayedEvidence() {
+        val history = PathStabilityHistory()
+        val other = path.copy(metricGroup = "other")
+        val neverObserved = path.copy(metricGroup = "missing")
+        for (i in 1L..3L) {
+            assertTrue(history.observe(path, i, i, i, fail))
+            assertTrue(history.observe(other, i, i, i, pass))
+        }
+        assertFalse(history.resetAdvisory(path, 2))
+        assertFalse(history.resetAdvisory(neverObserved, 4))
+        assertEquals(PathStabilityHistory.Quality.DEGRADED, history.quality(path, 4))
+        assertTrue(history.resetAdvisory(path, 5))
+        assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, history.quality(path, 5))
+        assertEquals(PathStabilityHistory.Quality.STEADY, history.quality(other, 5))
+        assertFalse(history.observe(path, 3, 6, 6, pass))
+        assertFalse(history.observe(path, 4, 5, 6, pass))
+        for (i in 6L..8L) assertTrue(history.observe(path, i, i, i, fail))
+        assertEquals(PathStabilityHistory.Quality.DEGRADED, history.quality(path, 8))
+    }
 }

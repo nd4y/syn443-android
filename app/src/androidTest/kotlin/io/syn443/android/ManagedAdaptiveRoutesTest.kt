@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.ManagedAdaptiveRoutes
+import io.syn443.android.vpn.AdaptivePolicyBinding
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.android.vpn.adaptiveNetworkMode
 import io.syn443.decision.Decision
@@ -64,6 +65,40 @@ class ManagedAdaptiveRoutesTest {
         graph.getJSONArray("groups").getJSONObject(0).put("templates", JSONArray().put("one").put("two"))
         wire.put("graphB64", b64(canonical(graph)))
         return config.toString()
+    }
+
+    @Test fun advisoryResetRechecksLiveNativeSelectionAndLeaseWithoutDispatch() {
+        Harness(config(choices = 1)).use { h ->
+            val portablePolicy = AdaptivePolicyBinding(4, h.scope.config, Policy.hash("synthetic-policy-authority"), 150_000, 1)
+            h.controller.bind(h.scope, NetworkMode.WIFI, portablePolicy, 1_000)
+            h.ready(1_000)
+            assertTrue(h.controller.advisoryCandidates(h.scope, 4, 1_000).isEmpty())
+            val probe = checkNotNull(h.tick(1_000))
+            assertEquals("commit", h.measured(probe, 1_000, 200).getString("command"))
+            h.report(h.result(probe, "selected", selected = true).put("selectionToken", 71), 1_000)
+            val preview = h.controller.advisoryCandidates(h.scope, 4, 1_000).single()
+            assertEquals(71L, preview.selection)
+            val frames = h.frames.toList()
+            var permitted = true
+            var consumed = 0
+            val authorize: (() -> Boolean) -> Boolean = { mutate ->
+                consumed++
+                if (permitted) {
+                    permitted = false
+                    mutate()
+                } else false
+            }
+            assertFalse(h.controller.resetAdvisory(preview.copy(selection = 70), 1_001, authorize))
+            assertFalse(h.controller.resetAdvisory(preview.copy(nativeEpoch = preview.nativeEpoch + 1), 1_001, authorize))
+            assertFalse(h.controller.resetAdvisory(preview.copy(scope = h.scope.copy(network = 7)), 1_001, authorize))
+            assertEquals(0, consumed)
+            assertTrue(h.controller.resetAdvisory(preview, 1_001, authorize))
+            assertFalse(h.controller.resetAdvisory(preview, 1_001, authorize))
+            assertEquals(preview, h.controller.advisoryCandidates(h.scope, 4, 1_001).single())
+            assertTrue(h.controller.advisoryCandidates(h.scope, 4, 150_000).isEmpty())
+            assertEquals(frames, h.frames)
+            assertEquals("working", h.view().getJSONArray("routes").getJSONObject(0).getString("state"))
+        }
     }
 
     @Test fun lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit() {
