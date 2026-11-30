@@ -14,6 +14,79 @@ from syn443ctl import ControlError, Device
 
 PACKAGE = "io.syn443.android"
 TEST_PACKAGE = PACKAGE + ".test"
+PROVIDER_HEADING = b"ContentProvider Authorities:"
+PROVIDER_ENTRY = b"[io.syn443.operator.read]:"
+PROVIDER_COMPONENT = re.compile(rb"Provider\{[0-9a-f]+ io\.syn443\.android/\.vpn\.OperatorReadProvider\}")
+TRANSPORT_ERRORS = (b"device offline", b"device unauthorized", b"no devices/emulators found", b"protocol fault")
+
+
+def content_reply_class(result):
+    exit_ok = result.returncode == 0
+    if len(result.stdout) > 262_144 or len(result.stderr) > 32_768:
+        return {"exitOk": exit_ok, "bundleMarker": None, "response": "oversized"}
+    bundle = any(line.startswith(b"Result: Bundle[") for line in result.stdout.splitlines())
+    message = result.stderr if bundle else result.stderr + b"\n" + result.stdout
+    if any(marker in message for marker in TRANSPORT_ERRORS) or re.search(rb"adb: device [^\r\n]+ not found", message):
+        response = "transport_error"
+    elif b"android.os.DeadObjectException" in message:
+        response = "dead_object"
+    elif b"Could not find provider: io.syn443.operator.read" in message:
+        response = "provider_not_found"
+    elif result.stdout.strip() in (b"Result: null", b"No result found."):
+        response = "no_result"
+    else:
+        response = "bundle" if bundle else "missing_bundle"
+    return {"exitOk": exit_ok, "bundleMarker": bundle, "response": response}
+
+
+def package_provider_class(result):
+    if result is None or result.returncode != 0 or len(result.stdout) > 262_144:
+        return "unknown"
+    lines = result.stdout.splitlines()
+    if not any(line.strip().startswith(b"Package [io.syn443.android] (") for line in lines):
+        return "unknown"
+    section = False
+    for index, line in enumerate(lines):
+        if line.strip() == PROVIDER_HEADING:
+            section = True
+        elif section and not line.startswith(b" "):
+            section = False
+        elif section and line.strip() == PROVIDER_ENTRY:
+            if index + 1 < len(lines) and PROVIDER_COMPONENT.fullmatch(lines[index + 1].strip()):
+                return "registered"
+    return "not_recognized"
+
+
+class InstallerOperator(Device):
+    reply_class = None
+
+    def _content_call(self, command):
+        self.reply_class = None
+        result = super()._content_call(command)
+        self.reply_class = content_reply_class(result)
+        return result
+
+    def failure_evidence(self):
+        def probe(*args):
+            try:
+                return subprocess.run(["adb", "-s", self.serial, *args], capture_output=True, timeout=4, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+
+        transport = probe("get-state")
+        online = None
+        if transport is not None:
+            state = transport.stdout.strip()
+            if transport.returncode == 0 and state == b"device":
+                online = True
+            elif state in (b"offline", b"unauthorized") or content_reply_class(transport)["response"] == "transport_error":
+                online = False
+        package = probe("shell", "dumpsys", "package", PACKAGE) if online else None
+        return {
+            "adbOnlineAtReadback": online,
+            "releaseProvider": package_provider_class(package),
+            "contentReply": self.reply_class,
+        }
 
 
 def press(label):
@@ -37,9 +110,13 @@ def denied(client):
         try:
             client.call(method, arg)
         except ControlError as err:
-            assert err.code == "local_consent_required", f"Unconsented {method} returned {err.code}"
+            if err.code == "local_consent_required":
+                continue
+            failure = f"Unconsented {method} returned {err.code}"
         else:
-            raise AssertionError("Unconsented release read succeeded")
+            failure = "Unconsented release read succeeded"
+        print("Release operator ADB evidence", json.dumps(client.failure_evidence(), sort_keys=True), flush=True)
+        raise AssertionError(failure)
 
 
 def await_grant(client, enabled):
@@ -94,7 +171,7 @@ def run():
     assert not adb("shell", "pm", "list", "packages", "--user", "0", PACKAGE).strip()
     serial = subprocess.check_output(["adb", "-e", "get-serialno"], text=True, timeout=12).strip()
     assert re.fullmatch("emulator-[0-9]+", serial)
-    client = Device(serial, 12, local_read=True)
+    client = InstallerOperator(serial, 12, local_read=True)
     unsigned = Path(os.environ["RUNNER_TEMP"]) / "syn443-release-input" / "app-release-unsigned.apk"
     signing = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0/apksigner"
     with tempfile.TemporaryDirectory() as directory:
