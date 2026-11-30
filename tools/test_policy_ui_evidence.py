@@ -227,13 +227,16 @@ class PolicyUiEvidenceTest(unittest.TestCase):
             if args[-1] == 'size': return b'1080x1920'
             if 'resolve-activity' in args: return b'com.android.settings/.Settings$VpnSettingsActivity'
             if args[1:3] == ('am', 'start'): return b'Status: ok\nActivity: private-detail\n'
+            if args[1:] == ('dumpsys', 'activity', 'activities'):
+                return b'topResumedActivity=ActivityRecord{123 u0 com.android.settings/.Settings$VpnSettingsActivity t41}\n'
             return b''
         with patch.object(ui, 'adb', side_effect=adb), patch.object(ui, 'tree', return_value=root), patch.object(ui, 'tap') as tap, patch.object(ui, 'anr_owner_diagnostic') as diagnostic:
             ui.open_policy()
             tap.assert_called_once_with(gear)
             diagnostic.assert_not_called()
-        self.assertEqual(len(calls), 6)
-        self.assertFalse(any('dumpsys' in args or 'logcat' in args for args in calls))
+        self.assertEqual(len(calls), 7)
+        self.assertEqual([args for args in calls if 'dumpsys' in args or 'logcat' in args],
+                         [('shell', 'dumpsys', 'activity', 'activities')])
         with patch.object(ui, 'adb', return_value=b'physical-phone') as physical, patch.object(ui, 'tree') as tree:
             with self.assertRaises(AssertionError): ui.open_policy()
             physical.assert_called_once_with('shell', 'getprop', 'ro.hardware')

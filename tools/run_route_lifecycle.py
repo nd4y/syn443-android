@@ -321,11 +321,11 @@ def main():
         # The system settings UI belongs to this case. Finish it on the running
         # image before either independent direct-boot scenario reboots Android.
         case=new_case('actualAlwaysOnLockdownRespectsNewerStop')
-        prepare();open_policy();toggle('Always-on VPN',True);policy_set=True;toggle('Block connections without VPN',True)
+        prepare();policy_ui=open_policy();toggle(policy_ui,'Always-on VPN',True);policy_set=True;toggle(policy_ui,'Block connections without VPN',True)
         await_condition(lambda:call('status').get('osPolicy',{}).get('alwaysOn') and call('status').get('osPolicy',{}).get('lockdown'),40)
         stop();before=call('status');time.sleep(8)
         assert not pid(':engine') and not call('status')['desiredOn'] and call('status')['generation']==before['generation']
-        toggle('Block connections without VPN',False);toggle('Always-on VPN',False);policy_set=False
+        toggle(policy_ui,'Block connections without VPN',False);toggle(policy_ui,'Always-on VPN',False);policy_set=False
         adb('shell','input','keyevent','KEYCODE_BACK');assert not call('status')['desiredOn']
         print(case.get('name')+': passed',flush=True)
 
@@ -394,7 +394,8 @@ def main():
         raise
     finally:
         try:
-            if policy_set:open_policy();toggle('Block connections without VPN',False);toggle('Always-on VPN',False)
+            if policy_set:
+                policy_ui=open_policy();toggle(policy_ui,'Block connections without VPN',False);toggle(policy_ui,'Always-on VPN',False)
             if pin_set:adb('shell','locksettings','clear','--old','2468')
             stop();call('test-health','production-https')
         finally:
