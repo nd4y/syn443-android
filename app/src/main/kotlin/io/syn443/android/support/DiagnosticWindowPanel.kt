@@ -1,6 +1,8 @@
 package io.syn443.android.support
 
 import android.content.Context
+import android.os.Binder
+import android.os.Bundle
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -23,8 +25,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class WindowState { IDLE, PENDING, UNAVAILABLE, OFFER, ACCEPTED }
+
+internal class DiagnosticWindowScreenOwner {
+    val id = UUID.randomUUID().toString().replace("-", "")
+    val token = Binder()
+    val foreground = AtomicBoolean(true)
+}
 
 private class WindowReview(
     val state: WindowState,
@@ -54,19 +63,20 @@ private class WindowReview(
 
 /** The extra review is independent of routine telemetry and local archive export. */
 @Composable
-internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String, String) -> JSONObject) {
+internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String, DiagnosticWindowScreenOwner) -> JSONObject) {
     val scope = rememberCoroutineScope()
     val rpc by rememberUpdatedState(invoke)
     var visible by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    var id by remember { mutableStateOf("") }
+    var owner by remember { mutableStateOf<DiagnosticWindowScreenOwner?>(null) }
     var review by remember { mutableStateOf(WindowReview(WindowState.IDLE)) }
     var accepting by remember { mutableStateOf(false) }
     var requestJob by remember { mutableStateOf<Job?>(null) }
 
     fun clear(next: WindowState = WindowState.IDLE) {
+        owner?.foreground?.set(false)
         requestJob?.cancel()
         requestJob = null
-        id = ""
+        owner = null
         accepting = false
         review = WindowReview(next)
     }
@@ -80,12 +90,15 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        onDispose {
+            owner?.foreground?.set(false)
+            lifecycle.removeObserver(observer)
+        }
     }
 
-    LaunchedEffect(id, visible) {
-        val owned = id
-        if (!visible || owned.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(owner, visible) {
+        val owned = owner ?: return@LaunchedEffect
+        if (!visible) return@LaunchedEffect
         val ownedJob = currentCoroutineContext()[Job]
         requestJob = ownedJob
         try {
@@ -95,19 +108,20 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
                 delay(500)
                 value = WindowReview.decode(rpc("diagnostic-window-status", owned))
             }
-            if (id != owned || !visible) return@LaunchedEffect
+            if (owner !== owned || !visible) return@LaunchedEffect
             if (value.state != WindowState.OFFER) {
                 clear(WindowState.UNAVAILABLE)
                 return@LaunchedEffect
             }
             review = value
             delay(value.remainingMs)
-            if (id == owned) clear(WindowState.UNAVAILABLE)
+            if (owner === owned) clear(WindowState.UNAVAILABLE)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (id == owned) clear(WindowState.UNAVAILABLE)
+            if (owner === owned) clear(WindowState.UNAVAILABLE)
         } finally {
+            owned.foreground.set(false)
             if (requestJob === ownedJob) requestJob = null
             withContext(NonCancellable) { runCatching { rpc("diagnostic-window-revoke", owned) } }
         }
@@ -119,9 +133,9 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
             if (review.state == WindowState.UNAVAILABLE) Text("Подписанный запрос недоступен.")
             OutlinedButton(
                 onClick = {
-                    if (visible && id.isEmpty()) {
+                    if (visible && owner == null) {
                         review = WindowReview(WindowState.PENDING)
-                        id = UUID.randomUUID().toString().replace("-", "")
+                        owner = DiagnosticWindowScreenOwner()
                     }
                 },
                 enabled = visible,
@@ -140,21 +154,21 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
                 Button(
                     onClick = {
                         if (accepting || !visible || review.state != WindowState.OFFER) return@Button
-                        val owned = id
+                        val owned = owner ?: return@Button
                         accepting = true
                         scope.launch {
                             try {
                                 val result = WindowReview.decode(rpc("diagnostic-window-accept", owned))
-                                if (id == owned && visible) {
+                                if (owner === owned && visible) {
                                     if (result.state == WindowState.ACCEPTED) review = result
                                     else clear(WindowState.UNAVAILABLE)
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
-                                if (id == owned) clear(WindowState.UNAVAILABLE)
+                                if (owner === owned) clear(WindowState.UNAVAILABLE)
                             } finally {
-                                if (id == owned) accepting = false
+                                if (owner === owned) accepting = false
                             }
                         }
                     },
@@ -164,16 +178,18 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
             }
         }
     }
-    if (id.isNotEmpty()) {
+    if (owner != null) {
         OutlinedButton(onClick = { clear() }, modifier = Modifier.testTag("diagnostic-window-revoke")) {
             Text(if (review.state == WindowState.ACCEPTED) "Отозвать согласие" else "Закрыть запрос")
         }
     }
 }
 
-internal suspend fun diagnosticWindowCall(context: Context, method: String, id: String): JSONObject =
+internal suspend fun diagnosticWindowCall(context: Context, method: String, owner: DiagnosticWindowScreenOwner): JSONObject =
     withContext(Dispatchers.IO) {
-        val reply = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(), method, id, null))
+        check(method == "diagnostic-window-revoke" || owner.foreground.get())
+        val extras = Bundle().apply { putBinder("owner", owner.token) }
+        val reply = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(), method, owner.id, extras))
         check(reply.getBoolean("ok"))
         val view = checkNotNull(reply.getString("json"))
         require(view.toByteArray(Charsets.UTF_8).size <= 1024)

@@ -47,6 +47,7 @@ DIAGNOSTIC_WINDOW_REQUIRED = {
     "emulator": [
         ("io.syn443.android.DiagnosticWindowPanelTest", "diagnosticWindowReviewRequiresExplicitCheckConsentAndRevocation"),
         ("io.syn443.android.DiagnosticWindowPanelTest", "leavingDiagnosticsRevokesTheOfferWithoutAcceptingOrRestartingOnReturn"),
+        ("io.syn443.android.LoginControllerTest", "diagnosticWindowOwnerDeathFencesOldRequestsAndAdmitsANewOwner"),
     ],
 }
 if mode in DIAGNOSTIC_WINDOW_REQUIRED:

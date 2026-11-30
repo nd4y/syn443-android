@@ -150,7 +150,7 @@ internal fun DiagnosticsRoute(
         )
         LocalOperatorReadControls()
         if (windowLifecycle != null) {
-            DiagnosticWindowPanel(windowLifecycle) { method, id -> diagnosticWindowCall(context, method, id) }
+            DiagnosticWindowPanel(windowLifecycle) { method, owner -> diagnosticWindowCall(context, method, owner) }
         }
         Text(
             if (engines == null) "Сборки встроенных движков недоступны"

@@ -24,8 +24,8 @@ class DiagnosticWindowPanelTest {
         compose.setContent {
             MaterialTheme {
                 Column {
-                    DiagnosticWindowPanel(compose.activity.lifecycle) { action, id ->
-                        calls += action to id
+                    DiagnosticWindowPanel(compose.activity.lifecycle) { action, owner ->
+                        calls += action to owner.id
                         when (action) {
                             "diagnostic-window-start" -> JSONObject().put("state", "pending")
                             "diagnostic-window-status" -> window("offer")
@@ -59,8 +59,9 @@ class DiagnosticWindowPanelTest {
         compose.setContent {
             MaterialTheme {
                 Column {
-                    DiagnosticWindowPanel(compose.activity.lifecycle) { action, _ ->
+                    DiagnosticWindowPanel(compose.activity.lifecycle) { action, owner ->
                         calls += action
+                        if (action == "diagnostic-window-revoke") assertFalse(owner.foreground.get())
                         if (action == "diagnostic-window-start") window("offer")
                         else JSONObject().put("state", "unavailable")
                     }
