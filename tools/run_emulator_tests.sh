@@ -101,7 +101,9 @@ collect_diagnostics() {
 }
 trap collect_diagnostics EXIT
 
-adb -e shell getprop ro.build.version.sdk
+emulator_sdk="$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')"
+[[ "$emulator_sdk" =~ ^[0-9]{2,3}$ ]]
+printf 'Disposable emulator SDK: %s\n' "$emulator_sdk"
 python3 tools/check_emulator_heap.py
 python3 tools/prepare_emulator_art.py
 adb -e shell df -h /data
@@ -131,7 +133,7 @@ adb -e install -r app/build/outputs/apk/debug/app-debug.apk
 python3 tools/run_support_bundle_smoke.py
 # Permission changes happen before the instrumentation process exists.
 adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
-if [ "$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')" -ge 33 ]; then
+if [ "$emulator_sdk" -ge 33 ]; then
   adb -e shell pm grant io.syn443.android android.permission.POST_NOTIFICATIONS
 fi
 result=0
@@ -143,9 +145,12 @@ adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 # An enabled Wi-Fi switch is not evidence of a connected, usable underlay.
 # Observe it from the app UID before the long instrumentation matrix starts.
 python3 tools/run_enrolled_vpn.py --prepare-wifi
-# The instrumentation deadline is 20 minutes. Leave the wrapper time to
-# verify the APKs first and report the last checked-in test on interruption.
-if ! timeout --signal=TERM --kill-after=20s 22m python3 tools/run_packaged_instrumentation.py run; then
+# API 37 reached 648 of 661 tests at the 20-minute host limit. Allow five
+# more minutes there and reserve two additional minutes for the wrapper.
+instrumentation_seconds=1200
+if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi
+if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 120))s" \
+    python3 tools/run_packaged_instrumentation.py run --timeout-seconds "$instrumentation_seconds"; then
   python3 tools/print_emulator_reports.py || true
   exit 1
 fi
