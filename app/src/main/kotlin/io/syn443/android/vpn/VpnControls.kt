@@ -85,6 +85,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
                 else "Запрошено обновление политики"
             }
             method == "netbird-cancel" -> "Запрошена отмена проверки пиров"
+            method == "routes-cancel-manual" -> "Запрошена отмена проверки маршрута"
             method == "routes-check" && arg != null -> "Запрошена проверка маршрута"
             else -> ""
         }

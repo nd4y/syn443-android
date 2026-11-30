@@ -598,6 +598,12 @@ class ControlProvider : ContentProvider() {
                     putBoolean("ok",true)
                     putString("json",RouteSnapshot.view(LifecycleAccess.engineStatus(context,store.read())).toString())
                 }
+                "routes-cancel-manual" -> {
+                    require(caller==Process.myUid() && extras==null)
+                    val checkpoint=store.checkpoint()
+                    val ticket=requireNotNull(arg)
+                    require(checkpoint.desiredOn && LifecycleAccess.cancelManualAdaptiveCheck(checkpoint.generation,ticket))
+                }
                 "routes-check", "routes-cancel" -> {
                     val checkpoint = store.checkpoint()
                     require(checkpoint.desiredOn && LifecycleAccess.ownsReadyEngine(checkpoint.generation))
@@ -721,7 +727,8 @@ class ControlProvider : ContentProvider() {
                 val os=LifecycleAccess.policy(context)
                 val overlay = OverlaySnapshot.forStatus(result.optLong("generation", -1), result.optLong("networkEpoch", -1), result.opt("desiredOn") == true, result.opt("engineActive") == true)
                 val policy = RuntimePolicies(context).status(includeRollbackPreflight = caller == Process.myUid())
-                result.put("netbird", overlay).put("policy", policy).put("routeHealth",RouteSnapshot.view(result)).put("osPolicy",os)
+                result.put("netbird", overlay).put("policy", policy)
+                    .put("routeHealth",RouteSnapshot.view(result,includeManual=caller==Process.myUid())).put("osPolicy",os)
                 result.put("internetChecks",PolicyChecks.internetView(result.optLong("generation"),result.optLong("networkEpoch"),
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive") && result.optBoolean("desiredOn")))
                 result.put("policyChecks",PolicyChecks.view(result.optLong("generation"),result.optLong("networkEpoch"),

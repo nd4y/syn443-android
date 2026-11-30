@@ -290,6 +290,12 @@ func (e *Runtime) AdaptiveCommand(raw string) bool {
 			hops[i] = hop
 		}
 		return e.adaptive.startUntil(request, uint64(epoch), scope, group, hops, retryUntil)
+	case "cancel":
+		if len(f) != 4 {
+			return false
+		}
+		request, _ := f["request"].(string)
+		return e.adaptive.cancelProbe(request, uint64(epoch), scope)
 	case "commit", "discard":
 		if len(f) != 5 {
 			return false

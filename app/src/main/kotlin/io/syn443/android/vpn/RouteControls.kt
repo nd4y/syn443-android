@@ -36,6 +36,7 @@ import org.json.JSONObject
         routeHeading()
         val health=status.optJSONObject("routeHealth")
         val routes=health?.optJSONArray("routes")
+        val manual=health?.optJSONObject("adaptiveManual")
         health?.optJSONObject("decisionShadow")?.let { comparison ->
             val result=when(comparison.optString("outcome")) {
                 "agree" -> "решения совпадают"
@@ -129,8 +130,14 @@ import org.json.JSONObject
                 val cause=RouteFailureCause.fromWire(reason,row.optString("cause"))
                 Text(routeFailureLabel(reason,cause),Modifier.testTag("route-${i+1}-reason"))
             }
-            if(row.optBoolean("individualCheck")) TextButton(
-                enabled=health?.optBoolean("running")!=true && status.optBoolean("desiredOn") && status.optBoolean("engineActive"),
+            if(manual!=null && manual.optString("route")==row.getString("id")) TextButton(
+                onClick={command("routes-cancel-manual",manual.getString("ticket"))},
+                enabled=!manual.getBoolean("cancelling"),
+                modifier=Modifier.testTag("route-${i+1}-cancel-manual"),
+            ) {Text(if(manual.getBoolean("cancelling"))"Отмена проверки…" else "Отменить проверку маршрута")}
+            else if(row.optBoolean("individualCheck")) TextButton(
+                enabled=health?.optBoolean("running")!=true && status.optBoolean("desiredOn") &&
+                    status.optBoolean("engineActive") && (manual==null || row.optString("type")!="syn443-adaptive"),
                 onClick={command("routes-check",row.getString("id"))},
                 modifier=Modifier.testTag("route-${i+1}-check"),
             ) {Text("Проверить этот маршрут")}
