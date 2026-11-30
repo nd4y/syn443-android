@@ -3,6 +3,7 @@ package io.syn443.android.support
 import android.content.Context
 import android.os.Binder
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,12 +29,33 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
-private enum class WindowState { IDLE, PENDING, UNAVAILABLE, OFFER, ACCEPTED }
+private enum class WindowState { IDLE, PENDING, UNAVAILABLE, OFFER, ACCEPTED, PREVIEW, SENT, SEND_UNAVAILABLE, DELIVERY_UNKNOWN }
 
 internal class DiagnosticWindowScreenOwner {
     val id = UUID.randomUUID().toString().replace("-", "")
     val token = Binder()
     val foreground = AtomicBoolean(true)
+    private var writer: ParcelFileDescriptor? = null
+
+    @Synchronized
+    fun startSend(): ParcelFileDescriptor {
+        check(foreground.get() && writer == null)
+        val (read, write) = ParcelFileDescriptor.createPipe()
+        writer = write
+        return read
+    }
+
+    @Synchronized
+    fun finishSend() {
+        runCatching { writer?.close() }
+        writer = null
+    }
+
+    @Synchronized
+    fun leaveForeground() {
+        foreground.set(false)
+        finishSend()
+    }
 }
 
 private class WindowReview(
@@ -49,16 +71,20 @@ private class WindowReview(
                 "unavailable" -> WindowState.UNAVAILABLE
                 "offer" -> WindowState.OFFER
                 "accepted" -> WindowState.ACCEPTED
+                "preview" -> WindowState.PREVIEW
+                "sent" -> WindowState.SENT
+                "send_unavailable" -> WindowState.SEND_UNAVAILABLE
+                "delivery_unknown" -> WindowState.DELIVERY_UNKNOWN
                 else -> error("invalid_window_view")
             }
-            if (state == WindowState.PENDING || state == WindowState.UNAVAILABLE) return WindowReview(state)
+            if (state !in setOf(WindowState.OFFER, WindowState.ACCEPTED, WindowState.PREVIEW)) return WindowReview(state)
             val remaining = value.get("remainingMs")
             require(remaining is Int || remaining is Long)
             val milliseconds = (remaining as Number).toLong()
             require(milliseconds in 1..VerifiedDiagnosticWindow.MAX_MILLIS)
             val recipient = value.get("recipient") as String
             require(recipient.length <= 512 && Identity.https(recipient).path.isEmpty())
-            val counters = if (state == WindowState.ACCEPTED) {
+            val counters = if (state in setOf(WindowState.ACCEPTED, WindowState.PREVIEW)) {
                 DiagnosticWindowCounters.Snapshot.decode(value.getJSONObject("counters"))
             } else null
             return WindowReview(state, milliseconds, recipient, counters)
@@ -78,7 +104,7 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
     var requestJob by remember { mutableStateOf<Job?>(null) }
 
     fun clear(next: WindowState = WindowState.IDLE) {
-        owner?.foreground?.set(false)
+        owner?.leaveForeground()
         requestJob?.cancel()
         requestJob = null
         owner = null
@@ -94,13 +120,16 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
             try {
                 val result = WindowReview.decode(rpc(method, owned))
                 if (owner === owned && visible) {
-                    if (result.state == WindowState.ACCEPTED) review = result
-                    else clear(WindowState.UNAVAILABLE)
+                    when (result.state) {
+                        WindowState.ACCEPTED, WindowState.PREVIEW -> review = result
+                        WindowState.SENT, WindowState.SEND_UNAVAILABLE, WindowState.DELIVERY_UNKNOWN -> clear(result.state)
+                        else -> clear(WindowState.UNAVAILABLE)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (owner === owned) clear(WindowState.UNAVAILABLE)
+                if (owner === owned) clear(if (method == "diagnostic-window-send") WindowState.DELIVERY_UNKNOWN else WindowState.UNAVAILABLE)
             } finally {
                 if (owner === owned) updating = false
             }
@@ -117,7 +146,7 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
         }
         lifecycle.addObserver(observer)
         onDispose {
-            owner?.foreground?.set(false)
+            owner?.leaveForeground()
             lifecycle.removeObserver(observer)
         }
     }
@@ -147,7 +176,7 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
         } catch (_: Exception) {
             if (owner === owned) clear(WindowState.UNAVAILABLE)
         } finally {
-            owned.foreground.set(false)
+            owned.leaveForeground()
             if (requestJob === ownedJob) requestJob = null
             withContext(NonCancellable) { runCatching { rpc("diagnostic-window-revoke", owned) } }
         }
@@ -155,8 +184,14 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
 
     Text("Запрос диагностики", style = MaterialTheme.typography.titleMedium)
     when (review.state) {
-        WindowState.IDLE, WindowState.UNAVAILABLE -> {
-            if (review.state == WindowState.UNAVAILABLE) Text("Подписанный запрос недоступен.")
+        WindowState.IDLE, WindowState.UNAVAILABLE, WindowState.SENT, WindowState.SEND_UNAVAILABLE, WindowState.DELIVERY_UNKNOWN -> {
+            when (review.state) {
+                WindowState.UNAVAILABLE -> Text("Подписанный запрос недоступен.")
+                WindowState.SENT -> Text("Доставка счётчиков подтверждена.", Modifier.testTag("diagnostic-window-sent"))
+                WindowState.SEND_UNAVAILABLE -> Text("Отправка недоступна.")
+                WindowState.DELIVERY_UNKNOWN -> Text("Доставка счётчиков не подтверждена.")
+                else -> Unit
+            }
             OutlinedButton(
                 onClick = {
                     if (visible && owner == null) {
@@ -169,11 +204,11 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
             ) { Text("Проверить запрос") }
         }
         WindowState.PENDING -> Text("Проверяется подписанный запрос…")
-        WindowState.OFFER, WindowState.ACCEPTED -> {
+        WindowState.OFFER, WindowState.ACCEPTED, WindowState.PREVIEW -> {
             Text("Категория: технические счётчики")
             Text("Получатель: ${review.recipient}", Modifier.testTag("diagnostic-window-recipient"))
             Text("Срок: до ${(review.remainingMs + 999) / 1000} сек.")
-            Text("Учитывается до ${DiagnosticWindowCounters.MAX_EVENTS} событий. Счётчики остаются на этом устройстве.")
+            Text("Учитывается до ${DiagnosticWindowCounters.MAX_EVENTS} событий. Для отправки потребуется отдельное подтверждение.")
             if (review.state == WindowState.ACCEPTED) {
                 Text("Согласие действует, пока этот экран открыт и срок не истёк.", Modifier.testTag("diagnostic-window-accepted"))
                 review.counters?.let { DiagnosticWindowCounterSummary(it) }
@@ -182,6 +217,19 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
                     enabled = !updating && visible,
                     modifier = Modifier.testTag("diagnostic-window-counter-refresh"),
                 ) { Text("Обновить счётчики") }
+                OutlinedButton(
+                    onClick = { updateAccepted("diagnostic-window-prepare-send") },
+                    enabled = !updating && visible,
+                    modifier = Modifier.testTag("diagnostic-window-prepare-send"),
+                ) { Text("Подготовить отправку") }
+            } else if (review.state == WindowState.PREVIEW) {
+                Text("Сбор завершён. Будут отправлены показанные значения по Wi-Fi без тарификации.")
+                review.counters?.let { DiagnosticWindowCounterSummary(it) }
+                Button(
+                    onClick = { updateAccepted("diagnostic-window-send") },
+                    enabled = !updating && visible,
+                    modifier = Modifier.testTag("diagnostic-window-send"),
+                ) { Text(if (updating) "Отправка…" else "Отправить счётчики") }
             } else {
                 Button(
                     onClick = { if (review.state == WindowState.OFFER) updateAccepted("diagnostic-window-accept") },
@@ -193,7 +241,7 @@ internal fun DiagnosticWindowPanel(lifecycle: Lifecycle, invoke: suspend (String
     }
     if (owner != null) {
         OutlinedButton(onClick = { clear() }, modifier = Modifier.testTag("diagnostic-window-revoke")) {
-            Text(if (review.state == WindowState.ACCEPTED) "Отозвать согласие" else "Закрыть запрос")
+            Text(if (review.state in setOf(WindowState.ACCEPTED, WindowState.PREVIEW)) "Отозвать согласие" else "Закрыть запрос")
         }
     }
 }
@@ -202,7 +250,15 @@ internal suspend fun diagnosticWindowCall(context: Context, method: String, owne
     withContext(Dispatchers.IO) {
         check(method == "diagnostic-window-revoke" || owner.foreground.get())
         val extras = Bundle().apply { putBinder("owner", owner.token) }
-        val reply = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(), method, owner.id, extras))
+        fun call() = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(), method, owner.id, extras))
+        val reply = if (method == "diagnostic-window-send") {
+            try {
+                owner.startSend().use { input ->
+                    extras.putParcelable("foreground", input)
+                    call()
+                }
+            } finally { owner.finishSend() }
+        } else call()
         check(reply.getBoolean("ok"))
         val view = checkNotNull(reply.getString("json"))
         require(view.toByteArray(Charsets.UTF_8).size <= 1024)

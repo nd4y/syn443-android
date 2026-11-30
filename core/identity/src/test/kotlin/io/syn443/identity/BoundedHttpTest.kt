@@ -130,6 +130,52 @@ class BoundedHttpTest {
         assertEquals(DeliveryFailure.TRANSPORT,assertThrows(DeliveryException::class.java){tlsRequest(route=vanished)}.reason)
         assertEquals(1,binds)
     }
+
+    @Test fun diagnosticUploadChecksConsentAgainBeforeItWritesAnyCounterBytes() {
+        val loopback=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
+        val checks=AtomicInteger()
+        val route=object:HttpRoute {
+            override fun resolve(host:String)=listOf(loopback)
+            override fun bind(socket:Socket)=Unit
+            // On a single address, the seventh check is after authenticated
+            // headers and before the body. Fail the exact boundary.
+            override fun check() {
+                if(checks.incrementAndGet()==7)throw DeliveryException(DeliveryFailure.CANCELLED)
+            }
+        }
+        val server=serverContext.serverSocketFactory.createServerSocket(0,1,loopback) as SSLServerSocket
+        val worker=Executors.newSingleThreadExecutor()
+        try {
+            val received=worker.submit<Int> {
+                server.accept().use { socket ->
+                    socket.soTimeout=3_000
+                    val input=socket.inputStream.buffered()
+                    val headers=StringBuilder()
+                    while(!headers.endsWith("\r\n\r\n")) {
+                        val next=input.read()
+                        check(next>=0 && headers.length<8192)
+                        headers.append(next.toChar())
+                    }
+                    assertTrue(headers.startsWith("POST ${DiagnosticCounterDelivery.PATH} HTTP/1.1\r\n"))
+                    try { input.read() }
+                    catch(_:java.io.EOFException) { -1 }
+                    catch(_:SSLException) { -1 } // The owned raw socket closes without close-notify.
+                }
+            }
+            BoundedHttp().use { http ->
+                val url="https://localhost:${server.localPort}${DiagnosticCounterDelivery.PATH}"
+                val error=assertThrows(DeliveryException::class.java) {
+                    http.exchange("POST",url,body=byteArrayOf(42),factory=trusted,route=route,timeoutMs=4_000)
+                }
+                assertEquals(DeliveryFailure.CANCELLED,error.reason)
+            }
+            assertEquals(7,checks.get())
+            assertEquals(-1,received.get(4,TimeUnit.SECONDS).toInt())
+        } finally {
+            server.close()
+            worker.shutdownNow()
+        }
+    }
     @Test fun capturedRouteHasNoDefaultDnsFallbackAndBoundedAttempts() {
         BoundedHttp().use {http->
             var resolved=0;val sockets=arrayListOf<Socket>()

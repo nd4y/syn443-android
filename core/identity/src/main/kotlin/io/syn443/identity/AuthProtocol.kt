@@ -47,6 +47,27 @@ class IssuerState internal constructor(internal val keys:Map<String,RSAPublicKey
 data class OverlayDeliveryReply(val envelope:String?,val consumed:Boolean,val time:TrustedTime) {
     override fun toString()="OverlayDeliveryReply([redacted])"
 }
+
+object DiagnosticCounterDelivery {
+    const val PATH = "/v1/device/diagnostic-window/counters"
+    const val MAX_BYTES = 1024
+    const val MAX_EVENTS = 4096
+    internal val categories = listOf("lifecycle", "recovery", "network", "dns", "transport", "engine", "engine_failure")
+
+    internal fun body(windowId: String, counters: Map<String, Int>): ByteArray {
+        require(windowId.matches(Regex("[A-Za-z0-9_-]{43}")))
+        require(counters.keys == categories.toSet())
+        require(counters.values.all { it in 0..MAX_EVENTS } && counters.values.sum() <= MAX_EVENTS)
+        return buildJsonObject {
+            put("windowId", windowId)
+            put("counters", buildJsonObject { for (name in categories) put(name, counters.getValue(name)) })
+        }.toString().toByteArray(Charsets.UTF_8).also { require(it.size <= MAX_BYTES) }
+    }
+
+    internal fun matchesReceipt(receipt: JsonObject, windowId: String, bodyHash: String): Boolean =
+        receipt.keys == setOf("windowId", "bodyHash") &&
+            receipt["windowId"] == JsonPrimitive(windowId) && receipt["bodyHash"] == JsonPrimitive(bodyHash)
+}
 data class PolicyReply(val envelope:String,val time:TrustedTime,val deviceSourceFetch:Boolean=false,val deviceSourceValidators:Boolean=false,
     val technicalTelemetry:Boolean=false, val measurementScope:VerifiedMeasurementScope?=null) {
     override fun toString()="PolicyReply([redacted])"
@@ -192,6 +213,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         for(attempt in 0..1) {
             val sourceLimit=DeviceSubscription.resultLimit(path)
             val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
+                else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
             val start=elapsed();val proof=Identity.proof(key.publicKey,key::sign,method,url,floor.proofSecond(boot(),start),token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
@@ -393,6 +415,25 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             receipt.keys==setOf("schemaVersion","eventIds") && receipt["schemaVersion"]==JsonPrimitive(1) &&
                 receipt["eventIds"]==JsonArray(batch.events.map {JsonPrimitive(it.id)})
         }finally {body.fill(0)}
+    }
+
+    fun uploadDiagnosticCounters(window: DiagnosticWindowReply, active: Verified, counters: Map<String, Int>,
+                                 current: SessionReply, scope: IdentityScope): Boolean = checked {
+        bound(current)
+        require(window.window.matches(active) && active.payload.targetDevice == current.session.deviceId &&
+            active.payload.keyThumbprint == thumbprint)
+        val deadline = minOf(current.session.accessUntilMs, active.payload.offlineUntilMs)
+        val before = window.time.window(boot(), elapsed())
+        require(before.upperMs < deadline && window.window.current(before.lowerMs, before.upperMs))
+        val body = DiagnosticCounterDelivery.body(window.window.id, counters)
+        try {
+            val hash = Identity.hash(body)
+            val receipt = apiBytes(DiagnosticCounterDelivery.PATH, body, current.session.accessToken,
+                current.session.nonce, window.time, scope, DiagnosticCounterDelivery.MAX_BYTES)
+            val now = receipt.time.window(boot(), elapsed())
+            require(now.upperMs < deadline && window.window.current(now.lowerMs, now.upperMs))
+            DiagnosticCounterDelivery.matchesReceipt(json(receipt.reply), window.window.id, hash)
+        } finally { body.fill(0) }
     }
     enum class RuntimeResult { ACKNOWLEDGED, UNSUPPORTED, CONFLICT, THROTTLED }
     fun reportRuntime(report:RuntimeObservation.Report,current:SessionReply,scope:IdentityScope):RuntimeResult=checked {

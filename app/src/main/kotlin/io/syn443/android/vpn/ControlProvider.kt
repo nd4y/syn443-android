@@ -8,8 +8,10 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Base64
+import androidx.core.os.BundleCompat
 import io.syn443.recovery.Recovery
 import org.json.JSONObject
 
@@ -271,15 +273,21 @@ class ControlProvider : ContentProvider() {
                     return Bundle().apply {putString("json",LoginController.get(context).chatResult(requireNotNull(arg),requireNotNull(extras).getLong("generation",-1)).toString())}
                 }
                 "chat-cancel" -> {require(caller==Process.myUid());LoginController.get(context).chatCancel(requireNotNull(arg))}
-                "diagnostic-window-start", "diagnostic-window-status", "diagnostic-window-accept", "diagnostic-window-revoke" -> {
-                    require(caller==Process.myUid() && extras!=null && extras.keySet()==setOf("owner"))
+                "diagnostic-window-start", "diagnostic-window-status", "diagnostic-window-accept", "diagnostic-window-revoke",
+                "diagnostic-window-prepare-send", "diagnostic-window-send" -> {
+                    val sending=method=="diagnostic-window-send"
+                    require(caller==Process.myUid() && extras!=null &&
+                        extras.keySet()==(if(sending)setOf("owner","foreground") else setOf("owner")))
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[0-9a-f]{32}")))}
                     val owner=requireNotNull(extras.getBinder("owner"))
                     val controller=LoginController.get(context)
                     val result=when(method) {
                         "diagnostic-window-start" -> JSONObject().put("state",if(controller.startDiagnosticWindow(id,owner))"pending" else "unavailable")
                         "diagnostic-window-revoke" -> { controller.revokeDiagnosticWindow(id,owner); JSONObject().put("state","unavailable") }
-                        else -> controller.diagnosticWindow(id,owner,accept=method=="diagnostic-window-accept")
+                        "diagnostic-window-send" -> controller.sendDiagnosticCounters(id,owner,
+                            checkNotNull(BundleCompat.getParcelable(extras,"foreground",ParcelFileDescriptor::class.java)))
+                        else -> controller.diagnosticWindow(id,owner,accept=method=="diagnostic-window-accept",
+                            prepareSend=method=="diagnostic-window-prepare-send")
                     }
                     return Bundle().apply {putBoolean("ok",true);putString("json",result.toString())}
                 }

@@ -1897,7 +1897,8 @@
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowCountersTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt"
       ],
-      "remainingScope": "Signed offer review, temporary consent and bounded local counters from existing controller events are source-covered. Live device delivery, separately consented transfer and operational abuse and retention checks remain open."
+      "implementationScope": "Source covers signed offer review, bounded local counts, separate preview and explicit one-shot transfer over validated unmetered Wi-Fi. The acknowledgment must bind the same window and request hash. The client has no background delivery or retry queue.",
+      "remainingScope": "Hosted execution, live device delivery and authorized support readback with operational abuse and retention checks remain open."
     },
     {
       "id": "TEL-09",
