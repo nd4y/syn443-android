@@ -820,4 +820,97 @@ class AuthProtocolTest {
             error(AuthFailure.TRANSPORT) { fetch() }
         }
     }
+
+    @Test fun diagnosticWindowPullIsExplicitAndRequiresTheAuthenticatedCurrentPolicy() {
+        val fixture=Fixture()
+        val current=fixture.current(session(device=Identity.random()))
+        val config="""{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""
+        val policy=Payload(2,1,0,0,current.session.deviceId,"syn443-device",now-1_000,now-1_000,
+            now+300_000,now+600_000,IdentityOperation.requiredCapabilities,"m1-local-v1",Identity.encode(config.toByteArray()),
+            Policy.hash(config),Gate(30,false,listOf(Check("internet","https_204","https://health.example.invalid/generate_204"))),
+            keyThumbprint=current.keyThumbprint)
+        fun signed(value:String,type:String):String {
+            val header="""{"alg":"ES256","kid":"test-root","typ":"$type"}"""
+            val input=Identity.encode(header.toByteArray())+"."+Identity.encode(value.toByteArray())
+            val signature=Signature.getInstance("SHA256withECDSAinP1363Format").run {
+                initSign(root.private);update(input.toByteArray());sign()
+            }
+            return input+"."+Identity.encode(signature)
+        }
+        fun envelope(payload:Payload)=signed(Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload))),"syn443-policy+jws")
+        val activeEnvelope=envelope(policy)
+        val active=Policy.verifyBound(activeEnvelope,b.roots,current.session.deviceId,current.keyThumbprint,now)
+        val id=Identity.random()
+        val body=buildJsonObject {
+            put("schemaVersion",1);put("audience","syn443-diagnostic-window");put("scope","technical-counters.v1")
+            put("windowId",id);put("targetDevice",policy.targetDevice);put("keyThumbprint",policy.keyThumbprint)
+            put("securityEpoch",policy.securityEpoch);put("revocationFloor",policy.revocationFloor)
+            put("policyContentHash",policy.contentHash);put("requestedAtMs",now-2_000)
+            put("issuedAtMs",now-1_000);put("expiresAtMs",now+60_000)
+        }
+        val grant=signed(Canonical.encode(body),"syn443-diagnostic-window+jws")
+        var optIn=false
+        var responseEnvelope=activeEnvelope
+        var offers=listOf(grant)
+        fixture.handler={method,url,headers,raw,_,maximum->
+            assertEquals("GET",method);assertEquals(b.apiOrigin+"/v1/device/policy",url)
+            assertEquals(524_288,maximum);assertNull(raw)
+            assertTrue(headers.containsKey("DPoP"))
+            assertEquals(if(optIn)"1" else null,headers["X-SYN443-Accept-Diagnostic-Window"])
+            assertFalse(headers.containsKey("X-SYN443-Accept-Measurement-Scope"))
+            val responseHeaders=mapOf("content-type" to listOf("application/jose"),"date" to listOf(date()))
+            Reply(200,if(offers.isEmpty())responseHeaders else responseHeaders+("x-syn443-diagnostic-window" to offers),
+                responseEnvelope.toByteArray())
+        }
+        assertEquals(activeEnvelope,fixture.client.policy(current,IdentityScope()).envelope)
+        optIn=true
+        val optInHandler=fixture.handler
+        val window=checkNotNull(fixture.client.diagnosticWindow(current,active,IdentityScope()))
+        assertEquals(id,window.window.id)
+        val counts=DiagnosticCounterDelivery.categories.associateWith { if(it=="dns")2 else 0 }
+        val expected="""{"windowId":"$id","counters":{"lifecycle":0,"recovery":0,"network":0,"dns":2,"transport":0,"engine":0,"engine_failure":0}}"""
+        var validReceipt=true
+        var status=200
+        var posts=0
+        fixture.handler={method,url,headers,raw,_,maximum->
+            posts++
+            assertEquals("POST",method)
+            assertEquals(b.apiOrigin+DiagnosticCounterDelivery.PATH,url)
+            assertEquals("DPoP "+current.session.accessToken,headers["Authorization"])
+            assertEquals("application/json",headers["Content-Type"])
+            assertFalse(headers.containsKey("Origin"))
+            assertEquals(1024,maximum)
+            val bytes=checkNotNull(raw)
+            assertEquals(expected,String(bytes,Charsets.UTF_8))
+            val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+            val digest=Identity.hash(bytes)
+            assertEquals(digest,proof.getValue("req_hash").jsonPrimitive.content)
+            val result=if(validReceipt)digest else Identity.random()
+            json(status,text="""{"windowId":"$id","bodyHash":"$result"}""")
+        }
+        assertTrue(fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope()))
+        validReceipt=false
+        assertFalse(fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope()))
+        status=204
+        error(AuthFailure.INVALID_REPLY) { fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope()) }
+        error(AuthFailure.INVALID_REPLY) {
+            fixture.client.uploadDiagnosticCounters(window,active,counts+("engine" to 4096),current,IdentityScope())
+        }
+        error(AuthFailure.CANCELLED) {
+            fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope().apply { cancel() })
+        }
+        assertEquals(3,posts)
+        fixture.handler=optInHandler
+        offers=emptyList()
+        assertNull(fixture.client.diagnosticWindow(current,active,IdentityScope()))
+        offers=listOf(grant,grant)
+        error(AuthFailure.TRANSPORT) { fixture.client.diagnosticWindow(current,active,IdentityScope()) }
+        offers=listOf(grant)
+        responseEnvelope=envelope(policy.copy(securityEpoch=1))
+        error(AuthFailure.INVALID_REPLY) { fixture.client.diagnosticWindow(current,active,IdentityScope()) }
+        responseEnvelope=activeEnvelope
+        offers=listOf(signed(Canonical.encode(JsonObject(body+("issuedAtMs" to JsonPrimitive(now+1)))),
+            "syn443-diagnostic-window+jws"))
+        error(AuthFailure.INVALID_REPLY) { fixture.client.diagnosticWindow(current,active,IdentityScope()) }
+    }
 }

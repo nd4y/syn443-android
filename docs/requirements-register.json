@@ -1893,8 +1893,17 @@
     {
       "id": "TEL-08",
       "text": "Подробность не равна записи каждого пользовательского соединения. Допускаются счётчики по непрозрачному профилю/правилу и классу ошибки. Чтобы искать единичный баг, включается диагностическое окно с явным сроком, фильтром устройства и дополнительной очисткой.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/technical-telemetry.md#review-a-signed-diagnostics-request",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowPanelTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticWindowCountersTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginJournalTest.kt"
+      ],
+      "implementationScope": "Source covers signed offer review, bounded local counts, separate preview and explicit one-shot transfer over validated unmetered Wi-Fi. The acknowledgment must bind the same window and request hash. The client has no background delivery or retry queue.",
+      "remainingScope": "Hosted execution, live device delivery and authorized support readback with operational abuse and retention checks remain open."
     },
     {
       "id": "TEL-09",

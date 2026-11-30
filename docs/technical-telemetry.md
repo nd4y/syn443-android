@@ -74,3 +74,37 @@ acknowledgement cannot create another event. The local event retains the
 current VPN phase and reason. With telemetry enabled, the encrypted queue
 carries the policy revision, numeric algorithm ID 3 and the observed network
 mode. The event carries no route, address, group or peer identifier.
+
+## Review a signed diagnostics request
+
+The Diagnostics screen requests a device-scoped technical-counters window
+only when the user chooses to check. An authenticated policy GET carries the
+diagnostics opt-in header on the selected validated Wi-Fi route. The
+controller reads the separate compact JWS against the current committed
+assignment and the signed policy in the response. This does not update
+configuration, ownership, the policy content hash or VPN state.
+
+The screen shows the category, time remaining and control service. A separate
+button records consent in the controller's memory. The current device session,
+boot, policy permit and trusted time must still match at acceptance. The
+controller binds the review to the screen's private Binder. Closing the
+screen, loss of its process, or revoking consent cancels that request.
+An expired or stale record cannot block a new review. Source tests use synthetic signatures.
+
+After consent the controller counts up to 4096 new events in seven fixed
+categories from its existing typed lifecycle and engine journal entry points.
+The count contains no event detail, timestamps, identifiers or destinations.
+The screen displays a local snapshot on request. Counts live in RAM and are
+discarded on revoke, owner loss, login/assignment replacement or expiry.
+The per-event check uses volatile session and permit fences. It does not
+reopen the login journal, contact the server or add network probes.
+
+**Prepare to send** ends collection and freezes the seven displayed values.
+The user can review the exact counts and recipient, then confirm sending
+separately. The transfer uses the selected validated unmetered Wi-Fi underlay
+and the current endpoint, session and assignment. Leaving the foreground
+closes the live send fence and cancels that request. The app reports delivery
+only after verifying the acknowledgment for the window and the exact bytes
+sent. A lost reply leaves delivery unconfirmed. There is no background
+delivery queue or automatic retry after an ambiguous outcome.
+Live device-to-Control Plane delivery and support readback remain to be tested.
