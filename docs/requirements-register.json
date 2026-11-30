@@ -3142,8 +3142,15 @@
     {
       "id": "AC14",
       "specRow": " NetBird direct, недоступное P2P, restricted/VLESS | P2P сначала, relay только по условиям fallback, identity сохранена, фактический путь виден |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "native/check_hosted_netbird_direct.sh",
+        "native/netbird-hosted/overlay_direct_test.go",
+        "native/netbird-hosted/overlay_wire_test.go",
+        "docs/TESTING.md"
+      ],
+      "implementationScope": "Hosted native run 46430609453 verified initial direct P2P and delivery over the authenticated local relay after controlled direct link loss while preserving management, live processes and overlay identity. Its isolated emergency VLESS fixture verified the selected upstream and no hidden direct fallback after the local VLESS entrance closed.",
+      "remainingScope": "The same-peer return to P2P phase with the shortened fixture monitor interval requires new hosted evidence. Real Cloud provisioning, default-interval recovery timing, and physical Android Wi-Fi and restricted LTE acceptance remain open."
     },
     {
       "id": "AC15",

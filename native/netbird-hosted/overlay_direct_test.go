@@ -48,7 +48,7 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 	if os.Getenv(hostedFixtureEnv) != "1" || os.Geteuid() == 0 || os.Getenv("NB_ICE_FORCE_RELAY_CONN") != "" {
 		t.Fatal("direct fixture requires an unprivileged isolated runner without forced relay")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 140*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 190*time.Second)
 	defer cancel()
 	role := os.Getenv(directFixtureRole)
 	if role == "server" || role == "a" || role == "b" {
@@ -57,6 +57,7 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 	switch role {
 	case "prepare":
 		requireHostedNetBirdIsolation(t)
+		t.Run("owned_direct_candidates", verifyDirectFixtureCandidates)
 		prepareDirectFixture(t, ctx)
 	case "server":
 		requireDirectAddresses(t, directControlIPA, "198.51.100.2")
@@ -190,6 +191,16 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 	waitDirect(t, ctx, "receiver did not verify unchanged identity and new delivery", func() bool {
 		return hasDirectMarker("b.relay")
 	})
+	requireDirectRestoration(t, ctx, side, ca)
+	waitDirect(t, ctx, "restored host ICE did not become the active transport on both peers", func() bool {
+		return hasDirectMarker("b.returned-ready") && hostedPeerTransport(endpoint.Addr(), "direct", "", false)
+	})
+	// Send only once. Retrying after ambiguous delivery could make the
+	// receiver's exact count inconsistent with which path carried the probe.
+	if !hostedProbe(ctx, mesh, endpoint, 1) || !hostedPeerTransport(endpoint.Addr(), "direct", "", false) {
+		t.Fatal("fresh nonce did not complete with the restored direct transport active")
+	}
+	writeDirectMarker(t, "a.returned")
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
 }
 
@@ -261,12 +272,12 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	var original directIdentity
 	var nextObservation time.Time
 	p2pStage := directProofStages(t, "p2p")
-	waitDirect(t, ctx, "receiver did not see a host ICE handshake and P2P payload", func() bool {
+	waitDirect(t, ctx, "receiver did not see P2P on the owned bridge with a handshake and payload", func() bool {
 		if now := time.Now(); now.After(nextObservation) {
 			nextObservation = now.Add(2 * time.Second)
 			observeDirectReceiver(t, client)
 		}
-		id, ok := directReceiverProof(client, side, false, p2pStage)
+		id, ok := directReceiverProof(client, side, "p2p", 1, false, p2pStage)
 		if ok {
 			original = id
 		}
@@ -276,7 +287,7 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	requireDirectLoss(t, ctx, side, ca)
 	relayStage := directProofStages(t, "relay")
 	waitDirect(t, ctx, "receiver did not observe relay and exactly two deliveries with immutable identity", func() bool {
-		id, ok := directReceiverProof(client, side, true, relayStage)
+		id, ok := directReceiverProof(client, side, "relay", 2, true, relayStage)
 		if !ok || id != original {
 			return false
 		}
@@ -284,6 +295,22 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 		return true
 	})
 	writeDirectMarker(t, "b.relay")
+	requireDirectRestoration(t, ctx, side, ca)
+	waitDirect(t, ctx, "receiver did not switch to the original peer over restored host ICE", func() bool {
+		id, ok := directReceiverTransport(client, side, false, func(string) {})
+		return ok && id == original && hostedDeliveryCount(directFixtureState, 1) == 2
+	})
+	writeDirectMarker(t, "b.returned-ready")
+	returnedStage := directProofStages(t, "returned")
+	waitDirect(t, ctx, "receiver did not verify the third delivery and unchanged identity over P2P", func() bool {
+		id, ok := directReceiverProof(client, side, "returned", 3, false, returnedStage)
+		if !ok || id != original {
+			return false
+		}
+		returnedStage("identity-unchanged")
+		return true
+	})
+	writeDirectMarker(t, "b.returned")
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
 }
 
@@ -384,11 +411,7 @@ func directProofStages(t *testing.T, phase string) func(string) {
 	}
 }
 
-func directReceiverProof(client *embed.Client, side directSide, relayed bool, stage func(string)) (directIdentity, bool) {
-	phase, deliveries := "p2p", 1
-	if relayed {
-		phase, deliveries = "relay", 2
-	}
+func directReceiverProof(client *embed.Client, side directSide, phase string, deliveries int, relayed bool, stage func(string)) (directIdentity, bool) {
 	if !hasDirectMarker("a." + phase) {
 		return directIdentity{}, false
 	}
@@ -397,7 +420,10 @@ func directReceiverProof(client *embed.Client, side directSide, relayed bool, st
 		return directIdentity{}, false
 	}
 	stage("exact-deliveries")
+	return directReceiverTransport(client, side, relayed, stage)
+}
 
+func directReceiverTransport(client *embed.Client, side directSide, relayed bool, stage func(string)) (directIdentity, bool) {
 	status, err := client.Status()
 	if err != nil {
 		return directIdentity{}, false
@@ -436,13 +462,12 @@ func directReceiverProof(client *embed.Client, side directSide, relayed bool, st
 		stage("remote-candidate-" + directCandidateKind(peer.RemoteIceCandidateType))
 		stage("local-endpoint-" + directEndpointKind(local, localErr))
 		stage("remote-endpoint-" + directEndpointKind(remote, remoteErr))
-		if localErr != nil || remoteErr != nil || peer.LocalIceCandidateType != "host" || peer.RemoteIceCandidateType != "host" ||
-			local.Port() == 0 || remote.Port() == 0 ||
+		if localErr != nil || remoteErr != nil ||
 			!directFixtureSubnet.Contains(local.Addr()) || !directFixtureSubnet.Contains(remote.Addr()) {
 			return directIdentity{}, false
 		}
 		stage("shared-bridge-endpoints")
-		if local.Addr() != netip.MustParseAddr(side.directIP) || remote.Addr() != netip.MustParseAddr(side.peerDirectIP) {
+		if !ownedDirectCandidates(side, peer.LocalIceCandidateType, peer.RemoteIceCandidateType, local, remote) {
 			return directIdentity{}, false
 		}
 	}
@@ -453,6 +478,36 @@ func directReceiverProof(client *embed.Client, side directSide, relayed bool, st
 	}
 	stage("identity-valid")
 	return id, true
+}
+
+func ownedDirectCandidates(side directSide, localType, remoteType string, local, remote netip.AddrPort) bool {
+	// An authenticated ICE check may arrive before signaling delivers the
+	// candidate. ICE then records the actual sender as peer-reflexive.
+	return localType == "host" && (remoteType == "host" || remoteType == "prflx") &&
+		local.Port() != 0 && remote.Port() != 0 &&
+		local.Addr() == netip.MustParseAddr(side.directIP) && remote.Addr() == netip.MustParseAddr(side.peerDirectIP)
+}
+
+func verifyDirectFixtureCandidates(t *testing.T) {
+	local := netip.MustParseAddrPort("203.0.113.3:32701")
+	for _, test := range []struct {
+		name, localType, remoteType, remote string
+		want                                bool
+	}{
+		{"host", "host", "host", "203.0.113.2:32702", true},
+		{"authenticated peer-reflexive", "host", "prflx", "203.0.113.2:32702", true},
+		{"server-reflexive", "host", "srflx", "203.0.113.2:32702", false},
+		{"relay", "host", "relay", "203.0.113.2:32702", false},
+		{"unexpected local type", "prflx", "host", "203.0.113.2:32702", false},
+		{"other shared bridge endpoint", "host", "prflx", "203.0.113.4:32702", false},
+		{"control bridge", "host", "prflx", "192.0.2.3:32702", false},
+		{"mapped IPv4", "host", "prflx", "[::ffff:203.0.113.2]:32702", false},
+		{"zero port", "host", "prflx", "203.0.113.2:0", false},
+	} {
+		if got := ownedDirectCandidates(directB, test.localType, test.remoteType, local, netip.MustParseAddrPort(test.remote)); got != test.want {
+			t.Errorf("wrong acceptance for %s", test.name)
+		}
+	}
 }
 
 func directEndpointKind(endpoint netip.AddrPort, parseErr error) string {
@@ -485,6 +540,21 @@ func requireDirectLoss(t *testing.T, ctx context.Context, side directSide, ca *x
 		t.Fatal("controlled P2P loss changed the wrong path or still permits direct UDP")
 	}
 	writeDirectMarker(t, side.name+".after-isolation")
+}
+
+func requireDirectRestoration(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool) {
+	t.Helper()
+	waitDirect(t, ctx, "runner did not restore B's original direct bridge address", func() bool {
+		return hasDirectMarker("direct.restored")
+	})
+	requireDirectAddresses(t, side.controlIP, side.directIP)
+	waitDirect(t, ctx, "restored private direct address did not answer UDP", func() bool {
+		return directUDPProbe(side.peerDirectIP)
+	})
+	if directUDPProbe(side.peerControlIP) || !hostedManagementAt(ctx, ca, directControlAddress) {
+		t.Fatal("direct restoration changed control path isolation or management")
+	}
+	writeDirectMarker(t, side.name+".after-restoration")
 }
 
 func requireDirectAddresses(t *testing.T, expected ...string) map[string]string {
