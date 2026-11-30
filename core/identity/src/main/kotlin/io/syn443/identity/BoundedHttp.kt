@@ -56,6 +56,10 @@ class BoundedHttp:AutoCloseable {
         connect:(Socket,URI,Int)->Unit={socket,uri,remaining->socket.connect(InetSocketAddress(uri.host,if(uri.port>0)uri.port else 443),remaining)}):Reply {
         require(timeoutMs in 1..20_000 && maxBody in 1..524_288 && method in setOf("GET","POST"))
         val uri=Identity.https(url)
+        if(uri.rawPath==DiagnosticCounterDelivery.PATH) {
+            require(uri.rawQuery==null && method=="POST" && route!=null && body!=null &&
+                body.size in 1..DiagnosticCounterDelivery.MAX_BYTES)
+        }
         val requestLimit=if(route!=null && method=="POST")DeviceSubscription.resultLimit(uri.path) ?: 360_448 else 360_448
         require(maxRequestBody in 1..requestLimit)
         require((method=="GET" && body==null) || (method=="POST" && body!=null && body.size<=maxRequestBody))
@@ -131,7 +135,14 @@ class BoundedHttp:AutoCloseable {
                         if(safeBody!=null)append("Content-Length: ${safeBody.size}\r\n")
                         append("\r\n")
                     }
-                    tls.soTimeout=remaining();tls.outputStream.write(request.toByteArray(Charsets.US_ASCII));safeBody?.let {tls.outputStream.write(it)};tls.outputStream.flush()
+                    tls.soTimeout=remaining()
+                    val output=tls.outputStream
+                    output.write(request.toByteArray(Charsets.US_ASCII))
+                    if(safeBody!=null) {
+                        if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}
+                        output.write(safeBody)
+                    }
+                    output.flush()
                     response(tls.inputStream.buffered(),maxBody,gzip) {tls.soTimeout=remaining()}.also {remaining();route?.check()}
                 } finally {scope.finish()} // Close the raw FD, without waiting for TLS close-notify.
             }

@@ -97,6 +97,14 @@ The count contains no event detail, timestamps, identifiers or destinations.
 The screen displays a local snapshot on request. Counts live in RAM and are
 discarded on revoke, owner loss, login/assignment replacement or expiry.
 The per-event check uses volatile session and permit fences. It does not
-reopen the login journal, contact the server or add network probes. Display
-and counting have no upload path. Separate transfer consent and live delivery
-from the Control Plane remain separate acceptance work.
+reopen the login journal, contact the server or add network probes.
+
+**Prepare to send** ends collection and freezes the seven displayed values.
+The user can review the exact counts and recipient, then confirm sending
+separately. The transfer uses the selected validated unmetered Wi-Fi underlay
+and the current endpoint, session and assignment. Leaving the foreground
+closes the live send fence and cancels that request. The app reports delivery
+only after verifying the acknowledgment for the window and the exact bytes
+sent. A lost reply leaves delivery unconfirmed. There is no background
+delivery queue or automatic retry after an ambiguous outcome.
+Live device-to-Control Plane delivery and support readback remain to be tested.

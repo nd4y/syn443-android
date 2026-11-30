@@ -4,10 +4,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 import io.syn443.android.support.EffectiveConfig
+import io.syn443.android.support.DiagnosticWindowSendFence
 import io.syn443.android.observability.DiagnosticWindowCounters
 
 import android.content.Context
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.Settings
@@ -28,6 +30,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.Base64
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
@@ -132,6 +135,7 @@ class LoginController private constructor(private val context:android.app.Applic
         var transport:IdentityScope?=null
         var permit:AssignmentPermit?=null
         var reply:DiagnosticWindowReply?=null
+        var counterPreview:DiagnosticWindowCounters.Snapshot?=null
         var authorizedUntil=0L
         var state="pending"
         var deadline=readUntil
@@ -160,6 +164,7 @@ class LoginController private constructor(private val context:android.app.Applic
         diagnosticRequest=null
         request.ownerLive.set(false)
         diagnosticCounters.revoke(request)
+        request.counterPreview=null
         runCatching { request.owner.unlinkToDeath(request.deathRecipient,0) }
         request.transport?.cancel()
         request.transport=null
@@ -170,7 +175,7 @@ class LoginController private constructor(private val context:android.app.Applic
             boot()==request.boot && cancelledGeneration!=request.login.generation && journal.isCurrent(request.login))
         when(request.state) {
             "pending" -> now<request.readUntil
-            "offer", "accepted" -> {
+            "offer", "accepted", "preview", "sending" -> {
                 val offer=checkNotNull(request.reply)
                 val time=offer.time.window(request.boot,now)
                 now<request.deadline && diagnosticPolicy(request.login).second===request.permit &&
@@ -252,7 +257,7 @@ class LoginController private constructor(private val context:android.app.Applic
                     network.check()
                 }
             }
-            withProtocol(login,data.bootstrap,route) {protocol,scope->
+            withProtocol(login,data.bootstrap,route,passiveOnly=true) {protocol,scope->
                 synchronized(commands) {
                     require(diagnosticRequest===request && diagnosticCurrent(request,elapsed()))
                     request.transport=scope
@@ -290,7 +295,7 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    internal fun diagnosticWindow(id:String,owner:IBinder,accept:Boolean=false):JSONObject=synchronized(commands) {
+    internal fun diagnosticWindow(id:String,owner:IBinder,accept:Boolean=false,prepareSend:Boolean=false):JSONObject=synchronized(commands) {
         require(id.matches(Regex("[0-9a-f]{32}")))
         val request=diagnosticRequest?.takeIf {it.id==id && it.owner===owner}
         val now=elapsed()
@@ -310,12 +315,98 @@ class LoginController private constructor(private val context:android.app.Applic
             closeDiagnosticRequest(request)
             return@synchronized JSONObject().put("state","unavailable")
         }
+        if(prepareSend && counts!=null) {
+            request.counterPreview=counts
+            request.state="preview"
+            diagnosticCounters.revoke(request)
+        }
         JSONObject().put("state",request.state).apply {
-            if(request.state in setOf("offer","accepted")) {
+            if(request.state in setOf("offer","accepted","preview")) {
                 put("remainingMs",request.deadline-now)
                 put("recipient",request.recipient)
             }
-            if(counts!=null)put("counters",counts.view())
+            (request.counterPreview?:counts)?.let { put("counters",it.view()) }
+        }
+    }
+
+    // Only the private provider's Binder thread waits; DNS, TLS and identity
+    // work still use the existing bounded worker. One result, with no polling.
+    internal fun sendDiagnosticCounters(id:String,owner:IBinder,input:ParcelFileDescriptor):JSONObject {
+        fun result(state:String)=JSONObject().put("state",state)
+        return DiagnosticWindowSendFence(input).use { fence ->
+            val receipt=CompletableFuture<Boolean>()
+            var sending:DiagnosticRequest?=null
+            try {
+                val admitted=submitIfIdle(quiet=true,admit={
+                    sending=diagnosticRequest?.takeIf { request ->
+                        request.id==id && request.owner===owner && request.state=="preview" &&
+                            diagnosticCurrent(request,elapsed()) && fence.open()
+                    }
+                    sending!=null
+                },onAdmission={
+                    val request=checkNotNull(sending)
+                    request.state="sending"
+                    fence.watch {
+                        synchronized(commands) { closeDiagnosticRequest(request) }
+                        receipt.complete(false)
+                    }
+                }) {
+                    val request=checkNotNull(sending)
+                    val confirmed=runCatching { uploadDiagnosticCounters(request,fence) }.getOrDefault(false)
+                    synchronized(commands) {
+                        val stillCurrent=diagnosticRequest===request && diagnosticCurrent(request,elapsed()) && fence.open()
+                        closeDiagnosticRequest(request)
+                        receipt.complete(confirmed && stillCurrent)
+                    }
+                }
+                if(!admitted)return@use result("send_unavailable")
+                val timeout=minOf(11_000L,checkNotNull(sending).deadline-elapsed())
+                val confirmed=timeout>0 && receipt.get(timeout,TimeUnit.MILLISECONDS)
+                result(if(confirmed)"sent" else "delivery_unknown")
+            } catch(_:Exception) {
+                result("delivery_unknown")
+            } finally {
+                synchronized(commands) { sending?.let(::closeDiagnosticRequest) }
+            }
+        }
+    }
+
+    private fun uploadDiagnosticCounters(request:DiagnosticRequest,fence:DiagnosticWindowSendFence):Boolean {
+        fun guard() {
+            require(diagnosticRequest===request && request.state=="sending" &&
+                fence.open() && diagnosticCurrent(request,elapsed()))
+        }
+        val (offer,counts)=synchronized(commands) {
+            guard()
+            checkNotNull(request.reply) to checkNotNull(request.counterPreview)
+        }
+        val login=request.login
+        val data=payload(login)
+        val session=checkNotNull(data.session)
+        val (policy,permit)=diagnosticPolicy(login)
+        require(data.bootstrap.apiOrigin==request.recipient && offer.window.matches(policy))
+        val network=PhysicalIdentityRoute.capture(context,wifiOnly=true,unmeteredOnly=true)
+        val route=object:HttpRoute {
+            override fun resolve(host:String)=network.resolve(host)
+            override fun bind(socket:java.net.Socket)=network.bind(socket)
+            override fun check() {
+                synchronized(commands) {
+                    guard()
+                    require(request.permit===permit)
+                }
+                network.check()
+            }
+        }
+        return withProtocol(login,data.bootstrap,route,passiveOnly=true) {protocol,scope->
+            synchronized(commands) {
+                guard()
+                request.transport=scope
+            }
+            route.check()
+            protocol.uploadDiagnosticCounters(offer,policy,
+                DiagnosticWindowCounters.Category.entries.associate { it.wire to counts[it] },session,scope).also {
+                route.check()
+            }
         }
     }
 
@@ -899,18 +990,19 @@ class LoginController private constructor(private val context:android.app.Applic
         val managers=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {init(store)}
         return SSLContext.getInstance("TLS").apply {init(null,managers.trustManagers,null)}.socketFactory
     }
-    private fun <T> withProtocol(s:LoginIntent,b:Bootstrap,physical:HttpRoute?=null,block:(AuthProtocol,IdentityScope)->T):T {
+    private fun <T> withProtocol(s:LoginIntent,b:Bootstrap,physical:HttpRoute?=null,passiveOnly:Boolean=false,block:(AuthProtocol,IdentityScope)->T):T {
         val scope=IdentityScope()
         synchronized(commands) {current(s);check(activeScope==null);activeScope=scope}
         try {
-            return block(AuthProtocol(b,DeviceKey.open(s.keyAlias),exchange(s.generation,b,false,physical),::boot,::elapsed),scope)
+            return block(AuthProtocol(b,DeviceKey.open(s.keyAlias),exchange(s.generation,b,false,physical,passiveOnly),::boot,::elapsed),scope)
         } finally {scope.cancel();synchronized(commands) {if(activeScope===scope)activeScope=null}}
     }
-    private fun exchange(generation:Long,b:Bootstrap,retiring:Boolean,fixedPhysical:HttpRoute?=null)=IdentityExchange {method,url,headers,body,child,maxBody->
+    private fun exchange(generation:Long,b:Bootstrap,retiring:Boolean,fixedPhysical:HttpRoute?=null,passiveOnly:Boolean=false)=IdentityExchange {method,url,headers,body,child,maxBody->
         fun admitted() {
             val current=journal.snapshot()
             require(workerEpoch==commandEpoch && current.generation==generation && (current.phase==LoginPhase.RETIRING)==retiring && cancelledGeneration!=generation)
-            if(current.phase !in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING))noVpn()
+            if(passiveOnly)require(current.phase==LoginPhase.POLICY_CACHED)
+            else if(current.phase !in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING))noVpn()
         }
         // Established account requests use a physical Network even while its TUN is running.
         admitted();val uri=Identity.https(url)
@@ -921,8 +1013,10 @@ class LoginController private constructor(private val context:android.app.Applic
             override fun bind(socket:java.net.Socket)=physical.bind(socket)
             override fun check() {admitted();physical.check()}
         }
-        val requestLimit=if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
-        http.exchange(method,url,headers,body,child,maxBody=maxBody,factory=tls(b,uri),route=route,maxRequestBody=requestLimit)
+        val counterUpload=uri.path==DiagnosticCounterDelivery.PATH
+        val requestLimit=if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
+        http.exchange(method,url,headers,body,child,timeoutMs=if(counterUpload)4_500 else 20_000,
+            maxBody=maxBody,factory=tls(b,uri),route=route,maxRequestBody=requestLimit)
     }
     private fun resumeInvitation(initial:LoginIntent,original:LoginPayload) {
         var state=initial;var pending=checkNotNull(original.invitation)

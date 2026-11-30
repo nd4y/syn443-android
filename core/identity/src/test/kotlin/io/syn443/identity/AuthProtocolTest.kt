@@ -864,7 +864,43 @@ class AuthProtocolTest {
         }
         assertEquals(activeEnvelope,fixture.client.policy(current,IdentityScope()).envelope)
         optIn=true
-        assertEquals(id,fixture.client.diagnosticWindow(current,active,IdentityScope())?.window?.id)
+        val optInHandler=fixture.handler
+        val window=checkNotNull(fixture.client.diagnosticWindow(current,active,IdentityScope()))
+        assertEquals(id,window.window.id)
+        val counts=DiagnosticCounterDelivery.categories.associateWith { if(it=="dns")2 else 0 }
+        val expected="""{"windowId":"$id","counters":{"lifecycle":0,"recovery":0,"network":0,"dns":2,"transport":0,"engine":0,"engine_failure":0}}"""
+        var validReceipt=true
+        var status=200
+        var posts=0
+        fixture.handler={method,url,headers,raw,_,maximum->
+            posts++
+            assertEquals("POST",method)
+            assertEquals(b.apiOrigin+DiagnosticCounterDelivery.PATH,url)
+            assertEquals("DPoP "+current.session.accessToken,headers["Authorization"])
+            assertEquals("application/json",headers["Content-Type"])
+            assertFalse(headers.containsKey("Origin"))
+            assertEquals(1024,maximum)
+            val bytes=checkNotNull(raw)
+            assertEquals(expected,String(bytes,Charsets.UTF_8))
+            val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+            val digest=Identity.hash(bytes)
+            assertEquals(digest,proof.getValue("req_hash").jsonPrimitive.content)
+            val result=if(validReceipt)digest else Identity.random()
+            json(status,text="""{"windowId":"$id","bodyHash":"$result"}""")
+        }
+        assertTrue(fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope()))
+        validReceipt=false
+        assertFalse(fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope()))
+        status=204
+        error(AuthFailure.INVALID_REPLY) { fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope()) }
+        error(AuthFailure.INVALID_REPLY) {
+            fixture.client.uploadDiagnosticCounters(window,active,counts+("engine" to 4096),current,IdentityScope())
+        }
+        error(AuthFailure.CANCELLED) {
+            fixture.client.uploadDiagnosticCounters(window,active,counts,current,IdentityScope().apply { cancel() })
+        }
+        assertEquals(3,posts)
+        fixture.handler=optInHandler
         offers=emptyList()
         assertNull(fixture.client.diagnosticWindow(current,active,IdentityScope()))
         offers=listOf(grant,grant)
