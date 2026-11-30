@@ -722,7 +722,8 @@ class ControlProvider : ContentProvider() {
                 val overlay = OverlaySnapshot.forStatus(result.optLong("generation", -1), result.optLong("networkEpoch", -1), result.opt("desiredOn") == true, result.opt("engineActive") == true)
                 val ownStatus = caller == Process.myUid()
                 val showHistory = ownStatus && extras?.getBoolean("includeRouteFailureHistory") == true
-                val policy = RuntimePolicies(context).status(includeRollbackPreflight = ownStatus, includeHistory = showHistory)
+                val policy = RuntimePolicies(context).status(includeRollbackPreflight = ownStatus, includeHistory = showHistory,
+                    retryHistory = showHistory && extras?.getBoolean("retryRouteFailureHistory") == true)
                 result.put("netbird", overlay).put("policy", policy).put("routeHealth",RouteSnapshot.view(result)).put("osPolicy",os)
                 result.put("internetChecks",PolicyChecks.internetView(result.optLong("generation"),result.optLong("networkEpoch"),
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive") && result.optBoolean("desiredOn")))

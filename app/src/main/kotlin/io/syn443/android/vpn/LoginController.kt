@@ -619,16 +619,17 @@ class LoginController private constructor(private val context:android.app.Applic
     internal fun <T> assignedRead(block:(LoginIntent)->T):T=synchronized(commands) {block(journal.snapshot())}
 
     /** Only called under the enclosing status read fence. No history file IO on Binder. */
-    internal fun historicalRouteFailures(login: LoginIntent): Int? {
+    internal fun historicalRouteFailures(login: LoginIntent, retry: Boolean): Int? {
         val now = elapsed()
-        val scope = assignedRuntime.historyScope(login, now) ?: return null
-        return routeFailureHistory.count(scope, now)
+        val admission = assignedRuntime.historyPermit(login, now) ?: return null
+        return routeFailureHistory.count(admission.scope, now, admission.windowAt(now), retry)
     }
 
     internal fun recordConfirmedRouteFailure(ticket: AssignedPolicyRuntime.Ticket, contentHash: String, sampledAt: Long) {
         val now = elapsed()
         val admission = assignedRuntime.historyAdmission(ticket, contentHash, now) ?: return
-        routeFailureHistory.append(admission.scope, now, sampledAt) { admission.current(elapsed()) }
+        routeFailureHistory.append(admission.scope, now, sampledAt, admission.windowAt(now),
+            admission.windowAt(sampledAt)) { admission.current(elapsed()) }
     }
 
     private fun clearRouteFailureHistory() {

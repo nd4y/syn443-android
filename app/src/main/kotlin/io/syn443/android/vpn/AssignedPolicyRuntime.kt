@@ -63,9 +63,14 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         override fun toString()="AssignmentTicket([redacted])"
     }
     internal class HistoryAdmission(val scope: RouteFailureHistory.Scope, val ticket: Ticket,
-                                    val contentHash: String, val issuedAt: Long, val deadline: Long) {
+                                    val contentHash: String, val issuedAt: Long, val deadline: Long,
+                                    private val time: TrustedTime? = null, private val notBefore: Long = 0,
+                                    private val offlineUntil: Long = 0) {
         @Volatile private var live = true
         fun current(now: Long) = live && now in issuedAt until deadline
+        fun windowAt(elapsed: Long): TimeWindow? = runCatching {
+            time?.window(scope.boot, elapsed)?.takeIf { it.lowerMs >= notBefore && it.upperMs < offlineUntil }
+        }.getOrNull()
         fun invalidate() { live = false }
         override fun toString() = "HistoryAdmission([redacted])"
     }
@@ -158,7 +163,8 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
                 login.thumbprint, login.generation.toString(), login.reauthRevision.toString()).joinToString("\u0000")
             HistoryAdmission(RouteFailureHistory.Scope(Policy.hash(binding), currentBoot),
                 Ticket(login.generation, login.policyHash, state.journal.activationGeneration, login.reauthRevision),
-                active.payload.contentHash, now, permit.deadlineElapsed)
+                active.payload.contentHash, now, permit.deadlineElapsed,
+                state.time, active.payload.notBeforeMs, active.payload.offlineUntilMs)
         } else null
         return Prepared(login,state,candidate,candidateDeadline,permit,candidateBinding,permitBinding,lastWorking,
             failoverMeasurements,scopes,continuity,history)
@@ -186,9 +192,9 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     }
     fun contains(login:LoginIntent,state:AssignmentState):Boolean = runCatching {current(login).state==state}.getOrDefault(false)
     fun read(login:LoginIntent):Prepared = current(login)
-    fun historyScope(login: LoginIntent, now: Long): RouteFailureHistory.Scope? = runCatching {
+    fun historyPermit(login: LoginIntent, now: Long): HistoryAdmission? = runCatching {
         require(login.phase == LoginPhase.POLICY_CACHED)
-        current(login).history?.takeIf { it.current(now) }?.scope
+        current(login).history?.takeIf { it.current(now) }
     }.getOrNull()
     fun historyAdmission(ticket: Ticket, contentHash: String, now: Long): HistoryAdmission? =
         value?.history?.takeIf { it.ticket == ticket && it.contentHash == contentHash && it.current(now) }
