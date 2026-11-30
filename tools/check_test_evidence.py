@@ -159,6 +159,7 @@ if mode=="emulator":
     } <= set(identities), "Missing signed home Wi-Fi proof outcomes"
     assert ("io.syn443.android.ChatUiTest", "existingChatAcceptsIncidentEntryAndDismissalSurvivesRecreation") in identities
     assert ("io.syn443.android.LoginControllerTest", "assignedActivationPersistsBeforeUseAndCommitsAcrossControllerRestart") in identities
+    assert ("io.syn443.android.LoginControllerTest", "signedImplicitDirectCandidateCannotReplaceTheLastGoodPolicy") in identities
     assert {("io.syn443.android.OfflineSupportIncidentTest", name) for name in (
         "snapshotOnlyContainsClosedFactsAndDropsObsoleteEngineEvidence",
         "encryptedOfflineReportSurvivesReopenAndOnlyBindsOnceToSelf",
@@ -204,6 +205,7 @@ if mode=="emulator":
     assert {("io.syn443.android.RouteSnapshotTest",name) for name in {
         "sshWithoutServerPinCannotBeImportedAssignedOrRendered",
         "insecureProxyAndDnsTlsCannotBeImportedAssignedOrRendered",
+        "assignedMixedDirectFirstRequiresAnExplicitTypedDefaultRoute",
         "routeExitProofIsRequiredAndReportsMismatchWithoutExposingAddresses",
         "countryExitCheckKeepsStrictFieldsAndReportsMismatchPrivately",
         "savedEngineCheckpointCannotClaimAnUnownedLiveProcess",

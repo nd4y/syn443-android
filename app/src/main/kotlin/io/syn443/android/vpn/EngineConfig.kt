@@ -319,7 +319,19 @@ object EngineConfig {
     fun validateAssigned(raw:String) = validateAssigned(raw,null)
     internal fun validateAssigned(raw:String,material:OverlayRuntimeMaterial?) {
         validate(raw)
-        val outbounds=JSONObject(raw).getJSONArray("outbounds")
+        val config=JSONObject(raw)
+        val outbounds=config.getJSONArray("outbounds")
+        if(outbounds.getJSONObject(0).getString("type")=="direct" &&
+            (1 until outbounds.length()).any {outbounds.getJSONObject(it).getString("type")!="direct"}) {
+            // The embedded engine defaults to its first outbound. A signed
+            // split-route configuration must explicitly authorize this default.
+            val route=config.optJSONObject("route")
+            val final=route?.opt("final")
+            require(route!=null && final is String && final.isNotEmpty() &&
+                route.keys().asSequence().none {it!="final" && it.equals("final",ignoreCase=true)}) {
+                "explicit_route_final_required"
+            }
+        }
         for(i in 0 until outbounds.length()) {
             val item=outbounds.getJSONObject(i)
             if(item.getString("type")=="netbird") {
