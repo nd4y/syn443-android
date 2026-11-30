@@ -203,6 +203,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val view=current(login);require(raw!=null)
         val now=elapsed();val currentBoot=boot()
         if(raw==view.candidate?.envelope) {
+            require(!LoginRecovery.refreshReplayExpired(login,currentBoot,now))
             require(view.state.time?.boot==currentBoot && now>=checkNotNull(view.state.time).elapsedMs && now<view.candidateDeadline)
             checkNotNull(view.candidate).also{require(usable(it))}
         } else checkNotNull(view.permit).authorized(login,view.state,currentBoot,now).also {require(it.envelope==raw && usable(it))}
@@ -244,7 +245,9 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     }
     fun status(login:LoginIntent):JSONObject = runCatching {
         val view=current(login);val now=elapsed()
-        val candidateValid=view.candidate!=null && view.state.time?.boot==boot() && now>=checkNotNull(view.state.time).elapsedMs && now<view.candidateDeadline && launchable(view.candidate)
+        val currentBoot=boot()
+        val candidateValid=view.candidate!=null && !LoginRecovery.refreshReplayExpired(login,currentBoot,now) &&
+            view.state.time?.boot==currentBoot && now>=checkNotNull(view.state.time).elapsedMs && now<view.candidateDeadline && launchable(view.candidate)
         val runtimeValid=runCatching {checkNotNull(view.permit).authorized(login,view.state,boot(),now).also{require(usable(it))}}.isSuccess
         JSONObject().put("phase",view.state.journal.phase).put("revision",view.state.journal.maxRevision)
             .put("candidateValidated",candidateValid).put("runtimeAuthorized",runtimeValid)

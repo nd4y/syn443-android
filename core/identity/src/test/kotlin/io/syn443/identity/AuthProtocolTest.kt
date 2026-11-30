@@ -614,6 +614,22 @@ class AuthProtocolTest {
         }
         assertTrue(f.requests.isEmpty())
     }
+    @Test fun localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch() {
+        val f=Fixture()
+        val operation=IdentityOperation.refresh()
+        var checks=0
+        f.handler={_,_,_,body,_,_->
+            assertEquals(operation.body,checkNotNull(body).toString(Charsets.UTF_8))
+            json(401,"""{"code":"use_dpop_nonce"}""",mapOf("dpop-nonce" to Identity.random()))
+        }
+        error(AuthFailure.REFRESH_REPLAY_EXPIRED) {
+            f.client.refresh(operation,f.current(),IdentityScope()) {
+                if(++checks>1)throw AuthException(AuthFailure.REFRESH_REPLAY_EXPIRED)
+            }
+        }
+        assertEquals(2,checks)
+        assertEquals(1,f.requests.size)
+    }
     @Test fun expiredAccessLogoutRefreshesInRamAndRevokesOnlyTheSameDeviceWithCurrentProof() {
         val f=Fixture();val previous=f.current();f.elapsed=601_000
         val next=session(1).copy(accessUntilMs=now+1_190_000);val revoke=IdentityOperation.revoke()

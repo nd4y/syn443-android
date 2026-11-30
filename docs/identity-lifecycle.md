@@ -75,3 +75,5 @@ or uncertain refresh cannot re-enroll or restore credentials. The private key is
 retired and the public recovery tombstone remains until an authorized outcome.
 Required JVM/Android cases cover both confirmed and lost-response retirement;
 actual server/device/provider cleanup remains a physical acceptance requirement.
+
+A same-boot interrupted refresh stops at its original three-minute replay deadline. The app reports `REFRESH_REPLAY_EXPIRED` and requires the existing account to sign in again. A previously authorized policy remains eligible until its original signed deadline. A server denial retires that authorization. Any new candidate waits for same-account reauthentication.

@@ -12,7 +12,8 @@ import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-enum class AuthFailure { CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE }
+enum class AuthFailure { CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED,
+    REFRESH_REPLAY_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE }
 class AuthException(val reason:AuthFailure, val retryAfterSeconds: Int? = null):Exception(reason.name)
 
 interface ProofKey { val publicKey:ECPublicKey; fun sign(input:ByteArray):ByteArray }
@@ -134,8 +135,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     init {this.bootstrap.validate()}
     val thumbprint:String get()=Identity.thumbprint(key.publicKey)
     internal val authority:String=Identity.bootstrapAuthority(this.bootstrap)
-    private fun request(scope:IdentityScope,method:String,url:String,headers:Map<String,String>,body:ByteArray?,maxBody:Int):Reply =
-        scope.request {exchange.request(method,url,headers,body,it,maxBody)}
+    private fun request(scope:IdentityScope,method:String,url:String,headers:Map<String,String>,body:ByteArray?,maxBody:Int,
+        beforeDispatch:()->Unit={}):Reply = scope.request {
+        beforeDispatch()
+        exchange.request(method,url,headers,body,it,maxBody)
+    }
     private val oidcBase=bootstrap.issuer+"/protocol/openid-connect"
     private fun json(reply:Reply):JsonObject {
         require(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
@@ -203,10 +207,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class RuntimeObservationUnavailable:Exception()
     private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false,
-        acceptDiagnosticWindow:Boolean=false):Delivered =
-        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,acceptDiagnosticWindow)
+        acceptDiagnosticWindow:Boolean=false,beforeDispatch:()->Unit={}):Delivered =
+        apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,acceptDiagnosticWindow,beforeDispatch)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
-        maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false):Delivered {
+        maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,beforeDispatch:()->Unit={}):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
@@ -226,7 +230,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 check(path=="/v1/device/policy" && body==null && !acceptMeasurementScope)
                 headers["X-SYN443-Accept-Diagnostic-Window"]="1"
             }
-            val reply=request(scope,method,url,headers,body,maxReply)
+            val reply=request(scope,method,url,headers,body,maxReply,beforeDispatch)
             if(reply.status==401 && attempt==0 && json(reply)["code"]?.text()=="use_dpop_nonce") {
                 currentNonce=challenge(reply);continue
             }
@@ -297,11 +301,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(op.path=="/v1/identity/devices/revoke" && user.keyThumbprint==thumbprint && user.authority==authority)
         api(op.path,op.body,user.accessToken,"",user.time,scope).time
     }
-    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope):SessionReply=checked {
+    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope,beforeDispatch:()->Unit={}):SessionReply=checked {
         require(op.path=="/v1/device/session/refresh");bound(previous)
         if(previous.time.window(boot(),elapsed()).upperMs>=previous.session.refreshUntilMs)
             throw AuthException(AuthFailure.SESSION_EXPIRED)
-        val result=api(op.path,op.body,previous.session.refreshToken,previous.session.nonce,previous.time,scope)
+        val result=api(op.path,op.body,previous.session.refreshToken,previous.session.nonce,previous.time,scope,
+            beforeDispatch=beforeDispatch)
         val next=session(result)
         require(next.deviceId==previous.session.deviceId && next.generation==Math.addExact(previous.session.generation,1) &&
             next.accessToken!=previous.session.accessToken && next.refreshToken!=previous.session.refreshToken && next.nonce!=previous.session.nonce &&
