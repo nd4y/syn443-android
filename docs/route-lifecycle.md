@@ -320,6 +320,14 @@ In an active VPN, the route diagnostic screen offers a check on each supported r
 
 For a managed adaptive route the scheduler queues the selected group. Repeated requests before the next eligible check coalesce. Other groups keep their deadlines and the usual capacity, cooldown and energy limits still apply. The button confirms submission. A route's status changes when the engine supplies measurement evidence. Retrieving cooldown details does not change the scheduler's clock.
 
+### Same-boot history of confirmed failures
+
+The account's VPN diagnostics can show a historical count from the current Android boot. A failure contributes only when the adaptive controller attributes it after a fresh, independently verified replacement and receives the matching native selection acknowledgement. An ordinary recheck, an unconfirmed failure or a probe admission rejection does not contribute.
+
+A separate bounded worker stores only elapsed timestamps under encrypted account, device-key and reauthentication ownership. Entries expire after seven days and the newest 5000 timestamps are retained. A controller restart on the same Android boot can recover this count. Startup for a newly authorized owner removes authenticated data left by another owner or boot before showing the count. A pending older write cannot publish into a replacement owner, and a corrupt or rolled-back record is withheld. Logout and reauthentication hide the count immediately and queue an independent erase. A process stop before that erase leaves data inaccessible through the app until the next authorized read can reconcile it.
+
+Only the expanded same-app diagnostics request the count. Reopening the details waits for a fresh status reply. History never supplies current route samples, cooldown, routing authority, or telemetry. Trusted age across a device reboot and general per-path history remain open.
+
 `syn443ctl --local-read routes-cooldown-status` reads the fixed selector's cooldown through the existing temporary diagnostics grant. The device advertises this as a separate optional operation. Each row contains the route ordinal, closed cooldown state and milliseconds remaining. A fresh completed failure observed on that same route may add its age and a closed cause code. These fields describe the observation and do not attribute the cooldown to that observation. The response becomes unavailable when the live VPN, exact assignment or validated Wi-Fi scope cannot be confirmed. The existing `routes-status` schema is unchanged.
 
 ## Measuring proxy recovery in Actions

@@ -122,6 +122,7 @@ class ManagedAdaptiveRoutesTest {
         var nativeScope = Policy.hash("synthetic-native-owner-one")
         val commands = mutableListOf<JSONObject>()
         val frames = mutableListOf<String>()
+        val historicalFailures = mutableListOf<Long>()
         val policyScope: String get() = JSONObject(controller.controlFrame()).getString("scope")
         private val dispatch: (String) -> Unit = { raw ->
             val envelope = JSONObject(raw)
@@ -143,7 +144,7 @@ class ManagedAdaptiveRoutesTest {
         private var displayTime = 0L
         fun report(frame: JSONObject, now: Long) {
             displayTime = now
-            controller.report(frame, now, dispatch)
+            controller.report(frame, now, dispatch, onConfirmedFailure = { historicalFailures += it }) { _, _ -> }
         }
         fun ready(now: Long = 1000) = report(status(), now)
         fun tick(now: Long, unmetered: Boolean = true, explore: Boolean = true): JSONObject? {
@@ -613,6 +614,7 @@ class ManagedAdaptiveRoutesTest {
             val a=initial(h)
             val recheck=checkNotNull(h.tick(61000));assertTrue(samePath(a,recheck))
             failed(h,recheck,61000)
+            assertTrue(h.historicalFailures.isEmpty())
             val failedRow=h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals("failed",failedRow.getString("state"));assertEquals("check_failed",failedRow.getString("reason"))
             val b=checkNotNull(h.tick(66000));assertFalse(samePath(a,b))
@@ -624,7 +626,11 @@ class ManagedAdaptiveRoutesTest {
             // that the replacement also beats A's old healthy latency.
             assertEquals("commit",h.measured(b,66000,500).getString("command"))
             assertFalse(h.view().getBoolean("requiredReady"))
+            assertTrue(h.historicalFailures.isEmpty())
             h.report(h.result(b,"selected",500,selected=true),66001)
+            assertEquals(listOf(61_000L), h.historicalFailures)
+            h.report(h.result(b,"selected",500,selected=true),66002)
+            assertEquals(listOf(61_000L), h.historicalFailures)
             val row=h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals("working",row.getString("state"))
             assertEquals(b.getJSONArray("hops").toString(),row.getJSONArray("measuredPath").toString())
@@ -644,6 +650,7 @@ class ManagedAdaptiveRoutesTest {
                 val current=checkNotNull(h.tick(now,false,false));assertTrue(samePath(a,current));failed(h,current,now)
                 val reserve=checkNotNull(h.tick(now+5000,false,false));assertFalse(samePath(a,reserve))
                 failed(h,reserve,now+5000,selected=true)
+                assertTrue(h.historicalFailures.isEmpty())
                 assertEquals(1,h.commands.count {it.getString("command")=="commit"})
             }
             assertTrue(samePath(a,checkNotNull(h.tick(81000,false,false))))

@@ -57,6 +57,7 @@ class TunnelService : VpnService() {
     private val checks = Executors.newSingleThreadExecutor()
     private val policyWorker = Executors.newSingleThreadExecutor()
     private lateinit var policies: RuntimePolicies
+    private lateinit var routeFailureReporter: (AssignedPolicyRuntime.Ticket, String, Long) -> Unit
     private var stopPolicyObservation:(()->Unit)?=null
     private var policyJob: PolicyChecks? = null
     private var policyFetchRunning = false
@@ -436,7 +437,9 @@ class TunnelService : VpnService() {
         foreground = true
         store = StateStore.get(this)
         policies = RuntimePolicies(this)
-        stopPolicyObservation=LoginController.get(this).observePolicy {
+        val login = LoginController.get(this)
+        routeFailureReporter = login::recordConfirmedRouteFailure
+        stopPolicyObservation=login.observePolicy {
             handler.post {if(!destroyed) {handler.removeCallbacks(tick);handler.post(tick)}}
         }
         runCatching { policies.recover() }
@@ -1000,6 +1003,8 @@ class TunnelService : VpnService() {
                     routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
                     routes.report(adaptive, SystemClock.elapsedRealtime(), { command ->
                         runCatching { host?.checkRoutes(session, command) }
+                    }, onConfirmedFailure = { sampledAt ->
+                        state.ticket?.let { routeFailureReporter(it, scope.config, sampledAt) }
                     }) { revision, selectedMode ->
                         // A diagnostic write cannot change the acknowledged native selection.
                         runCatching { store.adaptiveReselected(scope.intent, scope.network, revision, selectedMode) }

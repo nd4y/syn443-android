@@ -62,20 +62,30 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     internal data class Ticket(val loginGeneration:Long,val receipt:String,val activation:Long,val reauthRevision:Long) {
         override fun toString()="AssignmentTicket([redacted])"
     }
+    internal class HistoryAdmission(val scope: RouteFailureHistory.Scope, val ticket: Ticket,
+                                    val contentHash: String, val issuedAt: Long, val deadline: Long) {
+        @Volatile private var live = true
+        fun current(now: Long) = live && now in issuedAt until deadline
+        fun invalidate() { live = false }
+        override fun toString() = "HistoryAdmission([redacted])"
+    }
     internal class Prepared internal constructor(val login:LoginIntent,val state:AssignmentState,val candidate:Verified?,
         val candidateDeadline:Long,val permit:AssignmentPermit?,
         val candidateBinding:AdaptivePolicyBinding?,val permitBinding:AdaptivePolicyBinding?,
         val lastWorking:Assignments.LastWorkingPolicy?=null,
         val failoverMeasurements: FailoverMeasurementBinding? = null,
         val measurementScopes: Map<String, VerifiedMeasurementScope> = emptyMap(),
-        val measurementContinuity: MeasurementContinuity = MeasurementContinuity()) {
+        val measurementContinuity: MeasurementContinuity = MeasurementContinuity(),
+        val history: HistoryAdmission? = null) {
         override fun toString()="AssignedPolicyView([redacted])"
     }
     @Volatile private var value:Prepared?=null
     fun clear() {
         value?.measurementContinuity?.invalidate()
+        revokeHistoryAdmission()
         value=null
     }
+    fun revokeHistoryAdmission() { value?.history?.invalidate() }
     fun prepare(login:LoginIntent,payload:LoginPayload,state:AssignmentState,delivery:PolicyReply?=null):Prepared {
         check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
         payload.requireBound(login)
@@ -143,12 +153,20 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
             if (known != null) known.payload.let { Assignments.LastWorkingPolicy(it.revision,it.algorithmRevision,it.offlineUntilMs) }
             else runCatching { Assignments.lastWorkingPolicy(state,login,payload,currentBoot,now) }.getOrNull()
         }
+        val history = if (state.journal.phase == "committed" && active != null && permit != null) {
+            val binding = listOf("syn443-route-failure-owner-v1", login.authority, login.ownerTag, login.deviceId,
+                login.thumbprint, login.generation.toString(), login.reauthRevision.toString()).joinToString("\u0000")
+            HistoryAdmission(RouteFailureHistory.Scope(Policy.hash(binding), currentBoot),
+                Ticket(login.generation, login.policyHash, state.journal.activationGeneration, login.reauthRevision),
+                active.payload.contentHash, now, permit.deadlineElapsed)
+        } else null
         return Prepared(login,state,candidate,candidateDeadline,permit,candidateBinding,permitBinding,lastWorking,
-            failoverMeasurements,scopes,continuity)
+            failoverMeasurements,scopes,continuity,history)
     }
     /** Caller must hold its current-generation fence; preparation never holds that lock. */
     fun publish(prepared:Prepared) {
         value?.measurementContinuity?.takeUnless { it === prepared.measurementContinuity }?.invalidate()
+        if (value !== prepared) revokeHistoryAdmission()
         value=prepared
     }
     private fun sameIdentity(a: LoginIntent, b: LoginIntent): Boolean =
@@ -168,6 +186,12 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     }
     fun contains(login:LoginIntent,state:AssignmentState):Boolean = runCatching {current(login).state==state}.getOrDefault(false)
     fun read(login:LoginIntent):Prepared = current(login)
+    fun historyScope(login: LoginIntent, now: Long): RouteFailureHistory.Scope? = runCatching {
+        require(login.phase == LoginPhase.POLICY_CACHED)
+        current(login).history?.takeIf { it.current(now) }?.scope
+    }.getOrNull()
+    fun historyAdmission(ticket: Ticket, contentHash: String, now: Long): HistoryAdmission? =
+        value?.history?.takeIf { it.ticket == ticket && it.contentHash == contentHash && it.current(now) }
     fun hasDiagnosticPermit(permit:AssignmentPermit):Boolean = value?.permit===permit
     fun lastWorkingPolicy(login:LoginIntent,expected:AssignmentState):Assignments.LastWorkingPolicy? = runCatching {
         val view=current(login)
