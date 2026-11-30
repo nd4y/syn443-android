@@ -2786,8 +2786,15 @@
     {
       "id": "NFR-02",
       "text": "Измеряемые цели: known-config start p95<=10секунд, known-good handover p95<=15секунд, emergency overlay p95<=30секунд. Старт часов, eligibility и denominator определены ENG-07 и сценарием до теста. Cold discovery не получает универсальный deadline30секунд: отчёт включает time-to-first-usable, graph coverage, search incomplete, стоимость и достижение limit. Этот отдельный класс нельзя использовать для исключения неудачных обычных handover.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "tools/known_start_slo.py",
+        "tools/hosted_netbird_emergency_slo.py",
+        "native/netbird-hosted/overlay_wire_test.go",
+        "docs/TESTING.md"
+      ],
+      "implementationScope": "Android emulator known-config startup has a mandatory target. The isolated Linux VLESS emergency fixture records one predeclared attempt and compares measured timing with 30 seconds while establishing its baseline.",
+      "remainingScope": "Verify distinct handover and cold-discovery outcomes, hardware performance and Android emergency-overlay SLO with eligible sample sizes."
     },
     {
       "id": "NFR-03",
@@ -3051,10 +3058,11 @@
         "tools/run_vpn_process_faults.py",
         "tools/recovery_slo.py",
         "tools/test_recovery_slo.py",
+        "tools/hosted_netbird_emergency_slo.py",
         "docs/route-lifecycle.md#measuring-proxy-recovery-in-actions"
       ],
-      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95.",
-      "remainingScope": "Measure known-config start, physical Wi-Fi handover, cold discovery and emergency overlay under their separate eligibility rules and deadlines."
+      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95. The isolated Linux fixture separately reports one predeclared emergency VLESS attempt with a closed clock interval and retains failure or timeout.",
+      "remainingScope": "Measure physical Wi-Fi handover, cold discovery and Android emergency overlay under their separate eligibility rules and deadlines."
     },
     {
       "id": "ENG-08",

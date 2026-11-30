@@ -1,0 +1,98 @@
+import json
+import unittest
+
+from hosted_netbird_emergency_slo import CASES, PREFIX, TEST, report, summarize
+
+
+def result(case, action="pass"):
+    return json.dumps({"Action": action, "Test": case})
+
+
+def marker(phase, case=TEST):
+    return json.dumps({
+        "Action": "output",
+        "Test": case,
+        "Output": f"    overlay_wire_test.go:80: {PREFIX} {phase}\n",
+    })
+
+
+class HostedNetBirdEmergencySloTest(unittest.TestCase):
+    def test_requires_the_one_exact_attempt_and_complete_relay_proof(self):
+        report, _, _ = summarize(
+            [marker("start"), marker("measured 30000"), *map(result, CASES)], 0,
+        )
+        self.assertEqual(report["denominator"], 1)
+        self.assertEqual(report["environment"], "isolated_linux_loopback_fixture")
+        self.assertEqual(report["samples"], [{"outcome": "measured", "elapsedMs": 30_000}])
+        self.assertTrue(report["fixturePassed"])
+        self.assertEqual(report["p95Ms"], 30_000)
+        self.assertTrue(report["targetMet"])
+
+    def test_records_late_qualified_attempt_instead_of_discarding_it(self):
+        report, _, _ = summarize(
+            [marker("start"), marker("measured 30001"), *map(result, CASES)], 0,
+        )
+        self.assertTrue(report["fixturePassed"])
+        self.assertEqual(report["p95Ms"], 30_001)
+        self.assertFalse(report["targetMet"])
+
+    def test_preserves_failed_timed_out_and_missing_attempts(self):
+        panic = json.dumps({"Action": "output", "Output": "panic: test timed out after 1m55s\n"})
+        setup_timeout = json.dumps({
+            "Action": "output",
+            "Test": TEST,
+            "Output": "    overlay_wire_test.go:64: second SDK peer did not publish both userspace listeners\n",
+        })
+        for records, expected, elapsed in (
+            ([], "not_started", None),
+            ([panic], "setup_timeout", None),
+            ([setup_timeout], "setup_timeout", None),
+            ([marker("start")], "interrupted", None),
+            ([marker("start"), panic], "timeout", None),
+            ([marker("start"), marker("timeout 35001")], "timeout", 35_001),
+            ([marker("start"), marker("failed 7000")], "failed", 7_000),
+        ):
+            with self.subTest(expected=expected, elapsed=elapsed):
+                report, _, _ = summarize(records, 1)
+                self.assertEqual(report["denominator"], 1)
+                self.assertEqual(report["samples"], [{"outcome": expected, "elapsedMs": elapsed}])
+                self.assertIsNone(report["p95Ms"])
+                self.assertIsNone(report["targetMet"])
+
+    def test_retains_unobserved_attempt_when_the_runner_never_yields_evidence(self):
+        fallback = report("unobserved", None, False)
+        self.assertEqual(fallback["denominator"], 1)
+        self.assertEqual(fallback["samples"], [{"outcome": "unobserved", "elapsedMs": None}])
+        self.assertIsNone(fallback["targetMet"])
+
+    def test_rejects_duplicate_foreign_malformed_or_impossible_timing(self):
+        for records in (
+            [marker("start"), marker("start")],
+            [marker("measured 20000"), marker("start")],
+            [marker("start"), marker("measured 20000", CASES[0])],
+            [marker("start"), marker("measured 0")],
+            [marker("start"), marker("measured 115001")],
+            [marker("start"), marker("measured 20000"), marker("measured 21000")],
+            [marker("start"), marker("measured 20000"), PREFIX + " malformed"],
+        ):
+            with self.subTest(records=records):
+                report, _, _ = summarize([*records, *map(result, CASES)], 0)
+                self.assertEqual(report["samples"], [{"outcome": "invalid_report", "elapsedMs": None}])
+                self.assertIsNone(report["p95Ms"])
+
+    def test_keeps_existing_relay_assertions_and_discards_raw_output(self):
+        raw = "fixture-only opaque marker"
+        timing = [marker("start"), marker("measured 20000"), json.dumps({"Output": raw})]
+        for cases, code in ((CASES[:-1], 0), ((*CASES, CASES[0]), 0), (CASES, 1)):
+            with self.subTest(cases=cases, code=code):
+                report, _, reasons = summarize([*timing, *map(result, cases)], code)
+                self.assertFalse(report["fixturePassed"])
+                self.assertEqual(report["samples"], [{"outcome": "measured", "elapsedMs": 20_000}])
+                self.assertIsNone(report["p95Ms"])
+                self.assertIsNone(report["targetMet"])
+                self.assertFalse(reasons)
+                self.assertNotIn(raw, json.dumps(report))
+
+
+if __name__ == "__main__":
+    unittest.main()

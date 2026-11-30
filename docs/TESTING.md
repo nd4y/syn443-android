@@ -548,6 +548,22 @@ temporary files for the local CA, registration keys and SQLite. Only named test
 outcomes reach the public job log. This covers the emergency transport portion
 of AC14.
 
+The native job's `hosted-linux-netbird-emergency-timing` artifact records one
+planned Linux loopback attempt (NFR-02 / ENG-07). With the expected receiver
+and TLS VLESS ingress ready, the Go monotonic timer starts at the emergency
+overlay adapter start request. The first fresh nonce echo ends the interval
+when the expected relay and forwarded VLESS bytes corroborate delivery. The
+complete emergency test still has to prove the second endpoint and rejection
+after the VLESS entrance closes.
+
+The report retains its one-sample denominator through setup failure, timeout
+and interruption. A completed, qualified attempt reports its nearest-rank p95
+and comparison to 30 seconds. Timing evidence is mandatory for a passing
+fixture. The 30-second comparison is recorded while the Linux baseline is
+established. The Android emergency target and the 15-second handover from a
+usable physical network to fresh application traffic still need separate
+measurements, including on the Xperia over Wi-Fi.
+
 The same native job enables `SYN443_HOSTED_NETBIRD_DIRECT_TEST=1`. Its two
 direct-mode peers run on separate control bridges and one shared direct bridge.
 In [hosted run 46430609453](https://github.com/nd4y/syn443-android/actions/runs/46430609453/job/141889613596),

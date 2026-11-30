@@ -77,6 +77,20 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	}
 	ingress := newHostedIngress(t, netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(vlessPort)))
 	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+	t.Log("SYN443_HOSTED_EMERGENCY start")
+	started := time.Now()
+	outcome := "failed"
+	var measured time.Duration
+	finished := false
+	defer func() {
+		if !finished {
+			if ctx.Err() == context.DeadlineExceeded {
+				outcome = "timeout"
+			}
+			measured = time.Since(started)
+		}
+		t.Logf("SYN443_HOSTED_EMERGENCY %s %d", outcome, (measured+time.Millisecond-1)/time.Millisecond)
+	}()
 	box := wireBox(t, entry, map[string]any{
 		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
 		"management_url": hostedServerURL, "setup_key": firstKey,
@@ -86,18 +100,37 @@ func TestHostedNetBirdEmergencyRelay(t *testing.T) {
 	if !ok {
 		t.Fatal("registered NetBird outbound missing")
 	}
-	hostedUntil(t, ctx, "management, signal and the same relayed SDK peer were not observed", func() bool {
+	if !waitHosted(ctx, func() bool {
 		return hostedRelayPeer(endpoints[0].Addr())
-	})
+	}) {
+		outcome = "timeout"
+		t.Fatal("management, signal and the same relayed SDK peer were not observed")
+	}
 
 	before := ingress.forwarded.Load()
 	t.Run("first_overlay_endpoint", func(t *testing.T) {
-		if !hostedProbe(ctx, mesh, endpoints[0], 1) {
+		defer func() {
+			if outcome != "measured" {
+				measured = time.Since(started)
+			}
+			finished = true
+		}()
+		probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelProbe()
+		if !hostedProbe(probeCtx, mesh, endpoints[0], 1) {
+			if probeCtx.Err() == context.DeadlineExceeded {
+				outcome = "timeout"
+			}
 			t.Fatal("first nonce was not returned through the overlay")
 		}
+		received := time.Since(started)
 		if hostedDeliveryCount(root, 1) != 1 {
 			t.Fatal("first SDK listener did not receive exactly one nonce")
 		}
+		if !hostedRelayPeer(endpoints[0].Addr()) || ingress.forwarded.Load() <= before {
+			t.Fatal("first nonce lacks relay and VLESS ingress evidence")
+		}
+		outcome, measured = "measured", received
 	})
 	t.Run("second_overlay_endpoint", func(t *testing.T) {
 		if !hostedProbe(ctx, mesh, endpoints[1], 2) {
@@ -298,6 +331,12 @@ func hostedProbe(parent context.Context, mesh adapter.Outbound, endpoint netip.A
 
 func hostedUntil(t *testing.T, parent context.Context, failure string, check func() bool) {
 	t.Helper()
+	if !waitHosted(parent, check) {
+		t.Fatal(failure)
+	}
+}
+
+func waitHosted(parent context.Context, check func() bool) bool {
 	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
 	defer cancel()
 	tick := time.NewTicker(150 * time.Millisecond)
@@ -305,10 +344,11 @@ func hostedUntil(t *testing.T, parent context.Context, failure string, check fun
 	for !check() {
 		select {
 		case <-ctx.Done():
-			t.Fatal(failure)
+			return false
 		case <-tick.C:
 		}
 	}
+	return true
 }
 
 func hostedManagementLive(parent context.Context, ca *x509.CertPool) bool {
