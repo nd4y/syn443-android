@@ -312,10 +312,14 @@ func hostedUntil(t *testing.T, parent context.Context, failure string, check fun
 }
 
 func hostedManagementLive(parent context.Context, ca *x509.CertPool) bool {
+	return hostedManagementAt(parent, ca, hostedServerAddr)
+}
+
+func hostedManagementAt(parent context.Context, ca *x509.CertPool, address string) bool {
 	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 	transport := credentials.NewTLS(&tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12})
-	conn, err := grpc.NewClient(hostedServerAddr, grpc.WithTransportCredentials(transport), grpc.WithNoProxy())
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(transport), grpc.WithNoProxy())
 	if err != nil {
 		return false
 	}
@@ -325,6 +329,10 @@ func hostedManagementLive(parent context.Context, ca *x509.CertPool) bool {
 }
 
 func hostedRelayPeer(address netip.Addr) bool {
+	return hostedPeerTransport(address, "vless", "exit", true)
+}
+
+func hostedPeerTransport(address netip.Addr, mode, proxy string, relayed bool) bool {
 	var status struct {
 		Phase     string `json:"phase"`
 		PeerState struct {
@@ -343,12 +351,12 @@ func hostedRelayPeer(address netip.Addr) bool {
 		return false
 	}
 	peerState := status.PeerState
-	if status.Phase != "Started" || peerState.Mode != "vless" || peerState.SelectedProxy != "exit" || !peerState.Management || !peerState.Signal {
+	if status.Phase != "Started" || peerState.Mode != mode || peerState.SelectedProxy != proxy || !peerState.Management || !peerState.Signal {
 		return false
 	}
 	for _, peer := range peerState.Peers {
 		ip, _, _ := strings.Cut(peer.IP, "/")
-		if ip == address.String() && peer.State == "connected" && peer.Relayed {
+		if ip == address.String() && peer.State == "connected" && peer.Relayed == relayed {
 			return true
 		}
 	}
