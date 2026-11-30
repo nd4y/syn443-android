@@ -309,6 +309,9 @@ class Device:
         self.serial, self.timeout = serial, timeout
         self.local_read = local_read
 
+    def _content_call(self, command):
+        return subprocess.run(command, capture_output=True, timeout=self.timeout, check=False)
+
     def call(self, operation, argument=None):
         if self.local_read and (operation not in LOCAL_READ_OPERATIONS or argument is not None and operation != "overlay-status"):
             raise ControlError("unsupported_operation", 4)
@@ -333,7 +336,7 @@ class Device:
         elif operation in {"netbird-view", "netbird-cancel", "overlay-status", "mode-set"}:
             raise ControlError("invalid_arguments", 2)
         try:
-            result = subprocess.run(command, capture_output=True, timeout=self.timeout, check=False)
+            result = self._content_call(command)
         except subprocess.TimeoutExpired as err:
             raise ControlError("adb_timeout", 3) from err
         except OSError as err:

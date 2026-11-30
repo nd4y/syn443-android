@@ -403,4 +403,103 @@ class AnrOwnerDiagnosticTest(unittest.TestCase):
             ui.open_policy();tap.assert_called_once_with(gear);diagnostic.assert_not_called()
 
 
+class VpnPolicySwitchOwnershipTest(unittest.TestCase):
+    def policy(self, *, always=False, lockdown=False, owner='SYN443', android_ids=True, deep=False):
+        root = ET.Element('hierarchy')
+        package = 'com.android.settings'
+        id_owner = 'android' if android_ids else package
+        panel = node(root, package=package)
+        node(panel, package=package, text=owner)
+        switches = {}
+        for text, value, y in ((ui.ALWAYS_ON_LABEL, always, 80), (ui.LOCKDOWN_LABEL, lockdown, 160)):
+            row = node(panel, package=package, bounds=f'[0,{y}][400,{y+80}]')
+            label_container = node(row, package=package) if deep else row
+            node(label_container, package=package, resource_id=f'{id_owner}:id/title', text=text,
+                 bounds=f'[20,{y+12}][300,{y+52}]')
+            switches[text] = node(row, package=package, resource_id=f'{id_owner}:id/switch_widget',
+                                  checkable='true', checked=str(value).lower(), enabled='true',
+                                  bounds=f'[330,{y+16}][380,{y+64}]')
+        return root, switches
+
+    def dialog(self, *, package='com.android.settings', action='TURN ON', android_ids=True):
+        root = ET.Element('hierarchy')
+        panel = node(root, package=package)
+        prefix = 'android' if android_ids else package
+        node(panel, package=package, resource_id=f'{prefix}:id/alertTitle', text='Require VPN connection?')
+        node(panel, package=package, resource_id=f'{prefix}:id/message',
+             text='When this setting is on, you won’t have an internet connection until the VPN successfully connects')
+        node(panel, package=package, resource_id=f'{prefix}:id/button2', text='Cancel')
+        positive = node(panel, package=package, resource_id=f'{prefix}:id/button1',
+                        text=action, bounds='[280,240][380,300]', clickable='true', enabled='true')
+        return root, positive
+
+    def test_uses_only_the_exact_owned_switch_across_preference_layouts(self):
+        for android_ids, deep in ((True, False), (True, True), (False, True)):
+            foreign, _ = self.policy(owner='Other VPN', android_ids=android_ids)
+            before, switches = self.policy(android_ids=android_ids, deep=deep)
+            after, _ = self.policy(always=True, android_ids=android_ids, deep=deep)
+            with (patch.object(ui, 'tree', side_effect=[foreign, before, before, after]),
+                  patch.object(ui, 'tap') as tap, patch.object(ui.time, 'sleep')):
+                ui.toggle(ui.ALWAYS_ON_LABEL, True)
+            tap.assert_called_once_with(switches[ui.ALWAYS_ON_LABEL])
+
+    def test_rejects_ambiguous_and_foreign_checkboxes_without_input(self):
+        for ambiguous in (True, False):
+            root, switches = self.policy()
+            switch = switches[ui.ALWAYS_ON_LABEL]
+            if ambiguous:
+                row = next(n for n in root.iter('node') if switch in n)
+                node(row, **{k.replace('-', '_'): v for k, v in switch.attrib.items()})
+                category = 'row_ambiguous'
+            else:
+                switch.set('package', 'org.example.unknown')
+                category = 'row_foreign'
+            with (patch.object(ui, 'tree', return_value=root), patch.object(ui, 'tap') as tap,
+                  patch.object(ui.time, 'sleep'), patch.object(ui.time, 'monotonic', side_effect=[0, 1, 21]),
+                  patch('builtins.print') as output):
+                with self.assertRaisesRegex(AssertionError, 'OS VPN preference'):
+                    ui.toggle(ui.ALWAYS_ON_LABEL, True)
+            tap.assert_not_called()
+            self.assertIn(category, output.call_args.args[0])
+            self.assertNotIn('org.example.unknown', output.call_args.args[0])
+
+    def test_never_accepts_a_dialog_before_a_matching_lockdown_request(self):
+        for preference in (ui.ALWAYS_ON_LABEL, ui.LOCKDOWN_LABEL):
+            dialog, _ = self.dialog()
+            with (patch.object(ui, 'tree', return_value=dialog), patch.object(ui, 'tap') as tap,
+                  patch.object(ui.time, 'sleep'), patch.object(ui.time, 'monotonic', side_effect=[0, 1, 21]),
+                  patch('builtins.print') as output):
+                with self.assertRaisesRegex(AssertionError, 'OS VPN preference'):
+                    ui.toggle(preference, True)
+            tap.assert_not_called()
+            self.assertIn('dialog_unexpected', output.call_args.args[0])
+
+    def test_owned_preference_survives_an_accessory_button_but_not_a_modal_overlay(self):
+        before, switches = self.policy()
+        after, _ = self.policy(always=True)
+        node(before.find('node'), package='com.android.settings', resource_id='android:id/button1',
+             text='Other action', clickable='true')
+        overlay, _ = self.policy()
+        modal = node(overlay.find('node'), package='com.android.settings')
+        node(modal, package='com.android.settings', resource_id='android:id/message', text='Unknown confirmation')
+        node(modal, package='com.android.settings', resource_id='android:id/button1', text='OK', clickable='true')
+        with (patch.object(ui, 'tree', side_effect=[overlay, before, after]),
+              patch.object(ui, 'tap') as tap, patch.object(ui.time, 'sleep')):
+            ui.toggle(ui.ALWAYS_ON_LABEL, True)
+        tap.assert_called_once_with(switches[ui.ALWAYS_ON_LABEL])
+
+    def test_confirms_only_first_lockdown_for_the_owned_policy_after_the_switch(self):
+        for android_ids in (True, False):
+            own, switches = self.policy(always=True, android_ids=android_ids)
+            foreign, _ = self.dialog(package='android')
+            replace, _ = self.dialog(action='Replace', android_ids=android_ids)
+            confirmation, positive = self.dialog(android_ids=android_ids)
+            confirmed, _ = self.policy(always=True, lockdown=True, android_ids=android_ids)
+            with (patch.object(ui, 'tree', side_effect=[own, foreign, replace, confirmation, confirmation, confirmed]),
+                  patch.object(ui, 'tap') as tap, patch.object(ui.time, 'sleep')):
+                ui.toggle(ui.LOCKDOWN_LABEL, True)
+            self.assertEqual([item.args[0] for item in tap.call_args_list],
+                             [switches[ui.LOCKDOWN_LABEL], positive])
+
+
 if __name__=='__main__':unittest.main()

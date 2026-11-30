@@ -398,23 +398,134 @@ def open_policy():
     raise AssertionError('Owned VPN settings entry unavailable')
 
 
-def toggle(text,enabled):
-    end=time.monotonic()+20
-    while time.monotonic()<end:
-        root=tree();parents={c:p for p in root.iter() for c in p};clicked=False
-        for label in root.iter('node'):
-            if label.get('text')!=text:continue
-            container=label
-            for _ in range(4):
-                checks=[n for n in container.iter('node') if n.get('checkable')=='true']
-                if checks:
-                    check=checks[0]
-                    if (check.get('checked')=='true')==enabled:return
-                    tap(check);clicked=True;break
-                container=parents.get(container,container)
-            if clicked:break
-        if not clicked:
-            positive=next((n for n in root.iter('node') if n.get('resource-id')=='android:id/button1'),None)
-            if positive is not None:tap(positive)
+SETTINGS_PACKAGE = 'com.android.settings'
+ALWAYS_ON_LABEL = 'Always-on VPN'
+LOCKDOWN_LABEL = 'Block connections without VPN'
+POLICY_PREFERENCES = {ALWAYS_ON_LABEL: 'always_on', LOCKDOWN_LABEL: 'lockdown'}
+
+
+def _bounds(node):
+    match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+    return tuple(map(int, match.groups())) if match else None
+
+
+def _settings_id(node, name):
+    return node.get('resource-id') in (f'android:id/{name}', f'{SETTINGS_PACKAGE}:id/{name}')
+
+
+def _policy_switch(panel, text):
+    nodes = list(panel.iter('node'))
+    if not any(n.get('text') == 'SYN443' and n.get('package') == SETTINGS_PACKAGE for n in nodes):
+        return None, 'owner_title_missing'
+    labels = [n for n in nodes if _settings_id(n, 'title') and n.get('text') == text]
+    if len(labels) != 1:
+        return None, 'row_ambiguous' if labels else 'row_missing'
+    label = labels[0]
+    if label.get('package') != SETTINGS_PACKAGE:
+        return None, 'row_foreign'
+    parents = {child: parent for parent in nodes for child in parent}
+    row = label
+    for _ in range(4):
+        row = parents.get(row)
+        if row is None or row.get('package') != SETTINGS_PACKAGE:
+            break
+        titles = [n for n in row.iter('node') if _settings_id(n, 'title')]
+        checks = [n for n in row.iter('node') if n.get('checkable') == 'true']
+        if titles != [label] or len(checks) > 1:
+            return None, 'row_ambiguous'
+        if checks:
+            check = checks[0]
+            if check.get('package') != SETTINGS_PACKAGE:
+                return None, 'row_foreign'
+            region = _bounds(row)
+            for control in (label, check):
+                bounds = _bounds(control)
+                if not region or not bounds or not (
+                    region[0] <= bounds[0] < bounds[2] <= region[2] and
+                    region[1] <= bounds[1] < bounds[3] <= region[3]
+                ):
+                    return None, 'row_bounds_invalid'
+            if check.get('checked') not in ('true', 'false'):
+                return None, 'switch_state_unknown'
+            return check, 'owned_switch'
+    return None, 'switch_missing'
+
+
+def _lockdown_confirmation(nodes):
+    # AOSP first lockdown enable. Replacement, failure and generic dialogs
+    # must never be accepted, even when Settings itself shows them.
+    expected = {
+        'alertTitle': 'require vpn connection?',
+        'message': "when this setting is on, you won't have an internet connection until the vpn successfully connects",
+        'button1': 'turn on',
+        'button2': 'cancel',
+    }
+    controls = {}
+    for name, text in expected.items():
+        rows = [n for n in nodes if _settings_id(n, name)]
+        if len(rows) != 1 or rows[0].get('package') != SETTINGS_PACKAGE:
+            return None
+        control = rows[0]
+        observed = ' '.join(control.get('text', '').replace('’', "'").split()).casefold()
+        if observed != text:
+            return None
+        controls[name] = control
+    positive = controls['button1']
+    bounds = _bounds(positive)
+    if positive.get('enabled') != 'true' or positive.get('clickable') != 'true' or not bounds:
+        return None
+    return positive if bounds[0] < bounds[2] and bounds[1] < bounds[3] else None
+
+
+def toggle(text, enabled):
+    assert text in POLICY_PREFERENCES and type(enabled) is bool
+    end = time.monotonic() + 20
+    category = 'window_unavailable'
+    tapped = confirmed = False
+    while time.monotonic() < end:
+        root = tree()
+        windows = root.findall('node')
+        if len(windows) != 1:
+            category = 'window_ambiguous' if windows else 'window_unavailable'
+        elif windows[0].get('package') != SETTINGS_PACKAGE:
+            category = 'window_foreign'
+        else:
+            panel = windows[0]
+            nodes = list(panel.iter('node'))
+            actions = any(_settings_id(n, 'button1') or _settings_id(n, 'button2') for n in nodes)
+            alert = any(_settings_id(n, 'alertTitle') for n in nodes)
+            message = any(_settings_id(n, 'message') for n in nodes)
+            if alert or (message and actions):
+                positive = _lockdown_confirmation(nodes)
+                category = 'dialog_unexpected'
+                if positive is not None and tapped and text == LOCKDOWN_LABEL and enabled:
+                    category = 'confirmation_waiting'
+                    if not confirmed:
+                        tap(positive)
+                        confirmed = True
+            else:
+                switch, category = _policy_switch(panel, text)
+                if switch is None and actions:
+                    category = 'dialog_unexpected'
+                if switch is not None:
+                    if (switch.get('checked') == 'true') == enabled:
+                        return
+                    if switch.get('enabled') != 'true':
+                        category = 'switch_disabled'
+                    elif tapped:
+                        category = 'switch_unchanged'
+                    else:
+                        if text == LOCKDOWN_LABEL and enabled:
+                            always_on, _ = _policy_switch(panel, ALWAYS_ON_LABEL)
+                            if always_on is None or always_on.get('checked') != 'true':
+                                category = 'always_on_unconfirmed'
+                                time.sleep(1)
+                                continue
+                        tap(switch)
+                        tapped = True
         time.sleep(1)
+    print('Owned VPN policy toggle timeout: ' + repr({
+        'preference': POLICY_PREFERENCES[text], 'enabled': enabled, 'category': category,
+        'switchTapped': tapped, 'confirmationTapped': confirmed,
+    }), flush=True)
     raise AssertionError('OS VPN preference did not reach requested value')
