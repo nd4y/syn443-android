@@ -30,19 +30,24 @@ emit_direct_diagnostics() {
     )
     for kind in unavailable host srflx prflx relay other; do
         markers+=("b.diag-local-candidate-$kind" "b.diag-remote-candidate-$kind")
-        markers+=("b.diag-proof-p2p-local-candidate-$kind" "b.diag-proof-p2p-remote-candidate-$kind")
+        for phase in p2p returned; do
+            markers+=("b.diag-proof-$phase-local-candidate-$kind" "b.diag-proof-$phase-remote-candidate-$kind")
+        done
     done
     for kind in unparseable shared-bridge mapped-shared-bridge control-bridge outside-owned-bridges; do
-        markers+=("b.diag-proof-p2p-local-endpoint-$kind" "b.diag-proof-p2p-remote-endpoint-$kind")
+        for phase in p2p returned; do
+            markers+=("b.diag-proof-$phase-local-endpoint-$kind" "b.diag-proof-$phase-remote-endpoint-$kind")
+        done
     done
-    markers+=("b.diag-proof-p2p-shared-bridge-endpoints")
-    for phase in p2p relay; do
+    markers+=("b.diag-proof-p2p-shared-bridge-endpoints" "b.diag-proof-returned-shared-bridge-endpoints")
+    for phase in p2p relay returned; do
         for stage in sender-ready exact-deliveries status control-connected single-peer transport \
             handshake bidirectional-bytes owned-endpoints identity-valid; do
             markers+=("b.diag-proof-$phase-$stage")
         done
     done
-    markers+=("b.diag-proof-relay-identity-unchanged")
+    markers+=("a.after-restoration" "b.after-restoration" "b.returned-ready"
+        "b.diag-proof-relay-identity-unchanged" "b.diag-proof-returned-identity-unchanged")
     for marker in "${markers[@]}"; do
         if [[ -f "$scratch/exchange/$marker" && ! -L "$scratch/exchange/$marker" ]] &&
             [[ "$(head -c 3 "$scratch/exchange/$marker")" == ok ]]; then
@@ -107,7 +112,7 @@ new_fixture_node() {
     local role="$1"
     shift
     docker create --name "$scope-$role" "${common[@]}" --env "SYN443_NETBIRD_DIRECT_ROLE=$role" "$@" \
-        "$image_id" -test.run '^TestHostedNetBirdDirectNode$' -test.timeout=155s
+        "$image_id" -test.run '^TestHostedNetBirdDirectNode$' -test.timeout=205s
 }
 
 prepare_id="$(new_fixture_node prepare --network none \
@@ -131,11 +136,14 @@ peer_a="$(new_fixture_node a --network "$control_a_name" --ip 192.0.2.3 \
     --env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10)"
 [[ "$peer_a" =~ ^[0-9a-f]{64}$ ]]
 owned_containers+=("$peer_a")
+# Use the SDK candidate monitor on B to detect the restored link. Its default
+# five-minute cadence would leave the test at the mercy of the retry backoff.
 peer_b="$(new_fixture_node b --network "$control_b_name" --ip 198.51.100.3 \
     --add-host syn443-fixture-control:198.51.100.2 \
     --workdir /fixture/state --mount "type=bind,source=$scratch/b,target=/fixture/state" \
     --mount "type=bind,source=$scratch/exchange,target=/fixture/exchange" \
-    --env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10)"
+    --env NB_ICE_KEEP_ALIVE_INTERVAL_SEC=1 --env NB_ICE_DISCONNECTED_TIMEOUT_SEC=5 --env NB_ICE_FAILED_TIMEOUT_SEC=10 \
+    --env NB_ICE_MONITOR_PERIOD=2)"
 [[ "$peer_b" =~ ^[0-9a-f]{64}$ ]]
 owned_containers+=("$peer_b")
 
@@ -178,7 +186,8 @@ release_phase() {
     mv -- "$scratch/exchange/$1.new" "$scratch/exchange/$1"
 }
 wait_direct_proof() {
-    local phase="$1" deadline=$((SECONDS+65))
+    local phase="$1" budget="${2:-65}"
+    local deadline=$((SECONDS+budget))
     while (( SECONDS < deadline )); do
         if [[ -f "$scratch/exchange/a.$phase" && -f "$scratch/exchange/b.$phase" ]] &&
             [[ "$(<"$scratch/exchange/a.$phase")" == ok && "$(<"$scratch/exchange/b.$phase")" == ok ]]; then
@@ -222,7 +231,8 @@ printf 'TestHostedNetBirdDirectBridge/confirmed_p2p_before_loss PASS\n'
 
 # Detach only the receiver's owned direct endpoint. Peer A, both control
 # interfaces and all three processes remain live.
-docker network disconnect "$direct_bridge" "$peer_b"
+timeout 12s docker network disconnect "$direct_bridge" "$peer_b"
+detached_at=$SECONDS
 topology "$server_id" "$control_a" "$control_b"
 topology "$peer_a" "$control_a" "$direct_bridge"
 topology "$peer_b" "$control_b"
@@ -232,6 +242,24 @@ wait_direct_proof after-isolation
 printf 'TestHostedNetBirdDirectBridge/isolated_p2p_loss_preserves_control PASS\n'
 wait_direct_proof relay
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
+printf 'TestHostedNetBirdDirectBridge/same_peers_deliver_through_local_relay PASS\n'
+
+# Allow two candidate-monitor intervals plus two bounded gathers to observe
+# the detached link before restoring the very same address on B.
+# SECONDS is integral, so give it one extra second for rounding.
+while (( SECONDS < detached_at + 15 )); do
+    sleep 1
+done
+[[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
+verify_bridge "$direct_bridge" "$direct_name"
+timeout 12s docker network connect --ip 203.0.113.3 "$direct_bridge" "$peer_b"
+topology "$server_id" "$control_a" "$control_b"
+topology "$peer_a" "$control_a" "$direct_bridge"
+topology "$peer_b" "$control_b" "$direct_bridge"
+release_phase direct.restored
+wait_direct_proof after-restoration 12
+wait_direct_proof returned 60
+[[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
 release_phase runner.done
 [[ "$(timeout 30s docker wait "$peer_a")" == 0 && "$(timeout 30s docker wait "$peer_b")" == 0 ]]
-printf 'TestHostedNetBirdDirectBridge/same_peers_deliver_through_local_relay PASS\n'
+printf 'TestHostedNetBirdDirectBridge/same_peers_return_to_p2p_after_restore PASS\n'
