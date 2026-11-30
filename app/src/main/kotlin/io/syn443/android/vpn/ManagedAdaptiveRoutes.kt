@@ -254,8 +254,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     }
 
     fun report(raw: JSONObject, now: Long, dispatch: (String) -> Unit,
-               onReselection: (Long, NetworkMode) -> Unit) {
-        try { reportCurrent(raw, now, dispatch, onReselection) } finally { publishSearch() }
+               onConfirmedFailure: (Long) -> Unit = {}, onReselection: (Long, NetworkMode) -> Unit) {
+        try { reportCurrent(raw, now, dispatch, onConfirmedFailure, onReselection) } finally { publishSearch() }
     }
     /** A native scope change revokes selected paths even when Android's route
      * scope did not change. Negative evidence and admission debt stay owned.
@@ -308,7 +308,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }
     }
 
-    private fun reportCurrent(raw:JSONObject,now:Long,dispatch:(String)->Unit, onReselection:(Long, NetworkMode)->Unit) {
+    private fun reportCurrent(raw:JSONObject,now:Long,dispatch:(String)->Unit,
+                              onConfirmedFailure:(Long)->Unit, onReselection:(Long, NetworkMode)->Unit) {
         if(retireOwner || context==null)return
         if(!advanceClock(now) || raw.toString().length>32768)return
         val epoch=safeInteger(raw,"nativeEpoch") ?: return
@@ -448,7 +449,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             // Only an independently verified replacement with a successful
             // previous-selection-bound native commit attributes the old failure.
             work.recovery?.takeIf {it==recoveryFailure(group,work,now)}?.let {
-                recordFailure(work.group, it.path, it.attempt, it.completedAt, now)
+                if (recordFailure(work.group, it.path, it.attempt, it.completedAt, now))
+                    runCatching { onConfirmedFailure(it.completedAt) }
             }
             val changed=group.current?.id!=work.path.id
             replacedSelectedPath = changed && group.current != null
@@ -519,11 +521,11 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             onReselection(binding.revision, mode)
         }
     }
-    private fun recordFailure(group: String, path: PlannedPath, attempt: Long, sampledAt: Long, now: Long) {
+    private fun recordFailure(group: String, path: PlannedPath, attempt: Long, sampledAt: Long, now: Long): Boolean {
         val pathKey = key(group, path)
-        if (memory?.record(checkNotNull(context), pathKey, attempt, now, ProbeVerdict.CONFIRMED_PATH_FAILURE) == true) {
-            stability.observe(pathKey, attempt, sampledAt, now, ProbeVerdict.CONFIRMED_PATH_FAILURE)
-        }
+        if (memory?.record(checkNotNull(context), pathKey, attempt, now, ProbeVerdict.CONFIRMED_PATH_FAILURE) != true) return false
+        stability.observe(pathKey, attempt, sampledAt, now, ProbeVerdict.CONFIRMED_PATH_FAILURE)
+        return true
     }
 
     private fun key(group:String,path:PlannedPath)=PathHealthKey(path.id,checkNotNull(wire.graph.groupInfo(group)).intent,group)

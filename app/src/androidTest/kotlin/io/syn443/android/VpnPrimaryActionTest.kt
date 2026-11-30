@@ -292,6 +292,32 @@ class VpnPrimaryActionTest {
         compose.runOnIdle { assertEquals(1, stops) }
     }
 
+    @Test fun diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical() {
+        fun snapshot(source: String, count: Any) = JSONObject().put("policy", JSONObject()
+            .put("managed", true).put("source", source).put("phase", "committed").put("historicalRouteFailures", count))
+        val status = mutableStateOf(snapshot("account", 3))
+        val shown = mutableStateOf(true)
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    VpnSnapshotDiagnostics(status.value, true, showRouteHistory = shown.value) { _, _ -> error("Unexpected command") }
+                }
+            }
+        }
+        val label = compose.onNodeWithTag("route-failure-history")
+        label.assertTextEquals("Сохранено подтверждённых сбоев за текущий запуск Android (до 7 суток) — 3")
+        compose.runOnIdle { shown.value = false }
+        label.assertDoesNotExist()
+        compose.runOnIdle { shown.value = true }
+        label.assertTextEquals("Сохранено подтверждённых сбоев за текущий запуск Android (до 7 суток) — 3")
+        compose.runOnIdle { status.value = snapshot("account", "3") }
+        label.assertDoesNotExist()
+        compose.runOnIdle { status.value = snapshot("account", 5_001) }
+        label.assertDoesNotExist()
+        compose.runOnIdle { status.value = snapshot("operator", 3) }
+        label.assertDoesNotExist()
+    }
+
     @Test fun diagnosticsDistinguishRollbackPermissionFromPanelReachabilityAndKeepFailuresVisible() {
         fun snapshot(policyPhase: String, confirmed: Boolean? = null, reason: String = "") = JSONObject()
             .put("phase", "Online").put("desiredOn", true).put("engineActive", true)

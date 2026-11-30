@@ -1448,8 +1448,14 @@
     {
       "id": "BAD-08",
       "text": "История может переживать restart устройства/приложения с TTL, лимитом записей, LRU и decay. Начальный предел - 5000 записей/7 суток; старое evidence не считается текущим. Expiry использует monotonic time в процессе и безопасное восстановление времён после перезапуска/скачка часов.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/route-lifecycle.md#same-boot-history-of-confirmed-failures",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteFailureHistoryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt"
+      ],
+      "implementationScope": "The same-UID diagnostics read a historical count of independently confirmed adaptive failures after an exact native replacement. An independent encrypted worker applies the same-boot TTL and record cap while keeping current route decisions and authorizations independent.",
+      "remainingScope": "A general per-path repository, configurable decay and trusted expiry across reboot remain open. No ADB or telemetry export. The new cases require exact-head hosted evidence."
     },
     {
       "id": "BAD-09",

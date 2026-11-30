@@ -55,6 +55,8 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
     val statusAvailable = homeStatus.available
     var message by remember { mutableStateOf("") }
     var detailsOpen by rememberSaveable { mutableStateOf(false) }
+    var historyView by remember { mutableStateOf(Any()) }
+    var currentHistoryView by remember { mutableStateOf<Any?>(null) }
     var revealOnOpen by remember { mutableStateOf(false) }
     var resources by remember { mutableStateOf<JSONObject?>(null) }
     var resourcesBusy by remember { mutableStateOf(false) }
@@ -94,8 +96,9 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         val accepted = reply.vpnStatusObject() ?: return
         homeStatus = homeStatus.afterIntent(accepted)
     }
-    fun readStatus(): JSONObject? = runCatching {
-        context.contentResolver.call(controlUri, "status", null, null)?.vpnStatusObject()
+    fun readStatus(includeHistory: Boolean = false): JSONObject? = runCatching {
+        val extras = if (includeHistory) Bundle().apply { putBoolean("includeRouteFailureHistory", true) } else null
+        context.contentResolver.call(controlUri, "status", null, extras)?.vpnStatusObject()
     }.getOrNull()
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) message = "Уведомления VPN отключены в Android"
@@ -170,8 +173,11 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             }
         } }
         while (visible) {
-            val current = withContext(Dispatchers.IO) { readStatus() }
+            val includeHistory = detailsOpen
+            val readHistoryView = historyView
+            val current = withContext(Dispatchers.IO) { readStatus(includeHistory) }
             homeStatus = homeStatus.afterPoll(current)
+            currentHistoryView = readHistoryView.takeIf { includeHistory && detailsOpen && historyView === it }
             val foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                 context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
             // An ordinary status read has no effect without the unconsumed
@@ -258,6 +264,8 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             onClick = {
                 revealOnOpen = !detailsOpen
                 detailsOpen = !detailsOpen
+                historyView = Any()
+                currentHistoryView = null
             },
             modifier = Modifier.testTag("vpn-details").semantics {
                 stateDescription = if (detailsOpen) "Раскрыто" else "Свёрнуто"
@@ -266,7 +274,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         if (detailsOpen) {
             val heading = remember { BringIntoViewRequester() }
             var headingPlaced by remember { mutableStateOf(false) }
-            VpnSnapshotDiagnostics(status, statusAvailable, routeHeading = {
+            VpnSnapshotDiagnostics(status, statusAvailable, showRouteHistory = currentHistoryView === historyView, routeHeading = {
                 RouteHeading(Modifier.bringIntoViewRequester(heading).onGloballyPositioned { headingPlaced = true })
             }) { method, arg ->
                 command(method, arg)
@@ -361,7 +369,8 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
 
 @Composable
 internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
-    routeHeading: @Composable () -> Unit = { RouteHeading() }, command: (String, String?) -> Unit) {
+    showRouteHistory: Boolean = false, routeHeading: @Composable () -> Unit = { RouteHeading() },
+    command: (String, String?) -> Unit) {
     val locked = available == true && status.opt("phase") == "NeedsUnlock"
     if (available != true || locked) {
         routeHeading()
@@ -389,6 +398,11 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
         val accountPolicy = policy.optString("source") == "account"
         val policyReason = policy.optString("reason")
         Text("Политика: $policyPhase", Modifier.testTag("policy-status"))
+        val historicalFailures = policy.opt("historicalRouteFailures") as? Int
+        if (showRouteHistory && accountPolicy && historicalFailures != null && historicalFailures in 0..RouteFailureHistory.MAX_RECORDS) {
+            Text("Сохранено подтверждённых сбоев за текущий запуск Android (до 7 суток) — $historicalFailures",
+                Modifier.testTag("route-failure-history"))
+        }
         Text("Желаемая: ${policy.optString("desiredRevision", "-")}; активная: ${policy.optString("activeRevision", "-")}; рабочая: ${policy.optString("lastKnownGoodRevision", "-")}")
         if (accountPolicy && policyPhase == "prepared" && policy.has("rollbackLeaseConfirmed")) {
             val rollback = if (policy.opt("rollbackLeaseConfirmed") == true) "Срок разрешения на возврат покрывает проверку при запуске сейчас"

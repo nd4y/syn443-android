@@ -1316,3 +1316,11 @@ if mode == "emulator":
         "routeHealthProjectionPreservesOrdinalFreshnessAndDropsPrivateFields",
     )}
     assert operator_read <= set(identities), "Missing ordinary operator read consent or deadline evidence"
+    route_history = {("io.syn443.android.RouteFailureHistoryTest", method) for method in (
+        "oldWriteCannotPublishAfterClearOrOverwriteANewOwner",
+        "expiredRevokedOrReversedSamplesNeverEnterTheHistoryQueue",
+        "sameBootCiphertextRecoversAndExpiresWithoutAffectingOtherOwners",
+        "countIsCappedAndCorruptOrRolledBackRecordsStayUnavailable",
+    )}
+    route_history.add(("io.syn443.android.VpnPrimaryActionTest", "diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical"))
+    assert route_history <= set(identities), "Missing bounded historical route failure evidence"
