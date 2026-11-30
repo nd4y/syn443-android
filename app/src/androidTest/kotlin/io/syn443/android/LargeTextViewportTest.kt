@@ -38,6 +38,21 @@ class LargeTextViewportTest {
     @get:Rule val compose = createComposeRule()
     private val scale = mutableStateOf(1f)
 
+    // The packaged runner may print only these closed stages/codes for this
+    // known test class. Never include raw semantics, labels or exception text.
+    private enum class ProbeStage { VIEWPORT, BASELINE, LARGE, RESIZE, ACTION, DIALOG }
+    private enum class ProbeCode {
+        WIDTH, REVEAL, LAYOUT_ACTION, LAYOUT_NONE, LAYOUT_MULTIPLE, FONT_SCALE, OVERFLOW,
+        TEXT_CHANGED, HEIGHT, NODE, VISIBLE, ENABLED, CLICKABLE, BOUNDS,
+        TARGET_WIDTH, TARGET_HEIGHT, HORIZONTAL, VERTICAL, LABEL, ROOT
+    }
+
+    private inline fun <T> checkpoint(stage: ProbeStage, code: ProbeCode, block: () -> T): T = try {
+        block()
+    } catch (_: AssertionError) {
+        throw AssertionError("SYN443_LARGE_TEXT_V1 stage=${stage.name.lowercase()} code=${code.name.lowercase()}")
+    }
+
     private fun content(scroll: Boolean = false, surface: @Composable () -> Unit) {
         compose.setContent {
             val base = LocalDensity.current
@@ -53,29 +68,34 @@ class LargeTextViewportTest {
                 }
             }
         }
-        compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp)
+        checkpoint(ProbeStage.VIEWPORT, ProbeCode.WIDTH) {
+            compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp)
+        }
     }
 
-    private fun textLayout(node: SemanticsNodeInteraction, expectedScale: Float): TextLayoutResult {
+    private fun textLayout(node: SemanticsNodeInteraction, expectedScale: Float, stage: ProbeStage): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
-        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertEquals("One actual component Text layout is required", 1, layouts.size)
+        checkpoint(stage, ProbeCode.LAYOUT_ACTION) {
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        }
+        checkpoint(stage, ProbeCode.LAYOUT_NONE) { assertTrue(layouts.isNotEmpty()) }
+        checkpoint(stage, ProbeCode.LAYOUT_MULTIPLE) { assertEquals(1, layouts.size) }
         return layouts.single().also {
-            assertEquals("The component must consume the local font scale", expectedScale, it.layoutInput.density.fontScale, .001f)
-            assertFalse("Actual component text must not overflow", it.hasVisualOverflow)
+            checkpoint(stage, ProbeCode.FONT_SCALE) { assertEquals(expectedScale, it.layoutInput.density.fontScale, .001f) }
+            checkpoint(stage, ProbeCode.OVERFLOW) { assertFalse(it.hasVisualOverflow) }
         }
     }
 
     /** Re-resolves nodes after recomposition/scroll, measuring product Text, not a test probe. */
     private fun growsAtLargeText(node: () -> SemanticsNodeInteraction, reveal: () -> Unit = {}) {
-        reveal()
-        val ordinary = textLayout(node(), 1f)
+        checkpoint(ProbeStage.BASELINE, ProbeCode.REVEAL) { reveal() }
+        val ordinary = textLayout(node(), 1f, ProbeStage.BASELINE)
         compose.runOnIdle { scale.value = 2f }
-        reveal()
-        val large = textLayout(node(), 2f)
-        assertEquals("Resize must measure the same actual component text", ordinary.layoutInput.text, large.layoutInput.text)
-        assertTrue("Actual text height must grow at font scale 2", large.size.height > ordinary.size.height)
-        compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp)
+        checkpoint(ProbeStage.LARGE, ProbeCode.REVEAL) { reveal() }
+        val large = textLayout(node(), 2f, ProbeStage.LARGE)
+        checkpoint(ProbeStage.RESIZE, ProbeCode.TEXT_CHANGED) { assertEquals(ordinary.layoutInput.text, large.layoutInput.text) }
+        checkpoint(ProbeStage.RESIZE, ProbeCode.HEIGHT) { assertTrue(large.size.height > ordinary.size.height) }
+        checkpoint(ProbeStage.LARGE, ProbeCode.WIDTH) { compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp) }
     }
 
     private fun lazyReveal(container: String, tag: String) {
@@ -90,16 +110,21 @@ class LargeTextViewportTest {
 
     /** Unclipped bounds catch horizontal overflow that a clipped visible box would hide. */
     private fun action(tag: String, value: String, inDialog: Boolean = false): SemanticsNodeInteraction {
-        val node = compose.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled().assertHasClickAction()
-        val bounds = node.getUnclippedBoundsInRoot()
-        assertTrue("$tag needs at least a 48 dp target width", bounds.right - bounds.left >= 48.dp)
-        assertTrue("$tag needs at least a 48 dp target height", bounds.bottom - bounds.top >= 48.dp)
-        val viewport = if (inDialog) compose.onNode(
-            isRoot() and hasAnyDescendant(hasTestTag(tag)), useUnmergedTree = true,
-        ).getUnclippedBoundsInRoot() else compose.onNodeWithTag(VIEWPORT).getUnclippedBoundsInRoot()
-        assertTrue("$tag must fit horizontally inside its window/viewport", bounds.left >= viewport.left - 1.dp && bounds.right <= viewport.right + 1.dp)
-        assertTrue("$tag must fit vertically inside its window/viewport", bounds.top >= viewport.top - 1.dp && bounds.bottom <= viewport.bottom + 1.dp)
-        assertEquals("The action must expose its own readable label", value, textLayout(label(tag, value), 2f).layoutInput.text.text)
+        val node = compose.onNodeWithTag(tag)
+        checkpoint(ProbeStage.ACTION, ProbeCode.NODE) { node.fetchSemanticsNode() }
+        checkpoint(ProbeStage.ACTION, ProbeCode.VISIBLE) { node.assertIsDisplayed() }
+        checkpoint(ProbeStage.ACTION, ProbeCode.ENABLED) { node.assertIsEnabled() }
+        checkpoint(ProbeStage.ACTION, ProbeCode.CLICKABLE) { node.assertHasClickAction() }
+        val bounds = checkpoint(ProbeStage.ACTION, ProbeCode.BOUNDS) { node.getUnclippedBoundsInRoot() }
+        checkpoint(ProbeStage.ACTION, ProbeCode.TARGET_WIDTH) { assertTrue(bounds.right - bounds.left >= 48.dp) }
+        checkpoint(ProbeStage.ACTION, ProbeCode.TARGET_HEIGHT) { assertTrue(bounds.bottom - bounds.top >= 48.dp) }
+        val viewport = if (inDialog) checkpoint(ProbeStage.DIALOG, ProbeCode.ROOT) {
+            compose.onNode(isRoot() and hasAnyDescendant(hasTestTag(tag)), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        } else checkpoint(ProbeStage.VIEWPORT, ProbeCode.BOUNDS) { compose.onNodeWithTag(VIEWPORT).getUnclippedBoundsInRoot() }
+        checkpoint(ProbeStage.ACTION, ProbeCode.HORIZONTAL) { assertTrue(bounds.left >= viewport.left - 1.dp && bounds.right <= viewport.right + 1.dp) }
+        checkpoint(ProbeStage.ACTION, ProbeCode.VERTICAL) { assertTrue(bounds.top >= viewport.top - 1.dp && bounds.bottom <= viewport.bottom + 1.dp) }
+        val actualLabel = textLayout(label(tag, value), 2f, ProbeStage.ACTION).layoutInput.text.text
+        checkpoint(ProbeStage.ACTION, ProbeCode.LABEL) { assertEquals(value, actualLabel) }
         return node
     }
 
