@@ -935,6 +935,7 @@ if mode == 'emulator':
     for case in (
         ('io.syn443.android.AdminAdvisoryResetUiTest', 'explicitLocalPathConfirmationShowsDenialWithoutRetryOrSuccess'),
         ('io.syn443.android.AdminAdvisoryResetUiTest', 'pauseClosesForegroundPipeAndCannotSurfaceLateAdvisoryConfirmation'),
+        ('io.syn443.android.AdminAdvisoryResetUiTest', 'foregroundCloseDuringReceiptVerificationBlocksTheSynchronousEffect'),
         ('io.syn443.android.ManagedAdaptiveRoutesTest', 'advisoryResetRechecksLiveNativeSelectionAndLeaseWithoutDispatch'),
     ):
         assert case in identities, "Missing exact administrator advisory reset evidence"

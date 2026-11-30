@@ -102,4 +102,26 @@ class AdminAdvisoryResetUiTest {
             assertEquals(1, bridge.sends.get())
         }
     }
+
+    @Test fun foregroundCloseDuringReceiptVerificationBlocksTheSynchronousEffect() {
+        AdvisoryScreen().use { screen ->
+            DiagnosticWindowSendFence(screen.pipe()).use { fence ->
+                var effects = 0
+                val apply = { effects++; true }
+                assertTrue(fence.open())
+                assertFalse(fence.applyIfOpenAfter(authorize = { false }, effect = apply))
+                assertTrue(fence.applyIfOpenAfter(authorize = { true }, effect = apply))
+                assertTrue(fence.open())
+
+                val applied = fence.applyIfOpenAfter(authorize = {
+                    // The UI can close the writer while receipt verification holds the controller lock.
+                    screen.close()
+                    true
+                }, effect = apply)
+                assertFalse(applied)
+                assertFalse(fence.open())
+                assertEquals(1, effects)
+            }
+        }
+    }
 }

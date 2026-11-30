@@ -223,7 +223,10 @@ internal class AdminController private constructor(private val context:Applicati
                         synchronized(commands) {
                             if (!currentAdvisory(review)) return@synchronized false
                             val binding = target.review(review, review.session)
-                            review.confirmation.consume(receipt, binding, boot(), elapsed()) && effect()
+                            review.foreground.applyIfOpenAfter(
+                                authorize = { review.confirmation.consume(receipt, binding, boot(), elapsed()) },
+                                effect = effect,
+                            )
                         }
                     }, { applied -> finish(applied) })
                     if (!posted) finish(false)
