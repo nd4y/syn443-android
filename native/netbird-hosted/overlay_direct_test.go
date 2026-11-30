@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/netip"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	mdns "github.com/miekg/dns"
 	"github.com/netbirdio/netbird/client/embed"
 	combined "github.com/netbirdio/netbird/combined/cmd"
 	netbird "io.syn443/engine-netbird"
@@ -24,6 +26,7 @@ import (
 const (
 	directFixtureRole     = "SYN443_NETBIRD_DIRECT_ROLE"
 	directControlHost     = "syn443-fixture-control"
+	directControlIPA      = "192.0.2.2"
 	directControlAddress  = directControlHost + ":17001"
 	directControlURL      = "https://" + directControlAddress
 	directFixtureState    = "/fixture/state"
@@ -55,7 +58,7 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 		requireHostedNetBirdIsolation(t)
 		prepareDirectFixture(t, ctx)
 	case "server":
-		requireDirectAddresses(t, "192.0.2.2", "198.51.100.2")
+		requireDirectAddresses(t, directControlIPA, "198.51.100.2")
 		forward, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 		if err != nil || strings.TrimSpace(string(forward)) != "0" {
 			t.Fatal("combined server must not forward IP between control networks")
@@ -133,6 +136,11 @@ func runDirectFixturePeer(t *testing.T, ctx context.Context, side directSide) {
 
 func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, key string) {
 	t.Helper()
+	previousResolver := netbird.PhysicalResolver
+	t.Cleanup(func() { netbird.PhysicalResolver = previousResolver })
+	// Run the same resolver adapter as the app. Docker's /etc/hosts entry serves
+	// the raw SDK receiver and management control probe, not the physical DNS callback.
+	installOverlayPlatform(dnsProtector{exchange: directFixtureDNS})
 	box := wireBox(t, map[string]any{
 		"type": "netbird", "tag": "mesh", "connection_mode": "direct",
 		"management_url": directControlURL, "setup_key": key,
@@ -177,6 +185,27 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 		return hasDirectMarker("b.relay")
 	})
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
+}
+
+func directFixtureDNS(raw []byte) ([]byte, error) {
+	var query mdns.Msg
+	if err := query.Unpack(raw); err != nil {
+		return nil, err
+	}
+	if len(query.Question) != 1 {
+		return nil, errors.New("expected one isolated DNS question")
+	}
+	question := query.Question[0]
+	reply := new(mdns.Msg).SetReply(&query)
+	if question.Name != mdns.Fqdn(directControlHost) || question.Qclass != mdns.ClassINET {
+		reply.Rcode = mdns.RcodeNameError
+	} else if question.Qtype == mdns.TypeA {
+		reply.Answer = []mdns.RR{&mdns.A{
+			Hdr: mdns.RR_Header{Name: question.Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60},
+			A:   net.ParseIP(directControlIPA).To4(),
+		}}
+	}
+	return reply.Pack()
 }
 
 type directIdentity struct {
