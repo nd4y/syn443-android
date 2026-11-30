@@ -92,8 +92,8 @@ class LargeTextViewportTest {
     private fun action(tag: String, value: String, inDialog: Boolean = false): SemanticsNodeInteraction {
         val node = compose.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         val bounds = node.getUnclippedBoundsInRoot()
-        assertTrue("$tag needs at least a 48 dp target width", bounds.width >= 48.dp)
-        assertTrue("$tag needs at least a 48 dp target height", bounds.height >= 48.dp)
+        assertTrue("$tag needs at least a 48 dp target width", bounds.right - bounds.left >= 48.dp)
+        assertTrue("$tag needs at least a 48 dp target height", bounds.bottom - bounds.top >= 48.dp)
         val viewport = if (inDialog) compose.onNode(
             isRoot() and hasAnyDescendant(hasTestTag(tag)), useUnmergedTree = true,
         ).getUnclippedBoundsInRoot() else compose.onNodeWithTag(VIEWPORT).getUnclippedBoundsInRoot()
