@@ -1479,10 +1479,13 @@
         "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt",
-        "tools/test_syn443ctl.py"
+        "tools/test_syn443ctl.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminAdvisoryReset.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminAdvisoryResetUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/RouteAdvisoryResetTest.kt"
       ],
-      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields.",
-      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe and local assessment reset, and hosted verification of the consented cooldown read."
+      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields. A separately confirmed online administrator action resets advisory stability for one currently routed local path under the exact committed policy and bound session.",
+      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe, and live-device acceptance of the administrator reset against a compatible Control Plane."
     },
     {
       "id": "RLP-01",

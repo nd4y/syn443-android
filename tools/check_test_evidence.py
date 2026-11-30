@@ -922,6 +922,25 @@ if mode in ADMIN_OPERATION_RECONCILE_REQUIRED:
 if mode == 'jvm':
     assert ('io.syn443.decision.PathStabilityHistoryTest',
             'threeAttributedFailuresAmongFiveRequireThreeFreshSuccessesForRecovery') in identities, "Missing route stability recovery evidence"
+    assert ('io.syn443.decision.PathStabilityHistoryTest',
+            'advisoryResetKeepsOtherPathsAndRejectsLateOrReplayedEvidence') in identities, "Missing exact path stability reset evidence"
+
+if mode == 'identity':
+    for case in (
+        'exactOnlineBodyAndReceiptNeedSeparateConfirmationAndConsumeOnce',
+        'ownerAssignmentScopeBootOrFreshnessLossCannotApplyOrStrandReplacement',
+        'foreignExpiredOrMalformedReceiptsAndMfaDenialsCannotRetry',
+    ):
+        assert ('io.syn443.identity.RouteAdvisoryResetTest', case) in identities, "Missing exact one-shot advisory reset authorization evidence"
+
+if mode == 'emulator':
+    for case in (
+        ('io.syn443.android.AdminAdvisoryResetUiTest', 'explicitLocalPathConfirmationShowsDenialWithoutRetryOrSuccess'),
+        ('io.syn443.android.AdminAdvisoryResetUiTest', 'pauseClosesForegroundPipeAndCannotSurfaceLateAdvisoryConfirmation'),
+        ('io.syn443.android.AdminAdvisoryResetUiTest', 'foregroundCloseDuringReceiptVerificationBlocksTheSynchronousEffect'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'advisoryResetRechecksLiveNativeSelectionAndLeaseWithoutDispatch'),
+    ):
+        assert case in identities, "Missing exact administrator advisory reset evidence"
 
 ADAPTIVE_SEARCH_REQUIRED = [
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit'),

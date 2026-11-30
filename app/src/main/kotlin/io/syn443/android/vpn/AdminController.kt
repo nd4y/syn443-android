@@ -1,10 +1,17 @@
 package io.syn443.android.vpn
 
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.Context
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
+import io.syn443.android.support.DiagnosticWindowSendFence
 import io.syn443.identity.*
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -46,6 +53,16 @@ internal class AdminController private constructor(private val context:Applicati
         var state:String="pending",var reason:String="",var body:ByteArray=ByteArray(0))
     private class BrowserTicket(val id:String,val generation:Long,val epoch:Long,var createdAt:Long,var expiresAt:Long,
         var state:String="pending",var reason:String="",var url:String?=null)
+    private class AdvisoryReview(
+        val id: String, val epoch: Long, val admin: Owner, val session: AdminSession, val screen: IBinder,
+        val foreground: DiagnosticWindowSendFence, val deadline: Long,
+    ) {
+        val confirmation = RouteAdvisoryResetMailbox()
+        var candidates = emptyList<RouteAdvisoryTarget>()
+        var state = "pending"
+        var reason = ""
+        var transport: IdentityScope? = null
+    }
     class BrowserResult internal constructor(val state:String,val reason:String,val url:String?=null,val expiresAtElapsedMs:Long=0) {
         override fun toString()="AdminBrowserResult(state=$state, [redacted])"
     }
@@ -73,6 +90,8 @@ internal class AdminController private constructor(private val context:Applicati
     private var activeBrowser=""
     private var mailbox:Mailbox?=null
     private var browserTicket:BrowserTicket?=null
+    private var advisoryReview: AdvisoryReview? = null
+    private val uiDeadline by lazy { Handler(Looper.getMainLooper()) }
     private var retirementRequested=false
     private var retirementPhase=Phase.REAUTHENTICATE
     private var retirementReason="REAUTHENTICATE"
@@ -100,6 +119,123 @@ internal class AdminController private constructor(private val context:Applicati
     private fun publishRecord(record:AdminKeyRecord)=synchronized(commands) {generation=maxOf(generation,record.generation)}
     private fun clearMailbox() {mailbox?.body?.fill(0);mailbox=null}
     private fun clearBrowser() {browserTicket?.url=null;browserTicket=null}
+    private fun clearAdvisory() {
+        val review = advisoryReview ?: return
+        advisoryReview = null
+        review.confirmation.revoke(review)
+        review.transport?.cancel()
+        runCatching { review.foreground.close() }
+        review.candidates = emptyList()
+    }
+    private fun currentAdvisory(review: AdvisoryReview): Boolean =
+        advisoryReview === review && !retirementRequested && phase == Phase.AUTHENTICATED &&
+            epoch == review.epoch && owner === review.admin && review.admin.session === review.session &&
+            elapsed() < review.deadline && review.screen.isBinderAlive && review.foreground.open() &&
+            context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+
+    /** The local preview can only come from the handler of an already running route. */
+    fun advisoryStart(id: String, expectedGeneration: Long, screen: IBinder, input: ParcelFileDescriptor): Boolean {
+        val foreground = DiagnosticWindowSendFence(input)
+        val review = synchronized(commands) {
+            if (advisoryReview?.let(::currentAdvisory) == false) clearAdvisory()
+            val now = elapsed()
+            val signedIn = owner
+            val session = signedIn?.session
+            if (!operationID.matches(id) || busy || retirementRequested || phase != Phase.AUTHENTICATED ||
+                generation != expectedGeneration || signedIn == null || session == null || advisoryReview != null ||
+                !screen.isBinderAlive || !foreground.open() || now !in 0..Long.MAX_VALUE - 30_000 ||
+                session.accessUntilElapsedMs <= now) {
+                runCatching { foreground.close() }
+                return false
+            }
+            AdvisoryReview(id, epoch, signedIn, session, screen, foreground,
+                minOf(now + 30_000, session.accessUntilElapsedMs)).also { accepted ->
+                advisoryReview = accepted
+                try {
+                    foreground.watch { synchronized(commands) { if (advisoryReview === accepted) clearAdvisory() } }
+                } catch (_: Exception) {
+                    clearAdvisory()
+                    return false
+                }
+                uiDeadline.postDelayed({ synchronized(commands) { if (advisoryReview === accepted) clearAdvisory() } },
+                    accepted.deadline - now)
+            }
+        }
+        if (LifecycleAccess.advisoryTargets { targets ->
+                synchronized(commands) {
+                    if (!currentAdvisory(review)) return@synchronized
+                    review.candidates = targets.take(16)
+                    review.state = if (review.candidates.isEmpty()) "unavailable" else "preview"
+                }
+            }) return true
+        synchronized(commands) { if (advisoryReview === review) clearAdvisory() }
+        return false
+    }
+
+    fun advisoryView(id: String, expectedGeneration: Long, screen: IBinder): JSONObject = synchronized(commands) {
+        val review = advisoryReview?.takeIf { it.id == id && generation == expectedGeneration && it.screen === screen }
+        if (review == null || !currentAdvisory(review)) return@synchronized JSONObject().put("state", "unavailable")
+        JSONObject().put("state", review.state).apply {
+            if (review.reason.isNotEmpty()) put("reason", review.reason)
+            if (review.state == "preview") put("routes", JSONArray(review.candidates.mapIndexed { index, target ->
+                JSONObject().put("index", index).put("label", target.route.label).put("hops", target.route.hops)
+            }))
+        }
+    }
+
+    fun advisoryConfirm(id: String, expectedGeneration: Long, screen: IBinder, index: Int): Boolean {
+        val (review, target, request) = synchronized(commands) {
+            val selected = advisoryReview?.takeIf {
+                it.id == id && generation == expectedGeneration && it.screen === screen &&
+                    it.state == "preview" && currentAdvisory(it)
+            } ?: return false
+            if (busy) return false
+            val target = selected.candidates.getOrNull(index) ?: return false
+            val binding = target.review(selected, selected.session)
+            val boot = boot()
+            val now = elapsed()
+            val preview = selected.confirmation.prepare(binding, boot, now) ?: return false
+            val request = selected.confirmation.confirm(preview, binding, boot, now) ?: return false
+            selected.state = "authorizing"
+            selected.candidates = emptyList()
+            busy = true
+            Triple(selected, target, request)
+        }
+        fun finish(applied: Boolean, reason: String = "") = synchronized(commands) {
+            if (currentAdvisory(review)) {
+                review.state = when { applied -> "done"; reason.isNotEmpty() -> "failed"; else -> "unavailable" }
+                review.reason = reason
+                review.confirmation.abandon(request)
+            }
+        }
+        return enqueue {
+            try {
+                withScope(review.epoch) { scope ->
+                    synchronized(commands) {
+                        if (!currentAdvisory(review)) throw AdminException(AdminFailure.CANCELLED)
+                        review.transport = scope
+                    }
+                    val admin = review.admin
+                    context(review.epoch, admin.deviceBinding, admin.discoveryBinding)
+                    val receipt = admin.protocol.authorizeRouteAdvisoryReset(request, review.session, scope)
+                    context(review.epoch, admin.deviceBinding, admin.discoveryBinding)
+                    val posted = LifecycleAccess.applyAdvisoryReset(target, { effect ->
+                        synchronized(commands) {
+                            if (!currentAdvisory(review)) return@synchronized false
+                            val binding = target.review(review, review.session)
+                            review.foreground.applyIfOpenAfter(
+                                authorize = { review.confirmation.consume(receipt, binding, boot(), elapsed()) },
+                                effect = effect,
+                            )
+                        }
+                    }, { applied -> finish(applied) })
+                    if (!posted) finish(false)
+                }
+            } catch (error: Exception) {
+                finish(false, finite(error))
+            }
+        }
+    }
     private fun closeSession(value:Owner?) {
         val session=value?.session ?:return
         try {value.protocol.logout(session)}catch(_:Exception) { /* Epoch and durable retirement still fence this owner. */ }
@@ -108,7 +244,7 @@ internal class AdminController private constructor(private val context:Applicati
         val retired=synchronized(commands) {
             if(epoch!=expected)return
             epoch++;retirementRequested=true;retirementPhase=Phase.REAUTHENTICATE;retirementReason=why
-            phase=Phase.REAUTHENTICATE;reason=why;clearMailbox();clearBrowser()
+            phase=Phase.REAUTHENTICATE;reason=why;clearMailbox();clearBrowser();clearAdvisory()
             owner to activeScope
         }
         closeSession(retired.first);retired.second?.cancel()
@@ -366,7 +502,7 @@ internal class AdminController private constructor(private val context:Applicati
             if(generation!=expectedGeneration)return false
             if(!retirementRequested)epoch++
             retirementRequested=true;retirementPhase=Phase.SIGNED_OUT;retirementReason=""
-            phase=Phase.REAUTHENTICATE;reason="SIGNING_OUT";clearMailbox();clearBrowser()
+            phase=Phase.REAUTHENTICATE;reason="SIGNING_OUT";clearMailbox();clearBrowser();clearAdvisory()
             if(!busy) {busy=true;schedule=true}
             owner to activeScope
         }

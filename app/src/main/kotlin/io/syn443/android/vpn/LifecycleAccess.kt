@@ -33,6 +33,20 @@ object LifecycleAccess {
     }
     internal fun ownsReadyEngine(generation: Long): Boolean = service?.get()?.ownsReadyEngine(generation) == true
 
+    internal fun advisoryTargets(result: (List<RouteAdvisoryTarget>) -> Unit): Boolean {
+        val owner = service?.get() ?: return false
+        return owner.advisoryTargets { targets -> result(targets.takeIf { service?.get() === owner }.orEmpty()) }
+    }
+
+    internal fun applyAdvisoryReset(
+        target: RouteAdvisoryTarget,
+        authorize: (() -> Boolean) -> Boolean,
+        result: (Boolean) -> Unit,
+    ): Boolean {
+        val owner = service?.get() ?: return false
+        return owner.applyAdvisoryReset(target, { effect -> service?.get() === owner && authorize(effect) }, result)
+    }
+
     internal fun routeCooldownRows(generation: Long, networkEpoch: Long): org.json.JSONArray? {
         val owner = service?.get() ?: return null
         return owner.routeCooldownRows(generation, networkEpoch)?.takeIf { service?.get() === owner }

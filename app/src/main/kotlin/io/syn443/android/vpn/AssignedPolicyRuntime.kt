@@ -199,6 +199,21 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     fun historyAdmission(ticket: Ticket, contentHash: String, now: Long): HistoryAdmission? =
         value?.history?.takeIf { it.ticket == ticket && it.contentHash == contentHash && it.current(now) }
     fun hasDiagnosticPermit(permit:AssignmentPermit):Boolean = value?.permit===permit
+    fun advisoryAssignment(login: LoginIntent, hash: String): AdvisoryAssignment? = runCatching {
+        val view = current(login)
+        val journal = view.state.journal
+        require(journal.phase == "committed")
+        val permit = checkNotNull(view.permit)
+        val currentBoot = boot()
+        val verified = permit.authorized(login, view.state, currentBoot, elapsed())
+        val payload = verified.payload
+        require(value === view && usable(verified) && payload.operation == "configure" &&
+            payload.contentHash == hash && payload.targetDevice == login.deviceId &&
+            payload.keyThumbprint == login.thumbprint && payload.securityEpoch >= journal.epoch &&
+            payload.revision >= journal.floor && Policy.ROUTE_ADAPTIVE_TCP in payload.requiredCapabilities)
+        AdvisoryAssignment(permit, login.deviceId, login.thumbprint, currentBoot, journal.activationGeneration,
+            payload.revision, payload.securityEpoch, payload.revocationFloor)
+    }.getOrNull()
     fun lastWorkingPolicy(login:LoginIntent,expected:AssignmentState):Assignments.LastWorkingPolicy? = runCatching {
         val view=current(login)
         require(view.state==expected)

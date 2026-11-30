@@ -37,7 +37,8 @@ class AdminActivity:ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {Syn443Theme {Surface(Modifier.fillMaxSize()) {
             val bridge=remember {ResolverAdminUiBridge(applicationContext.contentResolver)}
-            AdminRoute(bridge)
+            val advisory=remember {ResolverAdvisoryReset(applicationContext.contentResolver)}
+            AdminRoute(bridge, advisory)
         }}}
     }
 }
@@ -55,7 +56,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},
     val typePrefix:(String)->Unit={},val search:(String)->Unit={})
 
-@Composable internal fun AdminRoute(bridge:AdminUiBridge) {
+@Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null) {
     val context=LocalContext.current
     val focusManager = LocalFocusManager.current
     val lifecycle=(context as LifecycleOwner).lifecycle
@@ -230,7 +231,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
     if (!visible) return
     if (editor == null) key(foregroundSession) {
         // A retained search field or lazy-list position belongs to the previous visit.
-        AdminScreen(model, actions)
+        AdminScreen(model, actions, advisory)
     }
     else if(comparison!=null)AdminComparisonScreen(comparison,AdminComparisonActions(
         page={section,offset->comparisonCommand(io.syn443.android.vpn.AdminEditorCoordinator.ComparisonKind.PAGE,section,offset)},
@@ -265,7 +266,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         web=actions.web,back={model=model.copy(editor=null,comparison=null)},close={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE)}))
 }
 
-@Composable internal fun AdminScreen(model:AdminUiModel,actions:AdminUiActions) {
+@Composable internal fun AdminScreen(model:AdminUiModel,actions:AdminUiActions,advisory:AdvisoryResetBridge?=null) {
     val status=model.status
     val busy=model.working || status.busy
     val authenticated=status.phase==AdminUiPhase.AUTHENTICATED
@@ -295,6 +296,9 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         if(model.message.isNotEmpty())item {Text(model.message,Modifier.testTag("admin-error"),color=MaterialTheme.colorScheme.error)}
         else if(status.reason.isNotEmpty())item {Text(adminErrorText(status.reason),Modifier.testTag("admin-reason"))}
         if(authenticated) {
+            if (advisory != null) item(key = "advisory-reset") {
+                key(status.generation) { AdminAdvisoryReset(status.generation, advisory, enabled = !busy) }
+            }
             item {HorizontalDivider();Text("Доступные устройства",Modifier.testTag("admin-devices-title"),style=MaterialTheme.typography.titleLarge)}
             item {Text("Показаны последние полученные данные. Для нового чтения нажмите «Обновить». Права проверяются сервером. Отчёт о применении политики не является проверкой соединения.")}
             item {

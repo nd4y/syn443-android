@@ -340,6 +340,46 @@ class TunnelService : VpnService() {
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
 
+    /** Explicit preview only, under the live intent and committed assignment. */
+    internal fun advisoryTargets(result: (List<RouteAdvisoryTarget>) -> Unit): Boolean = handler.post {
+        var targets = emptyList<RouteAdvisoryTarget>()
+        withAdvisoryAssignment { routes, scope, assignment, now ->
+            targets = routes.advisoryCandidates(scope, assignment.revision, now).map { RouteAdvisoryTarget(it, assignment) }
+        }
+        result(targets)
+    }
+
+    /** Rechecks the exact owner immediately before consuming authorization and resetting one advisory score. */
+    internal fun applyAdvisoryReset(
+        target: RouteAdvisoryTarget,
+        authorize: (() -> Boolean) -> Boolean,
+        result: (Boolean) -> Unit,
+    ): Boolean = handler.post {
+        var applied = false
+        withAdvisoryAssignment { routes, scope, assignment, now ->
+            if (scope == target.route.scope && target.matches(assignment)) {
+                applied = routes.resetAdvisory(target.route, now, authorize)
+            }
+        }
+        result(applied)
+    }
+
+    private fun withAdvisoryAssignment(
+        action: (ManagedAdaptiveRoutes, RouteScope, AdvisoryAssignment, Long) -> Unit,
+    ) {
+        if (!ownsReadyEngine(boundGeneration) || network == null || pendingReadyNetwork != null) return
+        val routes = adaptiveRoutes ?: return
+        val login = LoginController.get(this)
+        store.effectCurrent(boundGeneration) {
+            login.assignedRead { intent ->
+                val assignment = login.assignedRuntime.advisoryAssignment(intent, runningConfigHash) ?: return@assignedRead
+                val session = token ?: return@assignedRead
+                val scope = RouteScope(boundGeneration, epoch, assignment.activation, session, runningConfigHash)
+                action(routes, scope, assignment, SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
     internal fun routeCooldownRows(generation: Long, networkEpoch: Long): org.json.JSONArray? {
         if (!ownsReadyEngine(generation) || epoch != networkEpoch) return null
         val before = policies.read()
