@@ -18,7 +18,7 @@ owned_networks=()
 umask 077
 
 emit_direct_diagnostics() {
-    local marker kind
+    local marker kind phase stage
     local markers=(
         a.diag-mgmt-rpc a.diag-outbound-ready a.diag-overlay-target a.diag-sdk-started
         a.diag-management-connected a.diag-signal-connected a.diag-peer-observed
@@ -31,6 +31,13 @@ emit_direct_diagnostics() {
     for kind in unavailable host srflx prflx relay other; do
         markers+=("b.diag-local-candidate-$kind" "b.diag-remote-candidate-$kind")
     done
+    for phase in p2p relay; do
+        for stage in sender-ready exact-deliveries status control-connected single-peer transport \
+            handshake bidirectional-bytes owned-endpoints identity-valid; do
+            markers+=("b.diag-proof-$phase-$stage")
+        done
+    done
+    markers+=("b.diag-proof-relay-identity-unchanged")
     for marker in "${markers[@]}"; do
         if [[ -f "$scratch/exchange/$marker" && ! -L "$scratch/exchange/$marker" ]] &&
             [[ "$(head -c 3 "$scratch/exchange/$marker")" == ok ]]; then

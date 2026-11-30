@@ -253,15 +253,13 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	writeDirectMarker(t, "b.diag-overlay-listening")
 	var original directIdentity
 	var nextObservation time.Time
+	p2pStage := directProofStages(t, "p2p")
 	waitDirect(t, ctx, "receiver did not see a host ICE handshake and P2P payload", func() bool {
 		if now := time.Now(); now.After(nextObservation) {
 			nextObservation = now.Add(2 * time.Second)
 			observeDirectReceiver(t, client)
 		}
-		if !hasDirectMarker("a.p2p") || hostedDeliveryCount(directFixtureState, 1) != 1 {
-			return false
-		}
-		id, ok := directPeerIdentity(client, false)
+		id, ok := directReceiverProof(client, false, p2pStage)
 		if ok {
 			original = id
 		}
@@ -269,12 +267,14 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	})
 	writeDirectMarker(t, "b.p2p")
 	requireDirectLoss(t, ctx, side, ca)
+	relayStage := directProofStages(t, "relay")
 	waitDirect(t, ctx, "receiver did not observe relay and exactly two deliveries with immutable identity", func() bool {
-		if !hasDirectMarker("a.relay") || hostedDeliveryCount(directFixtureState, 1) != 2 {
+		id, ok := directReceiverProof(client, true, relayStage)
+		if !ok || id != original {
 			return false
 		}
-		id, ok := directPeerIdentity(client, true)
-		return ok && id == original
+		relayStage("identity-unchanged")
+		return true
 	})
 	writeDirectMarker(t, "b.relay")
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
@@ -362,15 +362,60 @@ func directTransportKind(relayed bool) string {
 	return "p2p"
 }
 
-func directPeerIdentity(client *embed.Client, relayed bool) (directIdentity, bool) {
+// Record each completed step once per phase. A later marker means all of its
+// preceding predicates held during the same poll. No values leave the fixture.
+func directProofStages(t *testing.T, phase string) func(string) {
+	seen := make(map[string]bool)
+	return func(stage string) {
+		t.Helper()
+		if seen[stage] {
+			return
+		}
+		writeDirectMarker(t, "b.diag-proof-"+phase+"-"+stage)
+		seen[stage] = true
+	}
+}
+
+func directReceiverProof(client *embed.Client, relayed bool, stage func(string)) (directIdentity, bool) {
+	phase, deliveries := "p2p", 1
+	if relayed {
+		phase, deliveries = "relay", 2
+	}
+	if !hasDirectMarker("a." + phase) {
+		return directIdentity{}, false
+	}
+	stage("sender-ready")
+	if hostedDeliveryCount(directFixtureState, 1) != deliveries {
+		return directIdentity{}, false
+	}
+	stage("exact-deliveries")
+
 	status, err := client.Status()
-	if err != nil || !status.ManagementState.Connected || !status.SignalState.Connected || len(status.Peers) != 1 {
+	if err != nil {
 		return directIdentity{}, false
 	}
+	stage("status")
+	if !status.ManagementState.Connected || !status.SignalState.Connected {
+		return directIdentity{}, false
+	}
+	stage("control-connected")
+	if len(status.Peers) != 1 {
+		return directIdentity{}, false
+	}
+	stage("single-peer")
 	peer := status.Peers[0]
-	if peer.Relayed != relayed || peer.LastWireguardHandshake.IsZero() || peer.BytesRx <= 0 || peer.BytesTx <= 0 {
+	if peer.Relayed != relayed {
 		return directIdentity{}, false
 	}
+	stage("transport")
+	if peer.LastWireguardHandshake.IsZero() {
+		return directIdentity{}, false
+	}
+	stage("handshake")
+	if peer.BytesRx <= 0 || peer.BytesTx <= 0 {
+		return directIdentity{}, false
+	}
+	stage("bidirectional-bytes")
 	if relayed {
 		relay, err := url.Parse(peer.RelayServerAddress)
 		if err != nil || relay.Scheme != "rels" || relay.Host != directControlAddress {
@@ -384,8 +429,13 @@ func directPeerIdentity(client *embed.Client, relayed bool) (directIdentity, boo
 			return directIdentity{}, false
 		}
 	}
+	stage("owned-endpoints")
 	id := directIdentity{status.LocalPeerState.PubKey, peer.PubKey, status.LocalPeerState.IP, peer.IP}
-	return id, id.localKey != "" && id.remoteKey != "" && id.localKey != id.remoteKey && id.localIP != "" && id.remoteIP != ""
+	if id.localKey == "" || id.remoteKey == "" || id.localKey == id.remoteKey || id.localIP == "" || id.remoteIP == "" {
+		return directIdentity{}, false
+	}
+	stage("identity-valid")
+	return id, true
 }
 
 func requireDirectLoss(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool) {
