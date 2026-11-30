@@ -623,7 +623,7 @@ class AuthProtocolTest {
             json(401,"""{"code":"use_dpop_nonce"}""",mapOf("dpop-nonce" to Identity.random()))
         }
         error(AuthFailure.REFRESH_REPLAY_EXPIRED) {
-            f.client.refresh(operation,f.current(),IdentityScope()) {
+            f.client.refresh(operation,f.current(),IdentityScope()) { _, _ ->
                 if(++checks>1)throw AuthException(AuthFailure.REFRESH_REPLAY_EXPIRED)
             }
         }
@@ -740,6 +740,49 @@ class AuthProtocolTest {
         }
         assertEquals(next, f.client.refresh(refresh, previous, IdentityScope()).session)
         assertEquals(1, f.requests.size)
+    }
+    @Test fun enrollmentRefreshChecksElapsedAndOwnerAfterPotentiallySlowBootRead() {
+        val f=Fixture()
+        val operation=IdentityOperation.refresh()
+        val previous=f.current()
+        var reads=0
+        var requests=0
+        val slowBoot=AuthProtocol(b,key,IdentityExchange { _, _, _, _, _, _ ->
+            requests++
+            json(text=sessionWire(session(1)))
+        }, {
+            if(++reads==2)f.elapsed+=20_000
+            f.boot
+        }, {f.elapsed})
+        error(AuthFailure.TRANSPORT) {slowBoot.refresh(operation,previous,IdentityScope())}
+        assertEquals(2,reads)
+        assertEquals(0,requests)
+
+        f.elapsed=1000
+        reads=0
+        var ownerLive=true
+        var writes=0
+        var checked=0
+        val revoked=AuthProtocol(b,key,IdentityExchange { _, _, _, _, child, _ ->
+            child.checkDispatch()
+            writes++
+            json(text=sessionWire(session(1)))
+        }, {
+            // The second admission runs on the transport's write boundary.
+            if(++reads==3)ownerLive=false
+            f.boot
+        }, {f.elapsed})
+        error(AuthFailure.CANCELLED) {
+            revoked.refresh(operation,previous,IdentityScope()) { dispatchBoot, dispatchElapsed ->
+                checked++
+                assertEquals(f.boot,dispatchBoot)
+                assertEquals(f.elapsed,dispatchElapsed)
+                if(!ownerLive)throw AuthException(AuthFailure.CANCELLED)
+            }
+        }
+        assertEquals(3,reads)
+        assertEquals(2,checked)
+        assertEquals(0,writes)
     }
     private fun proofClaims(headers: Map<String, String>): JsonObject =
         Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))

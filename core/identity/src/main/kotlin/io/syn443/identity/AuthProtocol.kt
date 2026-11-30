@@ -207,12 +207,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class RuntimeObservationUnavailable:Exception()
     private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false,
-        acceptDiagnosticWindow:Boolean=false, enrollmentRefreshUntilMs: Long? = null, beforeDispatch: (() -> Unit)? = null):Delivered =
+        acceptDiagnosticWindow:Boolean=false, enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null):Delivered =
         apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,
             acceptDiagnosticWindow,enrollmentRefreshUntilMs,beforeDispatch)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
-        enrollmentRefreshUntilMs: Long? = null, beforeDispatch: (() -> Unit)? = null):Delivered {
+        enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
@@ -222,8 +222,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
-            val start = elapsed()
             val currentBoot = boot()
+            val start = elapsed()
             val proofSecond = if (enrollmentRefreshUntilMs == null) floor.proofSecond(currentBoot, start) else {
                 if (floor.window(currentBoot, start).upperMs >= enrollmentRefreshUntilMs)
                     throw AuthException(AuthFailure.SESSION_EXPIRED)
@@ -231,14 +231,14 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             }
             val checkDispatch: (() -> Unit)? = enrollmentRefreshUntilMs?.let { deadline ->
                 {
-                    beforeDispatch?.invoke()
-                    val now = elapsed()
                     val dispatchBoot = try { boot() }
                     catch (_: IllegalArgumentException) { throw DeliveryException(DeliveryFailure.DEADLINE) }
+                    val now = elapsed()
                     if (dispatchBoot != currentBoot || now - start !in 0L until ENROLLMENT_REFRESH_PROOF_BUDGET_MS)
                         throw DeliveryException(DeliveryFailure.DEADLINE)
                     if (floor.window(currentBoot, now).upperMs >= deadline)
                         throw AuthException(AuthFailure.SESSION_EXPIRED)
+                    beforeDispatch?.invoke(dispatchBoot, now)
                 }
             }
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
@@ -323,7 +323,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(op.path=="/v1/identity/devices/revoke" && user.keyThumbprint==thumbprint && user.authority==authority)
         api(op.path,op.body,user.accessToken,"",user.time,scope).time
     }
-    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope,beforeDispatch:()->Unit={}):SessionReply=checked {
+    /** The dispatch callback shares the verified clock sample and must use only in-memory owner checks. */
+    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope,beforeDispatch:(Int,Long)->Unit={_,_->}):SessionReply=checked {
         require(op.path=="/v1/device/session/refresh");bound(previous)
         val result=api(op.path,op.body,previous.session.refreshToken,previous.session.nonce,previous.time,scope,
             enrollmentRefreshUntilMs=previous.session.refreshUntilMs,beforeDispatch=beforeDispatch)

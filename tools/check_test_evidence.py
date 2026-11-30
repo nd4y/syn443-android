@@ -311,9 +311,12 @@ if mode=="identity":
         'enrollmentRefreshNonceRetryRecomputesIssuedTimeAndPreservesRequestBytes',
         'enrollmentRefreshDoesNotDispatchAfterSlowSigningOrRetryAfterExpiry',
         'enrollmentRefreshAcceptsValidRotationAtExistingResponseDateBoundary',
+        'enrollmentRefreshChecksElapsedAndOwnerAfterPotentiallySlowBootRead',
     }}
     enrollment_refresh_required.add(('io.syn443.identity.BoundedHttpTest',
         'enrollmentRefreshDispatchDeadlineStopsBeforeAuthorizationHeadersReachTlsPeer'))
+    enrollment_refresh_required.add(('io.syn443.identity.BoundedHttpTest',
+        'dispatchScopeRechecksCancellationAfterTheAdmissionCallback'))
     assert enrollment_refresh_required <= set(identities), 'Required enrollment refresh proof cases missing'
     renewal_required={('io.syn443.identity.AssignmentsTest',name) for name in {
         'identicalExecutionRenewsDurablyWithoutCandidateActivationOrLossOfFailureHistory',

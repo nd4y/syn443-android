@@ -48,7 +48,11 @@ class BoundedHttp:AutoCloseable {
         internal fun attach(raw:Socket) {socket.getAndSet(raw)?.let {runCatching {it.close()}};if(stopped.get())finish();active()}
         internal fun bind(value:Future<*>) {check(future.compareAndSet(null,value));if(stopped.get())value.cancel(true)}
         internal fun active() {if(stopped.get())throw DeliveryException(DeliveryFailure.CANCELLED)}
-        internal fun checkDispatch() {dispatchCheck?.invoke()}
+        internal fun checkDispatch() {
+            active()
+            dispatchCheck?.invoke()
+            active()
+        }
         internal fun finish() {socket.getAndSet(null)?.let {runCatching {it.close()}}}
         fun cancel() {stopped.set(true);finish();future.get()?.cancel(true)}
     }
@@ -141,11 +145,11 @@ class BoundedHttp:AutoCloseable {
                         safeHeaders.forEach {(name,value)->append("$name: $value\r\n")}
                         if(safeBody!=null)append("Content-Length: ${safeBody.size}\r\n")
                         append("\r\n")
-                    }
+                    }.toByteArray(Charsets.US_ASCII)
                     tls.soTimeout=remaining()
                     val output=tls.outputStream
                     checkWriteAdmission()
-                    output.write(request.toByteArray(Charsets.US_ASCII))
+                    output.write(request)
                     if(safeBody!=null) {
                         if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}
                         checkWriteAdmission()

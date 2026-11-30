@@ -181,6 +181,18 @@ class BoundedHttpTest {
         assertRefreshDispatchFailureBeforeWire(AuthException(AuthFailure.SESSION_EXPIRED))
     }
 
+    @Test fun dispatchScopeRechecksCancellationAfterTheAdmissionCallback() {
+        lateinit var scope:BoundedHttp.Scope
+        var checks=0
+        scope=BoundedHttp.Scope {
+            checks++
+            scope.cancel()
+        }
+        val failure=assertThrows(DeliveryException::class.java) {scope.checkDispatch()}
+        assertEquals(DeliveryFailure.CANCELLED,failure.reason)
+        assertEquals(1,checks)
+    }
+
     private fun assertRefreshDispatchFailureBeforeWire(dispatchFailure: Exception) {
         val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         val server = serverContext.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket

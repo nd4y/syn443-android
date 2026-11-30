@@ -1827,8 +1827,7 @@ class LoginController private constructor(private val context:android.app.Applic
             }
         }
     }
-    private fun requireRefreshReplay(login:LoginIntent) {
-        val currentBoot=boot();val now=elapsed()
+    private fun requireRefreshReplay(login:LoginIntent,currentBoot:Int=boot(),now:Long=elapsed()) {
         if(LoginRecovery.refreshReplayExpired(login,currentBoot,now))throw AuthException(AuthFailure.REFRESH_REPLAY_EXPIRED)
         if(LoginRecovery.resume(login,true,true,currentBoot,now)!=LoginResume.RETRY_REFRESH)
             throw AuthException(AuthFailure.REAUTHENTICATE)
@@ -1854,13 +1853,14 @@ class LoginController private constructor(private val context:android.app.Applic
             // must still verify the old refresh credential and return a rotated session.
             if(reanchor)session=session.copy(time=protocol.discover(scope).time)
             val operation=checkNotNull(s.operation)
+            val refreshing=s
             val refreshEpoch=workerEpoch
-            val refreshFence=journal.captureDiagnosticFence(s)
+            val refreshFence=journal.captureDiagnosticFence(refreshing)
             val reply=try {
-                protocol.refresh(operation,session,scope) {
-                    if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==s.generation ||
+                protocol.refresh(operation,session,scope) { dispatchBoot,dispatchElapsed ->
+                    requireRefreshReplay(refreshing,dispatchBoot,dispatchElapsed)
+                    if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==refreshing.generation ||
                         !journal.ownsDiagnosticFence(refreshFence))throw AuthException(AuthFailure.CANCELLED)
-                    requireRefreshReplay(s)
                 }
             } catch(e:AuthException) {
                 // Optional consumers can swallow failures, but a known server denial must retire the shared permit.
