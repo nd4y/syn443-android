@@ -8,6 +8,7 @@ import io.syn443.observability.EventClock
 import io.syn443.observability.EventCode
 import io.syn443.observability.EventCorrelation
 import io.syn443.observability.EventDetail
+import io.syn443.observability.EventDetail.DeviceSessionRefresh
 import io.syn443.observability.EventGenerations
 import io.syn443.observability.EventLevel
 import io.syn443.observability.EventPhase
@@ -115,6 +116,37 @@ class StructuredJournalCodecTest {
         assertFalse(projection.contains(secret))
         assertEquals("redacted", JSONObject(projection).getString("code"))
         assertNull(EventPhase.fromWire(secret))
+    }
+
+    @Test fun registeredRefreshArchiveContainsOnlyClosedLocalEvidence() {
+        val phase = DeviceSessionRefresh.Phase.REFRESHING
+        val details = listOf(
+            DeviceSessionRefresh(phase, DeviceSessionRefresh.Outcome.REPLAY_EXPIRED, DeviceSessionRefresh.Reason.REFRESH_REPLAY_EXPIRED),
+            DeviceSessionRefresh(DeviceSessionRefresh.Phase.POLICY_CACHED, DeviceSessionRefresh.Outcome.LOCAL_PRECONDITION,
+                DeviceSessionRefresh.Reason.SESSION_EXPIRED),
+            DeviceSessionRefresh(phase, DeviceSessionRefresh.Outcome.HTTP_REFUSAL, DeviceSessionRefresh.Reason.ACCESS_DENIED),
+            DeviceSessionRefresh(phase, DeviceSessionRefresh.Outcome.INDETERMINATE, DeviceSessionRefresh.Reason.TRANSPORT),
+            DeviceSessionRefresh(phase, DeviceSessionRefresh.Outcome.COMMITTED),
+        )
+        val rows = details.mapIndexed { i, detail ->
+            val base = event(i.toLong() + 1)
+            base.copy(generations = EventGenerations(0, 0), detail = detail)
+        }
+        val bytes = StructuredJournalCodec.encode(JournalFrame(frame().committed, rows))
+        val decoded = StructuredJournalCodec.decode(bytes)
+        assertEquals(rows, decoded.events)
+        val fields = setOf("sequence", "boot", "at", "elapsed", "channel", "level", "source", "refreshPhase", "refreshOutcome")
+        for ((record, detail) in decoded.events.zip(details)) {
+            val output = JSONObject(StructuredJournalCodec.projectedLine(record).decodeToString())
+            assertEquals(if (detail.reason == null) fields else fields + "refreshReason", output.keys().asSequence().toSet())
+            assertEquals(detail.phase.name, output.getString("refreshPhase"))
+            assertEquals(detail.outcome.name, output.getString("refreshOutcome"))
+            detail.reason?.let { assertEquals(it.name, output.getString("refreshReason")) }
+        }
+        for ((name, value) in listOf("reason" to "unknown", "phase" to "BROWSER", "extra" to "opaque")) {
+            rejected { StructuredJournalCodec.decode(changed(bytes) { row(it).getJSONObject("detail").put(name, value) }) }
+        }
+        rejected { StructuredJournalCodec.decode(changed(bytes) { row(it).getJSONObject("generations").put("intent", 1) }) }
     }
 
     @Test fun exactFrameRowNumericAndWholeFrameBoundariesRemainClosed() {

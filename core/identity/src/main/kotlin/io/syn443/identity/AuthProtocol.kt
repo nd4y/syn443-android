@@ -14,7 +14,11 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class AuthFailure { CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED,
     REFRESH_REPLAY_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE }
-class AuthException(val reason:AuthFailure, val retryAfterSeconds: Int? = null):Exception(reason.name)
+class AuthException(val reason:AuthFailure, val retryAfterSeconds: Int? = null):Exception(reason.name) {
+    /** Local diagnostics only. Authorization still uses the existing reason. */
+    var observedRefreshRefusal: Boolean = false
+        internal set
+}
 
 interface ProofKey { val publicKey:ECPublicKey; fun sign(input:ByteArray):ByteArray }
 fun interface IdentityExchange {
@@ -150,13 +154,13 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private inline fun <T> checked(block:()->T):T = try {block()} catch(e:AuthException) {throw e
     } catch(e:DeliveryException) {throw AuthException(if(e.reason==DeliveryFailure.CANCELLED)AuthFailure.CANCELLED else AuthFailure.TRANSPORT)
     } catch(e:Exception) {throw AuthException(AuthFailure.INVALID_REPLY)}
-    private fun status(reply:Reply,expected:Int) {
+    private fun status(reply:Reply,expected:Int,observedRefreshRefusal:Boolean=false) {
         if(reply.status==expected)return
         throw AuthException(when(reply.status) {
             202->AuthFailure.PENDING;401->AuthFailure.REAUTHENTICATE;403->AuthFailure.ACCESS_DENIED
             409->AuthFailure.CONFLICT;429->AuthFailure.THROTTLED;in 500..599->AuthFailure.UNAVAILABLE
             else->AuthFailure.INVALID_REPLY
-        })
+        }).also { it.observedRefreshRefusal=observedRefreshRefusal }
     }
     fun discover(scope:IdentityScope):IssuerState=checked {
         val start=elapsed()
@@ -253,11 +257,13 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 headers["X-SYN443-Accept-Diagnostic-Window"]="1"
             }
             val reply=request(scope,method,url,headers,body,maxReply,checkDispatch)
-            if(reply.status==401 && attempt==0 && json(reply)["code"]?.text()=="use_dpop_nonce") {
+            val authorizationCode=if(reply.status!=401)null else if(attempt==0)json(reply)["code"]?.text()
+                else if(enrollmentRefreshUntilMs!=null)runCatching { json(reply)["code"]?.text() }.getOrNull() else null
+            if(reply.status==401 && attempt==0 && authorizationCode=="use_dpop_nonce") {
                 currentNonce=challenge(reply);continue
             }
             if(reply.status==409 && json(reply)["code"]?.text()=="reauthentication_required")
-                throw AuthException(AuthFailure.REAUTHENTICATE)
+                throw AuthException(AuthFailure.REAUTHENTICATE).also { it.observedRefreshRefusal=enrollmentRefreshUntilMs!=null }
             if(path=="/v1/devices/enroll" && reply.status==409 && json(reply)["code"]?.text()=="capabilities_update_required")
                 throw CapabilityApprovalRequired()
             if(path=="/v1/device/policy/status" && reply.status==404)throw ActivationReportingUnavailable()
@@ -272,8 +278,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             }
             if(path==RuntimeObservation.PATH && reply.status==404)throw RuntimeObservationUnavailable()
             if(path=="/v1/chat/self" && reply.status==404)throw AuthException(AuthFailure.UNAVAILABLE)
+            val refreshRefusal=enrollmentRefreshUntilMs!=null && (reply.status==403 ||
+                reply.status==401 && authorizationCode!=null && authorizationCode!="use_dpop_nonce")
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
-                (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path)) && reply.status==204)204 else 200)
+                (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path)) && reply.status==204)204 else 200,refreshRefusal)
             return Delivered(reply,observed(reply,start,floor),currentNonce)
         }
         throw AuthException(AuthFailure.REAUTHENTICATE)

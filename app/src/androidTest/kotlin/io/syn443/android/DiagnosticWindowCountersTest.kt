@@ -6,6 +6,7 @@ import io.syn443.android.observability.PendingJournalEvent
 import io.syn443.observability.EngineSignal
 import io.syn443.observability.EventCode
 import io.syn443.observability.EventDetail
+import io.syn443.observability.EventDetail.DeviceSessionRefresh
 import io.syn443.observability.EventGenerations
 import io.syn443.observability.EventPhase
 import org.json.JSONObject
@@ -15,6 +16,21 @@ import org.junit.Test
 class DiagnosticWindowCountersTest {
     private fun sample(time: Long, detail: EventDetail): PendingJournalEvent =
         PendingJournalEvent(1_800_000_000_000, time, EventGenerations(9, 10), detail)
+
+    @Test fun localDeviceSessionRefreshDoesNotEnterApprovedTelemetryWindow() {
+        var now = 100L
+        val owner = Any()
+        val counters = DiagnosticWindowCounters { now }
+        assertTrue(counters.begin(owner, 120) { true })
+        now = 105
+        counters.observe(sample(now, DeviceSessionRefresh(DeviceSessionRefresh.Phase.REFRESHING,
+            DeviceSessionRefresh.Outcome.HTTP_REFUSAL, DeviceSessionRefresh.Reason.REAUTHENTICATE)))
+        counters.observe(sample(now, DeviceSessionRefresh(DeviceSessionRefresh.Phase.REFRESHING,
+            DeviceSessionRefresh.Outcome.COMMITTED)))
+        assertEquals(0, counters.snapshot(owner)?.total)
+        counters.observe(sample(now, EventDetail.Engine(EngineSignal.READY)))
+        assertEquals(1, counters.snapshot(owner)?.total)
+    }
 
     @Test fun acceptanceCountsOnlyNewTypedLifecycleAndEngineEvents() {
         var now = 100L

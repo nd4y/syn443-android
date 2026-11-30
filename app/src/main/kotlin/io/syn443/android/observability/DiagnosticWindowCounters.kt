@@ -113,6 +113,7 @@ internal class DiagnosticWindowCounters(private val elapsed: () -> Long) {
     }
 
     private fun category(detail: EventDetail): Category? = when (detail) {
+        is EventDetail.DeviceSessionRefresh -> null
         is EventDetail.Engine -> when (detail.signal) {
             EngineSignal.FAILED, EngineSignal.INVALID -> Category.ENGINE_FAILURE
             EngineSignal.READY, EngineSignal.LEASE_RESTART -> Category.ENGINE
