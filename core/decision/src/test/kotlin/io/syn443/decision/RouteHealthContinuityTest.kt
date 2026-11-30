@@ -148,4 +148,43 @@ class RouteHealthContinuityTest {
             assertFalse(fullFork.record(next, key, 1, 200, ProbeVerdict.VERIFIED))
         }
     }
+
+    @Test fun nonadvancingNetworkEpochCannotResetAttemptOwnership() {
+        val current = context.copy(networkEpoch = 4)
+        val original = RouteHealthMemory(current)
+        assertTrue(original.record(current, path, 10, 100, ProbeVerdict.CONFIRMED_PATH_FAILURE))
+
+        assertNull(original.forkFailureFences(current, current, 500))
+        assertNull(original.forkFailureFences(current, current.copy(engineGeneration = 4), 500))
+        assertNull(original.forkFailureFences(current, current.copy(networkEpoch = 3), 500))
+        assertEquals(PathReadiness.SUSPECT, original.view(current, path, 101).readiness)
+        assertFalse(original.record(current, path, 10, 101, ProbeVerdict.VERIFIED))
+
+        val newer = current.copy(networkEpoch = 5)
+        val fork = checkNotNull(original.forkFailureFences(current, newer, 101))
+        assertFalse(fork.record(current, path, 11, 102, ProbeVerdict.VERIFIED))
+        assertTrue(fork.record(newer, path, 1, 102, ProbeVerdict.VERIFIED))
+    }
+
+    @Test fun carriedEarlyTrialKeepsItsDeadlineWithoutClaimingASample() {
+        val original = RouteHealthMemory(context)
+        assertTrue(original.record(context, path, 1, 100, ProbeVerdict.CONFIRMED_PATH_FAILURE))
+        assertTrue(original.record(context, path, 2, 101, ProbeVerdict.CONFIRMED_PATH_FAILURE))
+        val retry = checkNotNull(original.view(context, path, 101).retryAtMs)
+        val earlyStart = 102L
+        val earlyEnd = earlyStart + 15_000
+        assertTrue(original.beginEarlyRetry(context, path, 3, earlyStart))
+        assertTrue(original.ownsEarlySample(context, path, 3, earlyStart, earlyStart))
+
+        val fork = checkNotNull(original.forkFailureFences(context, next, earlyStart + 1))
+        assertEquals(PathHealth(PathReadiness.HALF_OPEN, earlyEnd), fork.view(next, path, earlyStart + 1))
+        assertFalse(fork.ownsEarlySample(next, path, 0, earlyStart, earlyStart + 1))
+        assertFalse(fork.ownsEarlySample(next, path, 3, earlyStart, earlyStart + 1))
+        assertFalse(fork.record(next, path, 3, earlyStart + 1, ProbeVerdict.VERIFIED))
+        assertFalse(fork.beginEarlyRetry(next, path, 4, earlyEnd))
+        assertEquals(PathHealth(PathReadiness.QUARANTINED, retry), fork.view(next, path, earlyEnd))
+        assertTrue(fork.beginRetry(next, path, 4, retry))
+        assertFalse(fork.beginRetry(next, path, 5, retry + 1))
+        assertTrue(fork.record(next, path, 4, retry + 1, ProbeVerdict.VERIFIED))
+    }
 }

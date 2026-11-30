@@ -24,6 +24,18 @@ class RouteHealthMemory(private var context: Context) {
         val requiresChange: Boolean,
         val trial: Trial? = null,
     )
+    private data class FailureFence(
+        val observedAtMs: Long,
+        val failures: Int,
+        val retryAtMs: Long?,
+        val requiresChange: Boolean,
+        val trialDeadlineMs: Long?,
+    ) {
+        fun withoutOwner() = Entry(
+            0, observedAtMs, failures, retryAtMs, requiresChange,
+            trialDeadlineMs?.let { Trial(attempt = 0, untilMs = it) },
+        )
+    }
 
     private val table = LinkedHashMap<PathHealthKey, Entry>(64)
     private var clock = 0L
@@ -60,12 +72,16 @@ class RouteHealthMemory(private var context: Context) {
     /** The caller establishes compatibility. Copy failure fences, never positive evidence or old attempts. */
     @Synchronized
     fun forkFailureFences(current: Context, next: Context, nowMs: Long): RouteHealthMemory? {
-        if (current != context || !Decision.validContext(next) || !advanceClock(nowMs)) return null
+        if (current != context || !Decision.validContext(next) || next.networkEpoch <= current.networkEpoch ||
+            !advanceClock(nowMs)) return null
         val fork = RouteHealthMemory(next)
         fork.clock = nowMs
         for ((key, entry) in table) {
             if (entry.failures > 0 || entry.requiresChange) {
-                fork.table[key] = entry.copy(attempt = 0, trial = entry.trial?.copy(attempt = 0))
+                val fence = FailureFence(
+                    entry.observedAtMs, entry.failures, entry.retryAtMs, entry.requiresChange, entry.trial?.untilMs,
+                )
+                fork.table[key] = fence.withoutOwner()
             }
         }
         return fork
@@ -101,7 +117,7 @@ class RouteHealthMemory(private var context: Context) {
 
     @Synchronized
     internal fun ownsEarlySample(current: Context, key: PathHealthKey, attempt: Long, sampled: Long, nowMs: Long): Boolean {
-        if (current != context || !validKey(key) || !advanceClock(nowMs)) return false
+        if (current != context || !validKey(key) || attempt !in 1..Decision.MAX_TIME || !advanceClock(nowMs)) return false
         val trial = table[key]?.trial ?: return false
         return trial.early && trial.attempt == attempt && sampled in trial.untilMs - 15_000..nowMs && nowMs < trial.untilMs
     }

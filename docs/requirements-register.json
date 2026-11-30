@@ -1429,7 +1429,9 @@
       "text": "Смена сети, IP family, спецификации, secret version или engine revision инвалидирует затронутую часть негативных знаний либо переводит её в recheck. Подтверждённый отказ в одной LTE сети не запрещает профиль на домашнем Wi-Fi. Сетевой fingerprint хранится локально и не требует IMEI, GPS или отправки SSID/BSSID.",
       "status": "partial",
       "evidence": [
-        "docs/route-frontier.md"
+        "docs/route-frontier.md",
+        "docs/managed-adaptive-runtime.md#failure-fence-transfer",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthContinuityTest.kt"
       ]
     },
     {
