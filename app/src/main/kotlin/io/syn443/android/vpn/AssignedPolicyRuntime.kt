@@ -168,6 +168,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     }
     fun contains(login:LoginIntent,state:AssignmentState):Boolean = runCatching {current(login).state==state}.getOrDefault(false)
     fun read(login:LoginIntent):Prepared = current(login)
+    fun hasDiagnosticPermit(permit:AssignmentPermit):Boolean = value?.permit===permit
     fun lastWorkingPolicy(login:LoginIntent,expected:AssignmentState):Assignments.LastWorkingPolicy? = runCatching {
         val view=current(login)
         require(view.state==expected)

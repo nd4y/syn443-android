@@ -271,6 +271,18 @@ class ControlProvider : ContentProvider() {
                     return Bundle().apply {putString("json",LoginController.get(context).chatResult(requireNotNull(arg),requireNotNull(extras).getLong("generation",-1)).toString())}
                 }
                 "chat-cancel" -> {require(caller==Process.myUid());LoginController.get(context).chatCancel(requireNotNull(arg))}
+                "diagnostic-window-start", "diagnostic-window-status", "diagnostic-window-accept", "diagnostic-window-revoke" -> {
+                    require(caller==Process.myUid() && extras!=null && extras.keySet()==setOf("owner"))
+                    val id=requireNotNull(arg).also {require(it.matches(Regex("[0-9a-f]{32}")))}
+                    val owner=requireNotNull(extras.getBinder("owner"))
+                    val controller=LoginController.get(context)
+                    val result=when(method) {
+                        "diagnostic-window-start" -> JSONObject().put("state",if(controller.startDiagnosticWindow(id,owner))"pending" else "unavailable")
+                        "diagnostic-window-revoke" -> { controller.revokeDiagnosticWindow(id,owner); JSONObject().put("state","unavailable") }
+                        else -> controller.diagnosticWindow(id,owner,accept=method=="diagnostic-window-accept")
+                    }
+                    return Bundle().apply {putBoolean("ok",true);putString("json",result.toString())}
+                }
                 "auth-invite-preview" -> {
                     require(caller==Process.myUid())
                     return Bundle().apply {putBoolean("admitted",LoginController.get(context).previewInvitation(requireNotNull(arg),requireNotNull(extras?.getString("link"))))}
