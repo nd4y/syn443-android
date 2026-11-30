@@ -9,6 +9,7 @@ class PathStabilityHistory {
         val samples = ArrayDeque<Sample>(5)
         var lastAttempt = 0L
         var degradedAt: Long? = null
+        var resetAt: Long? = null
 
         fun expire(now: Long) {
             while (samples.isNotEmpty() && now - samples.first().at >= WINDOW_MS) samples.removeFirst()
@@ -36,17 +37,18 @@ class PathStabilityHistory {
             ProbeVerdict.CONFIRMED_PATH_FAILURE -> false
             else -> return false
         }
-        if (now !in clock..Decision.MAX_TIME || sampledAt !in 0..now || now - sampledAt > 30_000 ||
+        if (now !in clock..Decision.MAX_TIME || sampledAt !in 0..now || now - sampledAt > MAX_SAMPLE_AGE_MS ||
             attempt !in 1..Decision.MAX_TIME) return false
         clock = now
         val previous = windows[key]
         if (previous != null && (attempt <= previous.lastAttempt ||
+                previous.resetAt?.let { sampledAt <= it } == true ||
                 previous.samples.lastOrNull()?.let { sampledAt < it.at } == true)) return false
         val window = previous ?: Window()
         if (previous == null && windows.size >= 64) {
             val oldest = windows.entries.firstOrNull { (_, entry) ->
                 entry.expire(now)
-                entry.degradedAt == null
+                entry.degradedAt == null && entry.resetAt?.let { now - it > MAX_SAMPLE_AGE_MS } != false
             } ?: return false
             windows.remove(oldest.key)
         }
@@ -63,6 +65,17 @@ class PathStabilityHistory {
         return true
     }
 
+    /** Drops only the current quality samples, preserving stale-result rejection for this path. */
+    fun resetAdvisory(key: PathHealthKey, now: Long): Boolean {
+        if (now !in clock..Decision.MAX_TIME) return false
+        val window = windows[key] ?: return false
+        clock = now
+        window.samples.clear()
+        window.degradedAt = null
+        window.resetAt = now
+        return true
+    }
+
     fun quality(key: PathHealthKey, now: Long): Quality {
         if (now !in clock..Decision.MAX_TIME) return Quality.INSUFFICIENT
         clock = now
@@ -71,5 +84,8 @@ class PathStabilityHistory {
         return window.quality()
     }
 
-    private companion object { const val WINDOW_MS = 600_000L }
+    private companion object {
+        const val WINDOW_MS = 600_000L
+        const val MAX_SAMPLE_AGE_MS = 30_000L
+    }
 }

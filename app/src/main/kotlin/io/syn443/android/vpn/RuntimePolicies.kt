@@ -110,17 +110,18 @@ internal class RuntimePolicies(private val context:Context,
     fun deliveryConnection(network:android.net.Network,binding:PolicyBinding)=legacy.deliveryConnection(network,binding)
     fun received(raw:String,time:Long,original:String?) {require(!login.ownsPolicy());legacy.received(raw,time,original)}
     fun refreshAssigned(force:Boolean)=runCatching {login.refreshAssignment(force)}.getOrDefault(false)
-    fun status(includeRollbackPreflight:Boolean=false):JSONObject {
+    fun status(includeRollbackPreflight:Boolean=false, includeHistory:Boolean=false, retryHistory:Boolean=false):JSONObject {
         if(!login.ownsPolicy())return legacy.status()
         val d=read();val j=d.journal
         val showPreflight=includeRollbackPreflight && j.phase=="prepared"
-        val (lastGood,rollbackLeaseConfirmed)=runCatching {login.assignedRead { s ->
+        val (lastGood,rollbackLeaseConfirmed,history)=runCatching {login.assignedRead { s ->
             require(login.assignedRuntime.ticket(s)==d.ticket)
             val state=login.assignedRuntime.read(s).state
             require(state.journal==j)
             val lastWorking=login.assignedRuntime.lastWorkingPolicy(s,state)
-            lastWorking to (showPreflight && login.assignedRuntime.rollbackLeaseCoversCandidate(s))
-        }}.getOrDefault(null to false)
+            Triple(lastWorking, showPreflight && login.assignedRuntime.rollbackLeaseCoversCandidate(s),
+                if (includeHistory) login.historicalRouteFailures(s, retryHistory) else null)
+        }}.getOrDefault(Triple(null, false, null))
         // Revision metadata is read only from worker-verified values. No envelope parsing here.
         return JSONObject().put("managed",true).put("source","account").put("phase",j.phase).put("reason",j.reason)
             .put("desiredRevision",j.maxRevision).put("activeRevision",allowed(j.active,d)?.payload?.revision)
@@ -128,6 +129,7 @@ internal class RuntimePolicies(private val context:Context,
                 JSONObject().put("configRevision",it.configRevision).put("algorithmRevision",it.algorithmRevision) })
             .put("candidateRevision",allowed(j.candidate,d)?.payload?.revision)
             .put("rollbackLeaseConfirmed",if(showPreflight) rollbackLeaseConfirmed else null)
+            .put("historicalRouteFailures", history)
             .put("activationGeneration",j.activationGeneration).put("securityEpoch",j.epoch).put("revocationFloor",j.floor)
             .put("maxRevision",j.maxRevision)
     }

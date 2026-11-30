@@ -4,8 +4,14 @@ import android.content.Context
 import android.system.Os
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
+import io.syn443.android.observability.StructuredJournalCodec
 import io.syn443.android.support.DiagnosticArchive
 import io.syn443.android.support.SupportBundleController
+import io.syn443.observability.EventClock
+import io.syn443.observability.EventCorrelation
+import io.syn443.observability.EventDetail.DeviceSessionRefresh
+import io.syn443.observability.EventGenerations
+import io.syn443.observability.StructuredEvent
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -134,6 +140,34 @@ class SupportBundleControllerTest {
             assertEquals('P'.code, archive[0].toInt())
             assertEquals('K'.code, archive[1].toInt())
             assertEquals(1, f.directory.listFiles()!!.size)
+            assertEquals(1, f.calls.get())
+        }
+    }
+
+    @Test fun registeredRefreshArchiveRequiresExplicitCollectionAndLiveExportGrant() {
+        Fixture().use { f ->
+            val detail = DeviceSessionRefresh(DeviceSessionRefresh.Phase.REFRESHING,
+                DeviceSessionRefresh.Outcome.HTTP_REFUSAL, DeviceSessionRefresh.Reason.ACCESS_DENIED)
+            val event = StructuredEvent(1, EventClock(7, 1_000, 100), EventCorrelation.fromBytes(ByteArray(16)),
+                EventGenerations(0, 0), detail)
+            val payload = StructuredJournalCodec.projectedLine(event)
+            val controller = f.controller(source = {
+                listOf(DiagnosticArchive.Component(DiagnosticArchive.Name.EVENTS, payload,
+                    DiagnosticArchive.State.AVAILABLE, DiagnosticArchive.Reason.PROJECTION_ONLY))
+            })
+            val unknown = "a".repeat(32)
+            assertFalse(controller.open(unknown).has("grant"))
+            assertFalse(controller.read("$unknown:0").has("data"))
+            assertEquals(0, f.calls.get())
+            val id = controller.collect().getString("id")
+            val ready = await(controller, id, "ready")
+            assertFalse(ready.toString().contains("HTTP_REFUSAL"))
+            assertFalse(controller.read("$unknown:0").has("data"))
+            val export = controller.open(id)
+            val archive = allBytes(controller, export)
+            assertTrue(archive.toString(Charsets.ISO_8859_1).contains("HTTP_REFUSAL"))
+            f.now.addAndGet(export.getLong("expiresInMs"))
+            assertFalse(controller.read(export.getString("grant") + ":0").has("data"))
             assertEquals(1, f.calls.get())
         }
     }

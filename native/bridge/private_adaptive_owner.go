@@ -340,6 +340,12 @@ func (o *privateAdaptiveOwner) run(ctx context.Context, cancel context.CancelFun
 			}
 			return
 		}
+		if o.report.Code == "cancelled" {
+			if receipt != nil {
+				o.hub.discard(receipt)
+			}
+			return
+		}
 		o.report.Code, o.report.CheckCode, o.report.CheckCompletedBootMS, o.report.ElapsedMS = "probe_unavailable", "", 0, 0
 		o.report.CheckPlan = nil
 		fresh := !panicked && released && ctx.Err() == nil && started >= 0 && now >= started && now-started < 30_000 && privateAdaptiveWorkCurrent(ctx, o.hub.pool.lease.clock)
@@ -470,6 +476,36 @@ func (o *privateAdaptiveOwner) discard(request, token string, expectedEpoch uint
 	r := o.receipt
 	o.receipt, o.report.Receipt, o.report.Code = nil, "", "discarded"
 	return o.hub.discard(r)
+}
+
+// Cancel only a matching uncommitted probe. Even a cancelled worker keeps
+// the busy slot until its context and admission have actually been released.
+func (o *privateAdaptiveOwner) cancelProbe(request string, expectedEpoch uint64, scope string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refreshWorkerLocked()
+	if request == "" || o.report.Request != request || expectedEpoch != o.epoch || scope != o.scope || !o.currentLocked() {
+		return false
+	}
+	switch o.report.Code {
+	case "cancelled":
+		return true
+	case "checking":
+		if !o.busy || o.cancelWork == nil {
+			return false
+		}
+		o.cancelWork()
+	case "verified", "check_failed", "exit_mismatch", "probe_unavailable":
+		if o.receipt != nil {
+			o.hub.discard(o.receipt)
+		}
+	default:
+		return false
+	}
+	o.receipt, o.report.Receipt, o.report.Code = nil, "", "cancelled"
+	o.report.CheckCode, o.report.CheckCompletedBootMS, o.report.CheckPlan = "", 0, nil
+	o.report.ProbeMS, o.report.ElapsedMS = 0, 0
+	return true
 }
 
 func (o *privateAdaptiveOwner) Close() {

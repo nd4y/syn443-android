@@ -1,6 +1,8 @@
 package io.syn443.android
 
+import io.syn443.android.vpn.AdaptiveHandoff
 import io.syn443.android.vpn.ManagedAdaptiveRoutes
+import io.syn443.android.vpn.AdaptivePolicyBinding
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.android.vpn.adaptiveNetworkMode
 import io.syn443.decision.Decision
@@ -66,6 +68,40 @@ class ManagedAdaptiveRoutesTest {
         return config.toString()
     }
 
+    @Test fun advisoryResetRechecksLiveNativeSelectionAndLeaseWithoutDispatch() {
+        Harness(config(choices = 1)).use { h ->
+            val portablePolicy = AdaptivePolicyBinding(4, h.scope.config, Policy.hash("synthetic-policy-authority"), 150_000, 1)
+            h.controller.bind(h.scope, NetworkMode.WIFI, portablePolicy, 1_000)
+            h.ready(1_000)
+            assertTrue(h.controller.advisoryCandidates(h.scope, 4, 1_000).isEmpty())
+            val probe = checkNotNull(h.tick(1_000))
+            assertEquals("commit", h.measured(probe, 1_000, 200).getString("command"))
+            h.report(h.result(probe, "selected", selected = true).put("selectionToken", 71), 1_000)
+            val preview = h.controller.advisoryCandidates(h.scope, 4, 1_000).single()
+            assertEquals(71L, preview.selection)
+            val frames = h.frames.toList()
+            var permitted = true
+            var consumed = 0
+            val authorize: (() -> Boolean) -> Boolean = { mutate ->
+                consumed++
+                if (permitted) {
+                    permitted = false
+                    mutate()
+                } else false
+            }
+            assertFalse(h.controller.resetAdvisory(preview.copy(selection = 70), 1_001, authorize))
+            assertFalse(h.controller.resetAdvisory(preview.copy(nativeEpoch = preview.nativeEpoch + 1), 1_001, authorize))
+            assertFalse(h.controller.resetAdvisory(preview.copy(scope = h.scope.copy(network = 7)), 1_001, authorize))
+            assertEquals(0, consumed)
+            assertTrue(h.controller.resetAdvisory(preview, 1_001, authorize))
+            assertFalse(h.controller.resetAdvisory(preview, 1_001, authorize))
+            assertEquals(preview, h.controller.advisoryCandidates(h.scope, 4, 1_001).single())
+            assertTrue(h.controller.advisoryCandidates(h.scope, 4, 150_000).isEmpty())
+            assertEquals(frames, h.frames)
+            assertEquals("working", h.view().getJSONArray("routes").getJSONObject(0).getString("state"))
+        }
+    }
+
     @Test fun lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit() {
         Harness(sharedExitConfig()).use { h ->
             val primary = prepareHealthy(h, 200)
@@ -122,6 +158,7 @@ class ManagedAdaptiveRoutesTest {
         var nativeScope = Policy.hash("synthetic-native-owner-one")
         val commands = mutableListOf<JSONObject>()
         val frames = mutableListOf<String>()
+        val historicalFailures = mutableListOf<Long>()
         val policyScope: String get() = JSONObject(controller.controlFrame()).getString("scope")
         private val dispatch: (String) -> Unit = { raw ->
             val envelope = JSONObject(raw)
@@ -143,7 +180,7 @@ class ManagedAdaptiveRoutesTest {
         private var displayTime = 0L
         fun report(frame: JSONObject, now: Long) {
             displayTime = now
-            controller.report(frame, now, dispatch)
+            controller.report(frame, now, dispatch, onConfirmedFailure = { historicalFailures += it }) { _, _ -> }
         }
         fun ready(now: Long = 1000) = report(status(), now)
         fun tick(now: Long, unmetered: Boolean = true, explore: Boolean = true): JSONObject? {
@@ -167,6 +204,11 @@ class ManagedAdaptiveRoutesTest {
         }
         fun starts(): List<JSONObject> = commands.filter { it.getString("command") == "start" }
         fun view(): JSONObject = RouteSnapshot.readAt(true, true, scope, displayTime)
+        fun manualStatus(own:Boolean=true):JSONObject? = RouteSnapshot.view(
+            JSONObject().put("desiredOn",true).put("engineActive",true).put("generation",scope.intent)
+                .put("networkEpoch",scope.network).put("configRevision",scope.config),includeManual=own,
+        ).optJSONObject("adaptiveManual")
+        fun cancelManual(ticket:String,now:Long,owner:RouteScope=scope) = controller.cancelManual(owner,ticket,now,dispatch)
         override fun close() { RouteSnapshot.owner(null); RouteSnapshot.configure(null, "") }
     }
 
@@ -431,6 +473,75 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork() {
+        Harness(config(groupCount=2,choices=1)).use { h ->
+            h.ready()
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            assertNull(h.manualStatus())
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            h.selected(checkNotNull(h.tick(6_000)),6_000)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val first=checkNotNull(h.manualStatus()).getString("ticket")
+            assertNull(h.manualStatus(own=false))
+            assertTrue(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,first))
+            assertFalse(h.cancelManual(first,6_100,h.scope.copy(network=h.scope.network+1)))
+            assertTrue(h.cancelManual(first,6_100))
+            assertNull(h.manualStatus())
+            assertNull(h.tick(11_000,false,false))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-01"))
+            val background=checkNotNull(h.tick(11_000,false,false))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-01",manual=true))
+            assertNull(h.manualStatus())
+            assertFalse(h.cancelManual(first,11_100))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val replacement=checkNotNull(h.manualStatus()).getString("ticket")
+            assertNotEquals(first,replacement)
+            assertFalse(h.cancelManual(first,11_100))
+            assertTrue(h.cancelManual(replacement,11_200))
+            assertTrue(h.commands.none {it.optString("command")=="cancel"})
+            assertEquals("commit",h.measured(background,11_300,90).getString("command"))
+            h.report(h.result(background,"selected",selected=true),11_400)
+            assertTrue(h.view().getBoolean("requiredReady"))
+        }
+    }
+
+    @Test fun cancelledManualProbeKeepsTheSelectedPathAndRejectsItsLateFrames() {
+        Harness(config(choices=1)).use { h ->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val ready=h.view().getJSONArray("routes").getJSONObject(0)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val ticket=checkNotNull(h.manualStatus()).getString("ticket")
+            val manual=checkNotNull(h.tick(6_000,false,false))
+            assertTrue(h.cancelManual(ticket,6_100))
+            val cancel=h.commands.last()
+            assertEquals(setOf("command","request","nativeEpoch","scope"),cancel.keys().asSequence().toSet())
+            assertEquals("cancel",cancel.getString("command"))
+            assertEquals(manual.getString("request"),cancel.getString("request"))
+            assertTrue(checkNotNull(h.manualStatus()).getBoolean("cancelling"))
+            assertFalse(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,ticket))
+            assertFalse(h.cancelManual(ticket,6_200))
+            h.report(h.result(manual,"verified",latency=10,selected=true),6_300)
+            h.report(h.result(manual,"selected",latency=10,selected=true),6_400)
+            assertEquals(1,h.commands.count {it.optString("command")=="commit"})
+            h.report(h.result(manual,"cancelled",selected=true).put("checkCode","").put("running",true),6_450)
+            assertTrue(checkNotNull(h.manualStatus()).getBoolean("cancelling"))
+            h.report(h.result(manual,"cancelled",selected=true).put("checkCode",""),6_500)
+            assertNull(h.manualStatus())
+            assertEquals(ready.getInt("latencyMs"),h.view().getJSONArray("routes").getJSONObject(0).getInt("latencyMs"))
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertNull(h.tick(11_000,false,false))
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val rejectedTicket=checkNotNull(h.manualStatus()).getString("ticket")
+            val rejected=checkNotNull(h.tick(11_000,false,false))
+            assertTrue(h.cancelManual(rejectedTicket,11_100))
+            h.controller.rejectAdmission(AdaptiveHandoff.Rejection(rejected.getString("request"),
+                rejected.getLong("nativeEpoch"),rejected.getString("scope")),11_200)
+            assertNull(h.manualStatus())
+            assertTrue(h.view().getBoolean("requiredReady"))
+        }
+    }
+
     @Test fun hourBudgetSurvivesContextRebindAndForce() {
         Harness(config(choices = 1)).use { h ->
             h.ready(); var now = 1000L; var attempts = 0
@@ -613,6 +724,7 @@ class ManagedAdaptiveRoutesTest {
             val a=initial(h)
             val recheck=checkNotNull(h.tick(61000));assertTrue(samePath(a,recheck))
             failed(h,recheck,61000)
+            assertTrue(h.historicalFailures.isEmpty())
             val failedRow=h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals("failed",failedRow.getString("state"));assertEquals("check_failed",failedRow.getString("reason"))
             val b=checkNotNull(h.tick(66000));assertFalse(samePath(a,b))
@@ -624,7 +736,11 @@ class ManagedAdaptiveRoutesTest {
             // that the replacement also beats A's old healthy latency.
             assertEquals("commit",h.measured(b,66000,500).getString("command"))
             assertFalse(h.view().getBoolean("requiredReady"))
+            assertTrue(h.historicalFailures.isEmpty())
             h.report(h.result(b,"selected",500,selected=true),66001)
+            assertEquals(listOf(61_000L), h.historicalFailures)
+            h.report(h.result(b,"selected",500,selected=true),66002)
+            assertEquals(listOf(61_000L), h.historicalFailures)
             val row=h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals("working",row.getString("state"))
             assertEquals(b.getJSONArray("hops").toString(),row.getJSONArray("measuredPath").toString())
@@ -644,6 +760,7 @@ class ManagedAdaptiveRoutesTest {
                 val current=checkNotNull(h.tick(now,false,false));assertTrue(samePath(a,current));failed(h,current,now)
                 val reserve=checkNotNull(h.tick(now+5000,false,false));assertFalse(samePath(a,reserve))
                 failed(h,reserve,now+5000,selected=true)
+                assertTrue(h.historicalFailures.isEmpty())
                 assertEquals(1,h.commands.count {it.getString("command")=="commit"})
             }
             assertTrue(samePath(a,checkNotNull(h.tick(81000,false,false))))

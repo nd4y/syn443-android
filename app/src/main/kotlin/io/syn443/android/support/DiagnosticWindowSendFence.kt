@@ -21,6 +21,10 @@ internal class DiagnosticWindowSendFence(private val input: ParcelFileDescriptor
         ), 0) == 0
     }.getOrDefault(false)
 
+    /** Receipt, clock and session checks may block. Check the pipe after them on the effect's own turn. */
+    fun applyIfOpenAfter(authorize: () -> Boolean, effect: () -> Boolean): Boolean =
+        authorize() && open() && effect()
+
     fun watch(onClosed: () -> Unit) {
         val events = MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT or MessageQueue.OnFileDescriptorEventListener.EVENT_ERROR
         queue.addOnFileDescriptorEventListener(fd, events) { _, _ ->

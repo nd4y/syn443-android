@@ -529,7 +529,7 @@ ordinary retry replays the same request under the original device key. The VPN
 stays off until a current signed permit is ready. Cancellation, initial device
 provisioning, and a denied refresh each prevent the held request from starting VPN.
 
-## NetBird emergency relay integration
+## NetBird direct recovery and emergency relay integration
 
 The native Actions job runs a separate Linux fixture against the same pinned
 NetBird source and patch used by the AAR. The fixture starts the upstream
@@ -546,18 +546,57 @@ fresh request, while the same TLS-verified management RPC still succeeds.
 The test container has only loopback, runs without Linux capabilities, and uses
 temporary files for the local CA, registration keys and SQLite. Only named test
 outcomes reach the public job log. This covers the emergency transport portion
-of AC14. P2P-first followed by controlled direct loss, current Cloud assignments,
-and phone Wi-Fi or LTE acceptance are tracked separately.
+of AC14.
 
-The opt-in `SYN443_HOSTED_NETBIRD_DIRECT_TEST=1` prototype uses the same compiled
-image and runs its two direct-mode peers on separate control bridges and a single
-shared direct bridge. Each direction has a UDP probe to the receiver before and
-after the runner detaches peer B from the direct bridge. The control-only peer
-IPs cannot exchange probes before or after the detach. Management and signal
-remain reachable while the two TCP nonce deliveries demonstrate first P2P and
-then the authenticated local relay. Each peer stays in its original process,
-with WireGuard public keys and assigned overlay addresses compared in memory.
-The opt-in test still needs a hosted run before it contributes AC14 evidence.
+The native job's `hosted-linux-netbird-emergency-timing` artifact records one
+planned Linux loopback attempt (NFR-02 / ENG-07). With the expected receiver
+and TLS VLESS ingress ready, the Go monotonic timer starts at the emergency
+overlay adapter start request. The first fresh nonce echo ends the interval
+when the expected relay and forwarded VLESS bytes corroborate delivery. The
+complete emergency test still has to prove the second endpoint and rejection
+after the VLESS entrance closes.
+
+The report retains its one-sample denominator through setup failure, timeout
+and interruption. A completed, qualified attempt reports its nearest-rank p95
+and comparison to 30 seconds. Timing evidence is mandatory for a passing
+fixture. The 30-second comparison is recorded while the Linux baseline is
+established. The Android emergency target and the 15-second handover from a
+usable physical network to fresh application traffic still need separate
+measurements, including on the Xperia over Wi-Fi.
+
+The same native job enables `SYN443_HOSTED_NETBIRD_DIRECT_TEST=1`. Its two
+direct-mode peers run on separate control bridges and one shared direct bridge.
+In [hosted run 46430609453](https://github.com/nd4y/syn443-android/actions/runs/46430609453/job/141889613596),
+control-only peer addresses could not exchange UDP before or after the runner
+detached peer B from the direct bridge. Management and signal stayed reachable.
+Two fresh TCP nonce deliveries confirmed P2P first and then authenticated local
+relay with unchanged processes, WireGuard public keys and overlay addresses.
+The fixture accepts an exact owned remote endpoint whether the SDK learned it
+through signaling as a host candidate or directly through an authenticated ICE
+check as a peer-reflexive candidate. The local candidate must be a host and
+the selected transport must report direct.
+
+The return phase restores only B's original bridge membership and IPv4 address.
+The fixture sets B's SDK candidate poll interval to two seconds and keeps the
+link detached for at least 14 seconds so the monitor can observe loss before
+restoration. Both peers verify their owned direct UDP path and still-isolated
+control paths. They observe active P2P and exchange one fresh TCP nonce while
+the same processes, management, peer keys and overlay addresses remain in use.
+The added return phase needs its own hosted result. It exercises the SDK's
+automatic reoffer with a shortened fixture poll interval. Real NetBird Cloud
+assignments and physical Wi-Fi and LTE acceptance remain open.
+
+## Registered device-session refresh diagnostics
+
+Registered device-session refreshes add closed local evidence to the explicit
+diagnostic archive. The event distinguishes an expired interrupted replay, a
+local precondition, an observed terminal HTTP refusal, an indeterminate failure,
+and a session rotation after durable commit. A DPoP nonce challenge supplies
+no refusal evidence. These records follow the existing encrypted same-boot
+retention and archive export grant. The local projection exposes only phase,
+outcome, optional reason and the archive's local event timing, with no device,
+account, request or correlation identifiers. Diagnostic window counters
+exclude these rows.
 
 ## Known-policy startup on Wi-Fi
 

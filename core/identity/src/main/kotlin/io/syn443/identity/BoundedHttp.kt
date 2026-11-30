@@ -39,13 +39,20 @@ class BoundedHttp:AutoCloseable {
         ThreadFactory {r->Thread(r,"syn443-identity-http").apply {isDaemon=true}},ThreadPoolExecutor.AbortPolicy())
         .apply {allowCoreThreadTimeOut(true)}
     internal val waitingRequests:Int get()=workers.queue.size
-    class Scope {
+    private class DispatchAuthFailure(val failure: AuthException) : Exception()
+    class Scope internal constructor(private val dispatchCheck: (() -> Unit)?) {
+        constructor():this(null)
         private val socket=AtomicReference<Socket?>()
         private val stopped=AtomicBoolean()
         private val future=AtomicReference<Future<*>?>()
         internal fun attach(raw:Socket) {socket.getAndSet(raw)?.let {runCatching {it.close()}};if(stopped.get())finish();active()}
         internal fun bind(value:Future<*>) {check(future.compareAndSet(null,value));if(stopped.get())value.cancel(true)}
         internal fun active() {if(stopped.get())throw DeliveryException(DeliveryFailure.CANCELLED)}
+        internal fun checkDispatch() {
+            active()
+            dispatchCheck?.invoke()
+            active()
+        }
         internal fun finish() {socket.getAndSet(null)?.let {runCatching {it.close()}}}
         fun cancel() {stopped.set(true);finish();future.get()?.cancel(true)}
     }
@@ -104,6 +111,10 @@ class BoundedHttp:AutoCloseable {
             future=workers.submit<Reply> {
                 scope.active()
                 fun remaining():Int {scope.active();val ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());if(ms<=0)throw DeliveryException(DeliveryFailure.DEADLINE);return ms.coerceAtMost(timeoutMs).toInt()}
+                fun checkWriteAdmission() {
+                    try { scope.checkDispatch() }
+                    catch (failure: AuthException) { throw DispatchAuthFailure(failure) }
+                }
                 try {
                     val raw=if(route==null)Socket().also {scope.attach(it);connect(it,uri,remaining())} else {
                         route.check()
@@ -134,12 +145,14 @@ class BoundedHttp:AutoCloseable {
                         safeHeaders.forEach {(name,value)->append("$name: $value\r\n")}
                         if(safeBody!=null)append("Content-Length: ${safeBody.size}\r\n")
                         append("\r\n")
-                    }
+                    }.toByteArray(Charsets.US_ASCII)
                     tls.soTimeout=remaining()
                     val output=tls.outputStream
-                    output.write(request.toByteArray(Charsets.US_ASCII))
+                    checkWriteAdmission()
+                    output.write(request)
                     if(safeBody!=null) {
                         if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}
+                        checkWriteAdmission()
                         output.write(safeBody)
                     }
                     output.flush()
@@ -159,6 +172,7 @@ class BoundedHttp:AutoCloseable {
             scope.active()
             throw when(val cause=e.cause) {
                 is DeliveryException->cause
+                is DispatchAuthFailure->cause.failure
                 is java.net.UnknownHostException->DeliveryException(DeliveryFailure.DNS)
                 is javax.net.ssl.SSLException->DeliveryException(DeliveryFailure.TLS)
                 is EOFException->DeliveryException(DeliveryFailure.EOF)

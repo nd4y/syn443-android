@@ -114,6 +114,25 @@ sealed interface EventDetail {
     data class Engine(val signal: EngineSignal) : EventDetail {
         override fun toString() = "EngineEvent([redacted])"
     }
+    /** Projection of registered identity phases/reasons, without a dependency on protocol or identity data. */
+    data class DeviceSessionRefresh(val phase: Phase, val outcome: Outcome, val reason: Reason? = null) : EventDetail {
+        enum class Phase { PROVISIONING, POLICY_CACHED, REFRESHING }
+        enum class Outcome { REPLAY_EXPIRED, LOCAL_PRECONDITION, HTTP_REFUSAL, INDETERMINATE, COMMITTED }
+        enum class Reason {
+            CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED,
+            REFRESH_REPLAY_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE,
+        }
+        init {
+            require(when (outcome) {
+                Outcome.REPLAY_EXPIRED -> phase == Phase.REFRESHING && reason == Reason.REFRESH_REPLAY_EXPIRED
+                Outcome.LOCAL_PRECONDITION -> reason == Reason.REAUTHENTICATE || reason == Reason.SESSION_EXPIRED || reason == Reason.CANCELLED
+                Outcome.HTTP_REFUSAL -> phase == Phase.REFRESHING && (reason == Reason.REAUTHENTICATE || reason == Reason.ACCESS_DENIED)
+                Outcome.INDETERMINATE -> phase == Phase.REFRESHING && reason != null
+                Outcome.COMMITTED -> phase == Phase.REFRESHING && reason == null
+            })
+        }
+        override fun toString() = "DeviceSessionRefresh([redacted])"
+    }
 }
 
 /** Immutable allowlist metadata only; no maps, arbitrary strings, targets or authority. */
@@ -126,11 +145,15 @@ data class StructuredEvent(
     val level: EventLevel = EventLevel.INFO,
 ) {
     companion object { const val MAX_SAFE = 9_007_199_254_740_991L }
-    init { require(sequence in 1..MAX_SAFE) { "invalid_event_sequence" } }
+    init {
+        require(sequence in 1..MAX_SAFE) { "invalid_event_sequence" }
+        if (detail is EventDetail.DeviceSessionRefresh) require(generations == EventGenerations(0, 0))
+    }
     val source: Role get() = if (detail is EventDetail.Engine) Role.ENGINE else Role.CONTROLLER
     val channel: EventChannel get() = when (val item = detail) {
         is EventDetail.Lifecycle -> item.code.channel
         is EventDetail.Engine -> EventChannel.LIFECYCLE
+        is EventDetail.DeviceSessionRefresh -> EventChannel.PROVISIONING
     }
     override fun toString() = "StructuredEvent([redacted])"
 }

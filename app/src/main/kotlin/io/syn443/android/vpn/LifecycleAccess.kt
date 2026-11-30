@@ -13,6 +13,8 @@ object LifecycleAccess {
     @Volatile private var service:java.lang.ref.WeakReference<TunnelService>?=null
     internal fun cancelNetBirdDiagnostic(generation: Long, jobId: String): Boolean =
         service?.get()?.cancelNetBirdDiagnostic(generation, jobId) == true
+    internal fun cancelManualAdaptiveCheck(generation:Long,ticket:String):Boolean =
+        service?.get()?.cancelManualAdaptiveCheck(generation,ticket)==true
     @Synchronized fun attach(value:TunnelService){service=java.lang.ref.WeakReference(value)}
     @Synchronized fun detach(value:TunnelService){if(service?.get()===value)service=null}
     @Synchronized internal fun recordControllerStartup(store: StateStore) {
@@ -30,6 +32,20 @@ object LifecycleAccess {
         )
     }
     internal fun ownsReadyEngine(generation: Long): Boolean = service?.get()?.ownsReadyEngine(generation) == true
+
+    internal fun advisoryTargets(result: (List<RouteAdvisoryTarget>) -> Unit): Boolean {
+        val owner = service?.get() ?: return false
+        return owner.advisoryTargets { targets -> result(targets.takeIf { service?.get() === owner }.orEmpty()) }
+    }
+
+    internal fun applyAdvisoryReset(
+        target: RouteAdvisoryTarget,
+        authorize: (() -> Boolean) -> Boolean,
+        result: (Boolean) -> Unit,
+    ): Boolean {
+        val owner = service?.get() ?: return false
+        return owner.applyAdvisoryReset(target, { effect -> service?.get() === owner && authorize(effect) }, result)
+    }
 
     internal fun routeCooldownRows(generation: Long, networkEpoch: Long): org.json.JSONArray? {
         val owner = service?.get() ?: return null

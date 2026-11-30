@@ -1,5 +1,8 @@
 package io.syn443.observability
 
+import io.syn443.observability.EventDetail.DeviceSessionRefresh.Outcome
+import io.syn443.observability.EventDetail.DeviceSessionRefresh.Reason
+
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -140,5 +143,26 @@ class StructuredEventTest {
         rejected { DecisionStamp(StructuredEvent.MAX_SAFE + 1, 1) }
         rejected { DecisionStamp(1, 0) }
         rejected { DecisionStamp(1, 3) }
+    }
+
+    @Test fun registeredRefreshEventsHaveNoIdentityOrLifecycleGeneration() {
+        val phase = EventDetail.DeviceSessionRefresh.Phase.REFRESHING
+        val valid = mapOf(
+            Outcome.REPLAY_EXPIRED to Reason.REFRESH_REPLAY_EXPIRED,
+            Outcome.LOCAL_PRECONDITION to Reason.SESSION_EXPIRED,
+            Outcome.HTTP_REFUSAL to Reason.ACCESS_DENIED,
+            Outcome.INDETERMINATE to Reason.TRANSPORT,
+            Outcome.COMMITTED to null,
+        )
+        for ((result, failure) in valid) {
+            val detail = EventDetail.DeviceSessionRefresh(phase, result, failure)
+            val recorded = event().copy(generations = EventGenerations(0, 0), detail = detail)
+            assertEquals(EventChannel.PROVISIONING, recorded.channel)
+            assertEquals(Role.CONTROLLER, recorded.source)
+            assertEquals("DeviceSessionRefresh([redacted])", detail.toString())
+            rejected { event().copy(detail = detail) }
+        }
+        rejected { EventDetail.DeviceSessionRefresh(phase, Outcome.HTTP_REFUSAL, Reason.CANCELLED) }
+        rejected { EventDetail.DeviceSessionRefresh(phase, Outcome.COMMITTED, Reason.SESSION_EXPIRED) }
     }
 }

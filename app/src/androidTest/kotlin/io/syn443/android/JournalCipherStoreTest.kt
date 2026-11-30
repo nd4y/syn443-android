@@ -12,6 +12,7 @@ import io.syn443.observability.EventClock
 import io.syn443.observability.EventCode
 import io.syn443.observability.EventCorrelation
 import io.syn443.observability.EventDetail
+import io.syn443.observability.EventDetail.DeviceSessionRefresh
 import io.syn443.observability.EventGenerations
 import io.syn443.observability.EventPhase
 import io.syn443.observability.JournalRetention
@@ -80,6 +81,24 @@ class JournalCipherStoreTest {
         assertEquals(before, f.disk())
         assertEquals(1, f.creates.get())
         assertEquals(1, f.reads.get())
+    }
+
+    @Test fun registeredRefreshUsesEncryptedBoundedSameBootRetention() = fixture { f ->
+        val detail = DeviceSessionRefresh(DeviceSessionRefresh.Phase.REFRESHING, DeviceSessionRefresh.Outcome.REPLAY_EXPIRED,
+            DeviceSessionRefresh.Reason.REFRESH_REPLAY_EXPIRED)
+        val start = f.now.get()
+        f.store().append(listOf(f.event().copy(generations = EventGenerations(0, 0), detail = detail)))
+        val disk = f.disk()
+        assertFalse(disk.values.single().toByteArray().toString(Charsets.ISO_8859_1).contains("REFRESH_REPLAY_EXPIRED"))
+        val json = org.json.JSONObject(checkNotNull(f.store().snapshot().bytes).decodeToString())
+        assertEquals("REFRESH_REPLAY_EXPIRED", json.getString("refreshReason"))
+        assertFalse(json.has("correlationId"))
+        f.now.set(EventClock(start.boot, start.wallMs + JournalRetention.MAX_AGE_MS, start.elapsedMs + JournalRetention.MAX_AGE_MS))
+        assertNull(f.store().snapshot().bytes)
+        assertEquals(disk, f.disk())
+        f.now.set(EventClock(start.boot + 1, start.wallMs + JournalRetention.MAX_AGE_MS + 1, 1))
+        assertNull(f.store().snapshot().bytes)
+        assertEquals(disk, f.disk())
     }
 
     @Test fun deniedLoginHistorySurvivesRecreationAndPreservesCurrentVpnState() = fixture { f ->

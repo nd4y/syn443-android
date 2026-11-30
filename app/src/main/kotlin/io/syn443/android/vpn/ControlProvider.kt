@@ -170,6 +170,30 @@ class ControlProvider : ContentProvider() {
                     require(caller==Process.myUid() && arg==null)
                     return Bundle().apply {putBoolean("ok",true);putString("json",AdminController.get(context).status().toString())}
                 }
+                "admin-advisory-start", "admin-advisory-view", "admin-advisory-confirm" -> {
+                    require(caller == Process.myUid())
+                    val input = requireNotNull(extras)
+                    val fields = setOf("owner", "generation")
+                    require(input.keySet() == when (method) {
+                        "admin-advisory-start" -> fields + "foreground"
+                        "admin-advisory-confirm" -> fields + "route"
+                        else -> fields
+                    })
+                    val id = requireNotNull(arg).also { require(it.matches(Regex("[0-9a-f]{32}"))) }
+                    val generation = input.getLong("generation", -1).also { require(it >= 0) }
+                    val owner = requireNotNull(input.getBinder("owner"))
+                    val admin = AdminController.get(context)
+                    return Bundle().apply {
+                        putBoolean("ok", true)
+                        when (method) {
+                            "admin-advisory-start" -> putBoolean("admitted", admin.advisoryStart(id, generation, owner,
+                                checkNotNull(BundleCompat.getParcelable(input, "foreground", ParcelFileDescriptor::class.java))))
+                            "admin-advisory-confirm" -> putBoolean("admitted",
+                                admin.advisoryConfirm(id, generation, owner, input.getInt("route", -1)))
+                            "admin-advisory-view" -> putString("json", admin.advisoryView(id, generation, owner).toString())
+                        }
+                    }
+                }
                 "admin-login", "admin-logout" -> {
                     require(caller==Process.myUid())
                     val generation=requireNotNull(arg?.toLongOrNull()).also {require(it>=0)}
@@ -598,6 +622,12 @@ class ControlProvider : ContentProvider() {
                     putBoolean("ok",true)
                     putString("json",RouteSnapshot.view(LifecycleAccess.engineStatus(context,store.read())).toString())
                 }
+                "routes-cancel-manual" -> {
+                    require(caller==Process.myUid() && extras==null)
+                    val checkpoint=store.checkpoint()
+                    val ticket=requireNotNull(arg)
+                    require(checkpoint.desiredOn && LifecycleAccess.cancelManualAdaptiveCheck(checkpoint.generation,ticket))
+                }
                 "routes-check", "routes-cancel" -> {
                     val checkpoint = store.checkpoint()
                     require(checkpoint.desiredOn && LifecycleAccess.ownsReadyEngine(checkpoint.generation))
@@ -720,8 +750,12 @@ class ControlProvider : ContentProvider() {
                 }
                 val os=LifecycleAccess.policy(context)
                 val overlay = OverlaySnapshot.forStatus(result.optLong("generation", -1), result.optLong("networkEpoch", -1), result.opt("desiredOn") == true, result.opt("engineActive") == true)
-                val policy = RuntimePolicies(context).status(includeRollbackPreflight = caller == Process.myUid())
-                result.put("netbird", overlay).put("policy", policy).put("routeHealth",RouteSnapshot.view(result)).put("osPolicy",os)
+                val ownStatus = caller == Process.myUid()
+                val showHistory = ownStatus && extras?.getBoolean("includeRouteFailureHistory") == true
+                val policy = RuntimePolicies(context).status(includeRollbackPreflight = ownStatus, includeHistory = showHistory,
+                    retryHistory = showHistory && extras?.getBoolean("retryRouteFailureHistory") == true)
+                result.put("netbird", overlay).put("policy", policy)
+                    .put("routeHealth", RouteSnapshot.view(result, includeManual = ownStatus)).put("osPolicy", os)
                 result.put("internetChecks",PolicyChecks.internetView(result.optLong("generation"),result.optLong("networkEpoch"),
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive") && result.optBoolean("desiredOn")))
                 result.put("policyChecks",PolicyChecks.view(result.optLong("generation"),result.optLong("networkEpoch"),

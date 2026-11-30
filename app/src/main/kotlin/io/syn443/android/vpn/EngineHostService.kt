@@ -47,11 +47,14 @@ class EngineHostService : Service() {
     private var routePoll:Runnable?=null // native worker only
     private var adaptivePoll:Runnable?=null
     private var adaptivePollUntil=0L
-    private fun publishAdaptive(session:String,runtime:Runtime) {
+    private fun publishAdaptive(session:String,runtime:Runtime,refusedStart:org.json.JSONObject?=null) {
         if(token!=session || engine!==runtime)return
         val raw=runCatching {runtime.adaptiveStatus()}.getOrNull() ?: return
         if(raw=="{}" || raw.length>32768)return
         val state=runCatching {org.json.JSONObject(raw)}.getOrNull() ?: return
+        refusedStart?.let {AdaptiveHandoff.nativeRefusal(it,state)}?.let {rejected->
+            runCatching {callback?.routeState(session,rejected)}
+        }
         runCatching {callback?.routeState(session,org.json.JSONObject().put("adaptive",state).toString())}
         if(state.optBoolean("running") && adaptivePoll==null && SystemClock.elapsedRealtime()<adaptivePollUntil) {
             val task=object:Runnable {
@@ -235,9 +238,9 @@ class EngineHostService : Service() {
                         AdaptiveHandoff.rejection(parsed)?.let {rejected->runCatching {callback?.routeState(session,rejected)}}
                         return@post
                     }
-                    val accepted=runCatching {runtime.adaptiveCommand(command)}.getOrDefault(false)
-                    if(accepted && start)adaptivePollUntil=SystemClock.elapsedRealtime()+31_000
-                    publishAdaptive(session,runtime)
+                    val accepted=runCatching {runtime.adaptiveCommand(command)}.getOrNull()
+                    if(accepted==true && start)adaptivePollUntil=SystemClock.elapsedRealtime()+31_000
+                    publishAdaptive(session,runtime,parsed.takeIf { accepted==false && start })
                     return@post
                 }
                 val mixed = frame?.opt("kind") == "mixed-static"

@@ -136,12 +136,14 @@ class LoginControllerTest {
         @Volatile var technicalTelemetry=false
         val activationReports=java.util.Collections.synchronizedList(mutableListOf<DeviceActivationReport>())
         @Volatile var engineTag="direct"
+        @Volatile var assignedEngineOverride:String?=null
         @Volatile var policyStatus=200
         @Volatile var dropPolicyResponse=false
         @Volatile var policyProblem="test_failure"
         @Volatile var policyDelay: Pair<CountDownLatch, CountDownLatch>? = null
         @Volatile var shortAccess=false
         @Volatile var dropRefresh=false
+        @Volatile var refuseRefreshTransport=false
         @Volatile var refreshStatus=200
         @Volatile var refreshDelay: Pair<CountDownLatch, CountDownLatch>? = null
         @Volatile var subject="synthetic-owner"
@@ -262,6 +264,7 @@ class LoginControllerTest {
                     check(release.await(10, TimeUnit.SECONDS))
                 }
                 if(refreshStatus!=200)return reply(refreshStatus)
+                if(refuseRefreshTransport)throw DeliveryException(DeliveryFailure.TRANSPORT)
                 val oldToken=headers.getValue("Authorization").removePrefix("DPoP ")
                 val receipt=refreshReceipts.getOrPut(text) {
                     val old=sessions.getValue(thumb);check(oldToken==old.refreshToken)
@@ -293,7 +296,7 @@ class LoginControllerTest {
                 if(!policyReady)return reply(202,"""{"code":"provisioning_pending"}""")
                 val session=sessions.getValue(thumb);check(headers.getValue("Authorization")=="DPoP "+session.accessToken)
                 val envelope=policies.getOrPut(thumb+foreignPolicyKey+policyRevision) {
-                    val engine=if(managedOverlayPolicy)managedEngine(thumb) else if(overlayPolicy)"""{"outbounds":[{"type":"netbird","tag":"overlay","management_url":"https://overlay.example.invalid"}],"route":{"final":"overlay"}}"""
+                    val engine=assignedEngineOverride ?: if(managedOverlayPolicy)managedEngine(thumb) else if(overlayPolicy)"""{"outbounds":[{"type":"netbird","tag":"overlay","management_url":"https://overlay.example.invalid"}],"route":{"final":"overlay"}}"""
                         else """{"outbounds":[{"type":"direct","tag":"$engineTag"}],"route":{"final":"$engineTag"}}"""
                     val issued=now()
                     val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(30_000L,policyLifetimeMs),issued+policyLifetimeMs,
@@ -944,6 +947,141 @@ class LoginControllerTest {
         assertFalse(f.controller.canRenewForConnect())
         assertNull(f.controller.requestPolicyConnect(7))
         assertFalse(f.controller.pollProvisioning(original.generation))
+    }
+
+    @Test fun signedImplicitDirectCandidateCannotReplaceTheLastGoodPolicy() = fixture { f ->
+        f.server.policyReady=true
+        f.controller.callback(f.begin());f.idle()
+        val ticket=f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+        val login=f.journal.snapshot()
+        val previous=checkNotNull(f.journal.readAssignment(login))
+        val previousEngine=f.controller.assignedRuntime.config(login)
+        assertEquals("committed",previous.journal.phase)
+        assertEquals(previous.journal.active,previous.journal.lastGood)
+
+        val mixed="""{"outbounds":[{"type":"direct","tag":"outside"},{"type":"http","tag":"proxy","server":"proxy.example.invalid","server_port":8080}]"""
+        f.server.policyRevision=2
+        f.server.assignedEngineOverride="$mixed}"
+        f.controller.retry(login.generation);f.idle()
+        val changed=f.journal.snapshot()
+        val staged=checkNotNull(f.journal.readAssignment(changed)).journal
+        assertEquals("prepared",staged.phase)
+        assertEquals(2L,staged.maxRevision)
+        assertNotNull(staged.candidate)
+        assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("candidateValidated"))
+        assertTrue(f.controller.status().getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+        assertTrue(f.controller.allowsConnect())
+        assertEquals(previous.journal.active,staged.active)
+        assertEquals(previous.journal.lastGood,staged.lastGood)
+        assertEquals(previousEngine,f.controller.assignedRuntime.config(changed))
+        assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(true)));f.idle()
+        assertEquals(staged,checkNotNull(f.journal.readAssignment(changed)).journal)
+
+        f.server.policyRevision=3
+        f.server.assignedEngineOverride="""$mixed,"route":{"final":"proxy"}}"""
+        f.controller.retry(login.generation);f.idle()
+        val accepted=f.controller.status().getJSONObject("assignedPolicy")
+        assertEquals(3L,accepted.getLong("revision"))
+        assertTrue(accepted.getBoolean("candidateValidated"))
+        assertTrue(accepted.getBoolean("runtimeAuthorized"))
+        assertEquals(previousEngine,f.controller.assignedRuntime.config(f.journal.snapshot()))
+    }
+
+    @Test fun interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment() {
+        val advance=AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->
+            f.server.policyReady=true
+            f.server.shortAccess=true
+            f.server.policyLifetimeMs=600_000
+            f.controller.callback(f.begin());f.idle()
+            val ticket=f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
+            assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+            val assigned=f.journal.snapshot()
+            assertTrue(f.controller.allowsConnect())
+            f.server.refuseRefreshTransport=true
+            f.controller.retry(assigned.generation);f.idle()
+            val interrupted=f.journal.snapshot()
+            assertEquals(LoginPhase.REFRESHING,interrupted.phase)
+            assertEquals(LoginPhase.POLICY_CACHED,interrupted.refreshReturnPhase)
+            val operation=checkNotNull(interrupted.operation)
+            val posts=f.server.refreshBodies.toList()
+            assertEquals(listOf(operation.body),posts)
+            assertEquals(0L,f.server.sessions.getValue(assigned.thumbprint).generation)
+            val enrolled=f.server.enrollBodies.size
+            val requests=f.server.paths.toList()
+            advance.set(181_000)
+            f.server.clockAdvanceMs=advance.get()
+            f.restart()
+            repeat(2) {
+                val status=f.controller.status()
+                assertEquals("NEEDS_REAUTH",status.getString("phase"))
+                assertEquals("REFRESH_REPLAY_EXPIRED",status.getString("reason"))
+                assertTrue(status.getBoolean("canReauthenticate"))
+                assertTrue(status.getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+                assertTrue(f.controller.allowsConnect())
+                assertFalse(f.controller.refreshAssignment(true))
+                assertFalse(f.controller.pollProvisioning(assigned.generation))
+                f.controller.retry(assigned.generation);f.idle()
+            }
+            assertEquals(interrupted,f.journal.snapshot())
+            assertEquals(requests,f.server.paths)
+            assertEquals(posts,f.server.refreshBodies)
+            assertEquals(0L,f.server.sessions.getValue(assigned.thumbprint).generation)
+            advance.set(601_000)
+            assertFalse(f.controller.allowsConnect())
+            assertFalse(f.controller.canRenewForConnect())
+            assertFalse(f.controller.status().getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+            assertEquals("REFRESH_REPLAY_EXPIRED",f.controller.status().getString("reason"))
+            assertEquals(requests,f.server.paths)
+            assertFalse(f.controller.startReauthentication(assigned.generation,assigned.revision))
+            assertTrue(f.controller.startReauthentication(interrupted.generation,interrupted.revision));f.idle()
+            val browser=f.journal.snapshot()
+            assertEquals(LoginPhase.BROWSER,browser.phase)
+            assertEquals(assigned.deviceId,browser.deviceId)
+            assertEquals(assigned.keyAlias,browser.keyAlias)
+            assertEquals(assigned.thumbprint,browser.thumbprint)
+            assertNull(browser.operation)
+            assertNull(browser.refreshReturnPhase)
+            assertEquals(enrolled,f.server.enrollBodies.size)
+            assertEquals(posts,f.server.refreshBodies)
+        }
+    }
+
+    @Test fun interruptedRefreshServerDenialCannotRestoreALiveSignedLeaseAfterRestart() {
+        for (statusCode in listOf(401,403)) {
+            val advance=AtomicLong()
+            fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->
+                f.server.policyReady=true
+                f.server.shortAccess=true
+                f.controller.callback(f.begin());f.idle()
+                val ticket=f.controller.assignmentTicket()
+                assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
+                assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+                val login=f.journal.snapshot()
+                f.server.dropRefresh=true
+                f.controller.retry(login.generation);f.idle()
+                assertTrue(f.controller.allowsConnect())
+                val interrupted=f.journal.snapshot()
+                f.server.dropRefresh=false
+                f.server.refreshStatus=statusCode
+                f.controller.retry(login.generation);f.idle()
+                val denied=f.journal.snapshot()
+                assertEquals(LoginPhase.NEEDS_REAUTH,denied.phase)
+                assertNull(denied.operation)
+                assertEquals(login.deviceId,denied.deviceId)
+                assertEquals(login.keyAlias,denied.keyAlias)
+                assertEquals(listOf(checkNotNull(interrupted.operation).body,interrupted.operation!!.body),f.server.refreshBodies)
+                assertEquals(if(statusCode==401)"REAUTHENTICATE" else "ACCESS_DENIED",f.controller.status().getString("reason"))
+                assertFalse(f.controller.allowsConnect())
+                advance.set(181_000)
+                f.restart()
+                assertFalse(f.controller.allowsConnect())
+                assertNotEquals("REFRESH_REPLAY_EXPIRED",f.controller.status().getString("reason"))
+            }
+        }
     }
 
     @Test fun cachedSessionRefreshDenialInvalidatesTheWaitingConnect() = expiredConnectFixture(shortAccess = true) { f, advance ->

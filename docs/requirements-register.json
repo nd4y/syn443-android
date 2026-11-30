@@ -1448,8 +1448,14 @@
     {
       "id": "BAD-08",
       "text": "История может переживать restart устройства/приложения с TTL, лимитом записей, LRU и decay. Начальный предел - 5000 записей/7 суток; старое evidence не считается текущим. Expiry использует monotonic time в процессе и безопасное восстановление времён после перезапуска/скачка часов.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/route-lifecycle.md#history-of-confirmed-failures",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteFailureHistoryTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt"
+      ],
+      "implementationScope": "Expanded same-UID diagnostics read a historical count of independently confirmed adaptive failures. The encrypted worker enforces the TTL and capacity on the same boot and restores witnessed samples on a later boot with an exact same-owner committed permit and a non-overlapping authenticated time interval.",
+      "remainingScope": "A general per-path repository and configurable decay remain open. The new source cases require exact-head hosted evidence and separate physical reboot verification. No ADB or telemetry export."
     },
     {
       "id": "BAD-09",
@@ -1473,10 +1479,13 @@
         "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt",
-        "tools/test_syn443ctl.py"
+        "tools/test_syn443ctl.py",
+        "app/src/main/kotlin/io/syn443/android/admin/AdminAdvisoryReset.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminAdvisoryResetUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/RouteAdvisoryResetTest.kt"
       ],
-      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields.",
-      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe and local assessment reset, and hosted verification of the consented cooldown read."
+      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields. A separately confirmed online administrator action resets advisory stability for one currently routed local path under the exact committed policy and bound session.",
+      "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe, and live-device acceptance of the administrator reset against a compatible Control Plane."
     },
     {
       "id": "RLP-01",
@@ -1504,8 +1513,15 @@
     {
       "id": "RLP-04",
       "text": "Локальные инварианты безопасности и ресурсные hard limits не отключаются policy: TLS, запрет недопустимого direct, права, остановка/cancel, единственность control loop, максимальные очереди и защитный rollback. Сбой policy не должен выключать watchdog или стирать last-known-good.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/EngineConfig.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSnapshotTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
+        "tools/check_test_evidence.py"
+      ],
+      "implementationScope": "Assigned mixed route configurations that put direct first require an explicit typed default outbound. A rejected candidate leaves the prior independently verified active policy and last-known-good reference intact.",
+      "remainingScope": "Verify all hard limits across every policy and native engine boundary, watchdog rollback and physical lifecycle paths."
     },
     {
       "id": "RLP-05",
@@ -2770,8 +2786,15 @@
     {
       "id": "NFR-02",
       "text": "Измеряемые цели: known-config start p95<=10секунд, known-good handover p95<=15секунд, emergency overlay p95<=30секунд. Старт часов, eligibility и denominator определены ENG-07 и сценарием до теста. Cold discovery не получает универсальный deadline30секунд: отчёт включает time-to-first-usable, graph coverage, search incomplete, стоимость и достижение limit. Этот отдельный класс нельзя использовать для исключения неудачных обычных handover.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "tools/known_start_slo.py",
+        "tools/hosted_netbird_emergency_slo.py",
+        "native/netbird-hosted/overlay_wire_test.go",
+        "docs/TESTING.md"
+      ],
+      "implementationScope": "Android emulator known-config startup has a mandatory target. The isolated Linux VLESS emergency fixture records one predeclared attempt and compares measured timing with 30 seconds while establishing its baseline.",
+      "remainingScope": "Verify distinct handover and cold-discovery outcomes, hardware performance and Android emergency-overlay SLO with eligible sample sizes."
     },
     {
       "id": "NFR-03",
@@ -3035,10 +3058,11 @@
         "tools/run_vpn_process_faults.py",
         "tools/recovery_slo.py",
         "tools/test_recovery_slo.py",
+        "tools/hosted_netbird_emergency_slo.py",
         "docs/route-lifecycle.md#measuring-proxy-recovery-in-actions"
       ],
-      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95.",
-      "remainingScope": "Measure known-config start, physical Wi-Fi handover, cold discovery and emergency overlay under their separate eligibility rules and deadlines."
+      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95. The isolated Linux fixture separately reports one predeclared emergency VLESS attempt with a closed clock interval and retains failure or timeout.",
+      "remainingScope": "Measure physical Wi-Fi handover, cold discovery and Android emergency overlay under their separate eligibility rules and deadlines."
     },
     {
       "id": "ENG-08",
@@ -3142,8 +3166,15 @@
     {
       "id": "AC14",
       "specRow": " NetBird direct, недоступное P2P, restricted/VLESS | P2P сначала, relay только по условиям fallback, identity сохранена, фактический путь виден |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "native/check_hosted_netbird_direct.sh",
+        "native/netbird-hosted/overlay_direct_test.go",
+        "native/netbird-hosted/overlay_wire_test.go",
+        "docs/TESTING.md"
+      ],
+      "implementationScope": "Hosted native run 46430609453 verified initial direct P2P and delivery over the authenticated local relay after controlled direct link loss while preserving management, live processes and overlay identity. Its isolated emergency VLESS fixture verified the selected upstream and no hidden direct fallback after the local VLESS entrance closed.",
+      "remainingScope": "The same-peer return to P2P phase with the shortened fixture monitor interval requires new hosted evidence. Real Cloud provisioning, default-interval recovery timing, and physical Android Wi-Fi and restricted LTE acceptance remain open."
     },
     {
       "id": "AC15",

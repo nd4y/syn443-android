@@ -157,6 +157,13 @@ class AdaptiveAdmissionCoordinatorTest {
             controller.rejectAdmission(rejection, now)
         }
         fun view() = RouteSnapshot.readAt(true, true, scope, admission.now)
+        fun manualTicket() = RouteSnapshot.view(JSONObject().put("desiredOn",true).put("engineActive",true)
+            .put("generation",scope.intent).put("networkEpoch",scope.network).put("configRevision",scope.config),
+            includeManual=true).optJSONObject("adaptiveManual")?.getString("ticket")
+        fun cancelManual(ticket:String,now:Long):Boolean {
+            admission.now=now
+            return controller.cancelManual(scope,ticket,now,dispatch)
+        }
         override fun close() { RouteSnapshot.owner(null); RouteSnapshot.configure(null, "") }
     }
 
@@ -164,6 +171,27 @@ class AdaptiveAdmissionCoordinatorTest {
         ManagedAdaptiveRoutesFairnessTest().config(choices = choices, groupCount = groups, publicExit = publicExit)
     private fun binding(raw: String, revision: Long, until: Long) =
         AdaptivePolicyBinding(revision, Policy.hash(raw), Policy.hash("synthetic-admission-authority"), until, 1)
+
+    @Test fun manualCancellationRevokesOnlyItsDelayedAdmissionWithoutRefundingIt() {
+        Harness(config()).use { h ->
+            h.ready(1_000)
+            h.selected(h.begin(1_000),1_200)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val ticket=checkNotNull(h.manualTicket())
+            h.tick(7_000)
+            assertTrue(h.admission.hasPending)
+            assertEquals(listOf(1_000L to false,7_000L to true),h.admission.reservations)
+            val commandsBefore=h.commands.toList()
+            assertTrue(h.cancelManual(ticket,7_100))
+            assertNull(h.manualTicket())
+            assertTrue(h.admission.hasPending)
+            assertNull(h.complete(7_200))
+            assertEquals(commandsBefore,h.commands)
+            assertEquals(1,h.starts.size)
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertFalse(h.admission.canStart(12_999,true))
+        }
+    }
 
     @Test fun asyncGrantNeedsMatchingNativeSelectionBeforeReadiness() {
         Harness(config()).use { h ->
@@ -222,6 +250,10 @@ class AdaptiveAdmissionCoordinatorTest {
                 assertNull(AdaptiveHandoff.parseRejection(invalid))
             }
             assertNull(AdaptiveHandoff.rejection(JSONObject(probe.toString()).put("command", "commit")))
+            assertEquals(rejectionWire,AdaptiveHandoff.nativeRefusal(probe,h.status()))
+            assertNull(AdaptiveHandoff.nativeRefusal(probe,h.status().put("running",true)))
+            assertNull(AdaptiveHandoff.nativeRefusal(probe,h.result(probe,"verified")))
+            assertNull(AdaptiveHandoff.nativeRefusal(probe,h.status().put("nativeEpoch",h.epoch+1)))
             val commit = h.verified(probe, 1_600)
             assertEquals("commit", commit.getString("command"))
             assertFalse(h.view().getBoolean("requiredReady"))

@@ -157,6 +157,14 @@ internal object LocalDiagnosticJournal {
             EventDetail.Engine(signal), level))
     }
 
+    /** This controller-only event is local archive evidence, outside telemetry window collection. */
+    fun registeredRefresh(context: Context, base: File, detail: EventDetail.DeviceSessionRefresh) {
+        if (Application.getProcessName() != context.packageName + ":controller") return
+        val level = if (detail.outcome == EventDetail.DeviceSessionRefresh.Outcome.COMMITTED) EventLevel.INFO else EventLevel.WARN
+        owner(context.applicationContext, base).offer(PendingJournalEvent(System.currentTimeMillis(),
+            SystemClock.elapsedRealtime(), EventGenerations(0, 0), detail, level))
+    }
+
     private fun observe(context: Context, base: File, event: PendingJournalEvent) {
         DiagnosticWindowCounters.live.observe(event)
         owner(context.applicationContext, base).offer(event)

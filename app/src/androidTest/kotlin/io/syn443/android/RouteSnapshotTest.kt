@@ -323,6 +323,28 @@ class RouteSnapshotTest {
             }.message)
         }
     }
+    @Test fun assignedMixedDirectFirstRequiresAnExplicitTypedDefaultRoute() {
+        val direct="""{"type":"direct","tag":"outside"}"""
+        val proxy="""{"type":"http","tag":"123","server":"proxy.example.invalid","server_port":8080}"""
+        val mixed="""{"outbounds":[$direct,$proxy]"""
+        val directOnly="""{"outbounds":[$direct]}"""
+        val proxyFirst="""{"outbounds":[$proxy,$direct]}"""
+        assertEquals("explicit_route_final_required", assertThrows(IllegalArgumentException::class.java) {
+            EngineConfig.validateAssigned("$mixed}")
+        }.message)
+        for(route in listOf(""","route":{}""", ""","route":{"final":""}""", ""","route":{"final":null}""",
+            ""","route":{"final":123}""", ""","route":{"final":"123","Final":""}""")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                EngineConfig.validateAssigned("$mixed$route}")
+            }
+        }
+        EngineConfig.validateAssigned("""$mixed,"route":{"final":"123"}}""")
+        EngineConfig.validateAssigned("""$mixed,"route":{"final":"outside"}}""")
+        EngineConfig.validateAssigned(directOnly)
+        EngineConfig.validateAssigned(proxyFirst)
+        EngineConfig.validate("$mixed}")
+        EngineConfig.validate("""$mixed,"route":{"final":""}}""")
+    }
     @Test fun assignedActivationWaitsForCandidateRoutesAndIgnoresOptionalFailure() {
         val candidate=scope.copy(config="assigned-${java.util.UUID.randomUUID()}")
         RouteSnapshot.configure(config,candidate.config);RouteSnapshot.owner(candidate)

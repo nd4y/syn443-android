@@ -176,6 +176,58 @@ class BoundedHttpTest {
             worker.shutdownNow()
         }
     }
+    @Test fun enrollmentRefreshDispatchDeadlineStopsBeforeAuthorizationHeadersReachTlsPeer() {
+        assertRefreshDispatchFailureBeforeWire(DeliveryException(DeliveryFailure.DEADLINE))
+        assertRefreshDispatchFailureBeforeWire(AuthException(AuthFailure.SESSION_EXPIRED))
+    }
+
+    @Test fun dispatchScopeRechecksCancellationAfterTheAdmissionCallback() {
+        lateinit var scope:BoundedHttp.Scope
+        var checks=0
+        scope=BoundedHttp.Scope {
+            checks++
+            scope.cancel()
+        }
+        val failure=assertThrows(DeliveryException::class.java) {scope.checkDispatch()}
+        assertEquals(DeliveryFailure.CANCELLED,failure.reason)
+        assertEquals(1,checks)
+    }
+
+    private fun assertRefreshDispatchFailureBeforeWire(dispatchFailure: Exception) {
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val server = serverContext.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket
+        val worker = Executors.newSingleThreadExecutor()
+        val checks = AtomicInteger()
+        try {
+            val received = worker.submit<Int> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    (socket as javax.net.ssl.SSLSocket).startHandshake()
+                    try { socket.inputStream.read() }
+                    catch (_: java.io.EOFException) { -1 }
+                    catch (_: SSLException) { -1 }
+                }
+            }
+            BoundedHttp().use { http ->
+                val scope = BoundedHttp.Scope {
+                    checks.incrementAndGet()
+                    throw dispatchFailure
+                }
+                val failure = assertThrows(Exception::class.java) {
+                    http.exchange("POST", "https://localhost:${server.localPort}/v1/device/session/refresh",
+                        headers = mapOf("Authorization" to "DPoP fixture"), body = byteArrayOf(42),
+                        factory = trusted, scope = scope, timeoutMs = 4_000)
+                }
+                assertSame(dispatchFailure, failure)
+            }
+            assertEquals(1, checks.get())
+            assertEquals(-1, received.get(4, TimeUnit.SECONDS).toInt())
+        } finally {
+            server.close()
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun capturedRouteHasNoDefaultDnsFallbackAndBoundedAttempts() {
         BoundedHttp().use {http->
             var resolved=0;val sockets=arrayListOf<Socket>()

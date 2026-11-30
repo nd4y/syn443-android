@@ -361,6 +361,74 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             result
         }finally {body.fill(0)}
     }
+    /** Obtains one online receipt from the verified administrative service for a confirmed local reset. */
+    fun authorizeRouteAdvisoryReset(
+        action: RouteAdvisoryResetRequest,
+        current: AdminSession,
+        scope: IdentityScope,
+    ): RouteAdvisoryResetAuthorization = checked {
+        checkAdvisoryResetOwner(action, current)
+        controlAccess(current)
+        val guard = checkNotNull(admission)
+        val body = action.bytes()
+        val limit = RouteAdvisoryResetAuthorization.MAX_BYTES
+        try {
+            require(body.size in 1..limit)
+            val trusted = guard.priorTime()?.let { floor(current.time, it) } ?: current.time
+            val started = start()
+            val url = identity.metadata.apiOrigin + AdminControl.PATH
+            val proof = scope.request {
+                checkAdvisoryResetOwner(action, current)
+                controlAccess(current)
+                if (!action.dispatch()) throw AdminException(AdminFailure.CANCELLED)
+                Identity.proof(key.publicKey, key::sign, "POST", url, trusted.proofSecond(started.boot, started.elapsed),
+                    token = current.accessToken, body = body, maxBody = limit)
+            }
+            val reply = scope.request {
+                checkAdvisoryResetOwner(action, current)
+                controlAccess(current)
+                val now = elapsed()
+                require(boot() == started.boot && now - started.elapsed in 0L..20_000L)
+                exchange.request("POST", url, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                    "Authorization" to "DPoP ${current.accessToken}", "DPoP" to proof), body.copyOf(), it, limit)
+                    .also {
+                        checkAdvisoryResetOwner(action, current)
+                        controlAccess(current)
+                    }
+            }
+            require(reply.body.size <= limit && reply.headers.keys.none { it.equals("dpop-nonce", true) })
+            if (reply.status != 200) throw AdminException(when (reply.status) {
+                401 -> AdminFailure.REAUTHENTICATE
+                403 -> forbidden(reply)
+                409 -> AdminFailure.CONFLICT
+                429 -> AdminFailure.LIMITED
+                in 500..599 -> AdminFailure.TRANSPORT
+                else -> AdminFailure.INVALID_REPLY
+            })
+            val observedTime = observed(reply, started, trusted)
+            scope.request {
+                checkAdvisoryResetOwner(action, current)
+                controlAccess(current, observedTime)
+                require(reply.body.isNotEmpty() &&
+                    reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
+                val result = RouteAdvisoryResetAuthorization.verify(
+                    action, Identity.hash(body), Policy.utf8(reply.body), observedTime, boot(), elapsed(),
+                )
+                val accepted = guard.record(observedTime)
+                checkAdvisoryResetOwner(action, current)
+                controlAccess(current, accepted, admit = false)
+                require(result.current(boot(), elapsed()))
+                result
+            }
+        } finally {
+            body.fill(0)
+        }
+    }
+
+    private fun checkAdvisoryResetOwner(action: RouteAdvisoryResetRequest, current: AdminSession) {
+        if (!action.current(current, boot(), elapsed())) throw AdminException(AdminFailure.CANCELLED)
+    }
+
     /** Read-only eligibility for a NEW mutation only. No cached feature grant,
      * session/MFA renewal or reinterpretation of a retained operation. */
     fun configurationRequestVersion(current:AdminSession,scope:IdentityScope):Int=checked {

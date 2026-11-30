@@ -57,6 +57,7 @@ class TunnelService : VpnService() {
     private val checks = Executors.newSingleThreadExecutor()
     private val policyWorker = Executors.newSingleThreadExecutor()
     private lateinit var policies: RuntimePolicies
+    private lateinit var routeFailureReporter: (AssignedPolicyRuntime.Ticket, String, Long) -> Unit
     private var stopPolicyObservation:(()->Unit)?=null
     private var policyJob: PolicyChecks? = null
     private var policyFetchRunning = false
@@ -294,7 +295,7 @@ class TunnelService : VpnService() {
             val tag=RouteSnapshot.resolveManualCheck(scope,only,stamp) ?: return
             adaptiveRoutes?.let { routes ->
                 // The ordinary heartbeat handles this group under the same fairness and energy budget.
-                if (!routes.requestGroupCheck(scope,tag) && RouteSnapshot.isMixedRoute(scope, only)) mixedManual = scope to only
+                if (!routes.requestGroupCheck(scope,tag,manual=manual) && RouteSnapshot.isMixedRoute(scope, only)) mixedManual = scope to only
                 adaptiveTick()
                 return
             }
@@ -324,8 +325,60 @@ class TunnelService : VpnService() {
                 runCatching { host?.cancelNetBirdDiagnostic(session, jobId) }
         }
     }
+    internal fun cancelManualAdaptiveCheck(generation:Long,ticket:String):Boolean {
+        if(!ownsReadyEngine(generation) || !RouteSnapshot.canCancelAdaptiveManual(generation,ticket))return false
+        val session=token ?: return false
+        return handler.post {
+            if(ownsReadyEngine(generation) && session==token && Recovery.current(store.checkpoint(),generation))
+                routeScope()?.let { scope ->
+                    adaptiveRoutes?.cancelManual(scope,ticket,SystemClock.elapsedRealtime()) { command ->
+                        runCatching {host?.checkRoutes(session,command)}
+                    }
+                }
+        }
+    }
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
+
+    /** Explicit preview only, under the live intent and committed assignment. */
+    internal fun advisoryTargets(result: (List<RouteAdvisoryTarget>) -> Unit): Boolean = handler.post {
+        var targets = emptyList<RouteAdvisoryTarget>()
+        withAdvisoryAssignment { routes, scope, assignment, now ->
+            targets = routes.advisoryCandidates(scope, assignment.revision, now).map { RouteAdvisoryTarget(it, assignment) }
+        }
+        result(targets)
+    }
+
+    /** Rechecks the exact owner immediately before consuming authorization and resetting one advisory score. */
+    internal fun applyAdvisoryReset(
+        target: RouteAdvisoryTarget,
+        authorize: (() -> Boolean) -> Boolean,
+        result: (Boolean) -> Unit,
+    ): Boolean = handler.post {
+        var applied = false
+        withAdvisoryAssignment { routes, scope, assignment, now ->
+            if (scope == target.route.scope && target.matches(assignment)) {
+                applied = routes.resetAdvisory(target.route, now, authorize)
+            }
+        }
+        result(applied)
+    }
+
+    private fun withAdvisoryAssignment(
+        action: (ManagedAdaptiveRoutes, RouteScope, AdvisoryAssignment, Long) -> Unit,
+    ) {
+        if (!ownsReadyEngine(boundGeneration) || network == null || pendingReadyNetwork != null) return
+        val routes = adaptiveRoutes ?: return
+        val login = LoginController.get(this)
+        store.effectCurrent(boundGeneration) {
+            login.assignedRead { intent ->
+                val assignment = login.assignedRuntime.advisoryAssignment(intent, runningConfigHash) ?: return@assignedRead
+                val session = token ?: return@assignedRead
+                val scope = RouteScope(boundGeneration, epoch, assignment.activation, session, runningConfigHash)
+                action(routes, scope, assignment, SystemClock.elapsedRealtime())
+            }
+        }
+    }
 
     internal fun routeCooldownRows(generation: Long, networkEpoch: Long): org.json.JSONArray? {
         if (!ownsReadyEngine(generation) || epoch != networkEpoch) return null
@@ -436,7 +489,9 @@ class TunnelService : VpnService() {
         foreground = true
         store = StateStore.get(this)
         policies = RuntimePolicies(this)
-        stopPolicyObservation=LoginController.get(this).observePolicy {
+        val login = LoginController.get(this)
+        routeFailureReporter = login::recordConfirmedRouteFailure
+        stopPolicyObservation=login.observePolicy {
             handler.post {if(!destroyed) {handler.removeCallbacks(tick);handler.post(tick)}}
         }
         runCatching { policies.recover() }
@@ -1000,6 +1055,8 @@ class TunnelService : VpnService() {
                     routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
                     routes.report(adaptive, SystemClock.elapsedRealtime(), { command ->
                         runCatching { host?.checkRoutes(session, command) }
+                    }, onConfirmedFailure = { sampledAt ->
+                        state.ticket?.let { routeFailureReporter(it, scope.config, sampledAt) }
                     }) { revision, selectedMode ->
                         // A diagnostic write cannot change the acknowledged native selection.
                         runCatching { store.adaptiveReselected(scope.intent, scope.network, revision, selectedMode) }

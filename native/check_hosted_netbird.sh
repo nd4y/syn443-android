@@ -57,49 +57,7 @@ go tool test2json -t -p io.syn443/netbird-hosted \
 
 # Do not publish raw test output. The cases have a closed set of names and
 # outcomes. The runner discards the database, logs, keys and certificate.
-python3 - "$temporary/runner-local.jsonl" "$status" <<'PY'
-import json
-import sys
-from collections import Counter
-
-root = "TestHostedNetBirdEmergencyRelay"
-cases = (
-    root + "/first_overlay_endpoint",
-    root + "/second_overlay_endpoint",
-    root + "/closed_vless_no_direct_fallback",
-    root,
-)
-results = Counter()
-reasons = {
-    "local management did not return a server key over TLS",
-    "second SDK peer did not publish both userspace listeners",
-    "management, signal and the same relayed SDK peer were not observed",
-    "successful endpoint probes lack corroborating relay and VLESS ingress evidence",
-}
-observed = set()
-with open(sys.argv[1], encoding="utf-8") as stream:
-    for line in stream:
-        try:
-            record = json.loads(line)
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(record, dict):
-            continue
-        case, action = record.get("Test"), record.get("Action")
-        if case in cases and action in ("pass", "fail", "skip"):
-            results[case, action] += 1
-        output = record.get("Output", "")
-        for reason in reasons:
-            if isinstance(output, str) and reason in output:
-                observed.add(reason)
-
-for case in cases:
-    print(case, "PASS" if results[case, "pass"] == 1 else "FAILED OR NOT REACHED")
-for reason in sorted(observed):
-    print(reason)
-if sys.argv[2] != "0" or results != Counter({(case, "pass"): 1 for case in cases}):
-    sys.exit("Hosted NetBird emergency relay proof failed")
-PY
+python3 "$root/tools/hosted_netbird_emergency_slo.py" --consume "$temporary/runner-local.jsonl" "$status"
 
 if [[ "${SYN443_HOSTED_NETBIRD_DIRECT_TEST:-0}" == 1 ]]; then
     bash "$root/native/check_hosted_netbird_direct.sh" "$image"

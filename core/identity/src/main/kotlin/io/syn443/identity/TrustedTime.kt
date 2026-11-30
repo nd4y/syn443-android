@@ -6,6 +6,8 @@ import java.time.format.DateTimeFormatter
 
 data class TimeWindow(val lowerMs:Long,val upperMs:Long)
 
+internal const val ENROLLMENT_REFRESH_PROOF_BUDGET_MS = 20_000L
+
 /** Trusted HTTPS Date plus measured RTT/second precision; wall-clock changes grant no time. */
 @Serializable data class TrustedTime(val boot:Int,val elapsedMs:Long,val lowerMs:Long,val upperMs:Long) {
     init {require(boot>=0 && elapsedMs>=0 && lowerMs>0 && upperMs>=lowerMs && upperMs-lowerMs<=51_000)}
@@ -22,6 +24,17 @@ data class TimeWindow(val lowerMs:Long,val upperMs:Long)
     fun proofSecond(currentBoot:Int,elapsed:Long):Long {
         val w=window(currentBoot,elapsed);require(w.upperMs-w.lowerMs<=50_000)
         return (w.lowerMs+(w.upperMs-w.lowerMs)/2)/1000
+    }
+    internal fun enrollmentRefreshProofSecond(currentBoot: Int, elapsed: Long): Long {
+        val signing = window(currentBoot, elapsed)
+        require(signing.upperMs - signing.lowerMs <= 50_000)
+        val earliest = signing.lowerMs / 1000
+        val latest = window(currentBoot, Math.addExact(elapsed, ENROLLMENT_REFRESH_PROOF_BUDGET_MS)).upperMs / 1000
+        // The deployed verifier uses Unix seconds and accepts [-60,+10].
+        // Prefer no forward skew, spending at most ten seconds if transport needs it.
+        val second = maxOf(earliest, latest - 60)
+        require(second <= earliest + 10)
+        return second
     }
     companion object {
         fun observe(date:String,boot:Int,started:Long,ended:Long,floor:TrustedTime?=null):TrustedTime {

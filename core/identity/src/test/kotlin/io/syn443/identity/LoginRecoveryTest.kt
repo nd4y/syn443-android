@@ -14,6 +14,39 @@ import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 class LoginRecoveryTest {
+    @Test fun legacyInterruptedRefreshExpiresOnlyInItsBootAndClearsAtomicallyOnExplicitLogin() {
+        val f=Flow()
+        val assigned=f.cached()
+        val interrupted=LoginRecovery.beginRefresh(assigned,f.generation,2,2_000)
+        val reserved=LoginRecovery.decode(LoginRecovery.encode(interrupted))
+        assertEquals(interrupted,reserved)
+        assertFalse(LoginRecovery.refreshReplayExpired(reserved,2,181_999))
+        assertEquals(LoginResume.RETRY_REFRESH,LoginRecovery.resume(reserved,true,true,2,181_999))
+        assertTrue(LoginRecovery.refreshReplayExpired(reserved,2,182_000))
+        assertEquals(LoginResume.REAUTHENTICATE,LoginRecovery.resume(reserved,true,true,2,182_000))
+        assertFalse(LoginRecovery.refreshReplayExpired(reserved,3,182_000))
+        assertFalse(LoginRecovery.refreshReplayExpired(reserved,2,1_999))
+        assertFalse(LoginRecovery.canReauthenticate(reserved,3,182_000))
+        assertFalse(LoginRecovery.canReauthenticate(reserved,2,1_999))
+        invalid {LoginRecovery.beginReauthentication(reserved,f.generation,2,181_999)}
+        invalid {LoginRecovery.beginReauthentication(reserved,f.generation-1,2,182_000)}
+        val browser=LoginRecovery.beginReauthentication(reserved,f.generation,2,182_000)
+        assertEquals(LoginPhase.BROWSER,browser.phase)
+        assertEquals(reserved.deviceId,browser.deviceId)
+        assertEquals(reserved.keyAlias,browser.keyAlias)
+        assertEquals(reserved.thumbprint,browser.thumbprint)
+        assertEquals(reserved.policyHash,browser.policyHash)
+        assertEquals(reserved.revision+1,browser.reauthRevision)
+        assertNull(browser.operation)
+        assertNull(browser.refreshReturnPhase)
+        assertEquals(-1,browser.operationBoot)
+        assertEquals(-1L,browser.operationElapsedMs)
+        val denied=LoginRecovery.needsReauthentication(reserved,f.generation)
+        assertFalse(LoginRecovery.refreshReplayExpired(denied,2,582_000))
+        assertNull(denied.operation)
+        assertFalse(LoginRecovery.refreshReplayExpired(LoginRecovery.cancel(reserved,f.generation),2,582_000))
+    }
+
     @Test fun recordedCapabilitiesPreserveActivationGenerationSessionAndOverlayClaims() {
         val f=Flow();val s=LoginRecovery.claimOverlay(f.cached(),f.generation,"managed-netbird/"+h())
         val hash=h();val next=LoginRecovery.capabilitiesRecorded(s,f.generation,hash)

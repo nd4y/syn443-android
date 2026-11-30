@@ -73,9 +73,23 @@ jobs:
           cmdline-tools-version: '15859902'
           packages: 'platform-tools ndk;27.3.13750724'
       - run: SYN443_RACE=1 GOMEMLIMIT=3GiB ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724" bash native/build_engine.sh
-      - name: Test real NetBird emergency relay through a local VLESS entry
+      - name: Test NetBird direct recovery and emergency relay through local VLESS
         timeout-minutes: 10
         run: SYN443_HOSTED_NETBIRD_DIRECT_TEST=1 bash native/check_hosted_netbird.sh
+      - name: Preserve the planned Linux VLESS emergency timing sample
+        id: netbird-emergency-slo
+        if: always()
+        run: |
+          python3 tools/hosted_netbird_emergency_slo.py --ensure-report
+          python3 tools/check_public_data.py public-evidence/netbird-emergency
+          bash tools/scan_secrets.sh public-evidence/netbird-emergency
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.netbird-emergency-slo.outcome == 'success'
+        with:
+          name: hosted-linux-netbird-emergency-timing
+          path: public-evidence/netbird-emergency/emergency-slo.json
+          if-no-files-found: error
+          retention-days: 14
       - run: python3 tools/check_native.py native/build/engine.aar
       - run: python3 tools/check_public_data.py native/build/engine.aar
       - run: bash tools/scan_secrets.sh native/build/engine.aar
@@ -345,7 +359,8 @@ jobs:
     # Cold API37 image/tool preparation consumed 20+ minutes on a measured run.
     # Runtime activation/probe/restart deadlines remain unchanged.
     # Includes the unshortened first 15-minute WorkManager interval.
-    timeout-minutes: 80
+    # API 37 can finish the full suite near 80 minutes. Allow time for the remaining evidence checks, uploads and cleanup.
+    timeout-minutes: ${{ matrix.api == '37.0' && 90 || 80 }}
     strategy:
       fail-fast: false
       matrix:
