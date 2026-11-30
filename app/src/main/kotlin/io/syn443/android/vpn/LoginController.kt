@@ -120,6 +120,142 @@ class LoginController private constructor(private val context:android.app.Applic
     private val deviceSourceScope=java.util.concurrent.atomic.AtomicReference<IdentityScope?>()
     private data class ChatTicket(val id:String,val generation:Long,val expires:Long,var state:String="pending",var body:String="",var reason:String="")
     private var chatTicket:ChatTicket?=null
+    private class DiagnosticRequest(val id:String,val login:LoginIntent,val boot:Int,val readUntil:Long) {
+        var transport:IdentityScope?=null
+        var permit:AssignmentPermit?=null
+        var reply:DiagnosticWindowReply?=null
+        var authorizedUntil=0L
+        var state="pending"
+        var deadline=readUntil
+        var recipient=""
+    }
+    private var diagnosticRequest:DiagnosticRequest?=null
+
+    private fun diagnosticUnlocked():Boolean =
+        LifecycleAccess.unlocked(context) &&
+            context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked==false
+
+    private fun diagnosticPolicy(login:LoginIntent):Pair<io.syn443.policy.Verified,AssignmentPermit> {
+        val view=assignedRuntime.read(login)
+        val permit=checkNotNull(view.permit)
+        val verified=permit.authorized(login,view.state,boot(),elapsed())
+        require(verified.envelope==view.state.journal.active && verified.payload.operation=="configure")
+        return verified to permit
+    }
+
+    internal fun startDiagnosticWindow(id:String):Boolean {
+        require(id.matches(Regex("[0-9a-f]{32}")))
+        lateinit var request:DiagnosticRequest
+        return submitIfIdle(quiet=true,admit={
+            val login=journal.snapshot()
+            if(!diagnosticUnlocked() || login.phase!=LoginPhase.POLICY_CACHED || diagnosticRequest!=null)false
+            else {
+                request=DiagnosticRequest(id,login,boot(),Math.addExact(elapsed(),45_000))
+                true
+            }
+        },onAdmission={diagnosticRequest=request}) {
+            try {
+                val login=request.login
+                current(login)
+                val (policy,permit)=diagnosticPolicy(login)
+                val data=payload(login)
+                val session=checkNotNull(data.session)
+                val authorizedUntil=minOf(session.session.accessUntilMs,policy.payload.offlineUntilMs)
+                val network=PhysicalIdentityRoute.capture(context,wifiOnly=true)
+                val route=object:HttpRoute {
+                    override fun resolve(host:String)=network.resolve(host)
+                    override fun bind(socket:java.net.Socket)=network.bind(socket)
+                    override fun check() {
+                        synchronized(commands) {
+                            current(login)
+                            require(diagnosticRequest===request && request.state=="pending" &&
+                                elapsed()<request.readUntil && boot()==request.boot && diagnosticUnlocked())
+                            require(diagnosticPolicy(login).second===permit)
+                        }
+                        network.check()
+                    }
+                }
+                withProtocol(login,data.bootstrap,route) {protocol,scope->
+                    synchronized(commands) {
+                        require(diagnosticRequest===request)
+                        request.transport=scope
+                    }
+                    route.check()
+                    val offer=protocol.diagnosticWindow(session,policy,scope)
+                    route.check()
+                    val now=elapsed()
+                    val deadline=offer?.let {
+                        val bound=it.time.window(request.boot,now)
+                        require(it.window.current(bound.lowerMs,bound.upperMs))
+                        minOf(permit.deadlineElapsed,Math.addExact(now,minOf(it.window.expiresAtMs,authorizedUntil)-bound.upperMs))
+                    } ?: now
+                    synchronized(commands) {
+                        current(login)
+                        if(diagnosticRequest===request) {
+                            require(diagnosticPolicy(login).second===permit && elapsed()<request.readUntil)
+                            request.permit=permit
+                            request.reply=offer
+                            request.authorizedUntil=authorizedUntil
+                            request.deadline=deadline
+                            request.recipient=data.bootstrap.apiOrigin
+                            request.state=if(offer!=null && deadline>elapsed())"offer" else "unavailable"
+                            request.transport=null
+                        }
+                    }
+                }
+            } catch(_:Exception) {
+                synchronized(commands) {
+                    if(diagnosticRequest===request) {
+                        request.state="unavailable"
+                        request.transport=null
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun diagnosticWindow(id:String,accept:Boolean=false):JSONObject=synchronized(commands) {
+        require(id.matches(Regex("[0-9a-f]{32}")))
+        val request=diagnosticRequest?.takeIf {it.id==id}
+        val now=elapsed()
+        if(request==null || !diagnosticUnlocked() || boot()!=request.boot || !journal.isCurrent(request.login)) {
+            if(request!=null)revokeDiagnosticWindow(id)
+            return@synchronized JSONObject().put("state","unavailable")
+        }
+        if(request.state=="pending" && now>=request.readUntil ||
+            request.state in setOf("offer","accepted") && now>=request.deadline) {
+            revokeDiagnosticWindow(id)
+            return@synchronized JSONObject().put("state","unavailable")
+        }
+        if(request.state in setOf("offer","accepted")) {
+            val current=runCatching {
+                val offer=checkNotNull(request.reply)
+                val time=offer.time.window(request.boot,now)
+                diagnosticPolicy(request.login).second===request.permit && time.upperMs<request.authorizedUntil &&
+                    offer.window.current(time.lowerMs,time.upperMs)
+            }.getOrDefault(false)
+            if(!current) {
+                revokeDiagnosticWindow(id)
+                return@synchronized JSONObject().put("state","unavailable")
+            }
+        }
+        if(accept && request.state=="offer")request.state="accepted"
+        JSONObject().put("state",request.state).apply {
+            if(request.state in setOf("offer","accepted")) {
+                put("remainingMs",request.deadline-now)
+                put("recipient",request.recipient)
+            }
+        }
+    }
+
+    internal fun revokeDiagnosticWindow(id:String) {
+        val scope=synchronized(commands) {
+            if(diagnosticRequest?.id!=id)return
+            diagnosticRequest?.transport.also {diagnosticRequest=null}
+        }
+        scope?.cancel()
+    }
+
     /** Private UI mailbox: at most one bounded operation; no content enters public status. */
     fun chatStart(id:String,generation:Long,action:String,body:String):Boolean {
         require(id.matches(Regex("[0-9a-f]{32}")) && action.length<=32 && body.toByteArray(Charsets.UTF_8).size<=360_448)
