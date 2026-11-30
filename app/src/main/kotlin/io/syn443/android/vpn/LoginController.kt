@@ -1854,9 +1854,12 @@ class LoginController private constructor(private val context:android.app.Applic
             // must still verify the old refresh credential and return a rotated session.
             if(reanchor)session=session.copy(time=protocol.discover(scope).time)
             val operation=checkNotNull(s.operation)
+            val refreshEpoch=workerEpoch
+            val refreshFence=journal.captureDiagnosticFence(s)
             val reply=try {
                 protocol.refresh(operation,session,scope) {
-                    current(s)
+                    if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==s.generation ||
+                        !journal.ownsDiagnosticFence(refreshFence))throw AuthException(AuthFailure.CANCELLED)
                     requireRefreshReplay(s)
                 }
             } catch(e:AuthException) {

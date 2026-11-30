@@ -630,6 +630,119 @@ class AuthProtocolTest {
         assertEquals(2,checks)
         assertEquals(1,f.requests.size)
     }
+
+    @Test fun enrollmentRefreshProofFitsBothDeployedVerifierEdgesWithUnixRoundingAndDelay() {
+        val f = Fixture()
+        val time = TrustedTime(f.boot, f.elapsed, now + 999, now + 999 + 49_996)
+        val earliest = time.window(f.boot, f.elapsed).lowerMs / 1000
+        val latest = time.window(f.boot, f.elapsed + 20_000).upperMs / 1000
+        assertEquals(70L, latest - earliest)
+        assertTrue(time.proofSecond(f.boot, f.elapsed) > earliest + 10)
+        val previous = f.current().copy(time = time)
+        val refresh = IdentityOperation.refresh()
+        f.handler = { _, url, headers, raw, _, _ ->
+            assertEquals(b.apiOrigin + refresh.path, url)
+            assertArrayEquals(refresh.body.toByteArray(), raw)
+            val issued = proofClaims(headers).getValue("iat").jsonPrimitive.long
+            assertEquals(earliest + 10, issued)
+            assertEquals(latest - 60, issued)
+            json(text = sessionWire(session(1)))
+        }
+        assertEquals(1L, f.client.refresh(refresh, previous, IdentityScope()).session.generation)
+    }
+    @Test fun enrollmentRefreshRejectsUnboundedServerTimeBeforeSendingCredentials() {
+        val f = Fixture()
+        val previous = f.current()
+        val refresh = IdentityOperation.refresh()
+        val tooWide = TrustedTime(f.boot, f.elapsed, now + 999, now + 999 + 50_000)
+        assertEquals(71L, tooWide.window(f.boot, f.elapsed + 20_000).upperMs / 1000 - tooWide.lowerMs / 1000)
+        error(AuthFailure.INVALID_REPLY) { f.client.refresh(refresh, previous.copy(time = tooWide), IdentityScope()) }
+        for ((boot, elapsed) in listOf(-1 to 1000L, 3 to 1000L, 2 to 999L, 2 to 86_401_001L)) {
+            f.boot = boot
+            f.elapsed = elapsed
+            error(AuthFailure.INVALID_REPLY) { f.client.refresh(refresh, previous, IdentityScope()) }
+        }
+        assertTrue(f.requests.isEmpty())
+    }
+    @Test fun enrollmentRefreshNonceRetryRecomputesIssuedTimeAndPreservesRequestBytes() {
+        val f = Fixture()
+        val previous = f.current().copy(time = TrustedTime(f.boot, f.elapsed, now + 377, now + 27_377))
+        val refresh = IdentityOperation.refresh()
+        val proofs = mutableListOf<JsonObject>()
+        f.handler = { _, _, headers, raw, _, _ ->
+            assertArrayEquals(refresh.body.toByteArray(), raw)
+            assertEquals("DPoP " + previous.session.refreshToken, headers["Authorization"])
+            val proof = proofClaims(headers)
+            assertEquals(Identity.hash(checkNotNull(raw)), proof.getValue("req_hash").jsonPrimitive.content)
+            val issuingWindow = previous.time.window(f.boot, f.elapsed)
+            val latest = previous.time.window(f.boot, f.elapsed + 20_000).upperMs / 1000
+            val issued = proof.getValue("iat").jsonPrimitive.long
+            assertTrue(issued in (latest - 60)..(issuingWindow.lowerMs / 1000 + 10))
+            proofs.add(proof)
+            if (proofs.size == 1) {
+                f.elapsed += 2_400
+                json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
+            } else json(text = sessionWire(session(1)), time = now + 2_400)
+        }
+        assertEquals(1L, f.client.refresh(refresh, previous, IdentityScope()).session.generation)
+        val (first, second) = proofs
+        assertEquals(2, proofs.size)
+        assertEquals(previous.session.nonce, first.getValue("nonce").jsonPrimitive.content)
+        assertEquals("fixture-new-nonce", second.getValue("nonce").jsonPrimitive.content)
+        assertNotEquals(first.getValue("jti"), second.getValue("jti"))
+        assertTrue(second.getValue("iat").jsonPrimitive.long > first.getValue("iat").jsonPrimitive.long)
+    }
+    @Test fun enrollmentRefreshDoesNotDispatchAfterSlowSigningOrRetryAfterExpiry() {
+        val f = Fixture()
+        val previous = f.current()
+        val refresh = IdentityOperation.refresh()
+        val slowKey = object : ProofKey by key {
+            override fun sign(input: ByteArray): ByteArray {
+                f.elapsed += 20_000
+                return key.sign(input)
+            }
+        }
+        val slow = AuthProtocol(b, slowKey, IdentityExchange { _, _, _, _, _, _ ->
+            fail("expired enrollment refresh reached transport")
+            json(500)
+        }, { f.boot }, { f.elapsed })
+        error(AuthFailure.TRANSPORT) { slow.refresh(refresh, previous, IdentityScope()) }
+
+        f.elapsed = 1000
+        val nearDeadline = now + 2_500
+        val expiring = previous.copy(session = previous.session.copy(accessUntilMs = nearDeadline, refreshUntilMs = nearDeadline))
+        f.handler = { _, _, _, _, dispatch, _ ->
+            f.elapsed += 1_499
+            dispatch.checkDispatch()
+            fail("refresh at conservative expiry could emit request bytes")
+            json(500)
+        }
+        error(AuthFailure.SESSION_EXPIRED) { f.client.refresh(refresh, expiring, IdentityScope()) }
+        assertEquals(1, f.requests.size)
+
+        f.elapsed = 1000
+        f.requests.clear()
+        f.handler = { _, _, _, _, _, _ ->
+            f.elapsed += 1_499
+            json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
+        }
+        error(AuthFailure.SESSION_EXPIRED) { f.client.refresh(refresh, expiring, IdentityScope()) }
+        assertEquals(1, f.requests.size)
+    }
+    @Test fun enrollmentRefreshAcceptsValidRotationAtExistingResponseDateBoundary() {
+        val f = Fixture()
+        val previous = f.current()
+        val refresh = IdentityOperation.refresh()
+        val next = session(1)
+        f.handler = { _, _, _, _, _, _ ->
+            f.elapsed += 20_000
+            json(text = sessionWire(next), time = now + 20_000)
+        }
+        assertEquals(next, f.client.refresh(refresh, previous, IdentityScope()).session)
+        assertEquals(1, f.requests.size)
+    }
+    private fun proofClaims(headers: Map<String, String>): JsonObject =
+        Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
     @Test fun expiredAccessLogoutRefreshesInRamAndRevokesOnlyTheSameDeviceWithCurrentProof() {
         val f=Fixture();val previous=f.current();f.elapsed=601_000
         val next=session(1).copy(accessUntilMs=now+1_190_000);val revoke=IdentityOperation.revoke()

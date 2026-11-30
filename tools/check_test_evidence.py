@@ -305,6 +305,16 @@ if mode=="identity":
         'uncertainExpiredLogoutRefreshNeverReenrollsOrSendsAnOldRevocationCredential',
         'substitutedOrCancelledLogoutRefreshCannotReachRevocation'}}
     assert logout_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required expired-access logout cases missing'
+    enrollment_refresh_required = {('io.syn443.identity.AuthProtocolTest', name) for name in {
+        'enrollmentRefreshProofFitsBothDeployedVerifierEdgesWithUnixRoundingAndDelay',
+        'enrollmentRefreshRejectsUnboundedServerTimeBeforeSendingCredentials',
+        'enrollmentRefreshNonceRetryRecomputesIssuedTimeAndPreservesRequestBytes',
+        'enrollmentRefreshDoesNotDispatchAfterSlowSigningOrRetryAfterExpiry',
+        'enrollmentRefreshAcceptsValidRotationAtExistingResponseDateBoundary',
+    }}
+    enrollment_refresh_required.add(('io.syn443.identity.BoundedHttpTest',
+        'enrollmentRefreshDispatchDeadlineStopsBeforeAuthorizationHeadersReachTlsPeer'))
+    assert enrollment_refresh_required <= set(identities), 'Required enrollment refresh proof cases missing'
     renewal_required={('io.syn443.identity.AssignmentsTest',name) for name in {
         'identicalExecutionRenewsDurablyWithoutCandidateActivationOrLossOfFailureHistory',
         'freshSignedLeaseCanAuthorizeKnownExpiredExecutionButNeverReviveItsExpiredReader',
