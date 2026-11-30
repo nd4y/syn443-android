@@ -135,6 +135,14 @@ resumed screen start the ordinary VPN flow after Android is unlocked. Stop, a ne
 reauthentication, a policy denial or expiry retires the request. A staged
 candidate follows the existing activation path.
 
+While Android listens to the Quick Settings tile, the tile refreshes its local
+controller status and keeps the button state tied to the saved intent. It
+shows connection and recovery transitions even while the panel stays open.
+The tile uses one asynchronous status read at a time, starts with a short
+refresh interval during transitions, and slows down during longer waits or
+settled states. When Android stops listening, pending reads cannot update the
+tile. A tap checks the current status separately before issuing a command.
+
 The Android permission result applies to the accepted VPN intent generation.
 A foreground start rejected by Android shows an explicit retry action. Before
 creating an initial TUN for the renewed request, the service verifies the
