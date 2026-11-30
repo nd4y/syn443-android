@@ -47,6 +47,18 @@ internal object AdaptiveHandoff {
             .put("nativeEpoch", value.nativeEpoch).put("scope", value.scope)).toString()
     }
 
+    /** A duplicated start can return false while its original worker still
+     * owns the request. Only an exact idle owner with a different request
+     * proves the requested native handoff had no effect. */
+    fun nativeRefusal(command:JSONObject,report:JSONObject):String? {
+        if(command.opt("command") as? String!="start")return null
+        val requested=fields(command) ?: return null
+        val observed=report.opt("request") as? String ?: return null
+        if(report.opt("running")!=false || report.opt("ready")!=true || observed==requested.request ||
+            integer(report.opt("nativeEpoch"))!=requested.nativeEpoch || report.opt("scope")!=requested.scope)return null
+        return rejection(command)
+    }
+
     fun parseRejection(envelope: JSONObject): Rejection? {
         if (envelope.keys().asSequence().toSet() != setOf("admissionRejected")) return null
         val value = envelope.opt("admissionRejected") as? JSONObject ?: return null

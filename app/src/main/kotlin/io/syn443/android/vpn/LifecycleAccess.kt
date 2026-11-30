@@ -13,6 +13,8 @@ object LifecycleAccess {
     @Volatile private var service:java.lang.ref.WeakReference<TunnelService>?=null
     internal fun cancelNetBirdDiagnostic(generation: Long, jobId: String): Boolean =
         service?.get()?.cancelNetBirdDiagnostic(generation, jobId) == true
+    internal fun cancelManualAdaptiveCheck(generation:Long,ticket:String):Boolean =
+        service?.get()?.cancelManualAdaptiveCheck(generation,ticket)==true
     @Synchronized fun attach(value:TunnelService){service=java.lang.ref.WeakReference(value)}
     @Synchronized fun detach(value:TunnelService){if(service?.get()===value)service=null}
     @Synchronized internal fun recordControllerStartup(store: StateStore) {

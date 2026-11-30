@@ -70,6 +70,8 @@ object RouteSnapshot {
     private var revision = ""
     private var mixedRows = emptyList<Row>()
     private var manualContext: String? = null
+    private data class AdaptiveManual(val scope:RouteScope,val id:String,val ticket:String,val cancelling:Boolean)
+    private var adaptiveManual:AdaptiveManual?=null
     private fun Row.individuallyCheckable() = configured()
     private var mixedStarts = emptyMap<String, Long>()
     internal data class MixedCandidate(val id: String, val routine: Boolean)
@@ -230,7 +232,7 @@ object RouteSnapshot {
     }
 
     @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
-        completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null}
+        completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
         require(intervalMs in 10_000..60_000)
         return rows.any {it.configured()} && SystemClock.elapsedRealtime()-lastStarted>=intervalMs
@@ -251,6 +253,7 @@ object RouteSnapshot {
     @Synchronized internal fun adaptiveOwnerChanged(scope:RouteScope,tags:Set<String>) {
         if(scope!=live || tags.size>16)return
         val ids=rows.filter {it.type=="syn443-adaptive" && it.tag in tags}.map {it.id}.toSet()
+        if(adaptiveManual?.id?.let { it in ids }==true)adaptiveManual=null
         observations=observations-ids;codes=codes-ids;timings=timings-ids;receipts=receipts-ids
         measuredPaths=measuredPaths-ids;checkPlans=checkPlans-ids;durations=durations-ids
     }
@@ -310,14 +313,26 @@ object RouteSnapshot {
         if(scope!=live || scope.config!=revision || stamp==null || stamp!=manualContext) return null
         return rows.singleOrNull {it.id==id && it.individuallyCheckable()}?.tag
     }
-    @Synchronized fun view(status:JSONObject):JSONObject {
+    @Synchronized internal fun adaptiveManual(scope:RouteScope,tag:String?,ticket:String?,cancelling:Boolean,visible:Boolean) {
+        if(scope!=live || scope.config!=revision)return
+        val row=rows.singleOrNull {it.type=="syn443-adaptive" && it.tag==tag && it.individuallyCheckable()}
+        adaptiveManual=if(visible && row!=null && ticket!=null)AdaptiveManual(scope,row.id,ticket,cancelling) else null
+    }
+    @Synchronized internal fun canCancelAdaptiveManual(generation:Long,ticket:String):Boolean =
+        adaptiveManual?.let {it.scope==live && it.scope.intent==generation && it.ticket==ticket && !it.cancelling}==true
+    @Synchronized fun view(status:JSONObject,includeManual:Boolean=false):JSONObject {
         val scope = live?.copy(intent=status.optLong("generation"),network=status.optLong("networkEpoch"))
         val on = status.optBoolean("desiredOn")
         val ready = status.optBoolean("engineActive") && live != null
         val sameConfig = live?.config == revision && status.optString("configRevision") == revision
         return readAt(on,ready,scope,SystemClock.elapsedRealtime(),sameConfig).also { report ->
             if (on && ready && scope != null && scope == live && scope.config == revision &&
-                revision == status.optString("configRevision")) report.put("measurementRevision", revision)
+                 revision == status.optString("configRevision")) {
+                report.put("measurementRevision", revision)
+                if(includeManual)adaptiveManual?.takeIf {it.scope==scope}?.let {
+                    report.put("adaptiveManual",JSONObject().put("route",it.id).put("ticket",it.ticket).put("cancelling",it.cancelling))
+                }
+            }
         }
     }
     private fun failoverContext(scope:RouteScope, algorithm:FailoverAlgorithm) =
