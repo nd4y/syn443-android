@@ -2129,7 +2129,13 @@
       "id": "EDIT-11",
       "text": "Неудачный локальный тест имеет deadline, сохраняет диагностику и возвращает последнюю рабочую разрешённую конфигурацию. Применение проверяется до критических сетевых изменений; путь доступа к серверу управления и возможность возврата показываются заранее. Автоматический restart не маскирует ошибку.",
       "status": "planned",
-      "evidence": []
+      "evidence": [
+        "docs/enrolled-vpn.md#rollback-permission-in-diagnostics",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt"
+      ],
+      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only.",
+      "remainingScope": "Local experiment authorization, path verification through the proposed configuration and end-to-end AC31 acceptance remain open. The source regression cases require GitHub Actions evidence."
     },
     {
       "id": "EDIT-12",
