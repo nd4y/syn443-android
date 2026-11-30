@@ -86,7 +86,9 @@ configuration, ownership, the policy content hash or VPN state.
 
 The screen shows the category, time remaining and control service. A separate
 button records consent in the controller's memory. The current device session,
-boot, policy permit and trusted time must still match at acceptance. Closing
-the screen or revoking consent cancels its request. This slice reviews
+boot, policy permit and trusted time must still match at acceptance. The
+controller binds the review to the screen's private Binder. Closing the
+screen, loss of its process, or revoking consent cancels that request.
+An expired or stale record cannot block a new review. This slice reviews
 permission only. Local collection, a separate upload decision and live delivery
 from the Control Plane remain separate. Source tests use synthetic signatures.

@@ -1,6 +1,8 @@
 package io.syn443.android
 
 import android.content.Context
+import android.os.Binder
+import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
@@ -44,7 +46,9 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -1430,6 +1434,86 @@ class LoginControllerTest {
             directory.parentFile?.delete();directory.parentFile?.parentFile?.delete()
         }
     }
+    // Exercise the actual controller death callback and deliberately replay the
+    // old notification after a new owner has reserved the same request ID.
+    private class DiagnosticOwner : IBinder by Binder() {
+        @Volatile private var alive = true
+        @Volatile var death: IBinder.DeathRecipient? = null
+            private set
+
+        override fun isBinderAlive() = alive
+        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
+            check(alive && death == null)
+            death = recipient
+        }
+        override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean {
+            if (death !== recipient) return false
+            death = null
+            return true
+        }
+        fun die() {
+            alive = false
+            checkNotNull(death).binderDied()
+        }
+    }
+
+    @Test fun diagnosticWindowOwnerDeathFencesOldRequestsAndAdmitsANewOwner() {
+        val nextBarrier = AtomicReference<Pair<CountDownLatch, CountDownLatch>?>()
+        fixture(beforeQueue = {
+            nextBarrier.getAndSet(null)?.let { (entered, release) ->
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+        }) { f ->
+            f.server.policyReady = true
+            f.controller.callback(f.begin())
+            f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false)))
+            f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true))
+            f.idle()
+            val id = "a".repeat(32)
+            val old = DiagnosticOwner()
+            val replacement = DiagnosticOwner()
+            fun state(owner: IBinder, accept: Boolean = false) =
+                f.controller.diagnosticWindow(id, owner, accept).getString("state")
+            fun duringAdmission(owner: DiagnosticOwner, inspect: () -> Unit) {
+                val entered = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                check(nextBarrier.compareAndSet(null, entered to release))
+                val admissionResult = FutureTask { f.controller.startDiagnosticWindow(id, owner) }
+                Thread(admissionResult, "synthetic-diagnostic-owner").apply { isDaemon = true; start() }
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    inspect()
+                } finally {
+                    release.countDown()
+                    assertTrue(admissionResult.get(5, TimeUnit.SECONDS))
+                    f.idle()
+                }
+            }
+            var oldNotification: IBinder.DeathRecipient? = null
+            duringAdmission(old) {
+                assertEquals("pending", state(old))
+                oldNotification = checkNotNull(old.death)
+                old.die()
+                assertEquals("unavailable", state(old, accept = true))
+                assertNull(old.death)
+            }
+            duringAdmission(replacement) {
+                checkNotNull(oldNotification).binderDied()
+                f.controller.revokeDiagnosticWindow(id, old)
+                assertEquals("unavailable", state(old, accept = true))
+                assertEquals("pending", state(replacement))
+                assertNotNull(replacement.death)
+                f.controller.revokeDiagnosticWindow(id, replacement)
+                assertEquals("unavailable", state(replacement))
+                assertNull(replacement.death)
+            }
+        }
+    }
+
     @Test fun assignedRuntimeViewIsWorkerPreparedAndCannotOutliveLogout() = fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val s=f.journal.snapshot();val p=LoginPayload.decode(f.journal.readProtected(s),s)
