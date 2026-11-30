@@ -1547,6 +1547,61 @@ class LoginControllerTest {
         assertEquals(failed.journal,f.journal.readAssignment(f.journal.snapshot())!!.journal)
         assertEquals(config,f.controller.assignedRuntime.config(f.journal.snapshot()))
     }
+    @Test fun preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin()); f.idle()
+        val policies = io.syn443.android.vpn.RuntimePolicies(context) { f.controller }
+        fun visibleStatus() = policies.status(includeRollbackPreflight = true)
+        val first = f.controller.assignmentTicket()
+        assertFalse(visibleStatus().getBoolean("rollbackLeaseConfirmed"))
+        assertTrue(f.controller.beginAssignment(first, listOf(false))); f.idle()
+        assertTrue(f.controller.finishAssignment(first, listOf(true), true)); f.idle()
+        val previous = f.journal.snapshot()
+        assertFalse(visibleStatus().has("rollbackLeaseConfirmed"))
+
+        f.server.policyRevision = 2
+        f.server.engineTag = "replacement"
+        f.controller.retry(previous.generation); f.idle()
+        val staged = f.journal.snapshot()
+        val assignment = f.journal.readAssignment(staged)
+        val paths = f.server.paths.toList()
+        assertTrue(visibleStatus().getBoolean("rollbackLeaseConfirmed"))
+        assertFalse(policies.status().has("rollbackLeaseConfirmed"))
+        assertFalse(f.controller.assignedRuntime.rollbackLeaseCoversCandidate(previous))
+        assertEquals(paths, f.server.paths.toList())
+        assertEquals(staged, f.journal.snapshot())
+        assertEquals(assignment, f.journal.readAssignment(staged))
+
+        f.server.policyStatus = 403
+        f.controller.retry(staged.generation); f.idle()
+        assertFalse(visibleStatus().has("rollbackLeaseConfirmed"))
+        assertFalse(f.controller.assignedRuntime.rollbackLeaseCoversCandidate(f.journal.snapshot()))
+    }
+
+    @Test fun preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial() {
+        val elapsed = SystemClock.elapsedRealtime()
+        fixture(monotonicMillis = { elapsed }) { f ->
+            f.server.policyReady = true
+            f.server.policyLifetimeMs = 25_000
+            f.controller.callback(f.begin()); f.idle()
+            val first = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(first, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(first, listOf(true), true)); f.idle()
+
+            f.server.policyRevision = 2
+            f.server.engineTag = "replacement"
+            f.server.policyLifetimeMs = 3_600_000
+            f.controller.retry(f.journal.snapshot().generation); f.idle()
+            val policies = io.syn443.android.vpn.RuntimePolicies(context) { f.controller }
+            val status = policies.status(includeRollbackPreflight = true)
+            assertEquals("prepared", status.getString("phase"))
+            assertEquals(1L, status.getLong("activeRevision"))
+            assertEquals(1L, status.getLong("lastKnownGoodRevision"))
+            assertEquals(2L, status.getLong("candidateRevision"))
+            assertFalse(status.getBoolean("rollbackLeaseConfirmed"))
+        }
+    }
+
     @Test fun assignedFinishRechecksLocalProofAfterEncryptedPreparation() = fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val ticket=f.controller.assignmentTicket()

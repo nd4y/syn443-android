@@ -154,6 +154,32 @@ class VpnPrimaryActionTest {
         compose.runOnIdle { assertEquals(1, stops) }
     }
 
+    @Test fun diagnosticsDistinguishRollbackPermissionFromPanelReachabilityAndKeepFailuresVisible() {
+        fun snapshot(policyPhase: String, confirmed: Boolean? = null, reason: String = "") = JSONObject()
+            .put("phase", "Online").put("desiredOn", true).put("engineActive", true)
+            .put("policy", JSONObject().put("managed", true).put("source", "account")
+                .put("phase", policyPhase).put("reason", reason).put("rollbackLeaseConfirmed", confirmed))
+        val state = mutableStateOf(snapshot("prepared", confirmed = true))
+        compose.setContent {
+            MaterialTheme {
+                Column { VpnSnapshotDiagnostics(state.value, true) { _, _ -> error("Unexpected diagnostic command") } }
+            }
+        }
+        val preflight = compose.onNodeWithTag("policy-rollback-preflight")
+        val management = compose.onNodeWithTag("policy-management-preflight")
+        val failure = compose.onNodeWithTag("policy-rollback-result")
+        preflight.assertTextEquals("Срок разрешения на возврат покрывает проверку при запуске сейчас")
+        management.assertTextEquals("Доступ к панели после изменения пока неизвестен")
+        failure.assertDoesNotExist()
+
+        compose.runOnIdle { state.value = snapshot("prepared", confirmed = false) }
+        preflight.assertTextEquals("Возможность возврата к рабочей политике не подтверждена")
+        compose.runOnIdle { state.value = snapshot("rolled_back", reason = "required_route_failed") }
+        preflight.assertDoesNotExist()
+        management.assertDoesNotExist()
+        failure.assertTextEquals("Обязательный маршрут не прошёл проверку")
+    }
+
     @Test fun diagnosticsHideCachedResultsAndActionsUntilTheControllerRecovers() {
         fun snapshot(generation: Int, routeState: String, policyPhase: String): JSONObject {
             val route = JSONObject().put("id", "synthetic-route").put("label", "Fixture").put("type", "direct")

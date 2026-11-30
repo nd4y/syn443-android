@@ -175,6 +175,7 @@ if mode=="emulator":
         ("io.syn443.android.VpnPrimaryActionTest", "statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileDistinguishesPortalLoginAndUnknownIntentWithoutACommandGuess"),
         ("io.syn443.android.VpnPrimaryActionTest", "diagnosticsHideCachedResultsAndActionsUntilTheControllerRecovers"),
+        ("io.syn443.android.VpnPrimaryActionTest", "diagnosticsDistinguishRollbackPermissionFromPanelReachabilityAndKeepFailuresVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "statusAcceptsOnlyTypedCurrentGenerationsOrExplicitLockedBoot"),
     } <= {(c.get("classname"),c.get("name")) for c in cases}, "Required VPN home UI cases missing"
     assert {("io.syn443.android.RouteSnapshotTest",name) for name in {
@@ -484,6 +485,8 @@ if mode=="emulator":
     required |= {"managedOverlayWithoutItsCredentialNamespaceCannotBecomeARuntimeCandidate", "assignedRuntimeViewIsWorkerPreparedAndCannotOutliveLogout"}
     required |= {"assignedActivationPersistsBeforeUseAndCommitsAcrossControllerRestart",
         "assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
+        "preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly",
+        "preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial",
         "assignedInterruptedActivationIsPoisonedBeforeRecoveryCanPublishIt",
         "assignedAbortAndLogoutFenceAcceptedButNotYetQueuedTransitions"}
     required |= {"assignedTransportOutageRetainsLeaseButConfirmedDenialWithdrawsIt",
