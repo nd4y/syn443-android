@@ -238,19 +238,21 @@ class ManagedFailoverTest {
         fun tags(request:JSONObject)=request.getJSONArray("routes").let { routes->
             (0 until routes.length()).map {routes.getJSONObject(it).getString("outbound")}.toSet()
         }
-        fun batch(reservePath:String="route-2",reserveCode:String="dial_failed",track:Boolean=true) {
+        fun batch(reservePath:String="route-2",reserveCode:String="dial_failed",track:Boolean=true): Long {
             val request=request(scope).getString("request")
             val now=SystemClock.elapsedRealtime()
             fun result(id:String,code:String,path:List<String>)=JSONObject().put("id",id).put("complete",true)
                 .put("ok",code=="ok").put("code",code).put("elapsedMs",20).put("sampledElapsedMs",now)
-                .put("path",JSONArray(path))
+                .put("path",JSONArray(path)).also { if (code == "dial_failed") it.put("cause","connection_refused") }
             val report=JSONObject().put("request",request).put("running",false).put("results",JSONArray(listOf(
                 result("route-1","ok",listOf("route-1")),result("route-2",reserveCode,listOf(reservePath)),
                 result("route-3","ok",listOf("route-3","route-1")))))
             assertTrue(RouteSnapshot.update(scope,report.toString()))
             assertNull(RouteSnapshot.failoverAdvice(scope,trackReserveFailures=track))
+            return now
         }
         try {
+            assertNull(RouteSnapshot.cooldownRows(scope))
             repeat(2) { batch(track=false) }
             assertEquals(setOf("primary","reserve","internal"),tags(request(scope,true)))
             RouteSnapshot.cancelled()
@@ -259,7 +261,23 @@ class ManagedFailoverTest {
             batch()
             assertEquals(setOf("primary","reserve","internal"),tags(request(scope,true)))
             RouteSnapshot.cancelled()
-            batch()
+            val failedAt = batch()
+            val cooldown = checkNotNull(RouteSnapshot.cooldownRows(scope))
+            assertEquals(1, cooldown.length())
+            val reserve = cooldown.getJSONObject(0)
+            assertEquals(setOf("position","state","retryInMs","evidenceAgeMs","evidenceCause"), reserve.keys().asSequence().toSet())
+            assertEquals(2, reserve.getInt("position"))
+            assertEquals("quarantined", reserve.getString("state"))
+            assertTrue(reserve.getLong("retryInMs") in 1L..36_000L)
+            assertEquals("connection_refused", reserve.getString("evidenceCause"))
+            assertTrue(reserve.getLong("evidenceAgeMs") in 0L..120_000L)
+            val aged = checkNotNull(RouteSnapshot.cooldownRows(scope, failedAt + 120_001)).getJSONObject(0)
+            assertEquals(setOf("position","state","retryInMs"), aged.keys().asSequence().toSet())
+            assertEquals("revalidate", aged.getString("state"))
+            assertEquals(0L, aged.getLong("retryInMs"))
+            assertNull(RouteSnapshot.cooldownRows(scope.copy(activation = scope.activation + 1)))
+            assertNull(RouteSnapshot.cooldownRows(scope.copy(engine = "other-owner")))
+            assertNull(RouteSnapshot.cooldownRows(scope.copy(network = scope.network + 1)))
             assertEquals(setOf("primary","internal"),tags(request(scope,true)))
             RouteSnapshot.cancelled()
             assertEquals(setOf("primary","reserve","internal"),tags(request(scope)))
@@ -267,6 +285,8 @@ class ManagedFailoverTest {
             assertEquals(setOf("reserve"),tags(request(scope,true,only="route-2")))
             val newNetwork=scope.copy(network=23)
             RouteSnapshot.owner(newNetwork)
+            assertNull(RouteSnapshot.cooldownRows(scope))
+            assertNull(RouteSnapshot.cooldownRows(newNetwork))
             assertEquals(setOf("primary","reserve","internal"),tags(request(newNetwork,true)))
         } finally {RouteSnapshot.owner(null);RouteSnapshot.configure(null,"")}
     }

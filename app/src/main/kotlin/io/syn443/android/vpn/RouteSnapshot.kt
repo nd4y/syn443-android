@@ -5,6 +5,7 @@ import android.os.SystemClock
 import io.syn443.decision.Context
 import io.syn443.decision.FailoverAdmission
 import io.syn443.decision.FailoverAlgorithm
+import io.syn443.decision.PathReadiness
 import io.syn443.decision.ProbeVerdict
 import io.syn443.decision.VerifiedPathSample
 import io.syn443.recovery.RouteEvidence
@@ -532,6 +533,34 @@ object RouteSnapshot {
     @Synchronized fun read(on:Boolean,ready:Boolean,scope:RouteScope?):JSONObject {
         return readAt(on,ready,scope,SystemClock.elapsedRealtime())
     }
+
+    /** Read the fixed selector's owned cooldown without changing schedules or evidence. */
+    @Synchronized internal fun cooldownRows(scope: RouteScope, now: Long = SystemClock.elapsedRealtime()): JSONArray? {
+        if (live != scope || scope.config != revision || now < 0) return null
+        val admission = failoverAdmission?.second ?: return null
+        val result = JSONArray()
+        rows.forEachIndexed { index, row ->
+            val cooldown = admission.cooldown(row.tag, now) ?: return@forEachIndexed
+            val state = when (cooldown.readiness) {
+                PathReadiness.QUARANTINED -> "quarantined"
+                PathReadiness.HALF_OPEN -> "half_open"
+                PathReadiness.REVALIDATE -> "revalidate"
+                else -> return@forEachIndexed
+            }
+            val remaining = (checkNotNull(cooldown.retryAtMs) - now).coerceAtLeast(0)
+            if (remaining > 600_000) return@forEachIndexed
+            val item = JSONObject().put("position", index + 1).put("state", state).put("retryInMs", remaining)
+            val evidence = observations[row.id]?.takeIf { row.id !in queued && it.scope == scope && it.complete && !it.ok &&
+                now - it.elapsedMs in 0..RouteEvidence.DEFAULT_TTL_MS }
+            if (evidence != null) {
+                item.put("evidenceAgeMs", now - evidence.elapsedMs)
+                evidence.cause?.let { item.put("evidenceCause", it.wire) }
+            }
+            result.put(item)
+        }
+        return result
+    }
+
     /** Internal deterministic test seam. Production callers cannot supply a clock. */
     @Synchronized internal fun readAt(on:Boolean,ready:Boolean,scope:RouteScope?,now:Long,sameConfig:Boolean=true):JSONObject {
         require(now>=0)
