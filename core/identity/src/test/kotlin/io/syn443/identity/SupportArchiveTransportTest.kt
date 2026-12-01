@@ -183,9 +183,13 @@ class SupportArchiveTransportTest {
             assertEquals(AuthFailure.INVALID_REPLY, assertThrows(AuthException::class.java) {
                 invalidReceipt.supportArchiveUpload(offer, frame, f.current, IdentityScope(), fence)
             }.reason)
+            val missingReceipt = f.protocol(IdentityExchange { _, _, _, _, _, _ -> writes++; f.reply("", 204) })
+            assertEquals(AuthFailure.INVALID_REPLY, assertThrows(AuthException::class.java) {
+                missingReceipt.supportArchiveUpload(offer, frame, f.current, IdentityScope(), fence)
+            }.reason)
             f.elapsed += offer.permit.expiresAtMs - f.now
             assertThrows(AuthException::class.java) { noWire.supportArchiveUpload(offer, frame, f.current, IdentityScope(), fence) }
-            assertEquals(2, writes)
+            assertEquals(3, writes)
         }
     }
 
