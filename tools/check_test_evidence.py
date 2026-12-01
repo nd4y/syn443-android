@@ -1283,6 +1283,8 @@ SUPPORT_BUNDLE_REQUIRED = {'io.syn443.android.DiagnosticArchiveTest': ['storedAr
                                                    'blockedReadKeepsItsSingleSlotAndCancelledVerifiedBytesCannotPublish',
                                                    'failedSourcesAtomicWriteFailuresAndOverLimitComponentsNeverAutoRetry'],
  'io.syn443.android.SupportBundleSourcesTest': ['operatorRenderReturnsOnlyCurrentRedactedConfiguration', 'offlineArchiveContainsOnlyCurrentPhysicalFactsAndTypedPortalReason', 'passiveCaptureLeavesItsSourcesUnchangedAndRunsEachSupplierOnce',
+                                                'remoteArchiveProjectsOnlyFiveMembersWithoutReadingLocalSources',
+                                                'remoteSourcesKeepOmittedSlotsClosedAcrossContextLoss',
                                                 'changedContextRejectsCapturedHealthChecksAndOverlayWithoutRepeatingWork',
                                                 'missingOrFailingSourcesBecomePartialWithoutRawExceptionText',
                                                 'stateFileReadRejectsOversizeDepthUtf8TrailingAndSymlinkWithoutModifyingFiles',
@@ -1302,8 +1304,8 @@ SUPPORT_BUNDLE_EXTERNAL_REQUIRED = ('io.syn443.android.SupportBundleProtocolTest
 if mode == "emulator":
     required = {(owner, name) for owner, names in SUPPORT_BUNDLE_REQUIRED.items() for name in names}
     required.add(SUPPORT_BUNDLE_EXTERNAL_REQUIRED)
-    assert len(required) == 50, "Duplicate support bundle requirement"
-    assert required <= set(identities), "Missing exact offline support archive outcomes"
+    assert len(required) == 52, "Duplicate support bundle requirement"
+    assert required <= set(identities), "Missing exact support archive outcomes"
     for owner, expected in SUPPORT_BUNDLE_REQUIRED.items():
         path = root / "app/src/androidTest/kotlin/io/syn443/android" / (owner.rsplit(".", 1)[1] + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
@@ -1512,6 +1514,32 @@ if mode == "identity":
     reconnect_wire = "supportReconnectFenceStopsBothPathsAtBothActualTlsWriteBoundaries"
     assert ("io.syn443.identity.BoundedHttpTest", reconnect_wire) in identities, "Missing reconnect TLS outcome"
     assert methods.count(reconnect_wire) == 1, "Reconnect TLS write source root drift"
+
+ARCHIVE_PREVIEW_REQUIRED = {
+    "policy": ("io.syn443.policy.SupportArchivePermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportArchivePermitTest.kt", (
+        "sharedArchiveVectorBindsOriginalPurposeSubjectAndCanonicalHashes",
+        "statusReconnectApprovalAndUntrustedSignaturesCannotBecomeArchiveRequests",
+        "closedArchiveDocumentsRejectUnknownNullDuplicateAndNumericSubstitutions",
+        "archiveRequiresPositiveAuthorityWholeSecondTtlAndCanonicalIdentifiers",
+        "exactCommandAndWholeTrustedIntervalCannotBeBorrowedOrExtended",
+    )),
+    "emulator": ("io.syn443.android.SupportArchivePreviewTest", "app/src/androidTest/kotlin/io/syn443/android/SupportArchivePreviewTest.kt", (
+        "confirmationBindsExactEmittedArchiveManifestAndOriginalPermit",
+        "previewOwnsCopiesAndConfirmationIsOneShot",
+        "closingEitherHandleRevokesAllReadsWithoutResurrection",
+        "expiredOrReplacedSubjectCannotPrepareOrConfirmAndClosesOwnedBytes",
+        "localOnlyArchiveAndInvalidRemoteStatesNeverProduceConfirmation",
+    )),
+}
+if mode in ARCHIVE_PREVIEW_REQUIRED:
+    owner, source, expected = ARCHIVE_PREVIEW_REQUIRED[mode]
+    assert {(owner, name) for name in expected} <= set(identities), "Missing archive permit or exact preview outcomes"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / source).read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(expected) and set(methods) == set(expected), "Archive source inventory drift"
+    if mode == "policy":
+        from coverage_evidence import verify_classes
+        verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
+            "io.syn443.policy.VerifiedSupportArchivePermit", "io.syn443.policy.VerifiedSupportArchivePermit.Companion"})
 
 RECONNECT_SUGGESTION_REQUIRED = {
     "policy": ("io.syn443.policy.SupportReconnectPermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportReconnectPermitTest.kt", (

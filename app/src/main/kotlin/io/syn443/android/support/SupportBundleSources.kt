@@ -15,7 +15,12 @@ import org.json.JSONObject
 internal object SupportBundleSources {
     internal const val MAX_STATE_BYTES = 262_144
 
-    fun capture(context: Context): List<DiagnosticArchive.Component> {
+    fun capture(context: Context): List<DiagnosticArchive.Component> = capture(context, includeLocalDetails = true)
+
+    fun remoteArchive(context: Context): DiagnosticArchive.Result =
+        DiagnosticArchive.create(capture(context, includeLocalDetails = false))
+
+    private fun capture(context: Context, includeLocalDetails: Boolean): List<DiagnosticArchive.Component> {
         check(LifecycleAccess.unlocked(context)) { "needs_unlock" }
         val file = File(context.noBackupFilesDir, "vpn-intent.json")
         return capture(
@@ -27,6 +32,7 @@ internal object SupportBundleSources {
             physicalLink = LifecycleAccess::physicalLink,
             engines = EmbeddedEngineBuilds.read(context.assets),
             journal = { io.syn443.android.observability.LocalDiagnosticJournal.passive(context) },
+            includeLocalDetails = includeLocalDetails,
         )
     }
 
@@ -37,16 +43,18 @@ internal object SupportBundleSources {
         readyConfig: () -> ReadyConfig? = { ReadyConfig.current },
         physicalLink: (JSONObject) -> JSONObject? = { null },
         engines: EmbeddedEngineBuilds? = null,
+        includeLocalDetails: Boolean = true,
     ): List<DiagnosticArchive.Component> {
-        val readyBefore = readyConfig()
+        val readyBefore = if (includeLocalDetails) readyConfig() else null
         val before = runCatching { state() }.getOrNull()
         val source = before ?: JSONObject()
         val result = DiagnosticProjection.project(
-            source, runCatching { overlay() }.getOrNull(), runCatching { checks(source) }.getOrNull(),
+            source, runCatching { overlay() }.getOrNull(),
+            if (includeLocalDetails) runCatching { checks(source) }.getOrNull() else null,
             runCatching { exits() }.getOrNull(), versionName, versionCode, sdk,
-            if (before == null) null else runCatching { physicalLink(before) }.getOrNull(), engines,
+            if (before == null) null else runCatching { physicalLink(before) }.getOrNull(), engines, includeLocalDetails,
         )
-        val suppliedHistory = try { journal() } catch (_: Exception) {
+        val suppliedHistory = try { if (includeLocalDetails) journal() else null } catch (_: Exception) {
             DiagnosticArchive.Component(DiagnosticArchive.Name.EVENTS, null, DiagnosticArchive.State.ERROR, DiagnosticArchive.Reason.IO_ERROR)
         }
         val history = suppliedHistory?.let {
@@ -54,7 +62,7 @@ internal object SupportBundleSources {
                 DiagnosticArchive.Name.EVENTS, null, DiagnosticArchive.State.ERROR, DiagnosticArchive.Reason.INVALID_SOURCE)
         }
         val after = runCatching { state() }.getOrNull()
-        val readyAfter = readyConfig()
+        val readyAfter = if (includeLocalDetails) readyConfig() else null
         val stable = before != null && after != null && sameContext(before, after)
         return result.map { part ->
             when {
@@ -66,9 +74,11 @@ internal object SupportBundleSources {
                     else part.copy(state = DiagnosticArchive.State.ERROR, reason = DiagnosticArchive.Reason.INVALID_SOURCE)
                 }
                 part.name == DiagnosticArchive.Name.EVENTS && history != null -> history
-                before == null && part.name in setOf(DiagnosticArchive.Name.HEALTH, DiagnosticArchive.Name.EVENTS) ->
+                before == null && (part.name == DiagnosticArchive.Name.HEALTH ||
+                    includeLocalDetails && part.name == DiagnosticArchive.Name.EVENTS) ->
                     part.copy(bytes = null, state = DiagnosticArchive.State.MISSING, reason = DiagnosticArchive.Reason.UNAVAILABLE)
-                !stable && part.name in setOf(DiagnosticArchive.Name.HEALTH, DiagnosticArchive.Name.CHECKS, DiagnosticArchive.Name.OVERLAY) ->
+                !stable && (part.name in setOf(DiagnosticArchive.Name.HEALTH, DiagnosticArchive.Name.OVERLAY) ||
+                    includeLocalDetails && part.name == DiagnosticArchive.Name.CHECKS) ->
                     part.copy(bytes = null, state = DiagnosticArchive.State.ERROR, reason = DiagnosticArchive.Reason.INVALID_SOURCE)
                 else -> part
             }
