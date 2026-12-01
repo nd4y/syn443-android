@@ -167,6 +167,14 @@ if mode=="emulator":
         "administratorLookupWillNotDisplayAWrongOrLateIncident",
         "previewRequiresExplicitSubmissionAndAllowsCancelWithoutAnAccount",
     )} <= set(identities), "Missing offline incident outcomes"
+    assert {
+        ("io.syn443.android.SupportStatusForegroundTest", "foregroundWriterLossRejectsBothDispatchEdgesEvenWithoutRevoke"),
+        ("io.syn443.android.SupportStatusForegroundTest", "registeredOffDispatchRejectsReplacedVpnBootSessionOrRoute"),
+        ("io.syn443.android.SupportStatusForegroundTest", "supportPreviewContainsOnlyCoarseRuntimeFacts"),
+        ("io.syn443.android.SupportStatusPanelTest", "statusRequiresLookupPreviewAndSeparateSend"),
+        ("io.syn443.android.SupportStatusPanelTest", "leavingStatusScreenDiscardsLateOfferAndDoesNotLookupOnReturn"),
+        ("io.syn443.android.SupportStatusPanelTest", "missingSubmitReceiptRemainsUnconfirmedWithoutAutomaticRetry"),
+    } <= set(identities), "Missing foreground support status outcomes"
     assert {("io.syn443.android.ManagedNetworkModeTest", name) for name in (
         "userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary",
         "changedPhysicalNetworkAuthorityOrExpiredLeaseRetireTheChoiceAndItsCommands",
