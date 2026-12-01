@@ -139,6 +139,7 @@ class LocalTrialAdmissionTest {
         val f=LocalTrialFixture()
         invalid {LocalTrialAdmission.prepare(f.trial(),f.context(),(f.candidate+" ").toByteArray())}
         for(candidate in listOf("not-json","{}","""{"outbounds":[]}""",
+            """{"outbounds":[true]}""","""{"outbounds":[{}]}""","""{"outbounds":[{"type":1}]}""",
             """{"outbounds":[{"type":"netbird"}]}""","""{"outbounds":[{"type":"direct","setup_key":"synthetic"}]}""")) {
             val other=LocalTrialFixture(candidate)
             invalid {LocalTrialAdmission.prepare(other.trial(),other.context(),candidate.toByteArray())}

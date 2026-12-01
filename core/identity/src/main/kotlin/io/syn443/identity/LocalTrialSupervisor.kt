@@ -202,9 +202,16 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
 
     private fun finish(r:Run,restored:Boolean) {
         if(owner!==r)return
-        r.cause=r.requested.get()?:r.cause?:LocalTrialEnd.FAILED
-        val saved=record(r,LocalTrialPhase.FINISHED,restored)
-        view=View(LocalTrialPhase.FINISHED,r.cause,restored && saved,false)
+        val requested = r.requested.get()
+        r.cause = when {
+            requested in NO_RESTORE -> requested
+            r.cause == LocalTrialEnd.RESTORE_FAILED || r.cause == LocalTrialEnd.STORAGE_FAILED -> r.cause
+            else -> requested ?: r.cause ?: LocalTrialEnd.FAILED
+        }
+        val confirmed = restored && r.cause !in NO_RESTORE &&
+            r.cause != LocalTrialEnd.RESTORE_FAILED && r.cause != LocalTrialEnd.STORAGE_FAILED
+        val saved = record(r, LocalTrialPhase.FINISHED, confirmed)
+        view = View(LocalTrialPhase.FINISHED, r.cause, confirmed && saved, false)
         owner=null
     }
     companion object {

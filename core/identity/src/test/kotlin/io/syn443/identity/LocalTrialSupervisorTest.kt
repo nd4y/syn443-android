@@ -140,6 +140,7 @@ class LocalTrialSupervisorTest {
         assertEquals(1,start.engine.retires);start.exit();checkNotNull(start.engine.restored)(false);start.serial.drain();assertFalse(start.owner.view.restored)
         val restore=F();restore.engine.throwRestore=true;restore.running();restore.end(LocalTrialEnd.COMPLETED);restore.exit()
         assertEquals(LocalTrialEnd.RESTORE_FAILED,restore.owner.view.cause)
+        assertFalse(restore.owner.view.restored)
         val frozen=F();frozen.engine.throwRetire=true;frozen.running();frozen.end(LocalTrialEnd.FAILED);assertTrue(frozen.owner.view.busy)
         assertEquals(0,frozen.engine.restores)
         val spent=F();spent.start();spent.current=spent.f.context(readiness=spent.f.readiness(slots=1))
