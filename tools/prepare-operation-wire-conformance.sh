@@ -13,13 +13,20 @@ case " $* " in
   *' :core:policy:measurementScopeInteropTest '*) ;;
   *) echo 'measurement_scope_interop_command_required' >&2; exit 1 ;;
 esac
+case " $* " in
+  *' :core:policy:supportStatusInteropTest '*) ;;
+  *) echo 'support_status_interop_command_required' >&2; exit 1 ;;
+esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=1c0475db803b7d7f75b1fddf29380e57355b59c2
+SYN443_OPERATION_SOURCE_SHA=70d64d9fa91885af776a829f18c6826bc4f59f43
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
+SYN443_SUPPORT_STATUS_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/support-status.json"
 export SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
+export SYN443_SUPPORT_STATUS_INTEROP_OUTPUT
 readonly SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
+readonly SYN443_SUPPORT_STATUS_INTEROP_OUTPUT
 cleanup_operation_conformance() {
   local status=$?
   trap - EXIT
@@ -40,7 +47,7 @@ import tarfile
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-assert source == '1c0475db803b7d7f75b1fddf29380e57355b59c2'
+assert source == '70d64d9fa91885af776a829f18c6826bc4f59f43'
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
 assert owned.is_dir() and not owned.is_symlink() and owned.parent.resolve(strict=True) == runner
@@ -83,6 +90,7 @@ try:
                 assert len(value) == member.size
                 output.write(value)
     assert (destination / 'cmd/layer-fixture/operations.go').is_file()
+    assert (destination / 'internal/policy/support_status_interop_test.go').is_file()
     assert (destination / 'go.mod').read_text(encoding='utf-8').splitlines()[0] == 'module github.com/nd4y/syn443-control-plane'
 except Exception:
     raise SystemExit('operation_conformance_source_unavailable')
@@ -95,6 +103,7 @@ fi
   cd "$SYN443_OPERATION_OWNED/source"
   GOTOOLCHAIN=local GOWORK=off go run -mod=readonly ./cmd/layer-fixture --operations > "$SYN443_OPERATION_FIXTURE"
   GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly bash tools/test_enrollment.sh --measurement-scope
+  GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestSupportStatusGoInteropSpecimen$' ./internal/policy
 )
 python3 - <<'PY'
 import os
@@ -103,6 +112,8 @@ path = Path(os.environ['SYN443_OPERATION_FIXTURE'])
 assert path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 65536, 'operation_conformance_fixture_missing_or_unbounded'
 scope = Path(os.environ['SYN443_MEASUREMENT_INTEROP_OUTPUT'])
 assert scope.parent == path.parent and scope.is_file() and not scope.is_symlink() and 0 < scope.stat().st_size <= 65536, 'measurement_scope_fixture_missing_or_unbounded'
+status = Path(os.environ['SYN443_SUPPORT_STATUS_INTEROP_OUTPUT'])
+assert status.parent == path.parent and status.is_file() and not status.is_symlink() and 0 < status.stat().st_size <= 8192, 'support_status_fixture_missing_or_unbounded'
 PY
 # Preserve the original Gradle command/status. Do not exec: EXIT owns cleanup.
 set +e

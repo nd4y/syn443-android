@@ -395,6 +395,9 @@ class TunnelService : VpnService() {
         }
     }
 
+    internal fun readyConfigurationHash(generation: Long): String? =
+        runningConfigHash.takeIf { it.isNotEmpty() && ownsReadyEngine(generation) && it == runningConfigHash }
+
     @Volatile private var selectedLinkReport: PhysicalLinkReport? = null
     internal fun physicalLinkReport(generation: Long, networkEpoch: Long) =
         if (ownsReadyEngine(generation)) selectedLinkReport?.forStatus(networkEpoch)?.also { link ->

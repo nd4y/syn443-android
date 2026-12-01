@@ -297,6 +297,27 @@ class ControlProvider : ContentProvider() {
                     return Bundle().apply {putString("json",LoginController.get(context).chatResult(requireNotNull(arg),requireNotNull(extras).getLong("generation",-1)).toString())}
                 }
                 "chat-cancel" -> {require(caller==Process.myUid());LoginController.get(context).chatCancel(requireNotNull(arg))}
+                "support-status-start", "support-status-status", "support-status-preview",
+                "support-status-submit", "support-status-cancel" -> {
+                    val opening = method == "support-status-start"
+                    require(caller == Process.myUid() && extras != null &&
+                        extras.keySet() == (if (opening) setOf("owner", "foreground") else setOf("owner")))
+                    val id = requireNotNull(arg).also { require(it.matches(Regex("[0-9a-f]{32}"))) }
+                    val owner = requireNotNull(extras.getBinder("owner"))
+                    val controller = LoginController.get(context)
+                    val result = when (method) {
+                        "support-status-start" -> controller.startSupportStatus(id, owner,
+                            checkNotNull(BundleCompat.getParcelable(extras, "foreground", ParcelFileDescriptor::class.java)))
+                        "support-status-preview" -> controller.supportStatusAction(id, owner, send = false)
+                        "support-status-submit" -> controller.supportStatusAction(id, owner, send = true)
+                        "support-status-cancel" -> {
+                            controller.cancelSupportStatus(id, owner)
+                            supportStatusState(SupportStatusStage.UNAVAILABLE)
+                        }
+                        else -> controller.supportStatusView(id, owner)
+                    }
+                    return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+                }
                 "diagnostic-window-start", "diagnostic-window-status", "diagnostic-window-accept", "diagnostic-window-revoke",
                 "diagnostic-window-prepare-send", "diagnostic-window-send" -> {
                     val sending=method=="diagnostic-window-send"
@@ -553,6 +574,7 @@ class ControlProvider : ContentProvider() {
                             }
                         }
                     }
+                    if (acceptedGeneration >= 0) login.cancelSupportStatusOnIntentChange()
                     waiting?.let { pending ->
                         val response = store.serialized {
                             val current = store.read()

@@ -17,6 +17,7 @@ elif mode=="recovery":
 elif mode=="policy":
     paths=list((root/"core/policy/build/test-results/test").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/measurementScopeInteropTest").glob("TEST-*.xml"))
+    paths.extend((root/"core/policy/build/test-results/supportStatusInteropTest").glob("TEST-*.xml"))
     minimum=31
 elif mode=="observability":
     paths=list((root/"core/observability/build/test-results/test").glob("TEST-*.xml"))
@@ -58,6 +59,11 @@ if mode == "emulator":
     assert len(methods) == len(set(methods)) == len(large_text) and set(methods) == large_text, "Large-text viewport test source inventory drift"
     minimum += len(large_text)
     assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
+
+if mode=="policy":
+    assert ("io.syn443.policy.SupportStatusGoInteropTest",
+            "verifiesExactGoIssuedPermitAndRejectsOtherDomainAndExpiredWindow") in identities, \
+        "Required Go-issued support status case missing"
 DIAGNOSTIC_WINDOW_REQUIRED = {
     "policy": [("io.syn443.policy.PolicyTest", "signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock")],
     "identity": [
@@ -184,6 +190,14 @@ if mode=="emulator":
         "administratorLookupWillNotDisplayAWrongOrLateIncident",
         "previewRequiresExplicitSubmissionAndAllowsCancelWithoutAnAccount",
     )} <= set(identities), "Missing offline incident outcomes"
+    assert {
+        ("io.syn443.android.SupportStatusForegroundTest", "foregroundWriterLossRejectsBothDispatchEdgesEvenWithoutRevoke"),
+        ("io.syn443.android.SupportStatusForegroundTest", "registeredOffDispatchRejectsReplacedVpnBootSessionOrRoute"),
+        ("io.syn443.android.SupportStatusForegroundTest", "supportPreviewContainsOnlyCoarseRuntimeFacts"),
+        ("io.syn443.android.SupportStatusPanelTest", "statusRequiresLookupPreviewAndSeparateSend"),
+        ("io.syn443.android.SupportStatusPanelTest", "leavingStatusScreenDiscardsLateOfferAndDoesNotLookupOnReturn"),
+        ("io.syn443.android.SupportStatusPanelTest", "missingSubmitReceiptRemainsUnconfirmedWithoutAutomaticRetry"),
+    } <= set(identities), "Missing foreground support status outcomes"
     assert {("io.syn443.android.ManagedNetworkModeTest", name) for name in (
         "userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary",
         "changedPhysicalNetworkAuthorityOrExpiredLeaseRetireTheChoiceAndItsCommands",
@@ -1437,3 +1451,39 @@ if mode == "emulator":
     path = root / "app/src/androidTest/kotlin/io/syn443/android/ChatOperationOwnerTest.kt"
     methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
     assert len(methods) == len(set(methods)) == len(chat_operation_required) and set(methods) == chat_operation_required, "Chat operation ownership source inventory drift"
+
+if mode == "policy":
+    support_status_required = {
+        "sharedPermitVectorsBindTheOriginalCommandAndCurrentSessionWithoutVpnPolicy",
+        "signatureTypeRootAndCanonicalSubstitutionCannotBecomeAStatusPermit",
+        "closedOriginalCommandAndPermitRejectMissingNullUnknownAndUnboundedData",
+        "originalCommandIdentifiersAndWholeSecondTtlRespectSharedBoundaries",
+        "currentSessionAndWholeTrustedTimeWindowCannotBeBorrowedOrExtended",
+        "opaqueCommandBindingsMayRotateTogetherButNeverClaimCurrentAccountAuthority",
+    }
+    support_status_class = "io.syn443.policy.SupportStatusPermitTest"
+    assert {(support_status_class, method) for method in support_status_required} <= set(identities), "Missing closed support status permit outcomes"
+    path = root / "core/policy/src/test/kotlin/io/syn443/policy/SupportStatusPermitTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(support_status_required) and set(methods) == support_status_required, "Support status permit source inventory drift"
+    support_status_classes = {"io.syn443.policy.VerifiedSupportStatusPermit", "io.syn443.policy.VerifiedSupportStatusPermit.Companion"}
+    verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", support_status_classes)
+
+if mode == "identity":
+    support_status_transport_required = {
+        "explicitOfferBindsTheEmptyPostAndVerifiesTheCurrentSessionWithoutVpnPolicy",
+        "absentOffersAndMalformedClosedRepliesNeverCreateAnAuthority",
+        "signedExpiredOrForeignOffersAndLateOwnerLossCannotBePublished",
+        "immutableResultRetriesBindTheExactBytesAndKeepTheOriginalCompletedReceipt",
+        "changedMalformedOrUncorrelatedReceiptsCannotConfirmThePreparedResult",
+        "ownerRevocationDuringSigningAndSessionOrTimeChangesBlockDispatch",
+    }
+    owner = "io.syn443.identity.SupportStatusTransportTest"
+    assert {(owner, method) for method in support_status_transport_required} <= set(identities), "Missing explicit support status transport outcomes"
+    path = root / "core/identity/src/test/kotlin/io/syn443/identity/SupportStatusTransportTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(support_status_transport_required) and set(methods) == support_status_transport_required, "Support status transport source inventory drift"
+    wire_method = "supportStatusFenceStopsBothPathsAtBothActualTlsWriteBoundaries"
+    assert ("io.syn443.identity.BoundedHttpTest", wire_method) in identities, "Missing both-path actual TLS status write fences"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
+    assert methods.count(wire_method) == 1, "Support status TLS write source root drift"
