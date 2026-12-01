@@ -14,6 +14,45 @@ class CoverageEvidenceTest(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+    def test_chat_operation_owner_gate_rejects_missing_foreign_and_changed_source_roots(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        blocks = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'chat_operation_required'
+                                                for target in item.targets) for item in node.body)]
+        self.assertEqual(1, len(blocks))
+        code = compile(ast.Module(body=blocks[0].body, type_ignores=[]), '<chat-owner-gate>', 'exec')
+        owner = 'io.syn443.android.ChatOperationOwnerTest'
+        names = {
+            'cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete',
+            'immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy',
+            'disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope',
+        }
+        expected = {(owner, method) for method in names}
+        scope = {'identities': list(expected), 'root': root, 're': re}
+        exec(code, scope)
+        self.assertEqual(names, scope['chat_operation_required'])
+        for missing in expected:
+            for substitute in (None, ('foreign.ChatOperationOwnerTest', missing[1]), (owner, 'unrelatedSyntheticOwnerCase')):
+                identities = expected - {missing}
+                if substitute is not None:
+                    identities.add(substitute)
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'identities': list(identities)})
+        relative = Path('app/src/androidTest/kotlin/io/syn443/android/ChatOperationOwnerTest.kt')
+        original = (root / relative).read_text(encoding='utf-8')
+        method, other = sorted(names)[:2]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_root = Path(directory)
+            fixture = fixture_root / relative
+            fixture.parent.mkdir(parents=True)
+            for changed in (original.replace(method, 'renamedSyntheticOwnerCase'), original.replace(method, other),
+                            re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
+                            original + '\n@Test fun extraSyntheticOwnerCase() {}\n'):
+                fixture.write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'root': fixture_root})
+
     def test_nested_vm_names_and_exact_ninety_percent_boundary(self):
         path = self.report('<report><class name="io/syn443/Fixture$Scope">'
                            '<counter type="LINE" covered="9" missed="1"/></class></report>')
