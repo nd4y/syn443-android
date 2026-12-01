@@ -1283,6 +1283,8 @@ SUPPORT_BUNDLE_REQUIRED = {'io.syn443.android.DiagnosticArchiveTest': ['storedAr
                                                    'blockedReadKeepsItsSingleSlotAndCancelledVerifiedBytesCannotPublish',
                                                    'failedSourcesAtomicWriteFailuresAndOverLimitComponentsNeverAutoRetry'],
  'io.syn443.android.SupportBundleSourcesTest': ['operatorRenderReturnsOnlyCurrentRedactedConfiguration', 'offlineArchiveContainsOnlyCurrentPhysicalFactsAndTypedPortalReason', 'passiveCaptureLeavesItsSourcesUnchangedAndRunsEachSupplierOnce',
+                                                'remoteArchiveProjectsOnlyFiveMembersWithoutReadingLocalSources',
+                                                'remoteSourcesKeepOmittedSlotsClosedAcrossContextLoss',
                                                 'changedContextRejectsCapturedHealthChecksAndOverlayWithoutRepeatingWork',
                                                 'missingOrFailingSourcesBecomePartialWithoutRawExceptionText',
                                                 'stateFileReadRejectsOversizeDepthUtf8TrailingAndSymlinkWithoutModifyingFiles',
@@ -1302,8 +1304,8 @@ SUPPORT_BUNDLE_EXTERNAL_REQUIRED = ('io.syn443.android.SupportBundleProtocolTest
 if mode == "emulator":
     required = {(owner, name) for owner, names in SUPPORT_BUNDLE_REQUIRED.items() for name in names}
     required.add(SUPPORT_BUNDLE_EXTERNAL_REQUIRED)
-    assert len(required) == 50, "Duplicate support bundle requirement"
-    assert required <= set(identities), "Missing exact offline support archive outcomes"
+    assert len(required) == 52, "Duplicate support bundle requirement"
+    assert required <= set(identities), "Missing exact support archive outcomes"
     for owner, expected in SUPPORT_BUNDLE_REQUIRED.items():
         path = root / "app/src/androidTest/kotlin/io/syn443/android" / (owner.rsplit(".", 1)[1] + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
