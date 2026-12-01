@@ -728,7 +728,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 val resumed=position?.let {wire.graph.resumeFrontier(groupID,current,mode,group.frontierHints,now,600_000,it)}
                 if(resumed==null) {
                     group.frontier=null
-                    group.nextAt=now+if(group.current==null)60_000 else 300_000
+                    group.nextAt=if(group.current==null)now+60_000 else afterScan(group,now)
                     return
                 }
                 frontier=resumed;group.frontier=frontier
@@ -793,7 +793,12 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }
     }
     private fun afterScan(group:Group,now:Long):Long {
-        if(group.current!=null)return now+300_000
+        if(group.current!=null) {
+            // Only optional exploration backs off. The selected path still
+            // needs its independently paced health check.
+            group.exploreAt=now+300_000
+            return minOf(group.exploreAt,maxOf(now,group.measuredAt+maintenanceCadence))
+        }
         val retry=group.firstRetryAt
         return if(group.onlyFenced && retry!=null)maxOf(now+1000,retry) else now+60_000
     }
