@@ -60,6 +60,11 @@ if mode == "emulator":
     minimum += len(large_text)
     assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 
+
+SUPPORT_STATUS_ENROLLED_REQUIRED = (
+    "io.syn443.android.EnrolledVpn", "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt")
+if mode == "emulator":
+    assert SUPPORT_STATUS_ENROLLED_REQUIRED in identities, "Missing real enrolled foreground status round trip"
 if mode=="policy":
     assert ("io.syn443.policy.SupportStatusGoInteropTest",
             "verifiesExactGoIssuedPermitAndRejectsOtherDomainAndExpiredWindow") in identities, \
@@ -589,6 +594,7 @@ if mode=="emulator":
         "enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun", "enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath",
         "enrolledManagementOutageRetainsTunnelThroughControllerDeath",
         "enrolledDiagnosticWindowSendsFrozenCountersOnce",
+        "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt",
         "pendingPollFencesStaleGenerationAndCannotReviveLogout",
         "enrolledPendingAssignmentRetriesWhileVisible"}
     required |= {"encryptedRuntimeRetrySurvivesRestartAndConsentWithdrawalRetainsOnlyItsCursor",
