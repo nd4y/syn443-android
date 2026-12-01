@@ -8,6 +8,8 @@ import io.syn443.decision.FailoverAlgorithm
 import io.syn443.decision.PathReadiness
 import io.syn443.decision.ProbeVerdict
 import io.syn443.decision.VerifiedPathSample
+import io.syn443.policy.AssignedRouteReference
+import io.syn443.policy.Verified
 import io.syn443.recovery.RouteEvidence
 import io.syn443.recovery.RouteFailureCause
 import io.syn443.recovery.RouteObservation
@@ -32,7 +34,8 @@ object RouteSnapshot {
     ) {
         override fun toString() = "FailoverMeasurements([redacted])"
     }
-    private data class Row(val id: String,val tag: String,val type: String,val required: Boolean,val checks: JSONArray,val profile: RouteCheckProfile?,val chain: List<String>,val rules: Int)
+    private data class Row(val id: String,val tag: String,val type: String,val required: Boolean,val checks: JSONArray,val profile: RouteCheckProfile?,
+                           val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean)
     private fun Row.confirmedExitClass(): String? {
         if (profile != null) {
             val result = checkPlans[id] ?: return null
@@ -204,18 +207,27 @@ object RouteSnapshot {
         val profiles=config.optJSONArray("route_checks") ?: JSONArray()
         val byTag=(0 until profiles.length()).associate {profiles.getJSONObject(it).getString("outbound") to profiles.getJSONObject(it)}
         val route=config.optJSONObject("route");val rules=route?.optJSONArray("rules") ?: JSONArray()
+        val staticAssignment = outbounds.length() in 1..64 && tags.size == outbounds.length() &&
+            !config.has("adaptive_routes") && !config.has("route_failover")
         rows=(0 until outbounds.length()).map {i->
             val o=outbounds.getJSONObject(i);val tag=o.getString("tag");val p=byTag[tag]
             val profile=p?.let {RouteCheckPlans.profile(it)}
             val checks=if(profile==null)p?.getJSONArray("checks") ?: JSONArray() else JSONArray()
             val seen=mutableSetOf<String>();val chain=mutableListOf<String>()
+            var assignedCheckEligible = staticAssignment && profile != null
             var cursor:JSONObject?=o
             while(cursor!=null && seen.add(cursor.getString("tag")) && chain.size<8) {
                 chain+=checkNotNull(tags[cursor.getString("tag")])
+                if (assignedCheckEligible) {
+                    val network = cursor.opt("network")
+                    assignedCheckEligible = (network == null || network === JSONObject.NULL || network is String) &&
+                        (cursor.getString("type") != "vless" || network != "udp")
+                }
                 val next=cursor.optString("detour");cursor=(0 until outbounds.length()).map {outbounds.getJSONObject(it)}.firstOrNull {it.optString("tag")==next}
             }
             Row(checkNotNull(tags[tag]),tag,o.getString("type"),p?.optBoolean("required")==true,checks,profile,chain,
-                (0 until rules.length()).count {rules.optJSONObject(it)?.optString("outbound")==tag} + if(route?.optString("final")==tag) 1 else 0)
+                (0 until rules.length()).count {rules.optJSONObject(it)?.optString("outbound")==tag} + if(route?.optString("final")==tag) 1 else 0,
+                assignedCheckEligible)
         }
         mixedRows = if (config.has("adaptive_routes")) rows.filter { it.type != "syn443-adaptive" && it.configured() } else emptyList()
         revision=hash;invalidate()
@@ -312,6 +324,18 @@ object RouteSnapshot {
     @Synchronized internal fun resolveManualCheck(scope:RouteScope, id:String, stamp:String?):String? {
         if(scope!=live || scope.config!=revision || stamp==null || stamp!=manualContext) return null
         return rows.singleOrNull {it.id==id && it.individuallyCheckable()}?.tag
+    }
+    /** Read the current snapshot's opaque route ID without creating a manual
+     * stamp, starting probes, or importing any health observation. */
+    @Synchronized internal fun resolveAssignedRoute(
+        scope: RouteScope, reference: AssignedRouteReference, active: Verified, device: String,
+        thumbprint: String, lowerMs: Long, upperMs: Long,
+    ): String? {
+        if (live != scope || scope.config != revision || scope.config != reference.contentHash ||
+            !reference.matchesActivePolicy(active, device, thumbprint, lowerMs, upperMs)) return null
+        val row = rows.singleOrNull { it.tag == reference.outboundTag && it.assignedCheckEligible } ?: return null
+        val profile = row.profile ?: return null
+        return row.id.takeIf { profile.id == reference.profileId && profile.revision == reference.profileRevision }
     }
     @Synchronized internal fun adaptiveManual(scope:RouteScope,tag:String?,ticket:String?,cancelling:Boolean,visible:Boolean) {
         if(scope!=live || scope.config!=revision)return

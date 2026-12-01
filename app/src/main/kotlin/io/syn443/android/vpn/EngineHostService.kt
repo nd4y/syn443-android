@@ -23,6 +23,23 @@ class EngineHostService : Service() {
     @Volatile private var engine: Runtime? = null
     @Volatile private var token: String? = null
     private val controlLock = Any()
+    private val assignedEpoch = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var assignedReady = false
+    @Volatile private var assignedNetworkPending = false
+    private var assignedOwner: AssignedRouteHostOwner? = null // controlLock only
+
+    private fun invalidateAssignedOwner(session: String? = null, notReady: Boolean = false, networkPending: Boolean = false) {
+        val previous = synchronized(controlLock) {
+            if (session != null && session != token) return
+            if (notReady) assignedReady = false
+            if (networkPending) assignedNetworkPending = true
+            assignedEpoch.incrementAndGet()
+            assignedOwner.also { assignedOwner = null }
+        }
+        // Native cancellation is outside the lifecycle lock and never waits
+        // for the possibly blocked SDK worker or invokes a platform callback.
+        previous?.close()
+    }
     private var ordinaryProbeEpoch = 0L
     private var mixedProbeStarted = false
 
@@ -104,26 +121,37 @@ class EngineHostService : Service() {
         }catch(_:Exception){}finally{proofRunning.set(false)}},"native-overlay-proof").apply{isDaemon=true;start()}
     }
     private val applyNetwork = Runnable {
-        latestNetwork?.let { if (it.session == token) {stopRoutePoll();engine?.updateNetwork(it.name, it.index)} }
+        latestNetwork?.let { update -> if (update.session == token) {
+            val runtime = engine
+            stopRoutePoll(); runtime?.updateNetwork(update.name, update.index)
+            synchronized(controlLock) {
+                if (runtime != null && engine === runtime && token == update.session && latestNetwork === update)
+                    assignedNetworkPending = false
+            }
+        } }
     }
 
     override fun onCreate() { super.onCreate(); workerThread.start(); worker = Handler(workerThread.looper) }
     private val binder = object : IEngineHost.Stub() {
         override fun pid() = Process.myPid()
-        override fun invalidateAdaptiveContext(session:String):Long = synchronized(controlLock) {
-            if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid())return@synchronized -1L
-            invalidateMixedProbes()
-            adaptiveInvalidated=true
-            runCatching {
-                val runtime = engine ?: return@synchronized 0L
-                runtime.invalidateAdaptiveContext()
-                // A pre-start host or ordinary engine can acknowledge revocation
-                // without an adaptive epoch. A live managed owner must return one.
-                val status = org.json.JSONObject(runtime.adaptiveStatus())
-                if (!status.has("nativeEpoch")) return@synchronized 0L
-                check(status.opt("ready") == false)
-                status.getLong("nativeEpoch").also { require(it > 0) }
-            }.getOrDefault(-1L)
+        override fun invalidateAdaptiveContext(session:String):Long {
+            if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid())return -1L
+            invalidateAssignedOwner(session)
+            return synchronized(controlLock) {
+                if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid())return@synchronized -1L
+                invalidateMixedProbes()
+                adaptiveInvalidated=true
+                runCatching {
+                    val runtime = engine ?: return@synchronized 0L
+                    runtime.invalidateAdaptiveContext()
+                    // A pre-start host or ordinary engine can acknowledge revocation
+                    // without an adaptive epoch. A live managed owner must return one.
+                    val status = org.json.JSONObject(runtime.adaptiveStatus())
+                    if (!status.has("nativeEpoch")) return@synchronized 0L
+                    check(status.opt("ready") == false)
+                    status.getLong("nativeEpoch").also { require(it > 0) }
+                }.getOrDefault(-1L)
+            }
         }
         override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, platform: IPlatform) {
             synchronized(controlLock) {
@@ -155,23 +183,33 @@ class EngineHostService : Service() {
                         if(adaptiveInvalidated || latestNetwork?.session==session)created.invalidateAdaptiveContext()
                     }
                     created.start()
+                    synchronized(controlLock) {
+                        if (engine === created && token == session) assignedReady = true
+                    }
                     platform.event(session, READY)
                     publishAdaptive(session,created)
                 } catch (_: Exception) { platform.event(session, if (engine == null) INVALID else FAILED) }
             }
         }
         override fun leaseDeadline(session: String, deadline: Long) {
-            synchronized(controlLock) {
+            val previous = synchronized(controlLock) {
                 if (session != token) return
+                val previous = if (desiredLease != deadline) {
+                    assignedEpoch.incrementAndGet()
+                    assignedOwner.also { assignedOwner = null }
+                } else null
                 desiredLease = deadline
                 // Buffer even before Go exists. This setter never enters the SDK worker.
                 runCatching { engine?.setLeaseDeadline(deadline) }.onFailure {
                     if (deadline != 1L) callback?.event(session, LEASE_RESTART)
                 }
+                previous
             }
+            previous?.close()
         }
         override fun stop(session: String) {
             if (session != token) return
+            invalidateAssignedOwner(session, notReady = true)
             leaseDeadline(session, 1L)
             worker.post { stopRoutePoll();adaptivePoll?.let(worker::removeCallbacks);adaptivePoll=null;runCatching { engine?.cancel(); engine?.close() }; finishHost() }
         }
@@ -188,6 +226,7 @@ class EngineHostService : Service() {
         override fun networkChanged(session: String, name: String, index: Int) {
             if (session != token) return
             latestNetwork = NetworkUpdate(session, name, index)
+            invalidateAssignedOwner(session, networkPending = true)
             // Revoke path authority before a possibly blocked SDK worker runs.
             synchronized(controlLock) { invalidateMixedProbes(); runCatching {engine?.invalidateAdaptiveContext()} }
             worker.removeCallbacks(applyNetwork)
@@ -212,6 +251,38 @@ class EngineHostService : Service() {
                 !NetBirdPresentation.validDiagnosticId(jobId)) return
             // Cancellation only signals a local context and never waits for the SDK.
             engine?.cancelNetBirdDiagnostic(jobId)
+        }
+        override fun prepareAssignedRouteCheck(session: String?, owner: IBinder?, outbound: String?, profileId: String?,
+                                               profileRevision: Long, deadline: Long): IAssignedRouteCheck? {
+            if (android.os.Binder.getCallingUid() != Process.myUid() || session == null || owner == null ||
+                outbound == null || profileId == null || !AssignedRouteHostOwner.validReference(outbound, 1) ||
+                !AssignedRouteHostOwner.validReference(profileId, profileRevision) ||
+                !AssignedRouteHostOwner.boundedDeadline(SystemClock.elapsedRealtime(), deadline)) return null
+            val captured = synchronized(controlLock) {
+                val runtime = engine ?: return null
+                if (session != token || !assignedReady || assignedNetworkPending || desiredLease < deadline || assignedOwner != null) return null
+                runtime to assignedEpoch.get()
+            }
+            val (runtime, epoch) = captured
+            val owned = AssignedRouteHostOwner(owner, profileId, profileRevision, deadline,
+                current = { engine === runtime && token == session && assignedReady && !assignedNetworkPending &&
+                    assignedEpoch.get() == epoch && desiredLease >= deadline },
+                retired = { previous -> synchronized(controlLock) { if (assignedOwner === previous) assignedOwner = null } })
+            val admitted = synchronized(controlLock) {
+                if (engine !== runtime || token != session || !assignedReady || assignedNetworkPending ||
+                    assignedEpoch.get() != epoch || desiredLease < deadline || assignedOwner != null) false
+                else { assignedOwner = owned; true }
+            }
+            if (!admitted) { owned.close(); return null }
+            val prepared = owned.prepare {
+                val handle = runtime.newAssignedRouteCheck(outbound, profileId, profileRevision, deadline) ?: return@prepare null
+                object : AssignedRouteNativeHandle {
+                    override fun start() = handle.start()
+                    override fun status() = handle.status()
+                    override fun cancel() = handle.cancel()
+                }
+            }
+            return owned.takeIf { prepared }
         }
         override fun netBirdView(session: String, request: String) {
             val runtime = engine ?: return
@@ -289,6 +360,9 @@ class EngineHostService : Service() {
         override fun diagnoseNetBird(token: String) = binder.diagnoseNetBird(token)
         override fun netBirdView(token: String, request: String) = binder.netBirdView(token, request)
         override fun cancelNetBirdDiagnostic(token: String, jobId: String) = binder.cancelNetBirdDiagnostic(token, jobId)
+        override fun prepareAssignedRouteCheck(token: String?, owner: IBinder?, outbound: String?, profileId: String?,
+                                               profileRevision: Long, deadline: Long) =
+            binder.prepareAssignedRouteCheck(token, owner, outbound, profileId, profileRevision, deadline)
         override fun checkRoutes(token:String,request:String)=binder.checkRoutes(token,request)
         override fun cancelRouteChecks(token:String)=binder.cancelRouteChecks(token)
         override fun selectVerifiedRoute(token:String,receipt:String,checkId:String,group:String,previous:String,candidate:String)=
@@ -297,6 +371,7 @@ class EngineHostService : Service() {
         override fun networkChanged(token: String, name: String, index: Int) = binder.networkChanged(token, name, index)
     }
     private fun finishHost() {
+        invalidateAssignedOwner(notReady = true)
         runCatching { tun?.close() }; runCatching { lock?.release() }; runCatching { lockFile?.close() }
         Process.killProcess(Process.myPid())
     }

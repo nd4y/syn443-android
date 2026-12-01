@@ -37,6 +37,52 @@ class RouteCheckPlanPolicyTest {
         rejected {verify(base.copy(schemaVersion=1,keyThumbprint="",requiredCapabilities=base.requiredCapabilities-"policy.keybound.v2"))}
         rejected {verify(base.copy(contentHash="0".repeat(64)))}
     }
+
+    @Test fun assignedReferenceMatchesOnlyExactVerifiedPolicyAndTrustedTime() {
+        val base = payload()
+        val active = verify(base)
+        val reference = requireNotNull(AssignedRouteReference.decode(
+            """{"policyRevision":1,"contentHash":"${base.contentHash}","outboundTag":"entry","profileId":"connectivity","profileRevision":1}""",
+        ))
+        fun matches(candidate: Verified = active, device: String = base.targetDevice, key: String = thumb,
+                    lower: Long = now, upper: Long = now) =
+            reference.matchesActivePolicy(candidate, device, key, lower, upper)
+        assertTrue(matches(upper = base.offlineUntilMs - 1, lower = base.offlineUntilMs - 1))
+        assertFalse(matches(upper = base.offlineUntilMs, lower = base.offlineUntilMs))
+        assertFalse(matches(lower = base.notBeforeMs - 1))
+        assertFalse(matches(lower = now + 1))
+        assertFalse(matches(upper = now + 50_001))
+        assertFalse(matches(device = "different-device"))
+        assertFalse(matches(key = enc(ByteArray(32) { 8 })))
+        assertFalse(matches(verify(base.copy(revision = 2))))
+        assertFalse(matches(verify(payload(engine().replace("a.example.invalid", "b.example.invalid")))))
+    }
+
+    @Test fun assignedReferenceRejectsExternalTargetsAndLooseWireShapes() {
+        val raw = """{"policyRevision":1,"contentHash":"${"0".repeat(64)}","outboundTag":"entry","profileId":"connectivity","profileRevision":1}"""
+        val valid = requireNotNull(AssignedRouteReference.decode(raw))
+        assertEquals("entry", valid.outboundTag)
+        assertEquals("connectivity", valid.profileId)
+        assertEquals(1L, valid.profileRevision)
+        val invalid = listOf(
+            raw.replace("\"entry\"", "\"https://example.invalid/\""),
+            raw.replace("\"profileRevision\":1", "\"profileRevision\":1.0"),
+            raw.replace("\"profileRevision\":1", "\"profileRevision\":\"1\""),
+            raw.replace("\"profileRevision\":1", "\"profileRevision\":null"),
+            raw.replace("\"profileRevision\":1", "\"profileRevision\":1,\"profileRevision\":2"),
+            raw.replace("\"profileRevision\"", "\"ProfileRevision\""),
+            raw.replace("\"profileRevision\":1", "\"profileRevision\":9007199254740992"),
+            raw.dropLast(1) + ",\"leafId\":\"tcp\"}",
+            raw.dropLast(1) + ",\"target\":\"example.invalid\"}",
+            raw.dropLast(1) + ",\"method\":\"tcp\"}",
+            raw + "{}",
+            " ".repeat(1024) + raw,
+        )
+        for (value in invalid) {
+            assertNotEquals(raw, value)
+            assertNull(AssignedRouteReference.decode(value))
+        }
+    }
     @Test fun countryAndIpLeavesKeepIndependentCapabilitiesAndCannotHideInAlternatives() {
         val country=profile.replace("\"id\":\"tcp\",\"check\":{\"method\":\"tcp\",\"target\":\"a.example.invalid:443\"}",
             "\"id\":\"tcp\",\"check\":{\"method\":\"https_exit_country\",\"target\":\"https://country.example.invalid/\",\"expected_exit_class\":\"RU\"}")
