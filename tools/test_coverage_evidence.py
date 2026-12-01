@@ -70,6 +70,62 @@ class CoverageEvidenceTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             verify_classes(self.report('<report>' + row(sorted(classes)[0]) + '</report>'), classes)
 
+    def test_support_status_transport_requires_exact_roots_tls_and_covered_models(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        blocks = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'support_status_transport_required'
+                                                for target in item.targets) for item in node.body)]
+        self.assertEqual(1, len(blocks))
+        code = compile(ast.Module(body=blocks[0].body, type_ignores=[]), '<support-status-transport-gate>', 'exec')
+        owner = 'io.syn443.identity.SupportStatusTransportTest'
+        names = {'explicitOfferBindsTheEmptyPostAndVerifiesTheCurrentSessionWithoutVpnPolicy',
+                 'absentOffersAndMalformedClosedRepliesNeverCreateAnAuthority',
+                 'signedExpiredOrForeignOffersAndLateOwnerLossCannotBePublished',
+                 'immutableResultRetriesBindTheExactBytesAndKeepTheOriginalCompletedReceipt',
+                 'changedMalformedOrUncorrelatedReceiptsCannotConfirmThePreparedResult',
+                 'ownerRevocationDuringSigningAndSessionOrTimeChangesBlockDispatch'}
+        wire = ('io.syn443.identity.BoundedHttpTest', 'supportStatusFenceStopsBothPathsAtBothActualTlsWriteBoundaries')
+        expected = {(owner, name) for name in names} | {wire}
+        scope = {'identities': list(expected), 'root': root, 're': re}
+        exec(code, scope)
+        self.assertEqual(names, scope['support_status_transport_required'])
+        for missing in expected:
+            for substitute in (None, ('foreign.StatusTest', missing[1]), (missing[0], 'unrelatedStatusCase')):
+                identities = expected - {missing}
+                if substitute is not None:
+                    identities.add(substitute)
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'identities': list(identities)})
+        sources = [Path('core/identity/src/test/kotlin/io/syn443/identity') / name for name in
+                   ('SupportStatusTransportTest.kt', 'BoundedHttpTest.kt')]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_root = Path(directory)
+            for path in sources:
+                (fixture_root / path).parent.mkdir(parents=True, exist_ok=True)
+                (fixture_root / path).write_text((root / path).read_text(encoding='utf-8'), encoding='utf-8')
+            for path, method in ((sources[0], sorted(names)[0]), (sources[1], wire[1])):
+                original = (root / path).read_text(encoding='utf-8')
+                for changed in (original.replace(method, 'renamedStatusCase'),
+                                re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
+                                original + '\n@Test fun ' + method + '() {}\n'):
+                    (fixture_root / path).write_text(changed, encoding='utf-8')
+                    with self.assertRaises(AssertionError):
+                        exec(code, {**scope, 'root': fixture_root})
+                (fixture_root / path).write_text(original, encoding='utf-8')
+        classes = {'io.syn443.identity.' + name for name in ('SupportStatusDelivery', 'SupportStatusSnapshot',
+                   'SupportStatusOffer', 'SupportStatusResult', 'SupportStatusResult.Companion', 'SupportStatusReceipt')}
+        self.assertTrue(classes <= IDENTITY_CLASSES)
+        def row(name, covered=9, missed=1):
+            vm = name.replace('.Companion', '$Companion').replace('io.syn443.identity.', 'io/syn443/identity/')
+            return f'<class name="{vm}"><counter type="LINE" covered="{covered}" missed="{missed}"/></class>'
+        verify_classes(self.report('<report>' + ''.join(row(name) for name in sorted(classes)) + '</report>'), classes)
+        for missing in sorted(classes):
+            for invalid in ('', row(missing, 0, 0), row(missing, 8, 2)):
+                contents = ''.join(invalid if name == missing else row(name) for name in sorted(classes))
+                with self.assertRaises(AssertionError):
+                    verify_classes(self.report('<report>' + contents + '</report>'), classes)
+
     def test_nested_vm_names_and_exact_ninety_percent_boundary(self):
         path = self.report('<report><class name="io/syn443/Fixture$Scope">'
                            '<counter type="LINE" covered="9" missed="1"/></class></report>')

@@ -5,6 +5,7 @@ import io.syn443.policy.Policy
 import io.syn443.policy.Verified
 import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
+import io.syn443.policy.VerifiedSupportStatusPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.security.interfaces.ECPublicKey
@@ -216,15 +217,18 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             acceptDiagnosticWindow,enrollmentRefreshUntilMs,beforeDispatch)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
-        enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null):Delivered {
+        enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
+        supportStatusDispatch: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
+        check(SupportStatusDelivery.path(path) == (supportStatusDispatch != null))
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
             val sourceLimit=DeviceSubscription.resultLimit(path)
             val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
+                else if(SupportStatusDelivery.path(path))SupportStatusDelivery.MAX_DOCUMENT_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
             val currentBoot = boot()
             val start = elapsed()
@@ -244,7 +248,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                         throw AuthException(AuthFailure.SESSION_EXPIRED)
                     beforeDispatch?.invoke(dispatchBoot, now)
                 }
-            }
+            } ?: supportStatusDispatch
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
@@ -281,7 +285,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val refreshRefusal=enrollmentRefreshUntilMs!=null && (reply.status==403 ||
                 reply.status==401 && authorizationCode!=null && authorizationCode!="use_dpop_nonce")
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
-                (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path)) && reply.status==204)204 else 200,refreshRefusal)
+                (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path) || path==SupportStatusDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
             return Delivered(reply,observed(reply,start,floor),currentNonce)
         }
         throw AuthException(AuthFailure.REAUTHENTICATE)
@@ -545,6 +549,66 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(result.reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
         Policy.utf8(result.reply.body).also {Canonical.parse(it)}
     }
+    /** Explicit foreground one-shot only. The caller fence is checked at both real HTTP writes. */
+    fun supportStatusOffer(current:SessionReply,scope:IdentityScope,dispatchFence:(Int,Long)->Unit):SupportStatusOffer?=checked {
+        fun guard() = checked {
+            bound(current)
+            val currentBoot=boot();val now=elapsed()
+            if(current.time.window(currentBoot,now).upperMs>=current.session.accessUntilMs)throw AuthException(AuthFailure.SESSION_EXPIRED)
+            dispatchFence(currentBoot,now)
+        }
+        guard()
+        val body="{}".toByteArray(Charsets.US_ASCII)
+        val response=try {
+            apiBytes(SupportStatusDelivery.OFFER_PATH,body,current.session.accessToken,current.session.nonce,current.time,
+                scope,SupportStatusDelivery.MAX_OFFER_BYTES,supportStatusDispatch=::guard)
+        } finally {body.fill(0)}
+        guard()
+        require(response.reply.body.size<=SupportStatusDelivery.MAX_OFFER_BYTES)
+        if(response.reply.status==204) {require(response.reply.body.isEmpty());return@checked null}
+        val document=json(response.reply)
+        require(document.keys==setOf("command","permit"))
+        val command=Canonical.encode(document.getValue("command").jsonObject)
+        val raw=document.getValue("permit").let {require(it is JsonPrimitive && it.isString);it.content}
+        val window=response.time.window(boot(),elapsed())
+        require(window.upperMs<current.session.accessUntilMs)
+        val permit=VerifiedSupportStatusPermit.verify(raw,command,bootstrap.roots,current.session.deviceId,
+            current.keyThumbprint,window.lowerMs,window.upperMs)
+        guard()
+        SupportStatusOffer(permit,response.time,current)
+    }
+
+    /** Live-permit retries only; post-expiry historical reconciliation is deliberately not wired. */
+    fun supportStatusResult(result:SupportStatusResult,current:SessionReply,scope:IdentityScope,
+                            dispatchFence:(Int,Long)->Unit):SupportStatusReceipt=checked {
+        fun guard() = checked {
+            bound(current)
+            val currentBoot=boot();val now=elapsed()
+            if(current.time.window(currentBoot,now).upperMs>=current.session.accessUntilMs)throw AuthException(AuthFailure.SESSION_EXPIRED)
+            require(result.offer.matches(current))
+            dispatchFence(currentBoot,now)
+        }
+        fun dispatch() = checked {guard();result.admit(current,result.offer.time.window(boot(),elapsed()))}
+        dispatch()
+        val body=result.body()
+        val response=try {
+            apiBytes(SupportStatusDelivery.RESULT_PATH,body,current.session.accessToken,current.session.nonce,result.offer.time,
+                scope,SupportStatusDelivery.MAX_DOCUMENT_BYTES,supportStatusDispatch=::dispatch)
+        } finally {body.fill(0)}
+        guard()
+        require(response.reply.body.size<=SupportStatusDelivery.MAX_DOCUMENT_BYTES)
+        val receipt=json(response.reply)
+        require(receipt.keys==setOf("schemaVersion","commandId","requestHash","state","resultHash","acceptedAtMs") &&
+            receipt["schemaVersion"]==JsonPrimitive(1) && receipt["state"]==JsonPrimitive("completed") &&
+            receipt["commandId"]==JsonPrimitive(result.commandId) && receipt["requestHash"]==JsonPrimitive(result.requestHash) &&
+            receipt["resultHash"]==JsonPrimitive(result.resultHash))
+        val accepted=receipt.getValue("acceptedAtMs").number()
+        val window=response.time.window(boot(),elapsed())
+        require(accepted in result.capturedAfterMs until result.offer.permit.expiresAtMs && accepted<=window.upperMs &&
+            accepted-result.capturedAfterMs<=120_000 && result.capturedBeforeMs<=accepted+30_000)
+        SupportStatusReceipt(result.commandId,result.requestHash,result.resultHash,accepted)
+    }
+
     private fun bound(current:SessionReply) {require(current.authority==authority && current.keyThumbprint==thumbprint)}
     private fun session(result:Delivered):DeviceSession {
         val o=json(result.reply)

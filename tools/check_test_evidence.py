@@ -1403,3 +1403,22 @@ if mode == "policy":
     assert len(methods) == len(set(methods)) == len(support_status_required) and set(methods) == support_status_required, "Support status permit source inventory drift"
     support_status_classes = {"io.syn443.policy.VerifiedSupportStatusPermit", "io.syn443.policy.VerifiedSupportStatusPermit.Companion"}
     verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", support_status_classes)
+
+if mode == "identity":
+    support_status_transport_required = {
+        "explicitOfferBindsTheEmptyPostAndVerifiesTheCurrentSessionWithoutVpnPolicy",
+        "absentOffersAndMalformedClosedRepliesNeverCreateAnAuthority",
+        "signedExpiredOrForeignOffersAndLateOwnerLossCannotBePublished",
+        "immutableResultRetriesBindTheExactBytesAndKeepTheOriginalCompletedReceipt",
+        "changedMalformedOrUncorrelatedReceiptsCannotConfirmThePreparedResult",
+        "ownerRevocationDuringSigningAndSessionOrTimeChangesBlockDispatch",
+    }
+    owner = "io.syn443.identity.SupportStatusTransportTest"
+    assert {(owner, method) for method in support_status_transport_required} <= set(identities), "Missing explicit support status transport outcomes"
+    path = root / "core/identity/src/test/kotlin/io/syn443/identity/SupportStatusTransportTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(support_status_transport_required) and set(methods) == support_status_transport_required, "Support status transport source inventory drift"
+    wire_method = "supportStatusFenceStopsBothPathsAtBothActualTlsWriteBoundaries"
+    assert ("io.syn443.identity.BoundedHttpTest", wire_method) in identities, "Missing both-path actual TLS status write fences"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
+    assert methods.count(wire_method) == 1, "Support status TLS write source root drift"
