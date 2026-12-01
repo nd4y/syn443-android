@@ -18,6 +18,12 @@ bytes. Decoding, JSON parsing and chunking run on IO, never the main thread.
 Runtime labels describe the last report as recent/stale/missing. An activation
 receipt never becomes a claim that a device is connected now.
 
+The [activation readout](mobile-admin-activation-readout.md) adds a structured
+projection of the same explicit device/configuration reads: desired configuration,
+issued policy, reported policy and active policy according to the last report.
+Rollback, limited application, historical and unknown states remain distinct.
+This projection makes no additional request or connectivity assertion.
+
 The bridge dispatches `admin-status`, `admin-login`, `admin-logout` and
 `admin-callback` through `content://io.syn443.control`.
 Reads use a fresh32-hex operation ID plus captured administrative generation:

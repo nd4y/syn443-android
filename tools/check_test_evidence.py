@@ -1568,3 +1568,20 @@ if mode == "emulator":
         path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
         assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
+
+if mode == "emulator":
+    admin_activation_required = {
+        "reportedOutcomesRetainIssuedReportedAndActivePolicyRevisionDomains",
+        "missingAwaitingUnissuedAndHistoricalReportsNeverBecomeCurrentSuccess",
+        "malformedMetadataStaysUnknownWithoutCoercionOrRemoteText",
+        "publicationLinkUsesExplicitServerProvenanceRatherThanComparingRevisionNumbers",
+        "existingReadDecodersRetainStructuredMetadataAndExactRawDocumentWithoutNewReads",
+        "deviceRowShowsRollbackAndLastReportedRevisionWithoutInvokingVpnOrReadCallbacks",
+        "configurationCardKeepsHistoricalOutcomeDesiredAndIssuedDomainsWithRawTextCollapsed",
+        "unknownCardRemainsExplicitAfterRecompositionWithoutInventingDeliveryOrHealth",
+    }
+    admin_activation_owner = "io.syn443.android.AdminActivationReadoutTest"
+    assert all(identities.count((admin_activation_owner, method)) == 1 for method in admin_activation_required), "Missing exact native activation readout outcome"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/AdminActivationReadoutTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(admin_activation_required) and set(methods) == admin_activation_required, "Native activation readout source inventory drift"

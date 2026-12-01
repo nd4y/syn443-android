@@ -20,13 +20,15 @@ import java.util.Locale
 internal enum class AdminUiPhase { INITIALIZING, SIGNED_OUT, STARTING, BROWSER, AUTHENTICATED, REAUTHENTICATE, UNAVAILABLE }
 internal data class AdminUiStatus(val generation:Long=0,val phase:AdminUiPhase=AdminUiPhase.INITIALIZING,
     val busy:Boolean=false,val reason:String="")
-internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val desiredRevision:Long,val report:String) {
+internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val desiredRevision:Long,val report:String,
+    val activation:AdminActivationReadout?=null) {
     override fun toString()="AdminDeviceRow([redacted])"
 }
 internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:String,val observedAtMs:Long) {
     override fun toString()="AdminDevicesPage([redacted])"
 }
-internal data class AdminDocument(val chunks:List<String>,val summary:String) {
+internal data class AdminDocument(val chunks:List<String>,val summary:String,
+    val configurationReadout:AdminConfigurationReadout?=null) {
     override fun toString()="AdminDocument([redacted])"
 }
 internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:Long) {
@@ -282,7 +284,9 @@ internal object AdminWire {
                 "not_issued"->"Политика ещё не выдана"
                 else->"Состояние применения неизвестно"
             }
-            AdminDeviceRow(device,number(row.getValue("policyRevision")),number(row.getValue("desiredRevision")),label)
+            val issued=number(row.getValue("policyRevision"))
+            AdminDeviceRow(device,issued,number(row.getValue("desiredRevision")),label,
+                AdminActivationReadout.decode(issued,JSONObject(row.getValue("report").toString())))
         }
         require(devices.map {it.id}.distinct().size==devices.size && devices.zipWithNext().all {it.first.id<it.second.id})
         val next=value.getValue("next").jsonPrimitive.let {require(it.isString);it.content}
@@ -308,6 +312,7 @@ internal object AdminWire {
             chunks+=text.substring(at,end);at=end
         }
         require(chunks.size<=512)
-        return AdminDocument(chunks.toList(),summary)
+        return AdminDocument(chunks.toList(),summary,
+            if(action==AdminReadAction.CONFIGURATION)AdminConfigurationReadout.decode(root) else null)
     }
 }

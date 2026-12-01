@@ -2149,8 +2149,13 @@
     {
       "id": "EDIT-09",
       "text": "После публикации телефон получает серверный канонический результат и проверяет его как обычное обновление. Отдельно показаны «сохранено на сервере», «выдано адресату», «активировано», «откат» и «не доставлено». Потерянный ответ не порождает новую ревизию при повторе: запись имеет idempotency key.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/mobile-admin-activation-readout.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminActivationReadoutTest.kt"
+      ],
+      "implementationScope": "Source-pending native readout of existing explicit authorized page/configuration reads separates desired configuration, issued policy, reported policy and active policy according to the report, with explicit rollback/degraded/historical/unknown and literal publication linkage. Eight additional source-bound instrumentation outcomes require exact GitHub Actions execution; no new request or mutation is added.",
+      "remainingScope": "This readout does not prove current connectivity, recipient delivery, end-to-end activation, local trial, rollback commands or physical mobile UX. Live and exact hosted readout acceptance remain open."
     },
     {
       "id": "EDIT-10",
@@ -2258,10 +2263,12 @@
         "docs/mobile-admin-controller.md",
         "docs/mobile-admin-control-api.md",
         "docs/mobile-layered-editor-contract.md",
-        "docs/native-layered-editor.md"
+        "docs/native-layered-editor.md",
+        "docs/mobile-admin-activation-readout.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminActivationReadoutTest.kt"
       ],
-      "implementationScope": "v89 source-pending extends the assigned-device workflow with paged conflict/diff and explicit detail, bound choices and confirmed local-only rebase after fresh head, saved-draft CAS and actual encrypted-record checks. A cached read-only preview diff retains the original proposal/CAS/deadline. The new14 identity and21 Android outcomes raise required floors to200/398; no execution or live acceptance is claimed.",
-      "remainingScope": "Initial assignment, user search and complete policy/profile administration, rollback/diagnosis actions, physical mobile UX, native OIDC/MFA and live server authorization remain open. Unknown HTTP mutation outcomes retain pending ownership until exact reconciliation; unsupported workflows use the full web panel."
+      "implementationScope": "v89 source-pending extends the assigned-device workflow with paged conflict/diff and explicit detail, bound choices and confirmed local-only rebase after fresh head, saved-draft CAS and actual encrypted-record checks. A cached read-only preview diff retains the original proposal/CAS/deadline. The new14 identity and21 Android outcomes raise required floors to200/398; no execution or live acceptance is claimed. Source-pending native readout of existing explicit authorized page/configuration reads separates desired configuration, issued policy, reported policy and active policy according to the report, with explicit rollback/degraded/historical/unknown and literal publication linkage. Eight additional source-bound instrumentation outcomes require exact GitHub Actions execution; no new request or mutation is added.",
+      "remainingScope": "Initial assignment, user search and complete policy/profile administration, rollback/diagnosis actions, physical mobile UX, native OIDC/MFA and live server authorization remain open. Unknown HTTP mutation outcomes retain pending ownership until exact reconciliation; unsupported workflows use the full web panel. This readout does not prove current connectivity, recipient delivery, end-to-end activation, local trial, rollback commands or physical mobile UX. Live and exact hosted readout acceptance remain open."
     },
     {
       "id": "MOB-03",
@@ -3326,8 +3333,13 @@
     {
       "id": "AC32",
       "specRow": " Серверная правка через мобильный API и потеря ответа | Повтор идемпотентен, desired/observed и pending/applied/failed показаны; невозможность проверить узел обозначена unknown |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/mobile-admin-activation-readout.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminActivationReadoutTest.kt"
+      ],
+      "implementationScope": "Source-pending read-only activation projection separates desired configuration, issued policy, reported policy and active policy according to the report, with explicit rollback/degraded/historical/unknown. Eight exact additional instrumentation roots require GitHub Actions execution.",
+      "remainingScope": "Lost-ack publication, delivery and end-to-end activation reconciliation remain separate; this display does not establish current health, live authorization or physical mobile UX."
     },
     {
       "id": "AC33",
