@@ -12,17 +12,30 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Captured existing runtime only. No binding, service start or ordinary route callback. */
-internal class AssignedRouteDiagnosticEngine(
+internal class AssignedRouteDiagnosticEngine private constructor(
     val scope: RouteScope,
     private val current: () -> Boolean,
-    private val create: (IBinder, Long) -> IAssignedRouteCheck?,
+    private val effectCurrent: () -> Boolean,
+    private val create: (AssignedRouteDiagnosticAuthority, IBinder, Long) -> IAssignedRouteCheck?,
 ) {
+    constructor(scope: RouteScope, current: () -> Boolean, create: (IBinder, Long) -> IAssignedRouteCheck?) :
+        this(scope, current, current, { _, owner, deadline -> create(owner, deadline) })
+
     /** Ready runtime identity only; does not renew an execution authority. */
     fun attached(): Boolean = current()
     fun current(authority: AssignedRouteDiagnosticAuthority, now: Long): Boolean =
         current() && authority.resolve(scope, now) && current()
 
-    fun prepare(owner: IBinder, deadline: Long): IAssignedRouteCheck? = create(owner, deadline)
+    /** Worker-only durable intent fence, outside journal and lifecycle locks. */
+    fun authorize(): Boolean = current() && effectCurrent() && current()
+    fun prepare(authority: AssignedRouteDiagnosticAuthority, owner: IBinder, deadline: Long): IAssignedRouteCheck? =
+        create(authority, owner, deadline)
+
+    companion object {
+        fun resident(scope: RouteScope, current: () -> Boolean, effectCurrent: () -> Boolean,
+                     create: (AssignedRouteDiagnosticAuthority, IBinder, Long) -> IAssignedRouteCheck?) =
+            AssignedRouteDiagnosticEngine(scope, current, effectCurrent, create)
+    }
 }
 
 /** Private runtime seam, deliberately without a production caller. The token
@@ -72,10 +85,11 @@ internal class AssignedRouteDiagnosticOwner(
             linked = true
             fence.watch { close() }
             require(live() && main.postDelayed(expiry, authority.deadline - clock()))
-            require(live())
-            val native = checkNotNull(engine.prepare(owner, authority.deadline))
+            require(live() && engine.authorize() && live())
+            val native = checkNotNull(engine.prepare(authority, owner, authority.deadline))
             check(handle.compareAndSet(null, native))
             if (!live()) { releaseHandle(); error("assigned_owner_unavailable") }
+            require(engine.authorize() && live())
             val initial = project(native.status(), null)
             require(initial.getString("state") == "ready" && live())
             request.set(initial.getString("request"))
@@ -101,7 +115,7 @@ internal class AssignedRouteDiagnosticOwner(
         try {
             if (!live()) { close(); return view() }
             if (state.get() == "ready" && attempted.compareAndSet(false, true)) {
-                require(live())
+                require(live() && engine.authorize() && live())
                 val value = checkNotNull(handle.get()).start()
                 accept(value)
             }
@@ -118,7 +132,7 @@ internal class AssignedRouteDiagnosticOwner(
         if (!live()) { close(); return view() }
         if (completed.get() != null || !operation.compareAndSet(false, true)) return view()
         try {
-            require(live())
+            require(live() && engine.authorize() && live())
             handle.get()?.let { accept(it.status()) }
         } catch (_: Exception) {
             retire("unavailable")

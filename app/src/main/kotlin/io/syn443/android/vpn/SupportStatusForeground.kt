@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class SupportStatusVpnIntent(val generation: Long, val desiredOn: Boolean)
 
-internal enum class ForegroundSupportKind { STATUS, RECONNECT }
+internal enum class ForegroundSupportKind { STATUS, RECONNECT, ASSIGNED_ROUTE }
 
 internal enum class SupportStatusStage(val wire: String) {
     PENDING("pending"), OFFER("offer"), PREPARING("preparing"), PREVIEW("preview"),

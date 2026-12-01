@@ -1,5 +1,11 @@
 # Testing and release gates
 
+The [private resident assigned-route attachment](assigned-route-resident-owner.md)
+adds eight resident and two real isolated LoginController Android roots, plus
+three Python gate regressions. Exact-head hosted compile/execution is pending;
+the existing-session private caller is not UI/Provider admission or a proven
+positive cross-process engine-to-server flow.
+
 The [private foreground assigned-route owner](assigned-route-foreground-owner.md)
 adds ten request and five encrypted attempt-journal Android roots, required by
 exact class/method identity. Hosted compilation/execution is pending; the private

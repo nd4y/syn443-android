@@ -15,11 +15,16 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** The future admitted caller constructs this from its existing physical route;
  * this adapter selects no network, renews no session and starts no VPN service. */
-internal class AssignedRouteDiagnosticTransport(private val protocol: AuthProtocol, private val session: SessionReply) {
+internal class AssignedRouteDiagnosticTransport(private val protocol: AuthProtocol, private val session: SessionReply,
+    private val attach: (IdentityScope) -> Unit = {}, private val release: (IdentityScope) -> Unit = {}) {
     fun matches(current: SessionReply): Boolean = current == session
-    fun offer(scope: IdentityScope, fence: (Int, Long) -> Unit) = protocol.supportRouteDiagnosticOffer(session, scope, fence)
+    private fun <T> owned(scope: IdentityScope, block: () -> T): T = try { attach(scope); block() }
+        finally { release(scope) }
+    fun offer(scope: IdentityScope, fence: (Int, Long) -> Unit) = owned(scope) {
+        protocol.supportRouteDiagnosticOffer(session, scope, fence)
+    }
     fun submit(value: SupportRouteDiagnosticSubmission, scope: IdentityScope, fence: (Int, Long) -> Unit) =
-        protocol.supportRouteDiagnosticResult(value, session, scope, fence)
+        owned(scope) { protocol.supportRouteDiagnosticResult(value, session, scope, fence) }
 }
 
 /** A cancelled blocked operation keeps the sole slot until its actual finally. */
@@ -178,6 +183,10 @@ internal class AssignedRouteDiagnosticRequest(
         return phase.get()
     }
     fun receipt(): SupportRouteDiagnosticReceipt? = if (phase() == Phase.STORED) receipt.get() else null
+
+    /** Revocation/readback fence only, safe on the resident caller thread.
+     * This never performs transport, native work or durable storage access. */
+    internal fun available(): Boolean = runCatching { live() }.getOrDefault(false)
 
     override fun close() {
         closed.set(true)
