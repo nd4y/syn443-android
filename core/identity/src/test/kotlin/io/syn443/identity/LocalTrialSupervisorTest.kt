@@ -114,6 +114,30 @@ class LocalTrialSupervisorTest {
         offline.end(LocalTrialEnd.NETWORK_CHANGED);offline.exit();assertEquals(0,offline.engine.restores)
         assertFalse(offline.owner.view.restored)
     }
+    @Test fun queuedTerminalSignalsKeepTheStrongestReason() {
+        val priorities = listOf(
+            LocalTrialEnd.PROCESS_DIED to LocalTrialEnd.COMPLETED,
+            LocalTrialEnd.POLICY_CHANGED to LocalTrialEnd.PROCESS_DIED,
+            LocalTrialEnd.DEVICE_REVOKED to LocalTrialEnd.POLICY_CHANGED,
+            LocalTrialEnd.STOP to LocalTrialEnd.DEVICE_REVOKED,
+        )
+        for ((stronger, weaker) in priorities) {
+            for (order in listOf(listOf(stronger, weaker), listOf(weaker, stronger))) {
+                val fixture = F()
+                fixture.running()
+                order.forEach { reason -> fixture.owner.end(fixture.plan.trialId, reason) }
+                assertFalse(checkNotNull(fixture.engine.startFence)())
+                fixture.serial.drain()
+                assertTrue(fixture.owner.view.busy)
+                assertEquals(1, fixture.engine.retires)
+                fixture.exit()
+                assertEquals(stronger, fixture.owner.view.cause)
+                assertFalse(fixture.owner.view.restored)
+                assertEquals(0, fixture.engine.restores)
+            }
+        }
+    }
+
     @Test fun frozenCleanupAndLateCallbacksNeverFreeOrClearAnotherOwnedOperation() {
         val f=F();f.running();val oldPreparation=checkNotNull(f.engine.prepared);f.end(LocalTrialEnd.FAILED)
         f.current=f.f.context(at=f.plan.restoreDeadlineElapsed+1)

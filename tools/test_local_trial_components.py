@@ -60,7 +60,7 @@ class LocalTrialComponentsTest(unittest.TestCase):
         self.assertIn('minimum=524', source)
         self.assertIn('verify_local_trial_components(root, mode, identities)', source)
         self.assertIn("test_*.py", (root / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
-        self.assertEqual(18, sum(map(len, ROOTS.values())))
+        self.assertEqual(19, sum(map(len, ROOTS.values())))
 
     def test_scope_has_no_ordinary_path_or_ui_caller_and_rejects_new_installation(self):
         root = Path(__file__).resolve().parent.parent

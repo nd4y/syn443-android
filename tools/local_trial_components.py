@@ -16,6 +16,7 @@ ROOTS = {
         'stopImmediatelyRevokesPendingStartAndRestoreBeforeTheirQueuedCallbacks',
         'deadlineAndBackgroundUseOrdinaryRestoreAuthorityWithoutRenewingExpiredTrial',
         'networkPolicyDeviceAndProcessChangesHaveDistinctOwnedOutcomes',
+        'queuedTerminalSignalsKeepTheStrongestReason',
         'frozenCleanupAndLateCallbacksNeverFreeOrClearAnotherOwnedOperation',
         'storageAndExecutorFailuresNeverCreateAnUnrecordedNativeStartOrFalseRestore',
     },
