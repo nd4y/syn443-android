@@ -1421,3 +1421,15 @@ if mode == "emulator":
     )}
     route_history.add(("io.syn443.android.VpnPrimaryActionTest", "diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical"))
     assert route_history <= set(identities), "Missing bounded historical route failure evidence"
+
+if mode == "emulator":
+    chat_operation_required = {
+        "cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete",
+        "immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy",
+        "disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope",
+    }
+    chat_operation_class = "io.syn443.android.ChatOperationOwnerTest"
+    assert {(chat_operation_class, method) for method in chat_operation_required} <= set(identities), "Missing owned chat operation completion outcomes"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/ChatOperationOwnerTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(chat_operation_required) and set(methods) == chat_operation_required, "Chat operation ownership source inventory drift"
