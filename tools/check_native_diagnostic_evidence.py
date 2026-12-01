@@ -13,6 +13,9 @@ REQUIRED = {
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
 }
 PATH_REQUIRED = {
+	'TestPrivateIngressRefusalDistinguishesActualRootFromDownstreamCONNECT',
+	'TestPrivateIngressRefusalCannotOutliveExactOwnerCompletion',
+	'TestCheckPlanV2IngressFailureIsOnlyTheDecisiveLeaf',
     'TestPrivateCheckedFailureRequiresAdmittedDispatchWithoutRevokingActiveFlows',
     'TestPrivateProbeDialObservationRejectsLocalQuotaPanicAndNilResults',
     'TestPrivateAdaptiveOwnerReportsFreshCheckFailuresWithoutProofOrProxyVerdict',

@@ -68,6 +68,260 @@ class ManagedAdaptiveRoutesTest {
         return config.toString()
     }
 
+    private fun sharedIngressConfig(groupCount:Int=1):String {
+        val config=JSONObject(config(groupCount=groupCount,choices=5))
+        val wire=config.getJSONObject("adaptive_routes")
+        val graph=JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("graphB64")),Charsets.UTF_8))
+        val features=JSONArray().put("TCP").put("IPV4")
+        fun edge(from:String,to:String)=JSONObject().put("from",from).put("to",to).put("features",features)
+        val a=JSONObject().put("id","a").put("slots",JSONArray().put(JSONArray().put("hop-00"))
+            .put(JSONArray().put("hop-01").put("hop-02")))
+        val b=JSONObject().put("id","b").put("slots",JSONArray().put(JSONArray().put("hop-03"))
+            .put(JSONArray().put("hop-04")))
+        graph.put("edges",JSONArray().put(edge("hop-00","hop-01")).put(edge("hop-00","hop-02")).put(edge("hop-03","hop-04")))
+            .put("templates",JSONArray().put(a).put(b))
+        repeat(groupCount) {graph.getJSONArray("groups").getJSONObject(it).put("templates",JSONArray().put("a").put("b"))}
+        wire.put("graphB64",b64(canonical(graph)))
+        return config.toString()
+    }
+
+    private fun ingressWitness():JSONObject=JSONObject().put("schemaVersion",1).put("hopIndex",0).put("kind","tcp_refused")
+    private fun ingressFailure(h:Harness,probe:JSONObject,completed:Long,selected:Boolean=false):JSONObject =
+        h.result(probe,"check_failed",selected=selected).put("checkCode","dial_failed")
+            .put("checkCompletedBootMs",completed).put("ingressFailure",ingressWitness())
+
+    @Test fun rootRefusalDefersSharedIngressWithoutPenalizingItsExitsOrCurrentFlows() {
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();val first=checkNotNull(h.tick(1_000));h.selected(first,1_000)
+            assertEquals(listOf("hop-00","hop-01"),hopsOf(first))
+            val current=checkNotNull(h.tick(61_000))
+            h.report(ingressFailure(h,current,61_000,selected=true),61_000)
+            assertTrue(h.historicalFailures.isEmpty())
+            // No sibling I/O is dispatched; the existing native selection was
+            // not withdrawn and only its independent B replacement can commit.
+            assertNull(h.tick(66_000))
+            val replacement=checkNotNull(h.tick(67_000))
+            assertEquals(listOf("hop-03","hop-04"),hopsOf(replacement))
+            h.selected(replacement,67_000)
+            assertEquals(replacement.getJSONArray("hops").toString(),h.view().getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath").toString())
+            assertTrue(h.historicalFailures.isEmpty())
+            assertEquals(3,h.starts().size)
+        }
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val current=checkNotNull(h.tick(61_000))
+            h.report(h.result(current,"check_failed",selected=true).put("checkCode","dial_failed")
+                .put("checkCompletedBootMs",61_000L),61_000)
+            val sibling=checkNotNull(h.tick(66_000))
+            assertEquals(listOf("hop-00","hop-02"),hopsOf(sibling))
+            h.report(ingressFailure(h,sibling,66_000,selected=true),66_000)
+            val replacement=checkNotNull(h.tick(71_000))
+            assertEquals(listOf("hop-03","hop-04"),hopsOf(replacement))
+            h.selected(replacement,71_000)
+            assertTrue(h.historicalFailures.isEmpty())
+        }
+    }
+
+    @Test fun sharedRootFailureRecoversAnotherSelectedGroupDespiteForcedCurrentPreference() {
+        Harness(sharedIngressConfig(groupCount=2)).use {h->
+            h.ready()
+            val other=checkNotNull(h.tick(1_000));assertEquals("group-01",other.getString("group"));h.selected(other,1_000)
+            val origin=checkNotNull(h.tick(6_000));assertEquals("group-00",origin.getString("group"));h.selected(origin,6_000)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00"))
+            val recheck=checkNotNull(h.tick(11_000));assertEquals("group-00",recheck.getString("group"))
+            h.report(ingressFailure(h,recheck,11_000,selected=true),11_000)
+            // A subsequent force must not keep choosing the selected A path or
+            // park the entire other group until A's 41-second retry boundary.
+            h.controller.force()
+            var replacement:JSONObject?=null
+            var measuredAt=0L
+            for(now in 16_000L..20_000L step 1_000L) {
+                val next=h.tick(now)
+                if(next!=null) {replacement=next;measuredAt=now;break}
+            }
+            val found=checkNotNull(replacement)
+            assertEquals("group-01",found.getString("group"))
+            assertEquals(listOf("hop-03","hop-04"),hopsOf(found))
+            h.selected(found,measuredAt)
+            val rows=h.view().getJSONArray("routes")
+            val row=(0 until rows.length()).map {rows.getJSONObject(it)}.single {it.getString("label")=="managed-01"}
+            assertEquals(found.getJSONArray("hops").toString(),row.getJSONArray("measuredPath").toString())
+            assertTrue(h.historicalFailures.isEmpty())
+            assertTrue(h.commands.none {it.optString("command")=="cancel"})
+            assertEquals(4,h.starts().size)
+        }
+    }
+
+    @Test fun expiredIngressFenceCannotAuthorizeFirstReplacementCommit() {
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val current=checkNotNull(h.tick(61_000))
+            h.report(ingressFailure(h,current,61_000,selected=true),61_000)
+            assertNull(h.tick(66_000))
+            val replacement=checkNotNull(h.tick(67_000))
+            assertEquals(listOf("hop-03","hop-04"),hopsOf(replacement))
+            // The independent payload was measured, but its delayed report
+            // cannot borrow A's already expired dependency authority.
+            assertEquals("discard",h.measured(replacement,91_000,500).getString("command"))
+            h.report(h.result(replacement,"discarded",selected=true),91_001)
+            assertEquals(1,h.commands.count {it.optString("command")=="commit"})
+            assertEquals(listOf("hop-00","hop-01"),hopsOf(checkNotNull(h.tick(92_001))))
+            assertTrue(h.historicalFailures.isEmpty())
+        }
+    }
+
+    @Test fun expiredIngressFenceStopsCommitRetriesButAcceptsPriorSelectedAck() {
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val current=checkNotNull(h.tick(61_000))
+            h.report(ingressFailure(h,current,61_000,selected=true),61_000)
+            assertNull(h.tick(66_000))
+            // Keep the first commit within native's 15-second proof window.
+            val replacement=checkNotNull(h.tick(80_000))
+            assertEquals("commit",h.measured(replacement,90_999,500).getString("command"))
+            val sent=h.commands.size
+            h.report(h.result(replacement,"verified",500),91_000)
+            h.report(h.result(replacement,"verified",500),91_100)
+            assertEquals(sent,h.commands.size)
+            // Native may already have completed the authorized earlier commit.
+            // Its exact receipt ACK is fact, not a renewed permission to send.
+            h.report(h.result(replacement,"selected",500,selected=true),91_101)
+            assertEquals(replacement.getJSONArray("hops").toString(),h.view().getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath").toString())
+            assertEquals(2,h.commands.count {it.optString("command")=="commit"})
+            assertTrue(h.commands.none {it.optString("command") in setOf("discard","cancel")})
+            assertTrue(h.historicalFailures.isEmpty())
+        }
+    }
+
+    @Test fun exactIngressExpiryBoundaryKeepsOtherHealthyGroupsOnGenericCadence() {
+        Harness(sharedIngressConfig(groupCount=2)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            h.selected(checkNotNull(h.tick(6_000)),6_000)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00"))
+            val origin=checkNotNull(h.tick(11_000))
+            assertEquals("group-00",origin.getString("group"))
+            // This is still a permissible generic observation, but its shared
+            // dependency authority ends exactly at the 30-second boundary.
+            h.report(ingressFailure(h,origin,11_000,selected=true),41_000)
+            assertNull(h.tick(42_000))
+            assertNull(h.tick(45_999))
+            val genericSibling=checkNotNull(h.tick(46_000))
+            assertEquals("group-00",genericSibling.getString("group"))
+            assertEquals(listOf("hop-00","hop-02"),hopsOf(genericSibling))
+            assertTrue(h.historicalFailures.isEmpty())
+        }
+    }
+
+    @Test fun genericAndMalformedIngressMetadataPreserveGenericFailureSemantics() {
+        val alternatives=listOf<Any?>(null,JSONObject.NULL,JSONArray().put(ingressWitness()),
+            ingressWitness().put("schemaVersion","1"),ingressWitness().put("schemaVersion",1.0),
+            ingressWitness().put("hopIndex","0"),ingressWitness().put("hopIndex",1),
+            ingressWitness().put("kind","dial_failed"),ingressWitness().put("extra","opaque"))
+        for(value in alternatives) Harness(sharedIngressConfig()).use {h->
+            h.ready();val first=checkNotNull(h.tick(1_000))
+            val failure=h.result(first,"check_failed").put("checkCode","dial_failed").put("checkCompletedBootMs",1_000L)
+            if(value!=null)failure.put("ingressFailure",value)
+            h.report(failure,1_000)
+            assertEquals(listOf("hop-00","hop-02"),hopsOf(checkNotNull(h.tick(6_000))))
+            assertTrue(h.historicalFailures.isEmpty())
+        }
+        for(code in listOf("probe_unavailable","check_failed")) Harness(sharedIngressConfig()).use {h->
+            h.ready();val first=checkNotNull(h.tick(1_000))
+            h.report(ingressFailure(h,first,1_000).put("code",code).put("checkCode","tls_failed"),1_000)
+            assertEquals(listOf("hop-00","hop-02"),hopsOf(checkNotNull(h.tick(6_000))))
+        }
+    }
+
+    @Test fun duplicateRootReportCannotExtendCooldownOrCreateAHalfOpenBatch() {
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();val first=checkNotNull(h.tick(1_000))
+            val failed=ingressFailure(h,first,1_000)
+            h.report(failed,1_000)
+            h.report(failed,20_000)
+            assertNull(h.tick(20_000))
+            val independent=checkNotNull(h.tick(21_000))
+            assertEquals(listOf("hop-03","hop-04"),hopsOf(independent))
+            h.report(h.result(independent,"probe_unavailable"),31_000)
+            h.controller.force()
+            val halfOpen=checkNotNull(h.tick(31_001))
+            assertEquals(listOf("hop-00","hop-01"),hopsOf(halfOpen))
+            h.controller.force()
+            assertNull(h.tick(31_002));assertNull(h.tick(32_000))
+            assertEquals(3,h.starts().size)
+        }
+    }
+
+    @Test fun oldRequestAndChangedPhysicalContextCannotInstallAnIngressFence() {
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();val old=checkNotNull(h.tick(1_000))
+            val stale=ingressFailure(h,old,1_000)
+            h.report(stale,1_000)
+            h.rebind(h.scope.copy(network=h.scope.network+1))
+            h.ready(6_000)
+            val current=checkNotNull(h.tick(6_000))
+            assertEquals(listOf("hop-00","hop-01"),hopsOf(current))
+            h.report(stale,6_001)
+            h.report(h.result(current,"check_failed").put("checkCode","dial_failed").put("checkCompletedBootMs",6_001L),6_001)
+            assertEquals(listOf("hop-00","hop-02"),hopsOf(checkNotNull(h.tick(11_001))))
+        }
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();val old=checkNotNull(h.tick(1_000))
+            val failed=ingressFailure(h,old,1_000)
+            h.report(failed,1_000)
+            assertTrue(h.controller.awaitInvalidatedOwner(2,2_000))
+            h.epoch=2;h.nativeScope=Policy.hash("replacement-native-ingress-owner")
+            h.ready(3_000)
+            h.report(failed,3_001)
+            assertEquals(listOf("hop-00","hop-01"),hopsOf(checkNotNull(h.tick(6_000))))
+        }
+    }
+
+    @Test fun staleCompletionAndForeignWitnessBindingPreserveGenericFailure() {
+        val mutations:List<(JSONObject)->Unit> = listOf(
+            {it.put("request","foreign-request")},
+            {it.put("group","foreign-group")},
+            {it.put("hops",JSONArray().put("hop-00").put("hop-02"))},
+            {it.put("policyScope",Policy.hash("foreign-policy"))},
+            {it.put("nativeEpoch",2)},
+            {it.put("scope",Policy.hash("foreign-native-scope"))},
+            {it.put("checkCompletedBootMs",999L)},
+        )
+        for(mutate in mutations) Harness(sharedIngressConfig()).use {h->
+            h.ready();val first=checkNotNull(h.tick(1_000))
+            h.report(ingressFailure(h,first,1_000).also(mutate),1_000)
+            h.report(h.result(first,"check_failed").put("checkCode","dial_failed").put("checkCompletedBootMs",1_001L),1_001)
+            assertEquals(listOf("hop-00","hop-02"),hopsOf(checkNotNull(h.tick(6_001))))
+        }
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();val first=checkNotNull(h.tick(1_000))
+            h.report(ingressFailure(h,first,1_000),32_000)
+            h.report(h.result(first,"check_failed").put("checkCode","dial_failed").put("checkCompletedBootMs",32_000L),32_001)
+            assertEquals(listOf("hop-00","hop-02"),hopsOf(checkNotNull(h.tick(37_001))))
+        }
+    }
+
+    @Test fun cancelledAndLocallyRejectedRequestsCannotInstallAnIngressFence() {
+        Harness(sharedIngressConfig()).use {h->
+            h.ready();h.selected(checkNotNull(h.tick(1_000)),1_000)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val ticket=checkNotNull(h.manualStatus()).getString("ticket")
+            val manual=checkNotNull(h.tick(6_000,false,false))
+            assertTrue(h.cancelManual(ticket,6_100))
+            h.report(ingressFailure(h,manual,6_200,selected=true),6_200)
+            h.report(h.result(manual,"cancelled",selected=true).put("checkCode",""),6_300)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val rejected=checkNotNull(h.tick(11_000,false,false))
+            h.controller.rejectAdmission(AdaptiveHandoff.Rejection(rejected.getString("request"),
+                rejected.getLong("nativeEpoch"),rejected.getString("scope")),11_100)
+            h.report(ingressFailure(h,rejected,11_100,selected=true),11_200)
+            h.controller.force()
+            val retry=checkNotNull(h.tick(16_100,false,false))
+            assertEquals(listOf("hop-00","hop-01"),hopsOf(retry))
+            assertTrue(h.historicalFailures.isEmpty())
+        }
+    }
+
     @Test fun advisoryResetRechecksLiveNativeSelectionAndLeaseWithoutDispatch() {
         Harness(config(choices = 1)).use { h ->
             val portablePolicy = AdaptivePolicyBinding(4, h.scope.config, Policy.hash("synthetic-policy-authority"), 150_000, 1)
