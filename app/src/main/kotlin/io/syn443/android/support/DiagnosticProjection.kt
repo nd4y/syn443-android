@@ -40,17 +40,20 @@ object DiagnosticProjection {
 
     fun project(state: JSONObject, overlay: JSONObject?, checks: JSONObject?, exits: JSONObject?,
         versionName: String, versionCode: Int, sdk: Int, physicalLink: JSONObject? = null,
-        engines: EmbeddedEngineBuilds? = null): List<DiagnosticArchive.Component> {
+        engines: EmbeddedEngineBuilds? = null, includeLocalDetails: Boolean = true): List<DiagnosticArchive.Component> {
         val versions = if (versionName.length <= 96 && version.matches(versionName) && versionCode > 0 && sdk in 1..9999)
             json(DiagnosticArchive.Name.VERSIONS, document().put("versionName", versionName).put("versionCode", versionCode).put("sdk", sdk)
                 .also { value -> engines?.let { value.put("engineBuilds", it.json()) } })
         else missing(DiagnosticArchive.Name.VERSIONS, DiagnosticArchive.Reason.INVALID_SOURCE, DiagnosticArchive.State.ERROR)
         val capabilities = json(DiagnosticArchive.Name.CAPABILITIES, document().put("collection", "offline_allowlist_projection")
             .put("maxEvents", MAX_ROWS).put("effectiveConfig", "ready_engine_projection").put("nativeStacks", "unsupported"))
+        val unavailableLocalDetail = if (includeLocalDetails) DiagnosticArchive.Reason.UNAVAILABLE else DiagnosticArchive.Reason.UNSUPPORTED
         return listOf(versions, capabilities,
-            missing(DiagnosticArchive.Name.EFFECTIVE_CONFIG),
-            json(DiagnosticArchive.Name.HEALTH, health(state, physicalLink)), events(state),
-            observation(DiagnosticArchive.Name.CHECKS, checks?.let(::checkProjection)),
+            missing(DiagnosticArchive.Name.EFFECTIVE_CONFIG, unavailableLocalDetail),
+            json(DiagnosticArchive.Name.HEALTH, health(state, physicalLink)),
+            if (includeLocalDetails) events(state) else missing(DiagnosticArchive.Name.EVENTS, unavailableLocalDetail),
+            if (includeLocalDetails) observation(DiagnosticArchive.Name.CHECKS, checks?.let(::checkProjection))
+            else missing(DiagnosticArchive.Name.CHECKS, unavailableLocalDetail),
             observation(DiagnosticArchive.Name.OVERLAY, overlay?.let(::overlayProjection)),
             exits?.let { json(DiagnosticArchive.Name.CRASHES, crashes(it)) } ?: missing(DiagnosticArchive.Name.CRASHES),
             missing(DiagnosticArchive.Name.NATIVE_STACKS, DiagnosticArchive.Reason.UNSUPPORTED))
