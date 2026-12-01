@@ -1,5 +1,31 @@
 # Implementation and acceptance snapshot
 
+## Managed support status
+
+The Diagnostics screen can fetch an assigned, signed status request while its
+local owner is in the foreground. The user opens a preview before sending one
+bounded runtime snapshot. The transport binds the request and receipt to the
+current device, key and session. Host tests cover consent, replacement of the
+screen owner, and the closed permit and transport. The reviewed source passed
+610 JVM cases and 778 Android cases on each of API 29, 35 and 37. This is
+the status command in LOG-07. The full managed support command set and
+physical acceptance of this feature remain open.
+[Status flow](support-status-foreground.md) ·
+[Reviewed source run](https://github.com/nd4y/syn443-android/actions/runs/46608641033)
+
+## Physical Wi-Fi recovery on version 161
+
+An existing test enrollment repeated Keycloak sign-in and accepted a new signed
+policy with the original device identity and key. An HTTPS probe through the
+app-owned tunnel restored traffic after a Wi-Fi interruption in 14.7 seconds
+and after a controlled native-process stop in 9.6 seconds. A phone reboot with
+Wi-Fi and USB connected restored the tunnel in 45.2 seconds. During a separate
+nine-minute connected observation, all ten HTTPS samples passed and the device
+accepted newer signed policies. The measurement applies to the installed
+version 161. It covers Wi-Fi while connected by USB. Cellular transitions and
+unplugged power behavior have separate acceptance.
+[Build for physical installation](https://github.com/nd4y/syn443-android/actions/runs/46496046356)
+
 The [offline support archive candidate](offline-support-bundle.md) adds private
 encrypted collection, a component/hash preview, explicit Android document
 export and guarded CLI collection/status/cancel/export. It excludes config
