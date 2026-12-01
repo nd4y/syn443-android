@@ -101,7 +101,10 @@ class SupportStatusForegroundTest {
             .put("engineActive", false).put("process", "synthetic-hidden").put("peer", "synthetic-peer")
         val offSnapshot = RuntimeObservationCapture.supportSnapshot(status, 0, "wifi", 42)
         val preview = offSnapshot.reviewFields()
-        assertEquals(setOf("build", "phase", "policyRevision", "engineKnown", "engineActive", "network"), preview.keySet())
+        assertEquals(
+            setOf("build", "phase", "policyRevision", "engineKnown", "engineActive", "network"),
+            preview.keys().asSequence().toSet(),
+        )
         assertEquals("off", preview.getString("phase"))
         assertEquals(0L, preview.getLong("policyRevision"))
         assertTrue(preview.getBoolean("engineKnown"))
