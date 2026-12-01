@@ -217,6 +217,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('step', choices=('verify', 'run'))
     parser.add_argument('--timeout-seconds', type=int, choices=(1200, 1500), default=1200)
+    parser.add_argument('--export-synthetic-support-archive', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'build-manifest.json').read_bytes())
@@ -230,8 +231,10 @@ def main():
             or subprocess.check_output([*adb, 'emu', 'avd', 'name']).splitlines() != [b'syn443-ci', b'OK']):
         raise ValueError('The test runner requires the disposable CI emulator')
     command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
-               'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
-               'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
+               'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress']
+    if args.export_synthetic_support_archive:
+        command.extend(['-e', 'syn443SyntheticSupportArchive', '1'])
+    command.append('io.syn443.android.test/io.syn443.android.EnrollmentDriver')
     try:
         result = subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)
     except subprocess.TimeoutExpired as exc:
