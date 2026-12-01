@@ -8,6 +8,7 @@ import io.syn443.android.support.DiagnosticWindowSendFence
 import io.syn443.identity.IdentityScope
 import io.syn443.identity.LoginIntent
 import io.syn443.identity.LoginPhase
+import io.syn443.identity.SupportReconnectOffer
 import io.syn443.identity.SupportStatusOffer
 import io.syn443.identity.SupportStatusResult
 import io.syn443.identity.SupportStatusSnapshot
@@ -16,6 +17,8 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class SupportStatusVpnIntent(val generation: Long, val desiredOn: Boolean)
+
+internal enum class ForegroundSupportKind { STATUS, RECONNECT }
 
 internal enum class SupportStatusStage(val wire: String) {
     PENDING("pending"), OFFER("offer"), PREPARING("preparing"), PREVIEW("preview"),
@@ -44,6 +47,7 @@ internal class SupportStatusForeground(
     val boot: Int,
     val readUntil: Long,
     val retainUntil: Long,
+    val kind: ForegroundSupportKind = ForegroundSupportKind.STATUS,
     private val retire: (SupportStatusForeground) -> Unit,
 ) : AutoCloseable {
     private val fence = DiagnosticWindowSendFence(input)
@@ -56,6 +60,7 @@ internal class SupportStatusForeground(
     var stage = SupportStatusStage.PENDING
     var physical: PhysicalIdentityRoute? = null
     var offer: SupportStatusOffer? = null
+    var reconnectOffer: SupportReconnectOffer? = null
     var sessionUntil = 0L
     var result: SupportStatusResult? = null
     var snapshot: SupportStatusSnapshot? = null
@@ -77,7 +82,8 @@ internal class SupportStatusForeground(
         check(handler.postDelayed(expiry, delayMs))
     }
 
-    fun matches(id: String, owner: IBinder): Boolean = this.id == id && this.owner === owner
+    fun matches(id: String, owner: IBinder, kind: ForegroundSupportKind = ForegroundSupportKind.STATUS): Boolean =
+        this.id == id && this.owner === owner && this.kind == kind
 
     fun open(): Boolean = !invalid.get() && owner.isBinderAlive && fence.open()
 
@@ -96,15 +102,18 @@ internal class SupportStatusForeground(
 
     fun clearPayload() {
         offer = null
+        reconnectOffer = null
         result = null
         snapshot = null
         captured = null
     }
 
+    fun offerExpiryMs(): Long? = offer?.permit?.expiresAtMs ?: reconnectOffer?.permit?.expiresAtMs
+
     fun view(remainingMs: Long = 0): JSONObject = supportStatusState(stage).apply {
         if (stage == SupportStatusStage.OFFER || stage == SupportStatusStage.PREVIEW) {
             check(remainingMs in 1L..300_000L)
-            put("recipient", "control_plane").put("expiresAtMs", checkNotNull(offer).permit.expiresAtMs)
+            put("recipient", "control_plane").put("expiresAtMs", checkNotNull(offerExpiryMs()))
                 .put("remainingMs", remainingMs)
         }
         if (stage == SupportStatusStage.PREVIEW) {

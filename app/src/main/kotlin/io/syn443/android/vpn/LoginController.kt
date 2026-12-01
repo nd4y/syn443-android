@@ -447,14 +447,21 @@ class LoginController private constructor(private val context:android.app.Applic
             (request.stage != SupportStatusStage.PENDING || now < request.readUntil)
 
     private fun supportStatusRemaining(request: SupportStatusForeground, now: Long, boot: Int): Long {
-        val offer = checkNotNull(request.offer)
-        val time = offer.time.window(boot, now)
-        require(offer.permit.current(time.lowerMs, time.upperMs))
-        return minOf(offer.permit.expiresAtMs - time.upperMs, request.sessionUntil - time.upperMs,
+        val cutoff = checkNotNull(request.offerExpiryMs())
+        val time = when (request.kind) {
+            ForegroundSupportKind.STATUS -> checkNotNull(request.offer).let {
+                it.time.window(boot, now).also { window -> require(it.permit.current(window.lowerMs, window.upperMs)) }
+            }
+            ForegroundSupportKind.RECONNECT -> checkNotNull(request.reconnectOffer).let {
+                it.time.window(boot, now).also { window -> require(it.permit.current(window.lowerMs, window.upperMs)) }
+            }
+        }
+        return minOf(cutoff - time.upperMs, request.sessionUntil - time.upperMs,
             request.retainUntil - now)
     }
 
-    internal fun startSupportStatus(id: String, owner: IBinder, input: ParcelFileDescriptor): JSONObject {
+    internal fun startSupportStatus(id: String, owner: IBinder, input: ParcelFileDescriptor,
+                                    kind: ForegroundSupportKind = ForegroundSupportKind.STATUS): JSONObject {
         var request: SupportStatusForeground? = null
         val started = try {
             val vpn = supportStatusVpnIntent()
@@ -467,7 +474,7 @@ class LoginController private constructor(private val context:android.app.Applic
                     cancelledGeneration == login.generation) false
                 else {
                     request = SupportStatusForeground(id, owner, input, login, vpn, currentBoot,
-                        Math.addExact(now, 45_000), Math.addExact(now, 120_000)) { stale ->
+                        Math.addExact(now, 45_000), Math.addExact(now, 120_000), kind) { stale ->
                         synchronized(commands) { closeSupportStatus(stale) }
                     }
                     checkNotNull(request).attach()
@@ -523,7 +530,7 @@ class LoginController private constructor(private val context:android.app.Applic
                     { journal.isCurrent(request.login) }, physical::check)
             }
         }
-        return withProtocol(request.login, data.bootstrap, route, supportStatusOnly = true) { protocol, scope ->
+        return withProtocol(request.login, data.bootstrap, route, foregroundSupport = request.kind) { protocol, scope ->
             synchronized(commands) {
                 require(supportStatus === request && request.stage == stage && request.open())
                 request.transport = scope
@@ -552,16 +559,22 @@ class LoginController private constructor(private val context:android.app.Applic
             val data = supportStatusPayload(request)
             val session = checkNotNull(data.session)
             val physical = PhysicalIdentityRoute.capture(context)
-            val offer = withSupportStatusProtocol(request, SupportStatusStage.PENDING, data, physical) { protocol, scope, guard ->
-                protocol.supportStatusOffer(session, scope, guard)
+            val (statusOffer, reconnectOffer) = withSupportStatusProtocol(
+                request, SupportStatusStage.PENDING, data, physical
+            ) { protocol, scope, guard ->
+                when (request.kind) {
+                    ForegroundSupportKind.STATUS -> protocol.supportStatusOffer(session, scope, guard) to null
+                    ForegroundSupportKind.RECONNECT -> null to protocol.supportReconnectOffer(session, scope, guard)
+                }
             }
             checkSupportStatus(request, SupportStatusStage.PENDING, physical)
             synchronized(commands) {
                 require(supportStatus === request && request.open())
                 request.physical = physical
-                request.offer = offer
+                request.offer = statusOffer
+                request.reconnectOffer = reconnectOffer
                 request.sessionUntil = minOf(session.session.accessUntilMs, session.session.refreshUntilMs)
-                if (offer == null) request.stage = SupportStatusStage.NO_OFFER
+                if (request.offerExpiryMs() == null) request.stage = SupportStatusStage.NO_OFFER
                 else {
                     val remaining = supportStatusRemaining(request, elapsed(), request.boot)
                     request.expireIn(remaining)
@@ -573,9 +586,10 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    internal fun supportStatusView(id: String, owner: IBinder): JSONObject {
+    internal fun supportStatusView(id: String, owner: IBinder,
+                                   kind: ForegroundSupportKind = ForegroundSupportKind.STATUS): JSONObject {
         val owned = synchronized(commands) {
-            supportStatus?.takeIf { it.matches(id, owner) }?.let { it to it.physical }
+            supportStatus?.takeIf { it.matches(id, owner, kind) }?.let { it to it.physical }
         } ?: return supportStatusState(SupportStatusStage.UNAVAILABLE)
         val (request, physical) = owned
         return try {
@@ -585,7 +599,7 @@ class LoginController private constructor(private val context:android.app.Applic
             synchronized(commands) {
                 val now = elapsed()
                 require(supportStatusCurrent(request, now, currentBoot, vpn))
-                val remaining = if (request.offer != null)
+                val remaining = if (request.offerExpiryMs() != null)
                     supportStatusRemaining(request, now, currentBoot).also { require(it > 0) } else 0
                 request.view(remaining)
             }
@@ -595,15 +609,18 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    internal fun supportStatusAction(id: String, owner: IBinder, send: Boolean): JSONObject {
-        val expected = if (send) SupportStatusStage.PREVIEW else SupportStatusStage.OFFER
+    internal fun supportStatusAction(id: String, owner: IBinder, send: Boolean,
+                                     disposition: SupportReconnectDisposition? = null): JSONObject {
+        require(disposition == null || send)
+        val kind = if (disposition == null) ForegroundSupportKind.STATUS else ForegroundSupportKind.RECONNECT
+        val expected = if (send && disposition == null) SupportStatusStage.PREVIEW else SupportStatusStage.OFFER
         val started = if (send) SupportStatusStage.SENDING else SupportStatusStage.PREPARING
         var request: SupportStatusForeground? = null
         try {
             val vpn = supportStatusVpnIntent()
             val currentBoot = boot()
             submitIfIdle(quiet = true, admit = {
-                val owned = supportStatus?.takeIf { it.matches(id, owner) && it.stage == expected }
+                val owned = supportStatus?.takeIf { it.matches(id, owner, kind) && it.stage == expected }
                 val now = elapsed()
                 if (owned == null || !supportStatusCurrent(owned, now, currentBoot, vpn) ||
                     supportStatusRemaining(owned, now, currentBoot) <= 0) false
@@ -611,7 +628,7 @@ class LoginController private constructor(private val context:android.app.Applic
             }, onAdmission = { checkNotNull(request).stage = started }) {
                 val current = checkNotNull(request)
                 try {
-                    if (send) runSupportStatusSubmit(current) else runSupportStatusPreview(current)
+                    if (send) runSupportStatusSubmit(current, disposition) else runSupportStatusPreview(current)
                 } catch (_: Exception) {
                     failSupportStatus(current)
                 }
@@ -619,7 +636,7 @@ class LoginController private constructor(private val context:android.app.Applic
         } catch (_: Exception) {
             request?.let(::failSupportStatus)
         }
-        return supportStatusView(id, owner)
+        return supportStatusView(id, owner, kind)
     }
 
     private fun runSupportStatusPreview(request: SupportStatusForeground) {
@@ -650,25 +667,34 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    private fun runSupportStatusSubmit(request: SupportStatusForeground) {
+    private fun runSupportStatusSubmit(request: SupportStatusForeground, disposition: SupportReconnectDisposition?) {
         val stage = SupportStatusStage.SENDING
-        val (physical, result) = synchronized(commands) { checkNotNull(request.physical) to checkNotNull(request.result) }
+        val physical = synchronized(commands) { checkNotNull(request.physical) }
         checkSupportStatus(request, stage, physical)
         val data = supportStatusPayload(request)
-        val receipt = withSupportStatusProtocol(request, stage, data, physical) { protocol, scope, guard ->
-            protocol.supportStatusResult(result, checkNotNull(data.session), scope, guard)
+        val session = checkNotNull(data.session)
+        val acceptedAt = withSupportStatusProtocol(request, stage, data, physical) { protocol, scope, guard ->
+            if (disposition == null) {
+                val result = synchronized(commands) { checkNotNull(request.result) }
+                protocol.supportStatusResult(result, session, scope, guard).acceptedAtMs
+            } else {
+                val offer = synchronized(commands) { checkNotNull(request.reconnectOffer) }
+                val submission = SupportReconnectSubmission.prepare(offer, disposition)
+                protocol.supportReconnectResult(submission, session, scope, guard).acceptedAtMs
+            }
         }
         checkSupportStatus(request, stage, physical)
         synchronized(commands) {
             require(supportStatus === request && request.stage == stage && request.open())
-            request.acceptedAt = receipt.acceptedAtMs
+            request.acceptedAt = acceptedAt
             request.clearPayload()
             request.stage = SupportStatusStage.COMPLETED
         }
     }
 
-    internal fun cancelSupportStatus(id: String, owner: IBinder) {
-        synchronized(commands) { supportStatus?.takeIf { it.matches(id, owner) }?.let(::closeSupportStatus) }
+    internal fun cancelSupportStatus(id: String, owner: IBinder,
+                                     kind: ForegroundSupportKind = ForegroundSupportKind.STATUS) {
+        synchronized(commands) { supportStatus?.takeIf { it.matches(id, owner, kind) }?.let(::closeSupportStatus) }
     }
 
     internal fun cancelSupportStatusOnIntentChange() {
@@ -1290,23 +1316,28 @@ class LoginController private constructor(private val context:android.app.Applic
         return SSLContext.getInstance("TLS").apply {init(null,managers.trustManagers,null)}.socketFactory
     }
     private fun <T> withProtocol(s:LoginIntent,b:Bootstrap,physical:HttpRoute?=null,passiveOnly:Boolean=false,
-                                 supportStatusOnly:Boolean=false,block:(AuthProtocol,IdentityScope)->T):T {
+                                 foregroundSupport:ForegroundSupportKind?=null,block:(AuthProtocol,IdentityScope)->T):T {
         val scope=IdentityScope()
         synchronized(commands) {current(s);check(activeScope==null);activeScope=scope}
         try {
             return block(AuthProtocol(b,DeviceKey.open(s.keyAlias),
-                exchange(s.generation,b,false,physical,passiveOnly,supportStatusOnly),::boot,::elapsed),scope)
+                exchange(s.generation,b,false,physical,passiveOnly,foregroundSupport),::boot,::elapsed),scope)
         } finally {scope.cancel();synchronized(commands) {if(activeScope===scope)activeScope=null}}
     }
     private fun exchange(generation:Long,b:Bootstrap,retiring:Boolean,fixedPhysical:HttpRoute?=null,passiveOnly:Boolean=false,
-                         supportStatusOnly:Boolean=false)=IdentityExchange {method,url,headers,body,child,maxBody->
+                         foregroundSupport:ForegroundSupportKind?=null)=IdentityExchange {method,url,headers,body,child,maxBody->
         val uri=Identity.https(url)
-        val statusPath=uri.path==SupportStatusDelivery.OFFER_PATH || uri.path==SupportStatusDelivery.RESULT_PATH
-        require(statusPath==supportStatusOnly)
+        val supportPath = when {
+            uri.path == SupportStatusDelivery.OFFER_PATH || uri.path == SupportStatusDelivery.RESULT_PATH ->
+                ForegroundSupportKind.STATUS
+            SupportReconnectDelivery.path(uri.path) -> ForegroundSupportKind.RECONNECT
+            else -> null
+        }
+        require(supportPath == foregroundSupport)
         fun admitted() {
             val current=journal.snapshot()
             require(workerEpoch==commandEpoch && current.generation==generation && (current.phase==LoginPhase.RETIRING)==retiring && cancelledGeneration!=generation)
-            if(supportStatusOnly)require(supportStatusRegistered(current) && method=="POST" && fixedPhysical!=null)
+            if(foregroundSupport!=null)require(supportStatusRegistered(current) && method=="POST" && fixedPhysical!=null)
             else if(passiveOnly)require(current.phase==LoginPhase.POLICY_CACHED)
             else if(current.phase !in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING))noVpn()
         }
@@ -1320,7 +1351,11 @@ class LoginController private constructor(private val context:android.app.Applic
             override fun check() {admitted();physical.check()}
         }
         val counterUpload=uri.path==DiagnosticCounterDelivery.PATH
-        val requestLimit=if(statusPath)SupportStatusDelivery.MAX_DOCUMENT_BYTES else if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
+        val requestLimit=when (supportPath) {
+            ForegroundSupportKind.STATUS -> SupportStatusDelivery.MAX_DOCUMENT_BYTES
+            ForegroundSupportKind.RECONNECT -> SupportReconnectDelivery.MAX_DOCUMENT_BYTES
+            null -> if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
+        }
         http.exchange(method,url,headers,body,child,timeoutMs=if(counterUpload)4_500 else 20_000,
             maxBody=maxBody,factory=tls(b,uri),route=route,maxRequestBody=requestLimit)
     }

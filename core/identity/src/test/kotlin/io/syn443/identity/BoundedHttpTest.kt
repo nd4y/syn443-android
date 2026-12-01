@@ -229,18 +229,34 @@ class BoundedHttpTest {
 
     @Test fun supportStatusFenceStopsBothPathsAtBothActualTlsWriteBoundaries() {
         for (path in listOf("/v1/device/support-status/offer", "/v1/device/support-status/result")) {
-            for (rejectedWrite in 1..2) assertSupportStatusWriteRejected(path, rejectedWrite)
+            for (rejectedWrite in 1..2) assertForegroundSupportWriteRejected(path, rejectedWrite)
         }
     }
 
-    private fun assertSupportStatusWriteRejected(path: String, rejectedWrite: Int) {
+    @Test fun supportReconnectFenceStopsBothPathsAtBothActualTlsWriteBoundaries() {
+        for (path in listOf(SupportReconnectDelivery.OFFER_PATH, SupportReconnectDelivery.RESULT_PATH)) {
+            for (rejectedWrite in 1..2) assertForegroundSupportWriteRejected(path, rejectedWrite)
+        }
+    }
+
+    private fun assertForegroundSupportWriteRejected(path: String, rejectedWrite: Int) {
         val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         val server = serverContext.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket
         val worker = Executors.newSingleThreadExecutor { task -> Thread(task).apply { isDaemon = true } }
         val enteredTransport = AtomicBoolean()
         val writeChecks = AtomicInteger()
-        val fixture = SupportStatusTransportFixture("https://localhost:${server.localPort}")
-        val expectedBody = if (path.endsWith("/offer")) "{}".toByteArray(Charsets.US_ASCII) else fixture.result.body()
+        val origin = "https://localhost:${server.localPort}"
+        val reconnect = if (SupportReconnectDelivery.path(path)) SupportReconnectTransportTest.Fixture(origin) else null
+        val status = if (reconnect == null) SupportStatusTransportFixture(origin) else null
+        val offerPath = path.endsWith("/offer")
+        val submission = if (reconnect != null && !offerPath) {
+            SupportReconnectSubmission.prepare(reconnect.offer(), SupportReconnectDisposition.ACKNOWLEDGED)
+        } else null
+        val expectedBody = when {
+            offerPath -> "{}".toByteArray(Charsets.US_ASCII)
+            submission != null -> submission.body()
+            else -> requireNotNull(status).result.body()
+        }
         val route = object : HttpRoute {
             override fun resolve(host: String) = listOf(loopback)
             override fun bind(socket: Socket) = Unit
@@ -271,23 +287,30 @@ class BoundedHttpTest {
                 }
             }
             BoundedHttp().use { http ->
-                val client = fixture.protocol(IdentityExchange { method, url, headers, body, scope, max ->
+                val exchange = IdentityExchange { method, url, headers, body, scope, max ->
                     assertEquals("POST", method)
-                    assertEquals(fixture.bootstrap.apiOrigin + path, url)
+                    assertEquals(origin + path, url)
                     assertArrayEquals(expectedBody, body)
                     enteredTransport.set(true)
                     http.exchange(method, url, headers, body, scope, maxBody = max, factory = trusted,
                         route = route, timeoutMs = 4_000)
-                })
+                }
+                val client = reconnect?.client(exchange) ?: requireNotNull(status).protocol(exchange)
                 val dispatchFence: (Int, Long) -> Unit = { boot, elapsed ->
-                    assertEquals(fixture.boot, boot)
-                    assertEquals(fixture.elapsed, elapsed)
+                    assertEquals(reconnect?.boot ?: requireNotNull(status).boot, boot)
+                    assertEquals(reconnect?.elapsed ?: requireNotNull(status).elapsed, elapsed)
                     if (enteredTransport.get() && writeChecks.incrementAndGet() == rejectedWrite)
                         throw AuthException(AuthFailure.CANCELLED)
                 }
                 val failure = assertThrows(AuthException::class.java) {
-                    if (path.endsWith("/offer")) client.supportStatusOffer(fixture.current, IdentityScope(), dispatchFence)
-                    else client.supportStatusResult(fixture.result, fixture.current, IdentityScope(), dispatchFence)
+                    if (reconnect != null) {
+                        if (offerPath) client.supportReconnectOffer(reconnect.current, IdentityScope(), dispatchFence)
+                        else client.supportReconnectResult(requireNotNull(submission), reconnect.current, IdentityScope(), dispatchFence)
+                    } else {
+                        val fixture = requireNotNull(status)
+                        if (offerPath) client.supportStatusOffer(fixture.current, IdentityScope(), dispatchFence)
+                        else client.supportStatusResult(fixture.result, fixture.current, IdentityScope(), dispatchFence)
+                    }
                 }
                 assertEquals(AuthFailure.CANCELLED, failure.reason)
             }

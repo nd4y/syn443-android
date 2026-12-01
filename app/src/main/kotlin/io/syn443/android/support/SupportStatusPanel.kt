@@ -89,9 +89,11 @@ private data class StatusReview(val state: StatusView, val remainingMs: Long = 0
 }
 
 @Composable
-internal fun SupportStatusPanel(lifecycle: Lifecycle, invoke: suspend (String, DiagnosticWindowScreenOwner) -> JSONObject) {
+internal fun SupportStatusPanel(lifecycle: Lifecycle, reconnect: Boolean = false,
+                                invoke: suspend (String, DiagnosticWindowScreenOwner) -> JSONObject) {
     val scope = rememberCoroutineScope()
     val rpc by rememberUpdatedState(invoke)
+    val prefix = if (reconnect) "support-reconnect" else "support-status"
     var visible by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var owner by remember { mutableStateOf<DiagnosticWindowScreenOwner?>(null) }
     var work by remember { mutableStateOf<Job?>(null) }
@@ -106,7 +108,7 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, invoke: suspend (String, D
         work = null
         review = StatusReview(state)
         remainingMs = 0L
-        if (previous != null) scope.launch { runCatching { rpc("support-status-cancel", previous) } }
+        if (previous != null) scope.launch { runCatching { rpc("$prefix-cancel", previous) } }
     }
 
     fun request(method: String, stage: StatusView, owned: DiagnosticWindowScreenOwner) {
@@ -118,7 +120,7 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, invoke: suspend (String, D
                 var attempts = 0
                 while (result.state.working && attempts++ < 90 && owner === owned && visible) {
                     delay(500)
-                    result = StatusReview.decode(rpc("support-status-status", owned))
+                    result = StatusReview.decode(rpc("$prefix-status", owned))
                 }
                 if (owner !== owned || !visible) return@launch
                 val finalState = when (stage) {
@@ -177,14 +179,16 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, invoke: suspend (String, D
         }
     }
 
-    Text("Статус для поддержки", style = MaterialTheme.typography.titleMedium)
+    Text(if (reconnect) "Предложения поддержки" else "Статус для поддержки", style = MaterialTheme.typography.titleMedium)
     when (review.state) {
         StatusView.IDLE, StatusView.NO_OFFER, StatusView.UNAVAILABLE, StatusView.COMPLETED, StatusView.DELIVERY_UNKNOWN -> {
             when (review.state) {
-                StatusView.NO_OFFER -> Text("Запросов статуса нет.")
-                StatusView.UNAVAILABLE -> Text("Запрос статуса недоступен.")
-                StatusView.COMPLETED -> Text("Доставка статуса подтверждена.", Modifier.testTag("support-status-completed"))
-                StatusView.DELIVERY_UNKNOWN -> Text("Доставка статуса не подтверждена.", Modifier.testTag("support-status-unknown"))
+                StatusView.NO_OFFER -> Text(if (reconnect) "Предложений нет." else "Запросов статуса нет.")
+                StatusView.UNAVAILABLE -> Text(if (reconnect) "Предложения недоступны." else "Запрос статуса недоступен.")
+                StatusView.COMPLETED -> Text(if (reconnect) "Ответ доставлен." else "Доставка статуса подтверждена.",
+                    Modifier.testTag("$prefix-completed"))
+                StatusView.DELIVERY_UNKNOWN -> Text(if (reconnect) "Доставка ответа не подтверждена." else "Доставка статуса не подтверждена.",
+                    Modifier.testTag("$prefix-unknown"))
                 else -> Unit
             }
             OutlinedButton(
@@ -192,38 +196,50 @@ internal fun SupportStatusPanel(lifecycle: Lifecycle, invoke: suspend (String, D
                     if (!visible || owner != null) return@OutlinedButton
                     val fresh = DiagnosticWindowScreenOwner()
                     owner = fresh
-                    request("support-status-start", StatusView.PENDING, fresh)
+                    request("$prefix-start", StatusView.PENDING, fresh)
                 },
                 enabled = visible,
-                modifier = Modifier.testTag("support-status-start"),
-            ) { Text("Проверить запрос статуса") }
+                modifier = Modifier.testTag("$prefix-start"),
+            ) { Text(if (reconnect) "Проверить предложения" else "Проверить запрос статуса") }
         }
-        StatusView.PENDING -> Text("Проверяются запросы статуса…")
+        StatusView.PENDING -> Text(if (reconnect) "Проверяются предложения…" else "Проверяются запросы статуса…")
         StatusView.PREPARING -> Text("Подготавливается снимок состояния…")
-        StatusView.SENDING -> Text("Отправляется статус…")
+        StatusView.SENDING -> Text(if (reconnect) "Отправляется ответ…" else "Отправляется статус…")
         StatusView.OFFER, StatusView.PREVIEW -> {
-            Text("Получатель: контрольная панель SYN443")
-            val seconds = (remainingMs + 999L) / 1_000L
-            Text("Время на отправку: $seconds сек.", Modifier.testTag("support-status-deadline"))
-            if (review.state == StatusView.OFFER) {
-                Text("Снимок включает версию приложения, состояние VPN, версию политики, состояние движка и тип сети.")
-                Button(
-                    onClick = { owner?.let { request("support-status-preview", StatusView.PREPARING, it) } },
-                    enabled = visible && work == null,
-                    modifier = Modifier.testTag("support-status-preview"),
-                ) { Text("Просмотреть данные") }
+            if (reconnect) {
+                if (remainingMs > 0L && review.state == StatusView.OFFER) {
+                    SupportReconnectDialogContent(remainingMs, cancel = { clear() }) { choice ->
+                        val method = if (choice == SupportReconnectDisposition.ACKNOWLEDGED) "support-reconnect-acknowledge"
+                            else "support-reconnect-dismiss"
+                        owner?.let { request(method, StatusView.SENDING, it) }
+                    }
+                }
             } else {
-                review.snapshot?.let { SupportStatusSummary(it) }
-                Button(
-                    onClick = { owner?.let { request("support-status-submit", StatusView.SENDING, it) } },
-                    enabled = visible && work == null,
-                    modifier = Modifier.testTag("support-status-submit"),
-                ) { Text("Отправить статус") }
+                Text("Получатель: контрольная панель SYN443")
+                val seconds = (remainingMs + 999L) / 1_000L
+                Text("Время на отправку: $seconds сек.", Modifier.testTag("support-status-deadline"))
+                if (review.state == StatusView.OFFER) {
+                    Text("Снимок включает версию приложения, состояние VPN, версию политики, состояние движка и тип сети.")
+                    Button(
+                        onClick = { owner?.let { request("support-status-preview", StatusView.PREPARING, it) } },
+                        enabled = visible && work == null,
+                        modifier = Modifier.testTag("support-status-preview"),
+                    ) { Text("Просмотреть данные") }
+                } else {
+                    review.snapshot?.let { SupportStatusSummary(it) }
+                    Button(
+                        onClick = { owner?.let { request("support-status-submit", StatusView.SENDING, it) } },
+                        enabled = visible && work == null,
+                        modifier = Modifier.testTag("support-status-submit"),
+                    ) { Text("Отправить статус") }
+                }
             }
         }
     }
     if (owner != null) {
-        OutlinedButton(onClick = { clear() }, modifier = Modifier.testTag("support-status-cancel")) { Text("Закрыть запрос статуса") }
+        OutlinedButton(onClick = { clear() }, modifier = Modifier.testTag("$prefix-cancel")) {
+            Text(if (reconnect) "Закрыть предложения" else "Закрыть запрос статуса")
+        }
     }
 }
 
@@ -256,10 +272,11 @@ private fun SupportStatusSummary(status: SupportStatusSnapshot) {
 
 internal suspend fun supportStatusCall(context: Context, method: String, owner: DiagnosticWindowScreenOwner): JSONObject =
     withContext(Dispatchers.IO) {
-        check(method == "support-status-cancel" || owner.foreground.get())
+        val cancel = method == "support-status-cancel" || method == "support-reconnect-cancel"
+        check(cancel || owner.foreground.get())
         val extras = Bundle().apply { putBinder("owner", owner.token) }
         fun call() = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(), method, owner.id, extras))
-        val reply = if (method == "support-status-start") owner.startSend().use { read ->
+        val reply = if (method == "support-status-start" || method == "support-reconnect-start") owner.startSend().use { read ->
             extras.putParcelable("foreground", read)
             call()
         } else call()

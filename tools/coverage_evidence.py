@@ -18,6 +18,8 @@ IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'AdminOperationIntent', 'AdminOperationOutcome', 'AdminOperationJobState',
     'RuntimeObservation', 'RuntimeObservation.Report', 'RuntimeObservation.Snapshot',
     'SupportStatusDelivery', 'SupportStatusSnapshot', 'SupportStatusOffer', 'SupportStatusResult', 'SupportStatusResult.Companion', 'SupportStatusReceipt',
+    'SupportReconnectDelivery', 'SupportReconnectOffer', 'SupportReconnectSubmission',
+    'SupportReconnectSubmission.Companion', 'SupportReconnectReceipt',
     'AuthProtocol', 'IdentityScope', 'TrustedTime', 'TrustedTime.Companion',
     'IdentityOperation', 'IdentityOperation.Companion',
     'LoginRecovery', 'LoginIntent', 'RegistrationTombstone', 'LoginPayload', 'LoginPayload.Companion', 'CapabilityNegotiation',

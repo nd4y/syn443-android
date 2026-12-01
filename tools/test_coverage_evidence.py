@@ -86,10 +86,19 @@ class CoverageEvidenceTest(unittest.TestCase):
                  'changedMalformedOrUncorrelatedReceiptsCannotConfirmThePreparedResult',
                  'ownerRevocationDuringSigningAndSessionOrTimeChangesBlockDispatch'}
         wire = ('io.syn443.identity.BoundedHttpTest', 'supportStatusFenceStopsBothPathsAtBothActualTlsWriteBoundaries')
-        expected = {(owner, name) for name in names} | {wire}
+        reconnect = 'io.syn443.identity.SupportReconnectTransportTest'
+        reconnect_names = {'reconnectOfferBindsEmptyPostAndAdmitsOnlyTheCurrentDevice',
+                           'reconnectNoOfferAndMalformedSignedReplyDoNotCreateAnOffer',
+                           'reconnectResultBindsExactBytesAcrossNonceRetryAndChecksReceipt',
+                           'reconnectResultRejectsWrongActionDispositionHashAndAcceptanceTime',
+                           'reconnectOwnerLossDuringSigningOrNonceRetryFencesFurtherWrites',
+                           'reconnectSessionReplacementAndExpiryAtDispatchOrReadbackFailClosed'}
+        reconnect_wire = ('io.syn443.identity.BoundedHttpTest', 'supportReconnectFenceStopsBothPathsAtBothActualTlsWriteBoundaries')
+        expected = {(owner, name) for name in names} | {(reconnect, name) for name in reconnect_names} | {wire, reconnect_wire}
         scope = {'identities': list(expected), 'root': root, 're': re}
         exec(code, scope)
         self.assertEqual(names, scope['support_status_transport_required'])
+        self.assertEqual(reconnect_names, scope['reconnect_roots'])
         for missing in expected:
             for substitute in (None, ('foreign.StatusTest', missing[1]), (missing[0], 'unrelatedStatusCase')):
                 identities = expected - {missing}
@@ -98,13 +107,14 @@ class CoverageEvidenceTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     exec(code, {**scope, 'identities': list(identities)})
         sources = [Path('core/identity/src/test/kotlin/io/syn443/identity') / name for name in
-                   ('SupportStatusTransportTest.kt', 'BoundedHttpTest.kt')]
+                   ('SupportStatusTransportTest.kt', 'BoundedHttpTest.kt', 'SupportReconnectTransportTest.kt')]
         with tempfile.TemporaryDirectory() as directory:
             fixture_root = Path(directory)
             for path in sources:
                 (fixture_root / path).parent.mkdir(parents=True, exist_ok=True)
                 (fixture_root / path).write_text((root / path).read_text(encoding='utf-8'), encoding='utf-8')
-            for path, method in ((sources[0], sorted(names)[0]), (sources[1], wire[1])):
+            for path, method in ((sources[0], sorted(names)[0]), (sources[1], wire[1]),
+                                 (sources[2], sorted(reconnect_names)[0]), (sources[1], reconnect_wire[1])):
                 original = (root / path).read_text(encoding='utf-8')
                 for changed in (original.replace(method, 'renamedStatusCase'),
                                 re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
@@ -114,7 +124,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         exec(code, {**scope, 'root': fixture_root})
                 (fixture_root / path).write_text(original, encoding='utf-8')
         classes = {'io.syn443.identity.' + name for name in ('SupportStatusDelivery', 'SupportStatusSnapshot',
-                   'SupportStatusOffer', 'SupportStatusResult', 'SupportStatusResult.Companion', 'SupportStatusReceipt')}
+                   'SupportStatusOffer', 'SupportStatusResult', 'SupportStatusResult.Companion', 'SupportStatusReceipt',
+                   'SupportReconnectDelivery', 'SupportReconnectOffer', 'SupportReconnectSubmission',
+                   'SupportReconnectSubmission.Companion', 'SupportReconnectReceipt')}
         self.assertTrue(classes <= IDENTITY_CLASSES)
         def row(name, covered=9, missed=1):
             vm = name.replace('.Companion', '$Companion').replace('io.syn443.identity.', 'io/syn443/identity/')
