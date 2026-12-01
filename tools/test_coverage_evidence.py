@@ -14,6 +14,62 @@ class CoverageEvidenceTest(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+    def test_support_status_permit_gate_requires_exact_outcomes_sources_and_coverage(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        blocks = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'support_status_required'
+                                                for target in item.targets) for item in node.body)]
+        self.assertEqual(1, len(blocks))
+        code = compile(ast.Module(body=blocks[0].body, type_ignores=[]), '<support-status-permit-gate>', 'exec')
+        owner = 'io.syn443.policy.SupportStatusPermitTest'
+        names = {
+            'sharedPermitVectorsBindTheOriginalCommandAndCurrentSessionWithoutVpnPolicy',
+            'signatureTypeRootAndCanonicalSubstitutionCannotBecomeAStatusPermit',
+            'closedOriginalCommandAndPermitRejectMissingNullUnknownAndUnboundedData',
+            'originalCommandIdentifiersAndWholeSecondTtlRespectSharedBoundaries',
+            'currentSessionAndWholeTrustedTimeWindowCannotBeBorrowedOrExtended',
+            'opaqueCommandBindingsMayRotateTogetherButNeverClaimCurrentAccountAuthority',
+        }
+        classes = {'io.syn443.policy.VerifiedSupportStatusPermit', 'io.syn443.policy.VerifiedSupportStatusPermit.Companion'}
+        expected = {(owner, method) for method in names}
+        calls = []
+        scope = {'identities': list(expected), 'root': root, 're': re, 'verify_classes': lambda path, actual: calls.append((path, actual))}
+        exec(code, scope)
+        self.assertEqual(names, scope['support_status_required'])
+        self.assertEqual([(root / 'core/policy/build/reports/jacoco/test/jacocoTestReport.xml', classes)], calls)
+        for missing in expected:
+            for substitute in (None, ('foreign.SupportStatusPermitTest', missing[1]), (owner, 'unrelatedSyntheticStatusCase')):
+                identities = expected - {missing}
+                if substitute is not None:
+                    identities.add(substitute)
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'identities': list(identities)})
+        relative = Path('core/policy/src/test/kotlin/io/syn443/policy/SupportStatusPermitTest.kt')
+        original = (root / relative).read_text(encoding='utf-8')
+        method, other = sorted(names)[:2]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_root = Path(directory)
+            fixture = fixture_root / relative
+            fixture.parent.mkdir(parents=True)
+            for changed in (original.replace(method, 'renamedSyntheticStatusCase'), original.replace(method, other),
+                            re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
+                            original + '\n@Test fun extraSyntheticStatusCase() {}\n'):
+                fixture.write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'root': fixture_root})
+        def row(name, covered=9, missed=1):
+            vm = name.replace('.Companion', '$Companion').replace('io.syn443.policy.', 'io/syn443/policy/')
+            return f'<class name="{vm}"><counter type="LINE" covered="{covered}" missed="{missed}"/></class>'
+        verify_classes(self.report('<report>' + ''.join(row(name) for name in sorted(classes)) + '</report>'), classes)
+        for changed in sorted(classes):
+            for covered, missed in ((8, 2), (0, 0)):
+                report = '<report>' + ''.join(row(name, covered, missed) if name == changed else row(name) for name in sorted(classes)) + '</report>'
+                with self.assertRaises(AssertionError):
+                    verify_classes(self.report(report), classes)
+        with self.assertRaises(AssertionError):
+            verify_classes(self.report('<report>' + row(sorted(classes)[0]) + '</report>'), classes)
+
     def test_nested_vm_names_and_exact_ninety_percent_boundary(self):
         path = self.report('<report><class name="io/syn443/Fixture$Scope">'
                            '<counter type="LINE" covered="9" missed="1"/></class></report>')

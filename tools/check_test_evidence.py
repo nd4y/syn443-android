@@ -1386,3 +1386,20 @@ if mode == "emulator":
     )}
     route_history.add(("io.syn443.android.VpnPrimaryActionTest", "diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical"))
     assert route_history <= set(identities), "Missing bounded historical route failure evidence"
+
+if mode == "policy":
+    support_status_required = {
+        "sharedPermitVectorsBindTheOriginalCommandAndCurrentSessionWithoutVpnPolicy",
+        "signatureTypeRootAndCanonicalSubstitutionCannotBecomeAStatusPermit",
+        "closedOriginalCommandAndPermitRejectMissingNullUnknownAndUnboundedData",
+        "originalCommandIdentifiersAndWholeSecondTtlRespectSharedBoundaries",
+        "currentSessionAndWholeTrustedTimeWindowCannotBeBorrowedOrExtended",
+        "opaqueCommandBindingsMayRotateTogetherButNeverClaimCurrentAccountAuthority",
+    }
+    support_status_class = "io.syn443.policy.SupportStatusPermitTest"
+    assert {(support_status_class, method) for method in support_status_required} <= set(identities), "Missing closed support status permit outcomes"
+    path = root / "core/policy/src/test/kotlin/io/syn443/policy/SupportStatusPermitTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(support_status_required) and set(methods) == support_status_required, "Support status permit source inventory drift"
+    support_status_classes = {"io.syn443.policy.VerifiedSupportStatusPermit", "io.syn443.policy.VerifiedSupportStatusPermit.Companion"}
+    verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", support_status_classes)
