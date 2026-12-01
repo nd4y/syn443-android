@@ -1440,3 +1440,29 @@ if mode == "identity":
     assert ("io.syn443.identity.BoundedHttpTest", wire_method) in identities, "Missing both-path actual TLS status write fences"
     methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
     assert methods.count(wire_method) == 1, "Support status TLS write source root drift"
+
+RECONNECT_SUGGESTION_REQUIRED = {
+    "policy": ("io.syn443.policy.SupportReconnectPermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportReconnectPermitTest.kt", (
+        "sharedReconnectVectorBindsOriginalPurposeSubjectAndCanonicalHashes",
+        "statusApprovalOtherRootsAndNoncanonicalSignaturesCannotBecomeReconnectOffers",
+        "closedReconnectDocumentsRejectUnknownNullDuplicateAndNumericSubstitutions",
+        "reconnectRequiresPositiveAuthorityWholeSecondTtlAndCanonicalIdentifiers",
+        "exactCommandAndWholeTrustedIntervalCannotBeBorrowedOrExtended",
+    )),
+    "emulator": ("io.syn443.android.SupportReconnectDialogTest", "app/src/androidTest/kotlin/io/syn443/android/SupportReconnectDialogTest.kt", (
+        "verifiedForegroundSuggestionAcknowledgesOnlyOnceWithClosedResponse",
+        "explicitDismissIsDistinctFromPassiveBackDismissal",
+        "pauseAndRemovalDiscardWithoutResponsesOrResurrection",
+        "expiryAndReplacedSessionBootOrOwnerCannotEmitLateDisposition",
+        "offerDecoderRequiresBootstrapAuthorityCurrentSessionAndTrustedTimeWithoutVpnPolicy",
+    )),
+}
+if mode in RECONNECT_SUGGESTION_REQUIRED:
+    owner, source, expected = RECONNECT_SUGGESTION_REQUIRED[mode]
+    assert {(owner, name) for name in expected} <= set(identities), "Missing informational reconnect outcomes"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / source).read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(expected) and set(methods) == set(expected), "Reconnect source inventory drift"
+    if mode == "policy":
+        from coverage_evidence import verify_classes
+        verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
+            "io.syn443.policy.VerifiedSupportReconnectPermit", "io.syn443.policy.VerifiedSupportReconnectPermit.Companion"})
