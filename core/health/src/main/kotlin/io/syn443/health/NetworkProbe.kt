@@ -97,11 +97,28 @@ internal fun status204(input: java.io.InputStream): Boolean {
         }
         throw IllegalArgumentException("header_limit")
     }
-    val status = line()
-    if (!status.matches(Regex("HTTP/1\\.[01] 204(?: .*)?"))) return false
+    val final204 = Regex("HTTP/1\\.[01] 204(?: .*)?")
+    val informational = Regex("HTTP/1\\.1 1[0-9]{2}(?: .*)?")
+    var interimResponses = 0
     while (true) {
-        val header = line()
-        if (header.isEmpty()) return true
-        require(header.indexOf(':') > 0)
+        val status = line()
+        val isFinal204 = final204.matches(status)
+        if (!isFinal204) {
+            // RFC 9110 15.2: informational responses precede the final response.
+            // No upgrade was requested, so 101 cannot prove this HTTPS check.
+            if (!informational.matches(status) || status.startsWith("HTTP/1.1 101") || interimResponses == 4) {
+                return false
+            }
+            interimResponses++
+        }
+        // RFC 9112 6.3: 1xx and 204 end at their complete header block, without
+        // content. Keep the original header rules and one shared 16 KiB budget
+        // across every block; neither interim responses nor headers reset it.
+        while (true) {
+            val header = line()
+            if (header.isEmpty()) break
+            require(header.indexOf(':') > 0)
+        }
+        if (isFinal204) return true
     }
 }

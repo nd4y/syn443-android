@@ -259,6 +259,15 @@ if mode=="health":
         'unexpectedConnectionFailureClosesOnlyItsSocketAndNeverStartsAnAlternative'}}
     required.add(('io.syn443.health.TlsTest','certificateFailureDoesNotTryAnotherAddressOrWeakenTrust'))
     assert required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required bounded address fallback cases missing'
+    informational = {('io.syn443.health.ChecksTest', name) for name in {
+        'informationalResponsesRequireCompleteFinal204',
+        'protocolSwitchAndNon204FinalCannotPassAfterInformational',
+        'informationalOrIncompleteFinalHeadersNeverPass',
+        'informationalHeaderByteBudgetIsSharedWithTheFinalResponse',
+        'informationalResponseCountIsBounded',
+    }}
+    informational.add(('io.syn443.health.TlsTest', 'informationalTlsHeadersBeforeFinal204Pass'))
+    assert informational <= {(c.get('classname'), c.get('name')) for c in cases}, 'Required informational HTTPS cases missing'
 if mode=="identity":
     chat_recovery={("io.syn443.identity.ChatRefreshGateTest",name) for name in {'cancellationAndBusyDoNotInventAPathOrAccumulateFailureBackoff', 'healthyPollingAndManualActionsHaveIndependentBoundedIntervals', 'authorityFailureNeedsAnExplicitRetryAndANewAccountStartsFresh', 'serverThrottlingCannotBeBypassedByTheRetryButton', 'repeatedOfflineFailuresBackOffWithoutPollingOrDroppingTheTail', 'concurrentRefreshRequestsAdmitExactlyOneOwnedAttempt', 'staleCompletionsAndInvalidClocksCannotReleaseANewerWorker'}}
     chat_recovery.add(("io.syn443.identity.AuthProtocolTest","disabledChatSelfIsUnavailableWithoutBorrowingAnotherEndpointOrSession"))
