@@ -1,5 +1,11 @@
 # Testing and release gates
 
+The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
+mandatory named emulator outcomes for the signed current-assignment, foreground,
+single-start and request-specific native owner seam. These source tests and the
+ready-only adapter have not been executed locally; exact-head Actions is required.
+No production command, UI consent or remote diagnostic result is admitted here.
+
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven
 Central mirror when the shared runner's Maven Central IP is rate limited.

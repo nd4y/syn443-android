@@ -1,6 +1,8 @@
 import json
+from pathlib import Path
+import re
 import unittest
-from check_native_diagnostic_evidence import PATH_REQUIRED, REQUIRED, verify
+from check_native_diagnostic_evidence import ASSIGNED_REQUIRED, PATH_REQUIRED, REQUIRED, verify
 
 
 class NativeDiagnosticEvidenceTest(unittest.TestCase):
@@ -39,3 +41,18 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         self.assertEqual(1,verify(self.rows(required,package='io.syn443/routegraph'),required,'io.syn443/routegraph'))
         for rows in ([],self.rows(required,terminal='skip',package='io.syn443/routegraph'),self.rows(required,package='io.syn443/bridge')):
             with self.assertRaises(AssertionError):verify(rows,required,'io.syn443/routegraph')
+
+    def test_assigned_routes_require_each_exact_real_bridge_result(self):
+        source = Path(__file__).resolve().parents[1] / 'native/bridge/assigned_route_check_test.go'
+        names = re.findall(r'^func (TestAssignedRoute\w+)\(', source.read_text(encoding='utf-8'), re.MULTILINE)
+        self.assertEqual(8, len(names))
+        self.assertEqual(ASSIGNED_REQUIRED, set(names))
+        bridge = 'io.syn443/bridge'
+        rows = self.rows(ASSIGNED_REQUIRED, package=bridge)
+        self.assertEqual(8, verify(rows, ASSIGNED_REQUIRED, bridge))
+        for missing in ASSIGNED_REQUIRED:
+            remaining = ASSIGNED_REQUIRED - {missing}
+            with self.assertRaises(AssertionError):
+                verify(self.rows(remaining, package=bridge) + self.rows({missing}), ASSIGNED_REQUIRED, bridge)
+        with self.assertRaises(AssertionError):
+            verify(self.rows(ASSIGNED_REQUIRED, terminal='skip', package=bridge), ASSIGNED_REQUIRED, bridge)
