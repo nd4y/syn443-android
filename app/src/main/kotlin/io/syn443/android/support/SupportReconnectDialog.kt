@@ -55,23 +55,29 @@ internal fun SupportReconnectDialog(interaction: SupportReconnectInteraction, li
         }
     }
     if (visible && remaining > 0) {
-        AlertDialog(
-            onDismissRequest = { cancel() },
-            modifier = Modifier.testTag("support-reconnect-dialog"),
-            title = { Text("Предложение поддержки") },
-            text = {
-                Text("Администратор предлагает вручную переподключить VPN. " +
-                    "Это сообщение не меняет подключение. Используйте обычную кнопку VPN в приложении.\n\n" +
-                    "Предложение активно: ${(remaining + 999) / 1000} сек.")
-            },
-            confirmButton = {
-                TextButton(onClick = { choose(SupportReconnectDisposition.ACKNOWLEDGED) },
-                    modifier = Modifier.testTag("support-reconnect-acknowledge")) { Text("Понятно") }
-            },
-            dismissButton = {
-                TextButton(onClick = { choose(SupportReconnectDisposition.DISMISSED) },
-                    modifier = Modifier.testTag("support-reconnect-dismiss")) { Text("Отклонить") }
-            },
-        )
+        SupportReconnectDialogContent(remaining, ::cancel, ::choose)
     }
+}
+
+@Composable
+internal fun SupportReconnectDialogContent(remaining: Long, cancel: () -> Unit,
+                                           choose: (SupportReconnectDisposition) -> Unit) {
+    AlertDialog(
+        onDismissRequest = cancel,
+        modifier = Modifier.testTag("support-reconnect-dialog"),
+        title = { Text("Предложение поддержки") },
+        text = {
+            Text("Администратор предлагает вручную переподключить VPN. " +
+                "Используйте обычную кнопку VPN в приложении.\n\n" +
+                "Предложение активно: ${(remaining + 999) / 1000} сек.")
+        },
+        confirmButton = {
+            TextButton(onClick = { choose(SupportReconnectDisposition.ACKNOWLEDGED) },
+                modifier = Modifier.testTag("support-reconnect-acknowledge")) { Text("Понятно") }
+        },
+        dismissButton = {
+            TextButton(onClick = { choose(SupportReconnectDisposition.DISMISSED) },
+                modifier = Modifier.testTag("support-reconnect-dismiss")) { Text("Отклонить") }
+        },
+    )
 }

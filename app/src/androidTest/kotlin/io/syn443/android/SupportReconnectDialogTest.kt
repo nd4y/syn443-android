@@ -82,7 +82,7 @@ class SupportReconnectDialogTest {
         val responses = CopyOnWriteArrayList<SupportReconnectResponse>()
         compose.setContent { MaterialTheme { SupportReconnectDialog(interaction, compose.activity.lifecycle, { responses.add(it) }) } }
         compose.onNodeWithText("Предложение поддержки").assertIsDisplayed()
-        compose.onNodeWithText("Это сообщение не меняет подключение.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Используйте обычную кнопку VPN", substring = true).assertIsDisplayed()
         compose.runOnIdle { assertTrue(responses.isEmpty()) }
         compose.onNodeWithTag("support-reconnect-acknowledge").performClick()
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()

@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
+import androidx.test.espresso.Espresso.pressBack
 import io.syn443.android.support.DiagnosticWindowScreenOwner
 import io.syn443.android.support.SupportStatusPanel
 import org.json.JSONObject
@@ -34,11 +35,11 @@ class SupportStatusPanelTest {
                     .put("policyRevision", 0).put("engineKnown", true).put("engineActive", false).put("network", "wifi"))
         }
 
-    private fun content(rpc: suspend (String, DiagnosticWindowScreenOwner) -> JSONObject) {
+    private fun content(reconnect: Boolean = false, rpc: suspend (String, DiagnosticWindowScreenOwner) -> JSONObject) {
         compose.setContent {
             MaterialTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    SupportStatusPanel(compose.activity.lifecycle, rpc)
+                    SupportStatusPanel(compose.activity.lifecycle, reconnect, rpc)
                 }
             }
         }
@@ -123,5 +124,53 @@ class SupportStatusPanelTest {
         compose.waitUntil(5_000) { calls.lastOrNull() == "support-status-cancel" }
         assertEquals(listOf("support-status-start", "support-status-preview", "support-status-submit",
             "support-status-cancel"), calls.toList())
+    }
+
+    @Test fun reconnectForegroundRequiresExplicitLookupAndSendsOneDisposition() {
+        val calls = CopyOnWriteArrayList<Pair<String, String>>()
+        content(reconnect = true) { action, owner ->
+            calls += action to owner.id
+            when (action) {
+                "support-reconnect-start" -> review("offer")
+                "support-reconnect-dismiss" -> state("completed").put("acceptedAtMs", 1_800_000_005_000L)
+                "support-reconnect-cancel" -> {
+                    assertFalse(owner.foreground.get())
+                    state("unavailable")
+                }
+                else -> error("unexpected reconnect action")
+            }
+        }
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithTag("support-reconnect-start").performClick()
+        compose.onNodeWithTag("support-reconnect-dialog").assertExists()
+        compose.runOnIdle { assertEquals(listOf("support-reconnect-start"), calls.map { it.first }) }
+        compose.onNodeWithTag("support-reconnect-dismiss").performClick()
+        compose.onNodeWithTag("support-reconnect-completed").assertTextEquals("Ответ доставлен.")
+        compose.waitUntil(5_000) { calls.lastOrNull()?.first == "support-reconnect-cancel" }
+        assertEquals(1, calls.map { it.second }.distinct().size)
+        assertEquals(listOf("support-reconnect-start", "support-reconnect-dismiss", "support-reconnect-cancel"),
+            calls.map { it.first })
+    }
+
+    @Test fun reconnectForegroundBackCancelsWithoutSubmittingOrReopening() {
+        val calls = CopyOnWriteArrayList<String>()
+        content(reconnect = true) { action, owner ->
+            calls += action
+            when (action) {
+                "support-reconnect-start" -> review("offer")
+                "support-reconnect-cancel" -> {
+                    assertFalse(owner.foreground.get())
+                    state("unavailable")
+                }
+                else -> error("unexpected reconnect action")
+            }
+        }
+        compose.onNodeWithTag("support-reconnect-start").performClick()
+        compose.onNodeWithTag("support-reconnect-dialog").assertExists()
+        pressBack()
+        compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
+        compose.onNodeWithTag("support-reconnect-start").assertIsEnabled()
+        compose.waitUntil(5_000) { calls.lastOrNull() == "support-reconnect-cancel" }
+        assertEquals(listOf("support-reconnect-start", "support-reconnect-cancel"), calls.toList())
     }
 }
