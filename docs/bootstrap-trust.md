@@ -72,3 +72,37 @@ a later APK can use a normal version 1 profile signed by the new root. A client
 that misses the transition window needs a separately trusted recovery release.
 The automated tests cover the journal and profile formats. A signed update on
 the configured release device remains a separate acceptance check.
+
+## Hosted installed APK transition gate
+
+The API35 disposable installer AVD additionally runs
+`EnrolledVpn.enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation`.
+The same source, APK signer and embedded native libraries are sealed by the
+existing upgrade receipt. APK A contains a schema1 old-root profile; APK B has
+the next version code, a schema2 next-root profile and a dual-signed bridge.
+All three signing keys are temporary test keys generated on the hosted runner
+and destroyed after preparing the pair. Neither private keys, fixture APKs nor
+invitation strings are artifacts; only an allowlisted one-case JUnit outcome
+is published. Production build profiles and ordinary upgrade tests are unchanged.
+
+The test APK reads the installed target's actual public profile (reflectively,
+so Java constant inlining cannot substitute the profile from its own build).
+It seeds the production encrypted trust journal without `testProfile` or
+`testAnchor`, then enrolls one synthetic device through the existing loopback
+TLS/PKCE/DPoP fixture. After real `install -r`, the target's normal store migrates
+the root, accepts the next descriptor and rejects the old invitation while
+that old invitation still verifies under its original root. A corrupted next
+signature also fails without writing the journal. Repeated access and a second
+process opening must retain the identical migrated bytes. All direct journal
+phases run with other app processes stopped.
+
+The ordinary upgrade helper then checks retained login generation, original
+device/key pair, exactly one registration, Off intent, fresh DPoP policy fetch
+and a resumed real TUN. The TLS fixture uses the existing debug enrollment
+override; this does not prove production-domain bootstrap or QR claim/approval.
+The invitation check is local trust-store admission, not a UI or optical scan.
+The closed evidence gate rejects missing, failed, skipped, duplicate, renamed,
+foreign or extra outcomes. Python tests verify the fixture shape and gate;
+Android execution and compilation remain hosted-only and require green exact
+source evidence. Clean physical camera, HTTPS association, configured release
+updates, missed-window recovery and real root custody/rotation remain open.
