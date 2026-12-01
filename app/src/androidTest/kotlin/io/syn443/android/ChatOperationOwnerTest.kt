@@ -3,6 +3,7 @@ package io.syn443.android
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import io.syn443.android.chat.ChatOperationOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -129,8 +130,10 @@ class ChatOperationOwnerTest {
             val previous = withTimeout(5_000) { captured.await() }; oldJob = previous
             withTimeout(5_000) { entered.await() }
             compose.runOnIdle { shown.value = false }
+            compose.onNodeWithText("Closed").assertExists()
             withTimeout(5_000) { cleaning.await() }
             compose.runOnIdle { assertTrue(old.busy); assertFalse(old.launch { staleRuns++ }); shown.value = true }
+            compose.onNodeWithText("Idle").assertExists()
             compose.runOnIdle {
                 assertNotSame(old, owner)
                 assertTrue(owner.launch {
