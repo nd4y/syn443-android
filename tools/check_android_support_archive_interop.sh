@@ -41,7 +41,9 @@ if ! (
   cd -- "$validator"
   GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOSUMDB=off \
     SYN443_SYNTHETIC_ARCHIVE_DIR="$temporary" \
-    timeout 120s go test -mod=readonly -count=1 -v -run '^TestAndroidRemoteSupportArchiveInterop$' ./internal/supportarchive
+    timeout 120s go test -mod=readonly -count=1 -v -run '^TestAndroidRemoteSupportArchiveInterop$' \
+      ./internal/supportarchive/archive.go ./internal/supportarchive/remote_projection.go \
+      ./internal/supportarchive/android_fixture_interop_test.go
 ) > "$temporary/go-test.out" 2>&1 ||
    [[ "$(grep -Ec '^--- PASS: TestAndroidRemoteSupportArchiveInterop \([0-9.]+s\)$' "$temporary/go-test.out")" != 1 ]]; then
   echo 'Synthetic Android support archive failed the pinned Go verification' >&2
