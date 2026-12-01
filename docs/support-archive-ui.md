@@ -74,3 +74,16 @@ owner first. The original failure was invalid_state at the first post-Back
 assertion; the sanitized runner retains its category and test line, not its
 message or full stack. A hosted rerun must confirm that synchronization fixes
 this failure. All original root names, assertions and evidence gates remain.
+
+Run 46683894025 at 6e6e925 passed API37, while API35 reported one assertion at
+SupportArchiveRequestTest line208 in the blocked-upload Back case. That line
+combined immediate unavailable state with an immediate zero-listener check.
+Closing the writer makes the read guard fail synchronously, but its main-queue
+callback can win close's first-owner flag before completing unlinkToDeath.
+A concurrent view returns unavailable without waiting for that teardown. The
+fixture now checks unavailable immediately, then waits up to five seconds on a
+latch released by the actual final listener removal before asserting zero.
+Upload release/join remains in finally; late receipt, owned-scope cancellation
+and independent-scope assertions are unchanged. This is test synchronization,
+not a production lifecycle change. Exact hosted rerun remains required; the
+separate API29 run without a test-case marker is not attributed to this race.

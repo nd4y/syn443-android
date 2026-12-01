@@ -43,11 +43,17 @@ class SupportArchiveRequestTest {
     internal class Screen : IBinder by Binder() {
         @Volatile var alive = true
         private val deaths = mutableListOf<IBinder.DeathRecipient>()
+        private val detached = CountDownLatch(1)
         override fun isBinderAlive() = alive
         @Synchronized override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) { check(alive); deaths += recipient }
-        @Synchronized override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int) = deaths.remove(recipient)
+        @Synchronized override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean {
+            val removed = deaths.remove(recipient)
+            if (removed && deaths.isEmpty()) detached.countDown()
+            return removed
+        }
         fun die() { alive = false; synchronized(this) { deaths.toList() }.forEach { it.binderDied() } }
         @Synchronized fun listeners() = deaths.size
+        fun awaitDetached() = detached.await(5, TimeUnit.SECONDS)
     }
     internal class Fixture : AutoCloseable {
         val utc = 1_800_000_003_000L
@@ -205,7 +211,11 @@ class SupportArchiveRequestTest {
         val task = FutureTask { f.sends.runNext() }; Thread(task, "synthetic-archive-upload").start()
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS)); f.writer().close()
-            assertEquals("unavailable", request.view().getString("state")); assertEquals(0, screen.listeners())
+            // The pipe guard revokes synchronously. Its main-queue callback may
+            // have won close() and still be finishing its two listener removals.
+            assertEquals("unavailable", request.view().getString("state"))
+            assertTrue("owned death listeners did not detach", screen.awaitDetached())
+            assertEquals(0, screen.listeners())
         } finally { release.countDown(); task.get(5, TimeUnit.SECONDS) }
         assertEquals(1, f.uploads); assertFalse(request.view().has("acceptedAtMs")); assertFalse(request.send(preview))
         assertThrows(IllegalStateException::class.java) { preview.manifestBytes() }
