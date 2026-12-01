@@ -2754,8 +2754,13 @@
         "docs/bootstrap-trust.md#managed-first-launch",
         "core/identity/src/test/kotlin/io/syn443/identity/BootstrapTrustTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/BootstrapTrustStoreTest.kt",
-        "tools/test_installation_profile.py"
-      ]
+        "tools/test_installation_profile.py",
+        "docs/bootstrap-trust.md#hosted-installed-apk-transition-gate",
+        "app/src/androidTest/kotlin/io/syn443/android/RootRotationFixture.kt",
+        "tools/test_root_rotation_fixture.py"
+      ],
+      "implementationScope": "Source adds a required hosted API35 APK A/B dual-root migration with the production installed profile/trust journal, retained synthetic enrollment binding, fresh DPoP policy/TUN and rejection of a still-valid retired-root invitation. Exact hosted execution must pass before acceptance; only Python/static evidence is local.",
+      "remainingScope": "Physical configured release root rotation, production-domain first launch, real root custody/recovery and optical QR claim/approval remain separate open acceptance gates. The isolated TLS enrollment fixture uses its existing debug override."
     },
     {
       "id": "BOOT-13",
