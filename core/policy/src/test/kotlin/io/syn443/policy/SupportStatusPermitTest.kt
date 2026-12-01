@@ -11,7 +11,8 @@ import java.util.Base64
 
 /** Shared public data vectors plus real synthetic signatures; no account, policy or transport. */
 class SupportStatusPermitTest {
-    private val vectors = Canonical.parse(checkNotNull(javaClass.getResourceAsStream("/support-status-vectors.json"))
+    // The corpus includes fractional and out-of-range values for mutation tests.
+    private val vectors = Json.parseToJsonElement(checkNotNull(javaClass.getResourceAsStream("/support-status-vectors.json"))
         .use { it.readBytes().toString(Charsets.UTF_8) }).jsonObject
     private val documents = vectors.getValue("documents").jsonObject
     private val command = documents.getValue("command").jsonObject

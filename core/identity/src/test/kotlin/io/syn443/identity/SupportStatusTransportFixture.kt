@@ -18,7 +18,8 @@ import java.util.Locale
 internal class SupportStatusTransportFixture(apiOrigin: String = "https://api.example.invalid") {
     var boot = 2
     var elapsed = 1000L
-    private val vectors = Canonical.parse(checkNotNull(javaClass.getResourceAsStream("/support-status-vectors.json"))
+    // Read the shared test corpus before verifying its individual signed documents.
+    private val vectors = Json.parseToJsonElement(checkNotNull(javaClass.getResourceAsStream("/support-status-vectors.json"))
         .use { it.readBytes().toString(Charsets.UTF_8) }).jsonObject
     private val documents = vectors.getValue("documents").jsonObject
     val now = vectors.getValue("nowMs").jsonPrimitive.long
