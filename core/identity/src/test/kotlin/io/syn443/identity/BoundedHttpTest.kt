@@ -13,6 +13,7 @@ import java.util.zip.GZIPOutputStream
 import java.nio.file.Files
 import java.security.KeyStore
 import java.util.concurrent.*
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.*
 import io.syn443.policy.Canonical
@@ -224,6 +225,80 @@ class BoundedHttpTest {
         val failure=assertThrows(DeliveryException::class.java) {scope.checkDispatch()}
         assertEquals(DeliveryFailure.CANCELLED,failure.reason)
         assertEquals(1,checks)
+    }
+
+    @Test fun supportStatusFenceStopsBothPathsAtBothActualTlsWriteBoundaries() {
+        for (path in listOf("/v1/device/support-status/offer", "/v1/device/support-status/result")) {
+            for (rejectedWrite in 1..2) assertSupportStatusWriteRejected(path, rejectedWrite)
+        }
+    }
+
+    private fun assertSupportStatusWriteRejected(path: String, rejectedWrite: Int) {
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val server = serverContext.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket
+        val worker = Executors.newSingleThreadExecutor { task -> Thread(task).apply { isDaemon = true } }
+        val enteredTransport = AtomicBoolean()
+        val writeChecks = AtomicInteger()
+        val fixture = SupportStatusTransportFixture("https://localhost:${server.localPort}")
+        val expectedBody = if (path.endsWith("/offer")) "{}".toByteArray(Charsets.US_ASCII) else fixture.result.body()
+        val route = object : HttpRoute {
+            override fun resolve(host: String) = listOf(loopback)
+            override fun bind(socket: Socket) = Unit
+            override fun check() = Unit
+        }
+        try {
+            val received = worker.submit<Int> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    (socket as SSLSocket).startHandshake()
+                    val input = socket.inputStream.buffered()
+                    fun next(): Int = try { input.read() }
+                    catch (_: java.io.EOFException) { -1 }
+                    catch (_: SSLException) { -1 }
+                    if (rejectedWrite == 2) {
+                        val headers = StringBuilder()
+                        while (!headers.endsWith("\r\n\r\n")) {
+                            val value = next()
+                            check(value >= 0 && headers.length < 8192)
+                            headers.append(value.toChar())
+                        }
+                        assertTrue(headers.startsWith("POST $path HTTP/1.1\r\n"))
+                        assertTrue(headers.contains("\r\nAuthorization: DPoP "))
+                        assertTrue(headers.contains("\r\nDPoP: "))
+                        assertTrue(headers.contains("\r\nContent-Length: ${expectedBody.size}\r\n"))
+                    }
+                    next()
+                }
+            }
+            BoundedHttp().use { http ->
+                val client = fixture.protocol(IdentityExchange { method, url, headers, body, scope, max ->
+                    assertEquals("POST", method)
+                    assertEquals(fixture.bootstrap.apiOrigin + path, url)
+                    assertArrayEquals(expectedBody, body)
+                    enteredTransport.set(true)
+                    http.exchange(method, url, headers, body, scope, maxBody = max, factory = trusted,
+                        route = route, timeoutMs = 4_000)
+                })
+                val dispatchFence: (Int, Long) -> Unit = { boot, elapsed ->
+                    assertEquals(fixture.boot, boot)
+                    assertEquals(fixture.elapsed, elapsed)
+                    if (enteredTransport.get() && writeChecks.incrementAndGet() == rejectedWrite)
+                        throw AuthException(AuthFailure.CANCELLED)
+                }
+                val failure = assertThrows(AuthException::class.java) {
+                    if (path.endsWith("/offer")) client.supportStatusOffer(fixture.current, IdentityScope(), dispatchFence)
+                    else client.supportStatusResult(fixture.result, fixture.current, IdentityScope(), dispatchFence)
+                }
+                assertEquals(AuthFailure.CANCELLED, failure.reason)
+            }
+            assertTrue(enteredTransport.get())
+            assertEquals(rejectedWrite, writeChecks.get())
+            assertEquals(-1, received.get(4, TimeUnit.SECONDS).toInt())
+        } finally {
+            expectedBody.fill(0)
+            server.close()
+            worker.shutdownNow()
+        }
     }
 
     private fun assertRefreshDispatchFailureBeforeWire(dispatchFailure: Exception) {

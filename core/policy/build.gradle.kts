@@ -8,6 +8,7 @@ dependencies {
 sourceSets { test { resources.srcDir(rootProject.file("contracts/v1")) } }
 tasks.test {
     exclude("**/MeasurementScopeGoInteropTest.class")
+    exclude("**/SupportStatusGoInteropTest.class")
     finalizedBy(tasks.jacocoTestReport)
 }
 val measurementFixture = providers.environmentVariable("SYN443_MEASUREMENT_INTEROP_OUTPUT")
@@ -22,6 +23,20 @@ tasks.register<Test>("measurementScopeInteropTest") {
     doFirst {
         check(System.getenv("GITHUB_ACTIONS") == "true")
         environment("SYN443_MEASUREMENT_INTEROP_OUTPUT", measurementFixture.get())
+    }
+}
+val statusFixture = providers.environmentVariable("SYN443_SUPPORT_STATUS_INTEROP_OUTPUT")
+tasks.register<Test>("supportStatusInteropTest") {
+    description = "Verify the exact Go-issued synthetic support status permit"
+    dependsOn(tasks.testClasses)
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    filter.includeTestsMatching("io.syn443.policy.SupportStatusGoInteropTest")
+    filter.setFailOnNoMatchingTests(true)
+    inputs.file(statusFixture.map { file(it) }).withPathSensitivity(PathSensitivity.NONE)
+    doFirst {
+        check(System.getenv("GITHUB_ACTIONS") == "true")
+        environment("SYN443_SUPPORT_STATUS_INTEROP_OUTPUT", statusFixture.get())
     }
 }
 tasks.jacocoTestReport { dependsOn(tasks.test); reports { xml.required.set(true); html.required.set(true) } }

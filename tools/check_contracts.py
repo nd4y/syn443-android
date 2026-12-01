@@ -70,3 +70,47 @@ assert profile_row["additionalProperties"] is False and profile_row["required"]=
 assert profile_row["properties"]["profile"]=={"$ref":"#/components/schemas/RouteCheckProfileV2"}
 assert profile_row["oneOf"]==[{"required":["checks"],"not":{"required":["profile"]}},{"required":["profile"],"not":{"required":["checks"]}}]
 print("HTTP control Action uses the same closed check profile and exact XOR row")
+
+
+status_file = "support-status-openapi.json"
+assert {status_file, "support-status.schema.json", "support-status-vectors.json"} <= lock["files"].keys()
+status_api = json.loads((root / "contracts/v1" / status_file).read_text())
+status_delivery = (
+    root / "core/identity/src/main/kotlin/io/syn443/identity/SupportStatusDelivery.kt"
+).read_text(encoding="utf-8")
+
+
+def status_constant(name):
+    value, = re.findall(r"^\s+const val " + name + r" = (.+)$", status_delivery, re.M)
+    return json.loads(value)
+
+
+offer_path = status_constant("OFFER_PATH")
+result_path = status_constant("RESULT_PATH")
+document_limit = status_constant("MAX_DOCUMENT_BYTES")
+offer_limit = status_constant("MAX_OFFER_BYTES")
+assert offer_path != result_path and {offer_path, result_path} == status_api["paths"].keys()
+for path, limit in ((offer_path, offer_limit), (result_path, document_limit)):
+    assert status_api["paths"][path].keys() == {"post"}
+    operation = status_api["paths"][path]["post"]
+    assert operation["x-syn443-max-request-bytes"] == document_limit
+    assert operation["x-syn443-max-success-response-bytes"] == limit
+    assert operation["security"] == [{"deviceDPoP": []}]
+    assert operation["requestBody"]["required"] is True
+    assert operation["requestBody"]["content"].keys() == {"application/json"}
+
+offer = status_api["paths"][offer_path]["post"]
+request = offer["requestBody"]["content"]["application/json"]["schema"]
+assert request == {"type": "object", "additionalProperties": False, "maxProperties": 0}
+reply = offer["responses"]["200"]["content"]["application/json"]["schema"]
+assert reply["additionalProperties"] is False and set(reply["required"]) == {"command", "permit"}
+assert reply["properties"].keys() == {"command", "permit"}
+assert reply["properties"]["command"] == {"$ref": "support-status.schema.json#/$defs/command"}
+assert "content" not in offer["responses"]["204"]
+result = status_api["paths"][result_path]["post"]
+request = result["requestBody"]["content"]["application/json"]["schema"]
+assert request == {"$ref": "support-status.schema.json#/$defs/result"}
+receipt, terminal = result["responses"]["200"]["content"]["application/json"]["schema"]["allOf"]
+assert receipt == {"$ref": "support-status.schema.json#/$defs/receipt"}
+assert terminal["properties"]["state"] == {"const": "completed"}
+print("Support status v1: Android device paths, DPoP, closed replies and byte limits verified")
