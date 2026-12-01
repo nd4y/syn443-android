@@ -1515,6 +1515,29 @@ if mode == "identity":
     assert ("io.syn443.identity.BoundedHttpTest", reconnect_wire) in identities, "Missing reconnect TLS outcome"
     assert methods.count(reconnect_wire) == 1, "Reconnect TLS write source root drift"
 
+ARCHIVE_UPLOAD_WIRE_REQUIRED = (
+    "io.syn443.identity.SupportArchiveUploadWireTest",
+    "core/identity/src/test/kotlin/io/syn443/identity/SupportArchiveUploadWireTest.kt",
+    (
+        "sharedGoVectorProducesExactFrameHashAndCanonicalReceipt",
+        "framingRejectsUnsignedOverflowEndianTruncationPaddingAndMutation",
+        "segmentBoundariesAndConfirmationHashesStayExactAndCallerOwned",
+        "ownedPayloadRevokesImmediatelyAndDefersZeroUntilBoundedWriterExits",
+        "confirmationRejectsNoncanonicalUnknownNullAndUnboundFields",
+        "receiptRequiresCanonicalClosedCorrelationAndFullFrameHash",
+        "receiptUsesTrustedUpperWithoutReplacingOriginalExpiry",
+    ),
+)
+if mode == "identity":
+    owner, source, expected = ARCHIVE_UPLOAD_WIRE_REQUIRED
+    assert {(owner, name) for name in expected} <= set(identities), "Missing exact archive upload-wire outcomes"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / source).read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(expected) == 7 and set(methods) == set(expected), "Archive upload-wire source inventory drift"
+    from coverage_evidence import verify_classes
+    verify_classes(root / "core/identity/build/reports/jacoco/test/jacocoTestReport.xml", {
+        "io.syn443.identity.SupportArchiveUploadWire", "io.syn443.identity.SupportArchiveUploadWire.Companion",
+        "io.syn443.identity.SupportArchiveUploadReceipt"})
+
 ARCHIVE_PREVIEW_REQUIRED = {
     "policy": ("io.syn443.policy.SupportArchivePermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportArchivePermitTest.kt", (
         "sharedArchiveVectorBindsOriginalPurposeSubjectAndCanonicalHashes",

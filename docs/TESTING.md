@@ -1,5 +1,10 @@
 # Testing and release gates
 
+The pure [archive upload-wire prerequisite](support-archive-upload-wire.md) has
+seven exact required identity JVM outcomes and separate 90% class coverage.
+It uses the byte-identical public Go framing vector, including its deliberately
+invalid remote ZIP, and does not enable a delivery endpoint or device upload.
+
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven
 Central mirror when the shared runner's Maven Central IP is rate limited.
