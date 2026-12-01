@@ -42,6 +42,10 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+SUPPORT_STATUS_ENROLLED_REQUIRED = (
+    "io.syn443.android.EnrolledVpn", "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt")
+if mode == "emulator":
+    assert SUPPORT_STATUS_ENROLLED_REQUIRED in identities, "Missing real enrolled foreground status round trip"
 if mode=="policy":
     assert ("io.syn443.policy.SupportStatusGoInteropTest",
             "verifiesExactGoIssuedPermitAndRejectsOtherDomainAndExpiredWindow") in identities, \
@@ -553,6 +557,7 @@ if mode=="emulator":
         "enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun", "enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath",
         "enrolledManagementOutageRetainsTunnelThroughControllerDeath",
         "enrolledDiagnosticWindowSendsFrozenCountersOnce",
+        "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt",
         "pendingPollFencesStaleGenerationAndCannotReviveLogout",
         "enrolledPendingAssignmentRetriesWhileVisible"}
     required |= {"encryptedRuntimeRetrySurvivesRestartAndConsentWithdrawalRetainsOnlyItsCursor",
