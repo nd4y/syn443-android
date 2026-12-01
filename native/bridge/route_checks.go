@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -74,6 +75,8 @@ type routeRunner struct {
 	cancel         context.CancelFunc
 	serial         uint64
 	busy           bool
+	assigned       *AssignedRouteCheck
+	ownerEpoch     atomic.Uint64
 	report         routeReport
 	nodes          map[string]routeNode       // Immutable once a runtime starts.
 	selectors      map[string]map[string]bool // Membership of noninterrupting selectors.
@@ -161,6 +164,11 @@ func (r *routeRunner) stop() {
 	r.stopLocked()
 }
 func (r *routeRunner) stopLocked() {
+	r.ownerEpoch.Add(1)
+	if r.assigned != nil {
+		r.assigned.revoked.Store(true)
+		r.assigned.clearLocked("cancelled")
+	}
 	if r.cancel != nil {
 		r.cancel()
 		r.cancel = nil
@@ -355,6 +363,11 @@ func (r *routeRunner) start(raw string) bool {
 	if d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF || !validRouteRequest(q) {
 		return false
 	}
+	return r.startPlans(q, nil)
+}
+
+// Ordinary and assigned checks share the same worker slot and drain boundary.
+func (r *routeRunner) startPlans(q routeRequest, assigned *AssignedRouteCheck) bool {
 	for _, p := range q.Routes {
 		if _, ok := r.lookup(p.Outbound); !ok {
 			return false
@@ -362,13 +375,21 @@ func (r *routeRunner) start(raw string) bool {
 	}
 	r.mu.Lock()
 	// One batch at a time; a stuck or cancelled dial cannot grow worker count.
-	if r.busy || r.ctx.Err() != nil {
+	if r.busy || r.ctx.Err() != nil || assigned != nil && !assigned.current() {
 		r.mu.Unlock()
 		return false
 	}
 	duration := 30 * time.Second
 	if r.limit != nil {
 		duration = r.limit()
+	}
+	if assigned != nil {
+		remaining := assigned.deadline - bootMillis()
+		if remaining <= 0 || remaining > assignedRouteMaxMillis {
+			r.mu.Unlock()
+			return false
+		}
+		duration = min(duration, time.Duration(remaining)*time.Millisecond)
 	}
 	if duration <= 0 {
 		r.mu.Unlock()
@@ -382,12 +403,20 @@ func (r *routeRunner) start(raw string) bool {
 		return false
 	}
 	ctx = context.WithValue(ctx, routeDeadlineKey{}, startedBoot+duration.Milliseconds())
+	if assigned != nil {
+		ctx = context.WithValue(ctx, assignedRouteKey{}, assigned)
+	}
 	r.cancel = cancel
 	r.serial++
 	serial := r.serial
 	r.busy = true
-	r.selectionUsed = false
-	r.report = routeReport{Request: q.Request, Running: true, Results: []routeResult{}}
+	r.assigned = assigned
+	if assigned == nil {
+		r.selectionUsed = false
+		r.report = routeReport{Request: q.Request, Running: true, Results: []routeResult{}}
+	} else {
+		assigned.report.State = "running"
+	}
 	r.mu.Unlock()
 	go func() {
 		defer cancel()
@@ -401,7 +430,15 @@ func (r *routeRunner) start(raw string) bool {
 					result := r.runPlan(ctx, p)
 					r.mu.Lock()
 					if r.serial == serial {
-						r.report.Results = append(r.report.Results, result)
+						if assigned == nil {
+							r.report.Results = append(r.report.Results, result)
+						} else if assigned.current() {
+							assigned.report.CheckPlan = result.CheckPlan
+							if assigned.report.CheckPlan == nil {
+								assigned.report.CheckPlan = assigned.plan.Profile.emptyReport()
+							}
+							assigned.report.SampledElapsedMS = result.SampledElapsedMS
+						}
 					}
 					r.mu.Unlock()
 				}
@@ -417,8 +454,17 @@ func (r *routeRunner) start(raw string) bool {
 		workers.Wait()
 		r.mu.Lock()
 		r.busy = false
+		r.assigned = nil
 		if r.serial == serial {
-			r.report.Running = false
+			if assigned == nil {
+				r.report.Running = false
+			} else if assigned.current() && ctx.Err() == nil && assigned.report.CheckPlan != nil {
+				assigned.report.State = "completed"
+			} else if !assigned.current() || ctx.Err() != nil {
+				assigned.clearLocked("cancelled")
+			} else {
+				assigned.clearLocked("unavailable")
+			}
 			r.cancel = nil
 		}
 		r.mu.Unlock()
@@ -434,7 +480,8 @@ type routeDeadlineKey struct{}
 
 func routeBudgetCurrent(ctx context.Context) bool {
 	deadline, present := ctx.Value(routeDeadlineKey{}).(int64)
-	return ctx.Err() == nil && (!present || bootMillis() < deadline)
+	assigned, _ := ctx.Value(assignedRouteKey{}).(*AssignedRouteCheck)
+	return ctx.Err() == nil && (!present || bootMillis() < deadline) && (assigned == nil || assigned.current())
 }
 
 type authorizedRouteConn struct {

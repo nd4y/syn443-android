@@ -68,6 +68,16 @@ PATH_REQUIRED = {
 
 PATH_REQUIRED.update({'TestPrivatePathHintSixteenSelectorSlotsAndFiniteErrorClassification', 'TestPrivatePathHintRequiresThreeFailuresInsideOneCompletionWindow', 'TestPrivatePathHintLifetimeSurvivesExpiredDialBudgetAndThirtySecondAge', 'TestPrivatePathHintRealTCPFailuresAreDistinctBoundedAndNonVerdict', 'TestPrivatePathHintDrainingAAndReselectedARejectOldFlowTokens', 'TestPrivatePathHintClockRollbackAndSafeIntegerOverflowDisableOnlyHintLane', 'TestPrivatePathHintCancellationQuotaDeadlinesEOFUnknownAndPanicStayLocal', 'TestPrivatePathHintIOUsesOnlyPoolLockAndHeartbeatKeepsExactSelectedACK'})
 
+ASSIGNED_REQUIRED = {
+    'TestAssignedRouteWholeApprovedProfileHasSeparateOneShotReport',
+    'TestAssignedRouteReferenceDeadlineAndRuntimeBoundariesDenyBeforeIO',
+    'TestAssignedRoutePreparedHandleCannotSurviveOwnerChange',
+    'TestAssignedRouteCancelledBlockedWorkerRetainsSharedSlotUntilExit',
+    'TestAssignedRouteLateCancelAndOrdinaryCancelCannotRevokeAnotherHandle',
+    'TestAssignedRouteDeadlineCannotBeRenewedByReadbackOrStart',
+    'TestAssignedRouteBusyOrdinaryOwnerCannotBeCancelledByRefusedDiagnostic',
+    'TestAssignedRouteExpiredNativeBudgetCannotClaimCompletedProfile',
+}
 
 def verify(lines, required=REQUIRED, expected_package='io.syn443/engine-netbird'):
     state = {}
@@ -92,9 +102,16 @@ def verify(lines, required=REQUIRED, expected_package='io.syn443/engine-netbird'
 
 
 if __name__ == '__main__':
-    assert sys.argv[2:] in ([], ['--path-candidates'], ['--route-graph']), 'Unsupported evidence mode'
+    modes = {
+        (): (REQUIRED, 'io.syn443/engine-netbird'),
+        ('--path-candidates',): (PATH_REQUIRED, 'io.syn443/bridge'),
+        ('--route-graph',): ({'TestPublicCandidateSeparatesDeclaredExitFromGroupIntent'}, 'io.syn443/routegraph'),
+        ('--assigned-route',): (ASSIGNED_REQUIRED, 'io.syn443/bridge'),
+    }
+    mode = tuple(sys.argv[2:])
+    assert mode in modes, 'Unsupported evidence mode'
     path = Path(sys.argv[1])
     assert path.is_file() and 0 < path.stat().st_size <= 64 * 1024 * 1024, 'Missing or unbounded native test evidence'
     with path.open(encoding='utf-8') as source:
-        count = verify(source, {'TestPublicCandidateSeparatesDeclaredExitFromGroupIntent'}, 'io.syn443/routegraph') if sys.argv[2:]==['--route-graph'] else verify(source, PATH_REQUIRED, 'io.syn443/bridge') if sys.argv[2:] else verify(source)
+        count = verify(source, *modes[mode])
     print(f'Native regressions: {count} actual passes, zero failed/skipped/missing cases')
