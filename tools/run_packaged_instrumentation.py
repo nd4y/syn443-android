@@ -9,7 +9,8 @@ import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from collect_public_emulator import CLASS, METHOD
-from captive_portal_settings import ANNOTATION, CASE, backup as backup_portal, restore as restore_portal, require_api35
+from captive_portal_settings import (ANNOTATION, CASE, PORTAL_INSTRUMENTATION_SECONDS,
+                                    backup as backup_portal, restore as restore_portal, require_api35)
 
 
 def verify_apks(root, manifest, source, run, attempt):
@@ -25,7 +26,7 @@ class InstrumentationInterrupted(ValueError):
     pass
 
 
-def interruption(reporter_line, completed, total, active):
+def interruption(reporter_line, completed, total, active, portal_stage=None):
     """Describe a runner stop using only bounded counts and a checked-in test identity."""
     reason = {
         None: 'deadline',
@@ -41,7 +42,16 @@ def interruption(reporter_line, completed, total, active):
             source = test_root.joinpath(*classname.split('.')).with_suffix('.kt')
             if source.is_file() and re.search(r'@Test\s+fun\s+' + re.escape(method) + r'\s*\(', source.read_text(encoding='utf-8')):
                 summary += f'; active={classname}.{method}'
+    if active == CASE and portal_stage in PORTAL_STAGES:
+        summary += '; captive_stage=' + portal_stage
     return InstrumentationInterrupted(summary)
+
+
+PORTAL_STAGES = {
+    'setup', 'connect', 'initial_payload', 'settings_snapshot', 'request_network', 'initial_wifi',
+    'install_override', 'wifi_loss', 'captive', 'wait_state', 'quiet', 'notification', 'page', 'login',
+    'validation', 'vpn_recovery', 'payload', 'stop', 'stop_hint', 'restore_settings', 'restore_wifi', 'teardown',
+}
 
 
 VPN_LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
@@ -101,24 +111,27 @@ def vpn_lifecycle_snapshot(stack_head):
 def parse_run(output, *, timed_out=False):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
+    status_keys = set()
     cases = {}
     active = None
     source_lines = {}
     failure_categories = {}
     vpn_snapshots = {}
     large_text_checkpoints = {}
+    portal_stage = None
     reading_stack = False
     total = None
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
-            raise interruption(line, len(cases), total, active)
+            raise interruption(line, len(cases), total, active, portal_stage)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
                 raise ValueError('Instrumentation terminated abnormally or with missing outcomes')
             finished = True
         elif line.startswith('INSTRUMENTATION_STATUS: '):
             key, _, value = line.removeprefix('INSTRUMENTATION_STATUS: ').partition('=')
+            status_keys.add(key)
             reading_stack = key == 'stack' and active is not None
             if reading_stack:
                 # Retain a fixed category only. The message and arbitrary class names
@@ -141,12 +154,22 @@ def parse_run(output, *, timed_out=False):
                     checkpoint = large_text_checkpoint(value)
                     if checkpoint is not None:
                         large_text_checkpoints[active] = checkpoint
-            if key in ('class', 'test', 'id', 'current', 'numtests'):
+            if key in ('class', 'test', 'id', 'current', 'numtests', 'syn443CaptiveStage'):
                 if finished or key in fields:
                     raise ValueError('Repeated or late instrumentation field')
                 fields[key] = value
         elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
             reading_stack = False
+            if line == 'INSTRUMENTATION_STATUS_CODE: 2':
+                if (finished or status_keys != {'class', 'test', 'syn443CaptiveStage'}
+                        or set(fields) != {'class', 'test', 'syn443CaptiveStage'}
+                        or active != CASE or (fields['class'], fields['test']) != CASE
+                        or fields['syn443CaptiveStage'] not in PORTAL_STAGES):
+                    raise ValueError('Invalid closed captive portal checkpoint')
+                portal_stage = fields['syn443CaptiveStage']
+                fields.clear()
+                status_keys.clear()
+                continue
             if finished or set(fields) != {'class', 'test', 'id', 'current', 'numtests'}:
                 raise ValueError('Incomplete instrumentation status')
             identity = fields['class'], fields['test']
@@ -165,6 +188,7 @@ def parse_run(output, *, timed_out=False):
             else:
                 raise ValueError('Unpaired instrumentation outcome')
             fields.clear()
+            status_keys.clear()
         elif reading_stack and active not in source_lines:
             classname, test = active
             simple_class = classname.rsplit('.', 1)[-1]
@@ -177,7 +201,7 @@ def parse_run(output, *, timed_out=False):
             if frame:
                 source_lines[active] = int(frame[1])
     if timed_out:
-        raise interruption(None, len(cases), total, active)
+        raise interruption(None, len(cases), total, active, portal_stage)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(cases)))
@@ -238,7 +262,7 @@ def write_group_report(root, suite, portal):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('step', choices=('verify', 'run', 'restore-captive-portal'))
-    parser.add_argument('--timeout-seconds', type=int, choices=(180, 1200, 1500), default=1200)
+    parser.add_argument('--timeout-seconds', type=int, choices=(PORTAL_INSTRUMENTATION_SECONDS, 1200, 1500), default=1200)
     parser.add_argument('--group', choices=('ordinary', 'captive-portal'), default='ordinary')
     args = parser.parse_args()
     adb = ['adb', '-e']
@@ -246,7 +270,8 @@ def main():
         restore_portal(adb)
         return
     portal = args.group == 'captive-portal'
-    if (portal and args.timeout_seconds != 180 or not portal and args.timeout_seconds == 180):
+    if (portal and args.timeout_seconds != PORTAL_INSTRUMENTATION_SECONDS
+            or not portal and args.timeout_seconds == PORTAL_INSTRUMENTATION_SECONDS):
         raise ValueError('Invalid closed instrumentation group deadline')
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'build-manifest.json').read_bytes())

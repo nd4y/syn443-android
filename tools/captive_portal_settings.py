@@ -14,6 +14,10 @@ import time
 ANNOTATION = 'io.syn443.android.Api35CaptivePortalAcceptance'
 CASE = ('io.syn443.android.VpnLifecycleTest',
         'actualAndroidCaptivePortalWaitsForLoginThenRecoversTheOwnedTun')
+# Closed allowances: existing setup, body, local settings/Wi-Fi restoration,
+# ordinary teardown and scheduling margin. Host restoration gets another120s.
+PORTAL_INSTRUMENTATION_SECONDS = 80 + 100 + 85 + 15 + 20
+PORTAL_OUTER_SECONDS = PORTAL_INSTRUMENTATION_SECONDS + 120
 KEYS = ('test_captive_portal_http_url', 'test_captive_portal_https_url',
         'test_url_expiration_time')
 

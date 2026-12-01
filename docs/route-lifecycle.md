@@ -291,9 +291,27 @@ The fixture uses the official Android15 CTS `localhost` probe overrides in
 the real system sign-in notification and login WebView, clicks only its synthetic sign-in form, requires
 the real `VALIDATED` callback and checks ordinary payload through the real TUN.
 Intent/configuration survive; explicit Stop must remain final after reevaluation.
-The test body has a 100-second shared deadline and the separate instrumentation
-has a 180-second bound. No cellular network, production permission, client TLS
+The test body has a 100-second shared deadline. The separate instrumentation
+allows 300 seconds: setup80 + body100 + local restoration85 + teardown15 +
+scheduling margin20. Its hard outer wrapper allows another120 seconds for the
+independent host restoration. Each test-only shell pipe read uses the public
+SDK `Os.poll`, with at most5 seconds per command. Settings restoration owns a
+fresh40-second total budget after the body deadline, followed by the existing
+45-second Wi-Fi restoration. There are no detached timeout threads.
+No cellular network, production permission, client TLS
 exception or capability injection is used.
+
+The initial exact source `386dd12` compiled in
+[Actions46685645891](https://github.com/nd4y/syn443-android/actions/runs/46685645891),
+but its API35 portal invocation reached the180-second host deadline with no
+completed outcome. The original shell reader could block outside the shared
+await deadline. That confirms a missing fixture bound; it does not identify the
+actual stalled call or prove a portal capability/login result. The follow-up
+records only one finite checkpoint vocabulary for the exact active portal case.
+Checkpoints cannot finish or add a test, and missing completion still fails.
+Timeout diagnostics may expose that closed stage, never shell output, settings,
+accessibility text or arbitrary messages. Exact follow-up Actions acceptance is
+still required; MODE-04 remains partial.
 
 Every original override value (including absence) is restored in the test.
 A private host backup restores them again on timeout/outer cleanup, first

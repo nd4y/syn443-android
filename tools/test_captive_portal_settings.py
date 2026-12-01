@@ -67,7 +67,11 @@ class CaptivePortalSettingsTest(unittest.TestCase):
         self.assertIn('"device_config", "delete"', source)
         self.assertIn('"android.permission.CHANGE_NETWORK_STATE"', source)
         self.assertNotIn('android.permission.NETWORK_SETTINGS', source)
-        self.assertLess(source.index('Build.VERSION.SDK_INT == 35'), source.index('private val original = settings()'))
+        self.assertLess(source.index('Build.VERSION.SDK_INT == 35'), source.index('private val original = run {'))
+        self.assertLess(source.index('Os.poll('), source.index('val read = input.read(buffer)'))
+        self.assertIn('SystemClock.elapsedRealtime() + 5_000', source)
+        self.assertIn('restoreDeadline = SystemClock.elapsedRealtime() + 40_000', source)
+        self.assertNotIn('Future.get(', source)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

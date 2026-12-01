@@ -8,6 +8,10 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.SystemClock
+import android.os.Bundle
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import java.net.InetAddress
@@ -25,6 +29,23 @@ import java.util.concurrent.atomic.AtomicReference
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
 annotation class Api35CaptivePortalAcceptance
+
+internal enum class CaptivePortalStage {
+    SETUP, CONNECT, INITIAL_PAYLOAD, SETTINGS_SNAPSHOT, REQUEST_NETWORK, INITIAL_WIFI,
+    INSTALL_OVERRIDE, WIFI_LOSS, CAPTIVE, WAIT_STATE, QUIET, NOTIFICATION, PAGE, LOGIN,
+    VALIDATION, VPN_RECOVERY, PAYLOAD, STOP, STOP_HINT, RESTORE_SETTINGS, RESTORE_WIFI, TEARDOWN,
+}
+
+internal fun captivePortalCheckpoint(stage: CaptivePortalStage) {
+    // Diagnostics must never prevent restoration if the reporter has gone away.
+    try {
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("class", "io.syn443.android.VpnLifecycleTest")
+            putString("test", "actualAndroidCaptivePortalWaitsForLoginThenRecoversTheOwnedTun")
+            putString("syn443CaptiveStage", stage.name.lowercase(java.util.Locale.ROOT))
+        })
+    } catch (_: Exception) { }
+}
 
 /** Android15 CTS localhost overrides: no production Network, TLS or permission seam. */
 internal class Api35CaptivePortalFixture(
@@ -48,17 +69,28 @@ internal class Api35CaptivePortalFixture(
     }
 
     private val cm = instrumentation.targetContext.getSystemService(ConnectivityManager::class.java)
+    private var restoreDeadline: Long? = null
     private fun <T> asShell(vararg permissions: String, block: () -> T): T {
         instrumentation.uiAutomation.adoptShellPermissionIdentity(*permissions)
         return try { block() } finally { instrumentation.uiAutomation.dropShellPermissionIdentity() }
     }
     private fun shell(vararg parts: String): String = try {
         val command = parts.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
-        instrumentation.uiAutomation.executeShellCommand(command).use { fd ->
-            FileInputStream(fd.fileDescriptor).use { input ->
+        val until = minOf(restoreDeadline ?: deadline, SystemClock.elapsedRealtime() + 5_000)
+        instrumentation.uiAutomation.executeShellCommand(command).use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { input ->
                 val bytes = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(2048)
+                val poll = StructPollfd().apply {
+                    fd = descriptor.fileDescriptor
+                    events = (OsConstants.POLLIN or OsConstants.POLLHUP).toShort()
+                }
                 while (true) {
+                    val remaining = until - SystemClock.elapsedRealtime()
+                    check(remaining > 0 && Os.poll(arrayOf(poll), remaining.toInt()) > 0) {
+                        "captive_portal_shell_timeout"
+                    }
+                    check((poll.revents.toInt() and (OsConstants.POLLERR or OsConstants.POLLNVAL)) == 0)
                     val read = input.read(buffer)
                     if (read < 0) break
                     check(bytes.size() + read <= 65536)
@@ -89,7 +121,10 @@ internal class Api35CaptivePortalFixture(
         }
         return values
     }
-    private val original = settings()
+    private val original = run {
+        captivePortalCheckpoint(CaptivePortalStage.SETTINGS_SNAPSHOT)
+        settings()
+    }
     private val observation = AtomicReference<Pair<Network, NetworkCapabilities>?>(null)
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
@@ -134,6 +169,7 @@ internal class Api35CaptivePortalFixture(
 
     init {
         try {
+            captivePortalCheckpoint(CaptivePortalStage.REQUEST_NETWORK)
             // Like CTS, keep the actual portal Wi-Fi requested while it is not
             // validated. The permission is held only by this guarded test call.
             asShell("android.permission.CHANGE_NETWORK_STATE") {
@@ -265,6 +301,10 @@ internal class Api35CaptivePortalFixture(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        captivePortalCheckpoint(CaptivePortalStage.RESTORE_SETTINGS)
+        // Restoration owns a fresh finite budget even after the body expires.
+        // The host also restores its independent backup after retiring this UID.
+        restoreDeadline = SystemClock.elapsedRealtime() + 40_000
         var restored = true
         try {
             // Disable the override lease first; then restore every exact value.

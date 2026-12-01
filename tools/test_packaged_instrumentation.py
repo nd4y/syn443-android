@@ -14,8 +14,8 @@ from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     deadline_failure, parse_run, verify_apks,
 )
-from run_packaged_instrumentation import instrumentation_command, write_group_report
-from captive_portal_settings import ANNOTATION, CASE
+from run_packaged_instrumentation import instrumentation_command, write_group_report, PORTAL_STAGES
+from captive_portal_settings import ANNOTATION, CASE, PORTAL_INSTRUMENTATION_SECONDS, PORTAL_OUTER_SECONDS
 
 
 def event(name, position, code):
@@ -31,6 +31,48 @@ END = 'INSTRUMENTATION_CODE: -1\n'
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def test_portal_checkpoint_cannot_complete_a_case_or_hide_a_deadline(self):
+        begin = event(CASE[1], 1, 1).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        end = event(CASE[1], 1, 0).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        for stage in sorted(PORTAL_STAGES):
+            marker = (f'INSTRUMENTATION_STATUS: class={CASE[0]}\nINSTRUMENTATION_STATUS: test={CASE[1]}\n'
+                      f'INSTRUMENTATION_STATUS: syn443CaptiveStage={stage}\nINSTRUMENTATION_STATUS_CODE: 2\n')
+            with self.subTest(stage=stage):
+                failure = deadline_failure((begin + marker).encode())
+                self.assertTrue(str(failure).endswith('; captive_stage=' + stage))
+                self.assertIn('completed=0/1', str(failure))
+                with self.assertRaises(ValueError):
+                    parse_run(begin + marker + END)
+                suite = parse_run(begin + marker + end + END)
+                self.assertEqual([(c.get('classname'), c.get('name')) for c in suite], [CASE])
+                self.assertEqual(list(suite[0]), [])
+
+    def test_portal_checkpoint_rejects_foreign_context_extra_keys_and_unbounded_values(self):
+        begin = event(CASE[1], 1, 1).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        marker = (f'INSTRUMENTATION_STATUS: class={CASE[0]}\nINSTRUMENTATION_STATUS: test={CASE[1]}\n'
+                  'INSTRUMENTATION_STATUS: syn443CaptiveStage=login\nINSTRUMENTATION_STATUS_CODE: 2\n')
+        corrupt = [marker.replace('=login', '=private_stage'), marker.replace('=login', '=login private'),
+                   marker.replace(CASE[0], 'io.syn443.android.ExampleTest'), marker.replace(CASE[1], 'privateTest'),
+                   marker.replace('INSTRUMENTATION_STATUS_CODE:', 'INSTRUMENTATION_STATUS: private=private\nINSTRUMENTATION_STATUS_CODE:'),
+                   marker.replace('INSTRUMENTATION_STATUS_CODE:', 'INSTRUMENTATION_STATUS: class=' + CASE[0] + '\nINSTRUMENTATION_STATUS_CODE:')]
+        for value in corrupt:
+            with self.subTest(marker=value), self.assertRaises(ValueError):
+                parse_run(begin + value)
+            self.assertNotIn('private', str(deadline_failure((begin + value).encode())))
+        with self.assertRaises(ValueError):
+            parse_run(START + marker)
+
+    def test_portal_stage_vocabulary_and_explicit_budget_match_owned_source(self):
+        root = Path(__file__).resolve().parents[1]
+        kotlin = (root / 'app/src/androidTest/kotlin/io/syn443/android/Api35CaptivePortalAcceptance.kt').read_text(encoding='utf-8')
+        body = re.search(r'enum class CaptivePortalStage\s*\{([^}]+)\}', kotlin).group(1)
+        self.assertEqual({name.lower() for name in re.findall(r'\b[A-Z][A-Z_]+\b', body)}, PORTAL_STAGES)
+        self.assertEqual(PORTAL_INSTRUMENTATION_SECONDS, 80 + 100 + 85 + 15 + 20)
+        self.assertEqual(PORTAL_OUTER_SECONDS, PORTAL_INSTRUMENTATION_SECONDS + 120)
+        script = (root / 'tools/run_emulator_tests.sh').read_text(encoding='utf-8')
+        self.assertIn(f'--group captive-portal --timeout-seconds {PORTAL_INSTRUMENTATION_SECONDS}', script)
+        self.assertIn(f'--kill-after=20s {PORTAL_OUTER_SECONDS}s', script)
+
     def test_captive_portal_group_is_distinct_and_never_overwrites_the_ordinary_report(self):
         ordinary = instrumentation_command(['adb', '-e'], False)
         portal = instrumentation_command(['adb', '-e'], True)

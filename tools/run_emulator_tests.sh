@@ -157,8 +157,10 @@ if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 120))s
 fi
 if [ "$emulator_sdk" = 35 ]; then
   # Separate actual-OS portal evidence; no skip or synthetic callback can pass it.
-  if ! timeout --signal=TERM --kill-after=20s 300s \
-      python3 tools/run_packaged_instrumentation.py run --group captive-portal --timeout-seconds 180; then
+  # setup80 + body100 + local restore85 + teardown15 + margin20 =300s;
+  # the hard wrapper also reserves120s for authoritative host restoration.
+  if ! timeout --signal=TERM --kill-after=20s 420s \
+      python3 tools/run_packaged_instrumentation.py run --group captive-portal --timeout-seconds 300; then
     python3 tools/print_emulator_reports.py || true
     exit 1
   fi
