@@ -13,7 +13,7 @@ index c88a9bc..9621347 100644
  	endpointRegistry := service.FromContext[adapter.EndpointRegistry](ctx)
  	inboundRegistry := service.FromContext[adapter.InboundRegistry](ctx)
 diff --git a/common/dialer/default.go b/common/dialer/default.go
-index 045d600..b2c0569 100644
+index 045d600..11d46a6 100644
 --- a/common/dialer/default.go
 +++ b/common/dialer/default.go
 @@ -22,9 +22,7 @@ import (
@@ -26,23 +26,28 @@ index 045d600..b2c0569 100644
  
  var (
  	_ ParallelInterfaceDialer = (*DefaultDialer)(nil)
-@@ -32,6 +30,7 @@ var (
+@@ -32,6 +30,8 @@ var (
  )
  
  type DefaultDialer struct {
 +	runtime                RuntimeOptions
++	rootRefusalTarget      *RootTCPRefusalTarget
  	dialer4                tfo.Dialer
  	dialer6                tfo.Dialer
  	udpDialer4             net.Dialer
-@@ -209,6 +208,7 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+@@ -209,6 +209,11 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
  	tcpDialer4 := tfo.Dialer{Dialer: dialer4, DisableTFO: !options.TCPFastOpen}
  	tcpDialer6 := tfo.Dialer{Dialer: dialer6, DisableTFO: !options.TCPFastOpen}
  	return &DefaultDialer{
-+		runtime:                RuntimeOptionsFrom(ctx),
++		runtime: RuntimeOptionsFrom(ctx),
++		rootRefusalTarget: func() *RootTCPRefusalTarget {
++			value, _ := ctx.Value(rootTCPRefusalTargetKey{}).(*RootTCPRefusalTarget)
++			return value
++		}(),
  		dialer4:                tcpDialer4,
  		dialer6:                tcpDialer6,
  		udpDialer4:             udpDialer4,
-@@ -244,12 +244,13 @@ func setMarkWrapper(networkManager adapter.NetworkManager, mark uint32, isDefaul
+@@ -244,13 +249,14 @@ func setMarkWrapper(networkManager adapter.NetworkManager, mark uint32, isDefaul
  }
  
  func (d *DefaultDialer) DialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {
@@ -53,11 +58,20 @@ index 045d600..b2c0569 100644
  		return nil, E.New("domain not resolved")
  	}
 -	if DoNotSelectInterface || d.networkStrategy == nil {
+-		return d.trackConn(listener.ListenNetworkNamespace[net.Conn](d.netns, func() (net.Conn, error) {
 +	if d.runtime.SkipInterfaceSelection || d.networkStrategy == nil {
- 		return d.trackConn(listener.ListenNetworkNamespace[net.Conn](d.netns, func() (net.Conn, error) {
++		conn, err := d.trackConn(listener.ListenNetworkNamespace[net.Conn](d.netns, func() (net.Conn, error) {
  			switch N.NetworkName(network) {
  			case N.NetworkUDP:
-@@ -271,6 +272,7 @@ func (d *DefaultDialer) DialContext(ctx context.Context, network string, address
+ 				if !address.IsIPv6() {
+@@ -265,12 +271,14 @@ func (d *DefaultDialer) DialContext(ctx context.Context, network string, address
+ 				return DialSlowContext(&d.dialer6, ctx, network, address)
+ 			}
+ 		}))
++		return conn, d.rootTCPRefusal(ctx, network, address, conn, err)
+ 	} else {
+ 		return d.DialParallelInterface(ctx, network, address, d.networkStrategy, d.networkType, d.fallbackNetworkType, d.networkFallbackDelay)
+ 	}
  }
  
  func (d *DefaultDialer) DialParallelInterface(ctx context.Context, network string, address M.Socksaddr, strategy *C.NetworkStrategy, interfaceType []C.InterfaceType, fallbackInterfaceType []C.InterfaceType, fallbackDelay time.Duration) (net.Conn, error) {
@@ -65,7 +79,7 @@ index 045d600..b2c0569 100644
  	if strategy == nil {
  		strategy = d.networkStrategy
  	}
-@@ -319,7 +321,8 @@ func (d *DefaultDialer) DialParallelInterface(ctx context.Context, network strin
+@@ -319,7 +327,8 @@ func (d *DefaultDialer) DialParallelInterface(ctx context.Context, network strin
  }
  
  func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -75,7 +89,7 @@ index 045d600..b2c0569 100644
  		return d.trackPacketConn(listener.ListenNetworkNamespace[net.PacketConn](d.netns, func() (net.PacketConn, error) {
  			if destination.IsIPv6() {
  				return listenPacketConcurrently(d.udpListener, ctx, N.NetworkUDP, d.udpAddr6)
-@@ -343,6 +346,7 @@ func (d *DefaultDialer) DialerForICMPDestination(destination netip.Addr) net.Dia
+@@ -343,6 +352,7 @@ func (d *DefaultDialer) DialerForICMPDestination(destination netip.Addr) net.Dia
  }
  
  func (d *DefaultDialer) ListenSerialInterfacePacket(ctx context.Context, destination M.Socksaddr, strategy *C.NetworkStrategy, interfaceType []C.InterfaceType, fallbackInterfaceType []C.InterfaceType, fallbackDelay time.Duration) (net.PacketConn, error) {
@@ -83,7 +97,7 @@ index 045d600..b2c0569 100644
  	if strategy == nil {
  		strategy = d.networkStrategy
  	}
-@@ -434,7 +438,7 @@ func dialContextWithRetry(dialer net.Dialer, ctx context.Context, network string
+@@ -434,7 +444,7 @@ func dialContextWithRetry(dialer net.Dialer, ctx context.Context, network string
  }
  
  func dialContextConcurrently(dialer net.Dialer, ctx context.Context, network string, destination string) (net.Conn, error) {
@@ -92,7 +106,7 @@ index 045d600..b2c0569 100644
  		return dialer.DialContext(ctx, network, destination)
  	}
  	connChan := make(chan ConnWithErr, 3)
-@@ -489,7 +493,7 @@ func listenPacketWithRetry(listener net.ListenConfig, ctx context.Context, netwo
+@@ -489,7 +499,7 @@ func listenPacketWithRetry(listener net.ListenConfig, ctx context.Context, netwo
  }
  
  func listenPacketConcurrently(listener net.ListenConfig, ctx context.Context, network string, address string) (net.PacketConn, error) {
@@ -128,6 +142,245 @@ index 0000000..8f9d77e
 +		return ctx
 +	}
 +	return context.WithValue(ctx, runtimeOptionsKey{}, value)
++}
+diff --git a/common/dialer/syn443_root_refusal.go b/common/dialer/syn443_root_refusal.go
+new file mode 100644
+index 0000000..ff2f1db
+--- /dev/null
++++ b/common/dialer/syn443_root_refusal.go
+@@ -0,0 +1,115 @@
++package dialer
++
++import (
++	"context"
++	"net"
++	"os"
++	"sync/atomic"
++	"syscall"
++
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++type rootTCPRefusalTargetKey struct{}
++type rootTCPRefusalProbeKey struct{}
++
++// RootTCPRefusalTarget is captured only by the physical dialer constructed for
++// an assigned first hop. Domain names and interface-racing dials are deliberately
++// outside this first cut. This is local evidence, never permission to dial.
++type RootTCPRefusalTarget struct {
++	id      string
++	address M.Socksaddr
++}
++
++func (*RootTCPRefusalTarget) String() string     { return "RootTCPRefusalTarget([redacted])" }
++func (r *RootTCPRefusalTarget) GoString() string { return r.String() }
++
++func WithRootTCPRefusalTarget(ctx context.Context, id string, address M.Socksaddr) context.Context {
++	if len(id) < 1 || len(id) > 64 || !address.IsValid() || address.IsDomain() || address.Port == 0 {
++		return ctx
++	}
++	return context.WithValue(ctx, rootTCPRefusalTargetKey{}, &RootTCPRefusalTarget{id: id, address: address})
++}
++
++// A probe belongs to one check leaf. A successful root connection makes a
++// recovered/reused fallback ambiguous even if an earlier error is retained.
++type RootTCPRefusalProbe struct {
++	id        string
++	succeeded atomic.Bool
++}
++
++func NewRootTCPRefusalProbe(id string) *RootTCPRefusalProbe { return &RootTCPRefusalProbe{id: id} }
++
++func (*RootTCPRefusalProbe) String() string     { return "RootTCPRefusalProbe([redacted])" }
++func (p *RootTCPRefusalProbe) GoString() string { return p.String() }
++
++func WithRootTCPRefusalProbe(ctx context.Context, probe *RootTCPRefusalProbe) context.Context {
++	return context.WithValue(ctx, rootTCPRefusalProbeKey{}, probe)
++}
++func (p *RootTCPRefusalProbe) HadSuccess() bool { return p != nil && p.succeeded.Load() }
++func (p *RootTCPRefusalProbe) IsRefusal(err error) (refused bool) {
++	defer func() {
++		if recover() != nil {
++			refused = false
++		}
++	}()
++	if p == nil || p.succeeded.Load() {
++		return false
++	}
++	// A marked error somewhere in a joined tree does not prove which branch
++	// caused the terminal failure. Only a bounded single-cause lineage counts.
++	for depth := 0; depth < 16 && err != nil; depth++ {
++		switch cause := err.(type) {
++		case *rootTCPRefusalError:
++			return cause != nil && cause.probe == p && !p.succeeded.Load()
++		case interface{ Unwrap() []error }:
++			children := cause.Unwrap()
++			if len(children) != 1 {
++				return false
++			}
++			err = children[0]
++		case interface{ Unwrap() error }:
++			err = cause.Unwrap()
++		default:
++			return false
++		}
++	}
++	return false
++}
++
++type rootTCPRefusalError struct {
++	cause error
++	probe *RootTCPRefusalProbe
++}
++
++func (*rootTCPRefusalError) Error() string      { return "assigned root TCP connection refused" }
++func (e *rootTCPRefusalError) String() string   { return e.Error() }
++func (e *rootTCPRefusalError) GoString() string { return e.Error() }
++func (e *rootTCPRefusalError) Unwrap() error    { return e.cause }
++
++func (d *DefaultDialer) rootTCPRefusal(ctx context.Context, network string, address M.Socksaddr, conn net.Conn, err error) error {
++	probe, _ := ctx.Value(rootTCPRefusalProbeKey{}).(*RootTCPRefusalProbe)
++	if d.rootRefusalTarget == nil || probe == nil || probe.id == "" || probe.id != d.rootRefusalTarget.id || address != d.rootRefusalTarget.address ||
++		(!d.runtime.SkipInterfaceSelection && d.networkStrategy != nil) || d.runtime.ConcurrentDial || network != "tcp" || ctx.Err() != nil {
++		return err
++	}
++	if conn != nil {
++		probe.succeeded.Store(true)
++		return err
++	}
++	// Do not infer a kernel connect refusal from strings, a protocol reply,
++	// protection/admission error, DNS, timeout or a constructor-supplied error.
++	op, ok := err.(*net.OpError)
++	if !ok || op.Op != "dial" || op.Net != "tcp" {
++		return err
++	}
++	remote, ok := op.Addr.(*net.TCPAddr)
++	if !ok || remote.Port != int(address.Port) || !remote.IP.Equal(address.Addr.AsSlice()) {
++		return err
++	}
++	system, ok := op.Err.(*os.SyscallError)
++	if !ok || system.Syscall != "connect" || system.Err != syscall.ECONNREFUSED {
++		return err
++	}
++	return &rootTCPRefusalError{cause: err, probe: probe}
++}
+diff --git a/common/dialer/syn443_root_refusal_test.go b/common/dialer/syn443_root_refusal_test.go
+new file mode 100644
+index 0000000..42d60c1
+--- /dev/null
++++ b/common/dialer/syn443_root_refusal_test.go
+@@ -0,0 +1,112 @@
++package dialer
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++func TestRootTCPRefusalRequiresActualAssignedPhysicalConnect(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	target := M.ParseSocksaddr(listener.Addr().String())
++	_ = listener.Close()
++	construct := WithRootTCPRefusalTarget(context.Background(), "assigned-root", target)
++	d, err := NewDefault(construct, option.DialerOptions{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	probe := NewRootTCPRefusalProbe("assigned-root")
++	ctx, cancel := context.WithTimeout(WithRootTCPRefusalProbe(context.Background(), probe), 2*time.Second)
++	defer cancel()
++	conn, err := d.DialContext(ctx, "tcp", target)
++	if conn != nil || err == nil || !probe.IsRefusal(err) {
++		t.Fatal("actual assigned loopback connect did not mint its own refusal")
++	}
++	if !probe.IsRefusal(fmt.Errorf("single wrapper: %w", err)) || !probe.IsRefusal(errors.Join(err)) {
++		t.Fatal("single causal wrapper lost exact evidence")
++	}
++	if probe.IsRefusal(errors.Join(err, errors.New("unrelated terminal cause"))) {
++		t.Fatal("a mixed terminal cause acquired ingress authority")
++	}
++	deep := err
++	for i := 0; i < 16; i++ {
++		deep = fmt.Errorf("bounded wrapper: %w", deep)
++	}
++	if probe.IsRefusal(deep) {
++		t.Fatal("unbounded error chain acquired attribution")
++	}
++	if (&RootTCPRefusalProbe{}).IsRefusal(err) {
++		t.Fatal("foreign probe borrowed root evidence")
++	}
++	foreign := NewRootTCPRefusalProbe("other-assigned-root")
++	foreignContext := WithRootTCPRefusalProbe(ctx, foreign)
++	_, foreignError := d.DialContext(foreignContext, "tcp", target)
++	if foreign.IsRefusal(foreignError) {
++		t.Fatal("a different assigned first hop borrowed physical evidence")
++	}
++	if probe.IsRefusal(errors.New("connect: connection refused")) {
++		t.Fatal("string acquired physical attribution")
++	}
++	plain, e := NewDefault(context.Background(), option.DialerOptions{})
++	if e != nil {
++		t.Fatal(e)
++	}
++	_, unmarked := plain.DialContext(ctx, "tcp", target)
++	if probe.IsRefusal(unmarked) {
++		t.Fatal("unmarked physical adapter acquired first-hop authority")
++	}
++	otherListener, e := net.Listen("tcp", "127.0.0.1:0")
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer otherListener.Close()
++	other := M.ParseSocksaddr(otherListener.Addr().String())
++	otherConn, mismatch := d.DialContext(ctx, "tcp", other)
++	if otherConn != nil {
++		_ = otherConn.Close()
++	}
++	if probe.IsRefusal(mismatch) {
++		t.Fatal("a different destination acquired assigned ingress evidence")
++	}
++	dead, stop := context.WithCancel(ctx)
++	stop()
++	_, cancelled := d.DialContext(dead, "tcp", target)
++	if probe.IsRefusal(cancelled) {
++		t.Fatal("cancellation acquired physical attribution")
++	}
++}
++
++func TestRootTCPRefusalIsSuppressedAfterSuccessfulRootFallback(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	target := M.ParseSocksaddr(listener.Addr().String())
++	d, err := NewDefault(WithRootTCPRefusalTarget(context.Background(), "assigned-root", target), option.DialerOptions{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	probe := NewRootTCPRefusalProbe("assigned-root")
++	ctx, cancel := context.WithTimeout(WithRootTCPRefusalProbe(context.Background(), probe), 2*time.Second)
++	defer cancel()
++	conn, err := d.DialContext(ctx, "tcp", target)
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = conn.Close()
++	_ = listener.Close()
++	_, refused := d.DialContext(ctx, "tcp", target)
++	if !probe.HadSuccess() || probe.IsRefusal(refused) {
++		t.Fatal("successful/reused root fallback retained failure authority")
++	}
 +}
 diff --git a/common/dialer/syn443_runtime_options_test.go b/common/dialer/syn443_runtime_options_test.go
 new file mode 100644

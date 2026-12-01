@@ -566,6 +566,16 @@ if mode in ADAPTIVE_REQUIRED:
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'manualGroupRecheckKeepsOtherHealthyGroupsOnTheirOriginalCadence'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'cancelledManualProbeKeepsTheSelectedPathAndRejectsItsLateFrames'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'rootRefusalDefersSharedIngressWithoutPenalizingItsExitsOrCurrentFlows'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'genericAndMalformedIngressMetadataPreserveGenericFailureSemantics'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'duplicateRootReportCannotExtendCooldownOrCreateAHalfOpenBatch'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'oldRequestAndChangedPhysicalContextCannotInstallAnIngressFence'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'staleCompletionAndForeignWitnessBindingPreserveGenericFailure'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'cancelledAndLocallyRejectedRequestsCannotInstallAnIngressFence'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedRootFailureRecoversAnotherSelectedGroupDespiteForcedCurrentPreference'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'expiredIngressFenceCannotAuthorizeFirstReplacementCommit'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'expiredIngressFenceStopsCommitRetriesButAcceptsPriorSelectedAck'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'exactIngressExpiryBoundaryKeepsOtherHealthyGroupsOnGenericCadence'),
             ('io.syn443.android.ManagedAdaptiveRoutesFairnessTest', 'halfOpenAcknowledgementsRespectTheOriginalTrialDeadline'),
         ])
     assert set(ADAPTIVE_REQUIRED[mode]) <= {(c.get("classname"),c.get("name")) for c in cases}, "Missing actual managed adaptive outcome"

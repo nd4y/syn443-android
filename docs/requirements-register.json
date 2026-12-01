@@ -1299,8 +1299,14 @@
     {
       "id": "ALG-16",
       "text": "Общие причины отказа - физическая сеть, DNS, один entry, credentials, endpoint проверки - выявляются до массовой дисквалификации путей. При отказе общего ingress его дочерние цепочки помечаются зависимыми без повторных одинаковых dial; это не доказательство неисправности их exit.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/ingress-dependency-evidence.md",
+        "native/bridge/private_ingress_refusal_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt"
+      ],
+      "implementationScope": "A fresh TCP connect refusal at the assigned literal IP and port can temporarily defer other candidates with the same first hop. An independently verified reserve can switch without assigning the refusal to downstream exits. Linux native and Android API 29, 35 and 37 tests exercise attribution, sibling deferral, reserve activation and expiry.",
+      "remainingScope": "Attribution for DNS names, shared network, DNS, credential, TLS and target failures, supported asynchronous transports, and physical managed-network acceptance."
     },
     {
       "id": "ALG-17",
