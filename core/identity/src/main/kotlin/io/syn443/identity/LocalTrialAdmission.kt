@@ -142,12 +142,13 @@ object LocalTrialAdmission {
         require(trial.current(c.binding,w.lowerMs,w.upperMs) && trial.matchesCompiledCandidate(candidate))
         // This intentionally does not replace EngineConfig.validateAssigned.
         // The first runner must not touch any overlay identity/credential state.
-        val config=Canonical.parse(Policy.utf8(candidate)).jsonObject
-        val outbounds=config.getValue("outbounds").jsonArray
-        require(outbounds.isNotEmpty() && outbounds.size<=128 && outbounds.all {
-            val item=it.jsonObject
-            item["type"]?.jsonPrimitive?.content!="netbird" &&
-                item.keys.none {key->key in setOf("setup_key","managed_namespace","credential_pending","recover_existing")}
+        val config = requireNotNull(Canonical.parse(Policy.utf8(candidate)) as? JsonObject)
+        val outbounds = requireNotNull(config["outbounds"] as? JsonArray)
+        require(outbounds.isNotEmpty() && outbounds.size <= 128 && outbounds.all { outbound ->
+            val item = outbound as? JsonObject ?: return@all false
+            val type = (item["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            !type.isNullOrEmpty() && type != "netbird" &&
+                item.keys.none { it in setOf("setup_key", "managed_namespace", "credential_pending", "recover_existing") }
         })
         val end=deadline(time,c.boot,c.elapsed,trial.trialUntilMs)
         val restore=deadline(time,c.boot,c.elapsed,trial.restoreUntilMs)
