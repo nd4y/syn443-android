@@ -21,3 +21,8 @@ The implemented preview API is specified in v1/openapi.json and its result schem
 and canonical management origin. All inputs are public synthetic metadata; no
 setup key, SDK private key or live provider identifier is included. The vectors
 do not grant enrollment or implement managed NetBird activation.
+
+[Runtime status transport](v1/support-status-openapi.json) is copied
+byte-for-byte from the Control Plane contract. Android CI checks the locked
+digest, both POST paths, the request and response byte limits, and the closed
+offer and result shapes.
