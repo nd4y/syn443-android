@@ -11,6 +11,15 @@ negative tests run in the existing Actions Python discovery. The original JVM,
 ordinary emulator roots and floors remain required. No Kotlin/Android execution
 or physical acceptance is claimed until its exact hosted result is inspected.
 
+The independent [installed-root transition gate](bootstrap-trust.md#hosted-installed-apk-transition-gate)
+adds one exact hosted API35 outcome in the existing installer AVD, using actual
+APK A/B and the existing enrolled upgrade helper. It does not change the
+API29/35/37 general instrumentation floor. Five Python roots validate the public
+profile pair, hosted-only admission, strict outcome rejection and actual
+install/migration/identity-readback wiring, and cleanup/restoration after failed
+preparation. Local Python/static checks are not
+evidence that either APK compiled or the migration ran.
+
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven
 Central mirror when the shared runner's Maven Central IP is rate limited.

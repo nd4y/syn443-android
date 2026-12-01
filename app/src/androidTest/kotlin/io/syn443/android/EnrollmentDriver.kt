@@ -20,7 +20,9 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     private var fixtureArguments:Bundle?=null
     private var observeCameraPermission = false
     private var observeWifi = false
+    private var rootRotationPhase: String? = null
     override fun onCreate(args:Bundle?) {
+        rootRotationPhase = args?.getString("rootRotationPhase")
         observeWifi = args?.getString("observeFixtureWifi") == "true"
         observeCameraPermission = args?.getString("observeCameraPermission") == "true"
         fixtureArguments=args?.takeIf {it.containsKey("fixturePort")}
@@ -53,6 +55,13 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     }
 
     override fun onStart() {
+        rootRotationPhase?.let { phase ->
+            val ok = runCatching { RootRotationFixture.run(targetContext, phase) }.isSuccess
+            finish(if (ok) -1 else 0, Bundle().apply {
+                putString("rootRotation", if (ok) "verified" else "failed")
+            })
+            return
+        }
         if (observeWifi) {
             require(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
             finish(android.app.Activity.RESULT_OK, Bundle().apply { putString("wifiEligibility", fixtureWifi()) })

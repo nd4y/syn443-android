@@ -1,8 +1,11 @@
 from pathlib import Path
-import re,sys,xml.etree.ElementTree as ET
+import os,re,sys,xml.etree.ElementTree as ET
 root=Path(__file__).resolve().parent.parent
 mode=sys.argv[1]
-if mode=="jvm":
+if mode=="root-rotation":
+    paths=[Path(os.environ['RUNNER_TEMP'])/'syn443-root-rotation-private/result.xml']
+    minimum=1
+elif mode=="jvm":
     paths=list((root/"core/decision/build/test-results/test").glob("TEST-*.xml"))
     minimum=21
 elif mode=="emulator":
@@ -54,6 +57,13 @@ if mode == "captive-portal":
     assert identities == [CASE], "Missing exact actual Android captive portal outcome"
     source = (root / "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt").read_text(encoding="utf-8")
     assert len(re.findall(r"@Api35CaptivePortalAcceptance\s+@Test fun " + CASE[1] + r"\(", source)) == 1, "Captive portal marker/source drift"
+ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
+if mode == "root-rotation":
+    assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"
+    raw = ET.parse(paths[0]).getroot()
+    assert raw.tag == 'testsuite' and len(list(raw.iter('testcase'))) == 1, "Unexpected root migration report cases"
+    assert {key: raw.get(key) for key in ('tests', 'failures', 'errors', 'skipped')} == {
+        'tests': '1', 'failures': '0', 'errors': '0', 'skipped': '0'}, "Incomplete root migration report counters"
 if mode == "emulator":
     large_text = {
         "vpnPrimaryActionAtLargeTextKeepsStopReachable",
