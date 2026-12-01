@@ -25,6 +25,14 @@ the manifest for the checked-out revision and workflow run. AndroidJUnitRunner
 executes the complete suite. Its per-test start, finish, result and final count
 are verified before the existing mandatory named and system scenarios run.
 
+Each API29/35/37 job also verifies a synthetic ZIP from the actual Android archive
+writer against `VerifyRemoteFrame` in the pinned Control Plane checkout. The
+existing `SupportBundleSourcesTest.remoteArchiveProjectsOnlyFiveMembersWithoutReadingLocalSources`
+case supplies the ZIP and its independent preview manifest. The check requires six
+ZIP entries and nine manifest rows, with five projected and four withheld. It
+reports the outcome and counts. Both inputs stay in private runner temp files
+until cleanup, outside uploaded reports and artifacts.
+
 The scoped [large-text viewport contract](ANDROID_UI.md) adds seven exact named
 `LargeTextViewportTest` outcomes on every API29/35/37 runner. The initial per-API
 floor becomes 531; the existing additional 15 structured-journal outcomes still make
@@ -651,3 +659,10 @@ reserve while a destination outside the selector rule still receives HTTP 503
 through the original primary. The case checks the existing engine process,
 policy activation and enrollment throughout. These observations cover the
 assigned internal route on Wi-Fi.
+
+The Android-to-Go remote archive check runs the pinned Go framing and remote
+projection files with the Android-produced synthetic archive and preview.
+Auxiliary Go archive signing and storage tests run in the Control Plane
+workflow. The interop job checks both the genuine preview bytes and rejection
+of a different encoding of the same manifest without expanding its sparse
+checkout.

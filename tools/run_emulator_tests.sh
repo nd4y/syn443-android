@@ -150,11 +150,13 @@ python3 tools/run_enrolled_vpn.py --prepare-wifi
 instrumentation_seconds=1200
 if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi
 if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 120))s" \
-    python3 tools/run_packaged_instrumentation.py run --timeout-seconds "$instrumentation_seconds"; then
+    python3 tools/run_packaged_instrumentation.py run --timeout-seconds "$instrumentation_seconds" \
+      --export-synthetic-support-archive; then
   python3 tools/print_emulator_reports.py || true
   exit 1
 fi
 restore_instrumentation_display
+bash tools/check_android_support_archive_interop.sh "$emulator_sdk"
 # Restore a fresh package, UID permissions and data for the VPN scenarios.
 adb -e uninstall io.syn443.android.test
 adb -e uninstall io.syn443.android

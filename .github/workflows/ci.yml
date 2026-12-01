@@ -45,6 +45,7 @@ jobs:
       - run: python3 -m unittest discover -s tools -p 'test_*.py'
       - run: |
           bash -n tools/run_emulator_tests.sh
+          bash -n tools/check_android_support_archive_interop.sh
           bash -n tools/prepare_android_tools.sh
           bash -n tools/run_installer_acceptance.sh
       - run: python3 -m unittest discover -s tools -p test_emulator_policy_ui.py
@@ -381,6 +382,7 @@ jobs:
     env:
       SYN443_CI_AVD: syn443-ci
       SYN443_CI_EMULATOR_OPTIONS: ${{ matrix.options || '-no-window -gpu software -no-snapshot -noaudio -no-boot-anim -no-metrics -feature -Vulkan -show-kernel' }}
+      SYN443_ARCHIVE_VALIDATOR_SHA: dc8c35b84c070cc2f3fcb5a1787fea7a8b658f43
     permissions:
       contents: read
       actions: read
@@ -396,6 +398,23 @@ jobs:
           df -h "$HOME"
           available_mb=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
           test "$available_mb" -ge 16384
+      - name: Check out the pinned support archive verifier
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: nd4y/syn443-control-plane
+          ref: ${{ env.SYN443_ARCHIVE_VALIDATOR_SHA }}
+          path: .support-archive-verifier
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /go.mod
+            /go.sum
+            /internal/identity/
+            /internal/supportarchive/
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.4'
+          cache: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin

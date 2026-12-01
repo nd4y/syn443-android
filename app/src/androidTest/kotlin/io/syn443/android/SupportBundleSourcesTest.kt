@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.support.EffectiveConfig
 import io.syn443.android.support.ReadyConfig
 import io.syn443.android.vpn.EngineConfig
@@ -132,6 +133,11 @@ class SupportBundleSourcesTest {
             assertEquals("unsupported", row.getString("reason"))
             assertEquals(0, row.getInt("bytes"))
             assertTrue(row.isNull("sha256"))
+        }
+        if (InstrumentationRegistry.getArguments().getString("syn443SyntheticSupportArchive") == "1") {
+            val directory = InstrumentationRegistry.getInstrumentation().targetContext.noBackupFilesDir
+            File(directory, "ci-synthetic-support-archive.zip").writeBytes(archive.bytes)
+            File(directory, "ci-synthetic-support-manifest.json").writeText(archive.manifest.toString(), Charsets.UTF_8)
         }
     }
 
