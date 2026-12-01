@@ -5,7 +5,9 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from run_release_operator_consent import InstallerOperator, content_reply_class, denied, package_provider_class
+from run_release_operator_consent import (
+    InstallerOperator, content_reply_class, denied, open_unconsented_release, package_provider_class,
+)
 
 
 def reply(stdout=b"", stderr=b"", returncode=0):
@@ -82,6 +84,24 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
         self.assertEqual(run.call_count, 6)
         self.assertTrue(all(call.args[0][3:6] == ["shell", "content", "call"] for call in run.call_args_list))
         self.assertEqual(output.getvalue(), "")
+
+    def test_first_denial_follows_explicit_unconsented_activity_launch(self):
+        client = InstallerOperator("emulator-5554", 12, local_read=True)
+        with patch("run_release_operator_consent.adb", side_effect=[b"", b"", b"Status: ok\n"]) as shell, \
+                patch("run_release_operator_consent.subprocess.run",
+                      return_value=reply(b"Result: Bundle[{ok=false, error=local_consent_required}]\n")) as content:
+            open_unconsented_release(client)
+        self.assertEqual([call.args for call in shell.call_args_list], [
+            ("shell", "input", "keyevent", "KEYCODE_WAKEUP"),
+            ("shell", "wm", "dismiss-keyguard"),
+            ("shell", "am", "start", "-W", "-n", "io.syn443.android/.MainActivity"),
+        ])
+        self.assertEqual(content.call_count, 6)
+        with patch("run_release_operator_consent.adb", side_effect=[b"", b"", b"Status: timeout\n"]), \
+                patch("run_release_operator_consent.subprocess.run") as content:
+            with self.assertRaises(AssertionError):
+                open_unconsented_release(client)
+        content.assert_not_called()
 
 
 if __name__ == "__main__":

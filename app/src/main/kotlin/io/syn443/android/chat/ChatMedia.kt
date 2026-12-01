@@ -102,7 +102,7 @@ object ChatMedia {
             val bitrate=(ChatLimits.file.toLong()*8*900/duration-96_000).coerceAtMost(2_000_000).toInt()
             require(bitrate>=160_000)
             progress("Сжатие видео на устройстве")
-            withContext(Dispatchers.Main.immediate) {withTimeout(300_000) {
+            withContext(Dispatchers.Main.immediate) {withVideoPreparationTimeout {
                 var transformer:Transformer?=null
                 var monitor:Job?=null
                 try {

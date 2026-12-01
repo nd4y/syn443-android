@@ -2041,8 +2041,13 @@
     {
       "id": "LOG-07",
       "text": "Support-команды: получить статус, запустить назначенную диагностику, запросить очищенный бандл, предложить переподключение. Каждая команда имеет ID, адресата, TTL, разрешения и аудит. Произвольные shell-команды и удалённое исполнение кода в канал поддержки не входят.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/support-status-foreground.md",
+        "docs/implementation-status.md#managed-support-status"
+      ],
+      "implementationScope": "Closed signed status permit, device and session-bound transport, a foreground-only preview, and explicit one-shot submission. Reviewed source passed the three hosted emulator APIs.",
+      "remainingScope": "Full enrollment-to-operator acceptance on a physical device and the independently authorized assigned check, archive request and reconnect workflows."
     },
     {
       "id": "UI-01",

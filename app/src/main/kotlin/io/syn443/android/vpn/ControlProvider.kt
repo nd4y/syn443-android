@@ -298,23 +298,30 @@ class ControlProvider : ContentProvider() {
                 }
                 "chat-cancel" -> {require(caller==Process.myUid());LoginController.get(context).chatCancel(requireNotNull(arg))}
                 "support-status-start", "support-status-status", "support-status-preview",
-                "support-status-submit", "support-status-cancel" -> {
-                    val opening = method == "support-status-start"
+                "support-status-submit", "support-status-cancel", "support-reconnect-start", "support-reconnect-status",
+                "support-reconnect-acknowledge", "support-reconnect-dismiss", "support-reconnect-cancel" -> {
+                    val kind = if (method.startsWith("support-reconnect-")) ForegroundSupportKind.RECONNECT
+                        else ForegroundSupportKind.STATUS
+                    val opening = method == "support-status-start" || method == "support-reconnect-start"
                     require(caller == Process.myUid() && extras != null &&
                         extras.keySet() == (if (opening) setOf("owner", "foreground") else setOf("owner")))
                     val id = requireNotNull(arg).also { require(it.matches(Regex("[0-9a-f]{32}"))) }
                     val owner = requireNotNull(extras.getBinder("owner"))
                     val controller = LoginController.get(context)
                     val result = when (method) {
-                        "support-status-start" -> controller.startSupportStatus(id, owner,
-                            checkNotNull(BundleCompat.getParcelable(extras, "foreground", ParcelFileDescriptor::class.java)))
+                        "support-status-start", "support-reconnect-start" -> controller.startSupportStatus(id, owner,
+                            checkNotNull(BundleCompat.getParcelable(extras, "foreground", ParcelFileDescriptor::class.java)), kind)
                         "support-status-preview" -> controller.supportStatusAction(id, owner, send = false)
                         "support-status-submit" -> controller.supportStatusAction(id, owner, send = true)
-                        "support-status-cancel" -> {
-                            controller.cancelSupportStatus(id, owner)
+                        "support-reconnect-acknowledge" -> controller.supportStatusAction(id, owner, send = true,
+                            disposition = io.syn443.identity.SupportReconnectDisposition.ACKNOWLEDGED)
+                        "support-reconnect-dismiss" -> controller.supportStatusAction(id, owner, send = true,
+                            disposition = io.syn443.identity.SupportReconnectDisposition.DISMISSED)
+                        "support-status-cancel", "support-reconnect-cancel" -> {
+                            controller.cancelSupportStatus(id, owner, kind)
                             supportStatusState(SupportStatusStage.UNAVAILABLE)
                         }
-                        else -> controller.supportStatusView(id, owner)
+                        else -> controller.supportStatusView(id, owner, kind)
                     }
                     return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
                 }

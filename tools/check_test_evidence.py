@@ -60,6 +60,15 @@ if mode == "emulator":
     minimum += len(large_text)
     assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 
+
+SUPPORT_STATUS_ENROLLED_REQUIRED = (
+    "io.syn443.android.EnrolledVpn", "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt")
+if mode == "emulator":
+    assert SUPPORT_STATUS_ENROLLED_REQUIRED in identities, "Missing real enrolled foreground status round trip"
+SUPPORT_RECONNECT_ENROLLED_REQUIRED = (
+    "io.syn443.android.EnrolledVpn", "enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff")
+if mode == "emulator":
+    assert SUPPORT_RECONNECT_ENROLLED_REQUIRED in identities, "Missing real enrolled informational reconnect round trip"
 if mode=="policy":
     assert ("io.syn443.policy.SupportStatusGoInteropTest",
             "verifiesExactGoIssuedPermitAndRejectsOtherDomainAndExpiredWindow") in identities, \
@@ -197,6 +206,8 @@ if mode=="emulator":
         ("io.syn443.android.SupportStatusPanelTest", "statusRequiresLookupPreviewAndSeparateSend"),
         ("io.syn443.android.SupportStatusPanelTest", "leavingStatusScreenDiscardsLateOfferAndDoesNotLookupOnReturn"),
         ("io.syn443.android.SupportStatusPanelTest", "missingSubmitReceiptRemainsUnconfirmedWithoutAutomaticRetry"),
+        ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundRequiresExplicitLookupAndSendsOneDisposition"),
+        ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundBackCancelsWithoutSubmittingOrReopening"),
     } <= set(identities), "Missing foreground support status outcomes"
     assert {("io.syn443.android.ManagedNetworkModeTest", name) for name in (
         "userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary",
@@ -589,6 +600,7 @@ if mode=="emulator":
         "enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun", "enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath",
         "enrolledManagementOutageRetainsTunnelThroughControllerDeath",
         "enrolledDiagnosticWindowSendsFrozenCountersOnce",
+        "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt",
         "pendingPollFencesStaleGenerationAndCannotReviveLogout",
         "enrolledPendingAssignmentRetriesWhileVisible"}
     required |= {"encryptedRuntimeRetrySurvivesRestartAndConsentWithdrawalRetainsOnlyItsCursor",
@@ -1483,3 +1495,66 @@ if mode == "identity":
     assert ("io.syn443.identity.BoundedHttpTest", wire_method) in identities, "Missing both-path actual TLS status write fences"
     methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
     assert methods.count(wire_method) == 1, "Support status TLS write source root drift"
+
+    reconnect_owner = "io.syn443.identity.SupportReconnectTransportTest"
+    reconnect_roots = {
+        "reconnectOfferBindsEmptyPostAndAdmitsOnlyTheCurrentDevice",
+        "reconnectNoOfferAndMalformedSignedReplyDoNotCreateAnOffer",
+        "reconnectResultBindsExactBytesAcrossNonceRetryAndChecksReceipt",
+        "reconnectResultRejectsWrongActionDispositionHashAndAcceptanceTime",
+        "reconnectOwnerLossDuringSigningOrNonceRetryFencesFurtherWrites",
+        "reconnectSessionReplacementAndExpiryAtDispatchOrReadbackFailClosed",
+    }
+    assert {(reconnect_owner, method) for method in reconnect_roots} <= set(identities), "Missing reconnect transport outcomes"
+    reconnect_source = root / "core/identity/src/test/kotlin/io/syn443/identity/SupportReconnectTransportTest.kt"
+    found = re.findall(r"@Test\s+fun\s+(\w+)", reconnect_source.read_text(encoding="utf-8"))
+    assert len(found) == len(reconnect_roots) and set(found) == reconnect_roots, "Reconnect transport source inventory drift"
+    reconnect_wire = "supportReconnectFenceStopsBothPathsAtBothActualTlsWriteBoundaries"
+    assert ("io.syn443.identity.BoundedHttpTest", reconnect_wire) in identities, "Missing reconnect TLS outcome"
+    assert methods.count(reconnect_wire) == 1, "Reconnect TLS write source root drift"
+
+RECONNECT_SUGGESTION_REQUIRED = {
+    "policy": ("io.syn443.policy.SupportReconnectPermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportReconnectPermitTest.kt", (
+        "sharedReconnectVectorBindsOriginalPurposeSubjectAndCanonicalHashes",
+        "statusApprovalOtherRootsAndNoncanonicalSignaturesCannotBecomeReconnectOffers",
+        "closedReconnectDocumentsRejectUnknownNullDuplicateAndNumericSubstitutions",
+        "reconnectRequiresPositiveAuthorityWholeSecondTtlAndCanonicalIdentifiers",
+        "exactCommandAndWholeTrustedIntervalCannotBeBorrowedOrExtended",
+    )),
+    "emulator": ("io.syn443.android.SupportReconnectDialogTest", "app/src/androidTest/kotlin/io/syn443/android/SupportReconnectDialogTest.kt", (
+        "verifiedForegroundSuggestionAcknowledgesOnlyOnceWithClosedResponse",
+        "explicitDismissIsDistinctFromPassiveBackDismissal",
+        "pauseAndRemovalDiscardWithoutResponsesOrResurrection",
+        "expiryAndReplacedSessionBootOrOwnerCannotEmitLateDisposition",
+        "offerDecoderRequiresBootstrapAuthorityCurrentSessionAndTrustedTimeWithoutVpnPolicy",
+    )),
+}
+if mode in RECONNECT_SUGGESTION_REQUIRED:
+    owner, source, expected = RECONNECT_SUGGESTION_REQUIRED[mode]
+    assert {(owner, name) for name in expected} <= set(identities), "Missing informational reconnect outcomes"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / source).read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(expected) and set(methods) == set(expected), "Reconnect source inventory drift"
+    if mode == "policy":
+        from coverage_evidence import verify_classes
+        verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
+            "io.syn443.policy.VerifiedSupportReconnectPermit", "io.syn443.policy.VerifiedSupportReconnectPermit.Companion"})
+
+if mode == "emulator":
+    chat_video_timeout_required = {
+        "io.syn443.android.ChatVideoTimeoutTest": {
+            "ownVideoTimeoutWaitsForOwnedCleanupAndBecomesActionableFailure",
+            "explicitVideoCancellationRemainsCancellationAfterCleanup",
+            "cancellationDuringOwnedTimeoutCleanupStillRemainsCancellation",
+            "enclosingVideoTimeoutRemainsCancellationAfterCleanup",
+            "successfulVideoBudgetKeepsChildrenAndUnrelatedFailures",
+        },
+        "io.syn443.android.ChatAttachmentNoticeTest": {
+            "composerExplainsLocalStorageFailureAndClearsItForRetry",
+            "composerExplainsVideoTimeoutAndClearsItForRetry",
+        },
+    }
+    assert {(owner, method) for owner, names in chat_video_timeout_required.items() for method in names} <= set(identities), "Missing actionable local video timeout or cancellation outcomes"
+    for owner, names in chat_video_timeout_required.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
