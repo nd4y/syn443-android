@@ -1,5 +1,16 @@
 # Testing and release gates
 
+The source candidate [API35 actual captive portal gate](route-lifecycle.md#api35-hosted-portal-gate-source-candidate)
+keeps all 793 previous outcomes on this base and adds one separately selected,
+mandatory actual-OS outcome only on the guarded API35 `syn443-ci` AVD. It writes
+`TEST-captive-portal.xml`, never overwriting the ordinary packaged report.
+The `captive-portal` evidence mode rejects wrong API/fixture metadata, foreign,
+missing, duplicate, failed or skipped outcomes and a changed source marker.
+Nine lightweight restoration/guard unit cases and separate partition/evidence
+negative tests run in the existing Actions Python discovery. The original JVM,
+ordinary emulator roots and floors remain required. No Kotlin/Android execution
+or physical acceptance is claimed until its exact hosted result is inspected.
+
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven
 Central mirror when the shared runner's Maven Central IP is rate limited.

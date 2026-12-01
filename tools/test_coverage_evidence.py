@@ -3,10 +3,43 @@ import ast
 import re
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+import io
+from unittest.mock import patch
 from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_HEALTH_CLASSES, POLICY_CHECK_PLAN_CLASSES, verify_classes
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_captive_portal_gate_requires_its_exact_api35_outcome_and_marker(self):
+        from captive_portal_settings import CASE
+        actual_root = Path(__file__).resolve().parent.parent
+        script = (actual_root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        source = '@Api35CaptivePortalAcceptance\n@Test fun ' + CASE[1] + '() {}\n'
+        report = ('<testsuite syn443ApiLevel="35" syn443Fixture="captive-portal-localhost-v1">'
+                  '<testcase classname="' + CASE[0] + '" name="' + CASE[1] + '" /></testsuite>')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tool = root / 'tools/check_test_evidence.py'
+            tool.parent.mkdir()
+            test = root / 'app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt'
+            test.parent.mkdir(parents=True)
+            xml = root / 'app/build/outputs/androidTest-results/connected/TEST-captive-portal.xml'
+            xml.parent.mkdir(parents=True)
+            def check(text=report, code=source):
+                xml.write_text(text, encoding='utf-8')
+                test.write_text(code, encoding='utf-8')
+                with patch('sys.argv', [str(tool), 'captive-portal']), redirect_stdout(io.StringIO()):
+                    exec(compile(script, str(tool), 'exec'), {'__file__': str(tool)})
+            check()
+            for wrong in [report.replace('"35"', '"29"'), report.replace(CASE[1], 'unrelated'),
+                          report.replace('/></testsuite>', '><skipped /></testcase></testsuite>'),
+                          report.replace('/></testsuite>', '><failure /></testcase></testsuite>'),
+                          report.replace('</testsuite>', '<testcase classname="foreign.Owner" name="extra" /></testsuite>')]:
+                with self.assertRaises(AssertionError):
+                    check(wrong)
+            with self.assertRaises(AssertionError):
+                check(code=source.replace('@Api35CaptivePortalAcceptance', ''))
+
     def report(self, text):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

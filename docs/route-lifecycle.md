@@ -274,6 +274,44 @@ Android lockdown. Unknown reachability without Android's captive flag is
 not treated as a portal or as a restricted cellular mode. A real portal
 and lockdown still need separate acceptance.
 
+#### API35 hosted portal gate (source candidate)
+
+`VpnLifecycleTest.actualAndroidCaptivePortalWaitsForLoginThenRecoversTheOwnedTun`
+is isolated by `Api35CaptivePortalAcceptance`. The ordinary API29/35/37 run
+excludes that marker and retains every previous outcome (793 on this base).
+The disposable `syn443-ci` API35 runner requires its separate
+`TEST-captive-portal.xml` and exact mandatory `captive-portal` evidence mode.
+Missing capabilities, an ignored override, timeout or skipped test is a failure,
+not captive-portal acceptance. Kotlin compilation and this actual result are
+pending GitHub Actions; this source note does not record a pass.
+
+The fixture uses the official Android15 CTS `localhost` probe overrides in
+`DeviceConfig/connectivity` shell CLI, with a three-minute expiry. It observes the real
+`CAPTIVE_PORTAL` callback, waits in the app without proxy/restart retries, opens
+the real system sign-in notification and login WebView, clicks only its synthetic sign-in form, requires
+the real `VALIDATED` callback and checks ordinary payload through the real TUN.
+Intent/configuration survive; explicit Stop must remain final after reevaluation.
+The test body has a 100-second shared deadline and the separate instrumentation
+has a 180-second bound. No cellular network, production permission, client TLS
+exception or capability injection is used.
+
+Every original override value (including absence) is restored in the test.
+A private host backup restores them again on timeout/outer cleanup, first
+retiring only the guarded synthetic app/test processes so no late writer can
+reinstall an override. Backups and raw settings never enter uploaded reports.
+Wi-Fi is reconnected after restoring the values.
+
+Reference source: [Android15 NetworkMonitor](https://android.googlesource.com/platform/packages/modules/NetworkStack/+/android-15.0.0_r1/src/com/android/server/connectivity/NetworkMonitor.java)
+and [Android15 captive-portal CTS](https://android.googlesource.com/platform/packages/modules/Connectivity/+/android-15.0.0_r1/tests/cts/net/src/android/net/cts/CaptivePortalTest.kt).
+The [system portal WebView](https://android.googlesource.com/platform/packages/modules/CaptivePortalLogin/+/android-15.0.0_r1/src/com/android/captiveportallogin/CaptivePortalLoginActivity.java)
+requests reevaluation after page navigation; this fixture waits for its actual
+validated callback rather than setting or synthesizing that capability.
+The upstream CTS marks its network timing flaky; actual image compatibility is
+therefore checked, never assumed from a successful setting write. A separate
+synthetic capability/UI fixture could prove only its own event contract, and
+cannot replace this actual-OS result. MODE-04 stays partial: full lockdown,
+physical portal/OEM behavior and excluded release gates remain open.
+
 ### Physical IP families
 
 Open **Маршруты и диагностика** while connected to see the transport that carries

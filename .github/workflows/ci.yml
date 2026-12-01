@@ -475,7 +475,7 @@ jobs:
         id: emulator-scan
         if: always()
         run: |
-          python3 tools/collect_public_emulator.py
+          python3 tools/collect_public_emulator.py --api-level '${{ matrix.api }}'
           python3 tools/check_public_data.py public-evidence/emulator
           bash tools/scan_secrets.sh public-evidence/emulator
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

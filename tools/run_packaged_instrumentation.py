@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from collect_public_emulator import CLASS, METHOD
+from captive_portal_settings import ANNOTATION, CASE, backup as backup_portal, restore as restore_portal, require_api35
 
 
 def verify_apks(root, manifest, source, run, attempt):
@@ -213,35 +214,66 @@ def deadline_failure(raw):
     return interruption(None, 0, None, None)
 
 
+def instrumentation_command(adb, portal):
+    command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
+               'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
+               '-e', 'annotation' if portal else 'notAnnotation', ANNOTATION]
+    if portal:
+        command.extend(['-e', 'syn443CiAvd', 'syn443-ci'])
+    return [*command, 'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
+
+
+def write_group_report(root, suite, portal):
+    if portal and [(case.get('classname'), case.get('name')) for case in suite] != [CASE]:
+        raise ValueError('Captive portal group requires its exact one actual outcome')
+    if portal:
+        suite.set('syn443ApiLevel', '35')
+        suite.set('syn443Fixture', 'captive-portal-localhost-v1')
+    name = 'TEST-captive-portal.xml' if portal else 'TEST-packaged.xml'
+    path = root / 'app/build/outputs/androidTest-results/connected' / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('step', choices=('verify', 'run'))
-    parser.add_argument('--timeout-seconds', type=int, choices=(1200, 1500), default=1200)
+    parser.add_argument('step', choices=('verify', 'run', 'restore-captive-portal'))
+    parser.add_argument('--timeout-seconds', type=int, choices=(180, 1200, 1500), default=1200)
+    parser.add_argument('--group', choices=('ordinary', 'captive-portal'), default='ordinary')
     args = parser.parse_args()
+    adb = ['adb', '-e']
+    if args.step == 'restore-captive-portal':
+        restore_portal(adb)
+        return
+    portal = args.group == 'captive-portal'
+    if (portal and args.timeout_seconds != 180 or not portal and args.timeout_seconds == 180):
+        raise ValueError('Invalid closed instrumentation group deadline')
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'build-manifest.json').read_bytes())
     commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     verify_apks(root, manifest, commit, int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']))
     if args.step == 'verify':
         return
-    adb = ['adb', '-e']
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
             or not re.fullmatch(rb'emulator-[0-9]+', subprocess.check_output([*adb, 'get-serialno']).strip())
             or subprocess.check_output([*adb, 'emu', 'avd', 'name']).splitlines() != [b'syn443-ci', b'OK']):
         raise ValueError('The test runner requires the disposable CI emulator')
-    command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
-               'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
-               'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
+    command = instrumentation_command(adb, portal)
+    if portal:
+        require_api35(adb)
+        backup_portal(adb)
     try:
-        result = subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)
-    except subprocess.TimeoutExpired as exc:
-        raise deadline_failure(exc.stdout) from None
+        try:
+            result = subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            raise deadline_failure(exc.stdout) from None
+    finally:
+        if portal:
+            restore_portal(adb)
     if len(result.stdout) > 8 * 1024 * 1024:
         raise ValueError('Instrumentation result exceeded its output limit')
     suite = parse_run(result.stdout.decode('utf-8', errors='replace'))
-    path = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
+    write_group_report(root, suite, portal)
     if any(suite.find('.//' + tag) is not None for tag in ('failure', 'error', 'skipped')):
         raise SystemExit('Packaged instrumentation had unsuccessful tests')
 

@@ -906,10 +906,11 @@
       "text": "При captive portal приложение показывает требование входа и не перебирает бесконечно прокси. Если системный lockdown блокирует браузер входа, пользователь получает инструкцию; несанкционированного обхода ОС нет.",
       "status": "partial",
       "evidence": [
-        "docs/route-lifecycle.md#captive-portal-wait"
+        "docs/route-lifecycle.md#captive-portal-wait",
+        "app/src/androidTest/kotlin/io/syn443/android/Api35CaptivePortalAcceptance.kt"
       ],
-      "implementationScope": "Exclude Android-confirmed captive networks from VPN admission; show sign-in and lockdown guidance while preserving intent.",
-      "remainingScope": "End-to-end actual captive login and lockdown acceptance."
+      "implementationScope": "Exclude Android-confirmed captive networks from VPN admission; show sign-in and lockdown guidance while preserving intent. A source-only isolated API35 actual NetworkMonitor/portal-login gate is prepared; its Kotlin compilation and exact hosted execution are pending.",
+      "remainingScope": "Exact hosted API35 portal gate result, actual lockdown behavior, physical portal login and the full OEM/OS matrix remain required."
     },
     {
       "id": "MODE-05",

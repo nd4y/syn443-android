@@ -7,12 +7,15 @@ import tempfile
 import unittest
 import json
 import re
+import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     deadline_failure, parse_run, verify_apks,
 )
+from run_packaged_instrumentation import instrumentation_command, write_group_report
+from captive_portal_settings import ANNOTATION, CASE
 
 
 def event(name, position, code):
@@ -28,6 +31,32 @@ END = 'INSTRUMENTATION_CODE: -1\n'
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def test_captive_portal_group_is_distinct_and_never_overwrites_the_ordinary_report(self):
+        ordinary = instrumentation_command(['adb', '-e'], False)
+        portal = instrumentation_command(['adb', '-e'], True)
+        self.assertIn('notAnnotation', ordinary)
+        self.assertIn('annotation', portal)
+        self.assertEqual(ordinary.count(ANNOTATION), 1)
+        self.assertEqual(portal.count(ANNOTATION), 1)
+        self.assertNotIn('syn443CiAvd', ordinary)
+        self.assertIn('syn443CiAvd', portal)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            suite = ET.Element('testsuite', tests='1')
+            ET.SubElement(suite, 'testcase', classname=CASE[0], name=CASE[1])
+            write_group_report(root, ET.Element('testsuite', tests='0'), False)
+            original = (root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml').read_bytes()
+            write_group_report(root, suite, True)
+            self.assertEqual(original, (root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml').read_bytes())
+            actual = ET.parse(root / 'app/build/outputs/androidTest-results/connected/TEST-captive-portal.xml').getroot()
+            self.assertEqual(actual.get('syn443ApiLevel'), '35')
+            self.assertEqual(actual.get('syn443Fixture'), 'captive-portal-localhost-v1')
+            for owner, name in [(CASE[0], 'unrelated'), ('foreign.Owner', CASE[1])]:
+                wrong = ET.Element('testsuite', tests='1')
+                ET.SubElement(wrong, 'testcase', classname=owner, name=name)
+                with self.assertRaises(ValueError):
+                    write_group_report(root, wrong, True)
+
     def test_kotlin_lambda_reports_only_the_current_source_line(self):
         for function in ("ExampleTest.secondCase$lambda$12", "ExampleTest.secondCase$lambda-12",
                          "ExampleTest$secondCase$2.invoke"):

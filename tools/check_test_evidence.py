@@ -7,7 +7,11 @@ if mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
+    paths=[path for path in paths if path != root/"app/build/outputs/androidTest-results/connected/TEST-captive-portal.xml"]
     minimum=524
+elif mode=="captive-portal":
+    paths=list((root/"app/build/outputs/androidTest-results/connected").glob("TEST-captive-portal.xml"))
+    minimum=1
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
     minimum=11
@@ -35,6 +39,9 @@ assert paths,"No JUnit XML evidence produced"
 cases=[]
 for path in paths:
     doc=ET.parse(path).getroot()
+    if mode == "captive-portal":
+        assert doc.get("syn443ApiLevel") == "35" and doc.get("syn443Fixture") == "captive-portal-localhost-v1", "Missing API35 portal fixture binding"
+        assert len(list(doc.iter("testcase"))) == 1, "Captive portal report must contain one actual outcome"
     for case in doc.iter("testcase"):
         if not case.attrib.get("classname","").startswith("io.syn443."): continue
         assert not any(case.find(k) is not None for k in ("skipped","failure","error")),(path,case.attrib)
@@ -42,6 +49,11 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode == "captive-portal":
+    from captive_portal_settings import CASE
+    assert identities == [CASE], "Missing exact actual Android captive portal outcome"
+    source = (root / "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt").read_text(encoding="utf-8")
+    assert len(re.findall(r"@Api35CaptivePortalAcceptance\s+@Test fun " + CASE[1] + r"\(", source)) == 1, "Captive portal marker/source drift"
 if mode == "emulator":
     large_text = {
         "vpnPrimaryActionAtLargeTextKeepsStopReachable",
