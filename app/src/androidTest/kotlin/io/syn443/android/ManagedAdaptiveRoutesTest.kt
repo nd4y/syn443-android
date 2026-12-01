@@ -541,6 +541,106 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun successfulOptionalHandoffDelaysOnlyTheNextExplorationAndKeepsMaintenance() {
+        Harness(config(choices = 3)).use { h ->
+            val initial = prepareHealthy(h)
+            assertNull(h.tick(300_999))
+            val first = checkNotNull(h.tick(301_000))
+            assertNotEquals(hopsOf(initial), hopsOf(first))
+            assertEquals("discard", h.measured(first, 301_000, 500).getString("command"))
+            h.report(h.result(first, "discarded", selected = true), 301_000)
+            // Attempt6 on this numeric local context sets703000. The existing
+            // maintenance gate still owns the first eligible turn at722000.
+            for (now in 302_000L..662_000L step 60_000L) {
+                val current = checkNotNull(h.tick(now))
+                assertEquals(hopsOf(initial), hopsOf(current))
+                h.selected(current, now)
+                assertTrue(h.view().getBoolean("requiredReady"))
+            }
+            assertNull(h.tick(703_000))
+            assertNull(h.tick(721_999))
+            val next = checkNotNull(h.tick(722_000))
+            assertEquals("hop-02", hopsOf(next).single())
+        }
+    }
+
+    @Test fun rejectedOptionalHandoffRetainsItsOriginalCandidateAndFiveSecondRetry() {
+        Harness(config(choices = 3)).use { h ->
+            val initial = prepareHealthy(h)
+            var rejected: JSONObject? = null
+            h.controller.tickBudgeted(301_000, true, true, { true }) { frame, _ ->
+                rejected = JSONObject(JSONObject(frame).getString("commandJson"))
+                false
+            }
+            assertNotEquals(hopsOf(initial), hopsOf(checkNotNull(rejected)))
+            assertNull(h.tick(305_999))
+            val retry = checkNotNull(h.tick(306_000))
+            assertEquals(hopsOf(checkNotNull(rejected)), hopsOf(retry))
+            assertNotEquals(checkNotNull(rejected).getString("request"), retry.getString("request"))
+        }
+    }
+
+    @Test fun voluntaryReplacementRetainsTheAcceptedOptionalDeadlineAcrossThreeSamples() {
+        Harness(config(choices = 3)).use { h ->
+            val initial = prepareHealthy(h)
+            val first = checkNotNull(h.tick(301_000))
+            assertNotEquals(hopsOf(initial), hopsOf(first))
+            assertEquals("discard", h.measured(first, 301_000, 40).getString("command"))
+            h.report(h.result(first, "discarded", selected = true), 301_000)
+            val second = checkNotNull(h.tick(306_000))
+            assertEquals(hopsOf(first), hopsOf(second))
+            assertEquals("discard", h.measured(second, 306_000, 40).getString("command"))
+            h.report(h.result(second, "discarded", selected = true), 306_000)
+            val third = checkNotNull(h.tick(311_000))
+            assertEquals(hopsOf(first), hopsOf(third))
+            h.selected(third, 311_000, 40)
+            // Selection must retain the first accepted703000 optional deadline,
+            // not replace it with611000 or recompute jitter on either retry.
+            for (now in 371_000L..671_000L step 60_000L) {
+                val current = checkNotNull(h.tick(now))
+                assertEquals(hopsOf(third), hopsOf(current))
+                h.selected(current, now, 40)
+                assertTrue(h.view().getBoolean("requiredReady"))
+            }
+            assertNull(h.tick(703_000))
+            assertNull(h.tick(730_999))
+            val next = checkNotNull(h.tick(731_000))
+            assertEquals("hop-02", hopsOf(next).single())
+        }
+    }
+
+    @Test fun delayedOptionalTurnCannotBypassMeteringOrDisabledExploration() {
+        for ((unmetered, explore) in listOf(false to true, true to false)) {
+            Harness(config(choices = 3)).use { h ->
+                val initial = prepareHealthy(h)
+                val first = checkNotNull(h.tick(301_000))
+                assertEquals("discard", h.measured(first, 301_000, 500).getString("command"))
+                h.report(h.result(first, "discarded", selected = true), 301_000)
+                for (now in 302_000L..782_000L step 60_000L) {
+                    val current = checkNotNull(h.tick(now, unmetered, explore))
+                    assertEquals(hopsOf(initial), hopsOf(current))
+                    h.selected(current, now)
+                    assertNull(h.tick(now + 30_000, unmetered, explore))
+                }
+            }
+        }
+    }
+
+    @Test fun incumbentFailureStartsRecoveryBeforeTheOptionalDelayExpires() {
+        Harness(config(choices = 3)).use { h ->
+            val initial = prepareHealthy(h)
+            val first = checkNotNull(h.tick(301_000))
+            assertEquals("discard", h.measured(first, 301_000, 500).getString("command"))
+            h.report(h.result(first, "discarded", selected = true), 301_000)
+            val current = checkNotNull(h.tick(302_000))
+            assertEquals(hopsOf(initial), hopsOf(current))
+            h.report(h.result(current, "exit_mismatch", selected = true), 302_000)
+            assertNull(h.tick(306_999))
+            val recovery = checkNotNull(h.tick(307_000, unmetered = false, explore = false))
+            assertEquals("hop-02", hopsOf(recovery).single())
+        }
+    }
+
     @Test fun nativeHomeAdmissionNeedsTheExactLiveDeadlineAcrossRenewalAndExpiry() {
         Harness(config(choices = 1), NetworkMode.HOME_WIFI).use { h ->
             h.controller.homeProofUntil = 5_000

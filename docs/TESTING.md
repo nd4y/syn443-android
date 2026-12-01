@@ -1,5 +1,13 @@
 # Testing and release gates
 
+The [optional exploration delay](managed-adaptive-runtime.md#delay-after-an-optional-probe)
+adds eight exact Android outcomes on every API29/35/37 run: three pure numeric
+deadline checks and five virtual-clock coordinator cases. Three Python roots
+reject missing/foreign outcomes and source drift, and retain the sparse-cursor,
+maintenance, lease and admission-budget gates. All existing floors and named
+outcomes remain required. This source stage has no local Kotlin/Android run;
+exact-head Actions and separate physical timing/battery evidence remain open.
+
 The independent [installed-root transition gate](bootstrap-trust.md#hosted-installed-apk-transition-gate)
 adds one exact hosted API35 outcome in the existing installer AVD, using actual
 APK A/B and the existing enrolled upgrade helper. It does not change the
