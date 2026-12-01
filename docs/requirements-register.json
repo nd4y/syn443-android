@@ -2041,8 +2041,13 @@
     {
       "id": "LOG-07",
       "text": "Support-команды: получить статус, запустить назначенную диагностику, запросить очищенный бандл, предложить переподключение. Каждая команда имеет ID, адресата, TTL, разрешения и аудит. Произвольные shell-команды и удалённое исполнение кода в канал поддержки не входят.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/assigned-route-permit-verifier.md",
+        "docs/assigned-route-private-bridge.md"
+      ],
+      "implementationScope": "Source-only portable signed route permit and private current-assignment/foreground/native owner bridge; no production caller or route-health effects. Hosted compilation and named emulator outcomes are pending.",
+      "remainingScope": "Actual foreground preview/consent and command admission, duplicate-command handling, separate minimized result Send, remote authorization/audit and live acceptance. The private start token does not prove a user gesture."
     },
     {
       "id": "UI-01",
