@@ -5,6 +5,7 @@ import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.io.InputStream
 import java.net.InetAddress
+import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
@@ -118,7 +119,7 @@ class BoundedHttp:AutoCloseable {
                 try {
                     val raw=if(route==null)Socket().also {scope.attach(it);connect(it,uri,remaining())} else {
                         route.check()
-                        val addresses=route.resolve(uri.host).distinct().take(4)
+                        val addresses=controlAddressCandidates(route.resolve(uri.host))
                         remaining();route.check()
                         if(addresses.isEmpty())throw java.net.UnknownHostException()
                         var connected:Socket?=null
@@ -182,6 +183,24 @@ class BoundedHttp:AutoCloseable {
         } finally {scope.cancel();future?.cancel(true);(future as? Runnable)?.let {workers.remove(it)}}
     }
     override fun close() {workers.shutdownNow()}
+}
+
+private const val CONTROL_ADDRESS_ATTEMPTS = 4
+
+/** Follow DNS preference on the first attempt and reserve the second for the
+ * earliest address of the other family. Retain only the first unique candidates
+ * and stop scanning once the alternate and attempt list are known. */
+internal fun controlAddressCandidates(answers: List<InetAddress>): List<InetAddress> {
+    val first = answers.firstOrNull() ?: return emptyList()
+    val firstIsIpv6 = first is Inet6Address
+    val earliest = ArrayList<InetAddress>(CONTROL_ADDRESS_ATTEMPTS)
+    var alternate: InetAddress? = null
+    for (address in answers) {
+        if (earliest.size < CONTROL_ADDRESS_ATTEMPTS && address !in earliest) earliest.add(address)
+        if (alternate == null && (address is Inet6Address) != firstIsIpv6) alternate = address
+        if (earliest.size == CONTROL_ADDRESS_ATTEMPTS && alternate != null) break
+    }
+    return (listOfNotNull(first, alternate) + earliest).distinct().take(CONTROL_ADDRESS_ATTEMPTS)
 }
 
 internal fun response(input:InputStream,maxBody:Int,allowGzip:Boolean=false,beforeRead:()->Unit={}):Reply {

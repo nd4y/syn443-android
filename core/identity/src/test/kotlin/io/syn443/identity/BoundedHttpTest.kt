@@ -19,6 +19,39 @@ import io.syn443.policy.Canonical
 import kotlinx.serialization.json.*
 
 class BoundedHttpTest {
+    private fun dnsV6(index:Int)=InetAddress.getByAddress(ByteArray(16).apply {
+        this[0]=0x20;this[1]=0x01;this[2]=0x0d;this[3]=0xb8.toByte()
+        this[14]=(index ushr 8).toByte();this[15]=index.toByte()
+    })
+    private fun dnsV4(index:Int)=InetAddress.getByAddress(byteArrayOf(127,0,(index ushr 8).toByte(),index.toByte()))
+
+    @Test fun capturedAddressSelectionKeepsFirstChoiceAndLateAlternateInsideFourAttempts() {
+        val ipv6=(1..1024).map(::dnsV6)
+        val ipv4=dnsV4(1)
+        assertEquals(listOf(ipv6[0],ipv4,ipv6[1],ipv6[2]),controlAddressCandidates(ipv6+ipv4))
+        val reverse=(1..6).map(::dnsV4)
+        assertEquals(listOf(reverse[0],ipv6[0],reverse[1],reverse[2]),controlAddressCandidates(reverse+ipv6[0]))
+    }
+    @Test fun capturedAddressSelectionPreservesSingleFamilyDuplicatesAndEmptyResults() {
+        assertTrue(controlAddressCandidates(emptyList()).isEmpty())
+        val ipv6=(1..6).map(::dnsV6)
+        assertEquals(ipv6.take(4),controlAddressCandidates(ipv6))
+        assertEquals(listOf(ipv6[0]),controlAddressCandidates(List(32){ipv6[0]}))
+        val ipv4=dnsV4(1)
+        assertEquals(listOf(ipv6[0],ipv4,ipv6[1],ipv6[2]),controlAddressCandidates(
+            listOf(ipv6[0],ipv6[0],ipv6[1],ipv6[2],ipv6[1],ipv6[3],ipv4,ipv4)))
+    }
+    @Test fun capturedAddressSelectionStopsOnceFourUniqueAndEarliestAlternateAreKnown() {
+        val prefix=listOf(dnsV6(1),dnsV4(1),dnsV6(2),dnsV4(2))
+        val answers=object:java.util.AbstractList<InetAddress>() {
+            override val size:Int get()=1025
+            override fun get(index:Int):InetAddress {
+                check(index in prefix.indices) {"Unexpected tail inspection"}
+                return prefix[index]
+            }
+        }
+        assertEquals(prefix,controlAddressCandidates(answers))
+    }
     @Test fun conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming() {
         val wire="HTTP/1.1 304 Not Modified\r\nContent-Length: 1024\r\nETag: \"fixture\"\r\n\r\n".toByteArray()
         val provider=response(wire.inputStream(),2048,allowGzip=true)

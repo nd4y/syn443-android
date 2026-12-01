@@ -26,7 +26,7 @@ elif mode=="health":
     minimum=23
 elif mode=="identity":
     paths=list((root/"core/identity/build/test-results/test").glob("TEST-*.xml"))
-    minimum=249
+    minimum=252
     from coverage_evidence import IDENTITY_CLASSES, verify_classes
     verify_classes(root/"core/identity/build/reports/jacoco/test/jacocoTestReport.xml", IDENTITY_CLASSES)
 else: raise SystemExit("unknown evidence type")
@@ -260,6 +260,15 @@ if mode=="health":
     required.add(('io.syn443.health.TlsTest','certificateFailureDoesNotTryAnotherAddressOrWeakenTrust'))
     assert required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required bounded address fallback cases missing'
 if mode=="identity":
+    control_family={("io.syn443.identity.BoundedHttpTest",name) for name in {
+        "capturedAddressSelectionKeepsFirstChoiceAndLateAlternateInsideFourAttempts",
+        "capturedAddressSelectionPreservesSingleFamilyDuplicatesAndEmptyResults",
+        "capturedAddressSelectionStopsOnceFourUniqueAndEarliestAlternateAreKnown",
+        "actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects",
+        "capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies",
+        "absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket",
+    }}
+    assert control_family <= set(identities), "Required captured control-route address family outcomes missing"
     chat_recovery={("io.syn443.identity.ChatRefreshGateTest",name) for name in {'cancellationAndBusyDoNotInventAPathOrAccumulateFailureBackoff', 'healthyPollingAndManualActionsHaveIndependentBoundedIntervals', 'authorityFailureNeedsAnExplicitRetryAndANewAccountStartsFresh', 'serverThrottlingCannotBeBypassedByTheRetryButton', 'repeatedOfflineFailuresBackOffWithoutPollingOrDroppingTheTail', 'concurrentRefreshRequestsAdmitExactlyOneOwnedAttempt', 'staleCompletionsAndInvalidClocksCannotReleaseANewerWorker'}}
     chat_recovery.add(("io.syn443.identity.AuthProtocolTest","disabledChatSelfIsUnavailableWithoutBorrowingAnotherEndpointOrSession"))
     assert chat_recovery <= {(c.get("classname"),c.get("name")) for c in cases}, "Required bounded chat recovery outcomes missing"
