@@ -537,6 +537,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             expected.update(('io.syn443.android.' + name, method) for method in methods)
         additional = {
             'ManagedAdaptiveRoutesTest': {
+                'emptyReservePageKeepsIncumbentFreshAndResumesFromItsCursor',
                 'lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit',
                 'threeAttributedFailuresLetAStableSlowerReserveReplaceTheRecoveredIncumbent',
             },
