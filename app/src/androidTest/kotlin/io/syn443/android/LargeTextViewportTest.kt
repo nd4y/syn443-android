@@ -1,5 +1,7 @@
 package io.syn443.android
 
+import android.content.res.Configuration
+import android.view.ContextThemeWrapper
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,7 +11,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -18,6 +22,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import io.syn443.android.admin.*
 import io.syn443.android.chat.ChatComposer
 import io.syn443.android.support.DiagnosticArchive
@@ -43,6 +48,8 @@ class LargeTextViewportTest {
     private enum class ProbeStage { VIEWPORT, BASELINE, LARGE, RESIZE, ACTION, DIALOG }
     private enum class ProbeCode {
         WIDTH, REVEAL, LAYOUT_ACTION, LAYOUT_NONE, LAYOUT_MULTIPLE, FONT_SCALE, OVERFLOW,
+        OVERFLOW_WIDTH_BOUNDED, OVERFLOW_WIDTH_UNBOUNDED,
+        OVERFLOW_HEIGHT_BOUNDED, OVERFLOW_HEIGHT_UNBOUNDED, OVERFLOW_MAX_LINES,
         TEXT_CHANGED, HEIGHT, NODE, VISIBLE, ENABLED, CLICKABLE, BOUNDS,
         TARGET_WIDTH, TARGET_HEIGHT, HORIZONTAL, VERTICAL, LABEL, ROOT
     }
@@ -55,20 +62,40 @@ class LargeTextViewportTest {
 
     private fun content(scroll: Boolean = false, surface: @Composable () -> Unit) {
         compose.setContent {
-            val base = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(base.density, scale.value)) {
-                Syn443Theme {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
-                        Surface(Modifier.width(320.dp).fillMaxHeight().testTag(VIEWPORT)) {
-                            if (scroll) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                                surface()
-                            } else surface()
+            // Dialog creates its owner from LocalView.context. A Density-only
+            // override does not configure that Android window. Give the real
+            // attached ComposeView a local fontScale=2 Configuration. Keep that
+            // same host and its remember-state while measuring baseline/local
+            // Density 1 then 2. Dialogs are opened only after the switch to 2.
+            // No device setting or Activity configuration behavior is exercised.
+            AndroidView(modifier = Modifier.fillMaxSize(), factory = { activityContext ->
+                val localConfiguration = Configuration(activityContext.resources.configuration).apply {
+                    fontScale = 2f
+                }
+                val localContext = ContextThemeWrapper(activityContext, 0).apply {
+                    applyOverrideConfiguration(localConfiguration)
+                }
+                ComposeView(localContext).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
+                    setContent {
+                        val base = LocalDensity.current
+                        CompositionLocalProvider(LocalDensity provides Density(base.density, scale.value)) {
+                            Syn443Theme {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
+                                    Surface(Modifier.width(320.dp).fillMaxHeight().testTag(VIEWPORT)) {
+                                        if (scroll) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                                            surface()
+                                        } else surface()
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            }
+            }, onRelease = { it.disposeComposition() })
         }
         checkpoint(ProbeStage.VIEWPORT, ProbeCode.WIDTH) {
+            compose.onAllNodesWithTag(VIEWPORT).assertCountEquals(1)
             compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp)
         }
     }
@@ -82,7 +109,17 @@ class LargeTextViewportTest {
         checkpoint(stage, ProbeCode.LAYOUT_MULTIPLE) { assertEquals(1, layouts.size) }
         return layouts.single().also {
             checkpoint(stage, ProbeCode.FONT_SCALE) { assertEquals(expectedScale, it.layoutInput.density.fontScale, .001f) }
-            checkpoint(stage, ProbeCode.OVERFLOW) { assertFalse(it.hasVisualOverflow) }
+            // Keep the strict assertion. Report only a closed first overflow
+            // axis/constraint category; do not infer clipping or tolerate it.
+            val overflow = when {
+                it.multiParagraph.didExceedMaxLines -> ProbeCode.OVERFLOW_MAX_LINES
+                it.didOverflowWidth && it.layoutInput.constraints.hasBoundedWidth -> ProbeCode.OVERFLOW_WIDTH_BOUNDED
+                it.didOverflowWidth -> ProbeCode.OVERFLOW_WIDTH_UNBOUNDED
+                it.didOverflowHeight && it.layoutInput.constraints.hasBoundedHeight -> ProbeCode.OVERFLOW_HEIGHT_BOUNDED
+                it.didOverflowHeight -> ProbeCode.OVERFLOW_HEIGHT_UNBOUNDED
+                else -> ProbeCode.OVERFLOW
+            }
+            checkpoint(stage, overflow) { assertFalse(it.hasVisualOverflow) }
         }
     }
 
@@ -95,7 +132,10 @@ class LargeTextViewportTest {
         val large = textLayout(node(), 2f, ProbeStage.LARGE)
         checkpoint(ProbeStage.RESIZE, ProbeCode.TEXT_CHANGED) { assertEquals(ordinary.layoutInput.text, large.layoutInput.text) }
         checkpoint(ProbeStage.RESIZE, ProbeCode.HEIGHT) { assertTrue(large.size.height > ordinary.size.height) }
-        checkpoint(ProbeStage.LARGE, ProbeCode.WIDTH) { compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp) }
+        checkpoint(ProbeStage.LARGE, ProbeCode.WIDTH) {
+            compose.onAllNodesWithTag(VIEWPORT).assertCountEquals(1)
+            compose.onNodeWithTag(VIEWPORT).assertWidthIsEqualTo(320.dp)
+        }
     }
 
     private fun lazyReveal(container: String, tag: String) {
@@ -111,13 +151,18 @@ class LargeTextViewportTest {
     /** Unclipped bounds catch horizontal overflow that a clipped visible box would hide. */
     private fun action(tag: String, value: String, inDialog: Boolean = false): SemanticsNodeInteraction {
         val node = compose.onNodeWithTag(tag)
-        checkpoint(ProbeStage.ACTION, ProbeCode.NODE) { node.fetchSemanticsNode() }
+        val semantics = checkpoint(ProbeStage.ACTION, ProbeCode.NODE) { node.fetchSemanticsNode() }
         checkpoint(ProbeStage.ACTION, ProbeCode.VISIBLE) { node.assertIsDisplayed() }
         checkpoint(ProbeStage.ACTION, ProbeCode.ENABLED) { node.assertIsEnabled() }
         checkpoint(ProbeStage.ACTION, ProbeCode.CLICKABLE) { node.assertHasClickAction() }
         val bounds = checkpoint(ProbeStage.ACTION, ProbeCode.BOUNDS) { node.getUnclippedBoundsInRoot() }
-        checkpoint(ProbeStage.ACTION, ProbeCode.TARGET_WIDTH) { assertTrue(bounds.right - bounds.left >= 48.dp) }
-        checkpoint(ProbeStage.ACTION, ProbeCode.TARGET_HEIGHT) { assertTrue(bounds.bottom - bounds.top >= 48.dp) }
+        // Same public API/density as Compose 1.12.1 BoundsAssertions' touch
+        // assertions. This includes Android's actual expanded/clipped hit area;
+        // the unclipped visual box below still must fit the viewport separately.
+        val touchBounds = checkpoint(ProbeStage.ACTION, ProbeCode.BOUNDS) { semantics.touchBoundsInRoot }
+        val minimumTouchPx = with(semantics.layoutInfo.density) { 48.dp.toPx() }
+        checkpoint(ProbeStage.ACTION, ProbeCode.TARGET_WIDTH) { assertTrue(touchBounds.width >= minimumTouchPx) }
+        checkpoint(ProbeStage.ACTION, ProbeCode.TARGET_HEIGHT) { assertTrue(touchBounds.height >= minimumTouchPx) }
         val viewport = if (inDialog) checkpoint(ProbeStage.DIALOG, ProbeCode.ROOT) {
             compose.onNode(isRoot() and hasAnyDescendant(hasTestTag(tag)), useUnmergedTree = true).getUnclippedBoundsInRoot()
         } else checkpoint(ProbeStage.VIEWPORT, ProbeCode.BOUNDS) { compose.onNodeWithTag(VIEWPORT).getUnclippedBoundsInRoot() }

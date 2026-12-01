@@ -62,6 +62,8 @@ LARGE_TEXT_METHODS = {
 LARGE_TEXT_STAGES = {'viewport', 'baseline', 'large', 'resize', 'action', 'dialog'}
 LARGE_TEXT_CODES = {
     'width', 'reveal', 'layout_action', 'layout_none', 'layout_multiple', 'font_scale', 'overflow',
+    'overflow_width_bounded', 'overflow_width_unbounded',
+    'overflow_height_bounded', 'overflow_height_unbounded', 'overflow_max_lines',
     'text_changed', 'height', 'node', 'visible', 'enabled', 'clickable', 'bounds',
     'target_width', 'target_height', 'horizontal', 'vertical', 'label', 'root',
 }
