@@ -9,8 +9,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import io.syn443.android.vpn.*
 import io.syn443.identity.IdentityOperation
 import io.syn443.decision.NetworkMode
+import io.syn443.policy.AssignedRouteReference
 import io.syn443.policy.Canonical
+import io.syn443.policy.Gate
+import io.syn443.policy.Payload
 import io.syn443.policy.Policy
+import io.syn443.policy.Verified
 import io.syn443.recovery.RouteScope
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
@@ -44,6 +48,70 @@ class RouteCheckPlanTest {
     private fun report(request:JSONObject,ok:Boolean=true,plan:JSONObject=diagnostic())=JSONObject().put("request",request.getString("request")).put("running",false)
         .put("results",JSONArray().put(JSONObject().put("id","route-1").put("complete",ok).put("ok",ok).put("code",if(ok)"ok" else "cancelled")
             .put("elapsedMs",5).put("sampledElapsedMs",SystemClock.elapsedRealtime()).put("path",JSONArray().put("route-1")).put("checkPlan",plan))).toString()
+
+    private val assignedNow = 1_800_000_000_000L
+    private val assignedKey = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 5 })
+    // The JVM fixtures verify real signatures. These fixtures isolate the
+    // mapping from an already verified publication to the local snapshot.
+    private fun assignedPublication(raw: String) = Verified("synthetic-verified-publication",
+        Payload(2, 8, 2, 1, "assigned-device", "syn443-device",
+            assignedNow, assignedNow, assignedNow + 60_000, assignedNow + 120_000,
+            listOf("route.health.v1", Policy.ROUTE_CHECK_PLAN), Policy.BASELINE_ALGORITHM, "", Policy.hash(raw),
+            Gate(30, false, emptyList()), keyThumbprint = assignedKey), raw)
+    private fun assignedReference(hash: String, tag: String = "entry", profile: String = "connectivity", version: Long = 1) =
+        requireNotNull(AssignedRouteReference.decode(
+            """{"policyRevision":8,"contentHash":"$hash","outboundTag":"$tag","profileId":"$profile","profileRevision":$version}""",
+        ))
+
+    @Test fun assignedReferenceMapsOnlyCurrentOpaqueRouteWithoutMutatingHealth() {
+        val value = config()
+        val entry = value.getJSONArray("outbounds").getJSONObject(0)
+        value.put("outbounds", JSONArray().put(JSONObject().put("type", "direct").put("tag", "direct")).put(entry))
+        val scope = configure(value)
+        val active = assignedPublication(value.toString())
+        val hash = scope.config
+        fun resolve(current: RouteScope = scope, ref: AssignedRouteReference = assignedReference(hash)) =
+            RouteSnapshot.resolveAssignedRoute(current, ref, active, "assigned-device", assignedKey, assignedNow, assignedNow)
+
+        val original = RouteSnapshot.readAt(true, true, scope, 5_000).toString()
+        assertEquals("route-2", resolve())
+        assertNull(resolve(ref = assignedReference(hash, tag = "route-2")))
+        assertNull(resolve(ref = assignedReference(hash, tag = "direct")))
+        assertNull(resolve(ref = assignedReference(hash, profile = "other-profile")))
+        assertNull(resolve(ref = assignedReference(hash, version = 2)))
+        assertNull(resolve(scope.copy(intent = scope.intent + 1)))
+        assertNull(resolve(scope.copy(activation = scope.activation + 1)))
+        assertNull(resolve(scope.copy(engine = "another-engine")))
+        assertEquals(original, RouteSnapshot.readAt(true, true, scope, 5_000).toString())
+
+        val changed = scope.copy(network = scope.network + 1)
+        RouteSnapshot.owner(changed)
+        assertNull(resolve())
+        assertEquals("route-2", resolve(changed))
+        RouteSnapshot.owner(null)
+        assertNull(resolve(changed))
+    }
+
+    @Test fun assignedReferenceDeniesAdaptiveLegacyAndUdpOnlySnapshots() {
+        val adaptive = config().put("adaptive_routes", JSONObject())
+        val legacy = config().also { value ->
+            row(value).remove("profile")
+            row(value).put("checks", JSONArray().put(JSONObject().put("method", "tcp").put("target", "a.example.invalid:443")))
+        }
+        val udp = config().also { value ->
+            value.getJSONArray("outbounds").getJSONObject(0).put("type", "vless").put("network", "udp")
+        }
+        for (value in listOf(adaptive, legacy, udp)) {
+            val raw = value.toString()
+            val active = assignedPublication(raw)
+            val scope = RouteScope(1, 2, 3, "synthetic-unsupported-assigned", active.payload.contentHash)
+            RouteSnapshot.configure(raw, scope.config)
+            RouteSnapshot.owner(scope)
+            val ref = assignedReference(scope.config)
+            assertTrue(ref.matchesActivePolicy(active, "assigned-device", assignedKey, assignedNow, assignedNow))
+            assertNull(RouteSnapshot.resolveAssignedRoute(scope, ref, active, "assigned-device", assignedKey, assignedNow, assignedNow))
+        }
+    }
 
     @Test fun onlyFreshMatchedCountryEvidenceIsShownForTheCurrentMeasuredPath() {
         val value = config()
