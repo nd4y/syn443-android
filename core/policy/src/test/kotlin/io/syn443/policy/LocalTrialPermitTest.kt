@@ -13,7 +13,8 @@ import java.util.Base64
 /** Byte-locked public Go corpus plus real ephemeral JVM ES256, never an account or VPN. */
 class LocalTrialPermitTest {
     private fun resource(name:String)=checkNotNull(javaClass.getResourceAsStream("/$name")).use {it.readBytes()}
-    private val vectors=Canonical.parse(Policy.utf8(resource("local-trial-vectors.json"))).jsonObject
+    // The corpus stores raw numeric mutations for the production decoder to reject.
+    private val vectors=Json.parseToJsonElement(Policy.utf8(resource("local-trial-vectors.json"))).jsonObject
     private val docs=vectors.getValue("documents").jsonObject
     private val trial=docs.getValue("trial").jsonObject
     private val permit=docs.getValue("permit").jsonObject
@@ -70,8 +71,8 @@ class LocalTrialPermitTest {
                 value=patch(value,text(p,"path").removePrefix("/").split('/'),p["value"]?:JsonNull,text(p,"op")=="remove")
             }
             val accepted=runCatching {
-                if(type=="trial")VerifiedLocalTrialPermit.decodeTrial(Canonical.encode(value))
-                else VerifiedLocalTrialPermit.decodeClaims(Canonical.encode(value))
+                if(type=="trial")VerifiedLocalTrialPermit.decodeTrial(value.toString())
+                else VerifiedLocalTrialPermit.decodeClaims(value.toString())
             }.isSuccess
             assertEquals("shared local trial vector outcome",row.getValue("modelValid").jsonPrimitive.boolean,accepted)
         }
