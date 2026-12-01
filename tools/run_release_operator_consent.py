@@ -163,6 +163,13 @@ def assert_foreign_uid_denied(client, status):
         assert b"Success" in adb("uninstall", TEST_PACKAGE, timeout=30)
 
 
+def open_unconsented_release(client):
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb("shell", "wm", "dismiss-keyguard")
+    assert b"Status: ok" in adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+    denied(client)
+
+
 def run():
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("SYN443_CI_AVD") == "syn443-ci"
     assert adb("emu", "avd", "name").splitlines() == [b"syn443-ci", b"OK"]
@@ -182,10 +189,7 @@ def run():
         subprocess.run([str(signing), "verify", str(signed)], check=True, timeout=40)
         assert b"Success" in adb("install", str(signed), timeout=120)
         try:
-            denied(client)
-            adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-            adb("shell", "wm", "dismiss-keyguard")
-            adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+            open_unconsented_release(client)
             press("Диагностический архив")
             press("Разрешить на 15 минут")
             status = await_grant(client, True)
