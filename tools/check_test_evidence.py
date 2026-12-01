@@ -21,6 +21,7 @@ elif mode=="policy":
     paths=list((root/"core/policy/build/test-results/test").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/measurementScopeInteropTest").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/supportStatusInteropTest").glob("TEST-*.xml"))
+    paths.extend((root/"core/policy/build/test-results/localTrialInteropTest").glob("TEST-*.xml"))
     minimum=31
 elif mode=="observability":
     paths=list((root/"core/observability/build/test-results/test").glob("TEST-*.xml"))
@@ -1568,3 +1569,27 @@ if mode == "emulator":
         path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
         assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
+
+if mode == "policy":
+    local_trial_required = {
+        "io.syn443.policy.LocalTrialPermitTest": {
+            "sharedTrialContractBytesAndAll36VectorsMatchControlPlane",
+            "exactTrialCurrentBindingsAndCompiledSnapshotsCannotBeBorrowed",
+            "fixedTrialCutoffsAndWholeTrustedWindowsNeverRenewRestorationAuthority",
+            "trialPurposeSignatureAndCanonicalClaimsCannotBecomeOrdinaryPolicy",
+            "everyTrialRootAndExactCandidateByteHashDomainFailClosed",
+            "malformedTrialDocumentsCannotCreateAuthorityOrRelaxTheirByteBounds",
+        },
+        "io.syn443.policy.LocalTrialGoInteropTest": {
+            "verifiesActualGoTrialSignatureAndRejectsExactCandidateAndTimeSubstitution",
+        },
+    }
+    assert {(owner, method) for owner, names in local_trial_required.items() for method in names} <= set(identities), "Missing exact local trial contract or actual Go interoperability outcome"
+    for owner, names in local_trial_required.items():
+        path = root / "core/policy/src/test/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Local trial source inventory drift"
+    from coverage_evidence import verify_classes
+    verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
+        "io.syn443.policy.VerifiedLocalTrialPermit", "io.syn443.policy.VerifiedLocalTrialPermit.Companion",
+        "io.syn443.policy.LocalTrialBinding"})

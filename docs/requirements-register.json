@@ -2097,9 +2097,13 @@
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorUiTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorUiTest.kt",
+        "docs/local-trial-contract.md",
+        "core/policy/src/test/kotlin/io/syn443/policy/LocalTrialPermitTest.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/LocalTrialGoInteropTest.kt"
       ],
-      "remainingScope": "Local save, private server draft, server validation/preview and confirmed publication are separate actions. Activation of a temporary trial policy only on the administrator phone remains open."
+      "remainingScope": "Local save, private server draft, server validation/preview and confirmed publication are separate actions. Activation of a temporary trial policy only on the administrator phone remains open. No local-test API, permission issuance, journal, native execution, management-path proof or restoration is implemented by this verifier. Actual local experiments and AC31 remain open.",
+      "implementationScope": "Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required."
     },
     {
       "id": "EDIT-04",
@@ -2168,14 +2172,17 @@
     {
       "id": "EDIT-11",
       "text": "Неудачный локальный тест имеет deadline, сохраняет диагностику и возвращает последнюю рабочую разрешённую конфигурацию. Применение проверяется до критических сетевых изменений; путь доступа к серверу управления и возможность возврата показываются заранее. Автоматический restart не маскирует ошибку.",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
         "docs/enrolled-vpn.md#rollback-permission-in-diagnostics",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
+        "docs/local-trial-contract.md",
+        "core/policy/src/test/kotlin/io/syn443/policy/LocalTrialPermitTest.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/LocalTrialGoInteropTest.kt"
       ],
-      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only.",
-      "remainingScope": "Local experiment authorization, path verification through the proposed configuration and end-to-end AC31 acceptance remain open. The source regression cases require GitHub Actions evidence."
+      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only. Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required.",
+      "remainingScope": "Local experiment authorization, path verification through the proposed configuration and end-to-end AC31 acceptance remain open. The source regression cases require GitHub Actions evidence. No local-test API, permission issuance, journal, native execution, management-path proof or restoration is implemented by this verifier. Actual local experiments and AC31 remain open."
     },
     {
       "id": "EDIT-12",
@@ -3321,7 +3328,13 @@
       "id": "AC31",
       "specRow": " Локальный эксперимент отрезает доступ к панели | Ограниченное восстановление возвращает рабочий разрешённый конфиг; нет ложного статуса опубликовано |",
       "status": "planned",
-      "evidence": []
+      "evidence": [
+        "docs/local-trial-contract.md",
+        "core/policy/src/test/kotlin/io/syn443/policy/LocalTrialPermitTest.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/LocalTrialGoInteropTest.kt"
+      ],
+      "implementationScope": "Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required.",
+      "remainingScope": "No local-test API, permission issuance, journal, native execution, management-path proof or restoration is implemented by this verifier. Actual local experiments and AC31 remain open."
     },
     {
       "id": "AC32",

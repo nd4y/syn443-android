@@ -1,5 +1,12 @@
 # Testing and release gates
 
+The [local-trial mirror](local-trial-contract.md) adds six pure JVM conformance
+roots and one mandatory actual Go-JWS interoperability root in the existing
+hosted producer lane. Exact CP schema/vector bytes, both trusted time bounds
+and all current bindings are checked; three new policy classes require at
+least90% line coverage. No ordinary floor/gate is reduced and no VPN execution
+or Android UI acceptance is established by these source-only checks.
+
 The independent [installed-root transition gate](bootstrap-trust.md#hosted-installed-apk-transition-gate)
 adds one exact hosted API35 outcome in the existing installer AVD, using actual
 APK A/B and the existing enrolled upgrade helper. It does not change the
