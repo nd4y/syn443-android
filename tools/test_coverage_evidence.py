@@ -7,6 +7,29 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_assigned_route_host_requires_every_named_emulator_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        source = root / 'tools/check_test_evidence.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        name = 'ASSIGNED_ROUTE_HOST_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        cases = ast.literal_eval(declaration.value)
+        self.assertEqual(10, len(cases))
+        owner = 'io.syn443.android.AssignedRouteHostOwnerTest'
+        ids = {(owner, name) for name in cases}
+        gate = compile(ast.Module(body=[declaration, block], type_ignores=[]), str(source), 'exec')
+
+        def check(receipts):
+            exec(gate, {'root': root, 'mode': 'emulator', 're': re, 'identities': receipts})
+
+        check(ids)
+        for missing in ids:
+            with self.assertRaises(AssertionError):
+                check(ids - {missing} | {('foreign.' + owner, missing[1])})
+
     def report(self, text):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -906,3 +929,36 @@ class CoverageEvidenceTest(unittest.TestCase):
                         exec(compiled, scope.copy())
                 path.write_text(original, encoding='utf-8')
         self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=524\n')
+
+    def test_assigned_route_permit_gate_requires_exact_source_and_each_actual_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ASSIGNED_ROUTE_PERMIT_REQUIRED'
+        declaration, = [n for n in tree.body if isinstance(n, ast.Assign) and
+                        any(isinstance(t, ast.Name) and t.id == name for t in n.targets)]
+        block, = [n for n in tree.body if isinstance(n, ast.If) and any(
+            isinstance(t, ast.Name) and t.id == name for t in ast.walk(n))]
+        required = ast.literal_eval(declaration.value)
+        self.assertEqual(7, len(required))
+        # Report coverage is checked separately by the final two gate statements.
+        admission = ast.If(test=block.test, body=block.body[:-2], orelse=[])
+        code = compile(ast.fix_missing_locations(ast.Module(body=[declaration, admission], type_ignores=[])), '<assigned-route-permit>', 'exec')
+        owner = 'io.syn443.policy.AssignedRouteDiagnosticPermitTest'
+        identities = {(owner, method) for method in required}
+        scope = {'mode': 'policy', 'root': root, 're': re, 'identities': identities}
+        exec(code, scope)
+        for missing in identities:
+            with self.assertRaises(AssertionError):
+                exec(code, {**scope, 'identities': identities - {missing} | {('foreign.' + owner, missing[1])}})
+        path = Path('core/policy/src/test/kotlin/io/syn443/policy/AssignedRouteDiagnosticPermitTest.kt')
+        original = (root / path).read_text(encoding='utf-8')
+        method = sorted(required)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            (fixture / path).parent.mkdir(parents=True)
+            for changed in (original.replace(method, 'renamedPermitCase'),
+                            re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
+                            original + '\n@Test fun ' + method + '() {}\n'):
+                (fixture / path).write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'root': fixture})
