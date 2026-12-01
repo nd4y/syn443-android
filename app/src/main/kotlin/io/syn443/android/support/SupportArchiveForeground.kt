@@ -10,6 +10,8 @@ import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import io.syn443.identity.TrustedTime
+import io.syn443.identity.SupportArchiveUploadWire
+import io.syn443.identity.SupportArchiveUploadReceipt
 import io.syn443.policy.Policy
 import io.syn443.policy.VerifiedSupportArchivePermit
 import java.util.concurrent.ArrayBlockingQueue
@@ -29,8 +31,8 @@ internal data class SupportArchiveScope(
     override fun toString() = "SupportArchiveScope([redacted])"
 }
 
-/** Private capture/preview/confirmation only. No provider, UI, transport, global
- * command replay admission or production caller is installed by this class. */
+/** Private capture/preview/confirmation and one exact send bridge. The caller
+ * supplies enrolled transport and first-choice admission; no UI or IPC here. */
 internal class SupportArchiveForeground private constructor(
     private val executor: Executor,
     private val capture: () -> DiagnosticArchive.Result,
@@ -38,7 +40,7 @@ internal class SupportArchiveForeground private constructor(
     private val shutdown: () -> Unit,
 ) : AutoCloseable {
     internal data class Clock(val boot: Int, val elapsed: Long)
-    enum class State { OFFER, PREPARING, PREVIEW, CONFIRMING, CONFIRMED, UNAVAILABLE }
+    enum class State { OFFER, PREPARING, PREVIEW, CONFIRMING, CONFIRMED, SENDING, STORED, DELIVERY_UNKNOWN, UNAVAILABLE }
     private val active = AtomicReference<Request?>()
     private val collecting = AtomicBoolean()
     private val closed = AtomicBoolean()
@@ -66,6 +68,7 @@ internal class SupportArchiveForeground private constructor(
         val permit: VerifiedSupportArchivePermit, val scope: SupportArchiveScope,
         val time: TrustedTime, val created: Long, val deadline: Long,
         val owner: IBinder, input: ParcelFileDescriptor,
+        val onRevoked: () -> Unit,
         val canCurrent: (SupportArchiveScope) -> Boolean,
     ) {
         val choice = Choice(this@SupportArchiveForeground)
@@ -77,6 +80,7 @@ internal class SupportArchiveForeground private constructor(
         val bytes = AtomicReference<SupportArchivePreview?>()
         val review = AtomicReference<Preview?>()
         val confirmation = AtomicReference<SupportArchivePreview.Confirmation?>()
+        val frame = AtomicReference<SupportArchiveUploadWire?>()
         val expiry = Runnable { retire(this) }
         val death = IBinder.DeathRecipient { retire(this) }
         @Volatile var linked = false
@@ -93,14 +97,22 @@ internal class SupportArchiveForeground private constructor(
         fun close() {
             val first = invalid.compareAndSet(false, true)
             phase.set(State.UNAVAILABLE)
-            // Also clear a publication which raced an earlier revocation.
-            confirmation.getAndSet(null)?.close()
-            bytes.getAndSet(null)?.close()
-            review.set(null)
+            if (first) runCatching(onRevoked)
+            clearBytes()
             if (first) {
                 main.removeCallbacks(expiry)
                 if (linked) runCatching { owner.unlinkToDeath(death, 0) }
                 runCatching { fence.close() }
+            }
+        }
+
+        fun clearBytes() {
+            // Also clear a publication which raced an earlier revocation.
+            try { frame.getAndSet(null)?.close() } finally {
+                try { confirmation.getAndSet(null)?.close() } finally {
+                    bytes.getAndSet(null)?.close()
+                    review.set(null)
+                }
             }
         }
     }
@@ -109,6 +121,7 @@ internal class SupportArchiveForeground private constructor(
      * predicate, never an instruction to recover, refresh or change a route. */
     fun offer(permit: VerifiedSupportArchivePermit, scope: SupportArchiveScope, time: TrustedTime,
               owner: IBinder, input: ParcelFileDescriptor,
+              onRevoked: () -> Unit = {},
               canCurrent: (SupportArchiveScope) -> Boolean): Choice? {
         var request: Request? = null
         try {
@@ -132,7 +145,7 @@ internal class SupportArchiveForeground private constructor(
                 if (runCatching { fits(middle) }.getOrDefault(false)) low = middle else high = middle - 1
             }
             require(low > now.elapsed)
-            request = Request(permit, owned, time, now.elapsed, low, owner, input, canCurrent)
+            request = Request(permit, owned, time, now.elapsed, low, owner, input, onRevoked, canCurrent)
             active.getAndSet(request)?.close()
             require(!closed.get())
             request.attach()
@@ -266,6 +279,44 @@ internal class SupportArchiveForeground private constructor(
             retire(request)
             return false
         } finally { confirmed?.close() }
+    }
+
+    /** Separate explicit Send, with no raw output accessor. The caller executes
+     * the enrolled sender on its existing bounded identity worker and supplies
+     * the original offer/session and dispatch fences. No recapture or app retry. */
+    fun sendConfirmed(value: Preview, sender: (SupportArchiveUploadWire) -> SupportArchiveUploadReceipt): SupportArchiveUploadReceipt? {
+        if (!worker()) return null
+        val request = find(value.choice) ?: return null
+        if (request.review.get() !== value || !request.phase.compareAndSet(State.CONFIRMED, State.SENDING)) return null
+        var frame: SupportArchiveUploadWire? = null
+        try {
+            require(current(request))
+            val confirmed = checkNotNull(request.confirmation.get())
+            var body: ByteArray? = null
+            var manifest: ByteArray? = null
+            var archive: ByteArray? = null
+            try {
+                body = confirmed.body(); manifest = confirmed.manifestBytes(); archive = confirmed.archiveBytes()
+                require(current(request))
+                frame = SupportArchiveUploadWire.prepare(body, manifest, archive, request.permit.issuedAtMs, request.permit.expiresAtMs)
+            } finally {
+                try { body?.fill(0) } finally { try { manifest?.fill(0) } finally { archive?.fill(0) } }
+            }
+            val owned = checkNotNull(frame)
+            request.frame.set(owned)
+            require(current(request))
+            val receipt = sender(owned)
+            require(receipt.commandId == request.permit.commandId && receipt.requestHash == request.permit.requestHash &&
+                receipt.uploadHash == owned.uploadHash)
+            require(current(request) && request.phase.compareAndSet(State.SENDING, State.STORED))
+            require(current(request))
+            return receipt
+        } catch (_: Exception) {
+            if (current(request)) request.phase.set(State.DELIVERY_UNKNOWN) else retire(request)
+            return null
+        } finally {
+            try { frame?.close() } finally { request.clearBytes() }
+        }
     }
 
     private fun cancel(choice: Choice) { active.get()?.takeIf { it.choice === choice }?.let(::retire) }

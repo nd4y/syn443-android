@@ -7,6 +7,45 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_archive_runtime_requires_owner_send_and_actual_queued_cancellation_roots(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_REQUEST_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        names = ast.literal_eval(declaration.value)
+        required = {(owner, method) for owner, methods in names.items() for method in methods}
+        self.assertEqual(8, len(required))
+        gate = compile(ast.Module(body=[declaration, block], type_ignores=[]), '<archive-runtime>', 'exec')
+        scope = {'root': root, 'mode': 'emulator', 're': re, 'identities': required}
+        exec(gate, scope.copy())
+        for missing in required:
+            for replacement in (None, ('foreign.' + missing[0], missing[1]), (missing[0], 'unrelatedCase')):
+                outcomes = required - {missing}
+                if replacement is not None:
+                    outcomes.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'identities': outcomes})
+        with tempfile.TemporaryDirectory() as directory:
+            for owner, methods in names.items():
+                path = Path('app/src/androidTest/kotlin') / (owner.replace('.', '/') + '.kt')
+                target = Path(directory) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((root / path).read_text(encoding='utf-8'), encoding='utf-8')
+            for owner, methods in names.items():
+                target = Path(directory) / 'app/src/androidTest/kotlin' / (owner.replace('.', '/') + '.kt')
+                original = target.read_text(encoding='utf-8')
+                changed = [original.replace(sorted(methods)[0], 'renamedCase')]
+                if owner.endswith('.SupportArchiveRequestTest'):
+                    changed.append(original + '\n@Test fun extraCase() {}\n')
+                for mutation in changed:
+                    target.write_text(mutation, encoding='utf-8')
+                    with self.assertRaises(AssertionError):
+                        exec(gate, {**scope, 'root': Path(directory)})
+                target.write_text(original, encoding='utf-8')
+
     def test_archive_foreground_requires_all_exact_named_outcomes(self):
         root = Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))

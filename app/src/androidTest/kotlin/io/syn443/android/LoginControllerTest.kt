@@ -1289,6 +1289,39 @@ class LoginControllerTest {
             } finally {release.countDown();caller.shutdownNow()}
         }
     }
+    @Test fun archiveQueuedCancellationClosesForegroundDescriptorBeforeWorkerEntry() {
+        val pause = AtomicBoolean()
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        fixture(beforeQueue = { if (pause.compareAndSet(true, false)) {
+            entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
+        } }) { f ->
+            f.controller.callback(f.begin()); f.idle()
+            assertEquals(LoginPhase.PROVISIONING, f.journal.snapshot().phase)
+            val pipe = android.os.ParcelFileDescriptor.createPipe()
+            val callbacks = java.util.concurrent.atomic.AtomicInteger()
+            pause.set(true)
+            val task = FutureTask { f.controller.startSupportArchive("a".repeat(32), Binder(), pipe[0]) {
+                callbacks.incrementAndGet(); it?.close()
+            } }
+            Thread(task, "synthetic-archive-admission").start()
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS)); assertTrue(pipe[0].fileDescriptor.valid())
+                f.controller.cancel()
+                assertFalse(pipe[0].fileDescriptor.valid())
+            } finally {
+                release.countDown(); assertTrue(task.get(5, TimeUnit.SECONDS)); f.idle()
+                pipe.forEach { runCatching { it.close() } }
+            }
+            assertEquals(0, callbacks.get())
+            assertTrue(f.server.paths.none { it.startsWith("/v1/device/support-archive/") })
+            val rejected = android.os.ParcelFileDescriptor.createPipe()
+            try {
+                assertFalse(f.controller.startSupportArchive("b".repeat(32), Binder(), rejected[0]) { error("not admitted") })
+                assertFalse(rejected[0].fileDescriptor.valid())
+            } finally { rejected.forEach { runCatching { it.close() } } }
+        }
+    }
+
     @Test fun acceptedCommandIsBusyBeforeExecutorAdmissionAndCancellationDrainsItExactlyOnce() {
         val pause=java.util.concurrent.atomic.AtomicBoolean()
         val entered=CountDownLatch(1);val release=CountDownLatch(1)

@@ -9,7 +9,10 @@ frame proof, nonce retry, route and session limits, and the canonical receipt.
 The [private foreground archive controller](support-archive-foreground.md) adds
 ten mandatory named emulator-source outcomes for explicit capture, exact preview,
 single confirmation, owner invalidation and actual collector-slot lifetime.
-Hosted execution and a production caller remain separate acceptance steps.
+The [private runtime owner](support-archive-runtime-owner.md) adds eight more exact
+outcomes: seven owner/send/AuthProtocol composition cases and one actual
+LoginController cancellation-before-enqueue regression. All use synthetic input.
+Hosted execution, a full joined LoginController send fixture and UI remain open.
 
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven
