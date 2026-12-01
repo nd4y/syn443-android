@@ -27,9 +27,10 @@ class LocalTrialSupervisorTest {
         var startFence:(()->Boolean)?=null;var restoreFence:(()->Boolean)?=null
         var throwPrepare=false;var throwStart=false;var throwRetire=false;var throwRestore=false
         var throwRestoreStart=false;var throwRestoreCancel=false
+        var skipStartGuard=false;var skipRestoreGuard=false
         val handle=object:LocalTrialExecutor.Prepared {
             override fun start(deadlineElapsed:Long,current:()->Boolean,completed:(Boolean)->Unit) {
-                check(deadlineElapsed>0);if(throwStart)error("synthetic_start")
+                check(deadlineElapsed>0);if(!skipStartGuard)check(current());if(throwStart)error("synthetic_start")
                 starts++;startFence=current;ready=completed
             }
             override fun retire(completed:()->Unit) {retires++;if(throwRetire)error("synthetic_retire");exited=completed}
@@ -41,7 +42,7 @@ class LocalTrialSupervisorTest {
             restores++;if(throwRestore)error("synthetic_restore")
             return object:LocalTrialExecutor.Restoration {
                 override fun start(current:()->Boolean,completed:(Boolean)->Unit) {
-                    if(throwRestoreStart)error("synthetic_restore_start");restoreFence=current;restored=completed
+                    if(throwRestoreStart)error("synthetic_restore_start");if(!skipRestoreGuard)check(current());restoreFence=current;restored=completed
                 }
                 override fun cancel(completed:()->Unit) {
                     cancelledRestore++;if(throwRestoreCancel)error("synthetic_restore_cancel");cancelled=completed
@@ -49,14 +50,66 @@ class LocalTrialSupervisorTest {
             }
         }
     }
+    private class Budget:LocalTrialReservation {
+        var held=false;var charges=0;var valid=true;var rejectReserve=false;var rejectRelease=false
+        override fun reserve(plan:LocalTrialPlan,context:LocalTrialContext):LocalTrialReservation.Lease {
+            check(!held && valid && !rejectReserve);held=true
+            return object:LocalTrialReservation.Lease {
+                var phase=0
+                override fun current()=held && valid
+                override fun candidate(beforeDispatch:()->Boolean,ongoing:()->Boolean):Boolean {
+                    if(!current() || phase>1 || !(if(phase==0)beforeDispatch() else ongoing()))return false
+                    if(phase==0){phase=1;charges++};return ongoing() && current()
+                }
+                override fun restoration(currentAuthority:()->Boolean):Boolean {
+                    if(!current() || phase<1 || !currentAuthority())return false
+                    if(phase==1){phase=2;charges++};return currentAuthority() && current()
+                }
+                override fun release(){check(!rejectRelease);held=false}
+            }
+        }
+    }
     private class F {
         val f=LocalTrialFixture();val plan=f.plan();var current:LocalTrialContext?=f.context();var contextFailure=false
-        val serial=Serial();val journal=Ledger();val engine=Engine()
-        val owner=LocalTrialSupervisor(serial,journal,engine){if(contextFailure)error("synthetic_snapshot");current}
+        val serial=Serial();val journal=Ledger();val engine=Engine();val budget=Budget()
+        val owner=LocalTrialSupervisor(serial,journal,engine,budget){if(contextFailure)error("synthetic_snapshot");current}
         fun start(){owner.start(plan);serial.drain()}
         fun running(){start();checkNotNull(engine.prepared)(engine.handle);serial.drain();checkNotNull(engine.ready)(true);serial.drain()}
         fun end(reason:LocalTrialEnd){owner.end(plan.trialId,reason);serial.drain()}
         fun exit(){checkNotNull(engine.exited)();serial.drain()}
+    }
+    @Test fun reservationPrecedesPreparationAndDispatchChargesAreSeparateFromOngoingAuthority() {
+        val f=F();f.start();assertTrue(f.budget.held);assertEquals(0,f.budget.charges)
+        checkNotNull(f.engine.prepared)(f.engine.handle);f.serial.drain();assertEquals(1,f.budget.charges)
+        f.current=f.f.context(readiness=f.f.readiness(slots=1))
+        assertFalse(f.plan.canStart(checkNotNull(f.current)))
+        assertTrue(checkNotNull(f.engine.startFence)());assertEquals(1,f.budget.charges)
+        checkNotNull(f.engine.ready)(true);f.serial.drain();assertEquals(LocalTrialPhase.TESTING,f.owner.view.phase)
+        f.end(LocalTrialEnd.COMPLETED);assertTrue(f.budget.held);f.exit()
+        assertEquals(2,f.budget.charges);assertTrue(checkNotNull(f.engine.restoreFence)());assertEquals(2,f.budget.charges)
+        checkNotNull(f.engine.restored)(true);f.serial.drain();assertTrue(f.owner.view.restored)
+        assertFalse(f.budget.held);assertEquals(f.f.state.journal,checkNotNull(f.current).assignment.journal)
+    }
+    @Test fun reservationDriftAndUnknownReleaseNeverAdmitAnotherOwnedExecution() {
+        val denied=F();denied.budget.rejectReserve=true;denied.start()
+        assertEquals(0,denied.engine.preparations);assertEquals(1,denied.journal.entries.size)
+        val drift=F();drift.start();drift.budget.valid=false
+        checkNotNull(drift.engine.prepared)(drift.engine.handle);drift.serial.drain();assertEquals(0,drift.engine.starts)
+        drift.exit();assertEquals(0,drift.budget.charges);assertFalse(drift.budget.held)
+        val unknown=F();unknown.start();unknown.budget.rejectRelease=true;unknown.end(LocalTrialEnd.STOP)
+        checkNotNull(unknown.engine.prepared)(unknown.engine.handle);unknown.serial.drain();unknown.exit()
+        assertEquals(LocalTrialEnd.STORAGE_FAILED,unknown.owner.view.cause);assertTrue(unknown.budget.held)
+        val next=LocalTrialFixture();unknown.current=next.context();unknown.owner.start(next.plan());unknown.serial.drain()
+        assertEquals(1,unknown.engine.preparations);assertEquals(0,unknown.budget.charges)
+    }
+    @Test fun unadmittedExecutorCallbacksCannotClaimNativeStartOrRestoration() {
+        val candidate=F();candidate.engine.skipStartGuard=true;candidate.running()
+        assertEquals(0,candidate.budget.charges);assertEquals(LocalTrialPhase.DRAINING,candidate.owner.view.phase)
+        candidate.exit();assertFalse(candidate.owner.view.restored);assertEquals(0,candidate.engine.restores)
+        val restored=F();restored.running();restored.engine.skipRestoreGuard=true
+        restored.end(LocalTrialEnd.COMPLETED);restored.exit();checkNotNull(restored.engine.restored)(true);restored.serial.drain()
+        assertFalse(restored.owner.view.restored);assertEquals(LocalTrialEnd.RESTORE_FAILED,restored.owner.view.cause)
+        assertEquals(1,restored.budget.charges);assertFalse(restored.budget.held)
     }
     @Test fun explicitSuccessRetiresCandidateBeforeOneFreshBaselineRestoreAndNeverPublishes() {
         val f=F();f.running();assertEquals(LocalTrialPhase.TESTING,f.owner.view.phase)

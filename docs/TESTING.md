@@ -1,8 +1,10 @@
 # Testing and release gates
 
 The [standalone local-trial component contract](local-trial-components.md) adds
-six exact admission JVM roots, seven serial supervisor roots and five actual
-AndroidKeyStore journal roots to the existing identity/emulator gates. These are
+six exact admission JVM roots, ten serial supervisor roots, five actual
+AndroidKeyStore journal roots and six actual StateStore reservation roots to the
+existing identity/emulator gates. The [reservation contract](local-trial-reservation.md)
+requires separate metadata holds and exactly-once dispatch charges. These are
 synthetic component tests; no installed runner or local experiment is implied.
 
 The [local-trial mirror](local-trial-contract.md) adds six pure JVM conformance

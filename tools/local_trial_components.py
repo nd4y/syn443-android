@@ -18,6 +18,9 @@ ROOTS = {
         'networkPolicyDeviceAndProcessChangesHaveDistinctOwnedOutcomes',
         'frozenCleanupAndLateCallbacksNeverFreeOrClearAnotherOwnedOperation',
         'storageAndExecutorFailuresNeverCreateAnUnrecordedNativeStartOrFalseRestore',
+        'reservationPrecedesPreparationAndDispatchChargesAreSeparateFromOngoingAuthority',
+        'reservationDriftAndUnknownReleaseNeverAdmitAnotherOwnedExecution',
+        'unadmittedExecutorCallbacksCannotClaimNativeStartOrRestoration',
     },
     'io.syn443.android.LocalTrialJournalTest': {
         'encryptedConsumedIdSurvivesNewStoreAndCannotBeReplayedOrBorrowed',
@@ -25,6 +28,14 @@ ROOTS = {
         'liveSpentCapacityAndClockFloorAreNeverEvictedToAdmitAnotherTrial',
         'corruptMissingOrWrongKeyJournalCannotRecreateAUsableEmptyLedger',
         'illegalMetadataTransitionsAndMainThreadStorageNeverCreateExecutionAuthority',
+    },
+    'io.syn443.android.LocalTrialReservationStoreTest': {
+        'reservationAndUnusedReleaseDoNotChargeHistoryOrCreateOrdinaryState',
+        'eachOwnedCandidateAndRestorationDispatchChargesExactlyOnce',
+        'outsideOrdinaryChargesInvalidateTrialWithoutOverspendOrRefund',
+        'processAndBootAbandonRequireOwnerExitAndKeepPreviouslyChargedStarts',
+        'stopDeadlinesClockChangesAndMalformedHoldsNeverMintStartAuthority',
+        'simultaneousReservationsHaveOneWinnerAndStaleReleaseCannotClearNewOwner',
     },
 }
 COVERAGE = {'io.syn443.identity.' + name for name in (
@@ -36,13 +47,15 @@ def verify_uninstalled(root):
     allowed = {
         'core/identity/src/main/kotlin/io/syn443/identity/LocalTrialAdmission.kt',
         'core/identity/src/main/kotlin/io/syn443/identity/LocalTrialSupervisor.kt',
+        'core/identity/src/main/kotlin/io/syn443/identity/LocalTrialReservation.kt',
         'app/src/main/kotlin/io/syn443/android/vpn/LocalTrialJournal.kt',
+        'app/src/main/kotlin/io/syn443/android/vpn/LocalTrialReservationStore.kt',
     }
     for prefix in ('app/src/main', 'core/identity/src/main'):
         for path in (root / prefix).rglob('*.kt'):
             if path.relative_to(root).as_posix() in allowed:
                 continue
-            assert not re.search(r'\bLocalTrial(?:Admission|Plan|Supervisor|Journal)\b', path.read_text(encoding='utf-8')), 'Standalone trial unexpectedly installed'
+            assert not re.search(r'\bLocalTrial(?:Admission|Plan|Supervisor|Journal|Reservation|ReservationStore)\b', path.read_text(encoding='utf-8')), 'Standalone trial unexpectedly installed'
 
 
 def verify(root, mode, identities, coverage_path=None):
