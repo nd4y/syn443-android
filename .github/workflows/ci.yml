@@ -382,7 +382,7 @@ jobs:
     env:
       SYN443_CI_AVD: syn443-ci
       SYN443_CI_EMULATOR_OPTIONS: ${{ matrix.options || '-no-window -gpu software -no-snapshot -noaudio -no-boot-anim -no-metrics -feature -Vulkan -show-kernel' }}
-      SYN443_ARCHIVE_VALIDATOR_SHA: ccba207f4d14232d348a025f7bb3a53c1720a785
+      SYN443_ARCHIVE_VALIDATOR_SHA: dc8c35b84c070cc2f3fcb5a1787fea7a8b658f43
     permissions:
       contents: read
       actions: read

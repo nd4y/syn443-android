@@ -26,10 +26,20 @@ func TestAndroidRemoteSupportArchiveInterop(t *testing.T) {
 		t.Fatal("synthetic preview manifest missing")
 	}
 	sum := sha256.Sum256(raw)
-	frame, err := VerifyRemoteFrame(raw, hex.EncodeToString(sum[:]), manifest)
+	digest := hex.EncodeToString(sum[:])
+	frame, err := VerifyRemoteFrame(raw, digest, manifest)
 	if err != nil || frame.Bytes != len(raw) || frame.PresentComponents != 5 || frame.Complete {
 		t.Fatal("Android ZIP rejected or projection counts differ")
 	}
+	t.Run("same JSON with different bytes", func(t *testing.T) {
+		changed := append(bytes.Clone(manifest), '\n')
+		if _, err := VerifyFrame(raw, digest, changed); err != nil {
+			t.Fatal("the negative fixture changed the parsed manifest")
+		}
+		if _, err := VerifyRemoteFrame(raw, digest, changed); err != ErrInvalid {
+			t.Fatal("the remote validator accepted changed Android manifest bytes")
+		}
+	})
 	entries, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil || len(entries.File) != 6 {
 		t.Fatal("synthetic ZIP entry count differs")
