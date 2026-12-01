@@ -67,5 +67,6 @@ This is not full implementation or acceptance of ALG-16.
 New source regressions cover real loopback root refusal, downstream/CONNECT
 failure, per-leaf recovery, cancellation/age, exact report shape, duplicate
 polls, sibling deferral, independent ingress recovery, stale bindings and
-malformed optional metadata. Compilation, normal/race native outcomes,
-instrumentation and physical-network acceptance must be supplied separately.
+malformed optional metadata. The [exact source run](https://github.com/nd4y/syn443-android/actions/runs/46534176473)
+passed the five required Linux native cases and the ten new Android cases on
+API 29, 35 and 37. Physical-network acceptance remains open.
