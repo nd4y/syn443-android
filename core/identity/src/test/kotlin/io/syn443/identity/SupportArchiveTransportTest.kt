@@ -110,10 +110,14 @@ class SupportArchiveTransportTest {
         var response = f.reply("", 204)
         val protocol = f.protocol(IdentityExchange { _, _, _, _, _, _ -> response })
         assertNull(protocol.supportArchiveOffer(f.current, IdentityScope()) { _, _ -> })
-        for (wrong in listOf(f.reply("{}", 204), f.reply("null"), f.reply(" ".repeat(4097)),
+        val unexpectedApproval = JsonObject(f.offerWire() + ("approval" to JsonPrimitive("synthetic")))
+        val invalid = listOf(
+            f.reply("{}", 204), f.reply("null"), f.reply(" ".repeat(4097)),
             f.reply(Canonical.encode(f.offerWire("syn443-support-status+jws"))),
-            f.reply(Canonical.encode(JsonObject(f.offerWire() + ("approval" to JsonPrimitive("synthetic")))),
-            f.reply(Canonical.encode(f.offerWire()), 201))) {
+            f.reply(Canonical.encode(unexpectedApproval)),
+            f.reply(Canonical.encode(f.offerWire()), 201),
+        )
+        for (wrong in invalid) {
             response = wrong
             assertEquals(AuthFailure.INVALID_REPLY, assertThrows(AuthException::class.java) {
                 protocol.supportArchiveOffer(f.current, IdentityScope()) { _, _ -> }
