@@ -280,6 +280,59 @@ class ChecksTest {
             assertThrows(IllegalArgumentException::class.java) { status(invalid) }
         }
     }
+    @Test fun informationalResponsesRequireCompleteFinal204() {
+        fun status(s: String) = status204(ByteArrayInputStream(s.toByteArray(Charsets.US_ASCII)))
+        val finalResponse = "HTTP/1.1 204 No Content\r\nX-Final: ok\r\n\r\n"
+        for (code in listOf(100, 102, 103, 199)) {
+            assertTrue(status("HTTP/1.1 $code Informational\r\nX-Interim: hint\r\n\r\n" + finalResponse))
+        }
+        assertTrue(status("HTTP/1.1 100 Continue\r\n\r\n" + "HTTP/1.1 103 Early Hints\r\n\r\n" + finalResponse))
+    }
+    @Test fun protocolSwitchAndNon204FinalCannotPassAfterInformational() {
+        val interim = "HTTP/1.1 103 Early Hints\r\n\r\n"
+        val finalResponse = "HTTP/1.1 204 No Content\r\n\r\n"
+        for (response in listOf(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: test\r\n\r\n" + finalResponse,
+            interim + "HTTP/1.1 101 Switching Protocols\r\n\r\n" + finalResponse,
+            interim + "HTTP/1.1 200 OK\r\n\r\n" + finalResponse,
+            interim + "HTTP/1.1 302 Found\r\nLocation: https://example.org/\r\n\r\n" + finalResponse,
+            interim + "HTTP/1.1 2040 Invalid\r\n\r\n",
+            "HTTP/1.0 103 Early Hints\r\n\r\n" + finalResponse,
+        )) assertFalse(status204(ByteArrayInputStream(response.toByteArray(Charsets.US_ASCII))))
+    }
+    @Test fun informationalOrIncompleteFinalHeadersNeverPass() {
+        val interim = "HTTP/1.1 103 Early Hints\r\nX-Interim: hint\r\n\r\n"
+        for (response in listOf(interim, interim + "HTTP/1.1 204\r\n",
+            interim + "HTTP/1.1 204\r\nX-Final: ok\r\n", "HTTP/1.1 103 Early Hints\r\nX-Interim: hint")) {
+            assertThrows(java.io.EOFException::class.java) {
+                status204(ByteArrayInputStream(response.toByteArray(Charsets.US_ASCII)))
+            }
+        }
+        for (response in listOf(interim + "HTTP/1.1 204\n\n", interim + "HTTP/1.1 204\r\nNoColon\r\n\r\n")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                status204(ByteArrayInputStream(response.toByteArray(Charsets.US_ASCII)))
+            }
+        }
+    }
+    @Test fun informationalHeaderByteBudgetIsSharedWithTheFinalResponse() {
+        val prefix = "HTTP/1.1 103 Early Hints\r\nX-Interim: "
+        val middle = "\r\n\r\nHTTP/1.1 204 No Content\r\nX-Final: "
+        val suffix = "\r\n\r\n"
+        val exact = prefix + "a".repeat(8000) + middle +
+            "b".repeat(16_384 - prefix.length - middle.length - suffix.length - 8000) + suffix
+        assertEquals(16_384, exact.toByteArray(Charsets.US_ASCII).size)
+        assertTrue(status204(ByteArrayInputStream(exact.toByteArray(Charsets.US_ASCII))))
+        val exceeded = exact.dropLast(suffix.length) + "b" + suffix
+        assertThrows(IllegalArgumentException::class.java) {
+            status204(ByteArrayInputStream(exceeded.toByteArray(Charsets.US_ASCII)))
+        }
+    }
+    @Test fun informationalResponseCountIsBounded() {
+        val interim = "HTTP/1.1 103 Early Hints\r\n\r\n"
+        val finalResponse = "HTTP/1.1 204 No Content\r\n\r\n"
+        assertTrue(status204(ByteArrayInputStream((interim.repeat(4) + finalResponse).toByteArray(Charsets.US_ASCII))))
+        assertFalse(status204(ByteArrayInputStream((interim.repeat(5) + finalResponse).toByteArray(Charsets.US_ASCII))))
+    }
     @Test fun onlyFixedFailureClassesLeaveTheWorker() {
         ProbePool().use { pool ->
             for ((error, expected) in listOf(

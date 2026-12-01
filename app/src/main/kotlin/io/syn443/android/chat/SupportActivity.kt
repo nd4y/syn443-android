@@ -91,7 +91,7 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
     val context=LocalContext.current;val scope=rememberCoroutineScope();val mutex=remember {Mutex()}
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
-    var operation by remember {mutableStateOf<Job?>(null)}
+    val operations=remember(scope,lifecycle) {ChatOperationOwner(scope)}
     var generation by remember {mutableStateOf(-1L)}
     var client by remember {mutableStateOf<ChatClient?>(null)}
     var store by remember {mutableStateOf<ChatOutbox?>(null)}
@@ -141,13 +141,13 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
             if (owner < 0) incidentError = "Для обращения войдите в SYN443."
         }
     }
-    val busy=operation?.isActive==true
-    DisposableEffect(lifecycle) {
+    val busy=operations.busy
+    DisposableEffect(lifecycle,operations) {
         val observer=LifecycleEventObserver {_,_->
             visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if(!visible)operation?.cancel()
+            if(!visible)operations.cancel()
         }
-        lifecycle.addObserver(observer);onDispose {lifecycle.removeObserver(observer);operation?.cancel()}
+        lifecycle.addObserver(observer);onDispose {lifecycle.removeObserver(observer);operations.close()}
     }
     LaunchedEffect(store) {
         val current=store
@@ -155,15 +155,13 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
         finally {withContext(NonCancellable+Dispatchers.IO) {current?.close()}}
     }
     fun run(block:suspend ()->Unit) {
-        if(operation?.isActive==true)return
-        operation=scope.launch {
+        operations.launch {
             try {mutex.withLock {block()}}
             catch(e:CancellationException) {throw e}
             catch(e:Exception) {
                 if(io.syn443.android.BuildConfig.DEBUG)android.util.Log.w("SYN443Chat","operation_failed/"+chatCode(e))
                 status=chatError(e,pending.isNotEmpty());nextAttempt=android.os.SystemClock.elapsedRealtime()+60_000
             }
-            finally {operation=null}
         }
     }
     fun selectConversation(id: String) {
@@ -418,7 +416,7 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
                     }
                 })
         }
-        if(busy || refreshRunning)TextButton(onClick={if(busy)operation?.cancel() else refreshNonce++}) {Text("Отменить операцию")}
+        if(busy || refreshRunning)TextButton(onClick={if(busy)operations.cancel() else refreshNonce++}) {Text("Отменить операцию")}
     }
 }
 
@@ -438,7 +436,11 @@ internal fun ChatComposer(
         } else null,
         modifier = Modifier.fillMaxWidth().testTag("chat-text"),
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         TextButton(onClick = pickMedia, enabled = !busy && fileCount < 4) { Text("Фото / видео") }
         TextButton(onClick = pickDocument, enabled = !busy && fileCount < 4) { Text("Файл") }
         Button(

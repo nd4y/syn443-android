@@ -2053,6 +2053,7 @@
         "app/src/main/kotlin/io/syn443/android/MainActivity.kt",
         "app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/chat-acceptance-20261115.md",
         "docs/mobile-admin-browser.md",
@@ -2060,8 +2061,8 @@
         "app/src/main/res/values-v31/launch_theme.xml",
         "app/src/main/kotlin/io/syn443/android/Syn443Theme.kt"
       ],
-      "implementationScope": "All activity launch windows and all seven Compose screens share one dark surface. Android 12+ splash uses the same resource. Instrumentation checks installed themes in both resource modes and compares the rendered home background with the launch surface.",
-      "remainingScope": "Physical startup transitions, larger text, cutout geometry and the complete per-control contrast matrix."
+      "implementationScope": "All activity launch windows and all seven Compose screens share one dark surface. Android 12+ splash uses the same resource. Instrumentation checks installed themes in both resource modes and compares the rendered home background with the launch surface. A scoped synthetic presentation contract adds seven existing injectable components at a real 320 dp viewport and local font scale 1-to-2, actual text growth, reachable labelled 48 dp actions and explicit owned callbacks; GitHub Actions execution is pending.",
+      "remainingScope": "Full seven-Activity startup transitions, larger-text end-to-end behavior, real cutout geometry, the complete per-control contrast matrix and physical accessibility acceptance remain open; the scoped presentation contract does not replace them."
     },
     {
       "id": "EDIT-01",
@@ -3670,13 +3671,14 @@
         "app/src/main/kotlin/io/syn443/android/MainActivity.kt",
         "app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt",
         "docs/implementation-status.md",
         "app/src/main/res/values/launch_theme.xml",
         "app/src/main/res/values-v31/launch_theme.xml",
         "app/src/main/kotlin/io/syn443/android/Syn443Theme.kt"
       ],
-      "implementationScope": "All activity launch windows and all seven Compose screens share one dark surface. Android 12+ splash uses the same resource. Instrumentation checks installed themes in both resource modes and compares the rendered home background with the launch surface.",
-      "remainingScope": "Physical startup transitions, larger text, cutout geometry and the complete per-control contrast matrix."
+      "implementationScope": "All activity launch windows and all seven Compose screens share one dark surface. Android 12+ splash uses the same resource. Instrumentation checks installed themes in both resource modes and compares the rendered home background with the launch surface. A scoped synthetic presentation contract adds seven existing injectable components at a real 320 dp viewport and local font scale 1-to-2, actual text growth, reachable labelled 48 dp actions and explicit owned callbacks; GitHub Actions execution is pending.",
+      "remainingScope": "Full seven-Activity startup transitions, larger-text end-to-end behavior, real cutout geometry, the complete per-control contrast matrix and physical accessibility acceptance remain open; the scoped presentation contract does not replace them."
     },
     {
       "id": "AC82",

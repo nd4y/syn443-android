@@ -60,6 +60,10 @@ class TlsTest {
         }
     }
     @Test fun validTlsAndComplete204HeadersPass() { assertEquals(Outcome.PASS, request()) }
+    @Test fun informationalTlsHeadersBeforeFinal204Pass() {
+        assertEquals(Outcome.PASS, request(response = "HTTP/1.1 103 Early Hints\r\nLink: </health>; rel=preload\r\n\r\n" +
+            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))
+    }
     @Test fun certificateTrustIsRequired() { assertEquals(Outcome.FAIL, request(trusted = false)) }
     @Test fun certificateHostnameIsRequired() { assertEquals(Outcome.FAIL, request(host = "127.0.0.1")) }
     @Test fun certificateFailureDoesNotTryAnotherAddressOrWeakenTrust() {

@@ -14,6 +14,77 @@ class CoverageEvidenceTest(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+    def test_control_address_family_requires_exact_new_and_retained_fence_outcomes(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        candidates = [(block, index) for block in ast.walk(tree) if isinstance(block, ast.If)
+                      for index, node in enumerate(block.body) if isinstance(node, ast.Assign) and
+                      any(isinstance(target, ast.Name) and target.id == 'control_family' for target in node.targets)]
+        self.assertEqual(1, len(candidates))
+        block, index = candidates[0]
+        self.assertIsInstance(block.body[index + 1], ast.Assert)
+        code = compile(ast.Module(body=block.body[index:index + 2], type_ignores=[]), '<control-family-gate>', 'exec')
+        expected = {('io.syn443.identity.BoundedHttpTest', method) for method in (
+            'capturedAddressSelectionKeepsFirstChoiceAndLateAlternateInsideFourAttempts',
+            'capturedAddressSelectionPreservesSingleFamilyDuplicatesAndEmptyResults',
+            'capturedAddressSelectionStopsOnceFourUniqueAndEarliestAlternateAreKnown',
+            'actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects',
+            'capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies',
+            'absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket',
+        )}
+        scope = {'identities': list(expected)}
+        exec(code, scope)
+        self.assertEqual(expected, scope['control_family'])
+        methods = set(re.findall(r'@Test\s+fun\s+(\w+)',
+            (root / 'core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt').read_text(encoding='utf-8')))
+        self.assertTrue({method for _, method in expected} <= methods)
+        for missing in expected:
+            for replacement in (None, ('foreign.BoundedHttpTest', missing[1]), (missing[0], 'unrelatedSyntheticCase')):
+                identities = expected - {missing}
+                if replacement is not None:
+                    identities.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(code, {'identities': list(identities)})
+
+    def test_chat_operation_owner_gate_rejects_missing_foreign_and_changed_source_roots(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        blocks = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'chat_operation_required'
+                                                for target in item.targets) for item in node.body)]
+        self.assertEqual(1, len(blocks))
+        code = compile(ast.Module(body=blocks[0].body, type_ignores=[]), '<chat-owner-gate>', 'exec')
+        owner = 'io.syn443.android.ChatOperationOwnerTest'
+        names = {
+            'cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete',
+            'immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy',
+            'disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope',
+        }
+        expected = {(owner, method) for method in names}
+        scope = {'identities': list(expected), 'root': root, 're': re}
+        exec(code, scope)
+        self.assertEqual(names, scope['chat_operation_required'])
+        for missing in expected:
+            for substitute in (None, ('foreign.ChatOperationOwnerTest', missing[1]), (owner, 'unrelatedSyntheticOwnerCase')):
+                identities = expected - {missing}
+                if substitute is not None:
+                    identities.add(substitute)
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'identities': list(identities)})
+        relative = Path('app/src/androidTest/kotlin/io/syn443/android/ChatOperationOwnerTest.kt')
+        original = (root / relative).read_text(encoding='utf-8')
+        method, other = sorted(names)[:2]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_root = Path(directory)
+            fixture = fixture_root / relative
+            fixture.parent.mkdir(parents=True)
+            for changed in (original.replace(method, 'renamedSyntheticOwnerCase'), original.replace(method, other),
+                            re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
+                            original + '\n@Test fun extraSyntheticOwnerCase() {}\n'):
+                fixture.write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'root': fixture_root})
+
     def test_nested_vm_names_and_exact_ninety_percent_boundary(self):
         path = self.report('<report><class name="io/syn443/Fixture$Scope">'
                            '<counter type="LINE" covered="9" missed="1"/></class></report>')
@@ -629,6 +700,31 @@ class CoverageEvidenceTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 exec(complete, {**scope, 'identities':list(all_cases-{missing})})
         self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=524\n')
+
+    def test_large_text_gate_preserves_existing_floor_and_requires_every_scoped_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        guard, = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(child, ast.Name) and child.id == 'large_text' for child in ast.walk(node))]
+        gate = compile(ast.Module(body=[guard], type_ignores=[]), '<large-text-evidence>', 'exec')
+        owner = 'io.syn443.android.LargeTextViewportTest'
+        source = root / 'app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt'
+        methods = re.findall(r'@Test\s+fun\s+(\w+)', source.read_text(encoding='utf-8'))
+        self.assertEqual(7, len(set(methods)))
+        required = {(owner, name) for name in methods}
+        baseline = {('io.syn443.android.Existing', f'case{i}') for i in range(524)}
+
+        def check(identities):
+            scope = {'root': root, 'mode': 'emulator', 're': re, 'minimum': 524, 'identities': identities}
+            exec(gate, scope)
+            self.assertEqual(531, scope['minimum'])
+
+        check(baseline | required)
+        for missing in required:
+            with self.assertRaises(AssertionError):
+                check(baseline | (required - {missing}) | {('foreign.' + owner, missing[1])})
+        with self.assertRaises(AssertionError):
+            check((baseline - {('io.syn443.android.Existing', 'case0')}) | required)
 
     def test_packaged_proxy_chain_requires_both_android_outcomes(self):
         root = Path(__file__).resolve().parent.parent

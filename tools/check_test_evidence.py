@@ -41,6 +41,23 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode == "emulator":
+    large_text = {
+        "vpnPrimaryActionAtLargeTextKeepsStopReachable",
+        "adminInventoryAtLargeTextKeepsExplicitNavigationReachable",
+        "adminEditorAtLargeTextKeepsReviewedConfirmationReachable",
+        "adminComparisonAtLargeTextKeepsLocalConfirmationReachable",
+        "diagnosticBundleAtLargeTextKeepsExplicitExportReachable",
+        "netbirdAtLargeTextKeepsDiagnosticsAndPagingReachable",
+        "chatComposerAtLargeTextKeepsExplicitSendReachable",
+    }
+    owner = "io.syn443.android.LargeTextViewportTest"
+    assert {(owner, name) for name in large_text} <= set(identities), "Missing exact scoped large-text viewport outcomes"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(large_text) and set(methods) == large_text, "Large-text viewport test source inventory drift"
+    minimum += len(large_text)
+    assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 DIAGNOSTIC_WINDOW_REQUIRED = {
     "policy": [("io.syn443.policy.PolicyTest", "signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock")],
     "identity": [
@@ -259,7 +276,25 @@ if mode=="health":
         'unexpectedConnectionFailureClosesOnlyItsSocketAndNeverStartsAnAlternative'}}
     required.add(('io.syn443.health.TlsTest','certificateFailureDoesNotTryAnotherAddressOrWeakenTrust'))
     assert required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required bounded address fallback cases missing'
+    informational = {('io.syn443.health.ChecksTest', name) for name in {
+        'informationalResponsesRequireCompleteFinal204',
+        'protocolSwitchAndNon204FinalCannotPassAfterInformational',
+        'informationalOrIncompleteFinalHeadersNeverPass',
+        'informationalHeaderByteBudgetIsSharedWithTheFinalResponse',
+        'informationalResponseCountIsBounded',
+    }}
+    informational.add(('io.syn443.health.TlsTest', 'informationalTlsHeadersBeforeFinal204Pass'))
+    assert informational <= {(c.get('classname'), c.get('name')) for c in cases}, 'Required informational HTTPS cases missing'
 if mode=="identity":
+    control_family={("io.syn443.identity.BoundedHttpTest",name) for name in {
+        "capturedAddressSelectionKeepsFirstChoiceAndLateAlternateInsideFourAttempts",
+        "capturedAddressSelectionPreservesSingleFamilyDuplicatesAndEmptyResults",
+        "capturedAddressSelectionStopsOnceFourUniqueAndEarliestAlternateAreKnown",
+        "actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects",
+        "capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies",
+        "absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket",
+    }}
+    assert control_family <= set(identities), "Required captured control-route address family outcomes missing"
     chat_recovery={("io.syn443.identity.ChatRefreshGateTest",name) for name in {'cancellationAndBusyDoNotInventAPathOrAccumulateFailureBackoff', 'healthyPollingAndManualActionsHaveIndependentBoundedIntervals', 'authorityFailureNeedsAnExplicitRetryAndANewAccountStartsFresh', 'serverThrottlingCannotBeBypassedByTheRetryButton', 'repeatedOfflineFailuresBackOffWithoutPollingOrDroppingTheTail', 'concurrentRefreshRequestsAdmitExactlyOneOwnedAttempt', 'staleCompletionsAndInvalidClocksCannotReleaseANewerWorker'}}
     chat_recovery.add(("io.syn443.identity.AuthProtocolTest","disabledChatSelfIsUnavailableWithoutBorrowingAnotherEndpointOrSession"))
     assert chat_recovery <= {(c.get("classname"),c.get("name")) for c in cases}, "Required bounded chat recovery outcomes missing"
@@ -1386,3 +1421,15 @@ if mode == "emulator":
     )}
     route_history.add(("io.syn443.android.VpnPrimaryActionTest", "diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical"))
     assert route_history <= set(identities), "Missing bounded historical route failure evidence"
+
+if mode == "emulator":
+    chat_operation_required = {
+        "cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete",
+        "immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy",
+        "disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope",
+    }
+    chat_operation_class = "io.syn443.android.ChatOperationOwnerTest"
+    assert {(chat_operation_class, method) for method in chat_operation_required} <= set(identities), "Missing owned chat operation completion outcomes"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/ChatOperationOwnerTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(chat_operation_required) and set(methods) == chat_operation_required, "Chat operation ownership source inventory drift"

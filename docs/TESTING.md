@@ -8,6 +8,14 @@ the manifest for the checked-out revision and workflow run. AndroidJUnitRunner
 executes the complete suite. Its per-test start, finish, result and final count
 are verified before the existing mandatory named and system scenarios run.
 
+The scoped [large-text viewport contract](ANDROID_UI.md) adds seven exact named
+`LargeTextViewportTest` outcomes on every API29/35/37 runner. The initial per-API
+floor becomes 531; the existing additional 15 structured-journal outcomes still make
+the final effective floor 546. All previous required cases and coverage stay intact.
+These synthetic presentation checks use a constrained 320 dp viewport and local
+font scale 1-to-2 without changing device settings or invoking product I/O. They
+do not replace seven-Activity startup, physical geometry or full contrast acceptance.
+
 The dual-stack VPN lifecycle case checks both default routes in Android's
 active VPN and uses ordinary app sockets with numeric destinations. Its HTTP
 proxy counts IPv4 and IPv6 requests separately from the engine's health checks.
