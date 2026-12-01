@@ -1,5 +1,8 @@
 # Private resident assigned-route attachment
 
+The subsequent [foreground screen stage](assigned-route-foreground-ui.md) uses
+this resident attachment and tracks its own source/hosted acceptance separately.
+
 This source stage supplies the existing foreground request from the resident
 LoginController. It is not a screen, Provider method, background receiver or
 remote command admission. LOG-07 remains partial. The next UI stage must prove

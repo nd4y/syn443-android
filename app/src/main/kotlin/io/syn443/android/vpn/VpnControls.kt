@@ -298,6 +298,9 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
                                 }
                         }
                     }
+                    io.syn443.android.support.AssignedRouteDiagnosticPanel(lifecycle) { method, owner, revision ->
+                        io.syn443.android.support.assignedRouteDiagnosticCall(context, method, owner, revision)
+                    }
                 }
             }
             Button(onClick = {

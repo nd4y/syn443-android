@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.syn443.android.support.DiagnosticWindowSendFence
 import io.syn443.identity.SupportRouteDiagnosticOutcome
+import io.syn443.identity.SupportRouteDiagnosticCheck
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -24,7 +25,10 @@ internal class AssignedRouteResidentOwner(
     class Prepared(val request: AssignedRouteDiagnosticRequest, val current: () -> Boolean,
                    val authorize: () -> Unit)
     class View(val phase: AssignedRouteDiagnosticRequest.Phase,
-               val outcome: SupportRouteDiagnosticOutcome? = null, val checks: Int = 0) {
+               val outcome: SupportRouteDiagnosticOutcome? = null, val checks: Int = 0, val remainingMs: Long = 0,
+               observations: List<SupportRouteDiagnosticCheck> = emptyList()) {
+        private val owned = observations.toList()
+        fun observations(): List<SupportRouteDiagnosticCheck> = owned.toList()
         override fun toString() = "AssignedRouteResidentView([redacted])"
     }
     private val closed = AtomicBoolean()
@@ -103,13 +107,17 @@ internal class AssignedRouteResidentOwner(
         choice.set(prepared.request.choice())
         val value = prepared.request.preview()
         preview.set(value)
-        state.set(View(phase, value?.outcome, value?.checkCount ?: 0))
+        state.set(View(phase, value?.outcome, value?.checkCount ?: 0, observations = value?.observations().orEmpty()))
         requireLive()
     }
     fun view(): View {
         if (!live()) close()
-        return state.get()
+        val value = state.get()
+        val remaining = binding.get()?.request?.remainingMillis() ?: 0L
+        if (!live()) { close(); return state.get() }
+        return View(value.phase, value.outcome, value.checks, remaining, value.observations())
     }
+    fun working(): Boolean = busy.get()
     fun runChoice(): AssignedRouteDiagnosticRequest.RunChoice? = if (live()) choice.get() else null
     fun sendChoice(): AssignedRouteDiagnosticRequest.Preview? = if (live()) preview.get() else null
 

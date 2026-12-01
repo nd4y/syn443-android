@@ -1,5 +1,11 @@
 # Testing and release gates
 
+The [assigned-route foreground screen](assigned-route-foreground-ui.md) adds nine
+Compose/UI and four controller-bridge Android roots, mandatory by exact identity,
+plus three Python evidence regressions. The preview-to-actual-send test compares
+every ordinal field and exact retry bytes. Hosted compile and execution are
+pending; this source stage does not prove the real engine/server joined path.
+
 The [private resident assigned-route attachment](assigned-route-resident-owner.md)
 adds eight resident and two real isolated LoginController Android roots, plus
 three Python gate regressions. Exact-head hosted compile/execution is pending;
