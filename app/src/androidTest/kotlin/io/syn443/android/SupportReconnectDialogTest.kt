@@ -1,12 +1,13 @@
 package io.syn443.android
 
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
-import androidx.test.espresso.Espresso
+import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.support.SupportReconnectDialog
 import io.syn443.android.support.SupportReconnectDisposition
 import io.syn443.android.support.SupportReconnectInteraction
@@ -115,7 +116,7 @@ class SupportReconnectDialogTest {
         assertEquals("dismissed", JSONObject(responses.single().body().toString(Charsets.UTF_8)).getString("disposition"))
         compose.runOnIdle { shown.value = second }
         compose.onNodeWithTag("support-reconnect-dialog").assertIsDisplayed()
-        Espresso.pressBack()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         assertEquals(1, responses.size)
         assertNull(second.choose(SupportReconnectDisposition.ACKNOWLEDGED))
