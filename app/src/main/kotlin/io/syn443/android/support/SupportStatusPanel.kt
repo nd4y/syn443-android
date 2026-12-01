@@ -40,7 +40,7 @@ private data class StatusReview(val state: StatusView, val remainingMs: Long = 0
             return (value as Number).toLong()
         }
 
-        private fun JSONObject.fields(vararg keys: String) = require(keySet() == keys.toSet())
+        private fun JSONObject.fields(vararg names: String) = require(keys().asSequence().toSet() == names.toSet())
 
         fun decode(value: JSONObject): StatusReview {
             require(value.number("schemaVersion") == 1L)
