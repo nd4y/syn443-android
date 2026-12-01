@@ -1,5 +1,6 @@
 from pathlib import Path
 import hashlib,json,re
+from assigned_route_contracts import verify as verify_assigned_route_contracts
 root=Path(__file__).resolve().parent.parent
 lock=json.loads((root/"contracts/lock.json").read_text())
 assert lock["version"]=="0.1.0"
@@ -114,3 +115,5 @@ receipt, terminal = result["responses"]["200"]["content"]["application/json"]["s
 assert receipt == {"$ref": "support-status.schema.json#/$defs/receipt"}
 assert terminal["properties"]["state"] == {"const": "completed"}
 print("Support status v1: Android device paths, DPoP, closed replies and byte limits verified")
+verify_assigned_route_contracts(root)
+print("Assigned route diagnostic v1: pinned schemas match Android paths, bounds and closed fields")

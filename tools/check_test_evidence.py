@@ -1,8 +1,11 @@
 from pathlib import Path
-import re,sys,xml.etree.ElementTree as ET
+import os,re,sys,xml.etree.ElementTree as ET
 root=Path(__file__).resolve().parent.parent
 mode=sys.argv[1]
-if mode=="jvm":
+if mode=="root-rotation":
+    paths=[Path(os.environ['RUNNER_TEMP'])/'syn443-root-rotation-private/result.xml']
+    minimum=1
+elif mode=="jvm":
     paths=list((root/"core/decision/build/test-results/test").glob("TEST-*.xml"))
     minimum=21
 elif mode=="emulator":
@@ -42,6 +45,13 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
+if mode == "root-rotation":
+    assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"
+    raw = ET.parse(paths[0]).getroot()
+    assert raw.tag == 'testsuite' and len(list(raw.iter('testcase'))) == 1, "Unexpected root migration report cases"
+    assert {key: raw.get(key) for key in ('tests', 'failures', 'errors', 'skipped')} == {
+        'tests': '1', 'failures': '0', 'errors': '0', 'skipped': '0'}, "Incomplete root migration report counters"
 if mode == "emulator":
     large_text = {
         "vpnPrimaryActionAtLargeTextKeepsStopReachable",
@@ -1644,3 +1654,32 @@ if mode == "emulator":
     methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
     assert len(methods) == len(set(methods)) == len(ASSIGNED_ROUTE_BRIDGE_REQUIRED) and set(methods) == ASSIGNED_ROUTE_BRIDGE_REQUIRED, "Assigned route bridge source inventory drift"
     assert {(owner, method) for method in ASSIGNED_ROUTE_BRIDGE_REQUIRED} <= set(identities), "Missing private assigned route bridge outcome"
+
+ASSIGNED_ROUTE_FOREGROUND_REQUIRED = {
+    "AssignedRouteDiagnosticRequestTest": {
+        "explicitCheckRunAndSendKeepDurableAdmissionBeforeNativeEffects",
+        "reopeningTheAttemptJournalCannotRunTheSameCommandWithANewOwner",
+        "cancelledBlockedJournalKeepsItsSlotAndConsumesNoNativeEffect",
+        "delayedNativePreparationClosesItsLateHandleWithoutReleasingSlotEarly",
+        "foregroundBinderPolicySessionNetworkBootAndClockLossDiscardPreview",
+        "fullSignedProfileOrderAndCountAreRequiredBeforeRemoteProjection",
+        "completedSubmissionOutlivesOnlyNativeLeaseAndNeverTheSignedPermit",
+        "uncertainSendRequiresTheSameFrozenPreviewAndNeverRunsAgain",
+        "cancellationDuringSendRejectsTheLateReceiptAndKeepsOtherWorkBlocked",
+        "mainThreadAndUnavailableCaptureCannotFetchOrStartAnyRuntime",
+    },
+    "AssignedRouteAttemptJournalTest": {
+        "shortenedPermitAndReopenedJournalCannotReviveTheOriginalCommand",
+        "encryptedAtomicReadbackRejectsTamperingLostKeyAndInterruptedNamespace",
+        "uncertainWriteOrRevokedReadbackKeepsTheAttemptConsumed",
+        "capacityNeverEvictsAnAttemptAndTrustedLowerTimeCannotRollBack",
+        "concurrentOwnersCommitExactlyOnceAndMainThreadCannotClaim",
+    },
+}
+if mode == "emulator":
+    for short, required in ASSIGNED_ROUTE_FOREGROUND_REQUIRED.items():
+        owner = "io.syn443.android." + short
+        path = root / "app/src/androidTest/kotlin/io/syn443/android" / (short + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(required) and set(methods) == required, "Assigned route foreground source inventory drift"
+        assert {(owner, method) for method in required} <= set(identities), "Missing private assigned route foreground outcome"
