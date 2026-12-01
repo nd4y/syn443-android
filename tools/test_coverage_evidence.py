@@ -662,6 +662,31 @@ class CoverageEvidenceTest(unittest.TestCase):
                 exec(complete, {**scope, 'identities':list(all_cases-{missing})})
         self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=524\n')
 
+    def test_large_text_gate_preserves_existing_floor_and_requires_every_scoped_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        guard, = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(child, ast.Name) and child.id == 'large_text' for child in ast.walk(node))]
+        gate = compile(ast.Module(body=[guard], type_ignores=[]), '<large-text-evidence>', 'exec')
+        owner = 'io.syn443.android.LargeTextViewportTest'
+        source = root / 'app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt'
+        methods = re.findall(r'@Test\s+fun\s+(\w+)', source.read_text(encoding='utf-8'))
+        self.assertEqual(7, len(set(methods)))
+        required = {(owner, name) for name in methods}
+        baseline = {('io.syn443.android.Existing', f'case{i}') for i in range(524)}
+
+        def check(identities):
+            scope = {'root': root, 'mode': 'emulator', 're': re, 'minimum': 524, 'identities': identities}
+            exec(gate, scope)
+            self.assertEqual(531, scope['minimum'])
+
+        check(baseline | required)
+        for missing in required:
+            with self.assertRaises(AssertionError):
+                check(baseline | (required - {missing}) | {('foreign.' + owner, missing[1])})
+        with self.assertRaises(AssertionError):
+            check((baseline - {('io.syn443.android.Existing', 'case0')}) | required)
+
     def test_packaged_proxy_chain_requires_both_android_outcomes(self):
         root = Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))

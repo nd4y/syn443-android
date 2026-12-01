@@ -49,6 +49,38 @@ VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recoverin
 VPN_REASONS = {'network_unavailable', 'network_changed', 'network_capabilities_changed', 'captive_portal',
                'dns_resolution_failed', 'tls_failed', 'transport_failed', 'transport_eof', 'required_https_ok',
                'native_start_failed', 'native_release_timeout', 'policy_gate_pending', 'health_check_timeout'}
+LARGE_TEXT_CLASS = 'io.syn443.android.LargeTextViewportTest'
+LARGE_TEXT_METHODS = {
+    'vpnPrimaryActionAtLargeTextKeepsStopReachable',
+    'adminInventoryAtLargeTextKeepsExplicitNavigationReachable',
+    'adminEditorAtLargeTextKeepsReviewedConfirmationReachable',
+    'adminComparisonAtLargeTextKeepsLocalConfirmationReachable',
+    'diagnosticBundleAtLargeTextKeepsExplicitExportReachable',
+    'netbirdAtLargeTextKeepsDiagnosticsAndPagingReachable',
+    'chatComposerAtLargeTextKeepsExplicitSendReachable',
+}
+LARGE_TEXT_STAGES = {'viewport', 'baseline', 'large', 'resize', 'action', 'dialog'}
+LARGE_TEXT_CODES = {
+    'width', 'reveal', 'layout_action', 'layout_none', 'layout_multiple', 'font_scale', 'overflow',
+    'overflow_width_bounded', 'overflow_width_unbounded',
+    'overflow_height_bounded', 'overflow_height_unbounded', 'overflow_max_lines',
+    'ellipsis', 'line_geometry', 'line_width', 'line_height', 'text_end',
+    'line_width_subpixel', 'line_width_at_least_px',
+    'text_changed', 'height', 'node', 'visible', 'enabled', 'clickable', 'bounds',
+    'target_width', 'target_height', 'horizontal', 'vertical', 'label', 'root',
+}
+
+
+def large_text_checkpoint(stack_head):
+    # Exact marker and closed vocabulary only. Do not reflect arbitrary assertion
+    # messages, numbers, semantics, labels, device IDs, paths or trailing material.
+    match = re.fullmatch(
+        r'java\.lang\.AssertionError: SYN443_LARGE_TEXT_V1 stage=([a-z_]{1,32}) code=([a-z_]{1,32})',
+        stack_head,
+    )
+    if match is not None and match[1] in LARGE_TEXT_STAGES and match[2] in LARGE_TEXT_CODES:
+        return match[1], match[2]
+    return None
 
 
 def vpn_lifecycle_snapshot(stack_head):
@@ -73,6 +105,7 @@ def parse_run(output, *, timed_out=False):
     source_lines = {}
     failure_categories = {}
     vpn_snapshots = {}
+    large_text_checkpoints = {}
     reading_stack = False
     total = None
     finished = False
@@ -103,6 +136,10 @@ def parse_run(output, *, timed_out=False):
                     snapshot = vpn_lifecycle_snapshot(value)
                     if snapshot is not None:
                         vpn_snapshots[active] = snapshot
+                if active[0] == LARGE_TEXT_CLASS and active[1] in LARGE_TEXT_METHODS:
+                    checkpoint = large_text_checkpoint(value)
+                    if checkpoint is not None:
+                        large_text_checkpoints[active] = checkpoint
             if key in ('class', 'test', 'id', 'current', 'numtests'):
                 if finished or key in fields:
                     raise ValueError('Repeated or late instrumentation field')
@@ -156,6 +193,9 @@ def parse_run(output, *, timed_out=False):
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
+            if (classname, method) in large_text_checkpoints:
+                stage, checkpoint = large_text_checkpoints[classname, method]
+                print(f'Large-text checkpoint: stage={stage}, code={checkpoint}')
     return suite
 
 

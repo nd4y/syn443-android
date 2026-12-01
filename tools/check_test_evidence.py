@@ -41,6 +41,23 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode == "emulator":
+    large_text = {
+        "vpnPrimaryActionAtLargeTextKeepsStopReachable",
+        "adminInventoryAtLargeTextKeepsExplicitNavigationReachable",
+        "adminEditorAtLargeTextKeepsReviewedConfirmationReachable",
+        "adminComparisonAtLargeTextKeepsLocalConfirmationReachable",
+        "diagnosticBundleAtLargeTextKeepsExplicitExportReachable",
+        "netbirdAtLargeTextKeepsDiagnosticsAndPagingReachable",
+        "chatComposerAtLargeTextKeepsExplicitSendReachable",
+    }
+    owner = "io.syn443.android.LargeTextViewportTest"
+    assert {(owner, name) for name in large_text} <= set(identities), "Missing exact scoped large-text viewport outcomes"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(large_text) and set(methods) == large_text, "Large-text viewport test source inventory drift"
+    minimum += len(large_text)
+    assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 DIAGNOSTIC_WINDOW_REQUIRED = {
     "policy": [("io.syn443.policy.PolicyTest", "signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock")],
     "identity": [

@@ -438,7 +438,11 @@ internal fun ChatComposer(
         } else null,
         modifier = Modifier.fillMaxWidth().testTag("chat-text"),
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         TextButton(onClick = pickMedia, enabled = !busy && fileCount < 4) { Text("Фото / видео") }
         TextButton(onClick = pickDocument, enabled = !busy && fileCount < 4) { Text("Файл") }
         Button(

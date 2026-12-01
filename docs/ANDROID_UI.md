@@ -28,3 +28,21 @@ and engine details. It starts collapsed. The synthetic route model has a separat
 collapsed developer section in debug builds. The emulator evidence gate requires both
 home layout and primary action tests on APIs 29, 35 and 37. Startup transitions,
 the complete accessibility matrix and physical UI-01/AC81 acceptance remain partial.
+
+`LargeTextViewportTest` adds seven scoped UI-01/AC81 presentation checks: the primary
+VPN action, admin inventory, reviewed editor publication, local comparison confirmation,
+diagnostic archive controls, NetBird status/paging and chat composer. Each composes the
+existing injectable product component in a real 320 dp viewport and changes only its
+local Compose font scale from 1 to 2. The test reads the actual component's text layout,
+requires the expected density and increased rendered text height, then checks reachable,
+enabled, labelled click actions with unclipped bounds and minimum 48 dp targets.
+Publication and local-apply dialogs are checked in their own window, which retains its
+platform width rather than inheriting the parent fixture's 320 dp constraint.
+
+All snapshots and callbacks are synthetic. Composition and text resizing must produce
+no action; navigation, publish, local apply, export, NetBird request and send remain
+explicit owned callbacks. No network, account, provider, persistent data or global
+display setting is used. Existing normal-size tests stay unchanged. Seven exact named
+outcomes are required on every API29/35/37 emulator, pending execution in GitHub Actions.
+This is not acceptance of all seven Activities or their startup transitions, real cutout
+geometry, the complete per-control contrast matrix or physical accessibility behavior.

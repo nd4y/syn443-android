@@ -1,13 +1,18 @@
 import copy
 from contextlib import redirect_stdout
 import io
+from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
 import json
+import re
 
 from build_manifest import APKS, apk_record
-from run_packaged_instrumentation import deadline_failure, parse_run, verify_apks
+from run_packaged_instrumentation import (
+    LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
+    deadline_failure, parse_run, verify_apks,
+)
 
 
 def event(name, position, code):
@@ -85,6 +90,53 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 if expected:
                     lines.append('Test failure category: ' + expected)
                 self.assertEqual(log.getvalue().splitlines(), lines)
+
+    def test_large_text_checkpoint_reports_only_closed_codes_for_each_known_case(self):
+        for method, code in product(LARGE_TEXT_METHODS, LARGE_TEXT_CODES):
+            with self.subTest(method=method, code=code):
+                pending = SECOND.replace('io.syn443.android.ExampleTest', LARGE_TEXT_CLASS).replace('secondCase', method)
+                failure = event('secondCase', 2, -2).replace('io.syn443.android.ExampleTest', LARGE_TEXT_CLASS).replace('secondCase', method)
+                stack = ('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: '
+                         f'SYN443_LARGE_TEXT_V1 stage=action code={code}\n'
+                         'private synthetic continuation\n')
+                log = io.StringIO()
+                with redirect_stdout(log):
+                    suite = parse_run(START + PASS + pending + stack + failure + END)
+                self.assertEqual(log.getvalue().splitlines(), [
+                    f'failure: {LARGE_TEXT_CLASS}.{method}', 'Test failure category: assertion',
+                    f'Large-text checkpoint: stage=action, code={code}',
+                ])
+                self.assertEqual(suite[1][0].get('message'), 'AndroidJUnitRunner status -2')
+
+    def test_large_text_checkpoint_rejects_foreign_context_and_unbounded_values(self):
+        known = sorted(LARGE_TEXT_METHODS)[0]
+        valid = 'java.lang.AssertionError: SYN443_LARGE_TEXT_V1 stage=large code=font_scale'
+        cases = [
+            ('io.syn443.android.ExampleTest', known, valid),
+            (LARGE_TEXT_CLASS, 'secondCase', valid),
+            (LARGE_TEXT_CLASS, known, valid.replace('stage=large', 'stage=private_stage')),
+            (LARGE_TEXT_CLASS, known, valid.replace('code=font_scale', 'code=private_code')),
+            (LARGE_TEXT_CLASS, known, valid + ' private synthetic trailing material'),
+            (LARGE_TEXT_CLASS, known, valid.replace('java.lang.AssertionError', 'java.lang.IllegalStateException')),
+            (LARGE_TEXT_CLASS, known, valid.replace('SYN443_LARGE_TEXT_V1', 'private_marker')),
+        ]
+        for classname, method, head in cases:
+            with self.subTest(classname=classname, method=method, head=head):
+                pending = SECOND.replace('io.syn443.android.ExampleTest', classname).replace('secondCase', method)
+                failure = event('secondCase', 2, -2).replace('io.syn443.android.ExampleTest', classname).replace('secondCase', method)
+                log = io.StringIO()
+                with redirect_stdout(log):
+                    parse_run(START + PASS + pending + 'INSTRUMENTATION_STATUS: stack=' + head + '\n' + failure + END)
+                self.assertNotIn('Large-text checkpoint:', log.getvalue())
+                self.assertNotIn('private', log.getvalue())
+
+    def test_large_text_diagnostic_vocabulary_matches_the_owned_instrumentation_source(self):
+        path = Path(__file__).resolve().parents[1] / 'app/src/androidTest/kotlin/io/syn443/android/LargeTextViewportTest.kt'
+        source = path.read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'@Test\s+fun\s+(\w+)', source)), LARGE_TEXT_METHODS)
+        for name, expected in (('ProbeStage', LARGE_TEXT_STAGES), ('ProbeCode', LARGE_TEXT_CODES)):
+            body = re.search(r'private enum class ' + name + r'\s*\{([^}]+)\}', source).group(1)
+            self.assertEqual({word.lower() for word in re.findall(r'\b[A-Z][A-Z_]+\b', body)}, expected)
 
     def test_keeps_all_real_statuses(self):
         for code, expected in [(0, None), (-1, 'error'), (-2, 'failure'), (-3, 'skipped'), (-4, 'skipped')]:
