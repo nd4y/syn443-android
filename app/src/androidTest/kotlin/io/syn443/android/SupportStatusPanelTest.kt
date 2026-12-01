@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -9,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
-import androidx.test.espresso.Espresso.pressBack
+import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.support.DiagnosticWindowScreenOwner
 import io.syn443.android.support.SupportStatusPanel
 import org.json.JSONObject
@@ -167,7 +168,7 @@ class SupportStatusPanelTest {
         }
         compose.onNodeWithTag("support-reconnect-start").performClick()
         compose.onNodeWithTag("support-reconnect-dialog").assertExists()
-        pressBack()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         compose.onNodeWithTag("support-reconnect-start").assertIsEnabled()
         compose.waitUntil(5_000) { calls.lastOrNull() == "support-reconnect-cancel" }

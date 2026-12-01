@@ -46,6 +46,10 @@ SUPPORT_STATUS_ENROLLED_REQUIRED = (
     "io.syn443.android.EnrolledVpn", "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt")
 if mode == "emulator":
     assert SUPPORT_STATUS_ENROLLED_REQUIRED in identities, "Missing real enrolled foreground status round trip"
+SUPPORT_RECONNECT_ENROLLED_REQUIRED = (
+    "io.syn443.android.EnrolledVpn", "enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff")
+if mode == "emulator":
+    assert SUPPORT_RECONNECT_ENROLLED_REQUIRED in identities, "Missing real enrolled informational reconnect round trip"
 if mode=="policy":
     assert ("io.syn443.policy.SupportStatusGoInteropTest",
             "verifiesExactGoIssuedPermitAndRejectsOtherDomainAndExpiredWindow") in identities, \
