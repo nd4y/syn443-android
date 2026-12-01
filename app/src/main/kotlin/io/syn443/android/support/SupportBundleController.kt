@@ -176,11 +176,11 @@ class SupportBundleController private constructor(
             cleanup(dir, identity)
             if (!admitted(job)) return
             // Only this worker invokes the compiled passive source provider.
-            val result = DiagnosticArchive.create(capture())
-            val bytes = result.bytes
+            val (bytes, manifest) = DiagnosticArchive.create(capture()).use {
+                it.bytes to it.manifestBytes.toString(Charsets.UTF_8)
+            }
             archive = bytes
             require(bytes.size in 1..MAX_ARCHIVE)
-            val manifest = result.manifest.toString()
             require(manifest.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST)
             // Metadata, including its envelope, must fit the provider contract.
             require(manifest.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST - 512)

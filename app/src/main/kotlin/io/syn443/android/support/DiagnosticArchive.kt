@@ -35,7 +35,22 @@ object DiagnosticArchive {
     data class Component(val name: Name, val bytes: ByteArray?, val state: State, val reason: Reason) {
         override fun toString() = "DiagnosticComponent([redacted])"
     }
-    data class Result(val bytes: ByteArray, val manifest: JSONObject) {
+    /** Owned emitted bytes. Every read is a copy; close revokes later reads and clears this owner's storage. */
+    class Result internal constructor(bytes: ByteArray, manifestBytes: ByteArray) : AutoCloseable {
+        private val archive = bytes.copyOf()
+        private val emittedManifest = manifestBytes.copyOf()
+        private var closed = false
+        val bytes: ByteArray
+            @Synchronized get() { check(!closed); return archive.copyOf() }
+        val manifestBytes: ByteArray
+            @Synchronized get() { check(!closed); return emittedManifest.copyOf() }
+        val manifest: JSONObject
+            @Synchronized get() { check(!closed); return JSONObject(emittedManifest.toString(Charsets.UTF_8)) }
+        @Synchronized override fun close() {
+            closed = true
+            archive.fill(0)
+            emittedManifest.fill(0)
+        }
         override fun toString() = "DiagnosticArchiveResult([redacted])"
     }
 
@@ -97,7 +112,7 @@ object DiagnosticArchive {
             }
         } catch (_: Exception) { throw IllegalArgumentException("archive_unavailable") }
         require(output.size() <= MAX_ARCHIVE) { "archive_unavailable" }
-        return Result(output.toByteArray(), manifest)
+        return Result(output.toByteArray(), manifestBytes)
     }
 
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)

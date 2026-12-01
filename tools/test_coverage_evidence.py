@@ -973,3 +973,42 @@ class CoverageEvidenceTest(unittest.TestCase):
                         exec(compiled, scope.copy())
                 path.write_text(original, encoding='utf-8')
         self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=524\n')
+
+    def test_archive_permit_preview_roots_require_exact_source_and_each_actual_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_PREVIEW_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(t, ast.Name) and t.id == name for t in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(t, ast.Name) and t.id == name for t in ast.walk(node.test))]
+        required = ast.literal_eval(declaration.value)
+        # Coverage is independently enforced by the ordinary policy gate.
+        admission = ast.If(test=block.test, body=block.body[:-1], orelse=[])
+        gate = compile(ast.fix_missing_locations(ast.Module(body=[declaration, admission], type_ignores=[])), '<archive-preview>', 'exec')
+        for mode, (owner, source, names) in required.items():
+            self.assertEqual(5, len(names))
+            original = (root / source).read_text(encoding='utf-8')
+            methods = re.findall(r'@Test\s+fun\s+(\w+)', original)
+            self.assertEqual(set(names), set(methods))
+            self.assertEqual(len(names), len(methods))
+            expected = {(owner, method) for method in names}
+            scope = {'mode': mode, 'root': root, 're': re, 'identities': list(expected)}
+            exec(gate, scope)
+            for missing in expected:
+                for replacement in (None, ('foreign.' + owner, missing[1]), (owner, 'unrelatedSyntheticCase')):
+                    outcomes = expected - {missing}
+                    if replacement is not None:
+                        outcomes.add(replacement)
+                    with self.assertRaises(AssertionError):
+                        exec(gate, {**scope, 'identities': list(outcomes)})
+            with tempfile.TemporaryDirectory() as directory:
+                fixture = Path(directory)
+                target = fixture / source
+                target.parent.mkdir(parents=True)
+                for changed in (original.replace(names[0], 'renamedArchiveCase'),
+                                re.sub(r'@Test\s+(?=fun\s+' + re.escape(names[0]) + r'\b)', '', original, count=1),
+                                original + '\n@Test fun ' + names[0] + '() {}\n'):
+                    target.write_text(changed, encoding='utf-8')
+                    with self.assertRaises(AssertionError):
+                        exec(gate, {**scope, 'root': fixture})
