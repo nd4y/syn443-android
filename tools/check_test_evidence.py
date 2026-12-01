@@ -1528,6 +1528,20 @@ ARCHIVE_UPLOAD_WIRE_REQUIRED = (
         "receiptUsesTrustedUpperWithoutReplacingOriginalExpiry",
     ),
 )
+ARCHIVE_TRANSPORT_REQUIRED = (
+    "archiveOfferUsesExactEmptyPostAndOnlyExposesCurrentPermit",
+    "archiveNoOfferAndWrongPurposeNeverProduceReview",
+    "archiveUploadSignsTheFullFrameAcrossTheNonceRetryAndCorrelatesReceipt",
+    "archiveSessionOwnerAndPermitCutoffFenceEveryDispatchAndReadback",
+    "archiveRequestLimitsAreReservedForExactDevicePaths",
+)
+if mode == "identity":
+    archive_owner = "io.syn443.identity.SupportArchiveTransportTest"
+    archive_source = root / "core/identity/src/test/kotlin/io/syn443/identity/SupportArchiveTransportTest.kt"
+    assert {(archive_owner, name) for name in ARCHIVE_TRANSPORT_REQUIRED} <= set(identities), "Missing archive transport outcomes"
+    roots = re.findall(r"@Test\s+fun\s+(\w+)", archive_source.read_text(encoding="utf-8"))
+    assert len(roots) == len(ARCHIVE_TRANSPORT_REQUIRED) and set(roots) == set(ARCHIVE_TRANSPORT_REQUIRED), "Archive transport source inventory drift"
+
 if mode == "identity":
     owner, source, expected = ARCHIVE_UPLOAD_WIRE_REQUIRED
     assert {(owner, name) for name in expected} <= set(identities), "Missing exact archive upload-wire outcomes"

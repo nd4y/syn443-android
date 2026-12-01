@@ -68,7 +68,15 @@ class BoundedHttp:AutoCloseable {
             require(uri.rawQuery==null && method=="POST" && route!=null && body!=null &&
                 body.size in 1..DiagnosticCounterDelivery.MAX_BYTES)
         }
-        val requestLimit=if(route!=null && method=="POST")DeviceSubscription.resultLimit(uri.path) ?: 360_448 else 360_448
+        val archiveLimit = SupportArchiveDelivery.requireRequest(method, uri, body)
+        if (archiveLimit != null) {
+            val types = headers.filterKeys { it.equals("Content-Type", ignoreCase = true) }.values
+            val replyLimit = if (uri.path == SupportArchiveDelivery.OFFER_PATH) SupportArchiveDelivery.MAX_OFFER_BYTES
+                else SupportArchiveUploadWire.MAX_RECEIPT_BYTES
+            require(route != null && types.singleOrNull() == SupportArchiveDelivery.mediaType(uri.path) && maxBody <= replyLimit)
+            require(headers.keys.none { it.equals("Origin", ignoreCase = true) || it.equals("Content-Encoding", ignoreCase = true) })
+        }
+        val requestLimit=archiveLimit ?: if(route!=null && method=="POST")DeviceSubscription.resultLimit(uri.path) ?: 360_448 else 360_448
         require(maxRequestBody in 1..requestLimit)
         require((method=="GET" && body==null) || (method=="POST" && body!=null && body.size<=maxRequestBody))
         return exchangeUri(method,uri,headers,body,scope,timeoutMs,maxBody,factory,route,false,connect)

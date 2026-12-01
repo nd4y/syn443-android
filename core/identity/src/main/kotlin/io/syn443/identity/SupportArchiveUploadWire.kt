@@ -1,6 +1,7 @@
 package io.syn443.identity
 
 import io.syn443.policy.Canonical
+import io.syn443.policy.VerifiedSupportArchivePermit
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -19,6 +20,7 @@ class SupportArchiveUploadWire private constructor(
     body: ByteArray,
     private val commandId: String,
     private val requestHash: String,
+    private val permitHash: String,
     private val issuedAtMs: Long,
     private val expiresAtMs: Long,
 ) : AutoCloseable {
@@ -32,6 +34,17 @@ class SupportArchiveUploadWire private constructor(
     val uploadHash: String get() = synchronized(lifetime) { checkOpen(); digest }
 
     private fun checkOpen() = check(!closed) { "support_archive_upload_closed" }
+
+    internal fun matches(permit: VerifiedSupportArchivePermit): Boolean = synchronized(lifetime) {
+        !closed && commandId == permit.commandId && requestHash == permit.requestHash && permitHash == permit.permitHash &&
+            issuedAtMs == permit.issuedAtMs && expiresAtMs == permit.expiresAtMs
+    }
+
+    /** The enrolled transport owns and clears this temporary copy. The frame remains revocable. */
+    internal fun transportBody(permit: VerifiedSupportArchivePermit): ByteArray = synchronized(lifetime) {
+        require(matches(permit))
+        requireNotNull(wire).copyOf()
+    }
 
     /**
      * The sink is caller-owned, bounded and synchronous; it must not retain or mutate its input.
@@ -149,12 +162,12 @@ class SupportArchiveUploadWire private constructor(
                 require(integer(value, "schemaVersion") == 1L && text(value, "action") == ACTION && text(value, "decision") == "approved")
                 val id = text(value, "commandId").also { require(identifier.matches(it)) }
                 val request = text(value, "requestHash").also { require(identifier.matches(it)) }
-                require(identifier.matches(text(value, "permitHash")))
+                val permit = text(value, "permitHash").also { require(identifier.matches(it)) }
                 require(integer(value, "archiveBytes") == z)
                 val manifestHash = text(value, "manifestSha256").also { require(hexDigest.matches(it)) }
                 val zipHash = text(value, "zipSha256").also { require(hexDigest.matches(it)) }
                 require(manifestHash == hashHex(raw, endConfirmation, m.toInt()) && zipHash == hashHex(raw, endManifest, z.toInt()))
-                return SupportArchiveUploadWire(raw, id, request, issuedAtMs, expiresAtMs).also { retained = true }
+                return SupportArchiveUploadWire(raw, id, request, permit, issuedAtMs, expiresAtMs).also { retained = true }
             } catch (_: Exception) {
                 throw IllegalArgumentException("support_archive_upload_invalid")
             } finally {
