@@ -85,6 +85,22 @@ class CaptivePortalSettingsTest(unittest.TestCase):
         self.assertIn('SystemClock.elapsedRealtime() + 5_000', source)
         self.assertIn('restoreDeadline = SystemClock.elapsedRealtime() + 40_000', source)
         self.assertNotIn('Future.get(', source)
+        # A framework RemoteViews title reports android, while its host must be
+        # SystemUI. Never broaden title matching to a foreign app/window.
+        self.assertIn('clickOwnedText(systemNotification = true)', source)
+        self.assertIn('node.packageName?.toString() in setOf("android", "com.android.systemui")', source)
+        self.assertIn('it.startsWith("Sign in to")', source)
+        self.assertIn('if (root.packageName?.toString() != "com.android.systemui") return false', source)
+        self.assertLess(source.index('if (root.packageName?.toString()'), source.index('visit(root, 0)'))
+        self.assertIn('if (!node.isVisibleToUser || (requireClickable && !node.isClickable)) return false', source)
+        self.assertIn('attempt(node, systemNotification)', source)
+        self.assertIn('attempt(current, true)', source)
+        self.assertIn('if (stage.ordinal > notificationStage.ordinal)', source)
+        for stage in ('NOTIFICATION_SHADE', 'NOTIFICATION_TITLE', 'NOTIFICATION_CLICKABLE'):
+            self.assertIn('notificationCheckpoint(CaptivePortalStage.' + stage + ')', source)
+        self.assertIn('++visited > 256 || depth > 16', source)
+        self.assertIn('repeat(6)', source)
+        self.assertIn('finally { root.recycle() }', source)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

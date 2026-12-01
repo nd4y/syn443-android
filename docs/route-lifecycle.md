@@ -337,6 +337,30 @@ checkpoint, so teardown cannot hide a constructor failure. The actual lifecycle,
 capability, system sign-in, validation, VPN/TUN and restoration assertions remain
 unchanged. A successful hosted rerun is still required.
 
+The subsequent exact `0c386670` API35 job
+[142983828643](https://github.com/nd4y/syn443-android/actions/runs/46735426997/job/142983828643)
+passed the real CAPTIVE observation, waiting/quiet invariants and reached the
+notification stage, then failed the notification-click wait at
+`VpnLifecycleTest.kt:537`. It did not reach portal page/login or post-login
+validation/TUN acceptance. Android15 system notification content uses the
+originating `android` RemoteViews context, while the shade belongs to SystemUI:
+[Notification.java:5808](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/app/Notification.java#5808),
+[RemoteViews.java:918](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/widget/RemoteViews.java#918),
+and [View.java:11378](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/view/View.java#11378).
+The former title-node predicate accepted only `com.android.systemui`.
+
+The fixture now requires the active root to belong to SystemUI, then accepts
+only framework/SystemUI title nodes with the same fixed sign-in prefix. Foreign
+app titles and foreign active windows are still ineligible. Bounded parent
+traversal reaches a visible clickable ancestor; the synthetic login click keeps
+its previous behavior. Three additional enum-only checkpoints distinguish an
+observed shade root, matching official title and clickable element, retaining
+the furthest observation across polls. No text, package dump, tree or screenshot
+is published. The actual failed run retained no accessibility tree, so another
+notification absence/obstruction is not excluded. Exact hosted completion is
+still required; all CAPTIVE/login/VALIDATED/TUN, Stop and restoration assertions
+remain unchanged, and production source/permissions are untouched.
+
 Every original override value (including absence) is restored in the test.
 A private host backup restores them again on timeout/outer cleanup, first
 retiring only the guarded synthetic app/test processes so no late writer can

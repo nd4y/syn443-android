@@ -32,7 +32,8 @@ annotation class Api35CaptivePortalAcceptance
 
 internal enum class CaptivePortalStage {
     SETUP, CONNECT, INITIAL_PAYLOAD, SETTINGS_SNAPSHOT, REQUEST_NETWORK, INITIAL_WIFI,
-    INSTALL_OVERRIDE, WIFI_LOSS, CAPTIVE, WAIT_STATE, QUIET, NOTIFICATION, PAGE, LOGIN,
+    INSTALL_OVERRIDE, WIFI_LOSS, CAPTIVE, WAIT_STATE, QUIET, NOTIFICATION,
+    NOTIFICATION_SHADE, NOTIFICATION_TITLE, NOTIFICATION_CLICKABLE, PAGE, LOGIN,
     VALIDATION, VPN_RECOVERY, PAYLOAD, STOP, STOP_HINT, RESTORE_SETTINGS, RESTORE_WIFI, TEARDOWN,
 }
 
@@ -285,24 +286,41 @@ internal class Api35CaptivePortalFixture(
     }
     fun reevaluate(network: Network) = cm.reportNetworkConnectivity(network, false)
 
-    fun clickSignInNotification(): Boolean = clickOwnedText { node ->
-        node.packageName?.toString() == "com.android.systemui" &&
+    private var notificationStage = CaptivePortalStage.NOTIFICATION
+    private fun notificationCheckpoint(stage: CaptivePortalStage) {
+        // Retain the furthest closed observation across polls; no node text,
+        // package values, tree contents or notification data leave this test.
+        if (stage.ordinal > notificationStage.ordinal) {
+            notificationStage = stage
+            captivePortalCheckpoint(stage)
+        }
+    }
+
+    fun clickSignInNotification(): Boolean = clickOwnedText(systemNotification = true) { node ->
+        // Android15's system notification RemoteViews retain the originating
+        // android package. The hosting window, checked separately below, must
+        // still be SystemUI; an arbitrary app's sign-in title is not eligible.
+        node.packageName?.toString() in setOf("android", "com.android.systemui") &&
             node.text?.toString()?.let { it.startsWith("Sign in to") } == true
     }.also { if (it) shadeOpened = false }
 
     /** Only the system sign-in notification or our synthetic form is actionable. */
     fun clickLogin(): Boolean = clickOwnedText { it.text?.toString() == LOGIN }
-    private fun clickOwnedText(matches: (AccessibilityNodeInfo) -> Boolean): Boolean {
+    private fun clickOwnedText(systemNotification: Boolean = false, matches: (AccessibilityNodeInfo) -> Boolean): Boolean {
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
         var visited = 0
+        fun attempt(node: AccessibilityNodeInfo, requireClickable: Boolean): Boolean {
+            if (!node.isVisibleToUser || (requireClickable && !node.isClickable)) return false
+            if (systemNotification) notificationCheckpoint(CaptivePortalStage.NOTIFICATION_CLICKABLE)
+            return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
         fun click(node: AccessibilityNodeInfo): Boolean {
-            if (node.isVisibleToUser && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            if (attempt(node, systemNotification)) return true
             var parent = node.parent
             repeat(6) {
                 val current = parent ?: return false
                 val next = current.parent
-                val clicked = current.isVisibleToUser && current.isClickable &&
-                    current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val clicked = attempt(current, true)
                 current.recycle()
                 if (clicked) { next?.recycle(); return true }
                 parent = next
@@ -312,14 +330,23 @@ internal class Api35CaptivePortalFixture(
         }
         fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
             if (++visited > 256 || depth > 16) return false
-            if (matches(node) && click(node)) return true
+            if (matches(node)) {
+                if (systemNotification) notificationCheckpoint(CaptivePortalStage.NOTIFICATION_TITLE)
+                if (click(node)) return true
+            }
             for (index in 0 until minOf(node.childCount, 64)) {
                 val child = node.getChild(index) ?: continue
                 try { if (visit(child, depth + 1)) return true } finally { child.recycle() }
             }
             return false
         }
-        return try { visit(root, 0) } finally { root.recycle() }
+        return try {
+            if (systemNotification) {
+                if (root.packageName?.toString() != "com.android.systemui") return false
+                notificationCheckpoint(CaptivePortalStage.NOTIFICATION_SHADE)
+            }
+            visit(root, 0)
+        } finally { root.recycle() }
     }
 
     private fun url(path: String) = "http://localhost:${listener.localPort}$path"

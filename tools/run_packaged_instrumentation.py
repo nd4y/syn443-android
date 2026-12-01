@@ -49,7 +49,8 @@ def interruption(reporter_line, completed, total, active, portal_stage=None):
 
 PORTAL_STAGES = {
     'setup', 'connect', 'initial_payload', 'settings_snapshot', 'request_network', 'initial_wifi',
-    'install_override', 'wifi_loss', 'captive', 'wait_state', 'quiet', 'notification', 'page', 'login',
+    'install_override', 'wifi_loss', 'captive', 'wait_state', 'quiet', 'notification',
+    'notification_shade', 'notification_title', 'notification_clickable', 'page', 'login',
     'validation', 'vpn_recovery', 'payload', 'stop', 'stop_hint', 'restore_settings', 'restore_wifi', 'teardown',
 }
 
