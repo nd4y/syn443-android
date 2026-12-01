@@ -5,6 +5,7 @@ import io.syn443.policy.Policy
 import io.syn443.policy.Verified
 import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
+import io.syn443.policy.VerifiedSupportReconnectPermit
 import io.syn443.policy.VerifiedSupportStatusPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -218,10 +219,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
-        supportStatusDispatch: (() -> Unit)? = null):Delivered {
+        foregroundSupportDispatch: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
-        check(SupportStatusDelivery.path(path) == (supportStatusDispatch != null))
+        check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
+            (foregroundSupportDispatch != null))
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
@@ -229,6 +231,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(SupportStatusDelivery.path(path))SupportStatusDelivery.MAX_DOCUMENT_BYTES
+                else if(SupportReconnectDelivery.path(path))SupportReconnectDelivery.MAX_DOCUMENT_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
             val currentBoot = boot()
             val start = elapsed()
@@ -248,7 +251,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                         throw AuthException(AuthFailure.SESSION_EXPIRED)
                     beforeDispatch?.invoke(dispatchBoot, now)
                 }
-            } ?: supportStatusDispatch
+            } ?: foregroundSupportDispatch
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
@@ -285,7 +288,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val refreshRefusal=enrollmentRefreshUntilMs!=null && (reply.status==403 ||
                 reply.status==401 && authorizationCode!=null && authorizationCode!="use_dpop_nonce")
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
-                (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path) || path==SupportStatusDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
+                (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path) || path==SupportStatusDelivery.OFFER_PATH ||
+                    path==SupportReconnectDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
             return Delivered(reply,observed(reply,start,floor),currentNonce)
         }
         throw AuthException(AuthFailure.REAUTHENTICATE)
@@ -561,7 +565,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val body="{}".toByteArray(Charsets.US_ASCII)
         val response=try {
             apiBytes(SupportStatusDelivery.OFFER_PATH,body,current.session.accessToken,current.session.nonce,current.time,
-                scope,SupportStatusDelivery.MAX_OFFER_BYTES,supportStatusDispatch=::guard)
+                scope,SupportStatusDelivery.MAX_OFFER_BYTES,foregroundSupportDispatch=::guard)
         } finally {body.fill(0)}
         guard()
         require(response.reply.body.size<=SupportStatusDelivery.MAX_OFFER_BYTES)
@@ -593,7 +597,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val body=result.body()
         val response=try {
             apiBytes(SupportStatusDelivery.RESULT_PATH,body,current.session.accessToken,current.session.nonce,result.offer.time,
-                scope,SupportStatusDelivery.MAX_DOCUMENT_BYTES,supportStatusDispatch=::dispatch)
+                scope,SupportStatusDelivery.MAX_DOCUMENT_BYTES,foregroundSupportDispatch=::dispatch)
         } finally {body.fill(0)}
         guard()
         require(response.reply.body.size<=SupportStatusDelivery.MAX_DOCUMENT_BYTES)
@@ -607,6 +611,97 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(accepted in result.capturedAfterMs until result.offer.permit.expiresAtMs && accepted<=window.upperMs &&
             accepted-result.capturedAfterMs<=120_000 && result.capturedBeforeMs<=accepted+30_000)
         SupportStatusReceipt(result.commandId,result.requestHash,result.resultHash,accepted)
+    }
+
+    /** Explicit foreground fetch. The caller must keep the same owner at dispatch and readback. */
+    fun supportReconnectOffer(
+        current: SessionReply,
+        scope: IdentityScope,
+        dispatchFence: (Int, Long) -> Unit,
+    ): SupportReconnectOffer? = checked {
+        fun guard() = checked { supportReconnectWindow(current, current.time, dispatchFence) }
+        guard()
+        val body = "{}".toByteArray(Charsets.US_ASCII)
+        val delivered = try {
+            apiBytes(SupportReconnectDelivery.OFFER_PATH, body, current.session.accessToken, current.session.nonce,
+                current.time, scope, SupportReconnectDelivery.MAX_OFFER_BYTES, foregroundSupportDispatch = { guard() })
+        } finally {
+            body.fill(0)
+        }
+        val window = supportReconnectWindow(current, delivered.time, dispatchFence)
+        require(delivered.reply.body.size <= SupportReconnectDelivery.MAX_OFFER_BYTES)
+        if (delivered.reply.status == 204) {
+            require(delivered.reply.body.isEmpty())
+            return@checked null
+        }
+        val document = json(delivered.reply)
+        require(document.keys == setOf("command", "permit"))
+        val command = Canonical.encode(document.getValue("command").jsonObject)
+        val raw = document.getValue("permit").let { require(it is JsonPrimitive && it.isString); it.content }
+        val permit = VerifiedSupportReconnectPermit.verify(raw, command, bootstrap.roots, current.session.deviceId,
+            current.keyThumbprint, window.lowerMs, window.upperMs)
+        val latest = supportReconnectWindow(current, delivered.time, dispatchFence)
+        require(permit.current(latest.lowerMs, latest.upperMs))
+        SupportReconnectOffer(permit, delivered.time, current)
+    }
+
+    /** Live, exact foreground submission only. A completed request cannot extend the permit. */
+    fun supportReconnectResult(
+        submission: SupportReconnectSubmission,
+        current: SessionReply,
+        scope: IdentityScope,
+        dispatchFence: (Int, Long) -> Unit,
+    ): SupportReconnectReceipt = checked {
+        val offer = submission.offer
+        val permit = offer.permit
+        fun guard(floor: TrustedTime): TimeWindow = checked {
+            require(offer.matches(current))
+            val window = supportReconnectWindow(current, floor, dispatchFence)
+            require(permit.current(window.lowerMs, window.upperMs))
+            window
+        }
+        guard(offer.time)
+        val body = submission.body()
+        val delivered = try {
+            apiBytes(SupportReconnectDelivery.RESULT_PATH, body, current.session.accessToken, current.session.nonce,
+                offer.time, scope, SupportReconnectDelivery.MAX_DOCUMENT_BYTES,
+                foregroundSupportDispatch = { guard(offer.time) })
+        } finally {
+            body.fill(0)
+        }
+        guard(delivered.time)
+        require(delivered.reply.body.size <= SupportReconnectDelivery.MAX_DOCUMENT_BYTES)
+        val receipt = json(delivered.reply)
+        require(receipt.keys == setOf("schemaVersion", "action", "commandId", "requestHash", "state",
+            "resultHash", "acceptedAtMs") &&
+            receipt["schemaVersion"] == JsonPrimitive(1) &&
+            receipt["action"] == JsonPrimitive(SupportReconnectDelivery.ACTION) &&
+            receipt["commandId"] == JsonPrimitive(permit.commandId) &&
+            receipt["requestHash"] == JsonPrimitive(permit.requestHash) &&
+            receipt["state"] == JsonPrimitive(submission.disposition.wire) &&
+            receipt["resultHash"] == JsonPrimitive(submission.resultHash))
+        val accepted = receipt.getValue("acceptedAtMs").number()
+        val window = guard(delivered.time)
+        require(accepted in permit.issuedAtMs until permit.expiresAtMs && accepted <= window.upperMs)
+        SupportReconnectReceipt(submission.disposition, accepted)
+    }
+
+    private fun supportReconnectWindow(
+        current: SessionReply,
+        floor: TrustedTime,
+        dispatchFence: (Int, Long) -> Unit,
+    ): TimeWindow {
+        bound(current)
+        val currentBoot = boot()
+        val now = elapsed()
+        if (floor.window(currentBoot, now).upperMs >= current.session.accessUntilMs)
+            throw AuthException(AuthFailure.SESSION_EXPIRED)
+        dispatchFence(currentBoot, now)
+        val checkedAt = elapsed()
+        require(boot() == currentBoot && checkedAt >= now)
+        return floor.window(currentBoot, checkedAt).also {
+            if (it.upperMs >= current.session.accessUntilMs) throw AuthException(AuthFailure.SESSION_EXPIRED)
+        }
     }
 
     private fun bound(current:SessionReply) {require(current.authority==authority && current.keyThumbprint==thumbprint)}

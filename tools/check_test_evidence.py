@@ -1441,6 +1441,22 @@ if mode == "identity":
     methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
     assert methods.count(wire_method) == 1, "Support status TLS write source root drift"
 
+    reconnect_owner = "io.syn443.identity.SupportReconnectTransportTest"
+    reconnect_roots = {
+        "reconnectOfferBindsEmptyPostAndAdmitsOnlyTheCurrentDevice",
+        "reconnectNoOfferAndMalformedSignedReplyDoNotCreateAnOffer",
+        "reconnectResultBindsExactBytesAcrossNonceRetryAndChecksReceipt",
+        "reconnectResultRejectsWrongActionDispositionHashAndAcceptanceTime",
+        "reconnectOwnerLossDuringSigningOrNonceRetryFencesFurtherWrites",
+        "reconnectSessionReplacementAndExpiryAtDispatchOrReadbackFailClosed",
+    }
+    assert {(reconnect_owner, method) for method in reconnect_roots} <= set(identities), "Missing reconnect transport outcomes"
+    reconnect_source = root / "core/identity/src/test/kotlin/io/syn443/identity/SupportReconnectTransportTest.kt"
+    found = re.findall(r"@Test\s+fun\s+(\w+)", reconnect_source.read_text(encoding="utf-8"))
+    assert len(found) == len(reconnect_roots) and set(found) == reconnect_roots, "Reconnect transport source inventory drift"
+    reconnect_wire = "supportReconnectFenceStopsBothPathsAtBothActualTlsWriteBoundaries"
+    assert ("io.syn443.identity.BoundedHttpTest", reconnect_wire) in identities and methods.count(reconnect_wire) == 1, +        "Missing reconnect TLS write fence evidence"
+
 RECONNECT_SUGGESTION_REQUIRED = {
     "policy": ("io.syn443.policy.SupportReconnectPermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportReconnectPermitTest.kt", (
         "sharedReconnectVectorBindsOriginalPurposeSubjectAndCanonicalHashes",
