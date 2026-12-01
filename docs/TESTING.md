@@ -1,5 +1,10 @@
 # Testing and release gates
 
+The [private foreground assigned-route owner](assigned-route-foreground-owner.md)
+adds ten request and five encrypted attempt-journal Android roots, required by
+exact class/method identity. Hosted compilation/execution is pending; the private
+Capture dependency does not admit a production UI or protected-session caller.
+
 The [assigned route device transport](assigned-route-device-transport.md) adds 11
 mandatory identity JVM roots and one actual TLS write-fence root. Its source-only
 freeze requires exact-head hosted execution; no UI, engine dispatch or foreground

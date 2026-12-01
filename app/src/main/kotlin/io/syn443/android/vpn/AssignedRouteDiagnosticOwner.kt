@@ -17,6 +17,8 @@ internal class AssignedRouteDiagnosticEngine(
     private val current: () -> Boolean,
     private val create: (IBinder, Long) -> IAssignedRouteCheck?,
 ) {
+    /** Ready runtime identity only; does not renew an execution authority. */
+    fun attached(): Boolean = current()
     fun current(authority: AssignedRouteDiagnosticAuthority, now: Long): Boolean =
         current() && authority.resolve(scope, now) && current()
 

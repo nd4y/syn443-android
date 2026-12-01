@@ -1644,3 +1644,32 @@ if mode == "emulator":
     methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
     assert len(methods) == len(set(methods)) == len(ASSIGNED_ROUTE_BRIDGE_REQUIRED) and set(methods) == ASSIGNED_ROUTE_BRIDGE_REQUIRED, "Assigned route bridge source inventory drift"
     assert {(owner, method) for method in ASSIGNED_ROUTE_BRIDGE_REQUIRED} <= set(identities), "Missing private assigned route bridge outcome"
+
+ASSIGNED_ROUTE_FOREGROUND_REQUIRED = {
+    "AssignedRouteDiagnosticRequestTest": {
+        "explicitCheckRunAndSendKeepDurableAdmissionBeforeNativeEffects",
+        "reopeningTheAttemptJournalCannotRunTheSameCommandWithANewOwner",
+        "cancelledBlockedJournalKeepsItsSlotAndConsumesNoNativeEffect",
+        "delayedNativePreparationClosesItsLateHandleWithoutReleasingSlotEarly",
+        "foregroundBinderPolicySessionNetworkBootAndClockLossDiscardPreview",
+        "fullSignedProfileOrderAndCountAreRequiredBeforeRemoteProjection",
+        "completedSubmissionOutlivesOnlyNativeLeaseAndNeverTheSignedPermit",
+        "uncertainSendRequiresTheSameFrozenPreviewAndNeverRunsAgain",
+        "cancellationDuringSendRejectsTheLateReceiptAndKeepsOtherWorkBlocked",
+        "mainThreadAndUnavailableCaptureCannotFetchOrStartAnyRuntime",
+    },
+    "AssignedRouteAttemptJournalTest": {
+        "shortenedPermitAndReopenedJournalCannotReviveTheOriginalCommand",
+        "encryptedAtomicReadbackRejectsTamperingLostKeyAndInterruptedNamespace",
+        "uncertainWriteOrRevokedReadbackKeepsTheAttemptConsumed",
+        "capacityNeverEvictsAnAttemptAndTrustedLowerTimeCannotRollBack",
+        "concurrentOwnersCommitExactlyOnceAndMainThreadCannotClaim",
+    },
+}
+if mode == "emulator":
+    for short, required in ASSIGNED_ROUTE_FOREGROUND_REQUIRED.items():
+        owner = "io.syn443.android." + short
+        path = root / "app/src/androidTest/kotlin/io/syn443/android" / (short + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(required) and set(methods) == required, "Assigned route foreground source inventory drift"
+        assert {(owner, method) for method in required} <= set(identities), "Missing private assigned route foreground outcome"
