@@ -49,6 +49,9 @@ assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
 if mode in ("identity", "emulator"):
     from local_trial_components import verify as verify_local_trial_components
     verify_local_trial_components(root, mode, identities)
+if mode == "emulator":
+    from local_trial_baseline_probe import verify as verify_local_trial_baseline_probe
+    verify_local_trial_baseline_probe(root, identities)
 ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
 if mode == "root-rotation":
     assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"

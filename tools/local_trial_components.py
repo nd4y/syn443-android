@@ -50,12 +50,17 @@ def verify_uninstalled(root):
         'core/identity/src/main/kotlin/io/syn443/identity/LocalTrialReservation.kt',
         'app/src/main/kotlin/io/syn443/android/vpn/LocalTrialJournal.kt',
         'app/src/main/kotlin/io/syn443/android/vpn/LocalTrialReservationStore.kt',
+        'app/src/main/kotlin/io/syn443/android/vpn/LocalTrialBaselineProbe.kt',
     }
     for prefix in ('app/src/main', 'core/identity/src/main'):
         for path in (root / prefix).rglob('*.kt'):
             if path.relative_to(root).as_posix() in allowed:
                 continue
-            assert not re.search(r'\bLocalTrial(?:Admission|Plan|Supervisor|Journal|Reservation|ReservationStore)\b', path.read_text(encoding='utf-8')), 'Standalone trial unexpectedly installed'
+            source = path.read_text(encoding='utf-8')
+            if path.relative_to(root).as_posix() == 'app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt':
+                from local_trial_baseline_probe import strip_capture
+                source = strip_capture(source)
+            assert not re.search(r'\bLocalTrial(?:Admission|Plan|Supervisor|Journal|Reservation|ReservationStore)\b', source), 'Standalone trial unexpectedly installed'
 
 
 def verify(root, mode, identities, coverage_path=None):

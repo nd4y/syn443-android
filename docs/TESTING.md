@@ -1,5 +1,10 @@
 # Testing and release gates
 
+The [private baseline probe](local-trial-baseline-probe.md) adds ten exact named
+Android outcomes and four Python gate tests. It uses the real existing private
+native request API but has no production caller or TUN takeover. Candidate
+readiness, restoration and a complete local trial remain separate open gates.
+
 The [standalone local-trial component contract](local-trial-components.md) adds
 six exact admission JVM roots, ten serial supervisor roots, five actual
 AndroidKeyStore journal roots and six actual StateStore reservation roots to the

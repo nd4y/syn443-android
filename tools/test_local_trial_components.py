@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile
+import re
 import unittest
 from local_trial_components import ROOTS, COVERAGE, verify, verify_uninstalled
 
@@ -57,7 +58,7 @@ class LocalTrialComponentsTest(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
         self.assertIn('minimum=249', source)
-        self.assertIn('minimum=524', source)
+        self.assertGreaterEqual(int(re.search(r'elif mode=="emulator":.*?minimum=(\d+)', source, re.S).group(1)), 524)
         self.assertIn('verify_local_trial_components(root, mode, identities)', source)
         self.assertIn("test_*.py", (root / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
         self.assertEqual(27, sum(map(len, ROOTS.values())))
