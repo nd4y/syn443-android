@@ -1586,3 +1586,22 @@ if mode == "emulator":
         path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
         assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
+
+ARCHIVE_FOREGROUND_REQUIRED = {
+    'offerCollectsOnlyAfterOwnChoiceAndExactPreviewConfirmsOnceWithoutRecapture',
+    'replacementBackAndOwnerDeathRevokeRetainedViewsWithoutBackgroundCapture',
+    'blockedCancelledCaptureHoldsItsSlotUntilTheActualWorkerFinally',
+    'queuedCancellationAndExecutorRejectionDoNotLoseOrPrematurelyReleaseCapacity',
+    'changedSessionRouteGenerationAndBootRejectCaptureAndLatePublication',
+    'originalSignedAndSessionDeadlinesRejectExpiryAndBackwardMonotonicClock',
+    'foreignChangedAndRepeatedPreviewCannotConfirmOrCreateAnotherArchive',
+    'failedSourcesAndLocalOnlyArchiveNeverProducePreviewAndCloseEmittedBytes',
+    'confirmationRechecksForegroundAndExposesNoZipOrConfirmationOutputSurface',
+    'mainThreadCannotStartCollectionReadBytesOrConfirmAndCloseRevokesQueuedWork',
+}
+if mode == "emulator":
+    owner = "io.syn443.android.SupportArchiveForegroundTest"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/SupportArchiveForegroundTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(ARCHIVE_FOREGROUND_REQUIRED) and set(methods) == ARCHIVE_FOREGROUND_REQUIRED, "Archive foreground source inventory drift"
+    assert {(owner, method) for method in ARCHIVE_FOREGROUND_REQUIRED} <= set(identities), "Missing private foreground archive outcome"

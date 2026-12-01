@@ -2046,8 +2046,8 @@
         "docs/support-status-foreground.md",
         "docs/implementation-status.md#managed-support-status"
       ],
-      "implementationScope": "Closed signed status permit, device and session-bound transport, a foreground-only preview, and explicit one-shot submission. Reviewed source passed the three hosted emulator APIs.",
-      "remainingScope": "Full enrollment-to-operator acceptance on a physical device and the independently authorized assigned check, archive request and reconnect workflows."
+      "implementationScope": "Closed signed status permit, device and session-bound transport, a foreground-only preview, and explicit one-shot submission. Reviewed status source passed the three hosted emulator APIs. Separate archive source adds a private foreground preparation, exact retained preview and single confirmation controller with ten pending Android outcomes; see docs/support-archive-foreground.md.",
+      "remainingScope": "Full enrollment-to-operator acceptance on a physical device and the independently authorized assigned check, archive request and reconnect workflows. Archive production admission, actual consent UI, exact guarded Send and hosted controller execution remain open."
     },
     {
       "id": "UI-01",

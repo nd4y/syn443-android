@@ -7,6 +7,39 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_archive_foreground_requires_all_exact_named_outcomes(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_FOREGROUND_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        names = ast.literal_eval(declaration.value)
+        self.assertEqual(10, len(names))
+        owner = 'io.syn443.android.SupportArchiveForegroundTest'
+        required = {(owner, method) for method in names}
+        gate = compile(ast.Module(body=[declaration, block], type_ignores=[]), '<archive-foreground>', 'exec')
+        scope = {'root': root, 'mode': 'emulator', 're': re, 'identities': required}
+        exec(gate, scope.copy())
+        for missing in required:
+            for replacement in (None, ('foreign.' + owner, missing[1]), (owner, 'unrelatedCase')):
+                outcomes = required - {missing}
+                if replacement is not None:
+                    outcomes.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'identities': outcomes})
+        source = Path('app/src/androidTest/kotlin/io/syn443/android/SupportArchiveForegroundTest.kt')
+        original = (root / source).read_text(encoding='utf-8')
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / source
+            target.parent.mkdir(parents=True)
+            for changed in (original.replace(sorted(names)[0], 'renamedCase'),
+                            original + '\n@Test fun addedCase() {}\n'):
+                target.write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'root': Path(directory)})
+
     def report(self, text):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

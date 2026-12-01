@@ -1,5 +1,10 @@
 # Testing and release gates
 
+The [private foreground archive controller](support-archive-foreground.md) adds
+ten mandatory named emulator-source outcomes for explicit capture, exact preview,
+single confirmation, owner invalidation and actual collector-slot lifetime.
+They require hosted execution. This source adds no upload, UI or provider caller.
+
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven
 Central mirror when the shared runner's Maven Central IP is rate limited.
