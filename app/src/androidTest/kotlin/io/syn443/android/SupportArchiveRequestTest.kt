@@ -34,13 +34,13 @@ import java.util.concurrent.TimeUnit
 /** Actual private owner/capture/wire/AuthProtocol, synthetic keys, passive sources,
  * physical inventory and exchange. This is not the LoginController joined fixture. */
 class SupportArchiveRequestTest {
-    private class Queue : Executor {
+    internal class Queue : Executor {
         private val tasks = java.util.ArrayDeque<Runnable>()
         @Synchronized override fun execute(command: Runnable) { check(tasks.isEmpty()); tasks.add(command) }
         @Synchronized fun size() = tasks.size
         fun runNext() { synchronized(this) { tasks.removeFirst() }.run() }
     }
-    private class Screen : IBinder by Binder() {
+    internal class Screen : IBinder by Binder() {
         @Volatile var alive = true
         private val deaths = mutableListOf<IBinder.DeathRecipient>()
         override fun isBinderAlive() = alive
@@ -49,7 +49,7 @@ class SupportArchiveRequestTest {
         fun die() { alive = false; synchronized(this) { deaths.toList() }.forEach { it.binderDied() } }
         @Synchronized fun listeners() = deaths.size
     }
-    private class Fixture : AutoCloseable {
+    internal class Fixture : AutoCloseable {
         val utc = 1_800_000_003_000L
         @Volatile var boot = 1
         @Volatile var elapsed = 1000L
@@ -127,9 +127,9 @@ class SupportArchiveRequestTest {
                 put("command", command); put("permit", compact)
             })) }).supportArchiveOffer(session, transport) { _, _ -> })
         }
-        fun request(accepted: SupportArchiveOffer? = offer(), accept: Boolean = true): Pair<SupportArchiveRequest, Screen> {
-            val screen = Screen()
-            val pipe = ParcelFileDescriptor.createPipe(); resources += pipe
+        fun request(accepted: SupportArchiveOffer? = offer(), accept: Boolean = true,
+                    screen: Screen = Screen(), pipe: Array<ParcelFileDescriptor> = ParcelFileDescriptor.createPipe()): Pair<SupportArchiveRequest, Screen> {
+            resources += pipe
             val fence = DiagnosticWindowSendFence(pipe[0])
             lateinit var request: SupportArchiveRequest
             request = SupportArchiveRequest("a".repeat(32), login, LoginPayload(bootstrap, session = session), scope,

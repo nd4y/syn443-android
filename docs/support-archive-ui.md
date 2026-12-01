@@ -1,0 +1,62 @@
+# Voluntary remote archive screen
+
+Diagnostics now contains an explicit archive request panel. Opening it does
+nothing. The user checks for a request, prepares its archive, reviews the actual
+composition and byte count, confirms that exact composition, and separately
+presses Send. Recipient and remaining lifetime are shown before confirmation.
+Only the original approved manifest supplies component names/states/sizes; no
+contents, arbitrary server text, account/device identifiers, permit or tokens are
+displayed. Local ZIP export remains independent.
+
+Offer verification remains LoginController -> AuthProtocol.supportArchiveOffer:
+the closed command/POLICY pair, current enrolled device/key, root and trusted
+time. The same captured physical route and session serve offer and upload.
+Capture is exactly SupportArchiveForeground.create ->
+SupportBundleSources.remoteArchive(context), reading passive existing state,
+overlay, exits, versions/capabilities and physical-link projection. It excludes
+checks, journal/events, ready/effective configuration and native stacks. The UI
+never starts VPN, changes network, refreshes login or obtains an identity.
+
+The same-UID provider branch executes before initializeUnlocked and uses only an
+existing LoginController. Locked, absent, expired or unregistered enrollment
+returns unavailable. It does not call get/recover or reconcile. Closed extras
+permit only the owner Binder, initial foreground read descriptor, and exact
+private preview token for confirmation/Send. Unknown extras and foreign callers
+are denied. Descriptors close on failed/locked admission.
+
+| Private provider method | Explicit effect |
+| --- | --- |
+| support-archive-start | Fetch one verified offer without collection. |
+| support-archive-status | Read local state and approved preview metadata. |
+| support-archive-prepare | Collect one bounded passive remote projection. |
+| support-archive-confirm | Confirm the exact retained Preview identity. |
+| support-archive-send | Send that one confirmation/frame. |
+| support-archive-cancel | Revoke the exact owner and transport. |
+
+SupportArchiveAccess uses one worker and one queued slot; Binder waits at most
+two seconds. Timeout/cancellation revokes publication without releasing an
+executing worker early. The original LoginController worker owns HTTP. Its early
+onOwned callback makes the pending offer cancellable before network dispatch.
+Later callbacks cannot attach to a closed/replaced window. Repeated exact confirm
+or queued Send returns current progress without another declaration, capture or
+upload. A wrong token closes the owned attempt.
+
+The resumed screen owns the sole pipe writer and Binder. Back, pause, stop,
+dispose, cancellation, deadline, session or route invalidation close it and clear
+visible consent. Local status checks detect ownership changes during preview;
+they do not fetch offers, collect or send bytes. UI deadlines only shorten and
+choices never survive recreation or foreground loss. Only a current correlated
+stored receipt shows confirmed delivery. Uncertainty never triggers automatic
+retry. Bounded session-local first-choice tombstones remain unchanged.
+
+Eleven required Android source roots cover actual owner/adapter composition and
+synthetic Compose presentation: separate actions, approved manifest/size, exact
+token, repeated choices, foreign owner/token, queued prepare after cancellation,
+late pending callback, rejection
+and descriptor closure, Back/background, expiry/session changes, old UI generation,
+changed confirmation, uncertain delivery and closed immutable decode. Existing
+eight runtime and ten capture outcomes remain required. No local Android/Kotlin/
+Go execution, network, device or enrollment was performed. Hosted compilation/
+execution, the full actual LoginController/provider/UI/HTTP joined fixture,
+server storage/operator receipt and physical end-to-end acceptance remain open.
+LOG-07 remains partial.

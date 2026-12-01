@@ -52,6 +52,7 @@ class LoginController private constructor(private val context:android.app.Applic
     companion object {
         @Volatile private var instance:LoginController?=null
         @Synchronized fun get(context:Context):LoginController = instance ?: LoginController(context.applicationContext as android.app.Application).also {instance=it}
+        internal fun existingForSupportArchive(): LoginController? = instance
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
@@ -436,6 +437,7 @@ class LoginController private constructor(private val context:android.app.Applic
 
     /** Private worker admission only; deliberately not exposed by UI or IPC. */
     internal fun startSupportArchive(id: String, owner: IBinder, input: ParcelFileDescriptor,
+                                     onOwned: (SupportArchiveRequest) -> Unit = {},
                                      result: (SupportArchiveRequest?) -> Unit): Boolean {
         var login: LoginIntent? = null
         val admitted = try {
@@ -495,6 +497,8 @@ class LoginController private constructor(private val context:android.app.Applic
                     }
                     previous?.close()
                     owned.attach()
+                    onOwned(owned)
+                    owned.requireCurrent()
                     val offer = withSupportArchiveProtocol(owned) { protocol, transport, guard ->
                         protocol.supportArchiveOffer(session, transport, guard)
                     }
