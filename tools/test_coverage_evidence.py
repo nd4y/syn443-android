@@ -14,6 +14,38 @@ class CoverageEvidenceTest(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+    def test_control_address_family_requires_exact_new_and_retained_fence_outcomes(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        candidates = [(block, index) for block in ast.walk(tree) if isinstance(block, ast.If)
+                      for index, node in enumerate(block.body) if isinstance(node, ast.Assign) and
+                      any(isinstance(target, ast.Name) and target.id == 'control_family' for target in node.targets)]
+        self.assertEqual(1, len(candidates))
+        block, index = candidates[0]
+        self.assertIsInstance(block.body[index + 1], ast.Assert)
+        code = compile(ast.Module(body=block.body[index:index + 2], type_ignores=[]), '<control-family-gate>', 'exec')
+        expected = {('io.syn443.identity.BoundedHttpTest', method) for method in (
+            'capturedAddressSelectionKeepsFirstChoiceAndLateAlternateInsideFourAttempts',
+            'capturedAddressSelectionPreservesSingleFamilyDuplicatesAndEmptyResults',
+            'capturedAddressSelectionStopsOnceFourUniqueAndEarliestAlternateAreKnown',
+            'actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects',
+            'capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies',
+            'absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket',
+        )}
+        scope = {'identities': list(expected)}
+        exec(code, scope)
+        self.assertEqual(expected, scope['control_family'])
+        methods = set(re.findall(r'@Test\s+fun\s+(\w+)',
+            (root / 'core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt').read_text(encoding='utf-8')))
+        self.assertTrue({method for _, method in expected} <= methods)
+        for missing in expected:
+            for replacement in (None, ('foreign.BoundedHttpTest', missing[1]), (missing[0], 'unrelatedSyntheticCase')):
+                identities = expected - {missing}
+                if replacement is not None:
+                    identities.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(code, {'identities': list(identities)})
+
     def test_nested_vm_names_and_exact_ninety_percent_boundary(self):
         path = self.report('<report><class name="io/syn443/Fixture$Scope">'
                            '<counter type="LINE" covered="9" missed="1"/></class></report>')
