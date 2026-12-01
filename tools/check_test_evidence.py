@@ -259,6 +259,15 @@ if mode=="health":
         'unexpectedConnectionFailureClosesOnlyItsSocketAndNeverStartsAnAlternative'}}
     required.add(('io.syn443.health.TlsTest','certificateFailureDoesNotTryAnotherAddressOrWeakenTrust'))
     assert required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required bounded address fallback cases missing'
+    informational = {('io.syn443.health.ChecksTest', name) for name in {
+        'informationalResponsesRequireCompleteFinal204',
+        'protocolSwitchAndNon204FinalCannotPassAfterInformational',
+        'informationalOrIncompleteFinalHeadersNeverPass',
+        'informationalHeaderByteBudgetIsSharedWithTheFinalResponse',
+        'informationalResponseCountIsBounded',
+    }}
+    informational.add(('io.syn443.health.TlsTest', 'informationalTlsHeadersBeforeFinal204Pass'))
+    assert informational <= {(c.get('classname'), c.get('name')) for c in cases}, 'Required informational HTTPS cases missing'
 if mode=="identity":
     control_family={("io.syn443.identity.BoundedHttpTest",name) for name in {
         "capturedAddressSelectionKeepsFirstChoiceAndLateAlternateInsideFourAttempts",
