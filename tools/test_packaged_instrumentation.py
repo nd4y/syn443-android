@@ -1,6 +1,7 @@
 import copy
 from contextlib import redirect_stdout
 import io
+from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
@@ -91,19 +92,19 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 self.assertEqual(log.getvalue().splitlines(), lines)
 
     def test_large_text_checkpoint_reports_only_closed_codes_for_each_known_case(self):
-        for method in LARGE_TEXT_METHODS:
-            with self.subTest(method=method):
+        for method, code in product(LARGE_TEXT_METHODS, LARGE_TEXT_CODES):
+            with self.subTest(method=method, code=code):
                 pending = SECOND.replace('io.syn443.android.ExampleTest', LARGE_TEXT_CLASS).replace('secondCase', method)
                 failure = event('secondCase', 2, -2).replace('io.syn443.android.ExampleTest', LARGE_TEXT_CLASS).replace('secondCase', method)
                 stack = ('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: '
-                         'SYN443_LARGE_TEXT_V1 stage=action code=target_width\n'
+                         f'SYN443_LARGE_TEXT_V1 stage=action code={code}\n'
                          'private synthetic continuation\n')
                 log = io.StringIO()
                 with redirect_stdout(log):
                     suite = parse_run(START + PASS + pending + stack + failure + END)
                 self.assertEqual(log.getvalue().splitlines(), [
                     f'failure: {LARGE_TEXT_CLASS}.{method}', 'Test failure category: assertion',
-                    'Large-text checkpoint: stage=action, code=target_width',
+                    f'Large-text checkpoint: stage=action, code={code}',
                 ])
                 self.assertEqual(suite[1][0].get('message'), 'AndroidJUnitRunner status -2')
 

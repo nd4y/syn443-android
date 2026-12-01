@@ -64,6 +64,8 @@ LARGE_TEXT_CODES = {
     'width', 'reveal', 'layout_action', 'layout_none', 'layout_multiple', 'font_scale', 'overflow',
     'overflow_width_bounded', 'overflow_width_unbounded',
     'overflow_height_bounded', 'overflow_height_unbounded', 'overflow_max_lines',
+    'ellipsis', 'line_geometry', 'line_width', 'line_height', 'text_end',
+    'line_width_subpixel', 'line_width_at_least_px',
     'text_changed', 'height', 'node', 'visible', 'enabled', 'clickable', 'bounds',
     'target_width', 'target_height', 'horizontal', 'vertical', 'label', 'root',
 }

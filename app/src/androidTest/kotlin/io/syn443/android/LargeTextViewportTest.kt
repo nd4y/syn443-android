@@ -21,6 +21,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.syn443.android.admin.*
@@ -50,6 +51,8 @@ class LargeTextViewportTest {
         WIDTH, REVEAL, LAYOUT_ACTION, LAYOUT_NONE, LAYOUT_MULTIPLE, FONT_SCALE, OVERFLOW,
         OVERFLOW_WIDTH_BOUNDED, OVERFLOW_WIDTH_UNBOUNDED,
         OVERFLOW_HEIGHT_BOUNDED, OVERFLOW_HEIGHT_UNBOUNDED, OVERFLOW_MAX_LINES,
+        ELLIPSIS, LINE_GEOMETRY, LINE_WIDTH, LINE_HEIGHT, TEXT_END,
+        LINE_WIDTH_SUBPIXEL, LINE_WIDTH_AT_LEAST_PX,
         TEXT_CHANGED, HEIGHT, NODE, VISIBLE, ENABLED, CLICKABLE, BOUNDS,
         TARGET_WIDTH, TARGET_HEIGHT, HORIZONTAL, VERTICAL, LABEL, ROOT
     }
@@ -100,7 +103,11 @@ class LargeTextViewportTest {
         }
     }
 
-    private fun textLayout(node: SemanticsNodeInteraction, expectedScale: Float, stage: ProbeStage): TextLayoutResult {
+    private fun viewportBounds() = checkpoint(ProbeStage.VIEWPORT, ProbeCode.BOUNDS) {
+        compose.onNodeWithTag(VIEWPORT).getUnclippedBoundsInRoot()
+    }
+
+    private fun textLayout(node: SemanticsNodeInteraction, expectedScale: Float, stage: ProbeStage, viewport: DpRect): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         checkpoint(stage, ProbeCode.LAYOUT_ACTION) {
             node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -109,27 +116,53 @@ class LargeTextViewportTest {
         checkpoint(stage, ProbeCode.LAYOUT_MULTIPLE) { assertEquals(1, layouts.size) }
         return layouts.single().also {
             checkpoint(stage, ProbeCode.FONT_SCALE) { assertEquals(expectedScale, it.layoutInput.density.fontScale, .001f) }
-            // Keep the strict assertion. Report only a closed first overflow
-            // axis/constraint category; do not infer clipping or tolerate it.
-            val overflow = when {
-                it.multiParagraph.didExceedMaxLines -> ProbeCode.OVERFLOW_MAX_LINES
-                it.didOverflowWidth && it.layoutInput.constraints.hasBoundedWidth -> ProbeCode.OVERFLOW_WIDTH_BOUNDED
-                it.didOverflowWidth -> ProbeCode.OVERFLOW_WIDTH_UNBOUNDED
-                it.didOverflowHeight && it.layoutInput.constraints.hasBoundedHeight -> ProbeCode.OVERFLOW_HEIGHT_BOUNDED
-                it.didOverflowHeight -> ProbeCode.OVERFLOW_HEIGHT_UNBOUNDED
-                else -> ProbeCode.OVERFLOW
+            checkpoint(stage, ProbeCode.OVERFLOW_MAX_LINES) { assertFalse(it.multiParagraph.didExceedMaxLines) }
+            checkpoint(stage, ProbeCode.OVERFLOW) { assertTrue(it.lineCount > 0) }
+            val heightCode = if (it.layoutInput.constraints.hasBoundedHeight) ProbeCode.OVERFLOW_HEIGHT_BOUNDED
+                else ProbeCode.OVERFLOW_HEIGHT_UNBOUNDED
+            checkpoint(stage, heightCode) { assertFalse(it.didOverflowHeight) }
+
+            // Compose 1.12.1 TextStringSimpleNode reconstructs semantics using
+            // prevConstraints.maxWidth but retains the narrower rendered size.
+            // Its aggregate paragraph width can therefore exceed that size.
+            // Measure line content width, not reconstructed Center/RTL offsets:
+            // actual Paragraph uses ceil(intrinsic width) when unconstrained by
+            // its parent; when parent-constrained, paragraph widths already match.
+            // No pixel tolerance: every complete line must fit the rendered size.
+            for (line in 0 until it.lineCount) {
+                checkpoint(stage, ProbeCode.ELLIPSIS) { assertFalse(it.isLineEllipsized(line)) }
+                val left = it.getLineLeft(line); val right = it.getLineRight(line)
+                val top = it.getLineTop(line); val bottom = it.getLineBottom(line)
+                checkpoint(stage, ProbeCode.LINE_GEOMETRY) {
+                    assertTrue(left.isFinite() && right.isFinite() && top.isFinite() && bottom.isFinite() && left <= right && top <= bottom)
+                }
+                val widthSpill = right - left - it.size.width.toFloat()
+                val widthCode = when {
+                    widthSpill >= 1f -> ProbeCode.LINE_WIDTH_AT_LEAST_PX
+                    widthSpill > 0f -> ProbeCode.LINE_WIDTH_SUBPIXEL
+                    else -> ProbeCode.LINE_WIDTH
+                }
+                checkpoint(stage, widthCode) { assertTrue(widthSpill <= 0f) }
+                checkpoint(stage, ProbeCode.LINE_HEIGHT) { assertTrue(top >= 0f && bottom <= it.size.height.toFloat()) }
             }
-            checkpoint(stage, overflow) { assertFalse(it.hasVisualOverflow) }
+            checkpoint(stage, ProbeCode.TEXT_END) {
+                assertEquals(it.layoutInput.text.length, it.getLineEnd(it.lineCount - 1, visibleEnd = false))
+            }
+            // Keep real node placement independent of the semantics projection.
+            checkpoint(stage, ProbeCode.VISIBLE) { node.assertIsDisplayed() }
+            val visualBox = checkpoint(stage, ProbeCode.BOUNDS) { node.getUnclippedBoundsInRoot() }
+            checkpoint(stage, ProbeCode.HORIZONTAL) { assertTrue(visualBox.left >= viewport.left && visualBox.right <= viewport.right) }
+            checkpoint(stage, ProbeCode.VERTICAL) { assertTrue(visualBox.top >= viewport.top && visualBox.bottom <= viewport.bottom) }
         }
     }
 
     /** Re-resolves nodes after recomposition/scroll, measuring product Text, not a test probe. */
     private fun growsAtLargeText(node: () -> SemanticsNodeInteraction, reveal: () -> Unit = {}) {
         checkpoint(ProbeStage.BASELINE, ProbeCode.REVEAL) { reveal() }
-        val ordinary = textLayout(node(), 1f, ProbeStage.BASELINE)
+        val ordinary = textLayout(node(), 1f, ProbeStage.BASELINE, viewportBounds())
         compose.runOnIdle { scale.value = 2f }
         checkpoint(ProbeStage.LARGE, ProbeCode.REVEAL) { reveal() }
-        val large = textLayout(node(), 2f, ProbeStage.LARGE)
+        val large = textLayout(node(), 2f, ProbeStage.LARGE, viewportBounds())
         checkpoint(ProbeStage.RESIZE, ProbeCode.TEXT_CHANGED) { assertEquals(ordinary.layoutInput.text, large.layoutInput.text) }
         checkpoint(ProbeStage.RESIZE, ProbeCode.HEIGHT) { assertTrue(large.size.height > ordinary.size.height) }
         checkpoint(ProbeStage.LARGE, ProbeCode.WIDTH) {
@@ -165,10 +198,10 @@ class LargeTextViewportTest {
         checkpoint(ProbeStage.ACTION, ProbeCode.TARGET_HEIGHT) { assertTrue(touchBounds.height >= minimumTouchPx) }
         val viewport = if (inDialog) checkpoint(ProbeStage.DIALOG, ProbeCode.ROOT) {
             compose.onNode(isRoot() and hasAnyDescendant(hasTestTag(tag)), useUnmergedTree = true).getUnclippedBoundsInRoot()
-        } else checkpoint(ProbeStage.VIEWPORT, ProbeCode.BOUNDS) { compose.onNodeWithTag(VIEWPORT).getUnclippedBoundsInRoot() }
+        } else viewportBounds()
         checkpoint(ProbeStage.ACTION, ProbeCode.HORIZONTAL) { assertTrue(bounds.left >= viewport.left - 1.dp && bounds.right <= viewport.right + 1.dp) }
         checkpoint(ProbeStage.ACTION, ProbeCode.VERTICAL) { assertTrue(bounds.top >= viewport.top - 1.dp && bounds.bottom <= viewport.bottom + 1.dp) }
-        val actualLabel = textLayout(label(tag, value), 2f, ProbeStage.ACTION).layoutInput.text.text
+        val actualLabel = textLayout(label(tag, value), 2f, ProbeStage.ACTION, viewport).layoutInput.text.text
         checkpoint(ProbeStage.ACTION, ProbeCode.LABEL) { assertEquals(value, actualLabel) }
         return node
     }
