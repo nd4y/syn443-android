@@ -2046,8 +2046,8 @@
         "docs/support-status-foreground.md",
         "docs/implementation-status.md#managed-support-status"
       ],
-      "implementationScope": "Closed signed status permit, device and session-bound transport, a foreground-only preview, and explicit one-shot submission. Reviewed status source passed the three hosted emulator APIs. Separate archive source adds a private foreground preparation, exact retained preview and single confirmation controller with ten pending Android outcomes; see docs/support-archive-foreground.md.",
-      "remainingScope": "Full enrollment-to-operator acceptance on a physical device and the independently authorized assigned check, archive request and reconnect workflows. Archive production admission, actual consent UI, exact guarded Send and hosted controller execution remain open."
+      "implementationScope": "Closed signed status permit, device and session-bound transport, a foreground-only preview, and explicit one-shot submission. Reviewed status source passed the three hosted emulator APIs. Separate archive source adds private preparation, exact retained preview, single confirmation and an enrolled LoginController owner/send bridge; ten capture and eight additional runtime Android outcomes await hosted execution. See docs/support-archive-foreground.md and docs/support-archive-runtime-owner.md.",
+      "remainingScope": "Full enrollment-to-operator acceptance on a physical device and the independently authorized assigned check, archive request and reconnect workflows. Archive consent UI/IPC, the full joined LoginController offer/capture/upload fixture, exact-source hosted execution and server/operator acceptance remain open. Archive first choices are RAM-only for the exact session, fail closed at 16 and are not global or durable replay protection."
     },
     {
       "id": "UI-01",

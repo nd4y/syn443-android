@@ -5,6 +5,8 @@ import kotlin.coroutines.resume
 
 import io.syn443.android.support.EffectiveConfig
 import io.syn443.android.support.DiagnosticWindowSendFence
+import io.syn443.android.support.SupportArchiveForeground
+import io.syn443.android.support.SupportArchiveScope
 import io.syn443.android.observability.DiagnosticWindowCounters
 import io.syn443.android.observability.LocalDiagnosticJournal
 import io.syn443.observability.EventDetail.DeviceSessionRefresh
@@ -424,6 +426,120 @@ class LoginController private constructor(private val context:android.app.Applic
     }
 
     private var supportStatus: SupportStatusForeground? = null
+    // Shared for this controller lifetime: a cancelled blocked collector cannot
+    // be bypassed by constructing a new capture controller for another offer.
+    private val archiveCaptureOwner = lazy { SupportArchiveForeground.create(context) }
+    private val archiveCapture get() = archiveCaptureOwner.value
+    private val archivePending = AtomicReference<ParcelFileDescriptor?>()
+    private val archiveRequest = AtomicReference<SupportArchiveRequest?>()
+    private val archiveFirstChoices = SupportArchiveFirstChoices()
+
+    /** Private worker admission only; deliberately not exposed by UI or IPC. */
+    internal fun startSupportArchive(id: String, owner: IBinder, input: ParcelFileDescriptor,
+                                     result: (SupportArchiveRequest?) -> Unit): Boolean {
+        var login: LoginIntent? = null
+        val admitted = try {
+            require(android.os.Looper.myLooper() != android.os.Looper.getMainLooper() &&
+                !Thread.currentThread().name.startsWith("Binder:"))
+            require(id.matches(Regex("[0-9a-f]{32}")))
+            submitIfIdle(quiet = true, onAdmission = { check(archivePending.compareAndSet(null, input)) }, admit = {
+                val current = journal.snapshot()
+                if (!diagnosticUnlocked() || !supportStatusRegistered(current) || cancelledGeneration == current.generation) false
+                else { login = current; true }
+            }) archive@{
+                if (archivePending.get() !== input) {
+                    runCatching { input.close() }; runCatching { result(null) }; return@archive
+                }
+                val captured = checkNotNull(login)
+                val foreground = DiagnosticWindowSendFence(input)
+                var request: SupportArchiveRequest? = null
+                try {
+                    require(owner.isBinderAlive && foreground.open())
+                    current(captured)
+                    val data = payload(captured)
+                    val session = checkNotNull(data.session)
+                    require(session.session.generation == captured.sessionGeneration &&
+                        session.session.deviceId == captured.deviceId && session.keyThumbprint == captured.thumbprint)
+                    val currentBoot = boot()
+                    val at = elapsed()
+                    val window = session.time.window(currentBoot, at)
+                    val until = minOf(session.session.accessUntilMs, session.session.refreshUntilMs)
+                    require(window.upperMs < until && owner.isBinderAlive && foreground.open())
+                    val intent = state().read()
+                    val scope = SupportArchiveScope(captured.generation, captured.sessionGeneration,
+                        checkNotNull(intent.vpnIntentGeneration()), intent.optLong("networkEpoch", 0), intent.getBoolean("desiredOn"),
+                        Identity.random(), currentBoot, captured.deviceId, captured.thumbprint, until)
+                    val physical = PhysicalIdentityRoute.capture(context)
+                    val loginFence = journal.captureDiagnosticFence(captured)
+                    val epoch = commandEpoch
+                    lateinit var owned: SupportArchiveRequest
+                    owned = SupportArchiveRequest(id, captured, data, scope, physical, owner, input, foreground,
+                        archiveCapture, { SupportArchiveForeground.Clock(boot(), elapsed()) }, canCurrent = { expected ->
+                            val now = state().read()
+                            val same = archiveRequest.get() === owned && commandEpoch == epoch && diagnosticUnlocked() &&
+                                cancelledGeneration != captured.generation && journal.ownsDiagnosticFence(loginFence) &&
+                                now.vpnIntentGeneration() == expected.intentGeneration && now.opt("desiredOn") == expected.desiredOn &&
+                                now.optLong("networkEpoch", 0) == expected.networkEpoch
+                            same && runCatching { physical.check() }.isSuccess
+                        }, remember = { permit -> archiveFirstChoices.remember(captured, permit) },
+                        schedule = { work -> submitIfIdle(quiet = true, admit = { archiveRequest.get() === owned }, block = work) },
+                        upload = { active, offer, frame -> withSupportArchiveProtocol(active) { protocol, transport, guard ->
+                            protocol.supportArchiveUpload(offer, frame, checkNotNull(active.data.session), transport, guard)
+                        } }, retired = { old -> archiveRequest.compareAndSet(old, null) })
+                    request = owned
+                    // Keep the read end cancellable throughout local session/route
+                    // capture. Only the nonblocking ownership transfer uses commands.
+                    val previous = synchronized(commands) {
+                        check(commandEpoch == epoch && archivePending.compareAndSet(input, null))
+                        archiveRequest.getAndSet(owned)
+                    }
+                    previous?.close()
+                    owned.attach()
+                    val offer = withSupportArchiveProtocol(owned) { protocol, transport, guard ->
+                        protocol.supportArchiveOffer(session, transport, guard)
+                    }
+                    owned.requireCurrent()
+                    owned.accept(offer)
+                    owned.requireCurrent()
+                    runCatching { result(owned) }.onFailure { owned.close() }
+                } catch (_: Exception) {
+                    archivePending.compareAndSet(input, null)
+                    request?.finishFailedAttach() ?: runCatching { foreground.close() }
+                    runCatching { result(null) }
+                }
+            }
+        } catch (_: Exception) { false }
+        if (!admitted) {
+            archivePending.compareAndSet(input, null)
+            runCatching { input.close() }
+        }
+        return admitted
+    }
+
+    private fun <T> withSupportArchiveProtocol(request: SupportArchiveRequest,
+        action: (AuthProtocol, IdentityScope, (Int, Long) -> Unit) -> T): T {
+        request.requireCurrent()
+        val physical = request.physical
+        val route = object : HttpRoute {
+            override fun resolve(host: String) = physical.resolve(host)
+            override fun bind(socket: java.net.Socket) = physical.bind(socket)
+            override fun check() { request.requireCurrent(); physical.check(); request.requireCurrent() }
+        }
+        return withProtocol(request.login, request.data.bootstrap, route, archiveSupport = true) { protocol, transport ->
+            try {
+                request.registerTransport(transport)
+                action(protocol, transport) { boot, _ -> require(boot == request.scope.boot); request.requireCurrent() }
+            } finally { request.releaseTransport(transport) }
+        }
+    }
+
+    private fun cancelArchiveOnIntentChange() {
+        val request = archiveRequest.get() ?: return
+        val value = runCatching { state().read() }.getOrNull()
+        if (value == null || value.vpnIntentGeneration() != request.scope.intentGeneration ||
+            value.opt("desiredOn") != request.scope.desiredOn || value.optLong("networkEpoch", 0) != request.scope.networkEpoch)
+            request.close()
+    }
 
     private fun supportStatusVpnIntent(): SupportStatusVpnIntent {
         val snapshot = state().read()
@@ -1735,7 +1851,7 @@ class LoginController private constructor(private val context:android.app.Applic
     internal fun cancelTechnicalTelemetry() {
         telemetryTransport.getAndSet(null)?.cancel();runtimeTransport.getAndSet(null)?.cancel()
     }
-    internal fun cancelOptionalNetworkWork() {cancelDeviceSubscription();cancelTechnicalTelemetry();cancelSupportStatusOnIntentChange()}
+    internal fun cancelOptionalNetworkWork() {cancelDeviceSubscription();cancelTechnicalTelemetry();cancelSupportStatusOnIntentChange();cancelArchiveOnIntentChange()}
     private fun purgeTechnicalTelemetryWhenIdle() {
         telemetryPurge.set(true)
         // A running/queued command already drains this flag. Do not consume the retirement slot.
@@ -2330,6 +2446,8 @@ class LoginController private constructor(private val context:android.app.Applic
 
     /** Caller serializes this with VPN Stop. No network/Keystore wait is on this path. */
     fun cancel():LoginIntent = synchronized(commands) {
+        archivePending.getAndSet(null)?.let { runCatching { it.close() } }
+        archiveRequest.getAndSet(null)?.close()
         diagnosticRequest?.let(::closeDiagnosticRequest)
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
@@ -2425,6 +2543,10 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     internal fun shutdownTest() {
         require(testExchange!=null && namespace.startsWith("test-") && io.syn443.android.BuildConfig.DEBUG)
-        check(pendingCommands.get()==0);clearOverlays();worker.shutdownNow();http.close()
+        check(pendingCommands.get()==0)
+        archivePending.getAndSet(null)?.let { runCatching { it.close() } }
+        archiveRequest.getAndSet(null)?.close()
+        if (archiveCaptureOwner.isInitialized()) archiveCaptureOwner.value.close()
+        clearOverlays();worker.shutdownNow();http.close()
     }
 }

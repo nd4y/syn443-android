@@ -2,8 +2,9 @@
 
 This source stage adds an app-private PREPARE -> PREVIEW -> CONFIRM controller
 over `VerifiedSupportArchivePermit` and the existing owned `SupportArchivePreview`.
-There is no production caller, UI, provider method, offer endpoint, dispatch,
-upload, receipt or persistence path. LOG-07 remains partial.
+The later [private runtime owner](support-archive-runtime-owner.md) supplies the
+enrolled offer/send caller and receipt path. There is still no UI, provider method
+or persistence path. LOG-07 remains partial.
 
 `offer` owns copied scalar session/login/VPN/network/boot coordinates, a private
 opaque route stamp, the original TrustedTime and signed permit, and a bounded
@@ -41,12 +42,11 @@ themselves and cannot replace the new owner. Already returned manifest copies
 belong to their caller and cannot be revoked. This claim concerns retained owned
 storage, not every transient allocation in the existing archive generator.
 
-The separately prepared upload-wire codec is compatible with the exact retained
-three-part preview contract. A future explicit Send must obtain the same confirmed
-bytes under fresh session/route/foreground/time checks, clear temporary copies,
-and recheck before dispatch. This stage neither invents an endpoint nor suppresses
-replayed command IDs globally. Future admission must retain exact offer identity
-and first choice per session and apply current server authority rules.
+The separate explicit send bridge uses the upload-wire codec with the exact
+retained three-part preview contract, checks current session/route/foreground/time
+through its owner, and clears temporary copies. Its enrolled runtime owner retains
+first choices per session. It does not establish global replay protection or
+current server authority. No UI can invoke this bridge yet.
 
 Ten mandatory `SupportArchiveForegroundTest` source roots cover explicit capture
 choice, immutable repeated preview, one confirmation, Back/Binder/replacement,

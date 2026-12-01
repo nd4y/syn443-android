@@ -1656,3 +1656,26 @@ if mode == "emulator":
     methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
     assert len(methods) == len(set(methods)) == len(ARCHIVE_FOREGROUND_REQUIRED) and set(methods) == ARCHIVE_FOREGROUND_REQUIRED, "Archive foreground source inventory drift"
     assert {(owner, method) for method in ARCHIVE_FOREGROUND_REQUIRED} <= set(identities), "Missing private foreground archive outcome"
+
+ARCHIVE_REQUEST_REQUIRED = {
+    'io.syn443.android.SupportArchiveRequestTest': {
+        'exactPreparedPreviewRequiresSeparateConfirmationAndSendThroughEnrolledProtocol',
+        'backDuringActualUploadCancelsOnlyOwnedScopeAndLateReceiptNeverBecomesStored',
+        'failureWrongReceiptAndRepeatedSendRemainUncertainWithoutRecaptureOrRetry',
+        'pendingAndPreparedOwnersRejectSessionRouteBootRollbackAndExactExpiry',
+        'lateCaptureAndQueuedSendAfterOwnerDeathCannotPublishOrBorrowReplacement',
+        'firstChoiceTombstonesSurviveEarlierPermitExpiryAndFailClosedForTheCapturedSession',
+        'mainThreadForeignPreviewNoOfferAndReplacementExposeNoArchiveOutput',
+    },
+    'io.syn443.android.LoginControllerTest': {
+        'archiveQueuedCancellationClosesForegroundDescriptorBeforeWorkerEntry',
+    },
+}
+if mode == "emulator":
+    for owner, names in ARCHIVE_REQUEST_REQUIRED.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert all(methods.count(name) == 1 for name in names), "Archive runtime source inventory drift"
+        if owner.endswith(".SupportArchiveRequestTest"):
+            assert len(methods) == len(names), "Unexpected archive runtime source root"
+        assert {(owner, name) for name in names} <= set(identities), "Missing private archive runtime outcome"
