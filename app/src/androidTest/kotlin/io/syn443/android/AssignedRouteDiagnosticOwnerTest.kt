@@ -74,7 +74,7 @@ class AssignedRouteDiagnosticOwnerTest {
         val thumb = Identity.thumbprint(key.public as ECPublicKey)
         val bootstrap = Bootstrap("fixture", "https://identity.example.invalid/realms/fixture", "syn443-android",
             "https://api.example.invalid", roots)
-        val raw = """{"outbounds":[{"type":"http","tag":"entry","server":"192.0.2.1","server_port":443}],"route":{"final":"entry"},"route_checks":[{"outbound":"entry","required":true,"profile":{"schemaVersion":2,"id":"connectivity","revision":7,"deadlineMs":12000,"leaves":[{"id":"a","check":{"method":"tcp","target":"probe.example.invalid:443"}}],"gates":[],"stages":[{"all":[{"leaf":"a"}]}]}}]}"""
+        val raw = """{"outbounds":[{"type":"http","tag":"entry","server":"192.0.2.1","server_port":443}],"route":{"final":"entry"},"route_checks":[{"outbound":"entry","required":true,"profile":{"schemaVersion":2,"id":"connectivity","revision":7,"deadlineMs":12000,"leaves":[{"id":"a","check":{"method":"tcp","target":"probe.example.invalid:443"}}],"gates":[],"stages":[{"leaf":"a"}]}}]}"""
         val time = TrustedTime(1, 1000, utc, utc + 1000)
         private val session = SessionReply(DeviceSession(Identity.random(), Identity.random(), Identity.random(), utc + 590_000,
             utc + 86_400_000, 0, Identity.random()), time, Identity.bootstrapAuthority(bootstrap), thumb)
