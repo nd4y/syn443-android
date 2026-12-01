@@ -7,6 +7,29 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_assigned_route_host_requires_every_named_emulator_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        source = root / 'tools/check_test_evidence.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        name = 'ASSIGNED_ROUTE_HOST_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        cases = ast.literal_eval(declaration.value)
+        self.assertEqual(10, len(cases))
+        owner = 'io.syn443.android.AssignedRouteHostOwnerTest'
+        ids = {(owner, name) for name in cases}
+        gate = compile(ast.Module(body=[declaration, block], type_ignores=[]), str(source), 'exec')
+
+        def check(receipts):
+            exec(gate, {'root': root, 'mode': 'emulator', 're': re, 'identities': receipts})
+
+        check(ids)
+        for missing in ids:
+            with self.assertRaises(AssertionError):
+                check(ids - {missing} | {('foreign.' + owner, missing[1])})
+
     def report(self, text):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

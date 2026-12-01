@@ -1487,3 +1487,22 @@ if mode == "identity":
     assert ("io.syn443.identity.BoundedHttpTest", wire_method) in identities, "Missing both-path actual TLS status write fences"
     methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
     assert methods.count(wire_method) == 1, "Support status TLS write source root drift"
+
+ASSIGNED_ROUTE_HOST_REQUIRED = {
+    "privateCapabilityStartsOnceAndReadsOnlyItsNativeRequest",
+    "ownerDeathBeforeAndDuringPreparationCannotStartLateNativeHandle",
+    "replayedOldOwnerDeathAndCancelCannotAffectReplacementCapability",
+    "foreignUidCannotStartReadOrCancelPrivateCapability",
+    "scopeLossBeforeStartAndAfterReadCannotPublishCurrentResult",
+    "originalBoottimeDeadlineIsBoundedAndCannotRenewOnReadback",
+    "closedProjectionRejectsForeignScopeMalformedAndExtraNativeData",
+    "nativeFailureRetiresOnlyItsHandleWithoutAnEngineRestartCallback",
+    "actualPrivateHostStubRefusesWithoutAReadyEngineAndStartsNoService",
+    "cancellationDoesNotWaitForABlockedNativeStartOrPublishItsLateResult",
+}
+if mode == "emulator":
+    owner = "io.syn443.android.AssignedRouteHostOwnerTest"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/AssignedRouteHostOwnerTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(ASSIGNED_ROUTE_HOST_REQUIRED) and set(methods) == ASSIGNED_ROUTE_HOST_REQUIRED, "Assigned route test source inventory drift"
+    assert {(owner, method) for method in ASSIGNED_ROUTE_HOST_REQUIRED} <= set(identities), "Missing assigned route owner outcome"
