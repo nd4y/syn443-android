@@ -62,6 +62,7 @@ check_selector_sessions() {
 go test -json -tags=with_gvisor,with_utls,with_quic ./... io.syn443/engine-netbird | tee "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --path-candidates
+python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --assigned-route
 python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-tests.jsonl"
 check_selector_sessions "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_check_plan_evidence.py" "$work/native-tests.jsonl"
@@ -72,6 +73,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     go test -json -race -tags=with_gvisor,with_utls,with_quic ./... io.syn443/engine-netbird | tee "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --path-candidates
+    python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --assigned-route
     python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-race-tests.jsonl"
     check_selector_sessions "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_check_plan_evidence.py" "$work/native-race-tests.jsonl"
