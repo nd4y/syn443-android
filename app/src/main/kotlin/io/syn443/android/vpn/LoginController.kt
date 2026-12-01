@@ -883,6 +883,28 @@ class LoginController private constructor(private val context:android.app.Applic
     /** Memory/public-intent reads only. Never call StateStore, Keystore or network in this block. */
     internal fun <T> assignedRead(block:(LoginIntent)->T):T=synchronized(commands) {block(journal.snapshot())}
 
+    /** Private worker seam only. No provider admission, policy fetch, refresh,
+     * key access or engine start. Journal I/O stays off main and Binder. */
+    internal fun captureAssignedRouteDiagnostic(
+        permit: io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit,
+    ): AssignedRouteDiagnosticAuthority? {
+        require(android.os.Looper.myLooper() != android.os.Looper.getMainLooper() &&
+            !Thread.currentThread().name.startsWith("Binder:") &&
+            android.os.Binder.getCallingPid() == android.os.Process.myPid())
+        return synchronized(commands) {
+            runCatching {
+                require(diagnosticUnlocked())
+                val login = journal.snapshot()
+                require(login.phase == LoginPhase.POLICY_CACHED && cancelledGeneration != login.generation)
+                val fence = journal.captureDiagnosticFence(login)
+                val epoch = commandEpoch
+                assignedRuntime.assignedRouteDiagnostic(login, permit, boot()) {
+                    commandEpoch == epoch && cancelledGeneration != login.generation && journal.ownsDiagnosticFence(fence)
+                }
+            }.getOrNull()
+        }
+    }
+
     /** Only called under the enclosing status read fence. No history file IO on Binder. */
     internal fun historicalRouteFailures(login: LoginIntent, retry: Boolean): Int? {
         val now = elapsed()

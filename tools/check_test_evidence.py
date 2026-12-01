@@ -7,7 +7,7 @@ if mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=524
+    minimum=535
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
     minimum=11
@@ -1525,3 +1525,23 @@ if mode == "policy":
     from coverage_evidence import verify_classes
     verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
         "io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit", "io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit.Companion"})
+
+ASSIGNED_ROUTE_BRIDGE_REQUIRED = {
+    'exactPermitNeedsItsOwnStartTokenAndReturnsOnlyAnOwnedCompletedProjection',
+    'foregroundAndBinderLossCannotBeReplacedByASignedPermitOrAliveProcess',
+    'cancellationDuringDelayedPreparationClosesTheLateHandleWithoutStarting',
+    'blockedStartCancellationDoesNotWaitOrPublishTheLateNativeReply',
+    'replacedSessionOrPolicyInvalidatesEvenWhenTheRawConfigurationIsIdentical',
+    'stopAndNetworkGenerationChangesDiscardResultsBeforeAndAfterReadback',
+    'stagedAssignmentCannotBorrowThePreviouslyCommittedRuntimePermission',
+    'conservativeSignedAndManagedDeadlinesRejectEqualityRollbackAndRenewal',
+    'malformedNativeProjectionRetiresOnlyItsRequestAndNeverUpdatesRouteHealth',
+    'oldClosureCannotCancelAReplacementOwnerAndMainCannotRunWorkerEffects',
+    'absentReadyServiceDoesNotBindStartOrExposeAnyProductionCommand',
+}
+if mode == "emulator":
+    owner = "io.syn443.android.AssignedRouteDiagnosticOwnerTest"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/AssignedRouteDiagnosticOwnerTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(ASSIGNED_ROUTE_BRIDGE_REQUIRED) and set(methods) == ASSIGNED_ROUTE_BRIDGE_REQUIRED, "Assigned route bridge source inventory drift"
+    assert {(owner, method) for method in ASSIGNED_ROUTE_BRIDGE_REQUIRED} <= set(identities), "Missing private assigned route bridge outcome"
