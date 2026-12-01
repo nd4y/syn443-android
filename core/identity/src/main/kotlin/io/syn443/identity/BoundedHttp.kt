@@ -104,19 +104,20 @@ class BoundedHttp:AutoCloseable {
         require(headers.size<=16 && headers.keys.map {it.lowercase()}.distinct().size==headers.size)
         require(headers.all {(k,v)->k.matches(Regex("[A-Za-z0-9-]{1,64}")) && k.lowercase() !in reserved && v.length<=16_384 && v.all {it.code in 32..126}})
         require(headers.entries.sumOf {it.key.length+it.value.length}<=24_576)
-        val safeHeaders=headers.toMap();val safeBody=body?.copyOf();val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        val safeHeaders=headers.toMap();val ownedBody=OwnedHttpBody(body);val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         var future:Future<Reply>?=null
         try {
             if(Thread.currentThread().isInterrupted)throw DeliveryException(DeliveryFailure.CANCELLED)
             scope.active()
             future=workers.submit<Reply> {
-                scope.active()
-                fun remaining():Int {scope.active();val ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());if(ms<=0)throw DeliveryException(DeliveryFailure.DEADLINE);return ms.coerceAtMost(timeoutMs).toInt()}
-                fun checkWriteAdmission() {
-                    try { scope.checkDispatch() }
-                    catch (failure: AuthException) { throw DispatchAuthFailure(failure) }
-                }
+                val safeBody=ownedBody.start()
                 try {
+                    scope.active()
+                    fun remaining():Int {scope.active();val ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());if(ms<=0)throw DeliveryException(DeliveryFailure.DEADLINE);return ms.coerceAtMost(timeoutMs).toInt()}
+                    fun checkWriteAdmission() {
+                        try { scope.checkDispatch() }
+                        catch (failure: AuthException) { throw DispatchAuthFailure(failure) }
+                    }
                     val raw=if(route==null)Socket().also {scope.attach(it);connect(it,uri,remaining())} else {
                         route.check()
                         val addresses=controlAddressCandidates(route.resolve(uri.host))
@@ -158,7 +159,10 @@ class BoundedHttp:AutoCloseable {
                     }
                     output.flush()
                     response(tls.inputStream.buffered(),maxBody,gzip) {tls.soTimeout=remaining()}.also {remaining();route?.check()}
-                } finally {scope.finish()} // Close the raw FD, without waiting for TLS close-notify.
+                } finally {
+                    try { scope.finish() } // Close the raw FD, without waiting for TLS close-notify.
+                    finally { ownedBody.finish() }
+                }
             }
             scope.bind(future)
             val left=deadline-System.nanoTime();if(left<=0)throw DeliveryException(DeliveryFailure.DEADLINE)
@@ -180,7 +184,10 @@ class BoundedHttp:AutoCloseable {
                 is java.net.SocketTimeoutException->DeliveryException(DeliveryFailure.DEADLINE)
                 else->DeliveryException(DeliveryFailure.TRANSPORT)
             }
-        } finally {scope.cancel();future?.cancel(true);(future as? Runnable)?.let {workers.remove(it)}}
+        } finally {
+            try { scope.cancel();future?.cancel(true);(future as? Runnable)?.let {workers.remove(it)} }
+            finally { ownedBody.discardBeforeStart() }
+        }
     }
     override fun close() {workers.shutdownNow()}
 }
