@@ -196,6 +196,9 @@ class VpnLifecycleTest {
     @Before fun setup() {
         val emulator = Build.HARDWARE in setOf("ranchu", "goldfish")
         require(emulator) { "Hermetic tests may overwrite synthetic config; physical acceptance uses a separate operator driver" }
+        if (testName.methodName == "actualAndroidCaptivePortalWaitsForLoginThenRecoversTheOwnedTun") {
+            captivePortalCheckpoint(CaptivePortalStage.SETUP)
+        }
         scenario = ActivityScenario.launch(MainActivity::class.java)
         assertNull("Emulator harness must grant VPN permission before instrumentation starts", VpnService.prepare(context))
         call("disconnect")
@@ -281,6 +284,9 @@ class VpnLifecycleTest {
     }
     private fun connect() { call("connect"); await { status().optString("phase") == "Online" }; assertTrue(tunnels.get() > 0) }
     @After fun cleanup() {
+        if (testName.methodName == "actualAndroidCaptivePortalWaitsForLoginThenRecoversTheOwnedTun") {
+            captivePortalCheckpoint(CaptivePortalStage.TEARDOWN)
+        }
         runCatching { call("disconnect") }
         serving = false
         var terminated = false
@@ -480,6 +486,101 @@ class VpnLifecycleTest {
         awaitFixtureRecovery { status().optString("phase") == "Online" }
         assertEquals(old, pid())
         assertTrue(status().optLong("networkEpoch") > epoch)
+    }
+
+    @Api35CaptivePortalAcceptance
+    @Test fun actualAndroidCaptivePortalWaitsForLoginThenRecoversTheOwnedTun() {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 100_000
+        captivePortalCheckpoint(CaptivePortalStage.CONNECT)
+        connect()
+        captivePortalCheckpoint(CaptivePortalStage.INITIAL_PAYLOAD)
+        assertEquals("HTTP/1.1 204 No Content", requestFixture("203.0.113.43"))
+        val before = status()
+        val owner = pid()
+        val portal = Api35CaptivePortalFixture(instrumentation, deadline)
+        try {
+            captivePortalCheckpoint(CaptivePortalStage.INITIAL_WIFI)
+            portal.await("captive_portal_initial_wifi_unavailable") { portal.validatedNetwork() != null }
+            captivePortalCheckpoint(CaptivePortalStage.INSTALL_OVERRIDE)
+            portal.install()
+            captivePortalCheckpoint(CaptivePortalStage.WIFI_LOSS)
+            shell("svc wifi disable")
+            portal.await("captive_portal_old_network_retained", 15_000) { portal.isAbsent() && !wifiPresent() }
+            enableFixtureWiFi()
+            captivePortalCheckpoint(CaptivePortalStage.CAPTIVE)
+            portal.await("captive_portal_capability_unavailable") {
+                portal.captiveNetwork() != null && portal.httpProbes.get() > 0
+            }
+            val network = checkNotNull(portal.captiveNetwork())
+            captivePortalCheckpoint(CaptivePortalStage.WAIT_STATE)
+            portal.await("captive_portal_wait_not_published", 10_000) {
+                val current = status()
+                current.optString("phase") == "NoNetwork" && current.optString("reason") == "captive_portal"
+            }
+            val waiting = status()
+            assertTrue(waiting.getBoolean("desiredOn"))
+            assertEquals(before.getLong("generation"), waiting.getLong("generation"))
+            assertEquals(before.getString("configRevision"), waiting.getString("configRevision"))
+            assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
+            assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
+            assertEquals(owner, pid())
+            captivePortalCheckpoint(CaptivePortalStage.QUIET)
+            val probeCount = tunnels.get()
+            val quietUntil = android.os.SystemClock.elapsedRealtime() + 3000
+            while (android.os.SystemClock.elapsedRealtime() < quietUntil) {
+                assertEquals("captive_portal_proxy_retry", probeCount, tunnels.get())
+                assertEquals("captive_portal_restart_retry", waiting.getInt("attempt"), status().getInt("attempt"))
+                Thread.sleep(100)
+            }
+            captivePortalCheckpoint(CaptivePortalStage.NOTIFICATION)
+            portal.showSignInNotifications()
+            portal.await("captive_portal_sign_in_notification_unavailable", 20_000) { portal.clickSignInNotification() }
+            captivePortalCheckpoint(CaptivePortalStage.PAGE)
+            portal.await("captive_portal_login_page_unavailable", 20_000) { portal.portalPages.get() > 0 }
+            captivePortalCheckpoint(CaptivePortalStage.LOGIN)
+            portal.await("captive_portal_login_action_unavailable", 20_000) { portal.clickLogin() }
+            portal.await("captive_portal_login_not_observed", 5000) { portal.loginChoices.get() == 1 }
+            // Android15 CaptivePortalLogin reevaluates on its real WebView's
+            // page-finished event. No app capability/validation injection.
+            captivePortalCheckpoint(CaptivePortalStage.VALIDATION)
+            portal.await("captive_portal_validation_unavailable") { portal.validatedNetwork() == network }
+            captivePortalCheckpoint(CaptivePortalStage.VPN_RECOVERY)
+            portal.await("captive_portal_vpn_recovery_unavailable") { status().optString("phase") == "Online" }
+            captivePortalCheckpoint(CaptivePortalStage.PAYLOAD)
+            assertEquals("HTTP/1.1 204 No Content", requestFixture("203.0.113.43"))
+            val recovered = status()
+            assertTrue(recovered.getBoolean("desiredOn"))
+            assertEquals(before.getLong("generation"), recovered.getLong("generation"))
+            assertEquals(before.getString("configRevision"), recovered.getString("configRevision"))
+            assertTrue(recovered.optLong("networkEpoch") > before.optLong("networkEpoch"))
+            captivePortalCheckpoint(CaptivePortalStage.STOP)
+            call("disconnect")
+            portal.await("captive_portal_stop_unavailable", 15_000) { !status().optBoolean("desiredOn") && pid() == null }
+            val stopped = status()
+            captivePortalCheckpoint(CaptivePortalStage.STOP_HINT)
+            portal.reevaluate(network)
+            val stoppedUntil = android.os.SystemClock.elapsedRealtime() + 1500
+            while (android.os.SystemClock.elapsedRealtime() < stoppedUntil) {
+                assertFalse(status().getBoolean("desiredOn"))
+                assertEquals(stopped.getLong("generation"), status().getLong("generation"))
+                assertNull(pid())
+                Thread.sleep(100)
+            }
+        } finally {
+            runCatching { call("disconnect") }
+            try { portal.close() } finally {
+                captivePortalCheckpoint(CaptivePortalStage.RESTORE_WIFI)
+                try {
+                    shell("svc wifi disable")
+                    check(waitUntil(android.os.SystemClock.elapsedRealtime() + 10_000) { !wifiPresent() }) {
+                        "captive_portal_restore_disconnect_failed"
+                    }
+                } finally { enableFixtureWiFi() }
+                check(waitUntil(android.os.SystemClock.elapsedRealtime() + 35_000) { wifiPresent(requireValidated = true) }) {
+                    "captive_portal_restore_wifi_unavailable"
+                }
+            }
+        }
     }
 
     @Test fun networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget() {

@@ -86,6 +86,7 @@ collect_diagnostics() {
   print_netbird_test_progress || true
   print_bundle_test_progress || true
   restore_instrumentation_display || true
+  if ! python3 tools/run_packaged_instrumentation.py restore-captive-portal; then result=1; fi
   python3 tools/print_emulator_reports.py || true
   printf '\n=== Disposable runner memory/disk ===\n'
   free -m || true
@@ -153,6 +154,17 @@ if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 120))s
     python3 tools/run_packaged_instrumentation.py run --timeout-seconds "$instrumentation_seconds"; then
   python3 tools/print_emulator_reports.py || true
   exit 1
+fi
+if [ "$emulator_sdk" = 35 ]; then
+  # Separate actual-OS portal evidence; no skip or synthetic callback can pass it.
+  # setup80 + body100 + local restore85 + teardown15 + margin20 =300s;
+  # the hard wrapper also reserves120s for authoritative host restoration.
+  if ! timeout --signal=TERM --kill-after=20s 420s \
+      python3 tools/run_packaged_instrumentation.py run --group captive-portal --timeout-seconds 300; then
+    python3 tools/print_emulator_reports.py || true
+    exit 1
+  fi
+  python3 tools/check_test_evidence.py captive-portal
 fi
 restore_instrumentation_display
 # Restore a fresh package, UID permissions and data for the VPN scenarios.

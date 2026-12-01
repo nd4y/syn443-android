@@ -274,6 +274,131 @@ Android lockdown. Unknown reachability without Android's captive flag is
 not treated as a portal or as a restricted cellular mode. A real portal
 and lockdown still need separate acceptance.
 
+#### API35 hosted portal gate (source candidate)
+
+`VpnLifecycleTest.actualAndroidCaptivePortalWaitsForLoginThenRecoversTheOwnedTun`
+is isolated by `Api35CaptivePortalAcceptance`. The ordinary API29/35/37 run
+excludes that marker and retains every previous outcome (793 on this base).
+The disposable `syn443-ci` API35 runner requires its separate
+`TEST-captive-portal.xml` and exact mandatory `captive-portal` evidence mode.
+Missing capabilities, an ignored override, timeout or skipped test is a failure,
+not captive-portal acceptance. Kotlin compilation and this actual result are
+pending GitHub Actions; this source note does not record a pass.
+
+The fixture uses the official Android15 CTS `localhost` probe overrides in
+`DeviceConfig/connectivity` shell CLI, with a three-minute expiry. It observes the real
+`CAPTIVE_PORTAL` callback, waits in the app without proxy/restart retries, opens
+the real system sign-in notification and login WebView, clicks only its synthetic sign-in form, requires
+the real `VALIDATED` callback and checks ordinary payload through the real TUN.
+Intent/configuration survive; explicit Stop must remain final after reevaluation.
+The test body has a 100-second shared deadline. The separate instrumentation
+allows 300 seconds: setup80 + body100 + local restoration85 + teardown15 +
+scheduling margin20. Its hard outer wrapper allows another120 seconds for the
+independent host restoration. Test-only shell pipe reads and writes use the
+public SDK `Os.poll`, with at most5 seconds per command. Settings restoration owns a
+fresh40-second total budget after the body deadline, followed by the existing
+45-second Wi-Fi restoration. There are no detached timeout threads.
+No cellular network, production permission, client TLS
+exception or capability injection is used.
+
+The initial exact source `386dd12` compiled in
+[Actions46685645891](https://github.com/nd4y/syn443-android/actions/runs/46685645891),
+but its API35 portal invocation reached the180-second host deadline with no
+completed outcome. The original shell reader could block outside the shared
+await deadline. That confirms a missing fixture bound; it does not identify the
+actual stalled call or prove a portal capability/login result. The follow-up
+records only one finite checkpoint vocabulary for the exact active portal case.
+Checkpoints cannot finish or add a test, and missing completion still fails.
+Timeout diagnostics may expose that closed stage, never shell output, settings,
+accessibility text or arbitrary messages. Exact follow-up Actions acceptance is
+still required; MODE-04 remains partial.
+
+The exact follow-up `9bee142` failed while constructing the portal fixture,
+after VPN connection and the initial HTTP payload, before installing any portal
+override. Its normal failure report named `VpnLifecycleTest.kt:500` and a closed
+`invalid_state` category. The fixture had passed shell-quoted argv to
+`executeShellCommand(String)`. In
+[Android15 UiAutomationConnection](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/core/java/android/app/UiAutomationConnection.java),
+that string goes directly to `Runtime.exec`; the
+[Android15 Runtime tokenizer](https://android.googlesource.com/platform/libcore/+/android-15.0.0_r1/ojluni/src/main/java/java/lang/Runtime.java)
+preserves the quotes as executable-name characters. This is a fixture command
+construction defect, independent of VPN or portal capability behavior.
+
+The fixture now starts literal `sh` through API35's public RWE method, then sends
+the bounded, safely quoted fixed DeviceConfig operation on stdin. Its stdout and
+stderr pipes are drained in the same poll loop. A complete compound script is
+required before execution, so an incomplete stdin write cannot issue a partial
+settings mutation. A fixed Android toybox timeout bounds the command process
+group, with time reserved before completing stdin; no timeout thread is detached.
+All three descriptors close on every exit. Only the fixed successful exit marker
+is accepted on stderr; raw settings, stderr and shell messages are never logged.
+Normal portal failures now report the closed last checkpoint and last non-cleanup
+checkpoint, so teardown cannot hide a constructor failure. The actual lifecycle,
+capability, system sign-in, validation, VPN/TUN and restoration assertions remain
+unchanged. A successful hosted rerun is still required.
+
+The subsequent exact `0c386670` API35 job
+[142983828643](https://github.com/nd4y/syn443-android/actions/runs/46735426997/job/142983828643)
+passed the real CAPTIVE observation, waiting/quiet invariants and reached the
+notification stage, then failed the notification-click wait at
+`VpnLifecycleTest.kt:537`. It did not reach portal page/login or post-login
+validation/TUN acceptance. Android15 system notification content uses the
+originating `android` RemoteViews context, while the shade belongs to SystemUI:
+[Notification.java:5808](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/app/Notification.java#5808),
+[RemoteViews.java:918](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/widget/RemoteViews.java#918),
+and [View.java:11378](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/view/View.java#11378).
+The former title-node predicate accepted only `com.android.systemui`.
+
+The fixture now requires the active root to belong to SystemUI, then accepts
+only framework/SystemUI title nodes with the same fixed sign-in prefix. Foreign
+app titles and foreign active windows are still ineligible. Bounded parent
+traversal reaches a visible clickable ancestor; the synthetic login click keeps
+its previous behavior. Three additional enum-only checkpoints distinguish an
+observed shade root, matching official title and clickable element, retaining
+the furthest observation across polls. No text, package dump, tree or screenshot
+is published. The actual failed run retained no accessibility tree, so another
+notification absence/obstruction is not excluded. Exact hosted completion is
+still required; all CAPTIVE/login/VALIDATED/TUN, Stop and restoration assertions
+remain unchanged, and production source/permissions are untouched.
+
+The next exact `b4de2f25` [API35 result](https://github.com/nd4y/syn443-android/actions/runs/46751932101/job/143046911340)
+passed all736 ordinary cases and reached `notification_title`, but not
+`notification_clickable`. This confirms the SystemUI host and matching framework
+title were observed. It does not distinguish an invisible title, a deeper
+ancestor or accessibility click metadata; no accessibility tree was retained.
+
+The fixture keeps its title/nearest-parent accessibility action first. If none
+succeeds, a fresh, visible, enabled, exact matched title in the current SystemUI
+window may receive one touchscreen down/up gesture. The title bounds must
+intersect both that root and the sole valid default display; the point is the
+center of this clipped visible rectangle. No other node, app, display or arbitrary
+coordinate is eligible. Both events must be accepted, both are recycled, and UP
+is attempted in finally even if DOWN fails. This uses the public
+[UiAutomation input API](https://developer.android.com/reference/android/app/UiAutomation#injectInputEvent(android.view.InputEvent,%20boolean)),
+with no permission extension or direct portal launch. Closed `notification_visible`
+and `notification_tap` checkpoints record only geometry admission and an accepted
+gesture. Neither is portal success: the actual local page, explicit form login,
+OS VALIDATED callback, recovered owned VPN/TUN, payload and restoration checks
+remain mandatory. Exact hosted completion and the precise SystemUI metadata
+cause remain unverified; no physical Wi-Fi/LTE result is established.
+
+Every original override value (including absence) is restored in the test.
+A private host backup restores them again on timeout/outer cleanup, first
+retiring only the guarded synthetic app/test processes so no late writer can
+reinstall an override. Backups and raw settings never enter uploaded reports.
+Wi-Fi is reconnected after restoring the values.
+
+Reference source: [Android15 NetworkMonitor](https://android.googlesource.com/platform/packages/modules/NetworkStack/+/android-15.0.0_r1/src/com/android/server/connectivity/NetworkMonitor.java)
+and [Android15 captive-portal CTS](https://android.googlesource.com/platform/packages/modules/Connectivity/+/android-15.0.0_r1/tests/cts/net/src/android/net/cts/CaptivePortalTest.kt).
+The [system portal WebView](https://android.googlesource.com/platform/packages/modules/CaptivePortalLogin/+/android-15.0.0_r1/src/com/android/captiveportallogin/CaptivePortalLoginActivity.java)
+requests reevaluation after page navigation; this fixture waits for its actual
+validated callback rather than setting or synthesizing that capability.
+The upstream CTS marks its network timing flaky; actual image compatibility is
+therefore checked, never assumed from a successful setting write. A separate
+synthetic capability/UI fixture could prove only its own event contract, and
+cannot replace this actual-OS result. MODE-04 stays partial: full lockdown,
+physical portal/OEM behavior and excluded release gates remain open.
+
 ### Physical IP families
 
 Open **Маршруты и диагностика** while connected to see the transport that carries
