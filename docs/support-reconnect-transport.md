@@ -26,3 +26,30 @@ Hosted evidence includes six exact transport outcomes, a loopback TLS test
 reaching both write boundaries of both paths, and two focused Diagnostics
 panel cases for explicit choice and passive dismissal. The server backend,
 its enabled deployment and physical-device acceptance are separate.
+
+## Required enrolled foreground round trip
+
+`EnrolledVpn.enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff`
+extends the existing instrumentation-backed loopback TLS/PKCE/DPoP fixture.
+The normal Main -> Diagnostics screen explicitly looks up one purpose-signed
+offer, displays its dedicated fixed-text dialog, and closes it with passive Back.
+No response may reach the server. A second explicit lookup returns exactly the
+same command and compact permit, with no new ID or extended lifetime. Only
+pressing "Понятно" sends one canonical `acknowledged` response. The real client
+must verify the exact correlated receipt before showing "Ответ доставлен.".
+
+The fixture counts every offer/result wire attempt before DPoP admission, while
+the existing authenticated route verifies exact method, URI, body, key and
+session. The required result is two explicit lookups and one submission, zero
+submissions before user choice, no status endpoint request, unchanged device
+session/ID and VPN intent, no engine activation, route proxy traffic or telemetry.
+VPN remains Off with an assigned but unactivated policy candidate throughout.
+
+Seven pure tests check the closed fixture's purpose, boundaries, unchanged
+original relookup/retry, rejected substitutions and exact client wire paths.
+They use shape-only synthetic signatures; the actual enrolled fixture uses
+the existing ephemeral ES256 signer and trusted loopback TLS CA. The hosted
+case is required by exact class/method name. Its Android runtime outcome still
+requires exact-head GitHub Actions; local Python tests do not establish it.
+No production runtime, VPN permission, real server account or device is changed
+by this test-only source addition.

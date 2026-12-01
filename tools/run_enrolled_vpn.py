@@ -18,6 +18,9 @@ from run_vpn_process_faults import ROOT, PACKAGE, Proxy, Server, adb, call, pid,
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
 from known_start_slo import SAMPLES, StartupCampaign
 from support_status_fixture import OFFER_PATH, RESULT_PATH, SupportStatusScenario
+from support_reconnect_fixture import (
+    OFFER_PATH as RECONNECT_OFFER_PATH, RESULT_PATH as RECONNECT_RESULT_PATH, SupportReconnectScenario,
+)
 from recovery_slo import RecoveryTimeout
 from run_vpn_process_faults import ControlUnavailable
 
@@ -782,6 +785,86 @@ def enrolled_support_status(fixture, proxy, generation):
     assert (session['deviceId'], session['generation']) == binding_before
 
 
+def enrolled_support_reconnect(fixture, proxy, generation):
+    """Normal Off Diagnostics: passive dismissal, explicit relookup and one signed acknowledgement."""
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
+    scenario = fixture.support_reconnect
+    assert scenario is not None and scenario.offer_requests == scenario.result_requests == 0
+    vpn_before = call('status')
+    assert vpn_stopped() and vpn_before['phase'] == 'Off' and not vpn_before['desiredOn']
+    assert not pid(':engine') and not fixture.activation_reports and fixture.telemetry_requests == 0
+    session, = fixture.sessions.values()
+    session_before = dict(session)
+    progress, probes = proxy.progress, proxy.route_probes
+    adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
+    dimensions = re.findall(r'(\d+)x(\d+)', adb('shell','wm','size').decode())
+    assert dimensions, 'disposable emulator display dimensions unavailable'
+    width, height = map(int, dimensions[-1])
+
+    def requests(offers, results):
+        assert fixture.support_reconnect_requests == {RECONNECT_OFFER_PATH: offers, RECONNECT_RESULT_PATH: results}
+        assert scenario.offer_requests == offers and scenario.result_requests == results
+        assert not any(fixture.support_status_requests.values())
+        assert vpn_stopped() and call('status')['generation'] == vpn_before['generation']
+        assert not fixture.activation_reports and fixture.telemetry_requests == 0
+        assert proxy.progress == progress and proxy.route_probes == probes
+
+    def nodes():
+        return [node for node in tree().iter('node') if node.get('package') == PACKAGE and node.get('text')]
+
+    def locate(label):
+        for index in range(6):
+            matches = [node for node in nodes() if node.get('text') == label]
+            if matches:
+                assert len(matches) == 1
+                return matches[0]
+            if index < 5:
+                adb('shell','input','swipe',str(width//2),str(height*3//4),str(width//2),str(height//3),'320')
+        raise AssertionError('enrolled reconnect control not visible: '+label)
+
+    tap(locate('Диагностический архив'))
+    button = locate('Проверить предложения')
+    requests(0, 0)
+    tap(button)
+    locate('Предложение поддержки')
+    locate('Понятно')
+    locate('Отклонить')
+    requests(1, 0)
+    assert scenario.receipt is None and scenario.original_result is None
+    original_offer = dict(scenario.command), scenario.permit
+    assert any('Используйте обычную кнопку VPN в приложении.' in node.get('text') for node in nodes())
+
+    # A passive Back retires only the local foreground owner, without sending
+    # an explicit dismissed disposition or changing the server's original offer.
+    adb('shell','input','keyevent','KEYCODE_BACK')
+    assert not any(node.get('text') == 'Предложение поддержки' for node in nodes())
+    button = locate('Проверить предложения')
+    requests(1, 0)
+    assert scenario.receipt is None and vpn_stopped()
+    tap(button)
+    locate('Предложение поддержки')
+    button = locate('Понятно')
+    requests(2, 0)
+    assert (scenario.command, scenario.permit) == original_offer and scenario.receipt is None
+    tap(button)
+    locate('Ответ доставлен.')
+    assert not any(node.get('text') == 'Предложение поддержки' for node in nodes())
+    locate('Проверить предложения')
+    requests(2, 1)
+    assert scenario.receipt is not None and scenario.receipt['state'] == 'acknowledged'
+    adb('shell','input','keyevent','KEYCODE_BACK')
+    vpn_after = call('status')
+    assert vpn_stopped() and vpn_after['phase'] == 'Off' and not vpn_after['desiredOn'] and not pid(':engine')
+    assert vpn_after['generation'] == vpn_before['generation']
+    assert vpn_after.get('policy',{}).get('activeRevision',0) == vpn_before.get('policy',{}).get('activeRevision',0)
+    assert not fixture.activation_reports and fixture.telemetry_requests == 0
+    assert proxy.progress == progress and proxy.route_probes == probes
+    assert call('auth-status')['generation'] == generation and fixture.registrations == 1
+    session, = fixture.sessions.values()
+    assert session == session_before
+    requests(2, 1)
+
+
 def failure_summary():
     state=call('status');auth=call('auth-status');policy=state.get('policy',{})
     phases={'unmanaged','unavailable','blocked','prepared','applying','committed','degraded','rolled_back','rejected','released'}
@@ -829,7 +912,8 @@ def main():
         nonlocal fixture
         if fixture:
             adb('reverse','--remove','tcp:'+str(fixture.server.server_port));fixture.close();fixture=None
-    def setup(pending=False, telemetry=None, installer=False, wifi_required=False, diagnostic=False, support_status=False):
+    def setup(pending=False, telemetry=None, installer=False, wifi_required=False, diagnostic=False, support_status=False,
+              support_reconnect=False):
         nonlocal fixture
         device=None
         if installer:
@@ -853,6 +937,8 @@ def main():
         fixture.diagnostic_enabled=diagnostic
         if support_status:
             fixture.support_status=SupportStatusScenario(fixture.publisher)
+        if support_reconnect:
+            fixture.support_reconnect=SupportReconnectScenario(fixture.publisher)
         fixture.pending_policy_requests=1 if pending else 0
         adb('reverse','tcp:'+str(fixture_port),'tcp:'+str(fixture_port))
         data=json.dumps(fixture.bootstrap(),separators=(',',':')).encode()
@@ -868,7 +954,7 @@ def main():
             state=call('auth-status');safe={k:v for k,v in state.items() if k in ('phase','reason') and isinstance(v,str) and re.fullmatch('[A-Z_]{0,64}',v)}
             raise AssertionError('Synthetic enrollment failed at '+(stage[1] if stage else 'driver_launch')+' '+json.dumps(safe))
         assert fixture.registrations==1 and not call('status')['desiredOn']
-        if support_status:
+        if support_status or support_reconnect:
             await_condition(vpn_stopped)
             return result
         if telemetry=='stopped':
@@ -888,7 +974,8 @@ def main():
            'enrolledRejectedUpdatesRetainAuthorizedTunnel', 'enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun',
            'enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath', 'enrolledManagementOutageRetainsTunnelThroughControllerDeath',
            'enrolledVersionUpgradeRetainsBindingPolicyAndRealTun','enrolledDiagnosticWindowSendsFrozenCountersOnce',
-           'enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt']
+           'enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt',
+           'enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff']
     if installer_only:
         names=['enrolledSystemInstallerCancelKeepsBoundPolicy']
     elif historical:
@@ -907,9 +994,11 @@ def main():
                                     telemetry=telemetry_modes.get(name), installer=installer_only,
                                     wifi_required=name in ('enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath',
                                         'enrolledSignedAssignmentStartsRealTun','enrolledDiagnosticWindowSendsFrozenCountersOnce',
-                                        'enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt'),
+                                        'enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt',
+                                        'enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff'),
                                     diagnostic=name=='enrolledDiagnosticWindowSendsFrozenCountersOnce',
-                                    support_status=name=='enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt')
+                                    support_status=name=='enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt',
+                                    support_reconnect=name=='enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff')
                 before=proxy.progress;generation=call('auth-status')['generation']
                 if name=='enrolledPendingAssignmentRetriesWhileVisible':
                     assert fixture.policy_requests>=2 and fixture.registrations==1
@@ -928,6 +1017,8 @@ def main():
                     enrolled_diagnostic_window(fixture, proxy, generation)
                 elif name=='enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt':
                     enrolled_support_status(fixture, proxy, generation)
+                elif name=='enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff':
+                    enrolled_support_reconnect(fixture, proxy, generation)
                 elif name=='enrolledControllerDeathRecoversAuthorizedCache':
                     old_controller=pid(':controller');old_engine=pid(':engine');assert old_controller and old_engine
                     fixture.policy_status=503;call('fault-controller')
