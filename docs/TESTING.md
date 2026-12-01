@@ -1,5 +1,12 @@
 # Testing and release gates
 
+The [fixed-schedule optional budget model](managed-adaptive-runtime.md#fixed-schedule-feasibility-without-runtime-admission)
+adds nine exact decision JVM outcomes and90% line coverage for both the pure
+evaluator and its immutable schedule. Three Python roots reject missing/foreign
+outcomes, source inventory drift and missing/low coverage. Existing budget,
+Android and native gates remain required. No runtime caller or network behavior
+is added; local checks do not establish Kotlin execution or hosted coverage.
+
 The [optional exploration delay](managed-adaptive-runtime.md#delay-after-an-optional-probe)
 adds eight exact Android outcomes on every API29/35/37 run: three pure numeric
 deadline checks and five virtual-clock coordinator cases. Three Python roots

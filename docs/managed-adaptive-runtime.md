@@ -232,3 +232,31 @@ virtual-clock coordinator. Three Python roots require each outcome, reject
 source/identity substitution and preserve the previous sparse-cursor and budget
 gates. Exact-head Actions and physical timing/battery acceptance remain open;
 this narrow pacing change does not complete ALG-22.
+
+## Fixed-schedule feasibility without runtime admission
+
+`AdaptiveOptionalFeasibility` is a pure model with no runtime caller. Its owned
+schedule contains at most128 strictly ordered future start timestamps and their
+existing routine/recovery classification. The exact observation clock must match
+the unchanged budget checkpoint, and declared complete coverage must reach the
+inclusive end of the next rolling hour. A shorter or stale snapshot, sealed
+clock or impossible baseline returns `INVALID_SNAPSHOT`; malformed constructor
+inputs are rejected before evaluation. Complete coverage is a caller assertion
+about all known reservations, not proof that no unknown future fault will occur.
+
+Two same-boot clones reuse `AdaptiveProbeBudget` unchanged. First every fixed
+start must fit without the optional work. The second clone inserts one routine
+start at the observation time, then replays the same fixed timestamps. It returns
+`INFEASIBLE` if any would be displaced and `FEASIBLE` only if all fit. Prepaid
+future checkpoint rows keep their original charge and spacing. No start moves,
+no debt is rebased or refunded, and no caller budget or supplied list is mutated.
+
+The model covers start accounting, including the exact minute/hour and five-second
+boundaries. It neither reserves actual capacity nor proves native worker availability,
+future lease/foreground authority, comparison-retry scheduling or unknown future
+failures. Matching numeric clocks do not prove a common boot or owner; the caller
+must establish that independently. Runtime ownership and complete live reservation
+capture remain separate.
+In particular, saturated large-group maintenance can still leave no optional
+capacity. Nine source-bound JVM tests and two per-class coverage gates require
+exact-head Actions; this model does not complete ALG-22.
