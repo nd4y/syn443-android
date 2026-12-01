@@ -1,5 +1,10 @@
 # Testing and release gates
 
+The [assigned route device transport](assigned-route-device-transport.md) adds 11
+mandatory identity JVM roots and one actual TLS write-fence root. Its source-only
+freeze requires exact-head hosted execution; no UI, engine dispatch or foreground
+consent is admitted by that transport slice.
+
 The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
 mandatory named emulator outcomes for the signed current-assignment, foreground,
 single-start and request-specific native owner seam. These source tests and the

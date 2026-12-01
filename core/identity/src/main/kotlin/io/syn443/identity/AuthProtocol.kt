@@ -7,6 +7,7 @@ import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
 import io.syn443.policy.VerifiedSupportReconnectPermit
 import io.syn443.policy.VerifiedSupportStatusPermit
+import io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.security.interfaces.ECPublicKey
@@ -222,7 +223,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         foregroundSupportDispatch: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
-        check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
+        check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path) || SupportRouteDiagnosticDelivery.path(path)) ==
             (foregroundSupportDispatch != null))
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
@@ -232,6 +233,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(SupportStatusDelivery.path(path))SupportStatusDelivery.MAX_DOCUMENT_BYTES
                 else if(SupportReconnectDelivery.path(path))SupportReconnectDelivery.MAX_DOCUMENT_BYTES
+                else if(SupportRouteDiagnosticDelivery.path(path))SupportRouteDiagnosticDelivery.MAX_DOCUMENT_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
             val currentBoot = boot()
             val start = elapsed()
@@ -289,7 +291,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 reply.status==401 && authorizationCode!=null && authorizationCode!="use_dpop_nonce")
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
                 (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path) || path==SupportStatusDelivery.OFFER_PATH ||
-                    path==SupportReconnectDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
+                    path==SupportReconnectDelivery.OFFER_PATH || path==SupportRouteDiagnosticDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
             return Delivered(reply,observed(reply,start,floor),currentNonce)
         }
         throw AuthException(AuthFailure.REAUTHENTICATE)
@@ -684,6 +686,70 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val window = guard(delivered.time)
         require(accepted in permit.issuedAtMs until permit.expiresAtMs && accepted <= window.upperMs)
         SupportReconnectReceipt(submission.disposition, accepted)
+    }
+
+    /** Explicit foreground fetch only. The fence must retain the exact session/owner at every effect. */
+    fun supportRouteDiagnosticOffer(current: SessionReply, scope: IdentityScope,
+                                    dispatchFence: (Int, Long) -> Unit): SupportRouteDiagnosticOffer? = checked {
+        fun guard() = checked { supportReconnectWindow(current, current.time, dispatchFence) }
+        guard()
+        val body = "{}".toByteArray(Charsets.US_ASCII)
+        val delivered = try {
+            apiBytes(SupportRouteDiagnosticDelivery.OFFER_PATH, body, current.session.accessToken, current.session.nonce,
+                current.time, scope, SupportRouteDiagnosticDelivery.MAX_OFFER_BYTES, foregroundSupportDispatch = { guard() })
+        } finally { body.fill(0) }
+        try {
+            val window = supportReconnectWindow(current, delivered.time, dispatchFence)
+            require(delivered.reply.body.size <= SupportRouteDiagnosticDelivery.MAX_OFFER_BYTES)
+            if (delivered.reply.status == 204) {
+                require(delivered.reply.body.isEmpty())
+                return@checked null
+            }
+            val document = json(delivered.reply)
+            require(document.keys == setOf("command", "permit"))
+            val command = Canonical.encode(document.getValue("command").jsonObject)
+            val raw = document.getValue("permit").text()
+            val permit = VerifiedAssignedRouteDiagnosticPermit.verify(raw, command, bootstrap.roots,
+                current.session.deviceId, current.keyThumbprint, window.lowerMs, window.upperMs)
+            val latest = supportReconnectWindow(current, delivered.time, dispatchFence)
+            require(permit.current(latest.lowerMs, latest.upperMs))
+            SupportRouteDiagnosticOffer(permit, delivered.time, current)
+        } finally { delivered.reply.body.fill(0) }
+    }
+
+    /** No automatic retry after transport failure. A manual retry must retain this exact submission.
+     * The caller's fence rechecks active policy/static profile and foreground consent; it must not
+     * treat this transport or a verified portable permit as authority to execute a probe. */
+    fun supportRouteDiagnosticResult(submission: SupportRouteDiagnosticSubmission, current: SessionReply,
+                                     scope: IdentityScope, dispatchFence: (Int, Long) -> Unit): SupportRouteDiagnosticReceipt = checked {
+        val offer = submission.offer
+        val permit = offer.permit
+        fun guard(floor: TrustedTime): TimeWindow = checked {
+            require(offer.matches(current))
+            val window = supportReconnectWindow(current, floor, dispatchFence)
+            require(permit.current(window.lowerMs, window.upperMs))
+            window
+        }
+        guard(offer.time)
+        val body = submission.body()
+        val delivered = try {
+            apiBytes(SupportRouteDiagnosticDelivery.RESULT_PATH, body, current.session.accessToken, current.session.nonce,
+                offer.time, scope, SupportRouteDiagnosticDelivery.MAX_DOCUMENT_BYTES,
+                foregroundSupportDispatch = { guard(offer.time) })
+        } finally { body.fill(0) }
+        try {
+            guard(delivered.time)
+            require(delivered.reply.body.size <= SupportRouteDiagnosticDelivery.MAX_DOCUMENT_BYTES)
+            val receipt = json(delivered.reply)
+            require(receipt.keys == setOf("schemaVersion", "action", "commandId", "requestHash", "resultHash", "acceptedAtMs") &&
+                receipt["schemaVersion"] == JsonPrimitive(1) && receipt["action"] == JsonPrimitive(SupportRouteDiagnosticDelivery.ACTION) &&
+                receipt["commandId"] == JsonPrimitive(permit.commandId) && receipt["requestHash"] == JsonPrimitive(permit.requestHash) &&
+                receipt["resultHash"] == JsonPrimitive(submission.resultHash))
+            val accepted = receipt.getValue("acceptedAtMs").number()
+            val window = guard(delivered.time)
+            require(accepted in permit.issuedAtMs until permit.expiresAtMs && accepted <= window.upperMs)
+            SupportRouteDiagnosticReceipt(permit.commandId, permit.requestHash, submission.resultHash, accepted)
+        } finally { delivered.reply.body.fill(0) }
     }
 
     private fun supportReconnectWindow(
