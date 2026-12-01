@@ -8,6 +8,8 @@ import io.syn443.android.support.DiagnosticArchive
 import io.syn443.android.support.SupportBundleSources
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.ZipInputStream
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -89,6 +91,71 @@ class SupportBundleSourcesTest {
         assertEquals(2, stateReads); assertEquals(1, overlayReads); assertEquals(1, checkReads); assertEquals(1, exitReads)
         assertEquals(9, parts.size)
         assertFalse(DiagnosticArchive.create(parts).manifest.getBoolean("complete"))
+    }
+
+    @Test fun remoteArchiveProjectsOnlyFiveMembersWithoutReadingLocalSources() {
+        val privateMarker = "synthetic-fixture-private"
+        val source = state().put("reason", "required_https_ok")
+            .put("events", JSONArray().put(JSONObject().put("phase", "Online").put("code", privateMarker)))
+        val inputs = SupportBundleSources.capture(
+            state = { source },
+            overlay = { JSONObject().put("active", true).put("mode", "direct").put("peerName", privateMarker) },
+            checks = { throw AssertionError("remote capture read local checks") },
+            exits = { JSONObject().put("state", "available").put("exits", JSONArray()
+                .put(JSONObject().put("kind", "java_crash").put("at", 123).put("cause", privateMarker))) },
+            versionName = "0.9.133-session-recovery", versionCode = 161, sdk = 35,
+            journal = { throw AssertionError("remote capture read the local journal") },
+            readyConfig = { throw AssertionError("remote capture read local configuration") },
+            physicalLink = { JSONObject().put("transport", "WIFI").put("ssid", privateMarker) },
+            includeLocalDetails = false,
+        )
+        val archive = DiagnosticArchive.create(inputs)
+        assertFalse(archive.manifest.getBoolean("complete"))
+        val members = linkedMapOf<String, JSONObject>()
+        ZipInputStream(archive.bytes.inputStream()).use { zip ->
+            while (true) {
+                val next = zip.nextEntry ?: break
+                val text = zip.readBytes().toString(Charsets.UTF_8)
+                assertFalse(text.contains(privateMarker))
+                assertNull(members.put(next.name, JSONObject(text)))
+            }
+        }
+        assertEquals(listOf("versions.json", "capabilities.json", "health.json", "overlay.json", "crashes.json",
+            "manifest.json"), members.keys.toList())
+        assertEquals(archive.manifest.toString(), members.getValue("manifest.json").toString())
+        val omitted = setOf("effective-config.json", "events.jsonl", "checks.json", "native-stacks.json")
+        val rows = archive.manifest.getJSONArray("components")
+        val omittedRows = (0 until rows.length()).map(rows::getJSONObject).filter { it.getString("name") in omitted }
+        assertEquals(omitted, omittedRows.map { it.getString("name") }.toSet())
+        for (row in omittedRows) {
+            assertEquals("missing", row.getString("state"))
+            assertEquals("unsupported", row.getString("reason"))
+            assertEquals(0, row.getInt("bytes"))
+            assertTrue(row.isNull("sha256"))
+        }
+    }
+
+    @Test fun remoteSourcesKeepOmittedSlotsClosedAcrossContextLoss() {
+        for (initiallyAbsent in listOf(false, true)) {
+            var reads = 0
+            val parts = SupportBundleSources.capture(
+                state = { if (reads++ == 0 && !initiallyAbsent) state() else null },
+                overlay = { JSONObject().put("active", true) }, checks = { null }, exits = { null },
+                versionName = "0.9.133-session-recovery", versionCode = 161, sdk = 29, includeLocalDetails = false,
+            ).associateBy { it.name }
+            val physical = parts.getValue(DiagnosticArchive.Name.HEALTH)
+            assertEquals(if (initiallyAbsent) DiagnosticArchive.Reason.UNAVAILABLE else DiagnosticArchive.Reason.INVALID_SOURCE,
+                physical.reason)
+            assertNull(physical.bytes)
+            assertNull(parts.getValue(DiagnosticArchive.Name.OVERLAY).bytes)
+            for (name in setOf(DiagnosticArchive.Name.EFFECTIVE_CONFIG, DiagnosticArchive.Name.EVENTS,
+                DiagnosticArchive.Name.CHECKS, DiagnosticArchive.Name.NATIVE_STACKS)) {
+                val omitted = parts.getValue(name)
+                assertEquals(DiagnosticArchive.State.MISSING, omitted.state)
+                assertEquals(DiagnosticArchive.Reason.UNSUPPORTED, omitted.reason)
+                assertNull(omitted.bytes)
+            }
+        }
     }
 
     @Test fun changedContextRejectsCapturedHealthChecksAndOverlayWithoutRepeatingWork() {
