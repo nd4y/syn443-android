@@ -1569,3 +1569,47 @@ if mode == "emulator":
         path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
         assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
+
+if mode == "emulator":
+    optional_exploration_required = {
+        "io.syn443.android.AdaptiveExplorationDelayTest": {
+            "exactNumericInputsRepeatAndEveryPhaseOnlyDelaysOptionalWork",
+            "localEpochUptimeAndGroupOrdinalsSeparatePhasesWithoutIdentifiers",
+            "invalidClockEpochOrdinalAndAttemptCannotProduceADeadline",
+        },
+        "io.syn443.android.ManagedAdaptiveRoutesTest": {
+            "successfulOptionalHandoffDelaysOnlyTheNextExplorationAndKeepsMaintenance",
+            "voluntaryReplacementRetainsTheAcceptedOptionalDeadlineAcrossThreeSamples",
+            "rejectedOptionalHandoffRetainsItsOriginalCandidateAndFiveSecondRetry",
+            "delayedOptionalTurnCannotBypassMeteringOrDisabledExploration",
+            "incumbentFailureStartsRecoveryBeforeTheOptionalDelayExpires",
+        },
+    }
+    assert {(owner, method) for owner, names in optional_exploration_required.items() for method in names} <= set(identities), "Missing bounded optional exploration outcomes"
+    for owner, names in optional_exploration_required.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert all(methods.count(name) == 1 for name in names), "Optional exploration source inventory drift"
+        if owner.endswith(".AdaptiveExplorationDelayTest"):
+            assert len(methods) == len(names), "Unexpected optional exploration helper root"
+
+if mode == "jvm":
+    optional_feasibility_required = {
+        "idleAndFixedBaselineRemainAdmissibleWithoutMovingReservations",
+        "futureRoutineSaturationCannotDisplaceTheLastMandatoryStart",
+        "minuteAndSpacingBoundariesRejectOnlyTheInsertedWork",
+        "rollingHourExpiryAndExistingDebtRetainTheExactBoundary",
+        "fixedNonRoutineReservationsKeepTheirMinuteAndHourlyCapacity",
+        "prepaidFutureStartsKeepTheirOriginalSpacingAndOwnership",
+        "incompleteStaleSealedAndImpossibleSnapshotsDifferFromCapacityDenial",
+        "malformedInventoriesAndTimeBoundsFailBeforeEvaluation",
+        "ownedInputsAndCallerBudgetRemainUnchangedAcrossRepeatedQueries",
+    }
+    assert {("io.syn443.decision.AdaptiveOptionalFeasibilityTest", name) for name in optional_feasibility_required} <= set(identities), "Missing fixed-schedule optional budget feasibility outcomes"
+    path = root / "core/decision/src/test/kotlin/io/syn443/decision/AdaptiveOptionalFeasibilityTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(optional_feasibility_required) and set(methods) == optional_feasibility_required, "Optional budget feasibility source inventory drift"
+    verify_classes(root / "core/decision/build/reports/jacoco/test/jacocoTestReport.xml", {
+        "io.syn443.decision.AdaptiveOptionalFeasibility",
+        "io.syn443.decision.AdaptiveOptionalFeasibility.FixedSchedule",
+    })

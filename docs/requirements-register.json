@@ -1357,9 +1357,11 @@
         "docs/route-lifecycle.md#reserve-probe-cooldown",
         "docs/route-frontier.md",
         "docs/managed-adaptive-runtime.md#lease-renewal-and-bounded-search-continuity",
+        "docs/managed-adaptive-runtime.md#delay-after-an-optional-probe",
+        "docs/managed-adaptive-runtime.md#fixed-schedule-feasibility-without-runtime-admission",
         "docs/managed-adaptive-runtime.md#recovery-capacity-and-passive-symptoms"
       ],
-      "implementationScope": "Signed internal Wi-Fi failover defers optional reserve probes during attributed cooldown and during metered maintenance. Required checks continue and a fresh selector failure triggers a full comparison.",
+      "implementationScope": "Signed internal Wi-Fi failover defers optional reserve probes during attributed cooldown and during metered maintenance. Required checks continue and a fresh selector failure triggers a full comparison. Source adds a deterministic local 0-to-120-second delay only after successful optional handoff, retained through the exact voluntary comparison and replacement. First eligibility, empty-page continuation, maintenance, recovery and lease/admission gates remain unchanged. Eight exact Android and three Python roots are required; hosted execution is pending. A separate pure fixed-schedule model uses unchanged budget clones to reject an optional start that displaces known reservations; nine exact JVM roots, two class coverage gates and three Python roots are required. It has no runtime caller or live reservation authority.",
       "remainingScope": "Local adaptive TCP admission and passive recheck source only. Exact Actions/native race/Android/device acceptance, common SDK/diagnostic/telemetry governor, broader modes and failure correlation remain separate requirements."
     },
     {

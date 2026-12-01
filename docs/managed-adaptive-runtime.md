@@ -206,3 +206,57 @@ For a voluntary switch, the reserve needs three consecutive fresh successful mea
 ## Setup cost for a common exit path
 
 When a healthy route and a candidate use the same ordered exit profiles, each extra upstream proxy adds a session to establish. The coordinator uses this structural estimate to prefer the shorter path after three independent successful checks, even if its application probe took longer. A lower latency alone cannot promote a longer prefix to that same healthy exit. Comparable paths with unknown relative setup cost keep the existing latency thresholds. Confirmed path degradation and recovery take priority. The device still requires a live native receipt from the authorized path to switch.
+
+## Delay after an optional probe
+
+After a successful exploratory handoff, the next optional eligibility gains a
+deterministic0-to-120second delay on top of its existing300seconds. The bounded
+phase uses only local numeric epochs, uptime, group ordinal and the existing
+attempt counter. It stores no new identifier, timestamp history or random seed.
+The first optional eligibility and the empty-page backoff remain300seconds.
+An unsuccessful handoff retains its existing candidate and retry deadline.
+The exact fresh voluntary comparison carries its accepted deadline through
+the three required samples and replacement acknowledgement. The deadline is
+not recomputed on comparison retries or carried into forced/manual/recovery
+work; replacement cannot shorten it below the original accepted value.
+
+This changes only the optional deadline. Group rotation, the bounded frontier
+cursor, incumbent maintenance, recovery, admission debt and signed lease fences
+remain unchanged. Metering, battery and power-save restrictions still apply.
+The existing maintenance turn may delay actual exploration further; the hint
+does not create a timer or a probe. In particular, this slice does not expand
+the existing freshness window or enable exploration for larger group sets.
+
+Eight exact Android outcomes cover the pure deadline bounds and the actual
+virtual-clock coordinator. Three Python roots require each outcome, reject
+source/identity substitution and preserve the previous sparse-cursor and budget
+gates. Exact-head Actions and physical timing/battery acceptance remain open;
+this narrow pacing change does not complete ALG-22.
+
+## Fixed-schedule feasibility without runtime admission
+
+`AdaptiveOptionalFeasibility` is a pure model with no runtime caller. Its owned
+schedule contains at most128 strictly ordered future start timestamps and their
+existing routine/recovery classification. The exact observation clock must match
+the unchanged budget checkpoint, and declared complete coverage must reach the
+inclusive end of the next rolling hour. A shorter or stale snapshot, sealed
+clock or impossible baseline returns `INVALID_SNAPSHOT`; malformed constructor
+inputs are rejected before evaluation. Complete coverage is a caller assertion
+about all known reservations, not proof that no unknown future fault will occur.
+
+Two same-boot clones reuse `AdaptiveProbeBudget` unchanged. First every fixed
+start must fit without the optional work. The second clone inserts one routine
+start at the observation time, then replays the same fixed timestamps. It returns
+`INFEASIBLE` if any would be displaced and `FEASIBLE` only if all fit. Prepaid
+future checkpoint rows keep their original charge and spacing. No start moves,
+no debt is rebased or refunded, and no caller budget or supplied list is mutated.
+
+The model covers start accounting, including the exact minute/hour and five-second
+boundaries. It neither reserves actual capacity nor proves native worker availability,
+future lease/foreground authority, comparison-retry scheduling or unknown future
+failures. Matching numeric clocks do not prove a common boot or owner; the caller
+must establish that independently. Runtime ownership and complete live reservation
+capture remain separate.
+In particular, saturated large-group maintenance can still leave no optional
+capacity. Nine source-bound JVM tests and two per-class coverage gates require
+exact-head Actions; this model does not complete ALG-22.

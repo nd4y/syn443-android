@@ -81,7 +81,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val manual:ManualCheck?=null,
         var action:String="probe",var latency:Long=0,var receipt:String="",var retries:Int=0,
          var recovery:CurrentFailure?=null,var ingressRecovery:IngressReplacement?=null,
-         var checkPlan:JSONObject?=null,var retryUntil:Long?=null,var measuredAt:Long=startedAt)
+          var checkPlan:JSONObject?=null,var retryUntil:Long?=null,var measuredAt:Long=startedAt,
+          var optionalExploreAt:Long?=null)
     private data class PendingAdmission(val request:String,val group:String,val path:PlannedPath,val attempt:Long,
         val startedAt:Long,val context:Context,val scope:RouteScope?,val mode:NetworkMode,
         val nativeEpoch:Long,val nativeScope:String,val leaseDeadlineElapsed:Long?,val explore:Boolean,
@@ -525,7 +526,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             group.nextAt=work.measuredAt+maintenanceCadence
             group.selectionToken=safeInteger(raw,"selectionToken") ?: 0;group.hintSequence=0;group.urgentRecheck=false;group.forceCheck=false
             if(changed)group.selectedAt=now
-            if(changed || group.exploreAt==0L)group.exploreAt=now+300_000
+            if(changed || group.exploreAt==0L)group.exploreAt=maxOf(now+300_000,work.optionalExploreAt ?: 0L)
             group.clearImprovement();group.recheckFailed=false;group.failure=null
             memory?.record(checkNotNull(context),key(work.group,work.path),work.attempt,now,ProbeVerdict.VERIFIED)
             group.search=AdaptiveSearchState.VERIFIED
@@ -840,6 +841,14 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             next.retryUntil=until
             command.put("retryUntilBootMs",until)
         }
+        // An exact, still-fresh voluntary comparison may need three samples.
+        // Carry its accepted pacing deadline, never sample another delay or
+        // borrow it for a forced/manual/recovery path after an owner change.
+        val continuedExploreAt=group.exploreAt.takeIf {
+            !work.explore && work.manual==null && group.current!=null && !group.recheckFailed &&
+                !group.urgentRecheck && !group.forceCheck && group.failure==null &&
+                group.improvementPath?.id==work.path.id && at-group.improvementAt in 0..30_000 && it>at
+        }
         pending=next
         val handedOff=try {work.handoff(command,latest)}catch(_:Exception) {false}
         if(!handedOff) {
@@ -850,7 +859,13 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         group.forceCheck=false
         lastCommandAt=at
         markSearch(work.group,AdaptiveSearchState.SEARCHING)
-        if(work.explore)group.exploreAt=at+300_000
+        if(work.explore) {
+            val deadline=AdaptiveExplorationDelay.afterHandoff(at,
+                work.context.networkEpoch,work.context.activationGeneration,work.context.engineGeneration,
+                order.indexOf(work.group),work.attempt)
+            next.optionalExploreAt=deadline
+            group.exploreAt=deadline
+        } else next.optionalExploreAt=continuedExploreAt
     }
     private fun deferRejectedHandoff(work:Pending, now:Long) {
         pending=null
