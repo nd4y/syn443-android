@@ -11,6 +11,7 @@ import io.syn443.identity.*
 import io.syn443.policy.RouteCheckProfile
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** The future admitted caller constructs this from its existing physical route;
@@ -49,7 +50,10 @@ internal class AssignedRouteDiagnosticRequest(
     enum class Phase { PENDING, CHECKING, NO_OFFER, OFFER, RUNNING, PREVIEW, SENDING, UNCERTAIN, STORED, UNAVAILABLE }
     class RunChoice internal constructor()
     class Preview internal constructor(internal val submission: SupportRouteDiagnosticSubmission,
-                                      val outcome: SupportRouteDiagnosticOutcome, val checkCount: Int) {
+                                      val outcome: SupportRouteDiagnosticOutcome, checks: List<SupportRouteDiagnosticCheck>) {
+        private val owned = checks.toList()
+        val checkCount get() = owned.size
+        fun observations(): List<SupportRouteDiagnosticCheck> = owned.toList()
         override fun toString() = "AssignedRouteDiagnosticPreview([redacted])"
     }
     private val closed = AtomicBoolean()
@@ -63,6 +67,7 @@ internal class AssignedRouteDiagnosticRequest(
     private val preview = AtomicReference<Preview?>()
     private val http = AtomicReference<IdentityScope?>()
     private val receipt = AtomicReference<SupportRouteDiagnosticReceipt?>()
+    private val displayDeadline = AtomicLong()
     private val fence = DiagnosticWindowSendFence(input)
     private val main = Handler(Looper.getMainLooper())
     private val expiry = Runnable { close() }
@@ -98,14 +103,16 @@ internal class AssignedRouteDiagnosticRequest(
         screen.linkToDeath(death, 0); linked = true
         if (!live()) { close(); runCatching { screen.unlinkToDeath(death, 0) }; return@work false }
         fence.watch { close() }
-        require(main.postDelayed(expiry, capture.cutoff() - capture.now()))
+        displayDeadline.set(capture.cutoff())
+        require(main.postDelayed(expiry, displayDeadline.get() - capture.now()))
         val accepted = exchange { transport.offer(it, ::guard) }
         if (accepted == null) { phase.set(Phase.NO_OFFER); return@work true }
         require(accepted.permit.matchesSession(capture.session.session.deviceId, capture.session.keyThumbprint))
         offer.set(accepted)
         requireLive()
         main.removeCallbacks(expiry)
-        require(main.postDelayed(expiry, capture.cutoff(accepted.permit, accepted.time) - capture.now()))
+        displayDeadline.set(capture.cutoff(accepted.permit, accepted.time))
+        require(main.postDelayed(expiry, displayDeadline.get() - capture.now()))
         profile.set(capture.profile(accepted.permit, accepted.time))
         choice.set(RunChoice()); phase.set(Phase.OFFER)
         requireLive()
@@ -154,7 +161,7 @@ internal class AssignedRouteDiagnosticRequest(
                 val submission = SupportRouteDiagnosticSubmission.prepare(accepted, outcome, checks, full.leafIDs().size,
                     capture.window(accepted.time))
                 requireLive()
-                preview.set(Preview(submission, outcome, checks.size)); phase.set(Phase.PREVIEW)
+                preview.set(Preview(submission, outcome, checks)); phase.set(Phase.PREVIEW)
                 native.getAndSet(null)?.close()
                 requireLive()
             }
@@ -187,12 +194,16 @@ internal class AssignedRouteDiagnosticRequest(
     /** Revocation/readback fence only, safe on the resident caller thread.
      * This never performs transport, native work or durable storage access. */
     internal fun available(): Boolean = runCatching { live() }.getOrDefault(false)
+    internal fun remainingMillis(): Long = runCatching {
+        if (live()) maxOf(0L, displayDeadline.get() - capture.now()) else 0L
+    }.getOrDefault(0L)
 
     override fun close() {
         closed.set(true)
         http.getAndSet(null)?.cancel()
         native.getAndSet(null)?.close()
         offer.set(null); choice.set(null); profile.set(null); preview.set(null); receipt.set(null); phase.set(Phase.UNAVAILABLE)
+        displayDeadline.set(0L)
         main.removeCallbacks(expiry)
         if (linked) runCatching { screen.unlinkToDeath(death, 0) }
         runCatching { fence.close() }

@@ -48,12 +48,16 @@ internal class AssignedRouteRequestFixture : AutoCloseable {
         var state = "ready"
         var leafIDs = listOf("a", "b")
         var partial = false
+        var outcome = "TRUE"
+        var observations = listOf("TRUE" to "ok", "TRUE" to "ok")
         override fun start(): String { starts++; state = "running"; return status() }
         override fun cancel() { cancels++; state = "cancelled" }
         override fun status(): String = JSONObject().put("request", "a".repeat(32)).put("state", state).also { root ->
             if (state == "completed" || partial) root.put("sampledElapsedMs", now).put("checkPlan",
-                JSONObject().put("id", "connectivity").put("revision", 7).put("outcome", "TRUE")
-                    .put("leaves", JSONArray(leafIDs.map { JSONObject().put("id", it).put("outcome", "TRUE").put("code", "ok") })))
+                JSONObject().put("id", "connectivity").put("revision", 7).put("outcome", outcome)
+                    .put("leaves", JSONArray(leafIDs.mapIndexed { index, id -> JSONObject().put("id", id)
+                        .put("outcome", observations.getOrElse(index) { "TRUE" to "ok" }.first)
+                        .put("code", observations.getOrElse(index) { "TRUE" to "ok" }.second) })))
         }.toString()
     }
     val utc = 1_800_000_000_000L

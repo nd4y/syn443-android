@@ -112,7 +112,7 @@ class AssignedRouteDiagnosticRequestTest {
         assertFalse(request.submit(preview)); assertEquals(1, f.sends)
         assertEquals(AssignedRouteDiagnosticRequest.Phase.UNCERTAIN, request.phase()); assertNull(request.receipt())
         assertSame(preview, request.preview())
-        assertFalse(request.submit(AssignedRouteDiagnosticRequest.Preview(preview.submission, preview.outcome, preview.checkCount)))
+        assertFalse(request.submit(AssignedRouteDiagnosticRequest.Preview(preview.submission, preview.outcome, preview.observations())))
         f.beforeSend = {}; assertTrue(request.submit(preview))
         assertArrayEquals(f.bodies[0], f.bodies[1]); assertEquals(1, f.native.starts); assertEquals(1, f.storage.writes)
     }

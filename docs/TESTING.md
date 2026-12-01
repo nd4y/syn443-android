@@ -1,5 +1,11 @@
 # Testing and release gates
 
+The [assigned-route foreground screen](assigned-route-foreground-ui.md) adds nine
+Compose/UI and four controller-bridge Android roots, mandatory by exact identity,
+plus three Python evidence regressions. The preview-to-actual-send test compares
+every ordinal field and exact retry bytes. Hosted compile and execution are
+pending; this source stage does not prove the real engine/server joined path.
+
 The [private resident assigned-route attachment](assigned-route-resident-owner.md)
 adds eight resident and two real isolated LoginController Android roots, plus
 three Python gate regressions. Exact-head hosted compile/execution is pending;
@@ -38,6 +44,17 @@ Before installation it checks their package metadata, bytes and SHA-256 against
 the manifest for the checked-out revision and workflow run. AndroidJUnitRunner
 executes the complete suite. Its per-test start, finish, result and final count
 are verified before the existing mandatory named and system scenarios run.
+
+The existing strict airplane-mode guard in synthetic `VpnLifecycleTest` Wi-Fi
+preparation compares the same single command result with `enabled`. On failure,
+the packaged runner may print only `enabled`, `disabled`, `unexpected` or
+`no_result` from its fixed assertion-message prefix, never shell comparison text.
+For the exact allowlisted active lifecycle methods it also reports the first
+source line in an explicit fixture-helper allowlist, including `@Before` and
+cleanup, separately from the test-body source line. Six Python cases bind these
+allowlists to source and reject foreign frames/cases, malformed markers and raw
+text disclosure. No diagnostic changes test outcomes, re-enables radios, retries
+an assertion or establishes a production failure cause.
 
 The scoped [large-text viewport contract](ANDROID_UI.md) adds seven exact named
 `LargeTextViewportTest` outcomes on every API29/35/37 runner. The initial per-API

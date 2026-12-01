@@ -38,6 +38,7 @@ class ControlProvider : ContentProvider() {
 
     private val resources by lazy { ResourceDiagnostics(checkNotNull(context).applicationContext) }
     private val bundleShell = io.syn443.android.support.BundleShellConnection()
+    private val assignedRoute = AssignedRouteForegroundBridge()
     private var explicitConnectGeneration = -1L
     private var initialized=false
     @Synchronized private fun initializeUnlocked() {
@@ -91,6 +92,20 @@ class ControlProvider : ContentProvider() {
             if(method=="status")putString("json",LifecycleAccess.lockedStatus().toString()) else putString("error","needs_unlock")
         }
         return try {
+            if (method in AssignedRouteForegroundBridge.methods) {
+                // This branch must precede initialization/recovery and excludes debug shell.
+                require(caller == Process.myUid())
+                val input = requireNotNull(extras)
+                val opening = method == AssignedRouteForegroundBridge.CHECK
+                require(input.keySet() == if (opening) setOf("owner", "revision", "foreground") else setOf("owner", "revision"))
+                val id = requireNotNull(arg)
+                val owner = requireNotNull(input.getBinder("owner"))
+                val revision = input.get("revision") as? Long ?: error("invalid_assigned_revision")
+                val read = if (opening) checkNotNull(BundleCompat.getParcelable(input, "foreground", ParcelFileDescriptor::class.java)) else null
+                val result = try { assignedRoute.call(method, id, owner, revision, read) }
+                    catch (error: Exception) { runCatching { read?.close() }; throw error }
+                return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+            }
             if (method == "operator-read-access") {
                 require(caller == Process.myUid() && extras == null)
                 val remaining = OperatorReadGrant.applyOwnerAction(requireNotNull(arg))
