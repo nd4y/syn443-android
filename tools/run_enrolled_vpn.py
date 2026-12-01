@@ -767,7 +767,6 @@ def enrolled_support_status(fixture, proxy, generation):
                                      engineKnown=True, engineActive=False, network='wifi')
     # The server binds the original command/permit and the exact result hash.
     # Completion is shown only after the normal client has verified that receipt.
-    tap(locate('Закрыть запрос статуса'))
     locate('Проверить запрос статуса')
     assert scenario.offer_requests == scenario.result_requests == 1
     requests(1, 1)
