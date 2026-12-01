@@ -423,6 +423,260 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
+    private var supportStatus: SupportStatusForeground? = null
+
+    private fun supportStatusVpnIntent(): SupportStatusVpnIntent {
+        val snapshot = state().read()
+        return SupportStatusVpnIntent(checkNotNull(snapshot.vpnIntentGeneration()),
+            checkNotNull(snapshot.opt("desiredOn") as? Boolean))
+    }
+
+    // Only mutable workflow ownership holds commands. StateStore and network
+    // observations are collected outside it, including during a dispatch.
+    private fun closeSupportStatus(request: SupportStatusForeground) {
+        if (supportStatus !== request) return
+        supportStatus = null
+        request.close()
+    }
+
+    private fun supportStatusCurrent(request: SupportStatusForeground, now: Long,
+                                     currentBoot: Int, vpn: SupportStatusVpnIntent): Boolean =
+        supportStatus === request && now < request.retainUntil && request.ownsIntent(currentBoot, vpn) &&
+            diagnosticUnlocked() && request.open() &&
+            cancelledGeneration != request.login.generation && journal.isCurrent(request.login) &&
+            (request.stage != SupportStatusStage.PENDING || now < request.readUntil)
+
+    private fun supportStatusRemaining(request: SupportStatusForeground, now: Long, boot: Int): Long {
+        val offer = checkNotNull(request.offer)
+        val time = offer.time.window(boot, now)
+        require(offer.permit.current(time.lowerMs, time.upperMs))
+        return minOf(offer.permit.expiresAtMs - time.upperMs, request.sessionUntil - time.upperMs,
+            request.retainUntil - now)
+    }
+
+    internal fun startSupportStatus(id: String, owner: IBinder, input: ParcelFileDescriptor): JSONObject {
+        var request: SupportStatusForeground? = null
+        val started = try {
+            val vpn = supportStatusVpnIntent()
+            val currentBoot = boot()
+            require(currentBoot >= 0)
+            submitIfIdle(quiet = true, admit = {
+                val now = elapsed()
+                val login = journal.snapshot()
+                if (supportStatus != null || !diagnosticUnlocked() || !supportStatusRegistered(login) ||
+                    cancelledGeneration == login.generation) false
+                else {
+                    request = SupportStatusForeground(id, owner, input, login, vpn, currentBoot,
+                        Math.addExact(now, 45_000), Math.addExact(now, 120_000)) { stale ->
+                        synchronized(commands) { closeSupportStatus(stale) }
+                    }
+                    checkNotNull(request).attach()
+                    checkNotNull(request).expireIn(45_000)
+                    true
+                }
+            }, onAdmission = { supportStatus = request }) {
+                runSupportStatusOffer(checkNotNull(request))
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (!started) synchronized(commands) {
+            val retiring = request
+            if (retiring == null) runCatching { input.close() }
+            else if (supportStatus === retiring) closeSupportStatus(retiring)
+            else retiring.close()
+        }
+        return supportStatusState(if (started) SupportStatusStage.PENDING else SupportStatusStage.UNAVAILABLE)
+    }
+
+    private fun checkSupportStatus(request: SupportStatusForeground, stage: SupportStatusStage,
+                                   physical: PhysicalIdentityRoute? = null) {
+        val vpn = supportStatusVpnIntent()
+        val currentBoot = boot()
+        synchronized(commands) {
+            current(request.login)
+            val now = elapsed()
+            require(request.stage == stage && supportStatusCurrent(request, now, currentBoot, vpn))
+            if (stage != SupportStatusStage.PENDING) require(supportStatusRemaining(request, now, currentBoot) > 0)
+        }
+        request.requireDispatch(currentBoot, ::supportStatusVpnIntent, { journal.isCurrent(request.login) }) {
+            physical?.check()
+        }
+    }
+
+    private fun supportStatusPayload(request: SupportStatusForeground): LoginPayload = payload(request.login).also { data ->
+        val session = checkNotNull(data.session)
+        require(session.session.deviceId == request.login.deviceId && session.keyThumbprint == request.login.thumbprint &&
+            session.session.generation == request.login.sessionGeneration)
+        require(session.time.window(request.boot, elapsed()).upperMs <
+            minOf(session.session.accessUntilMs, session.session.refreshUntilMs))
+    }
+
+    private fun <T> withSupportStatusProtocol(request: SupportStatusForeground, stage: SupportStatusStage,
+                                              data: LoginPayload, physical: PhysicalIdentityRoute,
+                                              work: (AuthProtocol, IdentityScope, (Int, Long) -> Unit) -> T): T {
+        val route = object : HttpRoute {
+            override fun resolve(host: String) = physical.resolve(host)
+            override fun bind(socket: java.net.Socket) = physical.bind(socket)
+            override fun check() {
+                request.requireDispatch(request.boot, ::supportStatusVpnIntent,
+                    { journal.isCurrent(request.login) }, physical::check)
+            }
+        }
+        return withProtocol(request.login, data.bootstrap, route, supportStatusOnly = true) { protocol, scope ->
+            synchronized(commands) {
+                require(supportStatus === request && request.stage == stage && request.open())
+                request.transport = scope
+            }
+            try {
+                work(protocol, scope) { currentBoot, _ ->
+                    require(currentBoot == request.boot)
+                    checkSupportStatus(request, stage, physical)
+                }
+            } finally {
+                synchronized(commands) { if (request.transport === scope) request.transport = null }
+            }
+        }
+    }
+
+    private fun failSupportStatus(request: SupportStatusForeground) = synchronized(commands) {
+        if (supportStatus === request) {
+            request.clearPayload()
+            request.stage = SupportStatusStage.UNAVAILABLE
+        }
+    }
+
+    private fun runSupportStatusOffer(request: SupportStatusForeground) {
+        try {
+            checkSupportStatus(request, SupportStatusStage.PENDING)
+            val data = supportStatusPayload(request)
+            val session = checkNotNull(data.session)
+            val physical = PhysicalIdentityRoute.capture(context)
+            val offer = withSupportStatusProtocol(request, SupportStatusStage.PENDING, data, physical) { protocol, scope, guard ->
+                protocol.supportStatusOffer(session, scope, guard)
+            }
+            checkSupportStatus(request, SupportStatusStage.PENDING, physical)
+            synchronized(commands) {
+                require(supportStatus === request && request.open())
+                request.physical = physical
+                request.offer = offer
+                request.sessionUntil = minOf(session.session.accessUntilMs, session.session.refreshUntilMs)
+                if (offer == null) request.stage = SupportStatusStage.NO_OFFER
+                else {
+                    val remaining = supportStatusRemaining(request, elapsed(), request.boot)
+                    request.expireIn(remaining)
+                    request.stage = SupportStatusStage.OFFER
+                }
+            }
+        } catch (_: Exception) {
+            failSupportStatus(request)
+        }
+    }
+
+    internal fun supportStatusView(id: String, owner: IBinder): JSONObject {
+        val owned = synchronized(commands) {
+            supportStatus?.takeIf { it.matches(id, owner) }?.let { it to it.physical }
+        } ?: return supportStatusState(SupportStatusStage.UNAVAILABLE)
+        val (request, physical) = owned
+        return try {
+            val vpn = supportStatusVpnIntent()
+            val currentBoot = boot()
+            physical?.check()
+            synchronized(commands) {
+                val now = elapsed()
+                require(supportStatusCurrent(request, now, currentBoot, vpn))
+                val remaining = if (request.offer != null)
+                    supportStatusRemaining(request, now, currentBoot).also { require(it > 0) } else 0
+                request.view(remaining)
+            }
+        } catch (_: Exception) {
+            synchronized(commands) { closeSupportStatus(request) }
+            supportStatusState(SupportStatusStage.UNAVAILABLE)
+        }
+    }
+
+    internal fun supportStatusAction(id: String, owner: IBinder, send: Boolean): JSONObject {
+        val expected = if (send) SupportStatusStage.PREVIEW else SupportStatusStage.OFFER
+        val started = if (send) SupportStatusStage.SENDING else SupportStatusStage.PREPARING
+        var request: SupportStatusForeground? = null
+        try {
+            val vpn = supportStatusVpnIntent()
+            val currentBoot = boot()
+            submitIfIdle(quiet = true, admit = {
+                val owned = supportStatus?.takeIf { it.matches(id, owner) && it.stage == expected }
+                val now = elapsed()
+                if (owned == null || !supportStatusCurrent(owned, now, currentBoot, vpn) ||
+                    supportStatusRemaining(owned, now, currentBoot) <= 0) false
+                else { request = owned; true }
+            }, onAdmission = { checkNotNull(request).stage = started }) {
+                val current = checkNotNull(request)
+                try {
+                    if (send) runSupportStatusSubmit(current) else runSupportStatusPreview(current)
+                } catch (_: Exception) {
+                    failSupportStatus(current)
+                }
+            }
+        } catch (_: Exception) {
+            request?.let(::failSupportStatus)
+        }
+        return supportStatusView(id, owner)
+    }
+
+    private fun runSupportStatusPreview(request: SupportStatusForeground) {
+        val stage = SupportStatusStage.PREPARING
+        val (physical, offer) = synchronized(commands) { checkNotNull(request.physical) to checkNotNull(request.offer) }
+        checkSupportStatus(request, stage, physical)
+        val before = offer.time.window(request.boot, elapsed()).lowerMs
+        val activeHash = LifecycleAccess.readyConfigurationHash(request.vpn.generation)
+        val status = LifecycleAccess.engineStatus(context, state().read())
+        val revision = if (activeHash != null && status.optBoolean("engineActive")) {
+            assignedRuntime.read(request.login).state.journal.active?.let {
+                assignedRuntime.allowed(request.login, it)?.payload?.takeIf { policy ->
+                    policy.contentHash == activeHash && LifecycleAccess.readyConfigurationHash(request.vpn.generation) == activeHash
+                }?.revision
+            } ?: 0L
+        } else 0L
+        val snapshot = RuntimeObservationCapture.supportSnapshot(status, revision, physical.networkKind,
+            io.syn443.android.BuildConfig.VERSION_CODE)
+        val time = TimeWindow(before, offer.time.window(request.boot, elapsed()).upperMs)
+        val result = SupportStatusResult.capture(offer, snapshot, time)
+        checkSupportStatus(request, stage, physical)
+        synchronized(commands) {
+            require(supportStatus === request && request.stage == stage && request.open())
+            request.snapshot = snapshot
+            request.captured = time
+            request.result = result
+            request.stage = SupportStatusStage.PREVIEW
+        }
+    }
+
+    private fun runSupportStatusSubmit(request: SupportStatusForeground) {
+        val stage = SupportStatusStage.SENDING
+        val (physical, result) = synchronized(commands) { checkNotNull(request.physical) to checkNotNull(request.result) }
+        checkSupportStatus(request, stage, physical)
+        val data = supportStatusPayload(request)
+        val receipt = withSupportStatusProtocol(request, stage, data, physical) { protocol, scope, guard ->
+            protocol.supportStatusResult(result, checkNotNull(data.session), scope, guard)
+        }
+        checkSupportStatus(request, stage, physical)
+        synchronized(commands) {
+            require(supportStatus === request && request.stage == stage && request.open())
+            request.acceptedAt = receipt.acceptedAtMs
+            request.clearPayload()
+            request.stage = SupportStatusStage.COMPLETED
+        }
+    }
+
+    internal fun cancelSupportStatus(id: String, owner: IBinder) {
+        synchronized(commands) { supportStatus?.takeIf { it.matches(id, owner) }?.let(::closeSupportStatus) }
+    }
+
+    internal fun cancelSupportStatusOnIntentChange() {
+        val observed = synchronized(commands) { supportStatus } ?: return
+        val vpn = runCatching { supportStatusVpnIntent() }.getOrNull()
+        if (observed.vpn != vpn) synchronized(commands) { closeSupportStatus(observed) }
+    }
+
     /** Private UI mailbox: at most one bounded operation; no content enters public status. */
     fun chatStart(id:String,generation:Long,action:String,body:String):Boolean {
         require(id.matches(Regex("[0-9a-f]{32}")) && action.length<=32 && body.toByteArray(Charsets.UTF_8).size<=360_448)
@@ -1035,22 +1289,29 @@ class LoginController private constructor(private val context:android.app.Applic
         val managers=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {init(store)}
         return SSLContext.getInstance("TLS").apply {init(null,managers.trustManagers,null)}.socketFactory
     }
-    private fun <T> withProtocol(s:LoginIntent,b:Bootstrap,physical:HttpRoute?=null,passiveOnly:Boolean=false,block:(AuthProtocol,IdentityScope)->T):T {
+    private fun <T> withProtocol(s:LoginIntent,b:Bootstrap,physical:HttpRoute?=null,passiveOnly:Boolean=false,
+                                 supportStatusOnly:Boolean=false,block:(AuthProtocol,IdentityScope)->T):T {
         val scope=IdentityScope()
         synchronized(commands) {current(s);check(activeScope==null);activeScope=scope}
         try {
-            return block(AuthProtocol(b,DeviceKey.open(s.keyAlias),exchange(s.generation,b,false,physical,passiveOnly),::boot,::elapsed),scope)
+            return block(AuthProtocol(b,DeviceKey.open(s.keyAlias),
+                exchange(s.generation,b,false,physical,passiveOnly,supportStatusOnly),::boot,::elapsed),scope)
         } finally {scope.cancel();synchronized(commands) {if(activeScope===scope)activeScope=null}}
     }
-    private fun exchange(generation:Long,b:Bootstrap,retiring:Boolean,fixedPhysical:HttpRoute?=null,passiveOnly:Boolean=false)=IdentityExchange {method,url,headers,body,child,maxBody->
+    private fun exchange(generation:Long,b:Bootstrap,retiring:Boolean,fixedPhysical:HttpRoute?=null,passiveOnly:Boolean=false,
+                         supportStatusOnly:Boolean=false)=IdentityExchange {method,url,headers,body,child,maxBody->
+        val uri=Identity.https(url)
+        val statusPath=uri.path==SupportStatusDelivery.OFFER_PATH || uri.path==SupportStatusDelivery.RESULT_PATH
+        require(statusPath==supportStatusOnly)
         fun admitted() {
             val current=journal.snapshot()
             require(workerEpoch==commandEpoch && current.generation==generation && (current.phase==LoginPhase.RETIRING)==retiring && cancelledGeneration!=generation)
-            if(passiveOnly)require(current.phase==LoginPhase.POLICY_CACHED)
+            if(supportStatusOnly)require(supportStatusRegistered(current) && method=="POST" && fixedPhysical!=null)
+            else if(passiveOnly)require(current.phase==LoginPhase.POLICY_CACHED)
             else if(current.phase !in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING))noVpn()
         }
         // Established account requests use a physical Network even while its TUN is running.
-        admitted();val uri=Identity.https(url)
+        admitted()
         if(testExchange!=null)return@IdentityExchange testExchange.request(method,url,headers,body,child,maxBody)
         val physical=fixedPhysical?:PhysicalIdentityRoute.capture(context)
         val route=object:HttpRoute {
@@ -1059,7 +1320,7 @@ class LoginController private constructor(private val context:android.app.Applic
             override fun check() {admitted();physical.check()}
         }
         val counterUpload=uri.path==DiagnosticCounterDelivery.PATH
-        val requestLimit=if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
+        val requestLimit=if(statusPath)SupportStatusDelivery.MAX_DOCUMENT_BYTES else if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
         http.exchange(method,url,headers,body,child,timeoutMs=if(counterUpload)4_500 else 20_000,
             maxBody=maxBody,factory=tls(b,uri),route=route,maxRequestBody=requestLimit)
     }
@@ -1436,7 +1697,7 @@ class LoginController private constructor(private val context:android.app.Applic
     internal fun cancelTechnicalTelemetry() {
         telemetryTransport.getAndSet(null)?.cancel();runtimeTransport.getAndSet(null)?.cancel()
     }
-    internal fun cancelOptionalNetworkWork() {cancelDeviceSubscription();cancelTechnicalTelemetry()}
+    internal fun cancelOptionalNetworkWork() {cancelDeviceSubscription();cancelTechnicalTelemetry();cancelSupportStatusOnIntentChange()}
     private fun purgeTechnicalTelemetryWhenIdle() {
         telemetryPurge.set(true)
         // A running/queued command already drains this flag. Do not consume the retirement slot.
@@ -2032,6 +2293,7 @@ class LoginController private constructor(private val context:android.app.Applic
     /** Caller serializes this with VPN Stop. No network/Keystore wait is on this path. */
     fun cancel():LoginIntent = synchronized(commands) {
         diagnosticRequest?.let(::closeDiagnosticRequest)
+        supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
         commandEpoch++;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
         telemetryAuthority=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()

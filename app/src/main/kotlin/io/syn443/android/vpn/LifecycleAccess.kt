@@ -33,6 +33,11 @@ object LifecycleAccess {
     }
     internal fun ownsReadyEngine(generation: Long): Boolean = service?.get()?.ownsReadyEngine(generation) == true
 
+    internal fun readyConfigurationHash(generation: Long): String? {
+        val owner = service?.get() ?: return null
+        return owner.readyConfigurationHash(generation)?.takeIf { service?.get() === owner }
+    }
+
     internal fun advisoryTargets(result: (List<RouteAdvisoryTarget>) -> Unit): Boolean {
         val owner = service?.get() ?: return false
         return owner.advisoryTargets { targets -> result(targets.takeIf { service?.get() === owner }.orEmpty()) }
