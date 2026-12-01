@@ -1316,16 +1316,17 @@ class LoginController private constructor(private val context:android.app.Applic
         return SSLContext.getInstance("TLS").apply {init(null,managers.trustManagers,null)}.socketFactory
     }
     private fun <T> withProtocol(s:LoginIntent,b:Bootstrap,physical:HttpRoute?=null,passiveOnly:Boolean=false,
-                                 foregroundSupport:ForegroundSupportKind?=null,block:(AuthProtocol,IdentityScope)->T):T {
+                                 foregroundSupport:ForegroundSupportKind?=null,archiveSupport:Boolean=false,
+                                 block:(AuthProtocol,IdentityScope)->T):T {
         val scope=IdentityScope()
         synchronized(commands) {current(s);check(activeScope==null);activeScope=scope}
         try {
             return block(AuthProtocol(b,DeviceKey.open(s.keyAlias),
-                exchange(s.generation,b,false,physical,passiveOnly,foregroundSupport),::boot,::elapsed),scope)
+                exchange(s.generation,b,false,physical,passiveOnly,foregroundSupport,archiveSupport),::boot,::elapsed),scope)
         } finally {scope.cancel();synchronized(commands) {if(activeScope===scope)activeScope=null}}
     }
     private fun exchange(generation:Long,b:Bootstrap,retiring:Boolean,fixedPhysical:HttpRoute?=null,passiveOnly:Boolean=false,
-                         foregroundSupport:ForegroundSupportKind?=null)=IdentityExchange {method,url,headers,body,child,maxBody->
+                         foregroundSupport:ForegroundSupportKind?=null,archiveSupport:Boolean=false)=IdentityExchange {method,url,headers,body,child,maxBody->
         val uri=Identity.https(url)
         val supportPath = when {
             uri.path == SupportStatusDelivery.OFFER_PATH || uri.path == SupportStatusDelivery.RESULT_PATH ->
@@ -1334,10 +1335,12 @@ class LoginController private constructor(private val context:android.app.Applic
             else -> null
         }
         require(supportPath == foregroundSupport)
+        val archiveLimit = SupportArchiveDelivery.limit(uri.path)
+        require(archiveSupport == (archiveLimit != null) && (!archiveSupport || foregroundSupport == null))
         fun admitted() {
             val current=journal.snapshot()
             require(workerEpoch==commandEpoch && current.generation==generation && (current.phase==LoginPhase.RETIRING)==retiring && cancelledGeneration!=generation)
-            if(foregroundSupport!=null)require(supportStatusRegistered(current) && method=="POST" && fixedPhysical!=null)
+            if(foregroundSupport!=null || archiveSupport)require(supportStatusRegistered(current) && method=="POST" && fixedPhysical!=null)
             else if(passiveOnly)require(current.phase==LoginPhase.POLICY_CACHED)
             else if(current.phase !in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING))noVpn()
         }
@@ -1351,7 +1354,7 @@ class LoginController private constructor(private val context:android.app.Applic
             override fun check() {admitted();physical.check()}
         }
         val counterUpload=uri.path==DiagnosticCounterDelivery.PATH
-        val requestLimit=when (supportPath) {
+        val requestLimit=archiveLimit ?: when (supportPath) {
             ForegroundSupportKind.STATUS -> SupportStatusDelivery.MAX_DOCUMENT_BYTES
             ForegroundSupportKind.RECONNECT -> SupportReconnectDelivery.MAX_DOCUMENT_BYTES
             null -> if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192

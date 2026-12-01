@@ -1,9 +1,20 @@
 # Signed archive request and owned preview
 
-This source stage adds POLICY verification and a local byte-ownership primitive.
-It installs no offer delivery, screen, foreground coordinator, capture trigger,
-upload transport, endpoint, worker or retained consent setting. None of these
-objects proves a human gesture or current server requester authorization.
+The preview verifies POLICY and owns the exact local bytes. A private caller
+must associate its choice with a real foreground gesture and retain that scope
+through every preparation, confirmation and dispatch.
+
+The enrolled lookup sends the exact empty JSON object to
+`/v1/device/support-archive/offer`. It verifies a returned POLICY permit against
+the current device key and trusted time. The upload uses
+`/v1/device/support-archive/upload` with the fixed binary frame, dedicated
+media type and 541720-byte ceiling. The existing physical route and session
+guards run again at dispatch and readback. A single DPoP nonce challenge can
+reuse only the same frame. The canonical receipt must match its full body
+digest and original permit window. The temporary transport copy is cleared.
+
+The production screen and full dispatch still require integration and
+acceptance of the caller's actual foreground scope.
 
 The fixed action is `diagnostic.archive.upload.v1`. The verifier reuses the
 canonical JSON and trusted POLICY-root signature checks from reconnect permits,
@@ -56,3 +67,7 @@ close invalidation, expiry/subject changes and local-only archive rejection.
 its Python regression rejects missing/foreign outcomes and changed source roots.
 Execution belongs to GitHub Actions. No UI, upload or physical acceptance is
 claimed by this source stage.
+
+The later [private foreground controller source](support-archive-foreground.md)
+adds owned preparation/preview/confirmation and cancellation around these bytes.
+Actual production admission, human consent UI and dispatch remain separate gates.
