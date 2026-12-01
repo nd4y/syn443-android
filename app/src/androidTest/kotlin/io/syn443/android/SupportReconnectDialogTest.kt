@@ -114,9 +114,15 @@ class SupportReconnectDialogTest {
         compose.onNodeWithTag("support-reconnect-dismiss").performClick()
         assertEquals(listOf(SupportReconnectDisposition.DISMISSED), responses.map { it.disposition })
         assertEquals("dismissed", JSONObject(responses.single().body().toString(Charsets.UTF_8)).getString("disposition"))
+        compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         compose.runOnIdle { shown.value = second }
         compose.onNodeWithTag("support-reconnect-dialog").assertIsDisplayed()
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.waitForIdleSync()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().isEmpty()
+        }
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         assertEquals(1, responses.size)
         assertNull(second.choose(SupportReconnectDisposition.ACKNOWLEDGED))

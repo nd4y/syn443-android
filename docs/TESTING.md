@@ -1,5 +1,22 @@
 # Testing and release gates
 
+The pure [archive upload-wire prerequisite](support-archive-upload-wire.md) has
+seven exact required identity JVM outcomes and separate 90% class coverage.
+It uses the byte-identical public Go framing vector, including its deliberately
+invalid remote ZIP. Five additional tests exercise the enrolled offer, full
+frame proof, nonce retry, route and session limits, and the canonical receipt.
+
+The [private foreground archive controller](support-archive-foreground.md) adds
+ten mandatory named emulator-source outcomes for explicit capture, exact preview,
+single confirmation, owner invalidation and actual collector-slot lifetime.
+The [private runtime owner](support-archive-runtime-owner.md) adds eight more exact
+outcomes: seven owner/send/AuthProtocol composition cases and one actual
+LoginController cancellation-before-enqueue regression. All use synthetic input.
+The [voluntary archive UI](support-archive-ui.md) adds eleven exact adapter/Compose
+roots for separate choices, actual preview metadata, lifecycle/expiry/stale-owner
+revocation and closed output. Hosted execution and the full joined
+LoginController/provider/UI/send fixture remain open.
+
 The independent [installed-root transition gate](bootstrap-trust.md#hosted-installed-apk-transition-gate)
 adds one exact hosted API35 outcome in the existing installer AVD, using actual
 APK A/B and the existing enrolled upgrade helper. It does not change the
@@ -16,6 +33,14 @@ Before installation it checks their package metadata, bytes and SHA-256 against
 the manifest for the checked-out revision and workflow run. AndroidJUnitRunner
 executes the complete suite. Its per-test start, finish, result and final count
 are verified before the existing mandatory named and system scenarios run.
+
+Each API29/35/37 job also verifies a synthetic ZIP from the actual Android archive
+writer against `VerifyRemoteFrame` in the pinned Control Plane checkout. The
+existing `SupportBundleSourcesTest.remoteArchiveProjectsOnlyFiveMembersWithoutReadingLocalSources`
+case supplies the ZIP and its independent preview manifest. The check requires six
+ZIP entries and nine manifest rows, with five projected and four withheld. It
+reports the outcome and counts. Both inputs stay in private runner temp files
+until cleanup, outside uploaded reports and artifacts.
 
 The scoped [large-text viewport contract](ANDROID_UI.md) adds seven exact named
 `LargeTextViewportTest` outcomes on every API29/35/37 runner. The initial per-API
@@ -643,3 +668,10 @@ reserve while a destination outside the selector rule still receives HTTP 503
 through the original primary. The case checks the existing engine process,
 policy activation and enrollment throughout. These observations cover the
 assigned internal route on Wi-Fi.
+
+The Android-to-Go remote archive check runs the pinned Go framing and remote
+projection files with the Android-produced synthetic archive and preview.
+Auxiliary Go archive signing and storage tests run in the Control Plane
+workflow. The interop job checks both the genuine preview bytes and rejection
+of a different encoding of the same manifest without expanding its sparse
+checkout.

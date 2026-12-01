@@ -1293,6 +1293,8 @@ SUPPORT_BUNDLE_REQUIRED = {'io.syn443.android.DiagnosticArchiveTest': ['storedAr
                                                    'blockedReadKeepsItsSingleSlotAndCancelledVerifiedBytesCannotPublish',
                                                    'failedSourcesAtomicWriteFailuresAndOverLimitComponentsNeverAutoRetry'],
  'io.syn443.android.SupportBundleSourcesTest': ['operatorRenderReturnsOnlyCurrentRedactedConfiguration', 'offlineArchiveContainsOnlyCurrentPhysicalFactsAndTypedPortalReason', 'passiveCaptureLeavesItsSourcesUnchangedAndRunsEachSupplierOnce',
+                                                'remoteArchiveProjectsOnlyFiveMembersWithoutReadingLocalSources',
+                                                'remoteSourcesKeepOmittedSlotsClosedAcrossContextLoss',
                                                 'changedContextRejectsCapturedHealthChecksAndOverlayWithoutRepeatingWork',
                                                 'missingOrFailingSourcesBecomePartialWithoutRawExceptionText',
                                                 'stateFileReadRejectsOversizeDepthUtf8TrailingAndSymlinkWithoutModifyingFiles',
@@ -1312,8 +1314,8 @@ SUPPORT_BUNDLE_EXTERNAL_REQUIRED = ('io.syn443.android.SupportBundleProtocolTest
 if mode == "emulator":
     required = {(owner, name) for owner, names in SUPPORT_BUNDLE_REQUIRED.items() for name in names}
     required.add(SUPPORT_BUNDLE_EXTERNAL_REQUIRED)
-    assert len(required) == 50, "Duplicate support bundle requirement"
-    assert required <= set(identities), "Missing exact offline support archive outcomes"
+    assert len(required) == 52, "Duplicate support bundle requirement"
+    assert required <= set(identities), "Missing exact support archive outcomes"
     for owner, expected in SUPPORT_BUNDLE_REQUIRED.items():
         path = root / "app/src/androidTest/kotlin/io/syn443/android" / (owner.rsplit(".", 1)[1] + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
@@ -1523,6 +1525,83 @@ if mode == "identity":
     assert ("io.syn443.identity.BoundedHttpTest", reconnect_wire) in identities, "Missing reconnect TLS outcome"
     assert methods.count(reconnect_wire) == 1, "Reconnect TLS write source root drift"
 
+ARCHIVE_UPLOAD_WIRE_REQUIRED = (
+    "io.syn443.identity.SupportArchiveUploadWireTest",
+    "core/identity/src/test/kotlin/io/syn443/identity/SupportArchiveUploadWireTest.kt",
+    (
+        "sharedGoVectorProducesExactFrameHashAndCanonicalReceipt",
+        "framingRejectsUnsignedOverflowEndianTruncationPaddingAndMutation",
+        "segmentBoundariesAndConfirmationHashesStayExactAndCallerOwned",
+        "ownedPayloadRevokesImmediatelyAndDefersZeroUntilBoundedWriterExits",
+        "confirmationRejectsNoncanonicalUnknownNullAndUnboundFields",
+        "receiptRequiresCanonicalClosedCorrelationAndFullFrameHash",
+        "receiptUsesTrustedUpperWithoutReplacingOriginalExpiry",
+    ),
+)
+ARCHIVE_TRANSPORT_REQUIRED = (
+    "archiveOfferUsesExactEmptyPostAndOnlyExposesCurrentPermit",
+    "archiveNoOfferAndWrongPurposeNeverProduceReview",
+    "archiveUploadSignsTheFullFrameAcrossTheNonceRetryAndCorrelatesReceipt",
+    "archiveSessionOwnerAndPermitCutoffFenceEveryDispatchAndReadback",
+    "archiveRequestLimitsAreReservedForExactDevicePaths",
+)
+if mode == "identity":
+    archive_owner = "io.syn443.identity.SupportArchiveTransportTest"
+    archive_source = root / "core/identity/src/test/kotlin/io/syn443/identity/SupportArchiveTransportTest.kt"
+    assert {(archive_owner, name) for name in ARCHIVE_TRANSPORT_REQUIRED} <= set(identities), "Missing archive transport outcomes"
+    roots = re.findall(r"@Test\s+fun\s+(\w+)", archive_source.read_text(encoding="utf-8"))
+    assert len(roots) == len(ARCHIVE_TRANSPORT_REQUIRED) and set(roots) == set(ARCHIVE_TRANSPORT_REQUIRED), "Archive transport source inventory drift"
+
+if mode == "identity":
+    owner, source, expected = ARCHIVE_UPLOAD_WIRE_REQUIRED
+    assert {(owner, name) for name in expected} <= set(identities), "Missing exact archive upload-wire outcomes"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / source).read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(expected) == 7 and set(methods) == set(expected), "Archive upload-wire source inventory drift"
+    from coverage_evidence import verify_classes
+    verify_classes(root / "core/identity/build/reports/jacoco/test/jacocoTestReport.xml", {
+        "io.syn443.identity.SupportArchiveUploadWire", "io.syn443.identity.SupportArchiveUploadWire.Companion",
+        "io.syn443.identity.SupportArchiveUploadReceipt"})
+
+ARCHIVE_PREVIEW_REQUIRED = {
+    "policy": ("io.syn443.policy.SupportArchivePermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportArchivePermitTest.kt", (
+        "sharedArchiveVectorBindsOriginalPurposeSubjectAndCanonicalHashes",
+        "statusReconnectApprovalAndUntrustedSignaturesCannotBecomeArchiveRequests",
+        "closedArchiveDocumentsRejectUnknownNullDuplicateAndNumericSubstitutions",
+        "archiveRequiresPositiveAuthorityWholeSecondTtlAndCanonicalIdentifiers",
+        "exactCommandAndWholeTrustedIntervalCannotBeBorrowedOrExtended",
+    )),
+    "emulator": ("io.syn443.android.SupportArchivePreviewTest", "app/src/androidTest/kotlin/io/syn443/android/SupportArchivePreviewTest.kt", (
+        "confirmationBindsExactEmittedArchiveManifestAndOriginalPermit",
+        "previewOwnsCopiesAndConfirmationIsOneShot",
+        "closingEitherHandleRevokesAllReadsWithoutResurrection",
+        "expiredOrReplacedSubjectCannotPrepareOrConfirmAndClosesOwnedBytes",
+        "localOnlyArchiveAndInvalidRemoteStatesNeverProduceConfirmation",
+    )),
+}
+if mode in ARCHIVE_PREVIEW_REQUIRED:
+    owner, source, expected = ARCHIVE_PREVIEW_REQUIRED[mode]
+    assert {(owner, name) for name in expected} <= set(identities), "Missing archive permit or exact preview outcomes"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / source).read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(expected) and set(methods) == set(expected), "Archive source inventory drift"
+    if mode == "policy":
+        from coverage_evidence import verify_classes
+        verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
+            "io.syn443.policy.VerifiedSupportArchivePermit", "io.syn443.policy.VerifiedSupportArchivePermit.Companion"})
+
+HTTP_BODY_OWNERSHIP_REQUIRED = {
+    "callerCancellationNeverClearsAClaimedWorkerCopy",
+    "queuedCancellationAndRejectedWorkClearWithoutCallingWorker",
+    "cancellationBeforeEntryAndAfterClaimHaveSeparateCleanupOwners",
+    "cancelledActualWriteRetainsItsCopyUntilTheWorkerReallyExits",
+    "completedAndFailedExchangesClearCopiesWithoutChangingCallerBytes",
+}
+if mode == "identity":
+    owner = "io.syn443.identity.BoundedHttpBodyOwnershipTest"
+    assert {(owner, name) for name in HTTP_BODY_OWNERSHIP_REQUIRED} <= set(identities), "Missing HTTP body cleanup outcomes"
+    source = root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpBodyOwnershipTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", source.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(HTTP_BODY_OWNERSHIP_REQUIRED) and set(methods) == HTTP_BODY_OWNERSHIP_REQUIRED, "HTTP body cleanup source inventory drift"
+
 RECONNECT_SUGGESTION_REQUIRED = {
     "policy": ("io.syn443.policy.SupportReconnectPermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportReconnectPermitTest.kt", (
         "sharedReconnectVectorBindsOriginalPurposeSubjectAndCanonicalHashes",
@@ -1568,3 +1647,69 @@ if mode == "emulator":
         path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
         assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
+
+ARCHIVE_FOREGROUND_REQUIRED = {
+    'offerCollectsOnlyAfterOwnChoiceAndExactPreviewConfirmsOnceWithoutRecapture',
+    'replacementBackAndOwnerDeathRevokeRetainedViewsWithoutBackgroundCapture',
+    'blockedCancelledCaptureHoldsItsSlotUntilTheActualWorkerFinally',
+    'queuedCancellationAndExecutorRejectionDoNotLoseOrPrematurelyReleaseCapacity',
+    'changedSessionRouteGenerationAndBootRejectCaptureAndLatePublication',
+    'originalSignedAndSessionDeadlinesRejectExpiryAndBackwardMonotonicClock',
+    'foreignChangedAndRepeatedPreviewCannotConfirmOrCreateAnotherArchive',
+    'failedSourcesAndLocalOnlyArchiveNeverProducePreviewAndCloseEmittedBytes',
+    'confirmationRechecksForegroundAndExposesNoZipOrConfirmationOutputSurface',
+    'mainThreadCannotStartCollectionReadBytesOrConfirmAndCloseRevokesQueuedWork',
+}
+if mode == "emulator":
+    owner = "io.syn443.android.SupportArchiveForegroundTest"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/SupportArchiveForegroundTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(ARCHIVE_FOREGROUND_REQUIRED) and set(methods) == ARCHIVE_FOREGROUND_REQUIRED, "Archive foreground source inventory drift"
+    assert {(owner, method) for method in ARCHIVE_FOREGROUND_REQUIRED} <= set(identities), "Missing private foreground archive outcome"
+
+ARCHIVE_REQUEST_REQUIRED = {
+    'io.syn443.android.SupportArchiveRequestTest': {
+        'exactPreparedPreviewRequiresSeparateConfirmationAndSendThroughEnrolledProtocol',
+        'backDuringActualUploadCancelsOnlyOwnedScopeAndLateReceiptNeverBecomesStored',
+        'failureWrongReceiptAndRepeatedSendRemainUncertainWithoutRecaptureOrRetry',
+        'pendingAndPreparedOwnersRejectSessionRouteBootRollbackAndExactExpiry',
+        'lateCaptureAndQueuedSendAfterOwnerDeathCannotPublishOrBorrowReplacement',
+        'firstChoiceTombstonesSurviveEarlierPermitExpiryAndFailClosedForTheCapturedSession',
+        'mainThreadForeignPreviewNoOfferAndReplacementExposeNoArchiveOutput',
+    },
+    'io.syn443.android.LoginControllerTest': {
+        'archiveQueuedCancellationClosesForegroundDescriptorBeforeWorkerEntry',
+    },
+}
+if mode == "emulator":
+    for owner, names in ARCHIVE_REQUEST_REQUIRED.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert all(methods.count(name) == 1 for name in names), "Archive runtime source inventory drift"
+        if owner.endswith(".SupportArchiveRequestTest"):
+            assert len(methods) == len(names), "Unexpected archive runtime source root"
+        assert {(owner, name) for name in names} <= set(identities), "Missing private archive runtime outcome"
+
+ARCHIVE_UI_REQUIRED = {
+    'io.syn443.android.SupportArchiveAccessTest': {
+        'adapterCarriesOnlyActualManifestAndExactTokenThroughSeparateChoices',
+        'wrongOwnerAndPreviewCannotCaptureConfirmSendOrCloseAnotherWindow',
+        'cancelledPendingStartClosesLateOwnerWithoutPublishingAResult',
+        'malformedRejectedAndUnownedStartsCloseTheirReadDescriptorsWithoutCapture',
+        'cancelBeforeQueuedPrepareCannotCollectOrAddressReplacementWindow',
+    },
+    'io.syn443.android.SupportArchivePanelTest': {
+        'lookupPreparationActualPreviewConfirmationAndSendAreSeparateExplicitChoices',
+        'backAndBackgroundCloseTheOnlyWriterWithoutAutomaticReentryOrSend',
+        'previewDeadlineAndSessionInvalidationClearVisibleConsentBeforeAnySend',
+        'lateOldGenerationReplyCannotReplaceANewWindowOrRestoreItsPreview',
+        'changedConfirmationAndUncertainDeliveryNeverShowStoredOrRepeatBytes',
+        'closedPreviewDecoderRejectsExtraFieldsOversizeLocalComponentsAndMutableInput',
+    },
+}
+if mode == "emulator":
+    for owner, names in ARCHIVE_UI_REQUIRED.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Archive UI source inventory drift"
+        assert {(owner, name) for name in names} <= set(identities), "Missing voluntary archive UI outcome"

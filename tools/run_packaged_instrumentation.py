@@ -92,9 +92,10 @@ def vpn_lifecycle_snapshot(stack_head):
     if match is None:
         return None
     phase, reason, wifi = match.groups()
+    fixture = re.search(r', fixtureWifi=(unavailable_before_test|unavailable_after_enable|association_unavailable)$', stack_head)
     return (phase if phase in VPN_PHASES else 'unknown',
             reason if reason in VPN_REASONS else 'other',
-            wifi)
+            wifi, fixture[1] if fixture is not None else None)
 
 
 def parse_run(output, *, timed_out=False):
@@ -191,8 +192,10 @@ def parse_run(output, *, timed_out=False):
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
             if (classname, method) in vpn_snapshots:
-                phase, reason, wifi = vpn_snapshots[classname, method]
+                phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
+                if fixture is not None:
+                    print(f'VPN fixture Wi-Fi: {fixture}')
             if (classname, method) in large_text_checkpoints:
                 stage, checkpoint = large_text_checkpoints[classname, method]
                 print(f'Large-text checkpoint: stage={stage}, code={checkpoint}')
@@ -217,6 +220,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('step', choices=('verify', 'run'))
     parser.add_argument('--timeout-seconds', type=int, choices=(1200, 1500), default=1200)
+    parser.add_argument('--export-synthetic-support-archive', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'build-manifest.json').read_bytes())
@@ -231,7 +235,10 @@ def main():
         raise ValueError('The test runner requires the disposable CI emulator')
     command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
                'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
-               'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
+               '-e', 'syn443CiFixtureWifi', 'api29-open']
+    if args.export_synthetic_support_archive:
+        command.extend(['-e', 'syn443SyntheticSupportArchive', '1'])
+    command.append('io.syn443.android.test/io.syn443.android.EnrollmentDriver')
     try:
         result = subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)
     except subprocess.TimeoutExpired as exc:

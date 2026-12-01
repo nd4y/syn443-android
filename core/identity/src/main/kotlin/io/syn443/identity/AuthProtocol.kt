@@ -5,6 +5,7 @@ import io.syn443.policy.Policy
 import io.syn443.policy.Verified
 import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
+import io.syn443.policy.VerifiedSupportArchivePermit
 import io.syn443.policy.VerifiedSupportReconnectPermit
 import io.syn443.policy.VerifiedSupportStatusPermit
 import kotlinx.serialization.Serializable
@@ -222,13 +223,14 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         foregroundSupportDispatch: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
-        check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
+        val archiveLimit = SupportArchiveDelivery.limit(path)
+        check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path) || archiveLimit != null) ==
             (foregroundSupportDispatch != null))
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
             val sourceLimit=DeviceSubscription.resultLimit(path)
-            val limit=sourceLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
+            val limit=sourceLimit ?: archiveLimit ?: if(path==TechnicalTelemetry.PATH)TechnicalTelemetry.MAX_BYTES
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(SupportStatusDelivery.path(path))SupportStatusDelivery.MAX_DOCUMENT_BYTES
                 else if(SupportReconnectDelivery.path(path))SupportReconnectDelivery.MAX_DOCUMENT_BYTES
@@ -254,7 +256,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             } ?: foregroundSupportDispatch
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
-            if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
+            if(body!=null)headers["Content-Type"]=if(archiveLimit!=null)SupportArchiveDelivery.mediaType(path)
+                else if(sourceLimit!=null)"application/octet-stream" else "application/json"
             if(acceptMeasurementScope) {
                 check(path=="/v1/device/policy" && body==null)
                 headers["X-SYN443-Accept-Measurement-Scope"]="1"
@@ -289,7 +292,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 reply.status==401 && authorizationCode!=null && authorizationCode!="use_dpop_nonce")
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
                 (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path) || path==SupportStatusDelivery.OFFER_PATH ||
-                    path==SupportReconnectDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
+                    path==SupportReconnectDelivery.OFFER_PATH || path==SupportArchiveDelivery.OFFER_PATH) &&
+                    reply.status==204)204 else 200,refreshRefusal)
             return Delivered(reply,observed(reply,start,floor),currentNonce)
         }
         throw AuthException(AuthFailure.REAUTHENTICATE)
@@ -619,7 +623,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         scope: IdentityScope,
         dispatchFence: (Int, Long) -> Unit,
     ): SupportReconnectOffer? = checked {
-        fun guard() = checked { supportReconnectWindow(current, current.time, dispatchFence) }
+        fun guard() = checked { foregroundSupportWindow(current, current.time, dispatchFence) }
         guard()
         val body = "{}".toByteArray(Charsets.US_ASCII)
         val delivered = try {
@@ -628,7 +632,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         } finally {
             body.fill(0)
         }
-        val window = supportReconnectWindow(current, delivered.time, dispatchFence)
+        val window = foregroundSupportWindow(current, delivered.time, dispatchFence)
         require(delivered.reply.body.size <= SupportReconnectDelivery.MAX_OFFER_BYTES)
         if (delivered.reply.status == 204) {
             require(delivered.reply.body.isEmpty())
@@ -640,7 +644,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val raw = document.getValue("permit").let { require(it is JsonPrimitive && it.isString); it.content }
         val permit = VerifiedSupportReconnectPermit.verify(raw, command, bootstrap.roots, current.session.deviceId,
             current.keyThumbprint, window.lowerMs, window.upperMs)
-        val latest = supportReconnectWindow(current, delivered.time, dispatchFence)
+        val latest = foregroundSupportWindow(current, delivered.time, dispatchFence)
         require(permit.current(latest.lowerMs, latest.upperMs))
         SupportReconnectOffer(permit, delivered.time, current)
     }
@@ -656,7 +660,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val permit = offer.permit
         fun guard(floor: TrustedTime): TimeWindow = checked {
             require(offer.matches(current))
-            val window = supportReconnectWindow(current, floor, dispatchFence)
+            val window = foregroundSupportWindow(current, floor, dispatchFence)
             require(permit.current(window.lowerMs, window.upperMs))
             window
         }
@@ -686,7 +690,62 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         SupportReconnectReceipt(submission.disposition, accepted)
     }
 
-    private fun supportReconnectWindow(
+    /** An exact enrolled session and an explicit foreground owner are required to find an archive request. */
+    fun supportArchiveOffer(current: SessionReply, scope: IdentityScope,
+        dispatchFence: (Int, Long) -> Unit): SupportArchiveOffer? = checked {
+        fun guard(floor: TrustedTime) = checked { foregroundSupportWindow(current, floor, dispatchFence) }
+        guard(current.time)
+        val body = byteArrayOf(123, 125)
+        val delivered = try {
+            apiBytes(SupportArchiveDelivery.OFFER_PATH, body, current.session.accessToken, current.session.nonce,
+                current.time, scope, SupportArchiveDelivery.MAX_OFFER_BYTES,
+                foregroundSupportDispatch = { guard(current.time) })
+        } finally {
+            body.fill(0)
+        }
+        val window = guard(delivered.time)
+        require(delivered.reply.body.size <= SupportArchiveDelivery.MAX_OFFER_BYTES)
+        if (delivered.reply.status == 204) {
+            require(delivered.reply.body.isEmpty())
+            return@checked null
+        }
+        require(delivered.reply.status == 200)
+        val document = json(delivered.reply)
+        require(document.keys == setOf("command", "permit"))
+        val command = Canonical.encode(document.getValue("command").jsonObject)
+        val raw = document.getValue("permit").let { require(it is JsonPrimitive && it.isString); it.content }
+        val permit = VerifiedSupportArchivePermit.verify(raw, command, bootstrap.roots, current.session.deviceId,
+            current.keyThumbprint, window.lowerMs, window.upperMs)
+        val latest = guard(delivered.time)
+        require(permit.current(latest.lowerMs, latest.upperMs))
+        SupportArchiveOffer(permit, delivered.time, current)
+    }
+
+    /** The caller keeps the confirmed exact preview and owns the frame lifetime. */
+    fun supportArchiveUpload(offer: SupportArchiveOffer, frame: SupportArchiveUploadWire, current: SessionReply,
+        scope: IdentityScope, dispatchFence: (Int, Long) -> Unit): SupportArchiveUploadReceipt = checked {
+        val permit = offer.permit
+        fun guard(floor: TrustedTime): TimeWindow = checked {
+            require(offer.matches(current) && frame.matches(permit))
+            val window = foregroundSupportWindow(current, floor, dispatchFence)
+            require(permit.current(window.lowerMs, window.upperMs) && frame.matches(permit))
+            window
+        }
+        guard(offer.time)
+        val body = frame.transportBody(permit)
+        val delivered = try {
+            apiBytes(SupportArchiveDelivery.UPLOAD_PATH, body, current.session.accessToken, current.session.nonce,
+                offer.time, scope, SupportArchiveUploadWire.MAX_RECEIPT_BYTES,
+                foregroundSupportDispatch = { guard(offer.time) })
+        } finally {
+            body.fill(0)
+        }
+        val window = guard(delivered.time)
+        require(delivered.reply.status == 200 && delivered.reply.headers["content-type"]?.singleOrNull() == "application/json")
+        frame.validateReceipt(delivered.reply.body, window).also { guard(delivered.time) }
+    }
+
+    private fun foregroundSupportWindow(
         current: SessionReply,
         floor: TrustedTime,
         dispatchFence: (Int, Long) -> Unit,

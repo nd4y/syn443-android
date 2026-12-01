@@ -17,6 +17,16 @@ for case in data["cases"]:
     assert {r["pathId"] for r in result["rejected"]}==ids-set(order)
 print(f'Contract {lock["version"]}: hashes, {len(data["cases"])} valid and {len(data["invalidCases"])} invalid fixtures verified')
 
+archive_wire_files = {"support-archive-upload-vectors.json", "support-archive-upload-receipt.schema.json"}
+assert archive_wire_files <= lock["files"].keys()
+archive_wire = json.loads((root / "contracts/v1/support-archive-upload-vectors.json").read_text())
+assert archive_wire["schemaVersion"] == 1 and archive_wire["purpose"] == "synthetic-framing-only-not-a-valid-remote-archive"
+archive_receipt = json.loads((root / "contracts/v1/support-archive-upload-receipt.schema.json").read_text())
+assert archive_receipt["additionalProperties"] is False and set(archive_receipt["required"]) == {
+    "schemaVersion", "action", "commandId", "requestHash", "state", "uploadHash", "acceptedAtMs"}
+assert archive_receipt["properties"].keys() == set(archive_receipt["required"])
+print("Archive upload framing: shared public vector and closed receipt schema locked")
+
 
 route_graph=json.loads((root/"contracts/v1/route-graph-vectors.json").read_text())
 assert route_graph["schemaVersion"]==1

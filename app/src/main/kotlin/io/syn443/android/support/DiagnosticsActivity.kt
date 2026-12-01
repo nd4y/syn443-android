@@ -153,6 +153,7 @@ internal fun DiagnosticsRoute(
             DiagnosticWindowPanel(windowLifecycle) { method, owner -> diagnosticWindowCall(context, method, owner) }
             SupportStatusPanel(windowLifecycle) { method, owner -> supportStatusCall(context, method, owner) }
             SupportStatusPanel(windowLifecycle, reconnect = true) { method, owner -> supportStatusCall(context, method, owner) }
+            SupportArchivePanel(windowLifecycle) { method, owner, preview -> supportArchiveCall(context, method, owner, preview) }
         }
         Text(
             if (engines == null) "Сборки встроенных движков недоступны"

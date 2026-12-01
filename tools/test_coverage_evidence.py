@@ -7,6 +7,114 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_archive_ui_requires_exact_adapter_and_consent_outcomes(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_UI_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        names = ast.literal_eval(declaration.value)
+        required = {(owner, method) for owner, methods in names.items() for method in methods}
+        self.assertEqual(11, len(required))
+        gate = compile(ast.Module(body=[declaration, block], type_ignores=[]), '<archive-ui>', 'exec')
+        scope = {'root': root, 'mode': 'emulator', 're': re, 'identities': required}
+        exec(gate, scope.copy())
+        for missing in required:
+            for replacement in (None, ('foreign.' + missing[0], missing[1]), (missing[0], 'unrelatedCase')):
+                outcomes = required - {missing}
+                if replacement is not None:
+                    outcomes.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'identities': outcomes})
+        with tempfile.TemporaryDirectory() as directory:
+            for owner in names:
+                relative = Path('app/src/androidTest/kotlin') / (owner.replace('.', '/') + '.kt')
+                target = Path(directory) / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((root / relative).read_text(encoding='utf-8'), encoding='utf-8')
+            for owner, methods in names.items():
+                target = Path(directory) / 'app/src/androidTest/kotlin' / (owner.replace('.', '/') + '.kt')
+                original = target.read_text(encoding='utf-8')
+                for mutation in (original.replace(sorted(methods)[0], 'renamedCase'), original + '\n@Test fun extraCase() {}\n'):
+                    target.write_text(mutation, encoding='utf-8')
+                    with self.assertRaises(AssertionError):
+                        exec(gate, {**scope, 'root': Path(directory)})
+                target.write_text(original, encoding='utf-8')
+
+    def test_archive_runtime_requires_owner_send_and_actual_queued_cancellation_roots(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_REQUEST_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        names = ast.literal_eval(declaration.value)
+        required = {(owner, method) for owner, methods in names.items() for method in methods}
+        self.assertEqual(8, len(required))
+        gate = compile(ast.Module(body=[declaration, block], type_ignores=[]), '<archive-runtime>', 'exec')
+        scope = {'root': root, 'mode': 'emulator', 're': re, 'identities': required}
+        exec(gate, scope.copy())
+        for missing in required:
+            for replacement in (None, ('foreign.' + missing[0], missing[1]), (missing[0], 'unrelatedCase')):
+                outcomes = required - {missing}
+                if replacement is not None:
+                    outcomes.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'identities': outcomes})
+        with tempfile.TemporaryDirectory() as directory:
+            for owner, methods in names.items():
+                path = Path('app/src/androidTest/kotlin') / (owner.replace('.', '/') + '.kt')
+                target = Path(directory) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((root / path).read_text(encoding='utf-8'), encoding='utf-8')
+            for owner, methods in names.items():
+                target = Path(directory) / 'app/src/androidTest/kotlin' / (owner.replace('.', '/') + '.kt')
+                original = target.read_text(encoding='utf-8')
+                changed = [original.replace(sorted(methods)[0], 'renamedCase')]
+                if owner.endswith('.SupportArchiveRequestTest'):
+                    changed.append(original + '\n@Test fun extraCase() {}\n')
+                for mutation in changed:
+                    target.write_text(mutation, encoding='utf-8')
+                    with self.assertRaises(AssertionError):
+                        exec(gate, {**scope, 'root': Path(directory)})
+                target.write_text(original, encoding='utf-8')
+
+    def test_archive_foreground_requires_all_exact_named_outcomes(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_FOREGROUND_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        names = ast.literal_eval(declaration.value)
+        self.assertEqual(10, len(names))
+        owner = 'io.syn443.android.SupportArchiveForegroundTest'
+        required = {(owner, method) for method in names}
+        gate = compile(ast.Module(body=[declaration, block], type_ignores=[]), '<archive-foreground>', 'exec')
+        scope = {'root': root, 'mode': 'emulator', 're': re, 'identities': required}
+        exec(gate, scope.copy())
+        for missing in required:
+            for replacement in (None, ('foreign.' + owner, missing[1]), (owner, 'unrelatedCase')):
+                outcomes = required - {missing}
+                if replacement is not None:
+                    outcomes.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'identities': outcomes})
+        source = Path('app/src/androidTest/kotlin/io/syn443/android/SupportArchiveForegroundTest.kt')
+        original = (root / source).read_text(encoding='utf-8')
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / source
+            target.parent.mkdir(parents=True)
+            for changed in (original.replace(sorted(names)[0], 'renamedCase'),
+                            original + '\n@Test fun addedCase() {}\n'):
+                target.write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'root': Path(directory)})
+
     def report(self, text):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -861,12 +969,15 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual(2, len(assignments))
         values = {node.targets[0].id: ast.literal_eval(node.value) for node in assignments}
         required = values['SUPPORT_BUNDLE_REQUIRED']
-        self.assertEqual([8,11,11,8,6,2,1,2], [len(methods) for methods in required.values()])
+        self.assertEqual([8,11,11,10,6,2,1,2], [len(methods) for methods in required.values()])
         self.assertTrue(any('directLogResponseAndEveryArchivedEntryOmitPrivateTransportAndCrashText' in methods
                             for methods in required.values()))
+        self.assertTrue({'remoteArchiveProjectsOnlyFiveMembersWithoutReadingLocalSources',
+                         'remoteSourcesKeepOmittedSlotsClosedAcrossContextLoss'}
+                        <= set(required['io.syn443.android.SupportBundleSourcesTest']))
         all_cases = {(owner, name) for owner, methods in required.items() for name in methods}
         all_cases.add(values['SUPPORT_BUNDLE_EXTERNAL_REQUIRED'])
-        self.assertEqual(50, len(all_cases))
+        self.assertEqual(52, len(all_cases))
         block, = [node for node in tree.body if isinstance(node, ast.If) and
                   any(isinstance(child, ast.Name) and child.id == 'SUPPORT_BUNDLE_REQUIRED' for child in ast.walk(node))]
         self.assertIsInstance(block, ast.If)
@@ -970,3 +1081,108 @@ class CoverageEvidenceTest(unittest.TestCase):
                         exec(compiled, scope.copy())
                 path.write_text(original, encoding='utf-8')
         self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=524\n')
+
+    def test_archive_upload_wire_roots_reject_missing_foreign_and_changed_source(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_UPLOAD_WIRE_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(t, ast.Name) and t.id == name for t in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(t, ast.Name) and t.id == name for t in ast.walk(node))]
+        admission = ast.If(test=block.test, body=block.body[:-2], orelse=[])
+        gate = compile(ast.fix_missing_locations(ast.Module(body=[declaration, admission], type_ignores=[])), '<archive-upload-wire>', 'exec')
+        owner, source, names = ast.literal_eval(declaration.value)
+        self.assertEqual(7, len(names))
+        original = (root / source).read_text(encoding='utf-8')
+        expected = {(owner, method) for method in names}
+        scope = {'mode': 'identity', 'root': root, 're': re, 'identities': list(expected)}
+        exec(gate, scope)
+        for missing in expected:
+            for replacement in (None, ('foreign.' + owner, missing[1]), (owner, 'unrelatedSyntheticCase')):
+                outcomes = expected - {missing}
+                if replacement is not None:
+                    outcomes.add(replacement)
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'identities': list(outcomes)})
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            target = fixture / source
+            target.parent.mkdir(parents=True)
+            for changed in (original.replace(names[0], 'renamedArchiveWireCase'),
+                            re.sub(r'@Test\s+(?=fun\s+' + re.escape(names[0]) + r'\b)', '', original, count=1),
+                            original + '\n@Test fun ' + names[0] + '() {}\n'):
+                target.write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(gate, {**scope, 'root': fixture})
+
+    def test_archive_permit_preview_roots_require_exact_source_and_each_actual_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'ARCHIVE_PREVIEW_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(t, ast.Name) and t.id == name for t in node.targets)]
+        block, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(t, ast.Name) and t.id == name for t in ast.walk(node.test))]
+        required = ast.literal_eval(declaration.value)
+        # Coverage is independently enforced by the ordinary policy gate.
+        admission = ast.If(test=block.test, body=block.body[:-1], orelse=[])
+        gate = compile(ast.fix_missing_locations(ast.Module(body=[declaration, admission], type_ignores=[])), '<archive-preview>', 'exec')
+        for mode, (owner, source, names) in required.items():
+            self.assertEqual(5, len(names))
+            original = (root / source).read_text(encoding='utf-8')
+            methods = re.findall(r'@Test\s+fun\s+(\w+)', original)
+            self.assertEqual(set(names), set(methods))
+            self.assertEqual(len(names), len(methods))
+            expected = {(owner, method) for method in names}
+            scope = {'mode': mode, 'root': root, 're': re, 'identities': list(expected)}
+            exec(gate, scope)
+            for missing in expected:
+                for replacement in (None, ('foreign.' + owner, missing[1]), (owner, 'unrelatedSyntheticCase')):
+                    outcomes = expected - {missing}
+                    if replacement is not None:
+                        outcomes.add(replacement)
+                    with self.assertRaises(AssertionError):
+                        exec(gate, {**scope, 'identities': list(outcomes)})
+            with tempfile.TemporaryDirectory() as directory:
+                fixture = Path(directory)
+                target = fixture / source
+                target.parent.mkdir(parents=True)
+                for changed in (original.replace(names[0], 'renamedArchiveCase'),
+                                re.sub(r'@Test\s+(?=fun\s+' + re.escape(names[0]) + r'\b)', '', original, count=1),
+                                original + '\n@Test fun ' + names[0] + '() {}\n'):
+                    target.write_text(changed, encoding='utf-8')
+                    with self.assertRaises(AssertionError):
+                        exec(gate, {**scope, 'root': fixture})
+
+    def test_http_body_cleanup_requires_actual_outcomes_and_closed_source_inventory(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        name = 'HTTP_BODY_OWNERSHIP_REQUIRED'
+        declaration, = [n for n in tree.body if isinstance(n, ast.Assign) and
+                        any(isinstance(t, ast.Name) and t.id == name for t in n.targets)]
+        block, = [n for n in tree.body if isinstance(n, ast.If) and any(
+            isinstance(t, ast.Name) and t.id == name for t in ast.walk(n))]
+        required = ast.literal_eval(declaration.value)
+        self.assertEqual(5, len(required))
+        self.assertIn('io.syn443.identity.OwnedHttpBody', IDENTITY_CLASSES)
+        code = compile(ast.Module(body=[declaration, block], type_ignores=[]), '<http-body-ownership>', 'exec')
+        owner = 'io.syn443.identity.BoundedHttpBodyOwnershipTest'
+        identities = {(owner, name) for name in required}
+        scope = {'mode': 'identity', 'root': root, 're': re, 'identities': identities}
+        exec(code, scope)
+        for missing in identities:
+            with self.assertRaises(AssertionError):
+                exec(code, {**scope, 'identities': identities - {missing} | {('foreign.' + owner, missing[1])}})
+        path = Path('core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpBodyOwnershipTest.kt')
+        original = (root / path).read_text(encoding='utf-8')
+        method = sorted(required)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            (fixture / path).parent.mkdir(parents=True)
+            for changed in (original.replace(method, 'renamedBodyCase'),
+                            re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
+                            original + '\n@Test fun ' + method + '() {}\n'):
+                (fixture / path).write_text(changed, encoding='utf-8')
+                with self.assertRaises(AssertionError):
+                    exec(code, {**scope, 'root': fixture})

@@ -2,7 +2,7 @@
 import xml.etree.ElementTree as ET
 
 IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
-    'ChatRefreshGate', 'Identity', 'Bootstrap', 'Pending', 'BoundedHttp', 'BoundedHttpKt', 'BoundedHttp.Scope',
+    'ChatRefreshGate', 'Identity', 'Bootstrap', 'Pending', 'BoundedHttp', 'BoundedHttpKt', 'BoundedHttp.Scope', 'OwnedHttpBody',
     'AdminDiscovery', 'AdminDiscoveryGuard', 'AdminProtocol.Companion',
     'AdminControl', 'AdminControl.Read', 'AdminActivation', 'AdminDeviceSummary', 'AdminDevicePage', 'AdminDeviceConfiguration', 'AdminRuntimeReport', 'AdminDeviceRuntime', 'AdminControlJson', 'AdminControlJson.Reader',
     'AdminServiceDiscovery', 'AdminServiceDiscovery.Companion', 'AdminServiceManifest',

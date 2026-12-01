@@ -87,10 +87,37 @@ class ControlProvider : ContentProvider() {
         val caller = Binder.getCallingUid()
         require(caller == Process.myUid() || (io.syn443.android.BuildConfig.DEBUG && caller == 2000)) { "unauthorized caller" }
         if(!LifecycleAccess.unlocked(context))return Bundle().apply {
+            if (method == "support-archive-start") runCatching {
+                extras?.let { BundleCompat.getParcelable(it, "foreground", ParcelFileDescriptor::class.java)?.close() }
+            }
             putBoolean("ok",method=="status")
             if(method=="status")putString("json",LifecycleAccess.lockedStatus().toString()) else putString("error","needs_unlock")
         }
         return try {
+            // Voluntary archive actions must never initialize/recover login,
+            // observe OS intent, configure routes or reconcile the VPN.
+            if (method in SupportArchiveAccess.methods) {
+                val opening = method == "support-archive-start"
+                val choosing = method == "support-archive-confirm" || method == "support-archive-send"
+                val input = if (opening) extras?.let {
+                    BundleCompat.getParcelable(it, "foreground", ParcelFileDescriptor::class.java)
+                } else null
+                var transferred = false
+                try {
+                    require(caller == Process.myUid() && extras != null && extras.keySet() == when {
+                        opening -> setOf("owner", "foreground")
+                        choosing -> setOf("owner", "previewToken")
+                        else -> setOf("owner")
+                    })
+                    val id = requireNotNull(arg)
+                    val owner = requireNotNull(extras.getBinder("owner"))
+                    val token = if (choosing) requireNotNull(extras.getString("previewToken")) else null
+                    require(!opening || input != null)
+                    transferred = true
+                    val result = SupportArchiveAccess.live.call(method, id, owner, input, token)
+                    return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+                } finally { if (!transferred) runCatching { input?.close() } }
+            }
             if (method == "operator-read-access") {
                 require(caller == Process.myUid() && extras == null)
                 val remaining = OperatorReadGrant.applyOwnerAction(requireNotNull(arg))
