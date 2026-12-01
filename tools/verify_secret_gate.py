@@ -66,6 +66,19 @@ with tempfile.TemporaryDirectory() as directory:
     (work / 'unreviewed.json').write_text(json.dumps({'chat-openapi.json': chat_digest}, indent=2))
     scan(1)
     (work / 'unreviewed.json').unlink()
+    # The public device status contract is pinned by a published feature ref.
+    status_digest = 'ccd5e92c2161b4546d7df0732347325282b96c9db12e6a769cc1e856e0b6b4f8'
+    target.write_text(json.dumps({'support-status-openapi.json': status_digest}, indent=2))
+    scan(0)
+    changed_digest = ('0' if status_digest[0] != '0' else '1') + status_digest[1:]
+    target.write_text(json.dumps({'support-status-openapi.json': changed_digest}, indent=2))
+    scan(1)
+    target.write_text(json.dumps({'unreviewed-openapi.json': status_digest}, indent=2))
+    scan(1)
+    target.unlink()
+    (work / 'unreviewed.json').write_text(json.dumps({'support-status-openapi.json': status_digest}, indent=2))
+    scan(1)
+    (work / 'unreviewed.json').unlink()
     # The signature fixture has a public RFC7638 hash, not an API credential.
     # Exercise the actual recursive-hex decoder; changed value/other path still fail.
     fixture = json.loads((root / 'contracts/v1/policy-device-signature.json').read_text())
