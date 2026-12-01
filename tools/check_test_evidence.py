@@ -1564,6 +1564,20 @@ if mode in ARCHIVE_PREVIEW_REQUIRED:
         verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
             "io.syn443.policy.VerifiedSupportArchivePermit", "io.syn443.policy.VerifiedSupportArchivePermit.Companion"})
 
+HTTP_BODY_OWNERSHIP_REQUIRED = {
+    "callerCancellationNeverClearsAClaimedWorkerCopy",
+    "queuedCancellationAndRejectedWorkClearWithoutCallingWorker",
+    "cancellationBeforeEntryAndAfterClaimHaveSeparateCleanupOwners",
+    "cancelledActualWriteRetainsItsCopyUntilTheWorkerReallyExits",
+    "completedAndFailedExchangesClearCopiesWithoutChangingCallerBytes",
+}
+if mode == "identity":
+    owner = "io.syn443.identity.BoundedHttpBodyOwnershipTest"
+    assert {(owner, name) for name in HTTP_BODY_OWNERSHIP_REQUIRED} <= set(identities), "Missing HTTP body cleanup outcomes"
+    source = root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpBodyOwnershipTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", source.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(HTTP_BODY_OWNERSHIP_REQUIRED) and set(methods) == HTTP_BODY_OWNERSHIP_REQUIRED, "HTTP body cleanup source inventory drift"
+
 RECONNECT_SUGGESTION_REQUIRED = {
     "policy": ("io.syn443.policy.SupportReconnectPermitTest", "core/policy/src/test/kotlin/io/syn443/policy/SupportReconnectPermitTest.kt", (
         "sharedReconnectVectorBindsOriginalPurposeSubjectAndCanonicalHashes",
