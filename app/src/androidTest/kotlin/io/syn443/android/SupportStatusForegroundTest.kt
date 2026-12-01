@@ -34,10 +34,11 @@ class SupportStatusForegroundTest {
             val other = Binder()
             val (reader, writer) = ParcelFileDescriptor.createPipe()
             val id = "f".repeat(32)
-            SupportStatusForeground(id, owner, reader, login, off, 1, 100, 200, {}).use { request ->
+            SupportStatusForeground(id, owner, reader, login, off, 1, 100, 200, retire = {}).use { request ->
                 try {
                     request.attach()
                     assertTrue(request.matches(id, owner))
+                    assertFalse(request.matches(id, owner, io.syn443.android.vpn.ForegroundSupportKind.RECONNECT))
                     assertFalse(request.matches(id, other))
                     assertFalse(request.matches("e".repeat(32), owner))
                     repeat(beforeAllowedCalls) { request.requireDispatch(1, { off }, { true }, {}) }
@@ -73,7 +74,7 @@ class SupportStatusForegroundTest {
         })
         val (reader, writer) = ParcelFileDescriptor.createPipe()
         writer.use {
-            SupportStatusForeground("c".repeat(32), Binder(), reader, login, off, 1, 100, 200, {}).use { request ->
+            SupportStatusForeground("c".repeat(32), Binder(), reader, login, off, 1, 100, 200, retire = {}).use { request ->
                 request.attach()
                 request.requireDispatch(1, { off }, { true }, route::check)
                 assertThrows(IllegalArgumentException::class.java) {

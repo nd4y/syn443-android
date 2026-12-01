@@ -183,6 +183,8 @@ if mode=="emulator":
         ("io.syn443.android.SupportStatusPanelTest", "statusRequiresLookupPreviewAndSeparateSend"),
         ("io.syn443.android.SupportStatusPanelTest", "leavingStatusScreenDiscardsLateOfferAndDoesNotLookupOnReturn"),
         ("io.syn443.android.SupportStatusPanelTest", "missingSubmitReceiptRemainsUnconfirmedWithoutAutomaticRetry"),
+        ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundRequiresExplicitLookupAndSendsOneDisposition"),
+        ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundBackCancelsWithoutSubmittingOrReopening"),
     } <= set(identities), "Missing foreground support status outcomes"
     assert {("io.syn443.android.ManagedNetworkModeTest", name) for name in (
         "userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary",

@@ -5,7 +5,7 @@ import io.syn443.policy.VerifiedSupportReconnectPermit
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-internal object SupportReconnectDelivery {
+object SupportReconnectDelivery {
     const val OFFER_PATH = "/v1/device/support-reconnect/offer"
     const val RESULT_PATH = "/v1/device/support-reconnect/result"
     const val ACTION = "runtime.reconnect.suggest.v1"

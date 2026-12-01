@@ -16,8 +16,13 @@ exact body and rechecks authorization at header and body writes. Readback
 requires current foreground ownership and live permit time. An accepted
 receipt carries the original server acceptance time inside that permit.
 
-The new API is a library entry point for the future foreground controller.
-It neither queues results nor operates VPN, and it has no navigation,
-configured service, admin permission or physical-device acceptance. Hosted
-tests require six exact transport outcomes and a loopback TLS test reaching
-both write boundaries of both paths.
+Diagnostics offers a separate explicit lookup. The same pipe/Binder owner
+guards the controller, each write and the result, and remains bound to the
+observed VPN intent, enrollment and physical network. Closing the screen or
+dialog retires the request. Only the two dialog buttons send a disposition.
+The ordinary local VPN control handles any subsequent reconnect.
+
+Hosted evidence includes six exact transport outcomes, a loopback TLS test
+reaching both write boundaries of both paths, and two focused Diagnostics
+panel cases for explicit choice and passive dismissal. The server backend,
+its enabled deployment and physical-device acceptance are separate.
