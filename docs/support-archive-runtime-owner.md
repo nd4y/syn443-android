@@ -2,8 +2,9 @@
 
 This source slice joins the existing foreground capture controller to the enrolled
 archive offer/upload protocol through an app-private LoginController method.
-There is no UI, provider, Binder method, background poll or public raw output.
-LOG-07 remains partial; private Binder/pipe possession is not human consent.
+The later [voluntary archive UI](support-archive-ui.md) supplies same-UID provider
+access and explicit foreground choices. There is no background offer poll or
+public raw output. LOG-07 remains partial; Binder/pipe possession alone is not consent.
 
 `startSupportArchive` admits only an unlocked registered session on the existing
 bounded login worker. It captures one exact protected login/session fence, VPN
@@ -58,7 +59,7 @@ Existing capture, wire and transport negative suites remain required.
 
 No Kotlin/Android/Go suite was executed locally. Exact-source hosted compilation
 and execution remain open. The full LoginController joined offer/capture/upload
-fixture, resumed-screen lifecycle and consent UI/IPC wiring, server storage/audit,
+fixture, hosted resumed-screen lifecycle and consent UI/IPC checks, server storage/audit,
 operator retrieval and physical end-to-end acceptance remain open. The current
 joined owner test injects fake passive sources and a fake physical inventory; it
 does not claim the actual compiled remote source or device network was exercised.

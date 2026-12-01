@@ -1679,3 +1679,27 @@ if mode == "emulator":
         if owner.endswith(".SupportArchiveRequestTest"):
             assert len(methods) == len(names), "Unexpected archive runtime source root"
         assert {(owner, name) for name in names} <= set(identities), "Missing private archive runtime outcome"
+
+ARCHIVE_UI_REQUIRED = {
+    'io.syn443.android.SupportArchiveAccessTest': {
+        'adapterCarriesOnlyActualManifestAndExactTokenThroughSeparateChoices',
+        'wrongOwnerAndPreviewCannotCaptureConfirmSendOrCloseAnotherWindow',
+        'cancelledPendingStartClosesLateOwnerWithoutPublishingAResult',
+        'malformedRejectedAndUnownedStartsCloseTheirReadDescriptorsWithoutCapture',
+        'cancelBeforeQueuedPrepareCannotCollectOrAddressReplacementWindow',
+    },
+    'io.syn443.android.SupportArchivePanelTest': {
+        'lookupPreparationActualPreviewConfirmationAndSendAreSeparateExplicitChoices',
+        'backAndBackgroundCloseTheOnlyWriterWithoutAutomaticReentryOrSend',
+        'previewDeadlineAndSessionInvalidationClearVisibleConsentBeforeAnySend',
+        'lateOldGenerationReplyCannotReplaceANewWindowOrRestoreItsPreview',
+        'changedConfirmationAndUncertainDeliveryNeverShowStoredOrRepeatBytes',
+        'closedPreviewDecoderRejectsExtraFieldsOversizeLocalComponentsAndMutableInput',
+    },
+}
+if mode == "emulator":
+    for owner, names in ARCHIVE_UI_REQUIRED.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Archive UI source inventory drift"
+        assert {(owner, name) for name in names} <= set(identities), "Missing voluntary archive UI outcome"

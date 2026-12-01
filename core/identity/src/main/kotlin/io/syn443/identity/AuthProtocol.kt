@@ -292,7 +292,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 reply.status==401 && authorizationCode!=null && authorizationCode!="use_dpop_nonce")
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
                 (path==TechnicalTelemetry.PATH || DeviceSubscription.isClaim(path) || path==SupportStatusDelivery.OFFER_PATH ||
-                    path==SupportReconnectDelivery.OFFER_PATH) && reply.status==204)204 else 200,refreshRefusal)
+                    path==SupportReconnectDelivery.OFFER_PATH || path==SupportArchiveDelivery.OFFER_PATH) &&
+                    reply.status==204)204 else 200,refreshRefusal)
             return Delivered(reply,observed(reply,start,floor),currentNonce)
         }
         throw AuthException(AuthFailure.REAUTHENTICATE)

@@ -14,6 +14,7 @@ import io.syn443.identity.SupportArchiveOffer
 import io.syn443.identity.SupportArchiveUploadReceipt
 import io.syn443.identity.SupportArchiveUploadWire
 import io.syn443.policy.VerifiedSupportArchivePermit
+import io.syn443.policy.Policy
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -168,6 +169,37 @@ internal class SupportArchiveRequest(
         val value = JSONObject().put("state", if (phase == "stored" && accepted == null) "sending" else phase)
         accepted?.takeIf { phase == "stored" }?.let { value.put("acceptedAtMs", it.acceptedAtMs) }
         if (!current()) { close(); return JSONObject().put("state", "unavailable") }
+        return value
+    }
+
+    /** Only closed approval metadata and the original approved manifest cross
+     * the app's private UI boundary. Never ZIP, confirmation or signed inputs. */
+    fun uiView(): JSONObject {
+        val value = view().put("schemaVersion", 1)
+        if (value.optString("state") !in setOf("offer", "preview", "confirmed")) return value
+        val exact = checkNotNull(offer.get())
+        requireCurrent()
+        val now = clock()
+        var low = now.elapsed
+        var high = retainUntil - 1
+        while (low < high) {
+            val middle = low + (high - low + 1) / 2
+            val fits = runCatching {
+                val time = exact.time.window(now.boot, middle)
+                exact.permit.current(time.lowerMs, time.upperMs) && time.upperMs < scope.sessionUntilMs
+            }.getOrDefault(false)
+            if (fits) low = middle else high = middle - 1
+        }
+        require(low > now.elapsed)
+        value.put("recipient", "control_plane").put("expiresAtMs", exact.permit.expiresAtMs)
+            .put("remainingMs", low - now.elapsed)
+        if (value.getString("state") in setOf("preview", "confirmed")) {
+            val reviewed = checkNotNull(preview())
+            val manifest = reviewed.manifestBytes()
+            try { value.put("manifest", JSONObject(Policy.utf8(manifest))).put("archiveBytes", reviewed.archiveBytes()) }
+            finally { manifest.fill(0) }
+        }
+        requireCurrent()
         return value
     }
 

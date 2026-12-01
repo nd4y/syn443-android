@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiManager
 import androidx.core.net.toUri
 import android.net.VpnService
 import android.os.Build
@@ -150,8 +152,9 @@ class VpnLifecycleTest {
         if (wifiPresent(requireValidated = true)) return
         val started = android.os.SystemClock.elapsedRealtime()
         enableFixtureWiFi()
-        // Prepare only the next independent test. An outage scenario must
-        // observe Android's own reassociation without this fallback.
+        // API30+ selection is only preparation for the next independent test.
+        // API29 explicitly selects the saved synthetic AP when enabling its
+        // radio; those cases prove VPN recovery, not automatic AP association.
         if (Build.VERSION.SDK_INT >= 30 && !waitUntil(started + 12_000) { wifiPresent() }) {
             shell("cmd wifi connect-network AndroidWifi open")
         }
@@ -162,6 +165,41 @@ class VpnLifecycleTest {
 
     private fun enableFixtureWiFi() {
         shell("svc wifi enable")
+        if (Build.VERSION.SDK_INT == 29) selectApi29FixtureWiFi()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun selectApi29FixtureWiFi() {
+        // The host supplies this opt-in only after verifying GitHub Actions,
+        // emulator serial and the exact disposable syn443-ci AVD name.
+        require(BuildConfig.DEBUG && Build.VERSION.SDK_INT == 29 &&
+            Build.HARDWARE in setOf("ranchu", "goldfish") &&
+            InstrumentationRegistry.getArguments().getString("syn443CiFixtureWifi") == "api29-open") {
+            "Saved fixture selection requires the disposable API29 CI emulator"
+        }
+        require(shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim() == "enabled")
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        // Android10's public enableNetwork API admits NETWORK_SETTINGS callers.
+        // No manifest grant, hidden API, new network or real-device path.
+        automation.adoptShellPermissionIdentity("android.permission.NETWORK_SETTINGS",
+            "android.permission.ACCESS_WIFI_STATE")
+        try {
+            val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+            if (!waitUntil(android.os.SystemClock.elapsedRealtime() + 8_000) { wifi.isWifiEnabled }) {
+                failDeadline("association_unavailable")
+            }
+            val fixture = wifi.configuredNetworks.orEmpty().filter { config ->
+                config.SSID == "\"AndroidWifi\"" && config.networkId >= 0 &&
+                    config.allowedKeyManagement.cardinality() == 1 &&
+                    config.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.NONE) &&
+                    config.preSharedKey == null && config.wepKeys?.all { it == null } != false
+            }.singleOrNull()
+            if (fixture == null || !wifi.enableNetwork(fixture.networkId, true)) {
+                failDeadline("association_unavailable")
+            }
+        } finally {
+            automation.dropShellPermissionIdentity()
+        }
     }
 
     private fun awaitFixtureRecovery(predicate: () -> Boolean) {
@@ -469,7 +507,7 @@ class VpnLifecycleTest {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         try {
             shell("svc wifi disable")
-            await { status().optString("phase") == "NoNetwork" }
+            await { !wifiPresent() && status().optString("phase") == "NoNetwork" }
             assertTrue(status().getBoolean("desiredOn"))
             assertEquals(old, pid())
             Thread.sleep(2_000)
@@ -491,7 +529,7 @@ class VpnLifecycleTest {
             await { pid() != null && status().optString("phase") == "Connecting" }
             assertEquals(0, tunnels.get())
             shell("svc wifi disable")
-            await { status().optString("phase") == "NoNetwork" }
+            await { !wifiPresent() && status().optString("phase") == "NoNetwork" }
             assertNotNull("Loss must be observed while the native startup is held", pid())
             call("test-native-start", "release")
             await {
@@ -607,7 +645,7 @@ class VpnLifecycleTest {
         val previousEpoch = status().getLong("networkEpoch")
         try {
             shell("svc wifi disable")
-            await { status().optString("phase") == "NoNetwork" }
+            await { !wifiPresent() && status().optString("phase") == "NoNetwork" }
         } finally {
             enableFixtureWiFi()
         }

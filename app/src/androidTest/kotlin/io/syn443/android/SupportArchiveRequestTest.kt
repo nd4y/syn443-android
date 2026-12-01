@@ -34,22 +34,28 @@ import java.util.concurrent.TimeUnit
 /** Actual private owner/capture/wire/AuthProtocol, synthetic keys, passive sources,
  * physical inventory and exchange. This is not the LoginController joined fixture. */
 class SupportArchiveRequestTest {
-    private class Queue : Executor {
+    internal class Queue : Executor {
         private val tasks = java.util.ArrayDeque<Runnable>()
         @Synchronized override fun execute(command: Runnable) { check(tasks.isEmpty()); tasks.add(command) }
         @Synchronized fun size() = tasks.size
         fun runNext() { synchronized(this) { tasks.removeFirst() }.run() }
     }
-    private class Screen : IBinder by Binder() {
+    internal class Screen : IBinder by Binder() {
         @Volatile var alive = true
         private val deaths = mutableListOf<IBinder.DeathRecipient>()
+        private val detached = CountDownLatch(1)
         override fun isBinderAlive() = alive
         @Synchronized override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) { check(alive); deaths += recipient }
-        @Synchronized override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int) = deaths.remove(recipient)
+        @Synchronized override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean {
+            val removed = deaths.remove(recipient)
+            if (removed && deaths.isEmpty()) detached.countDown()
+            return removed
+        }
         fun die() { alive = false; synchronized(this) { deaths.toList() }.forEach { it.binderDied() } }
         @Synchronized fun listeners() = deaths.size
+        fun awaitDetached() = detached.await(5, TimeUnit.SECONDS)
     }
-    private class Fixture : AutoCloseable {
+    internal class Fixture : AutoCloseable {
         val utc = 1_800_000_003_000L
         @Volatile var boot = 1
         @Volatile var elapsed = 1000L
@@ -127,9 +133,9 @@ class SupportArchiveRequestTest {
                 put("command", command); put("permit", compact)
             })) }).supportArchiveOffer(session, transport) { _, _ -> })
         }
-        fun request(accepted: SupportArchiveOffer? = offer(), accept: Boolean = true): Pair<SupportArchiveRequest, Screen> {
-            val screen = Screen()
-            val pipe = ParcelFileDescriptor.createPipe(); resources += pipe
+        fun request(accepted: SupportArchiveOffer? = offer(), accept: Boolean = true,
+                    screen: Screen = Screen(), pipe: Array<ParcelFileDescriptor> = ParcelFileDescriptor.createPipe()): Pair<SupportArchiveRequest, Screen> {
+            resources += pipe
             val fence = DiagnosticWindowSendFence(pipe[0])
             lateinit var request: SupportArchiveRequest
             request = SupportArchiveRequest("a".repeat(32), login, LoginPayload(bootstrap, session = session), scope,
@@ -179,7 +185,7 @@ class SupportArchiveRequestTest {
         }
     }
 
-    @Test fun exactPreparedPreviewRequiresSeparateConfirmationAndSendThroughEnrolledProtocol() = Fixture().use { f ->
+    @Test fun exactPreparedPreviewRequiresSeparateConfirmationAndSendThroughEnrolledProtocol(): Unit = Fixture().use { f ->
         val (request, _) = f.request()
         assertEquals(0, f.captures); assertEquals(0, f.uploads)
         val preview = f.prepared(request)
@@ -205,7 +211,11 @@ class SupportArchiveRequestTest {
         val task = FutureTask { f.sends.runNext() }; Thread(task, "synthetic-archive-upload").start()
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS)); f.writer().close()
-            assertEquals("unavailable", request.view().getString("state")); assertEquals(0, screen.listeners())
+            // The pipe guard revokes synchronously. Its main-queue callback may
+            // have won close() and still be finishing its two listener removals.
+            assertEquals("unavailable", request.view().getString("state"))
+            assertTrue("owned death listeners did not detach", screen.awaitDetached())
+            assertEquals(0, screen.listeners())
         } finally { release.countDown(); task.get(5, TimeUnit.SECONDS) }
         assertEquals(1, f.uploads); assertFalse(request.view().has("acceptedAtMs")); assertFalse(request.send(preview))
         assertThrows(IllegalStateException::class.java) { preview.manifestBytes() }

@@ -12,7 +12,10 @@ single confirmation, owner invalidation and actual collector-slot lifetime.
 The [private runtime owner](support-archive-runtime-owner.md) adds eight more exact
 outcomes: seven owner/send/AuthProtocol composition cases and one actual
 LoginController cancellation-before-enqueue regression. All use synthetic input.
-Hosted execution, a full joined LoginController send fixture and UI remain open.
+The [voluntary archive UI](support-archive-ui.md) adds eleven exact adapter/Compose
+roots for separate choices, actual preview metadata, lifecycle/expiry/stale-owner
+revocation and closed output. Hosted execution and the full joined
+LoginController/provider/UI/send fixture remain open.
 
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven

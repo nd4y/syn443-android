@@ -3,8 +3,9 @@
 This source stage adds an app-private PREPARE -> PREVIEW -> CONFIRM controller
 over `VerifiedSupportArchivePermit` and the existing owned `SupportArchivePreview`.
 The later [private runtime owner](support-archive-runtime-owner.md) supplies the
-enrolled offer/send caller and receipt path. There is still no UI, provider method
-or persistence path. LOG-07 remains partial.
+enrolled offer/send caller and receipt path. The [voluntary archive UI](support-archive-ui.md)
+now adds foreground choices and a same-UID provider adapter. No archive persistence
+path is added. LOG-07 remains partial.
 
 `offer` owns copied scalar session/login/VPN/network/boot coordinates, a private
 opaque route stamp, the original TrustedTime and signed permit, and a bounded
@@ -46,7 +47,8 @@ The separate explicit send bridge uses the upload-wire codec with the exact
 retained three-part preview contract, checks current session/route/foreground/time
 through its owner, and clears temporary copies. Its enrolled runtime owner retains
 first choices per session. It does not establish global replay protection or
-current server authority. No UI can invoke this bridge yet.
+current server authority. The voluntary UI invokes it only after separate preparation,
+exact-preview confirmation and explicit Send.
 
 Ten mandatory `SupportArchiveForegroundTest` source roots cover explicit capture
 choice, immutable repeated preview, one confirmation, Back/Binder/replacement,
