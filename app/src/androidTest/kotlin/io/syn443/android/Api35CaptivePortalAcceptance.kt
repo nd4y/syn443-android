@@ -2,6 +2,9 @@ package io.syn443.android
 
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Point
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,6 +16,9 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import android.view.Display
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import java.net.InetAddress
@@ -33,7 +39,8 @@ annotation class Api35CaptivePortalAcceptance
 internal enum class CaptivePortalStage {
     SETUP, CONNECT, INITIAL_PAYLOAD, SETTINGS_SNAPSHOT, REQUEST_NETWORK, INITIAL_WIFI,
     INSTALL_OVERRIDE, WIFI_LOSS, CAPTIVE, WAIT_STATE, QUIET, NOTIFICATION,
-    NOTIFICATION_SHADE, NOTIFICATION_TITLE, NOTIFICATION_CLICKABLE, PAGE, LOGIN,
+    NOTIFICATION_SHADE, NOTIFICATION_TITLE, NOTIFICATION_VISIBLE, NOTIFICATION_CLICKABLE,
+    NOTIFICATION_TAP, PAGE, LOGIN,
     VALIDATION, VPN_RECOVERY, PAYLOAD, STOP, STOP_HINT, RESTORE_SETTINGS, RESTORE_WIFI, TEARDOWN,
 }
 
@@ -318,7 +325,7 @@ internal class Api35CaptivePortalFixture(
             if (attempt(node, systemNotification)) return true
             var parent = node.parent
             repeat(6) {
-                val current = parent ?: return false
+                val current = parent ?: return@repeat
                 val next = current.parent
                 val clicked = attempt(current, true)
                 current.recycle()
@@ -326,7 +333,7 @@ internal class Api35CaptivePortalFixture(
                 parent = next
             }
             parent?.recycle()
-            return false
+            return systemNotification && tapSystemTitle(node, matches)
         }
         fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
             if (++visited > 256 || depth > 16) return false
@@ -347,6 +354,51 @@ internal class Api35CaptivePortalFixture(
             }
             visit(root, 0)
         } finally { root.recycle() }
+    }
+
+    /** Public UI gesture only after the real system title was freshly observed. */
+    private fun tapSystemTitle(node: AccessibilityNodeInfo, matches: (AccessibilityNodeInfo) -> Boolean): Boolean {
+        if (SystemClock.elapsedRealtime() >= deadline || !node.refresh() ||
+            !node.isVisibleToUser || !node.isEnabled || !matches(node)) return false
+        val currentRoot = instrumentation.uiAutomation.rootInActiveWindow ?: return false
+        val point = try {
+            if (currentRoot.packageName?.toString() != "com.android.systemui" ||
+                node.windowId != currentRoot.windowId) return false
+            // Injection addresses the default display. A second/foreign display
+            // is not this disposable fixture and must never receive a tap.
+            val displays = instrumentation.targetContext.getSystemService(DisplayManager::class.java).displays
+            if (displays.size != 1 || displays[0].displayId != Display.DEFAULT_DISPLAY || !displays[0].isValid) return false
+            val size = Point()
+            @Suppress("DEPRECATION")
+            displays[0].getRealSize(size)
+            if (size.x <= 0 || size.y <= 0) return false
+            val rootBounds = Rect().also(currentRoot::getBoundsInScreen)
+            val titleBounds = Rect().also(node::getBoundsInScreen)
+            if (!titleBounds.intersect(rootBounds) ||
+                !titleBounds.intersect(Rect(0, 0, size.x, size.y)) || titleBounds.isEmpty) return false
+            notificationCheckpoint(CaptivePortalStage.NOTIFICATION_VISIBLE)
+            titleBounds.exactCenterX() to titleBounds.exactCenterY()
+        } finally { currentRoot.recycle() }
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, point.first, point.second, 0)
+        var acceptedDown = false
+        var acceptedUp = false
+        try {
+            down.source = InputDevice.SOURCE_TOUCHSCREEN
+            acceptedDown = instrumentation.uiAutomation.injectInputEvent(down, true)
+        } finally {
+            down.recycle()
+            // Always release the owned pointer, even if DOWN is rejected or
+            // throws. Both events are local and recycled; no detached worker.
+            val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, point.first, point.second, 0)
+            try {
+                up.source = InputDevice.SOURCE_TOUCHSCREEN
+                acceptedUp = instrumentation.uiAutomation.injectInputEvent(up, true)
+            } finally { up.recycle() }
+        }
+        return (acceptedDown && acceptedUp).also {
+            if (it) notificationCheckpoint(CaptivePortalStage.NOTIFICATION_TAP)
+        }
     }
 
     private fun url(path: String) = "http://localhost:${listener.localPort}$path"

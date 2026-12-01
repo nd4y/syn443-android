@@ -361,6 +361,27 @@ notification absence/obstruction is not excluded. Exact hosted completion is
 still required; all CAPTIVE/login/VALIDATED/TUN, Stop and restoration assertions
 remain unchanged, and production source/permissions are untouched.
 
+The next exact `b4de2f25` [API35 result](https://github.com/nd4y/syn443-android/actions/runs/46751932101/job/143046911340)
+passed all736 ordinary cases and reached `notification_title`, but not
+`notification_clickable`. This confirms the SystemUI host and matching framework
+title were observed. It does not distinguish an invisible title, a deeper
+ancestor or accessibility click metadata; no accessibility tree was retained.
+
+The fixture keeps its title/nearest-parent accessibility action first. If none
+succeeds, a fresh, visible, enabled, exact matched title in the current SystemUI
+window may receive one touchscreen down/up gesture. The title bounds must
+intersect both that root and the sole valid default display; the point is the
+center of this clipped visible rectangle. No other node, app, display or arbitrary
+coordinate is eligible. Both events must be accepted, both are recycled, and UP
+is attempted in finally even if DOWN fails. This uses the public
+[UiAutomation input API](https://developer.android.com/reference/android/app/UiAutomation#injectInputEvent(android.view.InputEvent,%20boolean)),
+with no permission extension or direct portal launch. Closed `notification_visible`
+and `notification_tap` checkpoints record only geometry admission and an accepted
+gesture. Neither is portal success: the actual local page, explicit form login,
+OS VALIDATED callback, recovered owned VPN/TUN, payload and restoration checks
+remain mandatory. Exact hosted completion and the precise SystemUI metadata
+cause remain unverified; no physical Wi-Fi/LTE result is established.
+
 Every original override value (including absence) is restored in the test.
 A private host backup restores them again on timeout/outer cleanup, first
 retiring only the guarded synthetic app/test processes so no late writer can

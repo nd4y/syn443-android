@@ -95,12 +95,43 @@ class CaptivePortalSettingsTest(unittest.TestCase):
         self.assertIn('if (!node.isVisibleToUser || (requireClickable && !node.isClickable)) return false', source)
         self.assertIn('attempt(node, systemNotification)', source)
         self.assertIn('attempt(current, true)', source)
+        self.assertIn('val current = parent ?: return@repeat', source)
         self.assertIn('if (stage.ordinal > notificationStage.ordinal)', source)
         for stage in ('NOTIFICATION_SHADE', 'NOTIFICATION_TITLE', 'NOTIFICATION_CLICKABLE'):
             self.assertIn('notificationCheckpoint(CaptivePortalStage.' + stage + ')', source)
         self.assertIn('++visited > 256 || depth > 16', source)
         self.assertIn('repeat(6)', source)
         self.assertIn('finally { root.recycle() }', source)
+
+    def test_notification_tap_keeps_fresh_owner_geometry_and_pointer_release(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'app/src/androidTest/kotlin/io/syn443/android/Api35CaptivePortalAcceptance.kt').read_text(encoding='utf-8')
+        fallback = source.split('private fun tapSystemTitle(', 1)[1].split('private fun url(', 1)[0]
+        self.assertIn('return systemNotification && tapSystemTitle(node, matches)', source)
+        self.assertLess(source.index('attempt(node, systemNotification)'), source.index('return systemNotification && tapSystemTitle(node, matches)'))
+        for guard in ('SystemClock.elapsedRealtime() >= deadline', '!node.refresh()', '!node.isVisibleToUser',
+                      '!node.isEnabled', '!matches(node)', 'currentRoot.packageName?.toString() != "com.android.systemui"',
+                      'node.windowId != currentRoot.windowId', 'displays.size != 1',
+                      'displays[0].displayId != Display.DEFAULT_DISPLAY', '!displays[0].isValid',
+                      'size.x <= 0 || size.y <= 0', '!titleBounds.intersect(rootBounds)',
+                      '!titleBounds.intersect(Rect(0, 0, size.x, size.y))', 'titleBounds.isEmpty'):
+            self.assertIn(guard, fallback)
+            self.assertLess(fallback.index(guard), fallback.index('MotionEvent.obtain('))
+        self.assertIn('titleBounds.exactCenterX() to titleBounds.exactCenterY()', fallback)
+        self.assertIn('finally { currentRoot.recycle() }', fallback)
+        self.assertEqual(2, fallback.count('injectInputEvent('))
+        self.assertIn('down.source = InputDevice.SOURCE_TOUCHSCREEN', fallback)
+        self.assertIn('up.source = InputDevice.SOURCE_TOUCHSCREEN', fallback)
+        self.assertIn('MotionEvent.ACTION_DOWN', fallback)
+        self.assertIn('MotionEvent.ACTION_UP', fallback)
+        self.assertLess(fallback.index('} finally {\n            down.recycle()'), fallback.index('MotionEvent.ACTION_UP'))
+        self.assertIn('finally { up.recycle() }', fallback)
+        self.assertIn('return (acceptedDown && acceptedUp)', fallback)
+        self.assertIn('CaptivePortalStage.NOTIFICATION_VISIBLE', fallback)
+        self.assertIn('if (it) notificationCheckpoint(CaptivePortalStage.NOTIFICATION_TAP)', fallback)
+        self.assertNotIn('performGlobalAction', fallback)
+        self.assertNotIn('startActivity', fallback)
+        self.assertNotIn('asShell(', fallback)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

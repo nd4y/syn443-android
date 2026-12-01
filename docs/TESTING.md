@@ -6,7 +6,7 @@ mandatory actual-OS outcome only on the guarded API35 `syn443-ci` AVD. It writes
 `TEST-captive-portal.xml`, never overwriting the ordinary packaged report.
 The `captive-portal` evidence mode rejects wrong API/fixture metadata, foreign,
 missing, duplicate, failed or skipped outcomes and a changed source marker.
-Nine lightweight restoration/guard unit cases and separate partition/evidence
+Ten lightweight restoration/guard unit cases and separate partition/evidence
 negative tests run in the existing Actions Python discovery. The original JVM,
 ordinary emulator roots and floors remain required. No Kotlin/Android execution
 or physical acceptance is claimed until its exact hosted result is inspected.
