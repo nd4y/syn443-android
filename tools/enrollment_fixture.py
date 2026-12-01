@@ -15,6 +15,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from policy_fixture import OPENSSL, Publisher, b64
+from support_status_fixture import OFFER_PATH, RESULT_PATH
 
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':')).encode()
 def digest(value):return b64(hashlib.sha256(value).digest())
@@ -114,6 +115,8 @@ class Fixture:
         self.diagnostic_grant = None
         self.diagnostic_receipt = None
         self.diagnostic_counters = None
+        self.support_status = None
+        self.support_status_requests = {OFFER_PATH: 0, RESULT_PATH: 0}
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
     def close(self):
         self.server.shutdown();self.server.server_close();self.thread.join(timeout=3);self.publisher.close()
@@ -146,6 +149,8 @@ class Fixture:
         return thumb,claims
     def request(self,method,path,headers,body):
         parsed=urlsplit(path);oidc='/realms/test/protocol/openid-connect'
+        if parsed.path in self.support_status_requests:
+            self.support_status_requests[parsed.path] += 1
         diagnostic_opt_in = headers.get_all('X-SYN443-Accept-Diagnostic-Window', []) if self.diagnostic_enabled else []
         if parsed.path=='/v1/device/telemetry':self.telemetry_requests+=1
         if parsed.path==DIAGNOSTIC_COUNTER_PATH:
@@ -189,6 +194,9 @@ class Fixture:
                 accessUntilMs=int(time.time()*1000)+590000,generation=session['generation']+1,nonce=secrets.token_urlsafe(32))
             return 200,session,{}
         assert token==session['accessToken']
+        if parsed.path in (OFFER_PATH, RESULT_PATH):
+            assert self.support_status is not None and not parsed.query
+            return self.support_status.request(method, path, headers, body, thumb, session)
         if parsed.path==DIAGNOSTIC_COUNTER_PATH:
             return self.receive_diagnostic_counters(method,path,headers,body,thumb,session)
         if parsed.path=='/v1/device/capabilities':
