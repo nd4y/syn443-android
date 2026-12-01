@@ -67,3 +67,7 @@ close invalidation, expiry/subject changes and local-only archive rejection.
 its Python regression rejects missing/foreign outcomes and changed source roots.
 Execution belongs to GitHub Actions. No UI, upload or physical acceptance is
 claimed by this source stage.
+
+The later [private foreground controller source](support-archive-foreground.md)
+adds owned preparation/preview/confirmation and cancellation around these bytes.
+Actual production admission, human consent UI and dispatch remain separate gates.

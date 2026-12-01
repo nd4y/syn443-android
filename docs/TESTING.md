@@ -3,7 +3,13 @@
 The pure [archive upload-wire prerequisite](support-archive-upload-wire.md) has
 seven exact required identity JVM outcomes and separate 90% class coverage.
 It uses the byte-identical public Go framing vector, including its deliberately
-invalid remote ZIP, and does not enable a delivery endpoint or device upload.
+invalid remote ZIP. Five additional tests exercise the enrolled offer, full
+frame proof, nonce retry, route and session limits, and the canonical receipt.
+
+The [private foreground archive controller](support-archive-foreground.md) adds
+ten mandatory named emulator-source outcomes for explicit capture, exact preview,
+single confirmation, owner invalidation and actual collector-slot lifetime.
+Hosted execution and a production caller remain separate acceptance steps.
 
 Each emulator installs both APKs from the same workflow's scanned build artifact.
 Pinned transport test libraries can resolve through the Google-hosted Maven
