@@ -324,6 +324,13 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare runner-local APKs with a dual-signed installation root transition
+        run: |
+          python3 tools/prepare_root_rotation_fixture.py "$RUNNER_TEMP/syn443-root-rotation-private" public-evidence/build-manifest.json
+          python3 tools/check_apk.py "$RUNNER_TEMP/syn443-root-rotation-private/base-debug.apk"
+          python3 tools/check_apk.py "$RUNNER_TEMP/syn443-root-rotation-private/new-debug.apk"
+          python3 tools/check_apk_assets.py "$RUNNER_TEMP/syn443-root-rotation-private/base-debug.apk"
+          python3 tools/check_apk_assets.py "$RUNNER_TEMP/syn443-root-rotation-private/new-debug.apk"
       - name: Cancel verified update in the Android system installer
         uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
         env:
@@ -339,7 +346,19 @@ jobs:
           disk-size: 6G
           disable-animations: true
           emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim -no-metrics
-          script: bash tools/run_installer_acceptance.sh
+          script: |
+            bash tools/run_installer_acceptance.sh
+            bash tools/run_root_rotation_acceptance.sh
+      - name: Scan only the allowlisted root migration outcome
+        run: |
+          python3 tools/check_public_data.py "$RUNNER_TEMP/syn443-root-rotation-private/public-tests.xml"
+          bash tools/scan_secrets.sh "$RUNNER_TEMP/syn443-root-rotation-private/public-tests.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: syn443-installed-root-rotation-outcome
+          path: ${{ runner.temp }}/syn443-root-rotation-private/public-tests.xml
+          if-no-files-found: error
+          retention-days: 14
   workflow-lint:
     needs: public-data
     runs-on: ubuntu-24.04

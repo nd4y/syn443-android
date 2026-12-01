@@ -162,17 +162,30 @@ def logout(fresh_install=False):
     await_condition(signed_out, 40)
 
 
-def upgrade_directory(system_installer=False, historical=False):
+def upgrade_directory(system_installer=False, historical=False, root_rotation=False):
+    if root_rotation:
+        return Path(os.environ['RUNNER_TEMP']) / 'syn443-root-rotation-private'
     if historical:
         return Path(os.environ['RUNNER_TEMP']) / 'historical-upgrade'
     return Path(os.environ['RUNNER_TEMP']) / ('syn443-installer-private' if system_installer else 'upgrade-fixture')
 
 
-def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=False, historical=False):
+def root_rotation_phase(phase):
+    assert phase in ('seed', 'migrate', 'reopen')
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
+    assert adb('emu', 'avd', 'name').splitlines() == [b'syn443-ci', b'OK']
+    adb('shell', 'am', 'force-stop', PACKAGE)
+    result = adb('shell', 'am', 'instrument', '-w', '-e', 'rootRotationPhase', phase,
+                 PACKAGE+'.test/io.syn443.android.EnrollmentDriver', timeout=40)
+    assert b'INSTRUMENTATION_RESULT: rootRotation=verified' in result and b'INSTRUMENTATION_CODE: -1' in result, \
+        'Installed root migration fixture failed'
+
+
+def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=False, historical=False, root_rotation=False):
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
             or adb('emu', 'avd', 'name').splitlines() != [b'syn443-ci', b'OK']):
         raise ValueError('This APK upgrade requires the disposable CI emulator')
-    directory = upgrade_directory(system_installer, historical)
+    directory = upgrade_directory(system_installer, historical, root_rotation)
     receipt = json.loads((directory / 'upgrade.json').read_bytes())
 
     def installed_version():
@@ -202,6 +215,9 @@ def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=Fal
         assert call('status')['policy']['activeRevision'] == 1
     response = adb('install', '-r', str(directory / 'new-debug.apk'), timeout=120)
     assert b'Success' in response.splitlines() and installed_version() == receipt['following'] > receipt['previous']
+    if root_rotation:
+        root_rotation_phase('migrate')
+        root_rotation_phase('reopen')
     adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
     def restored_off():
         state = call('status')
@@ -894,14 +910,17 @@ def main():
         prepare_emulator_wifi()
         return
     suite=ET.Element('testsuite',name='SYN443 enrolled native VPN')
-    if args not in ([], ['--system-installer'], ['--historical']):
+    if args not in ([], ['--system-installer'], ['--historical'], ['--root-rotation']):
         raise ValueError('Unexpected enrollment scenario')
     installer_only=args==['--system-installer']
     historical=args==['--historical']
+    root_rotation=args==['--root-rotation']
     out=(Path(os.environ['RUNNER_TEMP'])/'syn443-installer-private'/'result.xml' if installer_only
          else ROOT/'app/build/outputs/androidTest-results/external/TEST-enrolled-vpn.xml')
     if historical:
         out=upgrade_directory(historical=True)/'result.xml'
+    if root_rotation:
+        out=upgrade_directory(root_rotation=True)/'result.xml'
     proxy=Server(('127.0.0.1',0),RouteProxy);threading.Thread(target=proxy.serve_forever,daemon=True).start()
     proxy.ssh_ok=True;proxy.delay=0;proxy.health_ok=True;proxy.route_probes=0
     port=proxy.server_address[1];adb('reverse','tcp:'+str(port),'tcp:'+str(port))
@@ -923,7 +942,7 @@ def main():
             envelope=(directory/'syn443-update.txt').read_text(encoding='ascii')
             device=json.loads(decode(envelope.split('.')[1]))['scope']['deviceId']
             assert b'Success' in adb('install','-r',str(directory/'installer-base.apk'),timeout=120).splitlines()
-        logout(fresh_install=historical or installer)
+        logout(fresh_install=historical or installer or root_rotation)
         close_fixture();call('policy-test-reset');call('test-reset')
         if telemetry or wifi_required:
             prepare_emulator_wifi()
@@ -979,6 +998,8 @@ def main():
         names=['enrolledSystemInstallerCancelKeepsBoundPolicy']
     elif historical:
         names=['enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload']
+    elif root_rotation:
+        names=['enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation']
     def observed_report(revision,outcome,selected):
         return any(r['policyRevision']==revision and r['outcome']==outcome and r['activePolicyRevision']==selected
                    for r in list(fixture.activation_reports.values()))
@@ -1130,8 +1151,10 @@ def main():
                     assert len(fixture.sessions)==1 and next(iter(fixture.sessions.values()))['generation']>0
                     assert vpn_stopped() and call('status')['generation']==stopped
                     assert fixture.registrations==1 and call('auth-status')['generation']==generation
-                elif name in ('enrolledVersionUpgradeRetainsBindingPolicyAndRealTun','enrolledSystemInstallerCancelKeepsBoundPolicy','enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload'):
-                    check_enrolled_upgrade(fixture, proxy, generation, system_installer=installer_only, historical=historical)
+                elif name in ('enrolledVersionUpgradeRetainsBindingPolicyAndRealTun','enrolledSystemInstallerCancelKeepsBoundPolicy','enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload',
+                              'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation'):
+                    check_enrolled_upgrade(fixture, proxy, generation, system_installer=installer_only, historical=historical,
+                                           root_rotation=root_rotation)
                 elif name=='enrolledRevocationStopsNativeWithoutLocalFallback':
                     fixture.policy_status=403;call('policy-refresh')
                     await_condition(lambda:call('auth-status').get('phase')=='NEEDS_REAUTH' and
