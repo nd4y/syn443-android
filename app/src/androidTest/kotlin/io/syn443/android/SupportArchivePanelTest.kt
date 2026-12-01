@@ -96,11 +96,16 @@ class SupportArchivePanelTest {
             }
         }
         try {
-            click("start"); assertTrue(DiagnosticWindowSendFence(reads.last()).open())
+            click("start")
+            // Wait for the offer composition to install the enabled BackHandler
+            // before injecting a platform event outside Compose's test clock.
+            compose.onNodeWithTag("support-archive-prepare").assertIsEnabled()
+            assertTrue(DiagnosticWindowSendFence(reads.last()).open())
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithTag("support-archive-start").assertExists()
             assertFalse(owner.get().foreground.get()); assertFalse(DiagnosticWindowSendFence(reads.last()).open())
             click("start")
+            compose.onNodeWithTag("support-archive-prepare").assertIsEnabled()
             compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
             assertFalse(owner.get().foreground.get()); assertFalse(DiagnosticWindowSendFence(reads.last()).open())
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
@@ -200,6 +205,6 @@ class SupportArchivePanelTest {
             review("preview").also { it.getJSONObject("manifest").put("unapproved", true) },
         )
         bad.forEach { assertThrows(IllegalArgumentException::class.java) { ArchiveReview.decode(it) } }
-        assertThrows(org.json.JSONException::class.java) { ArchiveReview.decode(state("stored")) }
+        assertThrows(IllegalArgumentException::class.java) { ArchiveReview.decode(state("stored")) }
     }
 }

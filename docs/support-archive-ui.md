@@ -60,3 +60,17 @@ Go execution, network, device or enrollment was performed. Hosted compilation/
 execution, the full actual LoginController/provider/UI/HTTP joined fixture,
 server storage/operator receipt and physical end-to-end acceptance remain open.
 LOG-07 remains partial.
+
+Hosted run 46670790182 at be3e676 compiled the JVM and APK jobs, but all three
+emulator suites reported the same three failures. The stored-response negative
+test expected JSONException even though the exact-field guard rejects the
+missing receipt field with IllegalArgumentException. The request test's
+expression body inferred the exception returned by assertThrows, violating
+JUnit's void-method requirement and preventing that class from initializing.
+Those expectations/signatures are corrected without changing production code.
+The Back fixture now observes the enabled preparation button before injecting
+Back or pausing the activity, so Compose has installed the current handler and
+owner first. The original failure was invalid_state at the first post-Back
+assertion; the sanitized runner retains its category and test line, not its
+message or full stack. A hosted rerun must confirm that synchronization fixes
+this failure. All original root names, assertions and evidence gates remain.

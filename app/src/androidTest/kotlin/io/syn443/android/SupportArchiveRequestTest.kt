@@ -179,7 +179,7 @@ class SupportArchiveRequestTest {
         }
     }
 
-    @Test fun exactPreparedPreviewRequiresSeparateConfirmationAndSendThroughEnrolledProtocol() = Fixture().use { f ->
+    @Test fun exactPreparedPreviewRequiresSeparateConfirmationAndSendThroughEnrolledProtocol(): Unit = Fixture().use { f ->
         val (request, _) = f.request()
         assertEquals(0, f.captures); assertEquals(0, f.uploads)
         val preview = f.prepared(request)
