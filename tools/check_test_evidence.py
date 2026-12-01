@@ -1601,6 +1601,30 @@ if mode == "policy":
     verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
         "io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit", "io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit.Companion"})
 
+ASSIGNED_ROUTE_TRANSPORT_REQUIRED = {
+    "routeOfferBindsEmptyPostCurrentDeviceAndPortablePolicy",
+    "routeOfferRejectsMalformedForeignPurposeAndNonemptyNoOffer",
+    "routeResultOnlyEncodesClosedOrdinalChecksAndOwnsSelectedBytes",
+    "routeCheckCodesMatchTheClosedServerOutcomeVocabulary",
+    "routeResultNonceRetryUsesExactBodyFreshProofAndMatchedReceipt",
+    "routeLostReplyNeedsExplicitRetryOfTheSameFrozenResult",
+    "routeReceiptRejectsSubstitutionOpenFieldsAmbiguousTimeAndLateAcceptance",
+    "routeOwnerLossDuringSigningNonceRetryAndReadbackCannotPublish",
+    "routeSessionReplacementBootRollbackAndExpiryFenceEveryDispatch",
+    "routeDeadlineAtNonceAndReadbackRejectsWithoutRenewal",
+    "routeCancelledScopeAndHttpFailuresNeverStartAnAutomaticRetry",
+}
+if mode == "identity":
+    owner = "io.syn443.identity.SupportRouteDiagnosticTransportTest"
+    path = root / "core/identity/src/test/kotlin/io/syn443/identity/SupportRouteDiagnosticTransportTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(ASSIGNED_ROUTE_TRANSPORT_REQUIRED) and set(methods) == ASSIGNED_ROUTE_TRANSPORT_REQUIRED, "Assigned route transport source inventory drift"
+    assert {(owner, method) for method in ASSIGNED_ROUTE_TRANSPORT_REQUIRED} <= set(identities), "Missing assigned route transport outcome"
+    tls = "supportRouteDiagnosticFenceStopsBothPathsAtBothActualTlsWriteBoundaries"
+    assert ("io.syn443.identity.BoundedHttpTest", tls) in identities, "Missing assigned route TLS write fence outcome"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
+    assert methods.count(tls) == 1, "Assigned route TLS write source root drift"
+
 ASSIGNED_ROUTE_BRIDGE_REQUIRED = {
     'exactPermitNeedsItsOwnStartTokenAndReturnsOnlyAnOwnedCompletedProjection',
     'foregroundAndBinderLossCannotBeReplacedByASignedPermitOrAliveProcess',
