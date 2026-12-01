@@ -323,8 +323,9 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 OutlinedButton(onClick={actions.select(device.id)},enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("admin-device-"+device.id)) {
                     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         Text(device.id,fontFamily=FontFamily.Monospace)
-                        Text("Выданная политика: ${device.policyRevision}; желаемая ревизия: ${device.desiredRevision}")
-                        Text(device.report)
+                        Text("Выданная политика: ${device.policyRevision}; желаемая конфигурация: ${device.desiredRevision}")
+                        Text(device.activation?.statusText?:device.report)
+                        device.activation?.let {Text(it.revisionsText)}
                     }
                 }
             }
@@ -339,6 +340,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 if(model.configuration==null)item {Text("Конфигурация ещё не получена.",Modifier.testTag("admin-config-unknown"))}
                 else {
                     item {Text(model.configuration.summary,Modifier.testTag("admin-config-summary"))}
+                    model.configuration.configurationReadout?.let {value->item {AdminConfigurationStatus(value)}}
                     item {TextButton(actions.toggleConfiguration,modifier=Modifier.testTag("admin-config-toggle")) {Text(if(model.showConfiguration)"Скрыть конфигурацию" else "Показать конфигурацию целиком")}}
                     if(model.showConfiguration)itemsIndexed(model.configuration.chunks) {index,chunk->
                         SelectionContainer {Text(chunk,Modifier.testTag("admin-config-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}
