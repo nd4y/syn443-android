@@ -135,7 +135,7 @@ class AssignedRouteDiagnosticPanelTest {
         val expanded = mutableStateOf(true)
         val captured = AtomicReference<DiagnosticWindowScreenOwner?>()
         var checks = 0
-        compose.setContent { MaterialTheme { Column { if (expanded.value) key(generation.value) {
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { if (expanded.value) key(generation.value) {
             AssignedRouteDiagnosticPanel(compose.activity.lifecycle) { method, owner, _ ->
                 captured.set(owner)
                 if (method == AssignedRouteForegroundBridge.CHECK) checks++
