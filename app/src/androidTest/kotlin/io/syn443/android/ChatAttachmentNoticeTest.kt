@@ -22,4 +22,13 @@ class ChatAttachmentNoticeTest {
         compose.runOnIdle { problem.value = null }
         notice.assertDoesNotExist()
     }
+
+    @Test fun composerExplainsVideoTimeoutAndClearsItForRetry() {
+        val problem = mutableStateOf<AttachmentProblem?>(AttachmentProblem.VIDEO_TIMEOUT)
+        compose.setContent { MaterialTheme { problem.value?.let { ChatAttachmentNotice(it) } } }
+        val notice = compose.onNodeWithTag("chat-attachment-problem")
+        notice.assertTextEquals("Сжатие видео заняло слишком много времени. Выберите более короткое видео или отправьте оригинал до 25 МБ.")
+        compose.runOnIdle { problem.value = null }
+        notice.assertDoesNotExist()
+    }
 }

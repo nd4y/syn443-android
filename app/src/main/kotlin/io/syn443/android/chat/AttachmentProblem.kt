@@ -7,7 +7,8 @@ import kotlinx.coroutines.CancellationException
 
 internal enum class AttachmentProblem(val message: String) {
     STORAGE_FULL("На устройстве не хватает места. Освободите место и добавьте файл ещё раз."),
-    UNSUPPORTED_MEDIA("Не удалось сжать видео. Выберите другой файл или отправьте оригинал до 25 МБ.");
+    UNSUPPORTED_MEDIA("Не удалось сжать видео. Выберите другой файл или отправьте оригинал до 25 МБ."),
+    VIDEO_TIMEOUT("Сжатие видео заняло слишком много времени. Выберите более короткое видео или отправьте оригинал до 25 МБ.");
 
     companion object {
         fun from(error: Throwable): AttachmentProblem? {
@@ -21,7 +22,11 @@ internal enum class AttachmentProblem(val message: String) {
                 ) return STORAGE_FULL
                 cause = cause.cause
             }
-            return if (error is ChatFailure && error.code == "MEDIA_UNSUPPORTED") UNSUPPORTED_MEDIA else null
+            return when ((error as? ChatFailure)?.code) {
+                "MEDIA_UNSUPPORTED" -> UNSUPPORTED_MEDIA
+                "MEDIA_TIMEOUT" -> VIDEO_TIMEOUT
+                else -> null
+            }
         }
     }
 }

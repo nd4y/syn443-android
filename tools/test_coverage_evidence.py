@@ -85,6 +85,58 @@ class CoverageEvidenceTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     exec(code, {**scope, 'root': fixture_root})
 
+    def test_chat_video_timeout_requires_exact_outcomes_and_complete_source_names(self):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        blocks = [node for node in tree.body if isinstance(node, ast.If) and any(
+            isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'chat_video_timeout_required'
+                                                for target in item.targets) for item in node.body)]
+        self.assertEqual(1, len(blocks))
+        code = compile(ast.Module(body=blocks[0].body, type_ignores=[]), '<chat-video-timeout-gate>', 'exec')
+        names = {
+            'io.syn443.android.ChatVideoTimeoutTest': {
+                'ownVideoTimeoutWaitsForOwnedCleanupAndBecomesActionableFailure',
+                'explicitVideoCancellationRemainsCancellationAfterCleanup',
+                'cancellationDuringOwnedTimeoutCleanupStillRemainsCancellation',
+                'enclosingVideoTimeoutRemainsCancellationAfterCleanup',
+                'successfulVideoBudgetKeepsChildrenAndUnrelatedFailures',
+            },
+            'io.syn443.android.ChatAttachmentNoticeTest': {
+                'composerExplainsLocalStorageFailureAndClearsItForRetry',
+                'composerExplainsVideoTimeoutAndClearsItForRetry',
+            },
+        }
+        expected = {(owner, method) for owner, methods in names.items() for method in methods}
+        scope = {'identities': list(expected), 'root': root, 're': re}
+        exec(code, scope)
+        self.assertEqual(names, scope['chat_video_timeout_required'])
+        for missing in expected:
+            for substitute in (None, ('foreign.ChatVideoTimeoutTest', missing[1]), (missing[0], 'unrelatedSyntheticTimeoutCase')):
+                identities = expected - {missing}
+                if substitute is not None:
+                    identities.add(substitute)
+                with self.assertRaises(AssertionError):
+                    exec(code, {'identities': list(identities), 'root': root, 're': re})
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_root = Path(directory)
+            for owner in names:
+                relative = Path('app/src/androidTest/kotlin') / (owner.replace('.', '/') + '.kt')
+                fixture = fixture_root / relative
+                fixture.parent.mkdir(parents=True, exist_ok=True)
+                fixture.write_text((root / relative).read_text(encoding='utf-8'), encoding='utf-8')
+            for owner, methods in names.items():
+                relative = Path('app/src/androidTest/kotlin') / (owner.replace('.', '/') + '.kt')
+                fixture = fixture_root / relative
+                original = fixture.read_text(encoding='utf-8')
+                method, other = sorted(methods)[:2]
+                for changed in (original.replace(method, 'renamedSyntheticTimeoutCase'), original.replace(method, other),
+                                re.sub(r'@Test\s+(?=fun\s+' + re.escape(method) + r'\b)', '', original, count=1),
+                                original + '\n@Test fun extraSyntheticTimeoutCase() {}\n'):
+                    fixture.write_text(changed, encoding='utf-8')
+                    with self.assertRaises(AssertionError):
+                        exec(code, {**scope, 'root': fixture_root})
+                fixture.write_text(original, encoding='utf-8')
+
     def test_nested_vm_names_and_exact_ninety_percent_boundary(self):
         path = self.report('<report><class name="io/syn443/Fixture$Scope">'
                            '<counter type="LINE" covered="9" missed="1"/></class></report>')

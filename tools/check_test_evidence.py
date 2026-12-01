@@ -1433,3 +1433,23 @@ if mode == "emulator":
     path = root / "app/src/androidTest/kotlin/io/syn443/android/ChatOperationOwnerTest.kt"
     methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
     assert len(methods) == len(set(methods)) == len(chat_operation_required) and set(methods) == chat_operation_required, "Chat operation ownership source inventory drift"
+
+if mode == "emulator":
+    chat_video_timeout_required = {
+        "io.syn443.android.ChatVideoTimeoutTest": {
+            "ownVideoTimeoutWaitsForOwnedCleanupAndBecomesActionableFailure",
+            "explicitVideoCancellationRemainsCancellationAfterCleanup",
+            "cancellationDuringOwnedTimeoutCleanupStillRemainsCancellation",
+            "enclosingVideoTimeoutRemainsCancellationAfterCleanup",
+            "successfulVideoBudgetKeepsChildrenAndUnrelatedFailures",
+        },
+        "io.syn443.android.ChatAttachmentNoticeTest": {
+            "composerExplainsLocalStorageFailureAndClearsItForRetry",
+            "composerExplainsVideoTimeoutAndClearsItForRetry",
+        },
+    }
+    assert {(owner, method) for owner, names in chat_video_timeout_required.items() for method in names} <= set(identities), "Missing actionable local video timeout or cancellation outcomes"
+    for owner, names in chat_video_timeout_required.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
