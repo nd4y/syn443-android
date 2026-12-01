@@ -45,6 +45,17 @@ the manifest for the checked-out revision and workflow run. AndroidJUnitRunner
 executes the complete suite. Its per-test start, finish, result and final count
 are verified before the existing mandatory named and system scenarios run.
 
+The existing strict airplane-mode guard in synthetic `VpnLifecycleTest` Wi-Fi
+preparation compares the same single command result with `enabled`. On failure,
+the packaged runner may print only `enabled`, `disabled`, `unexpected` or
+`no_result` from its fixed assertion-message prefix, never shell comparison text.
+For the exact allowlisted active lifecycle methods it also reports the first
+source line in an explicit fixture-helper allowlist, including `@Before` and
+cleanup, separately from the test-body source line. Six Python cases bind these
+allowlists to source and reject foreign frames/cases, malformed markers and raw
+text disclosure. No diagnostic changes test outcomes, re-enables radios, retries
+an assertion or establishes a production failure cause.
+
 The scoped [large-text viewport contract](ANDROID_UI.md) adds seven exact named
 `LargeTextViewportTest` outcomes on every API29/35/37 runner. The initial per-API
 floor becomes 531; the existing additional 15 structured-journal outcomes still make

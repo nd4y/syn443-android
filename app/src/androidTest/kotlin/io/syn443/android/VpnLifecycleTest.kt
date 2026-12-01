@@ -148,7 +148,16 @@ class VpnLifecycleTest {
     }
 
     private fun prepareFixtureWiFi() {
-        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        val airplane = shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim()
+        val airplaneReason = when(airplane) {
+            "enabled" -> "enabled"
+            "disabled" -> "disabled"
+            "" -> "no_result"
+            else -> "unexpected"
+        }
+        // Keep the same strict assertion and one command. The host prints only
+        // this finite prefix, never the comparison's actual shell output.
+        assertEquals("SYN443_VPN_FIXTURE_V1 airplane=$airplaneReason", "enabled", airplane)
         if (wifiPresent(requireValidated = true)) return
         val started = android.os.SystemClock.elapsedRealtime()
         enableFixtureWiFi()

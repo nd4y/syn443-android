@@ -12,6 +12,7 @@ import re
 from build_manifest import APKS, apk_record
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
+    VPN_FIXTURE_HELPERS, VPN_FIXTURE_METHODS,
     deadline_failure, parse_run, verify_apks,
     main,
 )
@@ -27,6 +28,101 @@ START = event('firstCase', 1, 1)
 PASS = event('firstCase', 1, 0)
 SECOND = event('secondCase', 2, 1)
 END = 'INSTRUMENTATION_CODE: -1\n'
+
+
+class VpnFixtureDiagnosticsTest(unittest.TestCase):
+    def parse(self, stack, *, method='realTunTrafficAndExplicitStop', owner='VpnLifecycleTest', code=-2):
+        pending = SECOND.replace('ExampleTest', owner).replace('secondCase', method)
+        result = event(method, 2, code).replace('ExampleTest', owner)
+        result = result.replace('INSTRUMENTATION_STATUS_CODE:', stack + 'INSTRUMENTATION_STATUS_CODE:')
+        output = io.StringIO()
+        with redirect_stdout(output):
+            suite = parse_run(START + PASS + pending + result + END)
+        return output.getvalue(), suite
+
+    def test_airplane_guard_publishes_only_four_closed_codes_without_shell_comparison(self):
+        for reason in ('enabled', 'disabled', 'unexpected', 'no_result'):
+            for suffix in ('<enabled> but was:<synthetic-private-output>', '<en[abled]> but was:<di[sabled]>',
+                           '<enabled> but was:<', '<enabled> but was:<>'):
+                stack = ('INSTRUMENTATION_STATUS: stack=org.junit.ComparisonFailure: '
+                         f'SYN443_VPN_FIXTURE_V1 airplane={reason} expected:{suffix}\n'
+                         'synthetic-private-continuation\n')
+                output, suite = self.parse(stack)
+                self.assertIn('VPN fixture airplane guard: ' + reason, output.splitlines())
+                for private in ('SYN443_VPN_FIXTURE_V1', 'synthetic-private', 'expected:', 'but was:'):
+                    self.assertNotIn(private, output)
+                self.assertIsNotNone(suite[1].find('failure'))
+
+    def test_airplane_guard_rejects_foreign_case_exception_prefix_and_unlisted_code(self):
+        valid = ('INSTRUMENTATION_STATUS: stack=org.junit.ComparisonFailure: '
+                 'SYN443_VPN_FIXTURE_V1 airplane=disabled expected:<enabled> but was:<disabled>\n')
+        for stack, method, owner in (
+            (valid, 'secondCase', 'VpnLifecycleTest'),
+            (valid, 'realTunTrafficAndExplicitStop', 'ExampleTest'),
+            (valid.replace('org.junit.ComparisonFailure', 'private.Exception'), 'realTunTrafficAndExplicitStop', 'VpnLifecycleTest'),
+            (valid.replace('airplane=disabled', 'airplane=private-value'), 'realTunTrafficAndExplicitStop', 'VpnLifecycleTest'),
+            (valid.replace('SYN443_VPN_FIXTURE_V1', 'SYN443_VPN_FIXTURE_V2'), 'realTunTrafficAndExplicitStop', 'VpnLifecycleTest'),
+            (valid.replace('disabled expected:', 'disabled private expected:'), 'realTunTrafficAndExplicitStop', 'VpnLifecycleTest'),
+            (valid.replace(' expected:', ' unexpected:'), 'realTunTrafficAndExplicitStop', 'VpnLifecycleTest'),
+        ):
+            output, suite = self.parse(stack, method=method, owner=owner)
+            self.assertNotIn('VPN fixture airplane guard:', output)
+            self.assertNotIn('private-value', output)
+            self.assertIsNotNone(suite[1].find('failure'))
+
+    def test_only_first_exact_fixture_frame_adds_a_line_without_replacing_test_location(self):
+        for helper in VPN_FIXTURE_HELPERS:
+            stack = ('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: synthetic-private-detail\n'
+                     '    at io.syn443.android.OtherTest.setup(OtherTest.kt:11)\n'
+                     f'    at io.syn443.android.VpnLifecycleTest.{helper}(VpnLifecycleTest.kt:151)\n'
+                     '    at io.syn443.android.VpnLifecycleTest.setup(VpnLifecycleTest.kt:246)\n'
+                     '    at io.syn443.android.VpnLifecycleTest.realTunTrafficAndExplicitStop(VpnLifecycleTest.kt:999)\n')
+            output, _ = self.parse(stack)
+            self.assertEqual(['VPN fixture source line: 151'], [line for line in output.splitlines() if line.startswith('VPN fixture source line:')])
+            self.assertIn('Test source line: 999', output.splitlines())
+            self.assertNotIn('synthetic-private-detail', output)
+            self.assertNotIn(helper + '(', output)
+
+    def test_fixture_frames_reject_unknown_owners_files_helpers_lines_and_trailing_data(self):
+        valid = '    at io.syn443.android.VpnLifecycleTest.setup(VpnLifecycleTest.kt:151)'
+        invalid = (valid.replace('.VpnLifecycleTest.setup', '.OtherTest.setup'),
+                   valid.replace('(VpnLifecycleTest.kt:', '(Other.kt:'),
+                   valid.replace('.setup(', '.privateFunction('),
+                   valid.replace('.setup(', '.setup$lambda$1('),
+                   valid.replace(':151)', ':0)'), valid.replace(':151)', ':10000)'),
+                   valid.replace(':151)', ':-1)'), valid + ' synthetic-private-tail')
+        for frame in invalid:
+            output, _ = self.parse('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError\n' + frame + '\n')
+            self.assertNotIn('VPN fixture source line:', output)
+            self.assertNotIn('synthetic-private', output)
+        for method, owner in (('secondCase', 'VpnLifecycleTest'), ('realTunTrafficAndExplicitStop', 'ExampleTest')):
+            output, _ = self.parse('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError\n' + valid + '\n', method=method, owner=owner)
+            self.assertNotIn('VPN fixture source line:', output)
+        output, _ = self.parse('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError\n' + valid.replace(':151)', ':9999)') + '\n')
+        self.assertIn('VPN fixture source line: 9999', output.splitlines())
+
+    def test_diagnostics_never_turn_a_failure_into_pass_or_print_for_a_passing_outcome(self):
+        stack = ('INSTRUMENTATION_STATUS: stack=org.junit.ComparisonFailure: '
+                 'SYN443_VPN_FIXTURE_V1 airplane=disabled expected:<enabled> but was:<disabled>\n'
+                 '    at io.syn443.android.VpnLifecycleTest.prepareFixtureWiFi(VpnLifecycleTest.kt:151)\n')
+        output, suite = self.parse(stack)
+        self.assertIsNotNone(suite[1].find('failure'))
+        self.assertIn('VPN fixture airplane guard: disabled', output.splitlines())
+        output, suite = self.parse(stack, code=0)
+        self.assertEqual('', output)
+        self.assertIsNone(suite[1].find('failure'))
+
+    def test_fixture_allowlists_match_exact_source_and_keep_one_strict_airplane_comparison(self):
+        root = Path(__file__).resolve().parent.parent
+        kotlin = (root / 'app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
+        self.assertEqual(VPN_FIXTURE_METHODS, set(re.findall(r'@Test\s+fun\s+(\w+)', kotlin)))
+        self.assertTrue(VPN_FIXTURE_HELPERS <= set(re.findall(r'fun\s+(\w+)\(', kotlin)))
+        preparation = kotlin.split('private fun prepareFixtureWiFi() {', 1)[1].split('private fun enableFixtureWiFi()', 1)[0]
+        self.assertEqual(1, preparation.count('shell("cmd connectivity airplane-mode")'))
+        self.assertIn('assertEquals("SYN443_VPN_FIXTURE_V1 airplane=$airplaneReason", "enabled", airplane)', preparation)
+        for mapping in ('"enabled" -> "enabled"', '"disabled" -> "disabled"', '"" -> "no_result"', 'else -> "unexpected"'):
+            self.assertIn(mapping, preparation)
+        self.assertLess(kotlin.index('require(emulator)'), kotlin.index(')) prepareFixtureWiFi()'))
 
 
 class PackagedInstrumentationTest(unittest.TestCase):

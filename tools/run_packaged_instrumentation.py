@@ -49,6 +49,29 @@ VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recoverin
 VPN_REASONS = {'network_unavailable', 'network_changed', 'network_capabilities_changed', 'captive_portal',
                'dns_resolution_failed', 'tls_failed', 'transport_failed', 'transport_eof', 'required_https_ok',
                'native_start_failed', 'native_release_timeout', 'policy_gate_pending', 'health_check_timeout'}
+VPN_FIXTURE_METHODS = {
+    'intentSentinelIsNonWakeupAndCancelledByStop', 'physicalIdentitySocketBypassesTheRunningVpnProxy',
+    'externalConnectExtraCannotTurnVpnOn', 'duplicateEngineFieldsCannotReplaceConfiguration',
+    'resetReadinessIsReadOnlyAndCannotAuthorizeAnActiveOwner',
+    'idleFaultClientClosesWithoutFalseHealthOrEscapingItsWorker',
+    'debugShellReadsUnavailableModeAndCannotSelectAStaleNetwork', 'realTunTrafficAndExplicitStop',
+    'closingActivityDoesNotStopVpn', 'nativeCrashRecoversButNewerStopWins',
+    'fullyFrozenNativeProcessIsKilledOutsideItsControlLoop', 'notificationStopRetiresAFullyFrozenNativeHost',
+    'networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget',
+    'policyExpiryDuringUnderlayWaitReturnsToPolicySupervisor',
+    'lostNetworkCannotRemainSelectedFromAStaleSystemSnapshot',
+    'staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind',
+    'runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback',
+    'stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner',
+    'unavailableOptionalOverlayDoesNotBlockVpnOrLeakPrivateRoute',
+    'defaultVpnRoutesCaptureBothFamiliesAndExplicitIpv6DenialPreservesIpv4',
+    'stopDuringForegroundServiceStartupNeverCrashesController',
+}
+VPN_FIXTURE_HELPERS = {
+    'setup', 'cleanup', 'prepareFixtureWiFi', 'enableFixtureWiFi', 'selectApi29FixtureWiFi',
+    'call', 'resetReady', 'stoppedForFixture', 'await', 'awaitFixtureRecovery', 'waitUntil',
+    'failDeadline', 'connect',
+}
 LARGE_TEXT_CLASS = 'io.syn443.android.LargeTextViewportTest'
 LARGE_TEXT_METHODS = {
     'vpnPrimaryActionAtLargeTextKeepsStopReachable',
@@ -98,6 +121,26 @@ def vpn_lifecycle_snapshot(stack_head):
             wifi, fixture[1] if fixture is not None else None)
 
 
+def vpn_airplane_guard(stack_head):
+    # JUnit appends the expected/actual comparison, which can include arbitrary
+    # shell output or span multiple lines. Only its exact fixed message prefix
+    # is recognized; none of the comparison suffix is retained or printed.
+    prefix, separator, _ = stack_head.partition(' expected:')
+    match = re.fullmatch(
+        r'org\.junit\.ComparisonFailure: SYN443_VPN_FIXTURE_V1 airplane=(enabled|disabled|unexpected|no_result)',
+        prefix,
+    )
+    return match[1] if separator and match is not None else None
+
+
+def vpn_fixture_source_line(frame):
+    match = re.fullmatch(
+        r'\s*at io\.syn443\.android\.VpnLifecycleTest\.([A-Za-z][A-Za-z0-9]*)'
+        r'\(VpnLifecycleTest\.kt:([1-9][0-9]{0,3})\)\s*', frame,
+    )
+    return int(match[2]) if match is not None and match[1] in VPN_FIXTURE_HELPERS else None
+
+
 def parse_run(output, *, timed_out=False):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
@@ -106,6 +149,8 @@ def parse_run(output, *, timed_out=False):
     source_lines = {}
     failure_categories = {}
     vpn_snapshots = {}
+    vpn_airplane_guards = {}
+    vpn_fixture_lines = {}
     large_text_checkpoints = {}
     reading_stack = False
     total = None
@@ -137,6 +182,10 @@ def parse_run(output, *, timed_out=False):
                     snapshot = vpn_lifecycle_snapshot(value)
                     if snapshot is not None:
                         vpn_snapshots[active] = snapshot
+                    if active[1] in VPN_FIXTURE_METHODS:
+                        guard = vpn_airplane_guard(value)
+                        if guard is not None:
+                            vpn_airplane_guards[active] = guard
                 if active[0] == LARGE_TEXT_CLASS and active[1] in LARGE_TEXT_METHODS:
                     checkpoint = large_text_checkpoint(value)
                     if checkpoint is not None:
@@ -165,7 +214,13 @@ def parse_run(output, *, timed_out=False):
             else:
                 raise ValueError('Unpaired instrumentation outcome')
             fields.clear()
-        elif reading_stack and active not in source_lines:
+        elif reading_stack:
+            if active[0] == VPN_LIFECYCLE_CLASS and active[1] in VPN_FIXTURE_METHODS and active not in vpn_fixture_lines:
+                fixture_line = vpn_fixture_source_line(line)
+                if fixture_line is not None:
+                    vpn_fixture_lines[active] = fixture_line
+            if active in source_lines:
+                continue
             classname, test = active
             simple_class = classname.rsplit('.', 1)[-1]
             # Kotlin may put the assertion in a generated lambda frame. Only match the
@@ -191,6 +246,10 @@ def parse_run(output, *, timed_out=False):
                 print(f'Test failure category: {failure_categories[classname, method]}')
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if (classname, method) in vpn_airplane_guards:
+                print(f'VPN fixture airplane guard: {vpn_airplane_guards[classname, method]}')
+            if (classname, method) in vpn_fixture_lines:
+                print(f'VPN fixture source line: {vpn_fixture_lines[classname, method]}')
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
