@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
@@ -17,7 +18,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -75,30 +75,94 @@ internal class Api35CaptivePortalFixture(
         return try { block() } finally { instrumentation.uiAutomation.dropShellPermissionIdentity() }
     }
     private fun shell(vararg parts: String): String = try {
-        val command = parts.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
         val until = minOf(restoreDeadline ?: deadline, SystemClock.elapsedRealtime() + 5_000)
-        instrumentation.uiAutomation.executeShellCommand(command).use { descriptor ->
-            FileInputStream(descriptor.fileDescriptor).use { input ->
-                val bytes = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(2048)
-                val poll = StructPollfd().apply {
-                    fd = descriptor.fileDescriptor
-                    events = (OsConstants.POLLIN or OsConstants.POLLHUP).toShort()
-                }
-                while (true) {
-                    val remaining = until - SystemClock.elapsedRealtime()
-                    check(remaining > 0 && Os.poll(arrayOf(poll), remaining.toInt()) > 0) {
-                        "captive_portal_shell_timeout"
-                    }
-                    check((poll.revents.toInt() and (OsConstants.POLLERR or OsConstants.POLLNVAL)) == 0)
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    check(bytes.size() + read <= 65536)
-                    bytes.write(buffer, 0, read)
-                }
-                Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                    .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString().replace("\r\n", "\n")
+        check(parts.size in 3..5 && parts[0] == "device_config" && parts[2] == NAMESPACE)
+        check(when (parts[1]) {
+            "list" -> parts.size == 3
+            "get", "delete" -> parts.size == 4 && parts[3] in KEYS
+            "put" -> parts.size == 5 && parts[3] in KEYS
+            else -> false
+        })
+        check(parts.all { it.toByteArray(Charsets.UTF_8).size <= 2048 && it.none { c -> c in "\u0000\r\n" } })
+        val childSeconds = minOf(3L, (until - SystemClock.elapsedRealtime() - 1_000) / 1_000)
+        check(childSeconds >= 1)
+        val quoted = parts.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        // UiAutomation uses Runtime.exec(String), which does not parse shell
+        // quoting. Start one literal executable and send the script on stdin.
+        // The complete compound command must be parsed before any setting can
+        // change: EOF during a partial write is a syntax error, not a partial put.
+        // Android15 toybox timeout kills the child's process group independently
+        // of this instrumentation thread's bounded reads and writes.
+        val script = ("if true; then\n/system/bin/timeout -s KILL $childSeconds $quoted\n" +
+            "rc=\$?\nprintf 'SYN443_PORTAL_EXIT=%s\\n' \"\$rc\" >&2\nexit \"\$rc\"\nfi\n").toByteArray(Charsets.UTF_8)
+        check(script.size <= 16384)
+        var descriptors: Array<ParcelFileDescriptor>? = null
+        try {
+            val pipes = instrumentation.uiAutomation.executeShellCommandRwe("sh")
+            descriptors = pipes
+            check(pipes.size == 3)
+            // API35 order: stdout, stdin, stderr. AutoClose streams own these
+            // exact PFDs; the final idempotent close also covers setup failures.
+            val stdout = ParcelFileDescriptor.AutoCloseInputStream(pipes[0])
+            val stdin = ParcelFileDescriptor.AutoCloseOutputStream(pipes[1])
+            val stderr = ParcelFileDescriptor.AutoCloseInputStream(pipes[2])
+            val out = java.io.ByteArrayOutputStream()
+            val err = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(2048)
+            fun poll(index: Int, events: Int) = StructPollfd().apply {
+                fd = pipes[index].fileDescriptor
+                this.events = events.toShort()
             }
+            val outPoll = poll(0, OsConstants.POLLIN or OsConstants.POLLHUP)
+            val inPoll = poll(1, OsConstants.POLLOUT or OsConstants.POLLHUP)
+            val errPoll = poll(2, OsConstants.POLLIN or OsConstants.POLLHUP)
+            var written = 0
+            var inputOpen = true
+            var outputOpen = true
+            var errorOpen = true
+            try {
+                while (inputOpen || outputOpen || errorOpen) {
+                    val ioUntil = if (inputOpen) until - childSeconds * 1_000 - 500 else until
+                    val remaining = ioUntil - SystemClock.elapsedRealtime()
+                    val polls = buildList {
+                        if (inputOpen) add(inPoll)
+                        if (outputOpen) add(outPoll)
+                        if (errorOpen) add(errPoll)
+                    }.toTypedArray()
+                    check(remaining > 0 && Os.poll(polls, remaining.toInt()) > 0) { "captive_portal_shell_timeout" }
+                    check(polls.none { (it.revents.toInt() and (OsConstants.POLLERR or OsConstants.POLLNVAL)) != 0 })
+                    if (inputOpen && (inPoll.revents.toInt() and OsConstants.POLLOUT) != 0) {
+                        check(SystemClock.elapsedRealtime() < ioUntil) { "captive_portal_shell_timeout" }
+                        // Below PIPE_BUF after POLLOUT; no unbounded stream write.
+                        val count = minOf(512, script.size - written)
+                        stdin.write(script, written, count)
+                        written += count
+                        if (written == script.size) { stdin.close(); inputOpen = false }
+                    }
+                    if (outputOpen && (outPoll.revents.toInt() and (OsConstants.POLLIN or OsConstants.POLLHUP)) != 0) {
+                        val count = stdout.read(buffer)
+                        if (count < 0) { stdout.close(); outputOpen = false }
+                        else { check(out.size() + count <= 65536); out.write(buffer, 0, count) }
+                    }
+                    if (errorOpen && (errPoll.revents.toInt() and (OsConstants.POLLIN or OsConstants.POLLHUP)) != 0) {
+                        val count = stderr.read(buffer)
+                        if (count < 0) { stderr.close(); errorOpen = false }
+                        else { check(err.size() + count <= 8192); err.write(buffer, 0, count) }
+                    }
+                }
+                check(err.toByteArray().contentEquals("SYN443_PORTAL_EXIT=0\n".toByteArray(Charsets.US_ASCII)))
+                check(SystemClock.elapsedRealtime() < until) { "captive_portal_shell_timeout" }
+                Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString().replace("\r\n", "\n")
+            } finally {
+                buffer.fill(0)
+                runCatching { stdin.close() }
+                runCatching { stdout.close() }
+                runCatching { stderr.close() }
+            }
+        } finally {
+            script.fill(0)
+            descriptors?.forEach { runCatching { it.close() } }
         }
     } catch (_: Exception) { throw IllegalStateException("captive_portal_settings_unavailable") }
     private fun settings(): Map<String, String?> {

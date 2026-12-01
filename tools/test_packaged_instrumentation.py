@@ -31,6 +31,59 @@ END = 'INSTRUMENTATION_CODE: -1\n'
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def test_normal_portal_failure_preserves_constructor_stage_after_cleanup(self):
+        begin = event(CASE[1], 1, 1).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        def marker(stage):
+            return (f'INSTRUMENTATION_STATUS: class={CASE[0]}\nINSTRUMENTATION_STATUS: test={CASE[1]}\n'
+                    f'INSTRUMENTATION_STATUS: syn443CaptiveStage={stage}\nINSTRUMENTATION_STATUS_CODE: 2\n')
+        for stage, code in product(sorted(PORTAL_STAGES - {'restore_settings', 'restore_wifi', 'teardown'}), (-1, -2)):
+            end = event(CASE[1], 1, code).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+            stack = ('INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: private original setting\n'
+                     f'    at {CASE[0]}.{CASE[1]}(VpnLifecycleTest.kt:500)\n')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                suite = parse_run(begin + marker(stage) + marker('restore_settings') + marker('teardown') + stack + end + END)
+            self.assertIn(f'Captive portal checkpoint: stage=teardown, reached={stage}', output.getvalue())
+            self.assertIn('Test source line: 500', output.getvalue())
+            self.assertNotIn('private', output.getvalue())
+            self.assertEqual(suite[0][0].get('message'), 'AndroidJUnitRunner status ' + str(code))
+
+    def test_normal_portal_failure_never_invents_an_unobserved_body_stage(self):
+        begin = event(CASE[1], 1, 1).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        end = event(CASE[1], 1, -2).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        cleanup = (f'INSTRUMENTATION_STATUS: class={CASE[0]}\nINSTRUMENTATION_STATUS: test={CASE[1]}\n'
+                   'INSTRUMENTATION_STATUS: syn443CaptiveStage=teardown\nINSTRUMENTATION_STATUS_CODE: 2\n')
+        for marker in ('', cleanup):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                parse_run(begin + marker + end + END)
+            self.assertNotIn('reached=', output.getvalue())
+            self.assertEqual('Captive portal checkpoint: stage=teardown' in output.getvalue(), bool(marker))
+
+    def test_normal_portal_failure_filters_foreign_and_unknown_checkpoint_payloads(self):
+        begin = event(CASE[1], 1, 1).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        end = event(CASE[1], 1, -2).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
+        marker = (f'INSTRUMENTATION_STATUS: class={CASE[0]}\nINSTRUMENTATION_STATUS: test={CASE[1]}\n'
+                  'INSTRUMENTATION_STATUS: syn443CaptiveStage=settings_snapshot\nINSTRUMENTATION_STATUS_CODE: 2\n')
+        for changed in (marker.replace('=settings_snapshot', '=private_setting'),
+                        marker.replace('=settings_snapshot', '=settings_snapshot private'),
+                        marker.replace(CASE[0], 'io.syn443.android.OtherTest'),
+                        marker.replace(CASE[1], 'privateCase')):
+            output = io.StringIO()
+            with redirect_stdout(output), self.assertRaises(ValueError):
+                parse_run(begin + changed + end + END)
+            self.assertEqual(output.getvalue(), '')
+
+    def test_successful_portal_checkpoint_does_not_annotate_another_failed_case(self):
+        begin = event(CASE[1], 1, 1).replace('io.syn443.android.ExampleTest', CASE[0])
+        end = event(CASE[1], 1, 0).replace('io.syn443.android.ExampleTest', CASE[0])
+        marker = (f'INSTRUMENTATION_STATUS: class={CASE[0]}\nINSTRUMENTATION_STATUS: test={CASE[1]}\n'
+                  'INSTRUMENTATION_STATUS: syn443CaptiveStage=stop_hint\nINSTRUMENTATION_STATUS_CODE: 2\n')
+        output = io.StringIO()
+        with redirect_stdout(output):
+            parse_run(begin + marker + end + SECOND + event('secondCase', 2, -2) + END)
+        self.assertEqual(output.getvalue().splitlines(), ['failure: io.syn443.android.ExampleTest.secondCase'])
+
     def test_portal_checkpoint_cannot_complete_a_case_or_hide_a_deadline(self):
         begin = event(CASE[1], 1, 1).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')
         end = event(CASE[1], 1, 0).replace('io.syn443.android.ExampleTest', CASE[0]).replace('numtests=2', 'numtests=1')

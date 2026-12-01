@@ -119,6 +119,7 @@ def parse_run(output, *, timed_out=False):
     vpn_snapshots = {}
     large_text_checkpoints = {}
     portal_stage = None
+    portal_reached = None
     reading_stack = False
     total = None
     finished = False
@@ -167,6 +168,9 @@ def parse_run(output, *, timed_out=False):
                         or fields['syn443CaptiveStage'] not in PORTAL_STAGES):
                     raise ValueError('Invalid closed captive portal checkpoint')
                 portal_stage = fields['syn443CaptiveStage']
+                # Cleanup must not erase the last body/constructor checkpoint.
+                if portal_stage not in {'restore_settings', 'restore_wifi', 'teardown'}:
+                    portal_reached = portal_stage
                 fields.clear()
                 status_keys.clear()
                 continue
@@ -215,6 +219,11 @@ def parse_run(output, *, timed_out=False):
                 print(f'Test failure category: {failure_categories[classname, method]}')
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if (classname, method) == CASE and portal_stage in PORTAL_STAGES:
+                checkpoint = 'Captive portal checkpoint: stage=' + portal_stage
+                if portal_reached in PORTAL_STAGES:
+                    checkpoint += ', reached=' + portal_reached
+                print(checkpoint)
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')

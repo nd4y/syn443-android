@@ -294,8 +294,8 @@ Intent/configuration survive; explicit Stop must remain final after reevaluation
 The test body has a 100-second shared deadline. The separate instrumentation
 allows 300 seconds: setup80 + body100 + local restoration85 + teardown15 +
 scheduling margin20. Its hard outer wrapper allows another120 seconds for the
-independent host restoration. Each test-only shell pipe read uses the public
-SDK `Os.poll`, with at most5 seconds per command. Settings restoration owns a
+independent host restoration. Test-only shell pipe reads and writes use the
+public SDK `Os.poll`, with at most5 seconds per command. Settings restoration owns a
 fresh40-second total budget after the body deadline, followed by the existing
 45-second Wi-Fi restoration. There are no detached timeout threads.
 No cellular network, production permission, client TLS
@@ -312,6 +312,30 @@ Checkpoints cannot finish or add a test, and missing completion still fails.
 Timeout diagnostics may expose that closed stage, never shell output, settings,
 accessibility text or arbitrary messages. Exact follow-up Actions acceptance is
 still required; MODE-04 remains partial.
+
+The exact follow-up `9bee142` failed while constructing the portal fixture,
+after VPN connection and the initial HTTP payload, before installing any portal
+override. Its normal failure report named `VpnLifecycleTest.kt:500` and a closed
+`invalid_state` category. The fixture had passed shell-quoted argv to
+`executeShellCommand(String)`. In
+[Android15 UiAutomationConnection](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/core/java/android/app/UiAutomationConnection.java),
+that string goes directly to `Runtime.exec`; the
+[Android15 Runtime tokenizer](https://android.googlesource.com/platform/libcore/+/android-15.0.0_r1/ojluni/src/main/java/java/lang/Runtime.java)
+preserves the quotes as executable-name characters. This is a fixture command
+construction defect, independent of VPN or portal capability behavior.
+
+The fixture now starts literal `sh` through API35's public RWE method, then sends
+the bounded, safely quoted fixed DeviceConfig operation on stdin. Its stdout and
+stderr pipes are drained in the same poll loop. A complete compound script is
+required before execution, so an incomplete stdin write cannot issue a partial
+settings mutation. A fixed Android toybox timeout bounds the command process
+group, with time reserved before completing stdin; no timeout thread is detached.
+All three descriptors close on every exit. Only the fixed successful exit marker
+is accepted on stderr; raw settings, stderr and shell messages are never logged.
+Normal portal failures now report the closed last checkpoint and last non-cleanup
+checkpoint, so teardown cannot hide a constructor failure. The actual lifecycle,
+capability, system sign-in, validation, VPN/TUN and restoration assertions remain
+unchanged. A successful hosted rerun is still required.
 
 Every original override value (including absence) is restored in the test.
 A private host backup restores them again on timeout/outer cleanup, first
