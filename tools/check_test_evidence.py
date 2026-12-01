@@ -1483,3 +1483,23 @@ if mode == "identity":
     assert ("io.syn443.identity.BoundedHttpTest", wire_method) in identities, "Missing both-path actual TLS status write fences"
     methods = re.findall(r"@Test\s+fun\s+(\w+)", (root / "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt").read_text(encoding="utf-8"))
     assert methods.count(wire_method) == 1, "Support status TLS write source root drift"
+
+if mode == "emulator":
+    chat_video_timeout_required = {
+        "io.syn443.android.ChatVideoTimeoutTest": {
+            "ownVideoTimeoutWaitsForOwnedCleanupAndBecomesActionableFailure",
+            "explicitVideoCancellationRemainsCancellationAfterCleanup",
+            "cancellationDuringOwnedTimeoutCleanupStillRemainsCancellation",
+            "enclosingVideoTimeoutRemainsCancellationAfterCleanup",
+            "successfulVideoBudgetKeepsChildrenAndUnrelatedFailures",
+        },
+        "io.syn443.android.ChatAttachmentNoticeTest": {
+            "composerExplainsLocalStorageFailureAndClearsItForRetry",
+            "composerExplainsVideoTimeoutAndClearsItForRetry",
+        },
+    }
+    assert {(owner, method) for owner, names in chat_video_timeout_required.items() for method in names} <= set(identities), "Missing actionable local video timeout or cancellation outcomes"
+    for owner, names in chat_video_timeout_required.items():
+        path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
