@@ -100,13 +100,14 @@ Seven new production types join the same90% per-class gate:
 `AdminOperationJobState`. Independent class-presence/coverage and exact
 source-name self-tests prevent optional or substituted evidence.
 
-The Go tests require the actual pinned producer source
-`1c0475db803b7d7f75b1fddf29380e57355b59c2` to regenerate eight original
-envelopes and36 outcomes during the same Actions invocation. The corpus lives
-only in the owned direct child of `RUNNER_TEMP` with bounded regular-file and
-source checks. It contains an ephemeral synthetic preview root and actual Go
-wire values. It is not a committed test resource or an uploaded artifact;
-diagnostics expose finite test results without retaining its signed payloads.
+Actions uses the exact Go source
+`70d64d9fa91885af776a829f18c6826bc4f59f43` to regenerate eight original
+envelopes and 36 outcomes. It also generates the signed runtime status
+specimen with distinct synthetic CONFIG and POLICY roots. Kotlin verifies the
+exact POLICY permit, its command binding and its deadline, and rejects CONFIG
+substitution. The bounded fixtures live in the owned direct child of
+`RUNNER_TEMP`. The job publishes finite test results and erases the fixtures
+when it exits.
 
 The dedicated HTTP route permits a512KiB request and1MiB reply, while the
 original operation body remains at most262144 bytes and its canonical outer
