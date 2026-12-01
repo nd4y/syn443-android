@@ -53,6 +53,10 @@ class LoginController private constructor(private val context:android.app.Applic
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
+        /** Private resident attachment only. Never construct or recover login for diagnostics. */
+        internal fun residentAssignedRoute(owner: IBinder, input: ParcelFileDescriptor): AssignedRouteResidentOwner? =
+            instance?.attachAssignedRouteDiagnostic(owner, input) ?: run { input.close(); null }
+
         internal fun isolatedForTest(context:Context,namespace:String,exchange:IdentityExchange,beforeQueue:(()->Unit)?=null,
             anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime):LoginController {
             require(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish") && namespace.matches(Regex("test-[a-z0-9-]{1,40}")))
@@ -79,6 +83,7 @@ class LoginController private constructor(private val context:android.app.Applic
     @Volatile private var workingAlias=""
     @Volatile private var cancelledGeneration= -1L
     private var activeScope:IdentityScope?=null
+    private val assignedDiagnosticResident = AtomicReference<AssignedRouteResidentOwner?>()
     private val http=BoundedHttp()
     private val worker=ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,ArrayBlockingQueue(1),
         {r->Thread(r,"syn443-login").apply {isDaemon=true}},ThreadPoolExecutor.AbortPolicy()).apply {allowCoreThreadTimeOut(true)}
@@ -455,6 +460,7 @@ class LoginController private constructor(private val context:android.app.Applic
             ForegroundSupportKind.RECONNECT -> checkNotNull(request.reconnectOffer).let {
                 it.time.window(boot, now).also { window -> require(it.permit.current(window.lowerMs, window.upperMs)) }
             }
+            ForegroundSupportKind.ASSIGNED_ROUTE -> error("support_kind_unavailable")
         }
         return minOf(cutoff - time.upperMs, request.sessionUntil - time.upperMs,
             request.retainUntil - now)
@@ -464,6 +470,7 @@ class LoginController private constructor(private val context:android.app.Applic
                                     kind: ForegroundSupportKind = ForegroundSupportKind.STATUS): JSONObject {
         var request: SupportStatusForeground? = null
         val started = try {
+            require(kind != ForegroundSupportKind.ASSIGNED_ROUTE)
             val vpn = supportStatusVpnIntent()
             val currentBoot = boot()
             require(currentBoot >= 0)
@@ -565,6 +572,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 when (request.kind) {
                     ForegroundSupportKind.STATUS -> protocol.supportStatusOffer(session, scope, guard) to null
                     ForegroundSupportKind.RECONNECT -> null to protocol.supportReconnectOffer(session, scope, guard)
+                    ForegroundSupportKind.ASSIGNED_ROUTE -> error("support_kind_unavailable")
                 }
             }
             checkSupportStatus(request, SupportStatusStage.PENDING, physical)
@@ -929,6 +937,90 @@ class LoginController private constructor(private val context:android.app.Applic
                 }
             }.getOrNull()
         }
+    }
+
+    /** No protected storage, key, runtime or network lookup on the caller thread.
+     * The actual existing session is re-read on the worker after explicit Check. */
+    internal fun attachAssignedRouteDiagnostic(owner: IBinder, input: ParcelFileDescriptor): AssignedRouteResidentOwner? {
+        if (android.os.Binder.getCallingUid() != android.os.Process.myUid()) { input.close(); return null }
+        val original = cached
+        val epoch = commandEpoch
+        val login = original?.first
+        val session = original?.second?.session
+        if (login == null || session == null || login.phase != LoginPhase.POLICY_CACHED ||
+            cancelledGeneration == login.generation || !diagnosticUnlocked()) { input.close(); return null }
+        val prepared = runCatching { assignedRuntime.read(login) }.getOrNull()
+            ?: run { input.close(); return null }
+        if (prepared.state.journal.phase != "committed" || prepared.permit == null) { input.close(); return null }
+        fun seedCurrent(): Boolean = commandEpoch == epoch && cancelledGeneration != login.generation &&
+            cached?.first == login && cached?.second?.session == session &&
+            runCatching { assignedRuntime.read(login) === prepared }.getOrDefault(false)
+        lateinit var resident: AssignedRouteResidentOwner
+        resident = AssignedRouteResidentOwner(owner, input, ::seedCurrent,
+            enqueue = { action -> submitIfIdle(quiet = true, admit = {
+                assignedDiagnosticResident.get() === resident && seedCurrent()
+            }, block = action) },
+            prepare = { read -> prepareResidentAssignedRoute(resident, owner, read, login, session, epoch, prepared) },
+            retired = { assignedDiagnosticResident.compareAndSet(it, null) }, clock = ::elapsed)
+        if (!seedCurrent() || !assignedDiagnosticResident.compareAndSet(null, resident) || !resident.attach()) {
+            resident.close(); return null
+        }
+        return resident
+    }
+
+    private fun prepareResidentAssignedRoute(resident: AssignedRouteResidentOwner, owner: IBinder,
+        input: ParcelFileDescriptor, login: LoginIntent, session: SessionReply, epoch: Long,
+        prepared: AssignedPolicyRuntime.Prepared): AssignedRouteResidentOwner.Prepared {
+        require(android.os.Looper.myLooper() != android.os.Looper.getMainLooper() &&
+            !Thread.currentThread().name.startsWith("Binder:"))
+        // Each durable/crypto read is outside commands and lifecycle/owner locks.
+        current(login)
+        val data = LoginPayload.decode(journal.readProtected(login), login)
+        require(data.session == session && Identity.bootstrapAuthority(data.bootstrap) == session.authority)
+        val key = DeviceKey.open(login.keyAlias)
+        require(Identity.thumbprint(key.publicKey) == session.keyThumbprint && session.keyThumbprint == login.thumbprint &&
+            session.session.deviceId == login.deviceId && session.session.generation == login.sessionGeneration)
+        val fence = journal.captureDiagnosticFence(login)
+        val currentBoot = boot()
+        fun identityCurrent() = assignedDiagnosticResident.get() === resident && commandEpoch == epoch &&
+            cancelledGeneration != login.generation && journal.ownsDiagnosticFence(fence) &&
+            runCatching { assignedRuntime.read(login) === prepared }.getOrDefault(false)
+        val assignment = checkNotNull(assignedRuntime.residentAssignedRouteDiagnostic(login, currentBoot, ::identityCurrent))
+        val engine = checkNotNull(LifecycleAccess.residentAssignedRouteDiagnosticEngine(assignment.activation))
+        fun hot() = identityCurrent() && assignment.current() && engine.attached()
+        val physical = PhysicalIdentityRoute.capture(context)
+        fun authorize() {
+            require(hot() && boot() == currentBoot && diagnosticUnlocked())
+            current(login)
+            require(engine.authorize())
+            physical.check()
+            require(hot())
+        }
+        authorize()
+        // A process cannot survive reboot. Re-read BOOT_COUNT in authorize,
+        // never from the journal's bounded memory-only compare-and-set fence.
+        val capture = checkNotNull(AssignedRouteDiagnosticCapture.capture(session, assignment.active, engine,
+            currentBoot, assignment.deadline, ::hot) { AssignedRouteDiagnosticCapture.Clock(currentBoot, elapsed()) })
+        val route = object : HttpRoute {
+            override fun resolve(host: String) = physical.resolve(host)
+            override fun bind(socket: java.net.Socket) = physical.bind(socket)
+            override fun check() = authorize()
+        }
+        val wire = exchange(login.generation, data.bootstrap, false, route, foregroundSupport = ForegroundSupportKind.ASSIGNED_ROUTE)
+        val protocol = AuthProtocol(data.bootstrap, key, IdentityExchange { method, url, headers, body, scope, limit ->
+            authorize()
+            wire.request(method, url, headers, body, scope, limit).also { authorize() }
+        }, ::boot, ::elapsed)
+        val transport = AssignedRouteDiagnosticTransport(protocol, session, attach = { scope ->
+            authorize()
+            synchronized(commands) {
+                require(hot() && workerEpoch == epoch && activeScope == null)
+                activeScope = scope
+            }
+            authorize()
+        }, release = { scope -> synchronized(commands) { if (activeScope === scope) activeScope = null } })
+        val request = AssignedRouteDiagnosticRequest(capture, transport, AssignedRouteAttemptJournal.production(context), owner, input)
+        return AssignedRouteResidentOwner.Prepared(request, { hot() && request.available() }, ::authorize)
     }
 
     /** Only called under the enclosing status read fence. No history file IO on Binder. */
@@ -1353,6 +1445,8 @@ class LoginController private constructor(private val context:android.app.Applic
             uri.path == SupportStatusDelivery.OFFER_PATH || uri.path == SupportStatusDelivery.RESULT_PATH ->
                 ForegroundSupportKind.STATUS
             SupportReconnectDelivery.path(uri.path) -> ForegroundSupportKind.RECONNECT
+            uri.path == SupportRouteDiagnosticDelivery.OFFER_PATH || uri.path == SupportRouteDiagnosticDelivery.RESULT_PATH ->
+                ForegroundSupportKind.ASSIGNED_ROUTE
             else -> null
         }
         require(supportPath == foregroundSupport)
@@ -1362,6 +1456,7 @@ class LoginController private constructor(private val context:android.app.Applic
             if(foregroundSupport!=null)require(supportStatusRegistered(current) && method=="POST" && fixedPhysical!=null)
             else if(passiveOnly)require(current.phase==LoginPhase.POLICY_CACHED)
             else if(current.phase !in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING))noVpn()
+            if (foregroundSupport == ForegroundSupportKind.ASSIGNED_ROUTE) require(current.phase == LoginPhase.POLICY_CACHED)
         }
         // Established account requests use a physical Network even while its TUN is running.
         admitted()
@@ -1376,6 +1471,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val requestLimit=when (supportPath) {
             ForegroundSupportKind.STATUS -> SupportStatusDelivery.MAX_DOCUMENT_BYTES
             ForegroundSupportKind.RECONNECT -> SupportReconnectDelivery.MAX_DOCUMENT_BYTES
+            ForegroundSupportKind.ASSIGNED_ROUTE -> SupportRouteDiagnosticDelivery.MAX_DOCUMENT_BYTES
             null -> if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
         }
         http.exchange(method,url,headers,body,child,timeoutMs=if(counterUpload)4_500 else 20_000,
@@ -1754,7 +1850,8 @@ class LoginController private constructor(private val context:android.app.Applic
     internal fun cancelTechnicalTelemetry() {
         telemetryTransport.getAndSet(null)?.cancel();runtimeTransport.getAndSet(null)?.cancel()
     }
-    internal fun cancelOptionalNetworkWork() {cancelDeviceSubscription();cancelTechnicalTelemetry();cancelSupportStatusOnIntentChange()}
+    internal fun cancelOptionalNetworkWork() {cancelDeviceSubscription();cancelTechnicalTelemetry();cancelSupportStatusOnIntentChange()
+        assignedDiagnosticResident.getAndSet(null)?.close()}
     private fun purgeTechnicalTelemetryWhenIdle() {
         telemetryPurge.set(true)
         // A running/queued command already drains this flag. Do not consume the retirement slot.
@@ -2349,6 +2446,7 @@ class LoginController private constructor(private val context:android.app.Applic
 
     /** Caller serializes this with VPN Stop. No network/Keystore wait is on this path. */
     fun cancel():LoginIntent = synchronized(commands) {
+        assignedDiagnosticResident.getAndSet(null)?.close()
         diagnosticRequest?.let(::closeDiagnosticRequest)
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()

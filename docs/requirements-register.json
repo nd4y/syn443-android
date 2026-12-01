@@ -2048,10 +2048,11 @@
         "docs/assigned-route-permit-verifier.md",
         "docs/assigned-route-private-bridge.md",
         "docs/assigned-route-device-transport.md",
-        "docs/assigned-route-foreground-owner.md"
+        "docs/assigned-route-foreground-owner.md",
+        "docs/assigned-route-resident-owner.md"
       ],
-      "implementationScope": "The signed status workflow has a foreground preview and explicit one-shot submission. Its packaged enrollment tests passed on all three hosted emulator APIs. Assigned-route source adds a portable permit, device transport, private current-assignment native bridge and explicit Check/Run/Send owner with an encrypted bounded attempt journal. Exact-source combined hosted execution remains pending.",
-      "remainingScope": "Physical device and pilot acceptance of managed support remain open. Assigned checks still need real protected-session Capture integration, visible foreground consent, production joined delivery/submission, server replay/audit and end-to-end verification. The private owner tests use a synthetic existing engine and prove no production admission. Remote archive and reconnect retain separate acceptance."
+      "implementationScope": "The signed status workflow has a foreground preview and explicit one-shot submission. Its packaged enrollment tests passed on all three hosted emulator APIs. Assigned-route source adds a portable permit, device transport, private current-assignment native bridge, explicit Check/Run/Send owner with an encrypted bounded attempt journal, and a private existing LoginController attachment with exact protected-session and ready-runtime reauthorization. Exact-source combined hosted execution remains pending.",
+      "remainingScope": "Physical device and pilot acceptance of managed support remain open. Assigned checks still need visible foreground consent, production joined delivery/submission, server replay/audit and end-to-end verification. Resident source tests cover real isolated login denial/lease replacement and a synthetic existing engine; positive cross-process native/server execution and UI/Provider admission remain unverified. Remote archive and reconnect retain separate acceptance."
     },
     {
       "id": "UI-01",

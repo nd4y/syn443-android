@@ -345,6 +345,14 @@ class TunnelService : VpnService() {
      * call occurs on main, under StateStore, or under a lifecycle lock. */
     internal fun assignedRouteDiagnosticEngine(
         authority: AssignedRouteDiagnosticAuthority, attached: () -> Boolean,
+    ): AssignedRouteDiagnosticEngine? = captureAssignedRouteDiagnosticEngine(authority.activation, attached, authority)
+
+    internal fun residentAssignedRouteDiagnosticEngine(
+        activation: Long, attached: () -> Boolean,
+    ): AssignedRouteDiagnosticEngine? = captureAssignedRouteDiagnosticEngine(activation, attached, null)
+
+    private fun captureAssignedRouteDiagnosticEngine(
+        activation: Long, attached: () -> Boolean, expected: AssignedRouteDiagnosticAuthority?,
     ): AssignedRouteDiagnosticEngine? {
         require(Looper.myLooper() != Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:") &&
             Binder.getCallingPid() == Process.myPid())
@@ -354,19 +362,22 @@ class TunnelService : VpnService() {
             val runtime = host
             val session = token
             val physical = network
-            val scope = session?.let { RouteScope(boundGeneration, epoch, authority.activation, it, runningConfigHash) }
+            val scope = session?.let { RouteScope(boundGeneration, epoch, activation, it, runningConfigHash) }
             result.complete(if (runtime != null && scope != null && physical != null && attached() &&
-                ownsReadyEngine(scope.intent) && pendingReadyNetwork == null && authority.resolve(scope, SystemClock.elapsedRealtime()))
+                ownsReadyEngine(scope.intent) && pendingReadyNetwork == null &&
+                (expected == null || expected.resolve(scope, SystemClock.elapsedRealtime())))
                 Captured(runtime, scope, physical) else null)
         }) return null
         val captured = runCatching { result.get(1, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() ?: return null
         fun current(): Boolean = attached() && host === captured.runtime && token == captured.scope.engine &&
             ownsReadyEngine(captured.scope.intent) && epoch == captured.scope.network && network == captured.network &&
-            pendingReadyNetwork == null && runningConfigHash == captured.scope.config &&
-            Recovery.current(store.checkpoint(), captured.scope.intent)
-        if (!current() || !authority.resolve(captured.scope, SystemClock.elapsedRealtime())) return null
-        return AssignedRouteDiagnosticEngine(captured.scope, ::current) { owner, deadline ->
-            if (!current() || !authority.resolve(captured.scope, SystemClock.elapsedRealtime())) null
+            pendingReadyNetwork == null && runningConfigHash == captured.scope.config
+        fun authorized(): Boolean = current() && Recovery.current(store.checkpoint(), captured.scope.intent) && current()
+        if (!authorized() || expected != null && !expected.resolve(captured.scope, SystemClock.elapsedRealtime())) return null
+        val live = if (expected == null) ::current else ::authorized
+        return AssignedRouteDiagnosticEngine.resident(captured.scope, live, ::authorized) { authority, owner, deadline ->
+            if (expected != null && authority !== expected || !authorized() ||
+                !authority.resolve(captured.scope, SystemClock.elapsedRealtime())) null
             else captured.runtime.prepareAssignedRouteCheck(captured.scope.engine, owner, authority.permit.route.outboundTag,
                 authority.permit.route.profileId, authority.permit.route.profileRevision, deadline)
         }

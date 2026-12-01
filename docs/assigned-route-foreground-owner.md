@@ -4,6 +4,10 @@ This source stage joins the existing signed device transport and private native
 owner behind explicit Check, Run and Send calls. It does not expose a UI, Provider
 method or production command admission. LOG-07 remains partial.
 
+The later [resident attachment stage](assigned-route-resident-owner.md) supplies
+these dependencies from the actual existing controller. Its own hosted and UI
+limitations are tracked separately from this original private Capture stage.
+
 `AssignedRouteDiagnosticCapture` accepts only a captured session, owned verified
 active publication, ready engine and revocable authority fence. It copies the
 publication and binds the engine configuration hash. Each effect and readback

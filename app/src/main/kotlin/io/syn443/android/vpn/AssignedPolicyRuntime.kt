@@ -199,6 +199,26 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     fun historyAdmission(ticket: Ticket, contentHash: String, now: Long): HistoryAdmission? =
         value?.history?.takeIf { it.ticket == ticket && it.contentHash == contentHash && it.current(now) }
     fun hasDiagnosticPermit(permit:AssignmentPermit):Boolean = value?.permit===permit
+    internal class ResidentDiagnosticAssignment(
+        val active: Verified, val activation: Long, val deadline: Long, private val valid: () -> Boolean,
+    ) {
+        fun current(): Boolean = runCatching(valid).getOrDefault(false)
+        override fun toString() = "ResidentDiagnosticAssignment([redacted])"
+    }
+    /** Already prepared current authority only. This does not fetch, renew or publish. */
+    fun residentAssignedRouteDiagnostic(login: LoginIntent, currentBoot: Int,
+                                       identityCurrent: () -> Boolean): ResidentDiagnosticAssignment? = runCatching {
+        require(login.phase == LoginPhase.POLICY_CACHED)
+        val view = current(login)
+        require(view.state.journal.phase == "committed")
+        val lease = checkNotNull(view.permit)
+        val active = lease.authorized(login, view.state, currentBoot, elapsed())
+        require(active.envelope == view.state.journal.active && usable(active))
+        ResidentDiagnosticAssignment(active, view.state.journal.activationGeneration, lease.deadlineElapsed) {
+            value === view && identityCurrent() && usable(active) &&
+                lease.authorized(login, view.state, currentBoot, elapsed()).envelope == active.envelope
+        }.also { require(it.current()) }
+    }.getOrNull()
     /** Worker-only capture; subsequent authority gates use this exact prepared
      * object and the caller's revocable login fence, never a staged candidate. */
     fun assignedRouteDiagnostic(login: LoginIntent, command: io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit,

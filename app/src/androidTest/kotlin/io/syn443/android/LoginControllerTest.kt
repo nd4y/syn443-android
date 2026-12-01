@@ -1697,6 +1697,51 @@ class LoginControllerTest {
         assertEquals("committed",f.journal.readAssignment(f.journal.snapshot())!!.journal.phase)
         assertTrue(f.controller.allowsConnect())
     }
+    @Test fun residentDiagnosticRequiresCommittedLoginAndCannotRestoreOrStartAMissingRuntime() = fixture { f ->
+        fun attach(): io.syn443.android.vpn.AssignedRouteResidentOwner? {
+            val pipe = android.os.ParcelFileDescriptor.createPipe()
+            return try { f.controller.attachAssignedRouteDiagnostic(Binder(), pipe[0]) }
+            finally { pipe[1].close() }
+        }
+        val signedOut = f.journal.snapshot()
+        assertNull(attach()); assertEquals(signedOut, f.journal.snapshot())
+        assertTrue(f.server.enrollBodies.isEmpty()); assertTrue(f.server.refreshBodies.isEmpty())
+        f.server.policyReady = true; f.controller.callback(f.begin()); f.idle()
+        assertNull(attach()) // A validated candidate is not a committed execution permit.
+        val ticket = f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+        assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+        val before = f.journal.snapshot()
+        val enrollments = f.server.enrollBodies.size; val refreshes = f.server.refreshBodies.size
+        val pipe = android.os.ParcelFileDescriptor.createPipe()
+        val resident = checkNotNull(f.controller.attachAssignedRouteDiagnostic(Binder(), pipe[0]))
+        try {
+            assertEquals(io.syn443.android.vpn.AssignedRouteDiagnosticRequest.Phase.PENDING, resident.view().phase)
+            assertTrue(resident.check()); f.idle()
+            // No TunnelService is attached in this isolated controller fixture.
+            assertEquals(io.syn443.android.vpn.AssignedRouteDiagnosticRequest.Phase.UNAVAILABLE, resident.view().phase)
+            assertEquals(before, f.journal.snapshot())
+            assertEquals(enrollments, f.server.enrollBodies.size); assertEquals(refreshes, f.server.refreshBodies.size)
+        } finally { resident.close(); pipe.forEach { runCatching { it.close() } } }
+    }
+
+    @Test fun residentAssignmentLeaseRejectsSameConfigPolicyReplacementAndLogout() = fixture { f ->
+        f.server.policyReady = true; f.controller.callback(f.begin()); f.idle()
+        val ticket = f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+        assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+        val login = f.journal.snapshot()
+        val currentBoot = android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+        val first = checkNotNull(f.controller.assignedRuntime.residentAssignedRouteDiagnostic(login, currentBoot) { true })
+        assertTrue(first.current())
+        val raw = first.active.engineConfig
+        f.server.policyRevision = 2; f.controller.retry(login.generation); f.idle()
+        val current = f.journal.snapshot()
+        val next = checkNotNull(f.controller.assignedRuntime.residentAssignedRouteDiagnostic(current, currentBoot) { true })
+        assertEquals(raw, next.active.engineConfig); assertFalse(first.current()); assertTrue(next.current())
+        f.controller.cancel(); f.idle(); assertFalse(next.current())
+    }
+
     @Test fun logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession()=fixture {f->
         f.server.policyReady=true;f.server.shortAccess=true;f.controller.callback(f.begin());f.idle()
         val s=f.journal.snapshot();val p=LoginPayload.decode(f.journal.readProtected(s),s);val session=checkNotNull(p.session)
