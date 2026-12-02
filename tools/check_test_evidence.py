@@ -46,6 +46,9 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode in ("identity", "emulator"):
+    from renewed_activation_evidence import verify as verify_renewed_activation
+    verify_renewed_activation(root, mode, identities)
 ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
 if mode == "root-rotation":
     assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"

@@ -10,6 +10,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.syn443.android.vpn.DeviceKey
 import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.android.vpn.LoginController
+import io.syn443.android.vpn.AssignedPolicyRuntime
+import io.syn443.android.vpn.RuntimePolicies
 import io.syn443.android.vpn.admitDeferredFirstTunnel
 import io.syn443.android.vpn.assignmentRefreshDue
 import io.syn443.android.vpn.needsForegroundRenewal
@@ -673,6 +675,90 @@ class LoginControllerTest {
             assertEquals(1L,checkNotNull(rollback.activationReport).activePolicyRevision)
             assertFalse(f.controller.refreshAssignment(false))
             assertEquals(rollback,f.journal.readAssignment(f.journal.snapshot()))
+        }
+    }
+    private fun reportRenewal(f:Fixture):Pair<AssignedPolicyRuntime.Ticket,AssignmentState> {
+        f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
+        val first=f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(first,listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(first,listOf(true),true));f.idle()
+        val observed=f.controller.assignmentTicket()
+        f.server.policyRevision=2;f.controller.retry(f.journal.snapshot().generation);f.idle()
+        val renewed=checkNotNull(f.journal.readAssignment(f.journal.snapshot()))
+        assertNull(renewed.activationReport)
+        return observed to renewed
+    }
+    @Test fun renewedActivationReportRequiresNewReceiptAndReusesBoundedDelivery()=fixture(reportVpnOn={true}) {f->
+        val (old,renewed)=reportRenewal(f)
+        val login=f.journal.snapshot();val config=f.controller.assignedRuntime.config(login);val hash=Policy.hash(config)
+        val policies=RuntimePolicies(context) {f.controller}
+        val captured=checkNotNull(policies.pendingActivationReport(hash))
+        assertNotEquals(old.receipt,captured.receipt);assertEquals(old.activation,captured.activation)
+        assertFalse(policies.confirmActive(old,hash) {true})
+        assertEquals(renewed,f.journal.readAssignment(login));assertTrue(f.server.activationReports.isEmpty())
+        assertTrue(policies.confirmActive(captured,hash) {true});f.idle()
+        val recorded=checkNotNull(f.journal.readAssignment(login));val report=checkNotNull(recorded.activationReport)
+        assertEquals(renewed,recorded.copy(activationReport=null));assertEquals(login,f.journal.snapshot())
+        assertEquals(DeviceActivationReport(1,2,login.policyHash,old.activation,"committed",2),report)
+        assertEquals(config,f.controller.assignedRuntime.config(login));assertTrue(f.controller.allowsConnect())
+        assertTrue(f.server.activationReports.isEmpty()) // Confirmation itself does no transport.
+        assertNull(policies.pendingActivationReport(hash));assertFalse(policies.confirmActive(captured,hash) {true})
+        assertTrue(f.controller.refreshAssignment(false));f.idle()
+        assertEquals(listOf(report),f.server.activationReports.toList())
+        assertFalse(f.controller.refreshAssignment(false));assertEquals(recorded,f.journal.readAssignment(login))
+    }
+    @Test fun renewedActivationReportRejectsOwnerLossBeforeWorkerAndDurableCommitQuietly()=fixture(reportVpnOn={true}) {f->
+        val (_,renewed)=reportRenewal(f);val login=f.journal.snapshot()
+        val hash=Policy.hash(f.controller.assignedRuntime.config(login));val policies=RuntimePolicies(context) {f.controller}
+        val ticket=checkNotNull(policies.pendingActivationReport(hash));val reason=f.controller.status().getString("reason")
+        // The native owner/Stop/network predicate is checked both before preparation and at CAS.
+        for(loseAt in 1..2) {
+            val checks=java.util.concurrent.atomic.AtomicInteger()
+            assertTrue(policies.confirmActive(ticket,hash) {checks.incrementAndGet()<loseAt});f.idle()
+            assertEquals(loseAt,checks.get());assertEquals(renewed,f.journal.readAssignment(login))
+            assertEquals(login,f.journal.snapshot());assertEquals(reason,f.controller.status().getString("reason"))
+            assertTrue(f.controller.allowsConnect());assertTrue(f.server.activationReports.isEmpty())
+        }
+        assertEquals(ticket,policies.pendingActivationReport(hash))
+    }
+    @Test fun renewedActivationReportRechecksSignedTimeAfterFinalOwnerFence() {
+        val advance=AtomicLong()
+        fixture(reportVpnOn={true},monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            val (_,renewed)=reportRenewal(f);val login=f.journal.snapshot()
+            val hash=Policy.hash(f.controller.assignedRuntime.config(login));val policies=RuntimePolicies(context) {f.controller}
+            val ticket=checkNotNull(policies.pendingActivationReport(hash));val checks=java.util.concurrent.atomic.AtomicInteger()
+            val reason=f.controller.status().getString("reason")
+            assertTrue(policies.confirmActive(ticket,hash) {
+                if(checks.incrementAndGet()==2)advance.set(86_400_000L)
+                true
+            });f.idle()
+            assertEquals(2,checks.get());assertEquals(renewed,f.journal.readAssignment(login))
+            assertEquals(login,f.journal.snapshot());assertEquals(reason,f.controller.status().getString("reason"))
+            assertNull(policies.pendingActivationReport(hash));assertTrue(f.server.activationReports.isEmpty())
+            assertFalse(policies.confirmActive(ticket,hash) {true})
+        }
+    }
+    @Test fun renewedActivationReportFenceUsesPreparedBootWithoutBinderReads() {
+        AssignedPolicyContinuityFixture(ManagedAdaptiveRoutesFairnessTest().config()).use {f->
+            f.renew(301_000)
+            val reads=java.util.concurrent.atomic.AtomicInteger()
+            val runtime=AssignedPolicyRuntime({reads.incrementAndGet();f.boot},{f.elapsed})
+            val worker=java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                val prepared=worker.submit<AssignedPolicyRuntime.Prepared> {runtime.prepare(f.login,f.payload,f.state)}.get(30,TimeUnit.SECONDS)
+                runtime.publish(prepared)
+                val before=reads.get();assertTrue(before>0)
+                val hash=Policy.hash(f.raw);val ticket=runtime.ticket(f.login)
+                assertEquals(ticket,runtime.pendingActivationReport(f.login,hash))
+                assertNull(runtime.pendingActivationReport(f.login,Policy.hash("foreign")))
+                assertNull(runtime.pendingActivationReport(f.login.copy(policyHash=Identity.random()),hash))
+                f.elapsed=checkNotNull(prepared.permit).deadlineElapsed
+                assertNull(runtime.pendingActivationReport(f.login,hash))
+                f.elapsed=300_999
+                assertNull(runtime.pendingActivationReport(f.login,hash))
+                assertEquals(before,reads.get())
+                runtime.clear();assertNull(runtime.pendingActivationReport(f.login,hash))
+            } finally {worker.shutdownNow()}
         }
     }
     @Test fun legacyCapabilityApprovalSurvivesRestartWithoutChangingAssignedPolicyOrDeviceIdentity()=fixture {f->

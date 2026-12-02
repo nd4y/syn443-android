@@ -1677,7 +1677,8 @@ class LoginController private constructor(private val context:android.app.Applic
     /** Commands persist on the identity worker. The native caller observes the resulting view;
      * acceptance is not a completed transition, and a lost/stale command grants no new permit. */
     private fun transitionAssignment(ticket:AssignedPolicyRuntime.Ticket,invalidate:Boolean=false,canCommit:()->Boolean={true},
-        change:(AssignmentState,LoginIntent,LoginPayload)->AssignmentState):Boolean = submitIfIdle(onAdmission={
+        quiet:Boolean=false,refreshOverlays:Boolean=true,
+        change:(AssignmentState,LoginIntent,LoginPayload)->AssignmentState):Boolean = submitIfIdle(quiet=quiet,onAdmission={
         if(invalidate && runCatching {assignmentTicket()==ticket}.getOrDefault(false)) {assignedRuntime.clear();policyChanged()}
     }) {
         val s=journal.snapshot();current(s)
@@ -1691,8 +1692,19 @@ class LoginController private constructor(private val context:android.app.Applic
         // Activation consumes already prepared local authority. Credential
         // network retries belong to synchronization/explicit retry, not each
         // begin/commit transition on its bounded activation deadline.
-        prepareOverlays(accepted,p,after,network=false)
+        if(refreshOverlays)prepareOverlays(accepted,p,after,network=false)
     }
+    /** Only the already owned native health path may supply this observation. A stale
+     * or duplicate result is quiet and cannot change ordinary login/recovery behavior. */
+    internal fun pendingActivationReport(hash:String):AssignedPolicyRuntime.Ticket? = runCatching {
+        if(!ownsPolicy())return@runCatching null
+        assignedRead {s->assignedRuntime.pendingActivationReport(s,hash)}
+    }.getOrNull()
+    internal fun confirmActiveAssignment(ticket:AssignedPolicyRuntime.Ticket,hash:String,canCommit:()->Boolean):Boolean =
+        transitionAssignment(ticket,canCommit={pendingActivationReport(hash)==ticket && canCommit() &&
+            pendingActivationReport(hash)==ticket},quiet=true,refreshOverlays=false) {before,s,p->
+            Assignments.confirmActive(before,s,p,ticket.receipt,ticket.activation,hash,boot(),elapsed())
+        }
     internal fun beginAssignment(ticket:AssignedPolicyRuntime.Ticket,baseline:List<Boolean>):Boolean {
         val values=baseline.toList();require(values.size in 1..8)
         return transitionAssignment(ticket) {before,s,p->
