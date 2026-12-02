@@ -143,6 +143,31 @@ outcomes are prior evidence, not acceptance of this source or real admin SSO.
 
 Historical source-stage counts below are retained for their original scopes.
 
+Packaged instrumentation failure diagnostics record **host-observed receipt
+offsets**, using the host monotonic clock after spawning the owned ADB client.
+They are not on-device execution durations: ADB/host buffering can make several
+events share an offset. Only start/finish records accepted by the unchanged
+instrumentation parser can confirm timings, and only checked-in
+`VpnLifecycleTest` methods are retained. This distinguishes an observed late
+case start from a long observed active interval without inventing old timestamps.
+The1200/1500-second invocation budgets and8MiB raw bound stay unchanged. The
+collector has no reader threads; cancellation/timeout kills and reaps only its
+owned child, closes its pipe/selector and never admits post-deadline bytes.
+Real synthetic pipe tests cover EOF, long valid output, a partial final event,
+timeout, cancellation, nonzero exit, cleanup and the exact8MiB boundary. Python
+3.12+ supports nonblocking Windows pipes for those lightweight fixtures;
+[the standard library documents this platform support](https://docs.python.org/3.13/library/os.html#os.set_blocking).
+
+Only a failed run writes the closed, bounded
+`public-evidence/emulator/instrumentation-timing.json` and a fixed numeric log
+summary. It includes no raw status/exception text, XML, logcat, device ID, PID or
+network address. The existing collector, privacy scans and artifact upload are
+unchanged. If no valid XML exists, the collector still refuses the artifact;
+the closed Actions-log summary remains available. Timing evidence never admits
+a partial test suite, changes its outcome or increases a timeout. Missing,
+mismatched or invalid timing samples become explicitly unavailable while a
+previously valid complete outcome stream retains its existing admission rules.
+
 [Native comparison and local rebase](native-layered-editor.md) v89 source adds
 14 required identity JVM outcomes and21 Android outcomes. The pending floors
 are200 identity and398 unique passing actual outcomes on each API29/35/37
