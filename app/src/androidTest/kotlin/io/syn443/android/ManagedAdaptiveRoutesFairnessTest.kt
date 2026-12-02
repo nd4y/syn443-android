@@ -307,6 +307,63 @@ class ManagedAdaptiveRoutesFairnessTest {
         }
     }
 
+    @Test fun signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts() {
+        val raw=config(choices=2,groupCount=2)
+        val budget=AdaptiveProbeBudget()
+        AssignedPolicyContinuityFixture(raw).use { assignment ->
+            Harness(raw,assignment.binding(),budget).use { h ->
+                assertEquals(Policy.hash(raw),assignment.binding().contentHash)
+                fun start(at:Long):JSONObject {
+                    assignment.elapsed=at
+                    h.bind(assignment.binding(),at)
+                    return checkNotNull(h.tick(at))
+                }
+                fun confirm(at:Long,group:String):JSONObject = start(at).also {
+                    assertEquals(group,it.getString("group"))
+                    assertEquals("hop-000",it.getJSONArray("hops").getString(0))
+                    h.selected(it,at)
+                }
+                h.ready(1000)
+                confirm(1000,"group-00");confirm(6000,"group-01")
+                confirm(76000,"group-00");confirm(81000,"group-01")
+                confirm(151000,"group-00");confirm(156000,"group-01")
+                assertTrue(h.controller.requestGroupCheck(h.scope,"managed-01"))
+                confirm(186000,"group-01")
+                confirm(226000,"group-00")
+
+                // Preserve the existing in-group 120s boundary: this optional
+                // turn leaves group01's incumbent sample at186s and cursor at00.
+                val firstReserve=start(306000)
+                assertEquals("group-01",firstReserve.getString("group"))
+                assertEquals("hop-001",firstReserve.getJSONArray("hops").getString(0))
+                assertEquals("discard",h.verified(firstReserve,306000,200).getString("command"))
+                h.acknowledge(h.status().put("request",firstReserve.getString("request"))
+                    .put("group","group-01").put("hops",firstReserve.getJSONArray("hops"))
+                    .put("code","discarded").put("groupSelected",true),306000)
+
+                // At311s group00 has an eligible reserve and the first fair turn,
+                // but group01's125s-old incumbent requires a strict recheck.
+                val count=h.starts.size
+                val incumbent=start(311000)
+                assertEquals("group-01",incumbent.getString("group"))
+                assertEquals("hop-000",incumbent.getJSONArray("hops").getString(0))
+                assertEquals(count+1,h.starts.size)
+                val charged=budget.checkpoint().entries.size
+                assertNull(h.tick(312000)) // Actual pending native owner is retained.
+                assertEquals(charged,budget.checkpoint().entries.size)
+                h.selected(incumbent,314000)
+                assertNull(h.tick(315999)) // Existing5s spacing, no priority bypass.
+                val secondReserve=start(316000)
+                assertEquals("group-00",secondReserve.getString("group"))
+                assertEquals("hop-001",secondReserve.getJSONArray("hops").getString(0))
+                assertEquals(count+2,h.starts.size)
+                assertEquals(h.starts.size,budget.checkpoint().entries.size)
+                assertEquals(3,h.starts.count {316000-it.first<60000})
+                assertFalse(h.controller.requiresRetirement())
+            }
+        }
+    }
+
     @Test fun sparseRecoveryFindsTheLastEligibleHopWithoutForceOrExtraNetworkProbes() {
         Harness(config(choices=193,sparse=true)).use { h ->
             h.ready(1000)
