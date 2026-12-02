@@ -1,6 +1,7 @@
 package io.syn443.android.vpn;
 import android.os.ParcelFileDescriptor;
 import io.syn443.android.vpn.IPlatform;
+import io.syn443.android.vpn.IAssignedRouteCheck;
 interface IEngineHost {
     int pid();
     long invalidateAdaptiveContext(String token);
@@ -16,4 +17,5 @@ interface IEngineHost {
     oneway void networkChanged(String token, String interfaceName, int interfaceIndex);
     oneway void netBirdView(String token, String request);
     oneway void cancelNetBirdDiagnostic(String token, String jobId);
+    IAssignedRouteCheck prepareAssignedRouteCheck(String token, IBinder owner, String outbound, String profileId, long profileRevision, long deadline);
 }

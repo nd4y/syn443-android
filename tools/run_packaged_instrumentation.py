@@ -92,9 +92,10 @@ def vpn_lifecycle_snapshot(stack_head):
     if match is None:
         return None
     phase, reason, wifi = match.groups()
+    fixture = re.search(r', fixtureWifi=(unavailable_before_test|unavailable_after_enable|association_unavailable)$', stack_head)
     return (phase if phase in VPN_PHASES else 'unknown',
             reason if reason in VPN_REASONS else 'other',
-            wifi)
+            wifi, fixture[1] if fixture is not None else None)
 
 
 def parse_run(output, *, timed_out=False):
@@ -191,8 +192,10 @@ def parse_run(output, *, timed_out=False):
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
             if (classname, method) in vpn_snapshots:
-                phase, reason, wifi = vpn_snapshots[classname, method]
+                phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
+                if fixture is not None:
+                    print(f'VPN fixture Wi-Fi: {fixture}')
             if (classname, method) in large_text_checkpoints:
                 stage, checkpoint = large_text_checkpoints[classname, method]
                 print(f'Large-text checkpoint: stage={stage}, code={checkpoint}')
@@ -231,6 +234,7 @@ def main():
         raise ValueError('The test runner requires the disposable CI emulator')
     command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
                'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
+               '-e', 'syn443CiFixtureWifi', 'api29-open',
                'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
     try:
         result = subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)
