@@ -1,9 +1,15 @@
 # Testing and release gates
 
+The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
+outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.
+Four Python gate tests protect that inventory and one actual-host handshake
+retirement case on every emulator API (minimum536). Ordinary bind/start/retire now
+carry a pending receipt; the trial executor and candidate preflight remain off.
+
 The [pending-dispatch admission design](local-trial-admission-exclusion-design.md)
 adds one mandatory identity JVM regression and three Python gate tests. It proves
-retention until explicit executor abort; durable mutual exclusion and a bounded
-shared native takeover remain unimplemented. Existing coverage floors stay intact.
+retention until explicit executor abort; trial participation in shared exclusion
+and a bounded native takeover remain unimplemented. Existing coverage floors stay intact.
 
 The [private baseline probe](local-trial-baseline-probe.md) adds ten exact named
 Android outcomes and four Python gate tests. It uses the real existing private
