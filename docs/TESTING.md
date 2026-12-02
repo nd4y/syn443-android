@@ -1,5 +1,15 @@
 # Testing and release gates
 
+The [pending-dispatch admission design](local-trial-admission-exclusion-design.md)
+adds one mandatory identity JVM regression and three Python gate tests. It proves
+retention until explicit executor abort; durable mutual exclusion and a bounded
+shared native takeover remain unimplemented. Existing coverage floors stay intact.
+
+The [private baseline probe](local-trial-baseline-probe.md) adds ten exact named
+Android outcomes and four Python gate tests. It uses the real existing private
+native request API but has no production caller or TUN takeover. Candidate
+readiness, restoration and a complete local trial remain separate open gates.
+
 The [standalone local-trial component contract](local-trial-components.md) adds
 six exact admission JVM roots, ten serial supervisor roots, five actual
 AndroidKeyStore journal roots and six actual StateStore reservation roots to the
@@ -13,6 +23,11 @@ hosted producer lane. Exact CP schema/vector bytes, both trusted time bounds
 and all current bindings are checked; three new policy classes require at
 least90% line coverage. No ordinary floor/gate is reduced and no VPN execution
 or Android UI acceptance is established by these source-only checks.
+The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
+mandatory named emulator outcomes for the signed current-assignment, foreground,
+single-start and request-specific native owner seam. These source tests and the
+ready-only adapter have not been executed locally; exact-head Actions is required.
+No production command, UI consent or remote diagnostic result is admitted here.
 
 The independent [installed-root transition gate](bootstrap-trust.md#hosted-installed-apk-transition-gate)
 adds one exact hosted API35 outcome in the existing installer AVD, using actual

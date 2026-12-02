@@ -19,6 +19,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Handler
+import android.os.Binder
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -75,7 +76,7 @@ class TunnelService : VpnService() {
     private lateinit var connectivity: ConnectivityManager
     @Volatile private var network: Network? = null
     @Volatile private var epoch = 0L
-    private var host: IEngineHost? = null
+    @Volatile private var host: IEngineHost? = null
     private var binding = false
     @Volatile private var token: String? = null
     private var hostPid = 0
@@ -340,6 +341,100 @@ class TunnelService : VpnService() {
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
 
+    /** Read-only worker capture of an existing ready runtime. No Binder/native
+     * call occurs on main, under StateStore, or under a lifecycle lock. */
+    internal fun assignedRouteDiagnosticEngine(
+        authority: AssignedRouteDiagnosticAuthority, attached: () -> Boolean,
+    ): AssignedRouteDiagnosticEngine? {
+        require(Looper.myLooper() != Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:") &&
+            Binder.getCallingPid() == Process.myPid())
+        data class Captured(val runtime: IEngineHost, val scope: RouteScope, val network: Network)
+        val result = java.util.concurrent.CompletableFuture<Captured?>()
+        if (!handler.post {
+            val runtime = host
+            val session = token
+            val physical = network
+            val scope = session?.let { RouteScope(boundGeneration, epoch, authority.activation, it, runningConfigHash) }
+            result.complete(if (runtime != null && scope != null && physical != null && attached() &&
+                ownsReadyEngine(scope.intent) && pendingReadyNetwork == null && authority.resolve(scope, SystemClock.elapsedRealtime()))
+                Captured(runtime, scope, physical) else null)
+        }) return null
+        val captured = runCatching { result.get(1, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() ?: return null
+        fun current(): Boolean = attached() && host === captured.runtime && token == captured.scope.engine &&
+            ownsReadyEngine(captured.scope.intent) && epoch == captured.scope.network && network == captured.network &&
+            pendingReadyNetwork == null && runningConfigHash == captured.scope.config &&
+            Recovery.current(store.checkpoint(), captured.scope.intent)
+        if (!current() || !authority.resolve(captured.scope, SystemClock.elapsedRealtime())) return null
+        return AssignedRouteDiagnosticEngine(captured.scope, ::current) { owner, deadline ->
+            if (!current() || !authority.resolve(captured.scope, SystemClock.elapsedRealtime())) null
+            else captured.runtime.prepareAssignedRouteCheck(captured.scope.engine, owner, authority.permit.route.outboundTag,
+                authority.permit.route.profileId, authority.permit.route.profileRevision, deadline)
+        }
+    }
+
+    // BEGIN PRIVATE LOCAL TRIAL BASELINE CAPTURE - no production caller.
+    /** Consumes the foreground read descriptor. Captures only the existing
+     * signed baseline owner, never establishes/replaces TUN or an assignment. */
+    internal fun localTrialBaselineProbe(
+        plan: io.syn443.identity.LocalTrialPlan,
+        context: () -> io.syn443.identity.LocalTrialContext?,
+        profileId: String, owner: IBinder, input: ParcelFileDescriptor,
+    ): LocalTrialBaselineProbe? {
+        var transferred = false
+        return try {
+            require(Looper.myLooper() != Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:") &&
+                Binder.getCallingPid() == Process.myPid())
+            val initial = checkNotNull(context())
+            require(plan.canStart(initial))
+            val login = LoginController.get(this)
+            fun sameAssignment(): Boolean = login.assignedRead {
+                it == initial.login && login.assignedRuntime.hasDiagnosticPermit(initial.baseline)
+            }
+            require(sameAssignment())
+            val policy = policies.read()
+            require(policy.enrolled && policy.journal.phase == "committed" && policy.journal.candidate == null)
+            val ticket = checkNotNull(policy.ticket)
+            val baseline = checkNotNull(policies.allowed(policy.journal.active, policy))
+            require(initial.baseline.authorized(initial.login, initial.assignment, initial.boot,
+                SystemClock.elapsedRealtime()).envelope == baseline.envelope)
+            data class Captured(val runtime: IEngineHost, val session: String, val physical: Network)
+            val result = java.util.concurrent.CompletableFuture<Captured?>()
+            require(handler.post {
+                val runtime = host; val session = token; val physical = network
+                result.complete(if (runtime != null && session != null && physical != null && initial.readiness.engine === runtime &&
+                    initial.readiness.physical === physical && epoch == initial.readiness.network &&
+                    ownsReadyEngine(initial.readiness.intent) && pendingReadyNetwork == null &&
+                    runningConfigHash == baseline.payload.contentHash) Captured(runtime, session, physical) else null)
+            })
+            val captured = checkNotNull(result.get(1, java.util.concurrent.TimeUnit.SECONDS))
+            fun current(): Boolean = runCatching {
+                // Worker-only durable reauthorization, never on the VPN handler
+                // or inside an engine/lifecycle lock. No publication is performed.
+                val now = SystemClock.elapsedRealtime()
+                val latest = policies.read()
+                val physical = liveUnderlayCandidate(captured.physical)
+                host === captured.runtime && token == captured.session && ownsReadyEngine(initial.readiness.intent) &&
+                    epoch == initial.readiness.network && network === initial.readiness.physical && pendingReadyNetwork == null &&
+                    physical != null && physical.transport == PhysicalTransport.WIFI && physical.validated &&
+                    android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1) == initial.boot &&
+                    internetHealthy && stableSince > 0 && SystemClock.uptimeMillis() - stableSince >= 30_000 && successes >= 3 &&
+                    runningConfigHash == baseline.payload.contentHash && Recovery.current(store.checkpoint(), initial.readiness.intent) &&
+                    latest.ticket == ticket && latest.journal == policy.journal &&
+                    policies.allowed(latest.journal.active, latest)?.envelope == baseline.envelope &&
+                    policies.leaseDeadline(baseline.payload.contentHash) > now && sameAssignment()
+            }.getOrDefault(false)
+            require(current())
+            transferred = true
+            LocalTrialBaselineProbe.capture(plan, initial, baseline, profileId, owner, input, context, ::current,
+                create = { binder, outbound, id, revision, deadline ->
+                    if (!current() || context()?.let(plan::canStart) != true) null
+                    else captured.runtime.prepareAssignedRouteCheck(captured.session, binder, outbound, id, revision, deadline)
+                })
+        } catch (_: Exception) { null }
+        finally { if (!transferred) runCatching { input.close() } }
+    }
+    // END PRIVATE LOCAL TRIAL BASELINE CAPTURE
+
     /** Explicit preview only, under the live intent and committed assignment. */
     internal fun advisoryTargets(result: (List<RouteAdvisoryTarget>) -> Unit): Boolean = handler.post {
         var targets = emptyList<RouteAdvisoryTarget>()
@@ -440,7 +535,7 @@ class TunnelService : VpnService() {
         var nextDelayMs = 1_000L
         var fixtureLookupFailed = false
     }
-    private var pendingReadyNetwork: ReadyNetworkUpdate? = null
+    @Volatile private var pendingReadyNetwork: ReadyNetworkUpdate? = null
     private var deliveredReadyNetworkEpoch = -1L
     private val physicalPathContinuity=PhysicalPathContinuity()
 
