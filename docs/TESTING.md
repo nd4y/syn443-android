@@ -1,5 +1,11 @@
 # Testing and release gates
 
+The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
+outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.
+Four Python gate tests protect that inventory and one actual-host handshake
+retirement case on every emulator API (minimum536). Ordinary bind/start/retire now
+carry a pending receipt; the trial executor and candidate preflight remain off.
+
 The [current check-condition explanation](route-check-profiles-v2.md#read-only-explanation-in-routes)
 adds two exact `RouteCheckProfileTest` roots and one `RouteCheckPlanTest` Compose
 root. The existing source-bound gate rejects every missing or foreign-class

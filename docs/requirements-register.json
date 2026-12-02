@@ -2175,9 +2175,11 @@
       "evidence": [
         "docs/enrolled-vpn.md#rollback-permission-in-diagnostics",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
+        "docs/native-dispatch-owner.md",
+        "core/host-lifecycle/src/test/kotlin/io/syn443/host/NativeDispatchOwnerTest.kt"
       ],
-      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only.",
+      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only. Source-pending ordinary dispatch retains an in-process receipt before budget admission through bind/start and explicit dispatcher-abort plus owned-exit proof. Twelve exact host-lifecycle roots, one actual-host handshake retirement case and four Python gates are mandatory. This independent owner integration includes no trial admission, reservation, baseline probe, executor or restoration.",
       "remainingScope": "Local experiment authorization, path verification through the proposed configuration and end-to-end AC31 acceptance remain open. The source regression cases require GitHub Actions evidence."
     },
     {
