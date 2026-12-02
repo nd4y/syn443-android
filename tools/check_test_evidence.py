@@ -1071,6 +1071,8 @@ if mode=="emulator":
     assert set(ADAPTIVE_SEARCH_REQUIRED) <= set(identities), "Missing exact bounded adaptive search diagnostic outcomes"
 
 CHECK_PLAN_REQUIRED = {'policy': [('io.syn443.policy.RouteCheckProfileTest', 'confirmedCountryRequiresAPassedCountryLeafAndOneUnambiguousClass'),
+            ('io.syn443.policy.RouteCheckProfileTest', 'conditionSummaryPreservesMandatoryGatesAndOrderedBoundedPredicates'),
+            ('io.syn443.policy.RouteCheckProfileTest', 'conditionSummaryContainsOnlyOrdinalsAndCannotMutateOrEvaluateProfile'),
             ('io.syn443.policy.RouteCheckProfileTest',
              'sharedClosedProfilesAcceptNineValidAndRejectAllFortyThreeInvalidVectors'),
             ('io.syn443.policy.RouteCheckProfileTest', 'successfulLeavesSupportExactlyThePositiveCasesInTheSharedTruthTable'),
@@ -1095,6 +1097,7 @@ CHECK_PLAN_REQUIRED = {'policy': [('io.syn443.policy.RouteCheckProfileTest', 'co
             ('io.syn443.policy.RouteCheckPlanPolicyTest', 'assignedReferenceMatchesOnlyExactVerifiedPolicyAndTrustedTime'),
             ('io.syn443.policy.RouteCheckPlanPolicyTest', 'assignedReferenceRejectsExternalTargetsAndLooseWireShapes')],
  'emulator': [('io.syn443.android.RouteCheckPlanTest', 'onlyFreshMatchedCountryEvidenceIsShownForTheCurrentMeasuredPath'),
+              ('io.syn443.android.RouteCheckPlanTest', 'currentRuleExplanationKeepsAnyResultsSeparateAndNeverDispatchesOrSurvivesForeignScope'),
               ('io.syn443.android.RouteCheckPlanTest', 'countrySuccessCannotValidateAReportWithAnUnmetRequiredStage'),
               ('io.syn443.android.RouteCheckPlanTest', 'replacementCheckOrNetworkRequiresFreshProofBeforeShowingReadinessOrExit'),
               ('io.syn443.android.RouteCheckPlanTest', 'unsupportedIcmpAndUdpAreRejectedOnAConcreteTcpProxyChain'),
@@ -1120,7 +1123,7 @@ CHECK_PLAN_REQUIRED = {'policy': [('io.syn443.policy.RouteCheckProfileTest', 'co
               ('io.syn443.android.RouteCheckPlanTest', 'assignedReferenceDeniesAdaptiveLegacyAndUdpOnlySnapshots')]}
 if mode in CHECK_PLAN_REQUIRED:
     required = set(CHECK_PLAN_REQUIRED[mode])
-    assert len(required) == len(CHECK_PLAN_REQUIRED[mode]) == {'policy': 15, 'emulator': 17}[mode]
+    assert len(required) == len(CHECK_PLAN_REQUIRED[mode]) == {'policy': 17, 'emulator': 18}[mode]
     assert required <= set(identities), "Missing exact closed check-plan, policy or passive projection outcomes"
     for classname in {classname for classname, _ in required}:
         folder = "core/policy/src/test/kotlin/io/syn443/policy" if mode == "policy" else "app/src/androidTest/kotlin/io/syn443/android"

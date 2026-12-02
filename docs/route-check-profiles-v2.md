@@ -5,6 +5,27 @@ rollout and physical acceptance are separate gates. The full requirement still
 includes parallel stages, explicit conditional/fallback branches, reusable profile
 assignment and the other CHK-01..12 capabilities.
 
+## Read-only explanation in Routes
+
+For the current owned configuration, Routes shows the mandatory gates and each
+ordered stage's all/any/quorum condition separately from observed outcomes. A
+failed alternative can therefore remain visible beside a successful `any` plan.
+The explanation is derived only from the immutable validated profile; it cannot
+make a route ready, create a probe or replace a native diagnostic result.
+
+This display projection contains only leaf ordinals and bounded threshold
+structure. It does not contain targets, addresses, headers or check payloads.
+The formatter admits at most seven expression nodes, depth four, five lines,
+256 characters per line and 1024 characters in total. A foreign configuration
+or owner, unavailable VPN or malformed projection suppresses the explanation.
+The existing proxy selection, chain and leaf outcome view are unchanged.
+
+Two pure policy roots cover exact rule structure, bounds and detached redaction;
+one Compose root covers the mixed `any` result, passive display and scope loss.
+All are mandatory exact named CI outcomes. Source and local static checks alone
+do not establish hosted execution or device acceptance. This is a partial CHK-12
+display improvement; profile editing and the remaining CHK/CHECK scope stay open.
+
 ## Contract and compatibility
 
 A `routeChecks` control row, rendered as `route_checks` in the engine document,

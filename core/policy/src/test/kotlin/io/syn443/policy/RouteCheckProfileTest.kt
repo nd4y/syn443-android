@@ -61,6 +61,49 @@ class RouteCheckProfileTest {
         assertEquals("RouteCheckProfile([redacted])",value.toString())
         assertFalse(value.toString().contains("example.invalid"))
     }
+    @Test fun conditionSummaryPreservesMandatoryGatesAndOrderedBoundedPredicates() {
+        fun summary(raw: String) = Canonical.parse(RouteCheckProfile.decode(raw).conditionSummary())
+        val four = listOf("d", "c", "b", "a").joinToString(",") { leaf(it) }
+        assertEquals(Canonical.parse("""{"gates":[3,1],"stages":[{"leaf":4},{"leaf":2}]}"""),
+            summary(profile(four, """["c","a"]""", """[{"leaf":"d"},{"leaf":"b"}]""")))
+        val three = listOf("c", "b", "a").joinToString(",") { leaf(it) }
+        for ((operation, count) in listOf("all" to 3, "any" to 1, "quorum" to 2)) {
+            val children = """[{"leaf":"c"},{"leaf":"a"},{"leaf":"b"}]"""
+            val stage = if (operation == "quorum") """{"quorum":{"k":2,"of":$children}}""" else """{"$operation":$children}"""
+            assertEquals(Canonical.parse("""{"gates":[],"stages":[{"required":$count,"of":[{"leaf":3},{"leaf":1},{"leaf":2}]}]}"""),
+                summary(profile(three, stages = "[$stage]")))
+        }
+        val nested = """[{"all":[{"leaf":"a"},{"any":[{"leaf":"b"},{"all":[{"leaf":"c"},{"leaf":"d"}]}]}]}]"""
+        assertEquals(Canonical.parse("""{"gates":[],"stages":[{"required":2,"of":[{"leaf":1},{"required":1,"of":[{"leaf":2},{"required":2,"of":[{"leaf":3},{"leaf":4}]}]}]}]}"""),
+            summary(profile(four, stages = nested)))
+        assertEquals(Canonical.parse("""{"gates":[1],"stages":[]}"""),
+            summary(profile(leaf("a", "tls", "https://secret-target.example.invalid/"), """["a"]""", "[]")))
+    }
+    @Test fun conditionSummaryContainsOnlyOrdinalsAndCannotMutateOrEvaluateProfile() {
+        val vectors = checkNotNull(javaClass.getResourceAsStream("/route-check-profile-v2-vectors.json"))
+            .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+        for (case in vectors.getValue("validCases").jsonArray) {
+            val plan = RouteCheckProfile.decode(case.jsonObject.getValue("profile").toString())
+            val wire = plan.wireJson()
+            val before = plan.supportsPositiveReport(emptySet())
+            val summary = plan.conditionSummary()
+            assertTrue(summary.length <= 1024)
+            fun closed(value: JsonElement) {
+                when (value) {
+                    is JsonObject -> { assertTrue(value.keys.all { it in setOf("gates", "stages", "leaf", "required", "of") }); value.values.forEach(::closed) }
+                    is JsonArray -> value.forEach(::closed)
+                    is JsonPrimitive -> { assertFalse(value.isString); assertTrue(value.int in 1..4) }
+                }
+            }
+            closed(Canonical.parse(summary))
+            val detached = Canonical.parse(summary).jsonObject.toMutableMap()
+            detached.clear()
+            assertEquals(summary, plan.conditionSummary())
+            assertEquals(wire, plan.wireJson())
+            assertEquals(before, plan.supportsPositiveReport(emptySet()))
+            assertFalse(summary.contains("target")); assertFalse(summary.contains("http"))
+        }
+    }
     @Test fun confirmedCountryRequiresAPassedCountryLeafAndOneUnambiguousClass() {
         fun country(id: String, exit: String) =
             leaf(id, "https_exit_country", "https://$id.example.invalid/", ",\"expected_exit_class\":\"$exit\"")
