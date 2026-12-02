@@ -1,5 +1,11 @@
 # Testing and release gates
 
+The [current check-condition explanation](route-check-profiles-v2.md#read-only-explanation-in-routes)
+adds two exact `RouteCheckProfileTest` roots and one `RouteCheckPlanTest` Compose
+root. The existing source-bound gate rejects every missing or foreign-class
+outcome, with all previous floors and roots retained. Only hosted builds execute
+the Kotlin and Android tests; the change does not add probe or device scenarios.
+
 The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
 mandatory named emulator outcomes for the signed current-assignment, foreground,
 single-start and request-specific native owner seam. These source tests and the
