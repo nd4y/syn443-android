@@ -1,4 +1,4 @@
-"""One fixed hosted reproduction; never substitutes for the original CI gate."""
+"""One fixed class-scoped hosted reproduction; never substitutes for the original CI gate."""
 import contextlib
 import importlib.util
 import io
@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 REPOSITORY = "nd4y/syn443-android"
-BRANCH = "refs/heads/codex/a295-compose-teardown-diagnostic-20261202"
+BRANCH = "refs/heads/codex/a295-compose-class-diagnostic-20261202"
 SOURCE = "0f44182849193beef5d5db57fb86a976c02b59a3"
 RUN = 46815120541
 ATTEMPT = 1
@@ -21,7 +21,16 @@ APK = (15574955499, "syn443-prototype-debug-apks",
 MANIFEST = (15574054370, "syn443-build-manifest",
             "9850eeb202b7a44ec5ab9fa526ee304253db4b56cc23badd121322587ac2d2ce")
 CLASS = "io.syn443.android.DiagnosticBundleUiTest"
-METHOD = "delayedDocumentResultAfterRestorationUsesReviewedArtifactAndCancelledPickerNeverReplaysCollection"
+# Exact original API29/37 XML order, artifacts15579341857/15579504875.
+# API35 observed only the first four finishes and the fifth start.
+METHODS = (
+    "routeCancellationRemainsResponsiveWhilePollingAndRejectsLateReadyReply",
+    "malformedUnknownOrInconsistentManifestNeverEnablesExportOrEchoesValues",
+    "busyCollectionCannotOverlapOrExportAndCancellationIsExplicit",
+    "readyPartialArchiveShowsCompositionSizeAndSeparateExportAction",
+    "delayedDocumentResultAfterRestorationUsesReviewedArtifactAndCancelledPickerNeverReplaysCollection",
+    "idlePresentationDoesNotCollectOrExportUntilAnExplicitClick",
+)
 OUTCOMES = {"prepared", "pass", "setup_failed", "deadline", "process_crashed", "invalid_result", "unsuccessful"}
 MIB = 1024 * 1024
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +120,7 @@ def prepare():
 
 def execution_command():
     return ["adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "listener",
-            "io.syn443.android.DiagnosticBundleTestProgress", "-e", "class", CLASS + "#" + METHOD,
+            "io.syn443.android.DiagnosticBundleTestProgress", "-e", "class", CLASS,
             "io.syn443.android.test/io.syn443.android.EnrollmentDriver"]
 
 
@@ -123,11 +132,12 @@ def reserve_execution(path):
 
 def validate_case(suite):
     cases = suite.findall("testcase")
-    if (suite.tag != "testsuite" or suite.get("tests") != "1" or len(cases) != 1
-            or len(suite) != 1
-            or cases[0].get("classname") != CLASS or cases[0].get("name") != METHOD):
-        raise ValueError("Different or missing diagnostic test")
-    if any(cases[0].find(tag) is not None for tag in ("failure", "error", "skipped")):
+    if (suite.tag != "testsuite" or suite.get("tests") != str(len(METHODS))
+            or len(cases) != len(METHODS) or len(suite) != len(METHODS)
+            or [(case.get("classname"), case.get("name")) for case in cases]
+            != [(CLASS, method) for method in METHODS]):
+        raise ValueError("Different, missing or misordered diagnostic cases")
+    if any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
         return "unsuccessful"
     return "pass"
 
@@ -150,7 +160,7 @@ def run_once():
             or checked(["adb", "-e", "emu", "avd", "name"]).splitlines() != [b"syn443-ci", b"OK"]
             or checked(["adb", "-e", "shell", "getprop", "ro.build.version.sdk"]).strip() != b"35"):
         raise ValueError("Exact API35 disposable emulator required")
-    reserve_execution(Path(os.environ["RUNNER_TEMP"]) / "a295-execution-once")
+    reserve_execution(Path(os.environ["RUNNER_TEMP"]) / "a295-class-execution-once")
     for relative, _ in runner.APKS:
         checked(["adb", "-e", "install", "-r", str(ORIGINAL / relative)], timeout=180)
     checked(["adb", "-e", "logcat", "-b", "crash", "-c"])
@@ -170,7 +180,11 @@ def run_once():
         return outcome, closed_crash()
     except ValueError:
         return "invalid_result", closed_crash()
-    outcome, crash = validate_case(suite), closed_crash()
+    try:
+        outcome = validate_case(suite)
+    except ValueError:
+        return "invalid_result", closed_crash()
+    crash = closed_crash()
     if not crash["readable"]:
         return "invalid_result", crash
     return ("process_crashed" if crash["observed"] else outcome), crash
@@ -182,11 +196,11 @@ def report(outcome, crash=None):
     if crash is not None and (set(crash) != {"readable", "observed", "slotGapDuringActivityDestroy"}
                               or any(type(value) is not bool for value in crash.values())):
         raise ValueError("Unknown crash projection")
-    return {"schemaVersion": 1, "diagnosticOnly": True, "originalGate": "unchanged-failure",
+    return {"schemaVersion": 2, "diagnosticOnly": True, "originalGate": "unchanged-failure",
             "sourceCommit": SOURCE, "producerRun": RUN, "producerAttempt": ATTEMPT, "producerJob": PRODUCER,
             "apkArtifact": APK[0], "apkArchiveSha256": APK[2], "manifestArtifact": MANIFEST[0],
-            "manifestArchiveSha256": MANIFEST[2], "api": 35, "class": CLASS, "method": METHOD,
-            "outcome": outcome, "expectedTests": 1, "passedTests": 1 if outcome == "pass" else 0,
+            "manifestArchiveSha256": MANIFEST[2], "api": 35, "class": CLASS, "scope": "whole-class", "methods": list(METHODS),
+            "outcome": outcome, "expectedTests": len(METHODS), "passedTests": len(METHODS) if outcome == "pass" else 0,
             "crash": crash or {"readable": False, "observed": False, "slotGapDuringActivityDestroy": False}}
 
 
@@ -208,7 +222,7 @@ def main(step):
     destination = ROOT / "diagnostic-evidence/outcome.json"
     destination.parent.mkdir(exist_ok=True)
     destination.write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-    print("Fixed API35 diagnostic: " + outcome)
+    print("Fixed API35 class diagnostic: " + outcome)
     return 0 if outcome in {"prepared", "pass"} else 1
 
 
@@ -216,6 +230,6 @@ if __name__ == "__main__":
     try:
         code = main(sys.argv[1] if len(sys.argv) == 2 else "invalid")
     except Exception:
-        print("Fixed API35 diagnostic: setup_failed")
+        print("Fixed API35 class diagnostic: setup_failed")
         code = 1
     raise SystemExit(code)

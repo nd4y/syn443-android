@@ -1,12 +1,12 @@
-name: Exact API35 Compose diagnostic
+name: Exact API35 Compose class diagnostic
 on:
   push:
-    branches: [codex/a295-compose-teardown-diagnostic-20261202]
+    branches: [codex/a295-compose-class-diagnostic-20261202]
 permissions:
   contents: read
   actions: read
 jobs:
-  original-single-test:
+  original-test-class:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -68,6 +68,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ always() && steps.scan.outcome == 'success' }}
         with:
-          name: a295-compose-single-diagnostic
+          name: a295-compose-class-diagnostic
           path: diagnostic-evidence/outcome.json
           if-no-files-found: error
