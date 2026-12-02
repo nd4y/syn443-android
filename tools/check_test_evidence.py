@@ -1044,6 +1044,7 @@ if mode == 'emulator':
         assert case in identities, "Missing exact administrator advisory reset evidence"
 
 ADAPTIVE_SEARCH_REQUIRED = [
+    ('io.syn443.android.ManagedAdaptiveRoutesTest', 'emptyReservePageKeepsIncumbentFreshAndResumesFromItsCursor'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'threeAttributedFailuresLetAStableSlowerReserveReplaceTheRecoveredIncumbent'),
     ('io.syn443.android.ManagedAdaptiveRoutesFairnessTest', 'sparseRecoveryFindsTheLastEligibleHopWithoutForceOrExtraNetworkProbes'),
