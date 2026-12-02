@@ -589,8 +589,8 @@ class CoverageEvidenceTest(unittest.TestCase):
         # Exercise the actual finite admission assertions, not a mirrored helper.
         admission = compile(ast.fix_missing_locations(ast.Module(body=guard.body[:3], type_ignores=[])), '<check-plan-admission>', 'exec')
         for mode, floor, folder, classes in [
-            ('policy', 31, 'core/policy/src/test/kotlin/io/syn443/policy', {'RouteCheckProfileTest': 10, 'RouteCheckPlanPolicyTest': 5}),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 17}),
+            ('policy', 31, 'core/policy/src/test/kotlin/io/syn443/policy', {'RouteCheckProfileTest': 12, 'RouteCheckPlanPolicyTest': 5}),
+            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 18}),
         ]:
             expected = set()
             for classname, count in classes.items():

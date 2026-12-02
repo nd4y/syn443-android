@@ -6,6 +6,12 @@ Four Python gate tests protect that inventory and one actual-host handshake
 retirement case on every emulator API (minimum536). Ordinary bind/start/retire now
 carry a pending receipt; the trial executor and candidate preflight remain off.
 
+The [current check-condition explanation](route-check-profiles-v2.md#read-only-explanation-in-routes)
+adds two exact `RouteCheckProfileTest` roots and one `RouteCheckPlanTest` Compose
+root. The existing source-bound gate rejects every missing or foreign-class
+outcome, with all previous floors and roots retained. Only hosted builds execute
+the Kotlin and Android tests; the change does not add probe or device scenarios.
+
 The adaptive fair-round priority change adds the mandatory Android outcome
 `ManagedAdaptiveRoutesFairnessTest.signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts`
 on API29/35/37. It uses the existing signed assignment fixture, two assigned groups,

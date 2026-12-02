@@ -14,6 +14,7 @@ import io.syn443.policy.Canonical
 import io.syn443.policy.Gate
 import io.syn443.policy.Payload
 import io.syn443.policy.Policy
+import io.syn443.policy.RouteCheckProfile
 import io.syn443.policy.Verified
 import io.syn443.recovery.RouteScope
 import kotlinx.serialization.json.Json
@@ -392,6 +393,59 @@ class RouteCheckPlanTest {
             compose.runOnIdle {model.value=JSONObject(model.value.toString())}
         }
         compose.waitForIdle();assertTrue(commands.isEmpty())
+    }
+    @Test fun currentRuleExplanationKeepsAnyResultsSeparateAndNeverDispatchesOrSurvivesForeignScope() {
+        val scope = configure()
+        val initial = view(scope)
+        val chain = initial.getJSONArray("chain").toString()
+        val model = mutableStateOf(JSONObject().put("routeHealth", RouteSnapshot.read(true, true, scope)))
+        val commands = mutableListOf<String>()
+        compose.setContent { MaterialTheme { RouteControls(model.value) { command, _ -> commands += command } } }
+        compose.onNodeWithTag("route-1-check-condition-1")
+            .assertTextEquals("Этап 1 - хотя бы одно из (проверка 1; проверка 2)")
+        compose.onNodeWithTag("route-1-check-plan").assertTextEquals("План проверки connectivity: результат не определён")
+        assertFalse(RouteSnapshot.read(true, true, scope).getBoolean("requiredReady"))
+
+        val request = JSONObject(checkNotNull(RouteSnapshot.request(scope)))
+        val measured = diagnostic().apply {
+            getJSONArray("leaves").getJSONObject(0).put("outcome", "FALSE").put("code", "dial_failed")
+            getJSONArray("leaves").getJSONObject(1).put("outcome", "TRUE").put("code", "ok")
+        }
+        assertTrue(RouteSnapshot.update(scope, report(request, plan = measured)))
+        compose.runOnIdle { model.value = JSONObject().put("routeHealth", RouteSnapshot.read(true, true, scope)) }
+        compose.onNodeWithTag("route-1-check-plan").assertTextEquals("План проверки connectivity: условие подтверждено")
+        compose.onNodeWithTag("route-1-check-leaf-1").assertTextEquals("1/2 a: условие не выполнено · Не удалось установить соединение")
+        compose.onNodeWithTag("route-1-check-leaf-2").assertTextEquals("2/2 b: условие подтверждено")
+        assertEquals(chain, view(scope).getJSONArray("chain").toString())
+        val rules = initial.getJSONObject("checkConditions")
+        rules.put("stages", JSONArray())
+        assertEquals(1, view(scope).getJSONObject("checkConditions").getJSONArray("stages").length())
+        assertFalse(view(scope).getJSONObject("checkConditions").toString().contains("example.invalid"))
+
+        fun labels(raw: String, count: Int) = routeCheckRuleLabels(JSONObject(raw), count)
+        assertEquals(listOf("Сначала обязательны проверки 2", "Этап 1 - проверка 1"),
+            labels("""{"gates":[2],"stages":[{"leaf":1}]}""", 2))
+        assertEquals(listOf("Этап 1 - не менее 2 из 3 (проверка 1; проверка 2; проверка 3)"),
+            labels("""{"gates":[],"stages":[{"required":2,"of":[{"leaf":1},{"leaf":2},{"leaf":3}]}]}""", 3))
+        val all = profile().apply { getJSONArray("stages").getJSONObject(0).put("all", JSONArray("""[{"leaf":"a"},{"leaf":"b"}]""")).remove("any") }
+        assertEquals(listOf("Этап 1 - все из (проверка 1; проверка 2)"),
+            labels(RouteCheckProfile.decode(all.toString()).conditionSummary(), 2))
+        for (bad in listOf("""{"gates":[],"stages":[]}""", """{"gates":[1,1],"stages":[]}""",
+            """{"gates":[1.0],"stages":[{"leaf":2}]}""", """{"gates":[],"stages":[{"leaf":"https://private.example.invalid/"}]}""",
+            """{"gates":[],"stages":[{"required":3,"of":[{"leaf":1},{"leaf":2}]}]}""",
+            """{"gates":[],"stages":[{"leaf":1}],"target":"private"}""")) assertTrue(labels(bad, 2).isEmpty())
+        assertTrue(routeCheckRuleLabels(null, 2).isEmpty())
+        assertTrue(labels("""{"gates":[1],"stages":[]}""", 5).isEmpty())
+        assertTrue(labels("""{"gates":[],"stages":[],"padding":"${"x".repeat(1025)}"}""", 2).isEmpty())
+        for (foreign in listOf(scope.copy(config = "foreign"), scope.copy(network = scope.network + 1))) {
+            assertFalse(RouteSnapshot.read(true, true, foreign).getJSONArray("routes").getJSONObject(0).has("checkConditions"))
+        }
+        assertFalse(RouteSnapshot.read(false, true, scope).getJSONArray("routes").getJSONObject(0).has("checkConditions"))
+        assertFalse(RouteSnapshot.read(true, false, scope).getJSONArray("routes").getJSONObject(0).has("checkConditions"))
+        compose.runOnIdle { model.value = JSONObject().put("routeHealth", RouteSnapshot.read(true, true, scope.copy(network = scope.network + 1))) }
+        compose.onNodeWithTag("route-1-check-conditions").assertDoesNotExist()
+        compose.waitForIdle()
+        assertTrue(commands.isEmpty())
     }
     @Test fun currentFailedCheckShowsOnlyItsOwnFiniteCauseAndClearsWithStaleEvidence() {
         val scope=configure()

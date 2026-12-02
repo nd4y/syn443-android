@@ -638,6 +638,10 @@ object RouteSnapshot {
                     }
                     row.profile?.let {profile->value.put("checkPlan",if(activeOwner && sample!=null && !checking && state in setOf(RouteState.WORKING,RouteState.FAILED,RouteState.INCOMPLETE))
                         checkPlans[row.id]?.let {JSONObject(it.toString())} ?: RouteCheckPlans.unknown(profile) else RouteCheckPlans.unknown(profile))}
+                    // Rules describe the current configured program, never a successful measurement.
+                    if (currentSnapshot) row.profile?.let { profile ->
+                        value.put("checkConditions", JSONObject(profile.conditionSummary()))
+                    }
                     if(row.type=="syn443-adaptive") {
                         val search=if(!activeOwner || searchScope!=scope)
                             AdaptiveSearchState.WAITING_CONTEXT else searches[row.id] ?: AdaptiveSearchState.WAITING_CONTEXT

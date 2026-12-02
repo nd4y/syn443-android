@@ -76,6 +76,13 @@ import org.json.JSONObject
             row.optJSONObject("checkPlan")?.let {plan->
                 Text("План проверки ${plan.optString("id")}: "+checkPlanOutcomeLabel(plan.optString("outcome")),Modifier.testTag("route-${i+1}-check-plan"))
                 val leaves=plan.optJSONArray("leaves")
+                val conditions = routeCheckRuleLabels(row.optJSONObject("checkConditions"), leaves?.length() ?: 0)
+                if (conditions.isNotEmpty()) {
+                    Text("Условия успеха", Modifier.testTag("route-${i+1}-check-conditions"))
+                    conditions.forEachIndexed { index, label ->
+                        Text(label, Modifier.testTag("route-${i+1}-check-condition-${index+1}"))
+                    }
+                }
                 val current=state in setOf("working","failed","incomplete")
                 if(leaves!=null && leaves.length() in 1..4)for(n in 0 until leaves.length()) {
                     val leaf=leaves.getJSONObject(n)

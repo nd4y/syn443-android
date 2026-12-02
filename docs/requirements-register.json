@@ -1838,10 +1838,11 @@
       "text": "UI и ADB позволяют создать/назначить профиль, preview его условий, проверить на конкретном пути, увидеть прогресс/частичные результаты и отменить задание. Отображаются итоговый predicate, каждое измерение, freshness, confidence и причина unsupported. Структура на сервере, в клиенте и в API одинакова.",
       "status": "partial",
       "evidence": [
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/route-check-profiles-v2.md#read-only-explanation-in-routes"
       ],
-      "implementationScope": "Per-outbound TCP/SSH/TLS/HTTPS all-of profiles and bounded scoped status/check/cancel.",
-      "remainingScope": "Full traffic-rule plans, any/quorum/stages, exit attribution and profile editor."
+      "implementationScope": "Per-outbound bounded checks and scoped status/check/cancel; current v2 all/any/quorum/gate/stage explanation is projected from the validated profile separately from observations. Exact hosted UI evidence remains required.",
+      "remainingScope": "Full traffic-rule plans, parallel/fallback stages, full exit attribution, profile editor and physical acceptance."
     },
     {
       "id": "TEL-01",

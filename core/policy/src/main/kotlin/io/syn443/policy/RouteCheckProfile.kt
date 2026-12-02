@@ -30,6 +30,21 @@ class RouteCheckProfile private constructor(
 
     fun wireJson(): String = encoded
     fun leafIDs(): List<String> = leaves.map { it.id }
+    /** Display-only rule structure. Ordinals match leafIDs; no targets, methods or observations. */
+    fun conditionSummary(): String {
+        val ordinals = leaves.mapIndexed { index, leaf -> leaf.id to index + 1 }.toMap()
+        fun condition(value: Condition): JsonObject = when (value) {
+            is Condition.LeafRef -> JsonObject(mapOf("leaf" to JsonPrimitive(ordinals.getValue(value.id))))
+            is Condition.Threshold -> JsonObject(mapOf(
+                "required" to JsonPrimitive(value.required),
+                "of" to JsonArray(value.children.map(::condition)),
+            ))
+        }
+        return Canonical.encode(JsonObject(mapOf(
+            "gates" to JsonArray(gates.map { JsonPrimitive(ordinals.getValue(it)) }),
+            "stages" to JsonArray(stages.map(::condition)),
+        )))
+    }
     fun confirmedExitClass(passed: Set<String>): String? = leaves
         .filter { it.method == "https_exit_country" && it.id in passed }
         .map { it.exit }.distinct().singleOrNull()
