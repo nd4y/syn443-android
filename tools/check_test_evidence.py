@@ -784,6 +784,29 @@ ADMIN_SERVICE_REFRESH_REQUIRED = {
 if mode in ADMIN_SERVICE_REFRESH_REQUIRED:
     assert set(ADMIN_SERVICE_REFRESH_REQUIRED[mode]) <= set(identities), "Missing anonymous transport, signed store refresh or pre-key admission outcomes"
 
+# Publication provenance is a separately requested exact historical read, never an activation signal.
+ADMIN_PUBLICATION_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AdminPublicationTest', 'publicationReadOptsInWithoutChangingLegacyHistoryOrCreatingAuthority'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationFactsBindExactSelectedRevisionDeviceHashAndTrustedTime'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationMetadataRejectsMalformedUnsolicitedFutureAndCrossScopeReplies'),
+        ('io.syn443.identity.AdminPublicationTest', 'legacyAndMissingPublicationNeverInferAuthorFromOwnerOrPreviousFacts'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationProtocolUsesExistingSignedOriginExactBodyDpopAndFreshMfa'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationProtocolRejectsGoneScopeAndKeepsMalformedFailureClosed'),
+    ],
+    'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts'),
+        ('io.syn443.android.AdminControllerTest', 'publicationReadDropsCancelledLoggedOutLateOrMissingMetadata'),
+        ('io.syn443.android.AdminPublicationUiTest', 'publicationFactsRequireOneExplicitActionAndKeepDesiredAndActiveLabelsSeparate'),
+        ('io.syn443.android.AdminPublicationUiTest', 'foreignPublicationReplyDoesNotReplaceTheSelectedDeviceFacts'),
+        ('io.syn443.android.AdminPublicationUiTest', 'changedAdministrativeSessionDiscardsTheReplyWithoutAutomaticRetry'),
+        ('io.syn443.android.AdminPublicationUiTest', 'stoppedHostCannotRestoreALateReplyAndDoesNotRefetchPublicationOnReturn'),
+        ('io.syn443.android.AdminPublicationUiTest', 'absentOrForeignDocumentReferenceAndMalformedProjectionCannotDisplayCachedFacts'),
+    ],
+}
+if mode in ADMIN_PUBLICATION_REQUIRED:
+    assert set(ADMIN_PUBLICATION_REQUIRED[mode]) <= set(identities), "Missing exact publication provenance protocol, controller or foreground outcomes"
+
 # Layer edits require exact encrypted ownership, current admin proof and explicit review.
 ADMIN_LAYER_EDITOR_REQUIRED = {
     'identity': [
