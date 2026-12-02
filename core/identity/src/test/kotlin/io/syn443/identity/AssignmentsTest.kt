@@ -80,6 +80,62 @@ class AssignmentsTest {
             Assignments.report(rollback,current,payload,1,1000))
         assertEquals(1L,Assignments.authorized(rollback,current,payload,1,1000).payload.revision)
     }
+    @Test fun freshOwnedRenewalObservationUsesNewEnvelopeWithoutChangingExecutionState() {
+        val good=committed();val original=acknowledged(good)
+        val renewed=receive(good,policy(2).copy(offlineUntilMs=now+7_200_000),original)
+        val current=acknowledged(renewed)
+        assertNull(renewed.activationReport)
+        val observed=Assignments.confirmActive(renewed,current,payload,current.policyHash,
+            renewed.journal.activationGeneration,Policy.hash(engine),1,1000)
+        assertEquals(renewed,observed.copy(activationReport=null))
+        assertEquals(good.journal.activationGeneration,observed.journal.activationGeneration)
+        assertEquals(DeviceActivationReport(1,2,current.policyHash,good.journal.activationGeneration,"committed",2),
+            Assignments.report(observed,current,payload,1,1000))
+        assertNotEquals(good.activationReport,observed.activationReport)
+    }
+    @Test fun renewalObservationRejectsOldReceiptGenerationOwnerAndCurrentAuthorityChanges() {
+        val good=committed();val old=acknowledged(good)
+        val renewed=receive(good,policy(2).copy(offlineUntilMs=now+7_200_000),old);val current=acknowledged(renewed)
+        fun confirm(state:AssignmentState=renewed,intent:LoginIntent=current,receipt:String=current.policyHash,
+                    activation:Long=renewed.journal.activationGeneration,hash:String=Policy.hash(engine),boot:Int=1,elapsed:Long=1000) =
+            Assignments.confirmActive(state,intent,payload,receipt,activation,hash,boot,elapsed)
+        invalid {confirm(receipt=old.policyHash)}
+        invalid {confirm(activation=renewed.journal.activationGeneration+1)}
+        invalid {confirm(hash=Policy.hash("other"))}
+        invalid {confirm(intent=current.copy(generation=current.generation+1))}
+        invalid {confirm(intent=current.copy(thumbprint=Identity.random()))}
+        invalid {confirm(boot=2)}
+        invalid {confirm(elapsed=999)}
+        invalid {confirm(elapsed=7_201_000)}
+        invalid {confirm(state=renewed.copy(journal=renewed.journal.copy(epoch=1)))}
+        invalid {confirm(state=renewed.copy(journal=renewed.journal.copy(floor=3)))}
+        invalid {confirm(state=renewed.copy(journal=renewed.journal.copy(maxRevision=3)))}
+        assertNull(renewed.activationReport)
+    }
+    @Test fun renewalObservationRejectsNonCurrentPhasesAndConflictingReport() {
+        val good=committed();val renewed=receive(good,policy(2),acknowledged(good));val current=acknowledged(renewed)
+        fun confirm(state:AssignmentState,intent:LoginIntent=current)=Assignments.confirmActive(state,intent,payload,
+            current.policyHash,renewed.journal.activationGeneration,Policy.hash(engine),1,1000)
+        for(phase in listOf("prepared","applying","rolled_back","rejected"))
+            invalid {confirm(renewed.copy(journal=renewed.journal.copy(phase=phase)))}
+        invalid {confirm(renewed.copy(journal=renewed.journal.copy(candidate=renewed.journal.active)))}
+        invalid {confirm(renewed.copy(journal=renewed.journal.copy(desired=good.journal.desired)))}
+        invalid {confirm(renewed.copy(applyDeadlineElapsed=2000,applyBoot=1))}
+        invalid {confirm(renewed.copy(activationReport=good.activationReport))}
+        invalid {confirm(renewed,current.copy(phase=LoginPhase.REFRESHING,refreshReturnPhase=LoginPhase.POLICY_CACHED))}
+        assertNull(renewed.activationReport)
+    }
+    @Test fun renewalObservationKeepsDegradedOutcomeAndIsIdempotent() {
+        val good=committed();val renewed=receive(good,policy(2),acknowledged(good))
+            .let {it.copy(journal=it.journal.copy(phase="degraded"))}
+        val current=acknowledged(renewed)
+        fun confirm(state:AssignmentState)=Assignments.confirmActive(state,current,payload,current.policyHash,
+            renewed.journal.activationGeneration,Policy.hash(engine),1,1000)
+        val observed=confirm(renewed)
+        assertEquals("degraded",checkNotNull(observed.activationReport).outcome)
+        assertEquals(renewed,observed.copy(activationReport=null))
+        assertSame(observed,confirm(observed))
+    }
     @Test fun firstAssignmentRequiresDurableReceiptAndSuccessfulChecksWithoutUnsignedFallback() {
         val state=receive();assertEquals("prepared",state.journal.phase)
         assertEquals(state,Policy.json.decodeFromString<AssignmentState>(Policy.json.encodeToString(state)))

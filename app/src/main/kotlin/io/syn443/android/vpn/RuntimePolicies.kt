@@ -52,6 +52,15 @@ internal class RuntimePolicies(private val context:Context,
         return io.syn443.policy.Policy.internetChecks(true,allowed(raw,d),hash,synthetic)
     }
     fun leaseDeadline(hash:String):Long = if(login.ownsPolicy())login.assignedRead {login.assignedRuntime.leaseDeadline(it,hash)} else legacy.leaseDeadline(hash)
+    /** Capture before the existing owned health request, never from its later result.
+     * The ticket includes the exact envelope receipt even across same-content renewals. */
+    fun pendingActivationReport(hash:String):AssignedPolicyRuntime.Ticket? = runCatching {
+        login.pendingActivationReport(hash)
+    }.getOrNull()
+    fun confirmActive(ticket:AssignedPolicyRuntime.Ticket,hash:String,canCommit:()->Boolean):Boolean = runCatching {
+        if(pendingActivationReport(hash)!=ticket)return@runCatching false
+        login.confirmActiveAssignment(ticket,hash,canCommit)
+    }.getOrDefault(false)
     fun render(raw: String?, root: java.io.File, observe: (EffectiveConfig) -> Unit): String =
         if (login.ownsPolicy()) login.renderAssigned(checkNotNull(raw), root, observe) else EngineConfig.renderObserved(raw, root, observe)
     fun overlayHasSetup(hash:String)=login.ownsPolicy() && login.overlayHasSetup(hash)

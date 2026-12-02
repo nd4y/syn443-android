@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from emulator_policy_ui import tap, tree
+from emulator_policy_ui import classified_focus_snapshot, tap, tree
 from run_vpn_process_faults import adb
 from syn443ctl import ControlError, Device
 
@@ -89,10 +89,86 @@ class InstallerOperator(Device):
         }
 
 
+def operator_ui_class(root, label, width, height):
+    """Closed synthetic fixture observations; never UI text, bounds or owners."""
+    result = {"hierarchy": "unavailable", "ownedNodes": 0, "target": "absent"}
+    if root is None or root.tag != "hierarchy":
+        return result
+    nodes = list(root.iter("node"))
+    if len(nodes) > 2048:
+        return {**result, "hierarchy": "oversized"}
+    own = [node for node in nodes if node.get("package") == PACKAGE]
+    targets = [node for node in own if label in (node.get("text"), node.get("content-desc"))]
+    result.update(hierarchy="ready", ownedNodes=min(2, len(own)))
+    if len(targets) > 1:
+        result["target"] = "ambiguous"
+    elif targets:
+        shape = re.fullmatch(r"\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]",
+                             targets[0].get("bounds", ""))
+        values = tuple(map(int, shape.groups())) if shape else ()
+        result["target"] = "visible" if len(values) == 4 and (
+            0 <= values[0] < values[2] <= width and 0 <= values[1] < values[3] <= height
+        ) else "clipped_or_empty"
+    return result
+
+
+def operator_screen_class(windows, power):
+    result = {"focus": "unrecognized", "wakefulness": "unknown", "keyguard": None}
+    if isinstance(windows, bytes) and len(windows) <= 1_048_576:
+        result["focus"] = classified_focus_snapshot(windows)["category"]
+        values = re.findall(rb"(?m)^\s*mCurrentFocus=([^\r\n]+)", windows)
+        if len(values) == 1 and result["focus"] == "unrecognized":
+            value = values[0].strip()
+            component = re.fullmatch(rb"Window\{[0-9a-f]+ u[0-9]{1,5} ([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)\}", value)
+            if component:
+                package, activity = component.groups()
+                if package == PACKAGE.encode():
+                    result["focus"] = {
+                        b".MainActivity": "app_main", b"io.syn443.android.MainActivity": "app_main",
+                        b".support.DiagnosticsActivity": "app_diagnostics",
+                        b"io.syn443.android.support.DiagnosticsActivity": "app_diagnostics",
+                    }.get(activity, "app_other")
+                elif package == b"com.android.systemui":
+                    result["focus"] = "system_ui"
+                elif package in (b"com.android.permissioncontroller", b"com.google.android.permissioncontroller"):
+                    result["focus"] = "permission_ui"
+                else:
+                    result["focus"] = "other_app"
+            elif re.fullmatch(rb"Window\{[0-9a-f]+ u[0-9]{1,5} (?:NotificationShade|StatusBar)\}", value):
+                result["focus"] = "system_ui"
+        keyguard = re.findall(rb"\bmKeyguardShowing=(true|false)\b", windows)
+        if len(keyguard) == 1:
+            result["keyguard"] = keyguard[0] == b"true"
+    if isinstance(power, bytes) and len(power) <= 262_144:
+        wake = re.findall(rb"(?m)^\s*mWakefulness=([A-Za-z]+)\s*$", power)
+        if len(wake) == 1:
+            result["wakefulness"] = {b"Awake": "awake", b"Asleep": "asleep", b"Dozing": "dozing",
+                                     b"Dreaming": "dreaming"}.get(wake[0], "unknown")
+    return result
+
+
+def operator_ui_failure(root, label, width, height):
+    def probe(service):
+        try:
+            value = subprocess.run(["adb", "-e", "shell", "dumpsys", service],
+                                   capture_output=True, timeout=4, check=False)
+            return value.stdout if value.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return {
+        "control": {"Диагностический архив": "diagnostics", "Разрешить на 15 минут": "grant",
+                    "Отозвать доступ": "revoke"}.get(label, "unknown"),
+        "lastHierarchy": operator_ui_class(root, label, width, height),
+        "currentScreen": operator_screen_class(probe("window"), probe("power")),
+    }
+
+
 def press(label):
     width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size").decode())[-1])
+    last_tree = None
     for _ in range(9):
-        for node in tree().iter("node"):
+        last_tree = tree()
+        for node in last_tree.iter("node"):
             if node.get("package") == PACKAGE and label in (node.get("text"), node.get("content-desc")):
                 bounds = [int(v) for v in re.findall(r"\d+", node.get("bounds", ""))]
                 if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
@@ -101,6 +177,8 @@ def press(label):
         adb("shell", "input", "swipe", str(width // 2), str(height * 4 // 5),
             str(width // 2), str(height // 3), "330")
         time.sleep(.25)
+    print("Release operator UI evidence", json.dumps(operator_ui_failure(last_tree, label, width, height),
+                                                   sort_keys=True), flush=True)
     raise AssertionError("Release diagnostics control did not appear")
 
 
