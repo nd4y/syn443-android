@@ -614,7 +614,7 @@ class AdminControllerTest {
     }
     private fun publicationHistory(f:Fixture,include:Boolean=true):String {
         val author=Identity.hash("synthetic publication author".toByteArray())
-        return """{"device":"${f.device}","owner":"synthetic-owner","state":"assigned","revision":2,"hash":"${"a".repeat(64)}","policyRevision":4,"mode":"wifi","approvalUntilMs":${f.wall+600_000},"layers":[{"id":"${f.device}","kind":"device","priority":0,"revision":1,"changes":[],"permissions":[]}],"effective":{"document":{},"fields":{},"restrictions":[]},"currentRevision":3,"historical":true${if(include)",\"publication\":{\"authorRef\":\"$author\",\"publishedAtMs\":${f.wall-1000}}" else ""}}"""
+        return """{"device":"${f.device}","owner":"synthetic-owner","state":"assigned","revision":2,"hash":"${"a".repeat(64)}","policyRevision":4,"mode":"wifi","approvalUntilMs":${f.wall+600_000},"layers":[{"id":"synthetic-template","kind":"template","priority":0,"revision":1,"changes":[],"permissions":[]},{"id":"${f.device}","kind":"device","priority":0,"revision":1,"changes":[],"permissions":[]}],"effective":{"document":{},"fields":{},"restrictions":[]},"currentRevision":3,"historical":true${if(include)",\"publication\":{\"authorRef\":\"$author\",\"publishedAtMs\":${f.wall-1000}}" else ""}}"""
     }
     @Test fun publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts() {
         Fixture().use {f->

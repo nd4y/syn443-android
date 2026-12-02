@@ -19,7 +19,11 @@ class AdminPublicationTest {
         fun metadata()=buildJsonObject {put("authorRef",author);put("publishedAtMs",f.oauth.wall-1000)}
         fun history(metadata:JsonElement?=metadata(),changes:Map<String,JsonElement> = emptyMap()):String {
             val base=Canonical.parse(f.configuration()).jsonObject
-            val layers=base.getValue("layers").jsonArray.map {JsonObject(it.jsonObject+mapOf("id" to JsonPrimitive(f.device)))}
+            val template=buildJsonObject {
+                put("id","synthetic-template");put("kind","template");put("priority",0);put("revision",1)
+                put("changes",JsonArray(emptyList()));put("permissions",JsonArray(emptyList()))
+            }
+            val layers=listOf(template)+base.getValue("layers").jsonArray.map {JsonObject(it.jsonObject+mapOf("id" to JsonPrimitive(f.device)))}
             return JsonObject(base+mapOf("historical" to JsonPrimitive(true),"currentRevision" to JsonPrimitive(3),"layers" to JsonArray(layers))+
                 (metadata?.let {mapOf("publication" to it)}?:emptyMap())+changes).toString()
         }
