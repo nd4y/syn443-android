@@ -278,7 +278,9 @@ class ControlProvider : ContentProvider() {
                         when(method) {
                             "admin-read-start" -> putBoolean("admitted",admin.readStart(id,generation,
                                 requireNotNull(input.getString("action")),requireNotNull(input.getString("target")),
-                                if(input.containsKey("prefix"))requireNotNull(input.getString("prefix")) else ""))
+                                if(input.containsKey("prefix"))requireNotNull(input.getString("prefix")) else "",
+                                if(input.containsKey("publicationRevision"))requireNotNull(input.get("publicationRevision") as? Long) else 0L,
+                                if(input.containsKey("publicationHash"))requireNotNull(input.getString("publicationHash")) else ""))
                             "admin-read-cancel" -> putBoolean("admitted",admin.readCancel(id,generation))
                             else -> {
                                 val result=admin.readResult(id,generation)

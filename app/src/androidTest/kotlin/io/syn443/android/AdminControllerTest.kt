@@ -612,6 +612,65 @@ class AdminControllerTest {
             assertEquals(1,f.metadataCalls.get());assertEquals(0,f.callCount());assertEquals(trust,f.trustFingerprint())
         }
     }
+    private fun publicationHistory(f:Fixture,include:Boolean=true):String {
+        val author=Identity.hash("synthetic publication author".toByteArray())
+        return """{"device":"${f.device}","owner":"synthetic-owner","state":"assigned","revision":2,"hash":"${"a".repeat(64)}","policyRevision":4,"mode":"wifi","approvalUntilMs":${f.wall+600_000},"layers":[{"id":"${f.device}","kind":"device","priority":0,"revision":1,"changes":[],"permissions":[]}],"effective":{"document":{},"fields":{},"restrictions":[]},"currentRevision":3,"historical":true${if(include)",\"publication\":{\"authorRef\":\"$author\",\"publishedAtMs\":${f.wall-1000}}" else ""}}"""
+    }
+    @Test fun publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts() {
+        Fixture().use {f->
+            f.login();val generation=f.gen();assertEquals(0,f.controlCalls())
+            assertFalse(f.controller.readStart(id(),generation,"publication",f.device))
+            assertFalse(f.controller.readStart(id(),generation,"publication",f.device,publicationRevision=2,publicationHash="bad"))
+            f.onExchange={call->if(call.url==f.metadata.apiOrigin+"/v1/control/action") {
+                val envelope=Identity.objectJSON(checkNotNull(call.body).toString(Charsets.UTF_8))
+                assertEquals("configuration.history.get",envelope.getValue("action").jsonPrimitive.content)
+                val payload=envelope.getValue("payload").jsonObject
+                assertEquals(setOf("id","revision","hash","includePublication"),payload.keys)
+                assertEquals(JsonPrimitive(true),payload["includePublication"])
+                assertEquals(f.device,payload.getValue("id").jsonPrimitive.content)
+                assertEquals(2L,payload.getValue("revision").jsonPrimitive.long)
+                assertEquals("a".repeat(64),payload.getValue("hash").jsonPrimitive.content)
+                f.reply(publicationHistory(f))
+            }else f.normal(call)}
+            val operation=id()
+            assertTrue(f.controller.readStart(operation,generation,"publication",f.device,publicationRevision=2,publicationHash="a".repeat(64)))
+            f.idle();val result=f.controller.readResult(operation,generation)
+            assertEquals("done",result.state)
+            val facts=JSONObject(result.bodyBytes().toString(Charsets.UTF_8))
+            assertEquals(setOf("device","revision","hash","authorRef","publishedAtMs"),facts.keys().asSequence().toSet())
+            assertEquals(f.device,facts.getString("device"));assertEquals(2L,facts.getLong("revision"))
+            assertEquals(Identity.hash("synthetic publication author".toByteArray()),facts.getString("authorRef"))
+            assertTrue(result.bodyBytes().size<=1024);assertEquals(1,f.controlCalls())
+            assertTrue(f.controller.readCancel(operation,generation));assertEquals("gone",f.controller.readResult(operation,generation).state)
+            f.assertVpnPreserved()
+        }
+    }
+    @Test fun publicationReadDropsCancelledLoggedOutLateOrMissingMetadata() {
+        for(mode in listOf("cancel","logout","missing","malformed"))Fixture().use {f->
+            f.login();val generation=f.gen();val gate=f.gate()
+            f.onExchange={call->if(call.url==f.metadata.apiOrigin+"/v1/control/action") {
+                val body=publicationHistory(f,mode!="missing").let {
+                    if(mode=="malformed")it.replace("\"publication\":{","\"publication\":{\"unexpected\":true,") else it
+                }
+                f.reply(body).also {if(mode in setOf("cancel","logout"))gate.hold()}
+            }else f.normal(call)}
+            val operation=id()
+            assertTrue(f.controller.readStart(operation,generation,"publication",f.device,publicationRevision=2,publicationHash="a".repeat(64)))
+            if(mode in setOf("missing","malformed")) {
+                f.idle();val result=f.controller.readResult(operation,generation)
+                assertEquals("failed",result.state);assertEquals(if(mode=="missing")"UNAVAILABLE" else "INVALID_REPLY",result.reason)
+                assertTrue(result.bodyBytes().isEmpty())
+            }else {
+                gate.reached()
+                if(mode=="logout")assertTrue(f.controller.logout(generation)) else assertTrue(f.controller.readCancel(operation,generation))
+                assertEquals("gone",f.controller.readResult(operation,generation).state)
+                assertTrue(f.snapshot().getBoolean("busy"));gate.release.countDown()
+                f.phase(if(mode=="logout")"SIGNED_OUT" else "AUTHENTICATED")
+                assertEquals("gone",f.controller.readResult(operation,generation).state)
+            }
+            assertEquals(1,f.controlCalls());f.assertVpnPreserved()
+        }
+    }
     @Test fun logoutOrChangedContextDuringMetadataLoadCannotPublishALateAdminOwner() {
         for(logout in listOf(true,false))Fixture().use {f ->
             f.enabled=false;val trust=f.trustFingerprint();val gate=f.gate()

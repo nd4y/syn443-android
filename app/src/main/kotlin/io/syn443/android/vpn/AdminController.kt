@@ -509,10 +509,13 @@ internal class AdminController private constructor(private val context:Applicati
         closeSession(retired.first);retired.second?.cancel()
         return if(schedule)enqueue {} else true
     }
-    fun readStart(id:String,expectedGeneration:Long,kind:String,target:String,prefix:String=""):Boolean {
-        if(!operationID.matches(id) || target.length>64 || kind !in setOf("devices","configuration","runtime") ||
+    fun readStart(id:String,expectedGeneration:Long,kind:String,target:String,prefix:String="",publicationRevision:Long=0,publicationHash:String=""):Boolean {
+        if(!operationID.matches(id) || target.length>64 || kind !in setOf("devices","configuration","runtime","publication") ||
             !(targetID.matches(target) || kind=="devices" && target.isEmpty()) ||
             prefix.isNotEmpty() && (kind!="devices" || !targetID.matches(prefix)))return false
+        if(kind=="publication") {
+            if(publicationRevision !in 1..9_007_199_254_740_991L || !publicationHash.matches(Regex("[0-9a-f]{64}")))return false
+        } else if(publicationRevision!=0L || publicationHash.isNotEmpty())return false
         val selected=synchronized(commands) {
             if(busy || retirementRequested || phase!=Phase.AUTHENTICATED || generation!=expectedGeneration)return false
             val owned=owner?.takeIf {it.session!=null} ?:return false
@@ -540,10 +543,18 @@ internal class AdminController private constructor(private val context:Applicati
                 val body=when(kind) {
                     "devices"->owned.protocol.listDevices(target,session,scope,prefix).wireJson()
                     "configuration"->owned.protocol.deviceConfiguration(target,session,scope).wireJson()
+                    "publication"->{
+                        val request=AdminLayerControl.publication(target,publicationRevision,publicationHash,Identity.random())
+                        val view=owned.protocol.layerAction(request,session,scope) as? AdminLayerInventory
+                            ?:throw AdminException(AdminFailure.INVALID_REPLY)
+                        val facts=checkNotNull(view.publication) {"publication_unavailable"}
+                        JSONObject().put("device",view.device).put("revision",view.revision).put("hash",view.hash)
+                            .put("authorRef",facts.authorRef).put("publishedAtMs",facts.publishedAtMs).toString()
+                    }
                     else->owned.protocol.deviceRuntime(target,session,scope).wireJson()
                 }.toByteArray(Charsets.UTF_8)
                 try {
-                    require(body.size<=524_288);context(admitted,owned.deviceBinding,owned.discoveryBinding)
+                    require(body.size<=if(kind=="publication")1024 else 524_288);context(admitted,owned.deviceBinding,owned.discoveryBinding)
                     synchronized(commands) {
                         val ticket=mailbox
                         val ended=elapsed()
