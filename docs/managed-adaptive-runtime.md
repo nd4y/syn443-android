@@ -1,5 +1,19 @@
 # Managed adaptive TCP runtime
 
+Within each existing fair round, recovery remains first. An incumbent recheck
+already selected by a group's local rules now precedes another group's optional
+reserve turn. The coordinator preserves CPU-only yield debt, the same native
+owner, pending work, start accounting and local candidate selection. A signed
+two-group virtual-clock regression holds an overdue incumbent behind an eligible
+reserve, then requires its confirmation first and permits the reserve only after
+the same owner's completion and existing five-second start spacing.
+
+This narrow ordering does not change the existing in-group choice between a
+60-second maintenance turn and a still-fresh optional comparison. That cadence
+decision, a complete future reservation calendar and the common resource governor
+remain open. The source test uses actual ephemeral policy signatures and synthetic
+native reports; it does not establish physical traffic or energy acceptance.
+
 The negotiated `route.adaptive-tcp.v1` primitive accepts key-bound configure
 policies using compiled algorithm `m4-graph-tcp-v1`. The closed protected wire is
 specified by [`adaptive-runtime.schema.json`](../contracts/v1/adaptive-runtime.schema.json).
