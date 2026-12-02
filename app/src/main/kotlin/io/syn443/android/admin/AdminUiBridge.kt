@@ -26,7 +26,7 @@ internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val des
 internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:String,val observedAtMs:Long) {
     override fun toString()="AdminDevicesPage([redacted])"
 }
-internal data class AdminDocument(val chunks:List<String>,val summary:String) {
+internal data class AdminDocument(val chunks:List<String>,val summary:String,val publicationRef:AdminPublicationRef?=null) {
     override fun toString()="AdminDocument([redacted])"
 }
 internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:Long) {
@@ -34,7 +34,7 @@ internal class AdminBrowserLaunch(val url:String,private val expiresAtElapsedMs:
     fun fresh(now:Long)=now>=0 && now<expiresAtElapsedMs
     override fun toString()="AdminBrowserLaunch([redacted])"
 }
-internal enum class AdminReadAction(val wire:String) { DEVICES("devices"), CONFIGURATION("configuration"), RUNTIME("runtime") }
+internal enum class AdminReadAction(val wire:String) { DEVICES("devices"), CONFIGURATION("configuration"), RUNTIME("runtime"), PUBLICATION("publication") }
 internal class AdminUiFailure(code:String):Exception("administrative_operation_failed") {
     val code=code.uppercase(Locale.ROOT)
 }
@@ -57,6 +57,7 @@ internal interface AdminUiBridge {
     suspend fun callback(raw:String)
     suspend fun devices(generation:Long,after:String="",prefix:String=""):AdminDevicesPage
     suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument
+    suspend fun publication(generation:Long,reference:AdminPublicationRef):AdminPublicationInfo = throw AdminUiFailure("UNAVAILABLE")
     suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun comparison(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.ComparisonCommand):AdminComparisonModel =
@@ -130,13 +131,15 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         require(raw.length in 1..8192)
         rpc("admin-callback",raw)
     }
-    private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String=""):ByteArray {
+    private suspend fun read(generation:Long,action:AdminReadAction,target:String,prefix:String="",publication:AdminPublicationRef?=null):ByteArray {
         require(generation>=0 && (target.isEmpty() && action==AdminReadAction.DEVICES || AdminWire.id.matches(target)))
+        require(if(action==AdminReadAction.PUBLICATION)publication?.device==target else publication==null)
         val id=UUID.randomUUID().toString().replace("-","")
         require(prefix.isEmpty() || action==AdminReadAction.DEVICES && AdminWire.id.matches(prefix))
         val extras=Bundle().apply {
             putLong("generation",generation);putString("action",action.wire);putString("target",target)
             if(prefix.isNotEmpty())putString("prefix",prefix)
+            publication?.let {putLong("publicationRevision",it.revision);putString("publicationHash",it.hash)}
         }
         val resultExtras=Bundle().apply {putLong("generation",generation)}
         if(!rpc("admin-read-start",id,extras).getBoolean("admitted")) {
@@ -155,7 +158,7 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                 when(meta.getValue("state").jsonPrimitive.content) {
                     "pending"->delay(1000)
                     "done"->return (reply.getByteArray("body")?:throw AdminUiFailure("INVALID_REPLY")).also {
-                        require(it.size in 1..AdminWire.MAX_BODY)
+                        require(it.size in 1..(if(action==AdminReadAction.PUBLICATION)1024 else AdminWire.MAX_BODY))
                     }
                     "failed"->throw AdminUiFailure(meta["reason"]?.jsonPrimitive?.content?:"UNAVAILABLE")
                     "gone"->{
@@ -174,8 +177,12 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         AdminWire.page(read(generation,AdminReadAction.DEVICES,after,prefix),after,prefix)
     }
     override suspend fun document(generation:Long,action:AdminReadAction,target:String)=withContext(Dispatchers.IO) {
-        require(action!=AdminReadAction.DEVICES)
+        require(action in setOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME))
         AdminWire.document(read(generation,action,target),action,target)
+    }
+    override suspend fun publication(generation:Long,reference:AdminPublicationRef)=withContext(Dispatchers.IO) {
+        val raw=read(generation,AdminReadAction.PUBLICATION,reference.device,publication=reference)
+        try {AdminPublicationWire.decode(raw,reference)} finally {raw.fill(0)}
     }
     override suspend fun editor(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.Command):AdminEditorModel=withContext(Dispatchers.IO) {
         require(generation>=0 && command.pages.size<=64 && command.pages.all {it.length<=8192} &&
@@ -290,7 +297,7 @@ internal object AdminWire {
         return AdminDevicesPage(devices.toList(),next,number(value.getValue("observedAtMs")))
     }
     fun document(raw:ByteArray,action:AdminReadAction,target:String):AdminDocument {
-        require(action!=AdminReadAction.DEVICES && id.matches(target))
+        require(action in setOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME) && id.matches(target))
         val text=text(raw)
         val root=JSONObject(text)
         require(root.get("device") is String && root.getString("device")==target)
@@ -308,6 +315,14 @@ internal object AdminWire {
             chunks+=text.substring(at,end);at=end
         }
         require(chunks.size<=512)
-        return AdminDocument(chunks.toList(),summary)
+        val publication=if(action==AdminReadAction.CONFIGURATION && root.has("revision") && root.has("hash")) {
+            val number=root.get("revision");require(number is Int || number is Long)
+            val revision=(number as Number).toLong();require(revision in 0..9_007_199_254_740_991L)
+            if(revision==0L)null else {
+                require(root.get("hash") is String)
+                AdminPublicationRef(target,revision,root.getString("hash"))
+            }
+        } else null
+        return AdminDocument(chunks.toList(),summary,publication)
     }
 }

@@ -7,6 +7,43 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_publication_provenance_gate_requires_exact_source_outcomes_and_rejects_missing_or_foreign_roots(self):
+        root = Path(__file__).resolve().parent.parent
+        source = root / 'tools/check_test_evidence.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        name = 'ADMIN_PUBLICATION_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        guard, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        required = ast.literal_eval(declaration.value)
+        self.assertEqual({'identity', 'emulator'}, set(required))
+        gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
+        for mode, count, folder in [('identity', 6, 'core/identity/src/test/kotlin/io/syn443/identity'),
+                                    ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android')]:
+            cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
+            for owner, method in cases:
+                path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
+                self.assertEqual(1, re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8')).count(method))
+            def check(identities):
+                exec(gate, {'mode': mode, 'identities': identities})
+            check(cases)
+            for missing in cases:
+                with self.assertRaises(AssertionError):
+                    check(cases - {missing})
+                with self.assertRaises(AssertionError):
+                    check(cases - {missing} | {('foreign.' + missing[0], missing[1])})
+            with self.assertRaises(AssertionError):
+                check(set())
+        for classname, folder, mode in [
+            ('AdminPublicationTest', 'core/identity/src/test/kotlin/io/syn443/identity', 'identity'),
+            ('AdminPublicationUiTest', 'app/src/androidTest/kotlin/io/syn443/android', 'emulator'),
+        ]:
+            methods = set(re.findall(r'@Test\s+fun\s+(\w+)', (root / folder / (classname + '.kt')).read_text(encoding='utf-8')))
+            self.assertEqual(methods, {method for owner, method in required[mode] if owner.endswith('.' + classname)})
+        self.assertIn('io.syn443.identity.AdminPublicationFacts', IDENTITY_CLASSES)
+        self.assertIn('"io.syn443.identity.AdminPublicationFacts"', (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8'))
+
     def test_assigned_route_bridge_requires_every_named_emulator_outcome(self):
         root = Path(__file__).resolve().parent.parent
         source = root / 'tools/check_test_evidence.py'

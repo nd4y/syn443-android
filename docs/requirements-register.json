@@ -2146,7 +2146,13 @@
       "id": "EDIT-08",
       "text": "Успешная публикация создаёт неизменяемую серверную ревизию с автором, устройством-инициатором, временем, diff и комментарием. Подпись выполняется сервером, приватный ключ публикации не находится в телефоне. Это полноценный двусторонний provisioning: server to device и административный draft/patch from device to server.",
       "status": "planned",
-      "evidence": []
+      "evidence": [
+        "docs/mobile-publication-provenance.md",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminPublicationTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt"
+      ],
+      "implementationScope": "Source-pending native selected-review action reads only existing immutable author/time through exact scoped history with includePublication true. Decoder, actual synthetic authenticated controller and foreground tests are mandatory hosted outcomes; no execution or live acceptance is claimed.",
+      "remainingScope": "Initiating-device and comment metadata and server contracts, complete history navigation and exact authorized live/physical readback remain open. Desired, issued, last activation and current connection facts stay separate."
     },
     {
       "id": "EDIT-09",
@@ -2259,6 +2265,7 @@
         "docs/mobile-admin-native-ui.md",
         "docs/mobile-admin-controller.md",
         "docs/mobile-admin-control-api.md",
+        "docs/mobile-publication-provenance.md",
         "docs/mobile-layered-editor-contract.md",
         "docs/native-layered-editor.md"
       ],

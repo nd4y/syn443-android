@@ -137,6 +137,13 @@ outcomes are prior evidence, not acceptance of this source or real admin SSO.
 
 Historical source-stage counts below are retained for their original scopes.
 
+[Native publication provenance](mobile-publication-provenance.md) source adds
+six mandatory identity outcomes and seven mandatory Android outcomes for the
+explicit exact-history metadata request, authenticated DPoP controller read,
+closed projection, wrong recipient/time/shape rejection and foreground/session
+cancellation. The new facts class retains the 90% class gate. These additive
+named gates do not change historical floors or establish live/physical acceptance.
+
 [Native comparison and local rebase](native-layered-editor.md) v89 source adds
 14 required identity JVM outcomes and21 Android outcomes. The pending floors
 are200 identity and398 unique passing actual outcomes on each API29/35/37
