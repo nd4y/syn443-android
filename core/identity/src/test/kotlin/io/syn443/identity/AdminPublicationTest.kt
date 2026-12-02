@@ -110,7 +110,7 @@ class AdminPublicationTest {
         }.reason)
         assertTrue(stale.f.calls.isEmpty())
         val challenge=Fixture();val challenged=challenge.f.login()
-        challenge.f.handler={challenge.f.reply("""{"error":"catalog_reauthentication_required"}""",403)}
+        challenge.f.handler={challenge.f.reply("""{"code":"catalog_reauthentication_required"}""",403)}
         assertEquals(AdminFailure.REAUTHENTICATE,assertThrows(AdminException::class.java) {
             challenge.f.client.layerAction(challenge.request(),challenged,IdentityScope())
         }.reason)
