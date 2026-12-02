@@ -44,6 +44,7 @@ def interruption(reporter_line, completed, total, active):
 
 
 VPN_LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
+RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
 VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recovering', 'Degraded',
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
 VPN_REASONS = {'network_unavailable', 'network_changed', 'network_capabilities_changed', 'captive_portal',
@@ -98,6 +99,16 @@ def vpn_lifecycle_snapshot(stack_head):
             wifi, fixture[1] if fixture is not None else None)
 
 
+def resource_ui_checkpoint(stack_line):
+    match = re.fullmatch(
+        r'\s*Suppressed: java\.lang\.AssertionError: SYN443_RESOURCE_UI_V1 '
+        r'button=(absent|enabled|disabled|multiple|unavailable) '
+        r'result=(absent|present|multiple|unavailable) error=(absent|present|unavailable) '
+        r'lifecycle=(DESTROYED|INITIALIZED|CREATED|STARTED|RESUMED|UNKNOWN)', stack_line,
+    )
+    return match.groups() if match else None
+
+
 def parse_run(output, *, timed_out=False):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
@@ -107,6 +118,7 @@ def parse_run(output, *, timed_out=False):
     failure_categories = {}
     vpn_snapshots = {}
     large_text_checkpoints = {}
+    resource_ui_checkpoints = {}
     reading_stack = False
     total = None
     finished = False
@@ -165,17 +177,22 @@ def parse_run(output, *, timed_out=False):
             else:
                 raise ValueError('Unpaired instrumentation outcome')
             fields.clear()
-        elif reading_stack and active not in source_lines:
-            classname, test = active
-            simple_class = classname.rsplit('.', 1)[-1]
-            # Kotlin may put the assertion in a generated lambda frame. Only match the
-            # current public test, its own filename and a bounded source line number.
-            owner = re.escape(classname)
-            method = re.escape(test)
-            callable_name = rf"(?:\.{method}(?:\x24lambda[-\x24][0-9]+)*|\x24{method}(?:\x24[0-9]+)+\.invoke)"
-            frame = re.fullmatch(rf"\s*at {owner}{callable_name}\({re.escape(simple_class)}\.kt:([1-9][0-9]{{0,3}})\)\s*", line)
-            if frame:
-                source_lines[active] = int(frame[1])
+        elif reading_stack:
+            if active == RESOURCE_UI_IDENTITY and failure_categories.get(active) == 'compose_timeout':
+                checkpoint = resource_ui_checkpoint(line)
+                if checkpoint is not None:
+                    resource_ui_checkpoints[active] = checkpoint if active not in resource_ui_checkpoints else None
+            if active not in source_lines:
+                classname, test = active
+                simple_class = classname.rsplit('.', 1)[-1]
+                # Kotlin may put the assertion in a generated lambda frame. Only match the
+                # current public test, its own filename and a bounded source line number.
+                owner = re.escape(classname)
+                method = re.escape(test)
+                callable_name = rf"(?:\.{method}(?:\x24lambda[-\x24][0-9]+)*|\x24{method}(?:\x24[0-9]+)+\.invoke)"
+                frame = re.fullmatch(rf"\s*at {owner}{callable_name}\({re.escape(simple_class)}\.kt:([1-9][0-9]{{0,3}})\)\s*", line)
+                if frame:
+                    source_lines[active] = int(frame[1])
     if timed_out:
         raise interruption(None, len(cases), total, active)
     if not finished or not cases:
@@ -191,6 +208,9 @@ def parse_run(output, *, timed_out=False):
                 print(f'Test failure category: {failure_categories[classname, method]}')
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if resource_ui_checkpoints.get((classname, method)) is not None:
+                button, result, error, lifecycle = resource_ui_checkpoints[classname, method]
+                print(f'Resource UI checkpoint: button={button}, result={result}, error={error}, lifecycle={lifecycle}')
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')

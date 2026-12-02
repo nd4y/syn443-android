@@ -13,6 +13,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -25,8 +27,44 @@ class PrototypeTest {
         compose.onNodeWithTag("resource-status").assertDoesNotExist()
         compose.onNodeWithTag("vpn-details").performScrollTo().performClick()
         compose.onNodeWithTag("resource-refresh").performScrollTo().performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }
+        try {
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }
+        } catch (failure: ComposeTimeoutException) {
+            failure.addSuppressed(AssertionError(resourceTimeoutCheckpoint()))
+            throw failure
+        }
         compose.onNodeWithTag("resource-status").assertTextContains("без фонового сбора", substring = true)
+    }
+
+    private fun resourceTimeoutCheckpoint(): String {
+        val lifecycle = runCatching { compose.activityRule.scenario.state.name }.getOrDefault("UNKNOWN")
+        val state = lifecycle.takeIf { it in setOf("DESTROYED", "INITIALIZED", "CREATED", "STARTED", "RESUMED") } ?: "UNKNOWN"
+        val fields = runCatching {
+            val roots = compose.onAllNodes(isRoot(), useUnmergedTree = true)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
+            require(roots.size in 1..8)
+            val pending = ArrayDeque<Pair<SemanticsNode, Int>>()
+            roots.forEach { pending.addLast(it to 0) }
+            val visited = mutableSetOf<Int>()
+            var buttons = 0; var disabled = false; var results = 0; var rejected = false
+            while (pending.isNotEmpty()) {
+                val (node, depth) = pending.removeFirst()
+                require(depth <= 32 && visited.size < 512 && visited.add(node.id))
+                val config = node.config
+                val tag = if (config.contains(SemanticsProperties.TestTag)) config[SemanticsProperties.TestTag] else ""
+                if (tag == "resource-refresh") { buttons++; disabled = config.contains(SemanticsProperties.Disabled) }
+                if (tag == "resource-status") results++
+                if (config.contains(SemanticsProperties.Text)) {
+                    rejected = rejected || config[SemanticsProperties.Text].any { it.text == "Не удалось получить показатели ресурсов" }
+                }
+                node.children.forEach { pending.addLast(it to depth + 1) }
+                require(pending.size <= 512)
+            }
+            val button = when { buttons == 0 -> "absent"; buttons > 1 -> "multiple"; disabled -> "disabled"; else -> "enabled" }
+            val result = when (results) { 0 -> "absent"; 1 -> "present"; else -> "multiple" }
+            "button=$button result=$result error=${if (rejected) "present" else "absent"}"
+        }.getOrDefault("button=unavailable result=unavailable error=unavailable")
+        return "SYN443_RESOURCE_UI_V1 $fields lifecycle=$state"
     }
 
     @Test fun launchWindowUsesTheSameDarkSurfaceInBothSystemModes() {

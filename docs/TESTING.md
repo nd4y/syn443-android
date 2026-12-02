@@ -6,6 +6,16 @@ root. The existing source-bound gate rejects every missing or foreign-class
 outcome, with all previous floors and roots retained. Only hosted builds execute
 the Kotlin and Android tests; the change does not add probe or device scenarios.
 
+The adaptive fair-round priority change adds the mandatory Android outcome
+`ManagedAdaptiveRoutesFairnessTest.signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts`
+on API29/35/37. It uses the existing signed assignment fixture, two assigned groups,
+synthetic native acknowledgements and the unchanged shared start ledger. It checks
+mandatory-before-optional ordering, retained pending ownership, spacing, exact
+charged-start accounting and the subsequent optional opportunity. Existing sparse,
+cooldown, hourly-budget and in-group reserve assertions remain unchanged. The named
+gate is additive to the existing535 floor and rejects a missing or foreign-class
+outcome. Local Python/source checks do not execute Android or establish a TUN.
+
 The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
 mandatory named emulator outcomes for the signed current-assignment, foreground,
 single-start and request-specific native owner seam. These source tests and the

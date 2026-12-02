@@ -12,6 +12,7 @@ import re
 from build_manifest import APKS, apk_record
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
+    RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
     deadline_failure, parse_run, verify_apks,
     main,
 )
@@ -30,6 +31,84 @@ END = 'INSTRUMENTATION_CODE: -1\n'
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def test_resource_checkpoint_keeps_original_timeout_and_prints_only_closed_owned_fields(self):
+        for fields in (
+            'button=disabled result=absent error=absent lifecycle=RESUMED',
+            'button=enabled result=absent error=present lifecycle=STARTED',
+            'button=absent result=absent error=absent lifecycle=CREATED',
+            'button=multiple result=multiple error=absent lifecycle=DESTROYED',
+            'button=unavailable result=unavailable error=unavailable lifecycle=UNKNOWN',
+        ):
+            classname, method = RESOURCE_UI_IDENTITY
+            pending = SECOND.replace('io.syn443.android.ExampleTest', classname).replace('secondCase', method)
+            failure = event('secondCase', 2, -2).replace('io.syn443.android.ExampleTest', classname).replace('secondCase', method)
+            stack = ('INSTRUMENTATION_STATUS: stack=androidx.compose.ui.test.ComposeTimeoutException: private timeout\n'
+                     f'    at {classname}.{method}(PrototypeTest.kt:30)\n'
+                     f'    Suppressed: java.lang.AssertionError: SYN443_RESOURCE_UI_V1 {fields}\n'
+                     '        at private.owner.secret(Private.kt:99)\n')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                suite = parse_run(START + PASS + pending + stack + failure + END)
+            self.assertEqual('failure', suite[1][0].tag)
+            self.assertEqual('AndroidJUnitRunner status -2', suite[1][0].get('message'))
+            self.assertEqual(output.getvalue().splitlines(), [
+                f'failure: {classname}.{method}', 'Test failure category: compose_timeout', 'Test source line: 30',
+                'Resource UI checkpoint: ' + fields.replace(' ', ', '),
+            ])
+
+    def test_resource_checkpoint_rejects_foreign_raw_duplicate_and_success_markers(self):
+        marker = ('    Suppressed: java.lang.AssertionError: SYN443_RESOURCE_UI_V1 '
+                  'button=enabled result=absent error=present lifecycle=RESUMED')
+        for invalid in (marker + ' private', marker.replace('enabled', 'secret'), marker.replace('RESUMED', 'private'),
+                        marker.replace('absent', '17'), marker.replace('AssertionError', 'RuntimeException'),
+                        marker.replace('Suppressed: ', ''), marker + '\nprivate'):
+            self.assertIsNone(resource_ui_checkpoint(invalid))
+        for owner, method, markers, outcome in (
+            ('io.syn443.android.ExampleTest', RESOURCE_UI_IDENTITY[1], marker, -2),
+            (RESOURCE_UI_IDENTITY[0], 'secondCase', marker, -2),
+            (*RESOURCE_UI_IDENTITY, marker + '\n' + marker, -2),
+            (*RESOURCE_UI_IDENTITY, marker, 0),
+        ):
+            pending = SECOND.replace('io.syn443.android.ExampleTest', owner).replace('secondCase', method)
+            finish = event('secondCase', 2, outcome).replace('io.syn443.android.ExampleTest', owner).replace('secondCase', method)
+            stack = 'INSTRUMENTATION_STATUS: stack=androidx.compose.ui.test.ComposeTimeoutException: private\n' + markers + '\n'
+            output = io.StringIO()
+            with redirect_stdout(output):
+                suite = parse_run(START + PASS + pending + stack + finish + END)
+            self.assertNotIn('Resource UI checkpoint:', output.getvalue())
+            self.assertNotIn('private', output.getvalue())
+            self.assertEqual(bool(outcome), bool(list(suite[1])))
+        pending = SECOND.replace('io.syn443.android.ExampleTest', RESOURCE_UI_IDENTITY[0]).replace('secondCase', RESOURCE_UI_IDENTITY[1])
+        failure = event('secondCase', 2, -2).replace('io.syn443.android.ExampleTest', RESOURCE_UI_IDENTITY[0]).replace('secondCase', RESOURCE_UI_IDENTITY[1])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            parse_run(START + PASS + pending + 'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: private\n' + marker + '\n' + failure + END)
+        self.assertNotIn('Resource UI checkpoint:', output.getvalue())
+
+    def test_resource_fixture_keeps_one_request_and_ten_second_assertion_before_failure_only_observation(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'app/src/androidTest/kotlin/io/syn443/android/PrototypeTest.kt').read_text(encoding='utf-8')
+        body = source.split('    @Test fun resourceSnapshotIsExplicitAndVisible() {', 1)[1].split('    private fun resourceTimeoutCheckpoint()', 1)[0]
+        self.assertEqual(1, body.count('onNodeWithTag("vpn-details").performScrollTo().performClick()'))
+        self.assertEqual(1, body.count('onNodeWithTag("resource-refresh").performScrollTo().performClick()'))
+        original = 'compose.waitUntil(10_000) { compose.onAllNodesWithTag("resource-status").fetchSemanticsNodes().isNotEmpty() }'
+        self.assertEqual(1, body.count(original))
+        self.assertIn('catch (failure: ComposeTimeoutException)', body)
+        self.assertEqual(1, body.count('failure.addSuppressed(AssertionError(resourceTimeoutCheckpoint()))'))
+        self.assertIn('throw failure', body)
+        self.assertIn('assertTextContains("без фонового сбора", substring = true)', body)
+        helper = source.split('    private fun resourceTimeoutCheckpoint()', 1)[1].split('    @Test', 1)[0]
+        for forbidden in ('contentResolver', 'performClick', 'waitUntil', 'waitForIdle', 'IdlingPolicies',
+                          'Thread.sleep', 'printToString', 'toString()', 'compose.activity.lifecycle'):
+            self.assertNotIn(forbidden, helper)
+        for bound in ('roots.size in 1..8', 'depth <= 32', 'visited.size < 512', 'pending.size <= 512'):
+            self.assertIn(bound, helper)
+        self.assertEqual(1, helper.count('fetchSemanticsNodes('))
+        self.assertIn('compose.activityRule.scenario.state.name', helper)
+        runner = (root / 'tools/run_packaged_instrumentation.py').read_text(encoding='utf-8')
+        self.assertIn("choices=(1200, 1500), default=1200", runner)
+        self.assertIn('subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)', runner)
+
     def test_kotlin_lambda_reports_only_the_current_source_line(self):
         for function in ("ExampleTest.secondCase$lambda$12", "ExampleTest.secondCase$lambda-12",
                          "ExampleTest$secondCase$2.invoke"):

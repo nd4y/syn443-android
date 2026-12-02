@@ -543,6 +543,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             },
             'ManagedAdaptiveRoutesFairnessTest': {
                 'sparseRecoveryFindsTheLastEligibleHopWithoutForceOrExtraNetworkProbes',
+                'signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts',
             },
         }
         for classname, selected in additional.items():
@@ -555,6 +556,24 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual(expected, set(required))
         self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=535\n')
         self.assertRegex(source, r'elif mode=="identity":\n(?:    [^\n]*\n)*?    minimum=249\n')
+
+    def test_adaptive_incumbent_priority_gate_rejects_missing_or_foreign_named_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        start = source.index('ADAPTIVE_SEARCH_REQUIRED = [')
+        end = source.index('\nCHECK_PLAN_REQUIRED =', start)
+        code = compile(source[start:end], '<adaptive-search-gate>', 'exec')
+        expected = ('io.syn443.android.ManagedAdaptiveRoutesFairnessTest',
+                    'signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts')
+        scope = {'mode': 'inventory', 'identities': set()}
+        exec(code, scope)
+        required = set(scope['ADAPTIVE_SEARCH_REQUIRED'])
+        self.assertIn(expected, required)
+        exec(code, {'mode': 'emulator', 'identities': required})
+        for absent in (required - {expected},
+                       required - {expected} | {('io.syn443.android.ForeignTest', expected[1])}):
+            with self.assertRaisesRegex(AssertionError, 'Missing exact bounded adaptive search'):
+                exec(code, {'mode': 'emulator', 'identities': absent})
 
     def test_check_plan_roots_are_source_bound_and_every_missing_or_foreign_outcome_fails(self):
         root = Path(__file__).resolve().parent.parent

@@ -87,6 +87,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val nativeEpoch:Long,val nativeScope:String,val leaseDeadlineElapsed:Long?,val explore:Boolean,
         val frontierCandidate:FrontierCandidate?,val manual:ManualCheck?,
         val isCurrent:()->Boolean,val handoff:(JSONObject,Long)->Boolean)
+    private data class GroupChoice(val routine:Boolean,val manual:ManualCheck?,val explore:Boolean,
+        val preferred:PlannedPath?,val incumbentRecheck:Boolean)
     private val groups=wire.graph.groupIDs().associateWith {Group()}
     private val order=groups.keys.sortedWith(compareBy<String>({wire.groupTags()[it]!=priorityTag},{it}))
     private var context:Context?=null
@@ -665,6 +667,19 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             handoff(AdaptiveHandoff.frame(command,latest),latest)
         }} finally {publishSearch()}
     }
+    /** One local choice for both fair-round ranking and the eventual candidate.
+     * This calculation cannot start work, advance a cursor or spend admission. */
+    private fun groupChoice(id:String,now:Long,unmetered:Boolean,allowExplore:Boolean):GroupChoice {
+        val group=groups.getValue(id)
+        val routine=group.current!=null && !group.recheckFailed && !group.urgentRecheck
+        val manual=manualCheck?.takeIf {routine && it.group==id}
+        val explore=manual==null && routine && now-group.measuredAt<=120_000 && !group.forceCheck && unmetered && allowExplore && now>=group.exploreAt
+        val recheck=group.current?.takeIf {group.forceCheck || !explore && !group.recheckFailed && (group.urgentRecheck || now-group.measuredAt>=maintenanceCadence)}
+        val comparison=group.improvementPath?.takeIf {!group.urgentRecheck && !group.forceCheck && now-group.measuredAt<=120_000}
+        val preferred=if(manual!=null)group.current else comparison ?: recheck
+        return GroupChoice(routine,manual,explore,preferred,manual==null && comparison==null && recheck!=null)
+    }
+
     private fun tickCurrent(now:Long,unmetered:Boolean,allowExplore:Boolean,isCurrent:()->Boolean,
         handoff:(JSONObject,Long)->Boolean) {
         val current= context ?: return
@@ -699,6 +714,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val unserved=due.filter {it !in cpuYields}
         val round=if(unserved.isNotEmpty())unserved else due.also {cpuYields.clear()}
         val groupID=round.firstOrNull {id->val g=groups.getValue(id);g.current==null || g.recheckFailed || g.urgentRecheck}
+            ?: round.firstOrNull {groupChoice(it,now,unmetered,allowExplore).incumbentRecheck}
             ?: round.first()
         val group=groups.getValue(groupID)
         markSearch(groupID,AdaptiveSearchState.SEARCH_INCOMPLETE)
@@ -706,12 +722,11 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         // a candidate. Only rotating on I/O can starve other due groups.
         groupCursor=(order.indexOf(groupID)+1)%order.size
         cpuYields.add(groupID)
-        val routine=group.current!=null && !group.recheckFailed && !group.urgentRecheck
-        val manual=manualCheck?.takeIf {routine && it.group==groupID}
-        val explore=manual==null && routine && now-group.measuredAt<=120_000 && !group.forceCheck && unmetered && allowExplore && now>=group.exploreAt
-        val recheck=group.current?.takeIf {group.forceCheck || !explore && !group.recheckFailed && (group.urgentRecheck || now-group.measuredAt>=maintenanceCadence)}
-        val retryImprovement=group.improvementPath?.takeIf {!group.urgentRecheck && !group.forceCheck}
-        val preferred=if(manual!=null)group.current else retryImprovement?.takeIf {now-group.measuredAt<=120_000} ?: recheck
+        val choice=groupChoice(groupID,now,unmetered,allowExplore)
+        val routine=choice.routine
+        val manual=choice.manual
+        val explore=choice.explore
+        val preferred=choice.preferred
         if(preferred==null && group.frontierCandidate==null) {
             if(group.frontier==null) {
                 group.beginFrontier(now)
