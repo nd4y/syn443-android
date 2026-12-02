@@ -520,6 +520,26 @@ class VpnLifecycleTest {
         assertTrue(status().optLong("networkEpoch") > epoch)
     }
 
+    @Test fun unreadableNativeHandshakeUnbindsAndRetiresBeforeReplacement() {
+        call("test-native-start", "identity-unavailable")
+        try {
+            call("connect")
+            await { status().optBoolean("testNativeIdentityUnavailable") }
+            assertEquals(0, tunnels.get())
+            // Newer Stop wins while the bound host has no native start token.
+            // /proc identity is unavailable, so verified-PID kill cannot finish
+            // retirement. Actual unbind must let the host's fallback exit run.
+            call("disconnect")
+            await { stoppedForFixture() }
+            assertEquals(0, tunnels.get())
+            call("test-native-start", "release")
+            connect()
+            assertTrue(status().getBoolean("desiredOn"))
+        } finally {
+            call("test-native-start", "release")
+        }
+    }
+
     @Test fun networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         val before = status()

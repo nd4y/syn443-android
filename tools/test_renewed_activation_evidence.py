@@ -47,7 +47,7 @@ class RenewedActivationEvidenceTest(unittest.TestCase):
     def test_existing_floors_and_both_hosted_modes_remain_mandatory(self):
         source = (self.root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
         self.assertIn('minimum=249', source)
-        self.assertIn('minimum=535', source)
+        self.assertIn('minimum=536', source)
         self.assertIn('if mode in ("identity", "emulator"):', source)
         self.assertIn('verify_renewed_activation(root, mode, identities)', source)
         self.assertIn("test_*.py", (self.root / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
