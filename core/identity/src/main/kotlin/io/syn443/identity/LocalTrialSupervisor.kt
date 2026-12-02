@@ -29,8 +29,9 @@ interface LocalTrialJournalPort {
 }
 
 /** No transport, configuration string or arbitrary command dispatch. A future
- * implementation must own cleanup, obey final dispatch guards and the native
- * deadline, and cancel restoration without reviving a stopped VPN. */
+ * implementation must own cleanup, invoke final dispatch guards on the owning
+ * worker outside engine/Binder locks, obey the native deadline, and cancel
+ * restoration without reviving a stopped VPN. */
 interface LocalTrialExecutor {
     interface Prepared {
         fun start(deadlineElapsed:Long,current:()->Boolean,completed:(Boolean)->Unit)
@@ -41,7 +42,8 @@ interface LocalTrialExecutor {
         /** Complete only once all untransferred ownership has actually exited. */
         fun cancel(completed:()->Unit)
     }
-    /** A synchronous exception is allowed only before any resource/effect;
+    /** Preparation must not retire the baseline or dispatch a replacement.
+     * A synchronous exception is allowed only before any resource/effect;
      * otherwise completion must return the owned Prepared, even after cancel. */
     fun prepare(plan:LocalTrialPlan,completed:(Prepared?)->Unit)
     /** Effect-free factory. Ownership is installed before start is scheduled. */
@@ -52,7 +54,8 @@ interface LocalTrialExecutor {
  * scope is created here. The injected FIFO serial worker owns all state/IO;
  * the future host must pump tick and enforce native timeout independently. */
 class LocalTrialSupervisor(private val serial:Executor,private val journal:LocalTrialJournalPort,
-    private val executor:LocalTrialExecutor,private val context:()->LocalTrialContext?) {
+    private val executor:LocalTrialExecutor,private val reservation:LocalTrialReservation,
+    private val context:()->LocalTrialContext?) {
     data class View(val phase:LocalTrialPhase?,val cause:LocalTrialEnd?,val restored:Boolean,val busy:Boolean) {
         override fun toString()="LocalTrialView(phase=$phase, cause=$cause, restored=$restored, busy=$busy)"
     }
@@ -60,7 +63,10 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
         val revoked=AtomicBoolean()
         val requested=AtomicReference<LocalTrialEnd?>()
         val invalidation=AtomicLong()
-        var preparing=false;var preparationSeen=false;var retiring=false;var restoring=false;var dispatched=false;var cancellingRestore=false
+        var preparing=false;var preparationSeen=false;var retiring=false;var restoring=false;var cancellingRestore=false
+        val dispatched=AtomicBoolean()
+        val restoreDispatched=AtomicBoolean()
+        var budget:LocalTrialReservation.Lease?=null
         var handle:LocalTrialExecutor.Prepared?=null
         @Volatile var restoreAuthority:LocalTrialBaselineAuthority?=null
         var restoreWork:LocalTrialExecutor.Restoration?=null
@@ -71,8 +77,9 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
         private set
     private fun publish(r:Run)=run {view=View(r.entry.phase,r.cause,r.entry.restored,true)}
     private fun snapshot()=runCatching {context()}.getOrNull()
-    private fun current(r:Run)=owner===r && !r.revoked.get() && snapshot()?.let(r.plan::current)==true
-    private fun canStart(r:Run)=owner===r && !r.revoked.get() && snapshot()?.let(r.plan::canStart)==true
+    private fun current(r:Run)=owner===r && !r.revoked.get() &&
+        runCatching {r.budget?.current()==true}.getOrDefault(false) && snapshot()?.let(r.plan::current)==true
+    private fun canStart(r:Run)=current(r) && snapshot()?.let(r.plan::canStart)==true
     private fun record(r:Run,phase:LocalTrialPhase,restored:Boolean=false):Boolean=try {
         r.entry=journal.update(r.entry,r.entry.copy(revision=Math.addExact(r.entry.revision,1),phase=phase,
             cause=r.cause,restored=restored));publish(r);true
@@ -83,6 +90,8 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
         val c=snapshot()?.takeIf(plan::canStart) ?:return@execute
         val r=Run(plan,LocalTrialEntry.from(plan));owner=r;publish(r)
         try {r.entry=journal.consume(r.entry,checkNotNull(c.assignment.time).window(c.boot,c.elapsed).lowerMs)}
+        catch(_:Exception) {r.cause=LocalTrialEnd.STORAGE_FAILED;finish(r,false);return@execute}
+        try {r.budget=reservation.reserve(plan,c)}
         catch(_:Exception) {r.cause=LocalTrialEnd.STORAGE_FAILED;finish(r,false);return@execute}
         if(!canStart(r) || !record(r,LocalTrialPhase.PREPARING)) {r.cause=r.cause?:LocalTrialEnd.AUTHORITY_LOST;finish(r,false);return@execute}
         r.preparing=true
@@ -100,10 +109,12 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
         if(!canStart(r) || !record(r,LocalTrialPhase.STARTING)) {
             r.cause=r.requested.get()?:r.cause?:LocalTrialEnd.AUTHORITY_LOST;drain(r);return
         }
-        r.dispatched=true
-        try {handle.start(r.plan.trialDeadlineElapsed,{canStart(r)}) {ready->serial.execute {
+        try {handle.start(r.plan.trialDeadlineElapsed,{
+            runCatching {checkNotNull(r.budget).candidate({canStart(r)},{current(r)})}
+                .getOrDefault(false).also {if(it)r.dispatched.set(true)}
+        }) {ready->serial.execute {
             if(owner!==r || r.handle!==handle || r.retiring || r.restoring || r.entry.phase!=LocalTrialPhase.STARTING)return@execute
-            if(!ready || !current(r)) {r.cause=r.requested.get()?:r.cause?:LocalTrialEnd.FAILED;drain(r)}
+            if(!ready || !r.dispatched.get() || !current(r)) {r.cause=r.requested.get()?:r.cause?:LocalTrialEnd.FAILED;drain(r)}
             else if(!record(r,LocalTrialPhase.TESTING))drain(r)
         }}} catch(_:Exception) {r.cause=LocalTrialEnd.FAILED;drain(r)}
     }
@@ -163,7 +174,7 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
     private fun restore(r:Run) {
         if(owner!==r)return
         r.cause=r.requested.get()?:r.cause
-        if(!r.dispatched || r.cause in NO_RESTORE || r.cause==LocalTrialEnd.STORAGE_FAILED) {finish(r,false);return}
+        if(!r.dispatched.get() || r.cause in NO_RESTORE || r.cause==LocalTrialEnd.STORAGE_FAILED) {finish(r,false);return}
         val authority=snapshot()?.let(r.plan::authorizeBaseline)
         if(authority==null) {r.cause=r.cause?:LocalTrialEnd.AUTHORITY_LOST;finish(r,false);return}
         r.restoreAuthority=authority
@@ -173,12 +184,15 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
         try {
             val work=executor.prepareRestoration(authority)
             r.restoreWork=work
-            work.start({owner===r && restoreFence>=0 && r.invalidation.get()==restoreFence &&
-                snapshot()?.let(authority::current)==true}) {restored->serial.execute {
+            work.start({runCatching {checkNotNull(r.budget).restoration {
+                owner===r && restoreFence>=0 && r.invalidation.get()==restoreFence &&
+                    snapshot()?.let(authority::current)==true
+            }}.getOrDefault(false).also {if(it)r.restoreDispatched.set(true)}}) {restored->serial.execute {
                 if(owner!==r || !r.restoring || r.cancellingRestore)return@execute
                 r.restoring=false
                 r.cause=r.requested.get()?:r.cause
-                val valid=restored && r.cause !in NO_RESTORE && r.invalidation.get()==restoreFence &&
+                val valid=restored && r.restoreDispatched.get() && r.cause !in NO_RESTORE && r.invalidation.get()==restoreFence &&
+                    runCatching {r.budget?.current()==true}.getOrDefault(false) &&
                     snapshot()?.let(authority::current)==true
                 authority.revoke()
                 if(!valid && r.cause !in NO_RESTORE)r.cause=LocalTrialEnd.RESTORE_FAILED
@@ -202,9 +216,11 @@ class LocalTrialSupervisor(private val serial:Executor,private val journal:Local
 
     private fun finish(r:Run,restored:Boolean) {
         if(owner!==r)return
+        val released = runCatching { r.budget?.release(); true }.getOrDefault(false)
         val requested = r.requested.get()
         r.cause = when {
             requested in NO_RESTORE -> requested
+            !released -> LocalTrialEnd.STORAGE_FAILED
             r.cause == LocalTrialEnd.RESTORE_FAILED || r.cause == LocalTrialEnd.STORAGE_FAILED -> r.cause
             else -> requested ?: r.cause ?: LocalTrialEnd.FAILED
         }

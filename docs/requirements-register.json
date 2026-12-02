@@ -2044,10 +2044,12 @@
       "status": "partial",
       "evidence": [
         "docs/support-status-foreground.md",
-        "docs/implementation-status.md#managed-support-status"
+        "docs/implementation-status.md#managed-support-status",
+        "docs/assigned-route-permit-verifier.md",
+        "docs/assigned-route-private-bridge.md"
       ],
-      "implementationScope": "Closed signed status permit, device and session-bound transport, a foreground-only preview, and explicit one-shot submission. Reviewed source passed the three hosted emulator APIs.",
-      "remainingScope": "Full enrollment-to-operator acceptance on a physical device and the independently authorized assigned check, archive request and reconnect workflows."
+      "implementationScope": "The signed status workflow has a foreground preview and explicit one-shot submission. Its packaged enrollment tests passed on all three hosted emulator APIs. The assigned route adds a portable signed permit and a private bridge bound to the current assignment, foreground screen and native owner. Its combined CI is pending.",
+      "remainingScope": "Physical device and pilot acceptance of managed support remain open. Assigned checks need explicit foreground consent, delivery and submission, duplicate handling, minimized result audit and end-to-end verification. Remote archive and reconnect retain separate acceptance."
     },
     {
       "id": "UI-01",
@@ -2104,10 +2106,12 @@
         "docs/local-trial-components.md",
         "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialAdmissionTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialSupervisorTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialReservationStoreTest.kt",
+        "docs/local-trial-reservation.md"
       ],
       "remainingScope": "Local save, private server draft, server validation/preview and confirmed publication are separate actions. Activation of a temporary trial policy only on the administrator phone remains open. No local-test API, permission issuance, journal, native execution, management-path proof or restoration is implemented by this verifier. Actual local experiments and AC31 remain open.",
-      "implementationScope": "Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required. Standalone admission, separate spent-ID journal and injected serial supervisor are source-pending component work only. Six admission, seven supervisor and five AndroidKeyStore journal roots plus ninety-percent JVM class coverage are mandatory in GitHub Actions; no production runner or caller is installed."
+      "implementationScope": "Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required. Standalone admission, separate spent-ID journal and injected serial supervisor are source-pending component work only. Six admission, ten supervisor, five AndroidKeyStore journal and six actual StateStore reservation roots plus ninety-percent JVM class coverage are mandatory in GitHub Actions. The isolated optional reservation namespace distinguishes metadata holds from exactly-once admitted dispatch charges; checkpoint drift denies new trial work and unused release preserves charged history. Global exclusion by ordinary recovery and actual native integration remain open; no production runner or caller is installed."
     },
     {
       "id": "EDIT-04",
@@ -2187,9 +2191,11 @@
         "docs/local-trial-components.md",
         "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialAdmissionTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialSupervisorTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialReservationStoreTest.kt",
+        "docs/local-trial-reservation.md"
       ],
-      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only. Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required. Standalone admission, separate spent-ID journal and injected serial supervisor are source-pending component work only. Six admission, seven supervisor and five AndroidKeyStore journal roots plus ninety-percent JVM class coverage are mandatory in GitHub Actions; no production runner or caller is installed.",
+      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only. Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required. Standalone admission, separate spent-ID journal and injected serial supervisor are source-pending component work only. Six admission, ten supervisor, five AndroidKeyStore journal and six actual StateStore reservation roots plus ninety-percent JVM class coverage are mandatory in GitHub Actions. The isolated optional reservation namespace distinguishes metadata holds from exactly-once admitted dispatch charges; checkpoint drift denies new trial work and unused release preserves charged history. Global exclusion by ordinary recovery and actual native integration remain open; no production runner or caller is installed.",
       "remainingScope": "Local experiment authorization, path verification through the proposed configuration and end-to-end AC31 acceptance remain open. The source regression cases require GitHub Actions evidence. No local-test API, permission issuance, journal, native execution, management-path proof or restoration is implemented by this verifier. Actual local experiments and AC31 remain open."
     },
     {
@@ -3343,9 +3349,11 @@
         "docs/local-trial-components.md",
         "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialAdmissionTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/LocalTrialSupervisorTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialReservationStoreTest.kt",
+        "docs/local-trial-reservation.md"
       ],
-      "implementationScope": "Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required. Standalone admission, separate spent-ID journal and injected serial supervisor are source-pending component work only. Six admission, seven supervisor and five AndroidKeyStore journal roots plus ninety-percent JVM class coverage are mandatory in GitHub Actions; no production runner or caller is installed.",
+      "implementationScope": "Source-pending verification-only mirror pins exact CP trial bytes and fixed cutoffs. Six JVM roots and one required real Go-produced JWS root check purpose/signature/current binding/time/candidate conformance with≥90% line coverage for three new classes; exact GitHub Actions execution remains required. Standalone admission, separate spent-ID journal and injected serial supervisor are source-pending component work only. Six admission, ten supervisor, five AndroidKeyStore journal and six actual StateStore reservation roots plus ninety-percent JVM class coverage are mandatory in GitHub Actions. The isolated optional reservation namespace distinguishes metadata holds from exactly-once admitted dispatch charges; checkpoint drift denies new trial work and unused release preserves charged history. Global exclusion by ordinary recovery and actual native integration remain open; no production runner or caller is installed.",
       "remainingScope": "No local-test API, permission issuance, journal, native execution, management-path proof or restoration is implemented by this verifier. Actual local experiments and AC31 remain open."
     },
     {

@@ -5,6 +5,7 @@ from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import json
 import re
 
@@ -12,6 +13,7 @@ from build_manifest import APKS, apk_record
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     deadline_failure, parse_run, verify_apks,
+    main,
 )
 
 
@@ -74,6 +76,57 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 self.assertNotIn('private-', log.getvalue())
                 snapshots = [l for l in log.getvalue().splitlines() if 'VPN lifecycle snapshot:' in l]
                 self.assertEqual([] if expected is None else [f'VPN lifecycle snapshot: {expected}, wifi=false'], snapshots)
+
+    def test_vpn_fixture_stage_is_closed_and_owned_by_lifecycle_deadline(self):
+        for classname, prefix, stage, expected in (
+            ('VpnLifecycleTest', 'VPN lifecycle deadline exceeded', 'unavailable_before_test', 'unavailable_before_test'),
+            ('VpnLifecycleTest', 'VPN lifecycle deadline exceeded', 'unavailable_after_enable', 'unavailable_after_enable'),
+            ('VpnLifecycleTest', 'VPN lifecycle deadline exceeded', 'association_unavailable', 'association_unavailable'),
+            ('VpnLifecycleTest', 'VPN lifecycle deadline exceeded', 'private-synthetic-stage', None),
+            ('VpnLifecycleTest', 'VPN lifecycle deadline exceeded', 'unavailable_before_test, private', None),
+            ('VpnLifecycleTest', 'private synthetic message', 'unavailable_before_test', None),
+            ('ExampleTest', 'VPN lifecycle deadline exceeded', 'unavailable_before_test', None),
+        ):
+            with self.subTest(classname=classname, prefix=prefix, stage=stage):
+                pending = SECOND.replace('ExampleTest', classname)
+                failure = event('secondCase', 2, -2).replace('ExampleTest', classname)
+                stack = (f'INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: {prefix}: '
+                         'phase=NoNetwork, reason=network_unavailable, wifi=false, desiredOn=private-state'
+                         f', fixtureWifi={stage}\n')
+                log = io.StringIO()
+                with redirect_stdout(log):
+                    parse_run(START + PASS + pending + stack + failure + END)
+                rows = [line for line in log.getvalue().splitlines() if line.startswith('VPN fixture Wi-Fi:')]
+                self.assertEqual([] if expected is None else [f'VPN fixture Wi-Fi: {expected}'], rows)
+                self.assertNotIn('private', log.getvalue())
+
+    def test_saved_wifi_selection_opt_in_is_after_all_disposable_runner_guards(self):
+        environment = {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci',
+                       'GITHUB_RUN_ID': '12', 'GITHUB_RUN_ATTEMPT': '1'}
+        cases = [({}, b'emulator-5554\n', b'syn443-ci\nOK\n', True),
+                 ({'GITHUB_ACTIONS': 'false'}, b'emulator-5554\n', b'syn443-ci\nOK\n', False),
+                 ({'SYN443_CI_AVD': 'unrelated'}, b'emulator-5554\n', b'syn443-ci\nOK\n', False),
+                 ({}, b'physical-synthetic\n', b'syn443-ci\nOK\n', False),
+                 ({}, b'emulator-5554\n', b'unrelated\nOK\n', False)]
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / 'build-manifest.json').write_text('{}')
+            for override, serial, avd, admitted in cases:
+                with self.subTest(admitted=admitted, override=override, serial=serial, avd=avd), \
+                        mock.patch.dict('os.environ', dict(environment, RUNNER_TEMP=temp, **override), clear=True), \
+                        mock.patch('sys.argv', ['run_packaged_instrumentation.py', 'run']), \
+                        mock.patch('run_packaged_instrumentation.verify_apks'), \
+                        mock.patch('run_packaged_instrumentation.subprocess.check_output',
+                                   side_effect=['a' * 40, serial, avd]), \
+                        mock.patch('run_packaged_instrumentation.subprocess.run',
+                                   side_effect=RuntimeError('synthetic dispatch captured')) as dispatch:
+                    with self.assertRaises(RuntimeError if admitted else ValueError):
+                        main()
+                    if admitted:
+                        command = dispatch.call_args.args[0]
+                        index = command.index('syn443CiFixtureWifi')
+                        self.assertEqual(command[index - 1:index + 2], ['-e', 'syn443CiFixtureWifi', 'api29-open'])
+                    else:
+                        dispatch.assert_not_called()
 
     def test_failure_categories_never_disclose_names_or_messages(self):
         for exception, expected in [

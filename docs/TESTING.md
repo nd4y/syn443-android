@@ -1,8 +1,10 @@
 # Testing and release gates
 
 The [standalone local-trial component contract](local-trial-components.md) adds
-six exact admission JVM roots, seven serial supervisor roots and five actual
-AndroidKeyStore journal roots to the existing identity/emulator gates. These are
+six exact admission JVM roots, ten serial supervisor roots, five actual
+AndroidKeyStore journal roots and six actual StateStore reservation roots to the
+existing identity/emulator gates. The [reservation contract](local-trial-reservation.md)
+requires separate metadata holds and exactly-once dispatch charges. These are
 synthetic component tests; no installed runner or local experiment is implied.
 
 The [local-trial mirror](local-trial-contract.md) adds six pure JVM conformance
@@ -11,6 +13,12 @@ hosted producer lane. Exact CP schema/vector bytes, both trusted time bounds
 and all current bindings are checked; three new policy classes require at
 least90% line coverage. No ordinary floor/gate is reduced and no VPN execution
 or Android UI acceptance is established by these source-only checks.
+
+The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
+mandatory named emulator outcomes for the signed current-assignment, foreground,
+single-start and request-specific native owner seam. These source tests and the
+ready-only adapter have not been executed locally; exact-head Actions is required.
+No production command, UI consent or remote diagnostic result is admitted here.
 
 The independent [installed-root transition gate](bootstrap-trust.md#hosted-installed-apk-transition-gate)
 adds one exact hosted API35 outcome in the existing installer AVD, using actual

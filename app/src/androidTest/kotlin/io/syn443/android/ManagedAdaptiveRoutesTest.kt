@@ -516,6 +516,31 @@ class ManagedAdaptiveRoutesTest {
         return initial
     }
 
+    @Test fun emptyReservePageKeepsIncumbentFreshAndResumesFromItsCursor() {
+        val config = JSONObject(config(choices = 66))
+        val wire = config.getJSONObject("adaptive_routes")
+        val graph = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("graphB64")), Charsets.UTF_8))
+        val hops = graph.getJSONArray("hops")
+        for (index in 1..64) {
+            hops.getJSONObject(index).put("entryModes", JSONArray().put(NetworkMode.CELLULAR.name))
+        }
+        wire.put("graphB64", b64(canonical(graph)))
+        Harness(config.toString()).use { h ->
+            val initial = prepareHealthy(h)
+            assertEquals("hop-00", initial.getJSONArray("hops").getString(0))
+            assertNull(h.tick(301_000)) // One optional page, no eligible reserve.
+            for (now in 301_001L..541_001L step 60_000L) {
+                val check = checkNotNull(h.tick(now)) { "Incumbent check due at $now" }
+                assertEquals("hop-00", check.getJSONArray("hops").getString(0))
+                h.selected(check, now)
+                assertTrue(h.view().getBoolean("requiredReady"))
+            }
+            assertNull(h.tick(601_000))
+            val reserve = checkNotNull(h.tick(601_001))
+            assertEquals("hop-65", reserve.getJSONArray("hops").getString(0))
+        }
+    }
+
     @Test fun nativeHomeAdmissionNeedsTheExactLiveDeadlineAcrossRenewalAndExpiry() {
         Harness(config(choices = 1), NetworkMode.HOME_WIFI).use { h ->
             h.controller.homeProofUntil = 5_000

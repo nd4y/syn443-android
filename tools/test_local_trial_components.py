@@ -60,7 +60,7 @@ class LocalTrialComponentsTest(unittest.TestCase):
         self.assertIn('minimum=524', source)
         self.assertIn('verify_local_trial_components(root, mode, identities)', source)
         self.assertIn("test_*.py", (root / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
-        self.assertEqual(19, sum(map(len, ROOTS.values())))
+        self.assertEqual(28, sum(map(len, ROOTS.values())))
 
     def test_scope_has_no_ordinary_path_or_ui_caller_and_rejects_new_installation(self):
         root = Path(__file__).resolve().parent.parent
@@ -69,10 +69,25 @@ class LocalTrialComponentsTest(unittest.TestCase):
             fake = Path(temp)
             path = fake / 'app/src/main/kotlin/Unsafe.kt'
             path.parent.mkdir(parents=True)
-            for name in ('LocalTrialAdmission', 'LocalTrialPlan', 'LocalTrialSupervisor', 'LocalTrialJournal'):
+            for name in ('LocalTrialAdmission', 'LocalTrialPlan', 'LocalTrialSupervisor', 'LocalTrialJournal',
+                         'LocalTrialReservation', 'LocalTrialReservationStore'):
                 path.write_text('val accidental = ' + name, encoding='utf-8')
                 with self.assertRaises(AssertionError):
                     verify_uninstalled(fake)
+
+    def test_each_added_reservation_outcome_is_required_without_substitution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            rows, report = self.fixture(root)
+            for owner in ('io.syn443.android.LocalTrialReservationStoreTest',
+                          'io.syn443.identity.LocalTrialSupervisorTest'):
+                mode = 'emulator' if '.android.' in owner else 'identity'
+                for missing in ROOTS[owner]:
+                    retained = [row for row in rows if row != (owner, missing)]
+                    with self.assertRaises(AssertionError):
+                        verify(root, mode, retained, report)
+                    with self.assertRaises(AssertionError):
+                        verify(root, mode, retained + [('OtherOwner', missing)], report)
 
 
 if __name__ == '__main__':
