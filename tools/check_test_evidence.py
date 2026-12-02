@@ -10,7 +10,7 @@ elif mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=524
+    minimum=535
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
     minimum=11
@@ -1087,7 +1087,9 @@ CHECK_PLAN_REQUIRED = {'policy': [('io.syn443.policy.RouteCheckProfileTest', 'co
             ('io.syn443.policy.RouteCheckPlanPolicyTest',
              'countryAndIpLeavesKeepIndependentCapabilitiesAndCannotHideInAlternatives'),
             ('io.syn443.policy.RouteCheckPlanPolicyTest',
-             'legacySignedBytesRemainOpaqueAndNullDuplicateCaseOrMixedProfileCannotDowngrade')],
+             'legacySignedBytesRemainOpaqueAndNullDuplicateCaseOrMixedProfileCannotDowngrade'),
+            ('io.syn443.policy.RouteCheckPlanPolicyTest', 'assignedReferenceMatchesOnlyExactVerifiedPolicyAndTrustedTime'),
+            ('io.syn443.policy.RouteCheckPlanPolicyTest', 'assignedReferenceRejectsExternalTargetsAndLooseWireShapes')],
  'emulator': [('io.syn443.android.RouteCheckPlanTest', 'onlyFreshMatchedCountryEvidenceIsShownForTheCurrentMeasuredPath'),
               ('io.syn443.android.RouteCheckPlanTest', 'countrySuccessCannotValidateAReportWithAnUnmetRequiredStage'),
               ('io.syn443.android.RouteCheckPlanTest', 'replacementCheckOrNetworkRequiresFreshProofBeforeShowingReadinessOrExit'),
@@ -1109,10 +1111,12 @@ CHECK_PLAN_REQUIRED = {'policy': [('io.syn443.policy.RouteCheckProfileTest', 'co
               ('io.syn443.android.RouteCheckPlanTest', 'readOnlyPlanLabelsAreFiniteAndRecompositionDoesNotDispatch'),
               ('io.syn443.android.RouteCheckPlanTest', 'currentFailedCheckShowsOnlyItsOwnFiniteCauseAndClearsWithStaleEvidence'),
               ('io.syn443.android.RouteCheckPlanTest',
-               'adaptiveProjectionWaitsForExactSelectedReceiptOwnsValuesAndClearsOnRebind')]}
+               'adaptiveProjectionWaitsForExactSelectedReceiptOwnsValuesAndClearsOnRebind'),
+              ('io.syn443.android.RouteCheckPlanTest', 'assignedReferenceMapsOnlyCurrentOpaqueRouteWithoutMutatingHealth'),
+              ('io.syn443.android.RouteCheckPlanTest', 'assignedReferenceDeniesAdaptiveLegacyAndUdpOnlySnapshots')]}
 if mode in CHECK_PLAN_REQUIRED:
     required = set(CHECK_PLAN_REQUIRED[mode])
-    assert len(required) == len(CHECK_PLAN_REQUIRED[mode]) == {'policy': 13, 'emulator': 15}[mode]
+    assert len(required) == len(CHECK_PLAN_REQUIRED[mode]) == {'policy': 15, 'emulator': 17}[mode]
     assert required <= set(identities), "Missing exact closed check-plan, policy or passive projection outcomes"
     for classname in {classname for classname, _ in required}:
         folder = "core/policy/src/test/kotlin/io/syn443/policy" if mode == "policy" else "app/src/androidTest/kotlin/io/syn443/android"
@@ -1569,3 +1573,61 @@ if mode == "emulator":
         path = root / "app/src/androidTest/kotlin" / (owner.replace(".", "/") + ".kt")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
         assert len(methods) == len(set(methods)) == len(names) and set(methods) == names, "Chat video timeout source inventory drift"
+
+ASSIGNED_ROUTE_HOST_REQUIRED = {
+    "privateCapabilityStartsOnceAndReadsOnlyItsNativeRequest",
+    "ownerDeathBeforeAndDuringPreparationCannotStartLateNativeHandle",
+    "replayedOldOwnerDeathAndCancelCannotAffectReplacementCapability",
+    "foreignUidCannotStartReadOrCancelPrivateCapability",
+    "scopeLossBeforeStartAndAfterReadCannotPublishCurrentResult",
+    "originalBoottimeDeadlineIsBoundedAndCannotRenewOnReadback",
+    "closedProjectionRejectsForeignScopeMalformedAndExtraNativeData",
+    "nativeFailureRetiresOnlyItsHandleWithoutAnEngineRestartCallback",
+    "actualPrivateHostStubRefusesWithoutAReadyEngineAndStartsNoService",
+    "cancellationDoesNotWaitForABlockedNativeStartOrPublishItsLateResult",
+}
+if mode == "emulator":
+    owner = "io.syn443.android.AssignedRouteHostOwnerTest"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/AssignedRouteHostOwnerTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(ASSIGNED_ROUTE_HOST_REQUIRED) and set(methods) == ASSIGNED_ROUTE_HOST_REQUIRED, "Assigned route test source inventory drift"
+    assert {(owner, method) for method in ASSIGNED_ROUTE_HOST_REQUIRED} <= set(identities), "Missing assigned route owner outcome"
+
+ASSIGNED_ROUTE_PERMIT_REQUIRED = {
+    "sharedGoVectorsPreserveRecursiveHashesWholeSecondTtlsAndSafeIntegerLimits",
+    "otherPurposesAndUntrustedSignaturesCannotBecomeRouteDiagnosticPermits",
+    "closedDiagnosticDocumentsRejectUnknownNullDuplicateAndNumericSubstitutions",
+    "diagnosticRequiresPositiveAuthorityWholeSecondTtlAndCanonicalIdentifiers",
+    "exactCommandAndWholeTrustedIntervalCannotBeBorrowedOrExtended",
+    "nestedRouteReferenceRejectsLooseShapeAndEveryDigestSubstitution",
+    "currentSignedPolicyMustMatchSubjectReferenceAuthorityAndEntirePermitCutoff",
+}
+if mode == "policy":
+    owner = "io.syn443.policy.AssignedRouteDiagnosticPermitTest"
+    path = root / "core/policy/src/test/kotlin/io/syn443/policy/AssignedRouteDiagnosticPermitTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(ASSIGNED_ROUTE_PERMIT_REQUIRED) and set(methods) == ASSIGNED_ROUTE_PERMIT_REQUIRED, "Assigned route permit source inventory drift"
+    assert {(owner, method) for method in ASSIGNED_ROUTE_PERMIT_REQUIRED} <= set(identities), "Missing assigned route permit outcome"
+    from coverage_evidence import verify_classes
+    verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
+        "io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit", "io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit.Companion"})
+
+ASSIGNED_ROUTE_BRIDGE_REQUIRED = {
+    'exactPermitNeedsItsOwnStartTokenAndReturnsOnlyAnOwnedCompletedProjection',
+    'foregroundAndBinderLossCannotBeReplacedByASignedPermitOrAliveProcess',
+    'cancellationDuringDelayedPreparationClosesTheLateHandleWithoutStarting',
+    'blockedStartCancellationDoesNotWaitOrPublishTheLateNativeReply',
+    'replacedSessionOrPolicyInvalidatesEvenWhenTheRawConfigurationIsIdentical',
+    'stopAndNetworkGenerationChangesDiscardResultsBeforeAndAfterReadback',
+    'stagedAssignmentCannotBorrowThePreviouslyCommittedRuntimePermission',
+    'conservativeSignedAndManagedDeadlinesRejectEqualityRollbackAndRenewal',
+    'malformedNativeProjectionRetiresOnlyItsRequestAndNeverUpdatesRouteHealth',
+    'oldClosureCannotCancelAReplacementOwnerAndMainCannotRunWorkerEffects',
+    'absentReadyServiceDoesNotBindStartOrExposeAnyProductionCommand',
+}
+if mode == "emulator":
+    owner = "io.syn443.android.AssignedRouteDiagnosticOwnerTest"
+    path = root / "app/src/androidTest/kotlin/io/syn443/android/AssignedRouteDiagnosticOwnerTest.kt"
+    methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+    assert len(methods) == len(set(methods)) == len(ASSIGNED_ROUTE_BRIDGE_REQUIRED) and set(methods) == ASSIGNED_ROUTE_BRIDGE_REQUIRED, "Assigned route bridge source inventory drift"
+    assert {(owner, method) for method in ASSIGNED_ROUTE_BRIDGE_REQUIRED} <= set(identities), "Missing private assigned route bridge outcome"

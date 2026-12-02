@@ -1,5 +1,11 @@
 # Testing and release gates
 
+The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
+mandatory named emulator outcomes for the signed current-assignment, foreground,
+single-start and request-specific native owner seam. These source tests and the
+ready-only adapter have not been executed locally; exact-head Actions is required.
+No production command, UI consent or remote diagnostic result is admitted here.
+
 The independent [installed-root transition gate](bootstrap-trust.md#hosted-installed-apk-transition-gate)
 adds one exact hosted API35 outcome in the existing installer AVD, using actual
 APK A/B and the existing enrolled upgrade helper. It does not change the
