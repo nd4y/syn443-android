@@ -1406,7 +1406,9 @@ class TunnelService : VpnService() {
         handler.removeCallbacks(earlyProbe)
         val currentToken = token; val currentEpoch = epoch; val generation = boundGeneration
         val activation = policies.read().journal.activationGeneration
+        val reportHash = runningConfigHash
         val synthetic = io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")
+        val reportTicket = if(synthetic)null else policies.pendingActivationReport(reportHash)
         val targets=runCatching {policies.internetChecks(runningConfigHash,synthetic)}.getOrElse {
             internetHealthy=false
             phase("BlockedByPolicy","health_policy_not_authorized",generation)
@@ -1450,6 +1452,15 @@ class TunnelService : VpnService() {
                     successes++
                     if (!store.updateCurrent(generation) { store.put(it, Recovery.stable(store.checkpoint(it), now - stableSince, successes)) }) return@post
                     phase("Online", "required_https_ok", generation)
+                    // Observe this exact renewed receipt only after a fresh owned request.
+                    // No new probe, transport, activation generation or native restart.
+                    reportTicket?.let { ticket ->
+                        policies.confirmActive(ticket,reportHash) {
+                            !destroyed && !retiring && ready && currentToken!=null && token==currentToken &&
+                                epoch==currentEpoch && boundGeneration==generation && runningConfigHash==reportHash &&
+                                Recovery.current(store.checkpoint(),generation)
+                        }
+                    }
                 } else {
                     internetHealthy=false
                     stableSince = 0; successes = 0

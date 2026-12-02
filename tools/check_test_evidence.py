@@ -55,6 +55,9 @@ if mode == "identity":
 if mode == "emulator":
     from local_trial_baseline_probe import verify as verify_local_trial_baseline_probe
     verify_local_trial_baseline_probe(root, identities)
+if mode in ("identity", "emulator"):
+    from renewed_activation_evidence import verify as verify_renewed_activation
+    verify_renewed_activation(root, mode, identities)
 ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
 if mode == "root-rotation":
     assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"

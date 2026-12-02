@@ -4,9 +4,11 @@ import json
 import subprocess
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 from run_release_operator_consent import (
     InstallerOperator, content_reply_class, denied, open_unconsented_release, package_provider_class,
+    operator_screen_class, operator_ui_class, operator_ui_failure, press,
 )
 
 
@@ -25,6 +27,95 @@ Packages:
 
 
 class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
+    def test_ui_observation_is_closed_bounded_and_ignores_foreign_targets(self):
+        def hierarchy(package="io.syn443.android", bounds="[1,2][100,30]"):
+            return ET.fromstring('<hierarchy><node package="' + package + '" text="Диагностический архив" '
+                                 'bounds="' + bounds + '" resource-id="opaque-capture-marker"/></hierarchy>')
+        good = hierarchy()
+        self.assertEqual(operator_ui_class(good, "Диагностический архив", 1080, 1920),
+                         {"hierarchy": "ready", "ownedNodes": 1, "target": "visible"})
+        self.assertEqual(operator_ui_class(hierarchy("foreign.opaque"), "Диагностический архив", 1080, 1920)["target"], "absent")
+        for bounds in ("[0,0][0,0]", "[-1,2][100,30]", "[1,2][2000,30]", "opaque-capture-marker"):
+            self.assertEqual(operator_ui_class(hierarchy(bounds=bounds), "Диагностический архив", 1080, 1920)["target"], "clipped_or_empty")
+        good.append(hierarchy()[0])
+        self.assertEqual(operator_ui_class(good, "Диагностический архив", 1080, 1920)["target"], "ambiguous")
+        huge = ET.Element("hierarchy")
+        for _ in range(2049): ET.SubElement(huge, "node", {"text": "opaque-capture-marker"})
+        self.assertEqual(operator_ui_class(huge, "x", 1, 1)["hierarchy"], "oversized")
+        self.assertEqual(operator_ui_class(None, "x", 1, 1)["hierarchy"], "unavailable")
+
+    def test_focus_screen_categories_never_emit_window_or_process_data(self):
+        for suffix, expected in (
+            (b"io.syn443.android/.MainActivity", "app_main"),
+            (b"io.syn443.android/io.syn443.android.MainActivity", "app_main"),
+            (b"io.syn443.android/.support.DiagnosticsActivity", "app_diagnostics"),
+            (b"io.syn443.android/io.syn443.android.support.DiagnosticsActivity", "app_diagnostics"),
+            (b"io.syn443.android/.Opaque", "app_other"),
+            (b"com.android.systemui/.Opaque", "system_ui"),
+            (b"NotificationShade", "system_ui"),
+            (b"com.android.permissioncontroller/.Opaque", "permission_ui"),
+            (b"foreign.opaque/.Opaque", "other_app"),
+            (b"Application Not Responding: io.syn443.android:controller", "app_anr"),
+            (b"Application Not Responding: com.android.settings", "settings_anr"),
+            (b"Application Not Responding: foreign.opaque", "foreign_anr"),
+        ):
+            value = operator_screen_class(b" mCurrentFocus=Window{abc u0 " + suffix + b"}\n mKeyguardShowing=false\n", b" mWakefulness=Awake\n")
+            self.assertEqual(value, {"focus": expected, "wakefulness": "awake", "keyguard": False})
+        for wake in ("Asleep", "Dozing", "Dreaming"):
+            self.assertEqual(operator_screen_class(None, ("mWakefulness=" + wake).encode())["wakefulness"], wake.lower())
+        self.assertEqual(operator_screen_class(b"mCurrentFocus=null\nmKeyguardShowing=true", None)["keyguard"], True)
+        ambiguous = operator_screen_class(b"mCurrentFocus=null\nmCurrentFocus=null\nmKeyguardShowing=true\nmKeyguardShowing=false", b"mWakefulness=Awake\nmWakefulness=Asleep")
+        self.assertEqual(ambiguous, {"focus": "ambiguous", "wakefulness": "unknown", "keyguard": None})
+        self.assertEqual(operator_screen_class(b"x" * 1_048_577, b"x" * 262_145),
+                         {"focus": "unrecognized", "wakefulness": "unknown", "keyguard": None})
+        self.assertNotIn("opaque", json.dumps(operator_screen_class(b"opaque-capture-marker", b"opaque-capture-marker")))
+
+    def test_missing_control_preserves_nine_attempts_and_emits_only_failure_observation(self):
+        empty = ET.fromstring('<hierarchy><node package="foreign.opaque" text="opaque-capture-marker"/></hierarchy>')
+        output = io.StringIO()
+        with patch("run_release_operator_consent.adb", return_value=b"Physical size: 1080x1920") as shell, \
+                patch("run_release_operator_consent.tree", return_value=empty) as observe, \
+                patch("run_release_operator_consent.tap") as tapped, \
+                patch("run_release_operator_consent.time.sleep"), \
+                patch("run_release_operator_consent.subprocess.run", side_effect=[
+                    reply(b"mCurrentFocus=Window{abc u0 NotificationShade}\nopaque-capture-marker"), reply(b"mWakefulness=Asleep\n"),
+                ]) as read, redirect_stdout(output):
+            with self.assertRaisesRegex(AssertionError, "^Release diagnostics control did not appear$"):
+                press("Диагностический архив")
+        self.assertEqual(observe.call_count, 9)
+        self.assertEqual(len([c for c in shell.call_args_list if c.args[:3] == ("shell", "input", "swipe")]), 9)
+        self.assertEqual(shell.call_count, 10)
+        tapped.assert_not_called()
+        self.assertEqual([c.args[0] for c in read.call_args_list], [
+            ["adb", "-e", "shell", "dumpsys", "window"], ["adb", "-e", "shell", "dumpsys", "power"],
+        ])
+        self.assertTrue(all(c.kwargs == {"capture_output": True, "timeout": 4, "check": False} for c in read.call_args_list))
+        self.assertNotIn("opaque", output.getvalue())
+        self.assertEqual(json.loads(output.getvalue().removeprefix("Release operator UI evidence ")), {
+            "control": "diagnostics", "lastHierarchy": {"hierarchy": "ready", "ownedNodes": 0, "target": "absent"},
+            "currentScreen": {"focus": "system_ui", "wakefulness": "asleep", "keyguard": None},
+        })
+
+    def test_successful_press_performs_no_extra_observation_or_navigation(self):
+        root = ET.fromstring('<hierarchy><node package="io.syn443.android" text="Диагностический архив" bounds="[1,2][100,30]"/></hierarchy>')
+        output = io.StringIO()
+        with patch("run_release_operator_consent.adb", return_value=b"Physical size: 1080x1920") as shell, \
+                patch("run_release_operator_consent.tree", return_value=root) as observe, \
+                patch("run_release_operator_consent.tap") as tapped, \
+                patch("run_release_operator_consent.subprocess.run") as read, redirect_stdout(output):
+            press("Диагностический архив")
+        self.assertEqual(shell.call_count, 1); self.assertEqual(observe.call_count, 1)
+        tapped.assert_called_once_with(root[0]); read.assert_not_called(); self.assertEqual(output.getvalue(), "")
+
+    def test_unavailable_diagnostic_reads_remain_unknown_without_a_retry(self):
+        with patch("run_release_operator_consent.subprocess.run", side_effect=[
+            subprocess.TimeoutExpired("opaque-capture-marker", 4), OSError("opaque-capture-marker"),
+        ]) as read:
+            value = operator_ui_failure(None, "opaque-capture-marker", 1080, 1920)
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(value["currentScreen"], {"focus": "unrecognized", "wakefulness": "unknown", "keyguard": None})
+        self.assertEqual(value["control"], "unknown"); self.assertNotIn("opaque", json.dumps(value))
+
     def test_closed_classifications_ignore_opaque_command_output(self):
         for value, reason, bundle in (
             (reply(b"Result: Bundle[{opaque-capture-marker}]"), "bundle", True),
