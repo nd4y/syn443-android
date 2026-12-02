@@ -157,6 +157,21 @@ object Assignments {
         val candidate=Policy.json.decodeFromString<io.syn443.policy.Payload>(Policy.utf8(Policy.decode64(raw.split('.')[1])))
         return observe(state.copy(journal=Policy.rollback(state.journal,candidate.revision,reason),applyDeadlineElapsed=0,applyBoot=-1),candidate.revision)
     }
+    /** The native owner supplies a fresh, completed health observation for this exact receipt.
+     * Receiving a renewal alone is never evidence. This changes no execution or lease state. */
+    fun confirmActive(state:AssignmentState,login:LoginIntent,payload:LoginPayload,receipt:String,
+                      activation:Long,contentHash:String,boot:Int,elapsed:Long):AssignmentState {
+        val journal=state.journal
+        require(journal.phase in setOf("committed","degraded") && journal.candidate==null &&
+            journal.active==journal.desired && state.applyDeadlineElapsed==0L && state.applyBoot==-1)
+        require(login.phase==LoginPhase.POLICY_CACHED && login.policyHash==receipt && journal.activationGeneration==activation)
+        val value=authorized(state,login,payload,boot,elapsed)
+        require(value.envelope==journal.desired && value.payload.revision==journal.maxRevision &&
+            value.payload.contentHash==contentHash)
+        val report=DeviceActivationReport(1,value.payload.revision,receipt,activation,journal.phase,value.payload.revision)
+        require(state.activationReport==null || state.activationReport==report)
+        return if(state.activationReport==report)state else state.copy(activationReport=report)
+    }
     private fun observe(state:AssignmentState,revision:Long):AssignmentState {
         // Reporting must never prevent a commit or a safety rollback.
         val report=runCatching {
