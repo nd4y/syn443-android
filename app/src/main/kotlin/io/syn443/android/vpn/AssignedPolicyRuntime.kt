@@ -212,6 +212,22 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
     fun historyAdmission(ticket: Ticket, contentHash: String, now: Long): HistoryAdmission? =
         value?.history?.takeIf { it.ticket == ticket && it.contentHash == contentHash && it.current(now) }
     fun hasDiagnosticPermit(permit:AssignmentPermit):Boolean = value?.permit===permit
+    /** Worker-only capture; subsequent authority gates use this exact prepared
+     * object and the caller's revocable login fence, never a staged candidate. */
+    fun assignedRouteDiagnostic(login: LoginIntent, command: io.syn443.policy.VerifiedAssignedRouteDiagnosticPermit,
+                                currentBoot: Int, identityCurrent: () -> Boolean): AssignedRouteDiagnosticAuthority? = runCatching {
+        require(login.phase == LoginPhase.POLICY_CACHED)
+        val view = current(login)
+        require(view.state.journal.phase == "committed")
+        val lease = checkNotNull(view.permit)
+        val now = elapsed()
+        val active = lease.authorized(login, view.state, currentBoot, now)
+        require(active.envelope == view.state.journal.active && usable(active))
+        AssignedRouteDiagnosticAuthority.capture(command, active, view.state.journal.activationGeneration,
+            login.deviceId, login.thumbprint, currentBoot, checkNotNull(view.state.time), now, lease.deadlineElapsed) {
+            value === view && identityCurrent() && usable(active)
+        }
+    }.getOrNull()
     fun advisoryAssignment(login: LoginIntent, hash: String): AdvisoryAssignment? = runCatching {
         val view = current(login)
         val journal = view.state.journal

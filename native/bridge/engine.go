@@ -223,7 +223,7 @@ func (e *Runtime) Close() error { e.Cancel(); return e.box.Close() }
 // Bounded asynchronous probes never run on the native control/heartbeat worker.
 func (e *Runtime) StartRouteChecks(request string) bool { return e.routes.start(request) }
 func (e *Runtime) RouteCheckStatus() string             { return e.routes.snapshot() }
-func (e *Runtime) CancelRouteChecks()                   { e.routes.stop() }
+func (e *Runtime) CancelRouteChecks()                   { e.routes.cancelOrdinary() }
 func (e *Runtime) SelectVerifiedRoute(request, checkID, group, previous, candidate string) bool {
 	return e.routes.selectVerified(request, checkID, group, previous, candidate)
 }
