@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.*
 import io.syn443.identity.*
+import io.syn443.identity.TrustedTime
 import io.syn443.policy.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
