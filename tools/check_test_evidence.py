@@ -1607,6 +1607,7 @@ if mode == "policy":
     verify_classes(root / "core/policy/build/reports/jacoco/test/jacocoTestReport.xml", {
         "io.syn443.policy.VerifiedLocalTrialPermit", "io.syn443.policy.VerifiedLocalTrialPermit.Companion",
         "io.syn443.policy.LocalTrialBinding"})
+
 ASSIGNED_ROUTE_HOST_REQUIRED = {
     "privateCapabilityStartsOnceAndReadsOnlyItsNativeRequest",
     "ownerDeathBeforeAndDuringPreparationCannotStartLateNativeHandle",
