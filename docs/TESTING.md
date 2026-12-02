@@ -1,5 +1,10 @@
 # Testing and release gates
 
+The [pending-dispatch admission design](local-trial-admission-exclusion-design.md)
+adds one mandatory identity JVM regression and three Python gate tests. It proves
+retention until explicit executor abort; durable mutual exclusion and a bounded
+shared native takeover remain unimplemented. Existing coverage floors stay intact.
+
 The [private baseline probe](local-trial-baseline-probe.md) adds ten exact named
 Android outcomes and four Python gate tests. It uses the real existing private
 native request API but has no production caller or TUN takeover. Candidate
