@@ -9,6 +9,7 @@ sourceSets { test { resources.srcDir(rootProject.file("contracts/v1")) } }
 tasks.test {
     exclude("**/MeasurementScopeGoInteropTest.class")
     exclude("**/SupportStatusGoInteropTest.class")
+    exclude("**/LocalTrialGoInteropTest.class")
     finalizedBy(tasks.jacocoTestReport)
 }
 val measurementFixture = providers.environmentVariable("SYN443_MEASUREMENT_INTEROP_OUTPUT")
@@ -40,4 +41,18 @@ tasks.register<Test>("supportStatusInteropTest") {
     }
 }
 tasks.jacocoTestReport { dependsOn(tasks.test); reports { xml.required.set(true); html.required.set(true) } }
+val trialFixture = providers.environmentVariable("SYN443_LOCAL_TRIAL_INTEROP_OUTPUT")
+tasks.register<Test>("localTrialInteropTest") {
+    description = "Verify the exact Go-produced synthetic local trial contract"
+    dependsOn(tasks.testClasses)
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    filter.includeTestsMatching("io.syn443.policy.LocalTrialGoInteropTest")
+    filter.setFailOnNoMatchingTests(true)
+    inputs.file(trialFixture.map { file(it) }).withPathSensitivity(PathSensitivity.NONE)
+    doFirst {
+        check(System.getenv("GITHUB_ACTIONS") == "true")
+        environment("SYN443_LOCAL_TRIAL_INTEROP_OUTPUT", trialFixture.get())
+    }
+}
 jacoco { toolVersion = "0.8.13" }

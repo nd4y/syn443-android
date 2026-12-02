@@ -1,5 +1,12 @@
 # Testing and release gates
 
+The [local-trial mirror](local-trial-contract.md) adds six pure JVM conformance
+roots and one mandatory actual Go-JWS interoperability root in the existing
+hosted producer lane. Exact CP schema/vector bytes, both trusted time bounds
+and all current bindings are checked; three new policy classes require at
+least90% line coverage. No ordinary floor/gate is reduced and no VPN execution
+or Android UI acceptance is established by these source-only checks.
+
 The [private assigned route bridge](assigned-route-private-bridge.md) adds eleven
 mandatory named emulator outcomes for the signed current-assignment, foreground,
 single-start and request-specific native owner seam. These source tests and the
