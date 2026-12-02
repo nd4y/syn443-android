@@ -235,6 +235,10 @@ Synthetic checks do not establish physical report/readback or cellular behavior.
 
 [Managed activation reporting](activation-reporting.md) adds two mandatory
 identity JVM cases (minimum109) and one Android case per API (minimum187).
+Its renewal-observation gate additionally requires four named identity cases,
+four Android cases per API and three Python checker cases. Receipt capture,
+owner/Stop/time fences and quiet durable updates are mandatory; existing floors
+and coverage remain unchanged. Source validation is not physical acceptance.
 
 [Activation diagnostics](policy-check-diagnostics.md) adds two mandatory health
 JVM cases (minimum23) and three mandatory Android cases per API (minimum186).

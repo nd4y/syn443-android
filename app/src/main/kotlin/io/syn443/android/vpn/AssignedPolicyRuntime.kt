@@ -190,6 +190,19 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val view=current(login)
         return Ticket(login.generation,login.policyHash,view.state.journal.activationGeneration,login.reauthRevision)
     }
+    /** RAM-only observation fence. Preparation already checked actual BOOT_COUNT on
+     * the worker; this process cannot survive reboot. Keep current overlay authority. */
+    fun pendingActivationReport(login:LoginIntent,hash:String):Ticket? = runCatching {
+        val view=current(login);val state=view.state;val journal=state.journal
+        require(login.phase==LoginPhase.POLICY_CACHED && state.activationReport==null &&
+            journal.phase in setOf("committed","degraded") && journal.candidate==null && journal.active==journal.desired)
+        val time=checkNotNull(state.time);val now=elapsed()
+        val active=checkNotNull(view.permit).authorized(login,state,time.boot,now)
+        val window=time.window(time.boot,now)
+        require(active.envelope==journal.active && active.payload.contentHash==hash && usable(active) &&
+            active.payload.notBeforeMs<=window.lowerMs && window.upperMs<active.payload.offlineUntilMs && value===view)
+        Ticket(login.generation,login.policyHash,journal.activationGeneration,login.reauthRevision)
+    }.getOrNull()
     fun contains(login:LoginIntent,state:AssignmentState):Boolean = runCatching {current(login).state==state}.getOrDefault(false)
     fun read(login:LoginIntent):Prepared = current(login)
     fun historyPermit(login: LoginIntent, now: Long): HistoryAdmission? = runCatching {
