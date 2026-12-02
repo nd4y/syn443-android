@@ -53,7 +53,7 @@ delaying outage recovery. No reservation promises capacity for unknown failures.
 
 The existing exact identity/emulator gate retains all old roots and adds three
 `LocalTrialSupervisorTest` cases and six `LocalTrialReservationStoreTest` cases.
-The supervisor now has ten exact roots; Admission retains six and Journal five,
+The supervisor now has eleven exact roots; Admission retains six and Journal five,
 for 27 component roots. Existing JVM class coverage remains at least 90 percent.
 The additional Python negative gate rejects every missing/substituted new
 supervisor/store root and forbids installation from another production file.

@@ -98,9 +98,22 @@ class LocalTrialSupervisorTest {
         drift.exit();assertEquals(0,drift.budget.charges);assertFalse(drift.budget.held)
         val unknown=F();unknown.start();unknown.budget.rejectRelease=true;unknown.end(LocalTrialEnd.STOP)
         checkNotNull(unknown.engine.prepared)(unknown.engine.handle);unknown.serial.drain();unknown.exit()
-        assertEquals(LocalTrialEnd.STORAGE_FAILED,unknown.owner.view.cause);assertTrue(unknown.budget.held)
+        assertEquals(LocalTrialEnd.STOP, unknown.owner.view.cause)
+        assertFalse(unknown.owner.view.restored)
+        assertTrue(unknown.budget.held)
         val next=LocalTrialFixture();unknown.current=next.context();unknown.owner.start(next.plan());unknown.serial.drain()
         assertEquals(1,unknown.engine.preparations);assertEquals(0,unknown.budget.charges)
+
+        val storageFailure = F()
+        storageFailure.start()
+        storageFailure.budget.rejectRelease = true
+        storageFailure.end(LocalTrialEnd.FAILED)
+        checkNotNull(storageFailure.engine.prepared)(storageFailure.engine.handle)
+        storageFailure.serial.drain()
+        storageFailure.exit()
+        assertEquals(LocalTrialEnd.STORAGE_FAILED, storageFailure.owner.view.cause)
+        assertFalse(storageFailure.owner.view.restored)
+        assertTrue(storageFailure.budget.held)
     }
     @Test fun unadmittedExecutorCallbacksCannotClaimNativeStartOrRestoration() {
         val candidate=F();candidate.engine.skipStartGuard=true;candidate.running()
@@ -167,6 +180,30 @@ class LocalTrialSupervisorTest {
         offline.end(LocalTrialEnd.NETWORK_CHANGED);offline.exit();assertEquals(0,offline.engine.restores)
         assertFalse(offline.owner.view.restored)
     }
+    @Test fun queuedTerminalSignalsKeepTheStrongestReason() {
+        val priorities = listOf(
+            LocalTrialEnd.PROCESS_DIED to LocalTrialEnd.COMPLETED,
+            LocalTrialEnd.POLICY_CHANGED to LocalTrialEnd.PROCESS_DIED,
+            LocalTrialEnd.DEVICE_REVOKED to LocalTrialEnd.POLICY_CHANGED,
+            LocalTrialEnd.STOP to LocalTrialEnd.DEVICE_REVOKED,
+        )
+        for ((stronger, weaker) in priorities) {
+            for (order in listOf(listOf(stronger, weaker), listOf(weaker, stronger))) {
+                val fixture = F()
+                fixture.running()
+                order.forEach { reason -> fixture.owner.end(fixture.plan.trialId, reason) }
+                assertFalse(checkNotNull(fixture.engine.startFence)())
+                fixture.serial.drain()
+                assertTrue(fixture.owner.view.busy)
+                assertEquals(1, fixture.engine.retires)
+                fixture.exit()
+                assertEquals(stronger, fixture.owner.view.cause)
+                assertFalse(fixture.owner.view.restored)
+                assertEquals(0, fixture.engine.restores)
+            }
+        }
+    }
+
     @Test fun frozenCleanupAndLateCallbacksNeverFreeOrClearAnotherOwnedOperation() {
         val f=F();f.running();val oldPreparation=checkNotNull(f.engine.prepared);f.end(LocalTrialEnd.FAILED)
         f.current=f.f.context(at=f.plan.restoreDeadlineElapsed+1)

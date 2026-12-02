@@ -70,12 +70,13 @@ activation report, VPN intent, local configuration or server publication.
 ## Required hosted evidence
 
 The existing identity/emulator evidence gate additionally requires all six
-`LocalTrialAdmissionTest`, ten `LocalTrialSupervisorTest`, five actual
+`LocalTrialAdmissionTest`, eleven `LocalTrialSupervisorTest`, five actual
 AndroidKeyStore/AtomicFile `LocalTrialJournalTest` and six actual StateStore
 `LocalTrialReservationStoreTest` roots. Source inventories and
 every exact outcome must agree; skipped/duplicate/failed cases remain rejected by
 the existing gate. JaCoCo must show at least 90% line coverage for Admission, Plan,
-BaselineAuthority and Supervisor/Run/Companion. Prior floors and required roots
+BaselineAuthority and Supervisor/Run/Companion. A test queues adjacent terminal
+priorities in both orders and checks the confirmed retired outcome. Prior floors and required roots
 are unchanged. `test_local_trial_components.py` checks missing/renamed/extra roots,
 wrong modes, low/missing coverage and additive gate preservation.
 
