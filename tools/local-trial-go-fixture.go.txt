@@ -1,0 +1,59 @@
+package policy
+
+import (
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nd4y/syn443-control-plane/internal/identity"
+	"github.com/nd4y/syn443-control-plane/internal/localtrial"
+)
+
+// Injected only into the pinned public CP checkout in the hosted conformance
+// owner. Its existing test helpers generate the synthetic key only in RAM.
+func TestLocalTrialGoInteropSpecimen(t *testing.T) {
+	path, owner := os.Getenv("SYN443_LOCAL_TRIAL_INTEROP_OUTPUT"), os.Getenv("SYN443_OPERATION_OWNED")
+	parent, err := os.Lstat(owner)
+	if os.Getenv("GITHUB_ACTIONS") != "true" || err != nil || !parent.IsDir() || parent.Mode()&os.ModeSymlink != 0 ||
+		!filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) != owner || filepath.Base(path) != "local-trial.json" ||
+		filepath.Dir(owner) != filepath.Clean(os.Getenv("RUNNER_TEMP")) || !strings.HasPrefix(filepath.Base(owner), "syn443-operation-wire.") {
+		t.Fatal("local_trial_interop_owner_invalid")
+	}
+	trial, claims, current, clock, key := localTrialFixture(t)
+	compact := localTrialToken(t, claims, "synthetic-trial-root", localtrial.PermitType, key)
+	verified, err := VerifyLocalTrialPermit(compact, trial, current, clock, map[string]*ecdsa.PublicKey{"synthetic-trial-root": &key.PublicKey})
+	if err != nil || verified != claims {
+		t.Fatal("local_trial_interop_go_verify_failed")
+	}
+	public, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal("local_trial_interop_public_failed")
+	}
+	// Closed public-only output: never a private key, issuer token or credential.
+	fixture := struct {
+		SchemaVersion  int              `json:"schemaVersion"`
+		ProducerCommit string           `json:"producerCommit"`
+		Trial          localtrial.Trial `json:"trial"`
+		Permit         string           `json:"permit"`
+		PolicyPublic   string           `json:"policyPublic"`
+		TrialHash      string           `json:"trialHash"`
+		PermitHash     string           `json:"permitHash"`
+		LowerMs        int64            `json:"lowerMs"`
+		UpperMs        int64            `json:"upperMs"`
+	}{1, "515931e8da6486bcd6bc55c50066b7456bd55ef0", trial, compact, base64.StdEncoding.EncodeToString(public),
+		claims.TrialHash, identity.Hash([]byte(compact)), clock.LowerMs, clock.UpperMs}
+	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal("local_trial_interop_output_failed")
+	}
+	writeErr := json.NewEncoder(output).Encode(fixture)
+	closeErr := output.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatal("local_trial_interop_write_failed")
+	}
+}
