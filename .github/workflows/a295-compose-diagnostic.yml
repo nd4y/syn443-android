@@ -1,0 +1,73 @@
+name: Exact API35 Compose diagnostic
+on:
+  push:
+    branches: [codex/a295-compose-teardown-diagnostic-20261202]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  original-single-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SYN443_CI_AVD: syn443-ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check fixed harness and existing privacy gates
+        run: |
+          python3 -m unittest discover -s tools -p 'test_a295_compose_diagnostic.py'
+          python3 tools/check_public_data.py --history
+          bash tools/scan_secrets.sh
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0f44182849193beef5d5db57fb86a976c02b59a3
+          path: original
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: '15859902'
+          packages: 'platform-tools platforms;android-37.1 build-tools;36.0.0'
+      - name: Verify the exact original signed APK pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/a295_compose_diagnostic.py prepare
+      - name: Enable KVM on the disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          adb start-server
+      - uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          avd-name: syn443-ci
+          pre-emulator-launch-script: grep -Fx 'target=android-35' "$HOME/.android/avd/syn443-ci.ini"
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          heap-size: 256M
+          cores: 2
+          disk-size: 8G
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim -no-metrics -feature -Vulkan
+          script: python3 tools/a295_compose_diagnostic.py run
+      - name: Scan only the closed diagnostic outcome
+        id: scan
+        if: always()
+        run: |
+          test -s diagnostic-evidence/outcome.json
+          python3 tools/check_public_data.py diagnostic-evidence/outcome.json
+          bash tools/scan_secrets.sh diagnostic-evidence/outcome.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() && steps.scan.outcome == 'success' }}
+        with:
+          name: a295-compose-single-diagnostic
+          path: diagnostic-evidence/outcome.json
+          if-no-files-found: error
