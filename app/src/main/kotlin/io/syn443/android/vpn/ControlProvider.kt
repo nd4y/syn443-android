@@ -696,7 +696,7 @@ class ControlProvider : ContentProvider() {
                     val releaseEpoch = arg?.takeIf { it.startsWith("ready-release:") && it.length <= 32 }
                         ?.substringAfter(':')?.toLongOrNull()?.takeIf { it >= 1L }
                     require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing",
-                        "ready-lookup-error", "release") || releaseEpoch != null)
+                        "ready-lookup-error", "identity-unavailable", "release") || releaseEpoch != null)
                     store.update { value ->
                         if (releaseEpoch != null) {
                             value.put("testReadyNetworkReleaseEpoch", releaseEpoch)
@@ -704,6 +704,7 @@ class ControlProvider : ContentProvider() {
                         }
                         value.remove("testReadyNetworkReleaseEpoch")
                         if (arg != "release") {
+                            value.remove("testNativeIdentityUnavailable")
                             value.remove("testMissingNativeUnderlayObserved")
                             value.remove("testNativeUnderlayChecks")
                             value.remove("testNativeUnderlayRechecked")
@@ -739,6 +740,7 @@ class ControlProvider : ContentProvider() {
                         value.remove("testNativeUnderlayChecks")
                         value.remove("testNativeUnderlayRechecked")
                         value.remove("testNativeUnderlayPolicyTick")
+                        value.remove("testNativeIdentityUnavailable")
                         value.remove("testReadyNetworkBlockedEpoch")
                         value.remove("testReadyNetworkReleaseEpoch")
                         value.remove("testReadyNetworkFailedRetryEpoch")

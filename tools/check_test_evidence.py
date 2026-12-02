@@ -10,10 +10,10 @@ elif mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=535
+    minimum=536
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
-    minimum=11
+    minimum=23
 elif mode=="recovery":
     paths=list((root/"core/recovery/build/test-results/test").glob("TEST-*.xml"))
     minimum=15
@@ -46,6 +46,9 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode == "host":
+    from native_dispatch_owner import verify as verify_native_dispatch_owner
+    verify_native_dispatch_owner(root, identities)
 if mode in ("identity", "emulator"):
     from local_trial_components import verify as verify_local_trial_components
     verify_local_trial_components(root, mode, identities)
@@ -53,6 +56,8 @@ if mode == "identity":
     from local_trial_pending_dispatch import verify as verify_local_trial_pending_dispatch
     verify_local_trial_pending_dispatch(root, identities)
 if mode == "emulator":
+    from native_dispatch_owner import verify_emulator as verify_native_dispatch_emulator
+    verify_native_dispatch_emulator(root, identities)
     from local_trial_baseline_probe import verify as verify_local_trial_baseline_probe
     verify_local_trial_baseline_probe(root, identities)
 ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
