@@ -27,7 +27,7 @@ class AdminLayerRequest internal constructor(val action:AdminLayerAction,val req
 internal class AdminLayerExpected(val id:String="",val revision:Long=0,val hash:String="",val kind:String="",val target:String="",
     val proposal:AdminLayerProposal?=null,val actor:String="",val origin:String="",val jobId:String="",
     val jobKind:AdminLayerAction?=null,val initialRequestId:String="",val preview:AdminLayerPreview?=null,
-    val replayOnly:Boolean=false)
+    val replayOnly:Boolean=false,val publication:Boolean=false)
 
 class AdminLayerProposal internal constructor(internal val document:AdminLayerJson.Document) {
     private val root get()=document.root.jsonObject
@@ -46,7 +46,10 @@ sealed class AdminLayerReply protected constructor(private val wire:String) {
 }
 class AdminLayerInventory internal constructor(wire:String,internal val document:AdminLayerJson.Document,
     val device:String,val revision:Long,val hash:String,val mode:String,val approvalUntilMs:Long,
-    val currentRevision:Long,val historical:Boolean):AdminLayerReply(wire)
+    val currentRevision:Long,val historical:Boolean,val publication:AdminPublicationFacts?=null):AdminLayerReply(wire)
+class AdminPublicationFacts internal constructor(val authorRef:String,val publishedAtMs:Long) {
+    override fun toString()="AdminPublicationFacts([redacted])"
+}
 class AdminLayerDraft internal constructor(wire:String,val id:String,val revision:Long,val proposal:AdminLayerProposal,
     val savedAtMs:Long):AdminLayerReply(wire)
 class AdminLayerDraftSummary internal constructor(val id:String,val revision:Long,val savedAtMs:Long) {
@@ -114,6 +117,13 @@ object AdminLayerControl {
     fun history(device:String,revision:Long,hashValue:String,requestId:String)=checked {
         identifier(device);base(revision,hashValue);require(revision>0)
         request(AdminLayerAction.HISTORY,requestId,objectBytes("id" to quote(device),"revision" to revision.toString(),"hash" to quote(hashValue)),AdminLayerExpected(id=device,revision=revision,hash=hashValue))
+    }
+    /** Explicit scoped history metadata read; ordinary history wire stays unchanged. */
+    fun publication(device:String,revision:Long,hashValue:String,requestId:String)=checked {
+        identifier(device);base(revision,hashValue);require(revision>0)
+        request(AdminLayerAction.HISTORY,requestId,objectBytes("id" to quote(device),"revision" to revision.toString(),
+            "hash" to quote(hashValue),"includePublication" to "true"),
+            AdminLayerExpected(id=device,revision=revision,hash=hashValue,publication=true))
     }
     fun listDrafts(kind:String,targetId:String,requestId:String)=checked {
         target(kind,targetId);request(AdminLayerAction.DRAFT_LIST,requestId,objectBytes("targetKind" to quote(kind),"targetId" to quote(targetId)),AdminLayerExpected(kind=kind,target=targetId))
@@ -329,7 +339,13 @@ object AdminLayerControl {
         val value=doc.root.jsonObject;val expected=request.expected;val historical=request.action==AdminLayerAction.HISTORY
         val revision=number(value,"revision");val current=number(value,"currentRevision");val hashValue=text(value.getValue("hash"))
         if(historical)require(value["historical"]==JsonPrimitive(true) && revision==expected.revision && hashValue==expected.hash && current>=revision)
-        val normalized=if(historical)JsonObject(value.filterKeys {it!="historical"}+mapOf("currentRevision" to JsonPrimitive(revision))) else value
+        require("publication" !in value || historical && expected.publication)
+        val publication=value["publication"]?.let {element->
+            val metadata=element.jsonObject;shape(metadata,setOf("authorRef","publishedAtMs"))
+            AdminPublicationFacts(digest(text(metadata.getValue("authorRef"))),
+                number(metadata,"publishedAtMs",1,minOf(8_640_000_000_000_000L,time.upperMs)))
+        }
+        val normalized=if(historical)JsonObject(value.filterKeys {it!="historical" && it!="publication"}+mapOf("currentRevision" to JsonPrimitive(revision))) else value
         val ordinary=AdminControl.configuration(normalized,expected.id,time,wire)
         val values=value.getValue("layers").jsonArray
         if(revision>0) {
@@ -341,7 +357,7 @@ object AdminLayerControl {
             val restrictions=effective.getValue("restrictions").jsonArray;require(restrictions.size<=256)
             restrictions.forEach {val r=it.jsonObject;shape(r,setOf("permission","origin"));permission(r.getValue("permission"));origin(r.getValue("origin"),origins)}
         }
-        return AdminLayerInventory(wire,doc,ordinary.device,revision,hashValue,ordinary.mode,number(value,"approvalUntilMs"),current,historical)
+        return AdminLayerInventory(wire,doc,ordinary.device,revision,hashValue,ordinary.mode,number(value,"approvalUntilMs"),current,historical,publication)
     }
     fun parseReply(request:AdminLayerRequest,raw:String,time:TimeWindow):AdminLayerReply=checked {
         require(raw.toByteArray(Charsets.UTF_8).size in 1..524_288)
