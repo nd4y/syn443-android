@@ -406,6 +406,7 @@ object RouteSnapshot {
         val running=value.getBoolean("running")
         val results=value.getJSONArray("results");require(results.length()<=queued.size)
         val now=SystemClock.elapsedRealtime();val seen=mutableSetOf<String>()
+        val measuredInRequest = mutableSetOf<String>()
         var nextObservations=observations;var nextCodes=codes;var nextTimings=timings;var nextReceipts=receipts;var nextPaths=measuredPaths;var nextPlans=checkPlans
         val nextDurations = durations.toMutableMap()
         for(i in 0 until results.length()) {
@@ -413,6 +414,11 @@ object RouteSnapshot {
             require(id in queued && seen.add(id) && nativeCode in codesAllowed && r.getLong("elapsedMs") in 0..35_000)
             val nativeComplete=r.getBoolean("complete");val nativeOK=r.getBoolean("ok")
             require(!nativeOK || (nativeComplete && nativeCode=="ok"))
+            val sampled=r.getLong("sampledElapsedMs");require(sampled in 0..now)
+            // Android and the native runner use the same boot clock. A result
+            // completed before this request cannot consume its route receipt.
+            if (sampled < startedAt) continue
+            measuredInRequest += id
             val row=rows.single {it.id==id}
             val profile=row.profile
             val diagnostic=profile?.let {
@@ -424,7 +430,6 @@ object RouteSnapshot {
             val complete=nativeComplete && !inconsistentSuccess
             val ok=nativeOK && !inconsistentSuccess
             val code=if(inconsistentSuccess)"probe_unavailable" else nativeCode
-            val sampled=r.getLong("sampledElapsedMs");require(sampled in 0..now)
             val path=r.optJSONArray("path") ?: JSONArray()
             require(path.length()<=64 && (0 until path.length()).all {n->rows.any {it.id==path.getString(n)}})
             // First receipt time is retained across repeated heartbeat snapshots.
@@ -446,7 +451,7 @@ object RouteSnapshot {
         durations=nextDurations
         observations=nextObservations;codes=nextCodes;timings=nextTimings;receipts=nextReceipts;measuredPaths=nextPaths;checkPlans=nextPlans
         if(!running) {
-            for (id in queued - seen) recordMissingResult(id, scope, now)
+            for (id in queued - measuredInRequest) recordMissingResult(id, scope, now)
             completedReceipt=pending
             pending="";queued=emptySet()
         }

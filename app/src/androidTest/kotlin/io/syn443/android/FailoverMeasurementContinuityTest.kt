@@ -27,12 +27,13 @@ class FailoverMeasurementContinuityTest {
     private fun scope(fixture: AssignedPolicyContinuityFixture) =
         RouteScope(10, 20, fixture.state.journal.activationGeneration, "synthetic-owner", fixture.policy.contentHash)
 
-    private fun batch(scope: RouteScope, at: Long = SystemClock.elapsedRealtime(), activePassed: Boolean = false,
+    private fun batch(scope: RouteScope, activePassed: Boolean = false,
         reservePassed: Boolean = true, reserveDuration: Long = 40, activationOnly: Boolean = false,
         measurement: FailoverMeasurementBinding? = null): String {
         val command = JSONObject(checkNotNull(RouteSnapshot.request(scope, only = if (activationOnly) "route-3" else null,
             force = true, measurement = measurement)))
         val receipt = command.getString("request")
+        val at = SystemClock.elapsedRealtime()
         fun result(id: String, passed: Boolean, duration: Long, vararg path: String) = JSONObject().put("id", id)
             .put("complete", true).put("ok", passed).put("code", if (passed) "ok" else "http_response_mismatch")
             .put("elapsedMs", duration).put("sampledElapsedMs", at).put("path", JSONArray(path.toList()))
@@ -82,7 +83,7 @@ class FailoverMeasurementContinuityTest {
             try {
                 var saved: RouteSnapshot.FailoverMeasurements? = null
                 repeat(3) {
-                    batch(old, at = (SystemClock.elapsedRealtime() - 100).coerceAtLeast(0), reserveDuration = 30, measurement = policy)
+                    batch(old, reserveDuration = 30, measurement = policy)
                     saved = RouteSnapshot.recordFailoverMeasurements(old, policy, physical, saved, SystemClock.elapsedRealtime())
                     assertNull(RouteSnapshot.failoverAdvice(old, true, FailoverAlgorithm.CONFIRMED,
                         fixture.runtime.allowed(fixture.login, fixture.state.journal.active)?.decisionProgram))
@@ -190,7 +191,7 @@ class FailoverMeasurementContinuityTest {
                 RouteSnapshot.owner(old)
                 try {
                     val original = checkNotNull(fixture.measurementBinding())
-                    batch(old, at = (SystemClock.elapsedRealtime() - 100).coerceAtLeast(0), reserveDuration = 30, measurement = original)
+                    batch(old, reserveDuration = 30, measurement = original)
                     val previous = checkNotNull(RouteSnapshot.recordFailoverMeasurements(old, original, physical,
                         null, SystemClock.elapsedRealtime()))
                     if (case.refetchWithoutScope) {

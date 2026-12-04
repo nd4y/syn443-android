@@ -119,6 +119,61 @@ class RouteSnapshotTest {
             assertEquals(0, missing.getJSONArray("measuredPath").length())
         }
     }
+
+    @Test fun preRequestTerminalSampleCannotProveReadinessOrReplaceFreshSibling() {
+        val owner = scope.copy(config = java.util.UUID.randomUUID().toString())
+        RouteSnapshot.configure(config, owner.config)
+        RouteSnapshot.owner(owner)
+        try {
+            val stale = android.os.SystemClock.elapsedRealtime() - 1L
+            val request = checkNotNull(RouteSnapshot.request(owner, force = true))
+            val response = JSONObject(report(request, true))
+            val results = response.getJSONArray("results")
+            results.getJSONObject(0).put("sampledElapsedMs", stale)
+            results.getJSONObject(1).put("ok", true).put("code", "ok")
+
+            assertTrue(RouteSnapshot.update(owner, response.toString()))
+            val snapshot = RouteSnapshot.read(true, true, owner)
+            assertFalse(snapshot.getBoolean("requiredReady"))
+            val routes = snapshot.getJSONArray("routes")
+            val required = routes.getJSONObject(0)
+            assertEquals("incomplete", required.getString("state"))
+            assertTrue(required.isNull("latencyMs"))
+            assertEquals(0, required.getJSONArray("measuredPath").length())
+            assertEquals("working", routes.getJSONObject(1).getString("state"))
+        } finally {
+            RouteSnapshot.owner(null)
+        }
+    }
+
+    @Test fun preRequestRunningSampleDoesNotConsumeTheFreshRouteReceipt() {
+        val owner = scope.copy(config = java.util.UUID.randomUUID().toString())
+        RouteSnapshot.configure(config, owner.config)
+        RouteSnapshot.owner(owner)
+        try {
+            val stale = android.os.SystemClock.elapsedRealtime() - 1L
+            val request = checkNotNull(RouteSnapshot.request(owner, force = true))
+            val response = JSONObject(report(request, true, running = true))
+            val result = response.getJSONArray("results").getJSONObject(0)
+            result.put("sampledElapsedMs", stale).put("elapsedMs", 999)
+
+            assertTrue(RouteSnapshot.update(owner, response.toString()))
+            val pending = RouteSnapshot.read(true, true, owner).getJSONArray("routes").getJSONObject(0)
+            assertEquals("checking", pending.getString("state"))
+            assertTrue(pending.isNull("latencyMs"))
+
+            result.put("sampledElapsedMs", android.os.SystemClock.elapsedRealtime()).put("elapsedMs", 17)
+            assertTrue(RouteSnapshot.update(owner, response.put("running", false).toString()))
+            val snapshot = RouteSnapshot.read(true, true, owner)
+            val measured = snapshot.getJSONArray("routes").getJSONObject(0)
+            assertTrue(snapshot.getBoolean("requiredReady"))
+            assertEquals("working", measured.getString("state"))
+            assertEquals(17L, measured.getLong("latencyMs"))
+        } finally {
+            RouteSnapshot.owner(null)
+        }
+    }
+
     @Test fun replacedPolicyCannotShowAnotherBatchPendingOrFailed() {
         val owner = scope.copy(config = "current-policy")
         RouteSnapshot.owner(null)
