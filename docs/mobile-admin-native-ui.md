@@ -18,6 +18,11 @@ bytes. Decoding, JSON parsing and chunking run on IO, never the main thread.
 Runtime labels describe the last report as recent/stale/missing. An activation
 receipt never becomes a claim that a device is connected now.
 
+The selected configuration also offers an explicit
+[publication provenance read](mobile-publication-provenance.md). Its exact
+device/revision/hash reference and author/time are separate from issued and
+active policy facts; leaving the selected review discards that RAM-only result.
+
 The bridge dispatches `admin-status`, `admin-login`, `admin-logout` and
 `admin-callback` through `content://io.syn443.control`.
 Reads use a fresh32-hex operation ID plus captured administrative generation:

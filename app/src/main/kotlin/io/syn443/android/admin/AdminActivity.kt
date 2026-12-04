@@ -48,13 +48,14 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val page:AdminDevicesPage?=null,val after:String="",val selected:String="",
     val configuration:AdminDocument?=null,val runtime:AdminDocument?=null,
     val showConfiguration:Boolean=false,val showRuntime:Boolean=false,val message:String="",val editor:AdminEditorModel?=null,
-    val comparison:AdminComparisonModel?=null,val searchText:String="",val activePrefix:String="") {
+    val comparison:AdminComparisonModel?=null,val searchText:String="",val activePrefix:String="",
+    val publication:AdminPublicationInfo?=null) {
     override fun toString()="AdminUiModel([redacted])"
 }
 internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={},val logout:()->Unit={},
     val refresh:()->Unit={},val page:(String)->Unit={},val select:(String)->Unit={},val web:()->Unit={},
     val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},
-    val typePrefix:(String)->Unit={},val search:(String)->Unit={})
+    val typePrefix:(String)->Unit={},val search:(String)->Unit={},val publication:()->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null) {
     val context=LocalContext.current
@@ -101,10 +102,11 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         return next
     }
     suspend fun loadPage(ticket:Long,generation:Long,after:String,prefix:String) {
+        model=model.copy(publication=null)
         val page=bridge.devices(generation,after,prefix)
         if(current(ticket,generation) && model.status.phase==AdminUiPhase.AUTHENTICATED)
             model=model.copy(page=page,after=after,activePrefix=prefix,selected="",configuration=null,runtime=null,
-                showConfiguration=false,showRuntime=false)
+                showConfiguration=false,showRuntime=false,publication=null)
     }
     suspend fun refresh(ticket:Long,load:Boolean=true) {
         val started=SystemClock.elapsedRealtime()
@@ -185,6 +187,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             } else throw AdminUiFailure("REAUTHENTICATE")
         }},
         logout={val generation=model.status.generation;execute(cancelExisting=true) {ticket->
+            model=model.copy(publication=null)
             if(!bridge.logout(generation))throw AdminUiFailure("BUSY")
             refresh(ticket,load=false)
         }},
@@ -198,13 +201,13 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 val generation=model.status.generation
                 execute {ticket->
                     model=model.copy(searchText=prefix,activePrefix=prefix,after="",page=null,selected="",
-                        configuration=null,runtime=null,showConfiguration=false,showRuntime=false)
+                        configuration=null,runtime=null,showConfiguration=false,showRuntime=false,publication=null)
                     loadPage(ticket,generation,"",prefix)
                 }
             }
         },
         select={device->val generation=model.status.generation;execute {ticket->
-            model=model.copy(selected=device,configuration=null,runtime=null,showConfiguration=false,showRuntime=false)
+            model=model.copy(selected=device,configuration=null,runtime=null,showConfiguration=false,showRuntime=false,publication=null)
             val configuration=bridge.document(generation,AdminReadAction.CONFIGURATION,device)
             if(!current(ticket,generation))throw CancellationException()
             model=model.copy(configuration=configuration)
@@ -212,6 +215,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if(current(ticket,generation))model=model.copy(runtime=runtime)
         }},
         web={execute {ticket->
+            model=model.copy(publication=null)
             val url=bridge.webPanel()
             if(current(ticket)) {
                 try {AdminPanelBrowser.open(context,url,toolbar,navigation)}
@@ -221,10 +225,25 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         toggleConfiguration={model=model.copy(showConfiguration=!model.showConfiguration)},
         toggleRuntime={model=model.copy(showRuntime=!model.showRuntime)},
         edit={val selected=model.selected;val generation=model.status.generation;execute {ticket->
+            model=model.copy(publication=null)
             val next=bridge.editor(generation,io.syn443.android.vpn.AdminEditorCoordinator.Command(
                 io.syn443.android.vpn.AdminEditorCoordinator.Kind.OPEN,device=selected))
             if(current(ticket,generation))model=model.copy(editor=next)
         }},
+        publication={
+            val reference=model.configuration?.publicationRef
+            val generation=model.status.generation
+            if(reference!=null && reference.device==model.selected)execute {ticket->
+                model=model.copy(publication=null)
+                val next=bridge.publication(generation,reference)
+                val observed=status(ticket)
+                if(current(ticket,generation) && observed.phase==AdminUiPhase.AUTHENTICATED &&
+                    model.selected==reference.device && model.configuration?.publicationRef==reference) {
+                    if(next.reference!=reference)throw AdminUiFailure("INVALID_REPLY")
+                    model=model.copy(publication=next)
+                }
+            }
+        },
     )
     val editor=model.editor
     val comparison=model.comparison
@@ -339,6 +358,21 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 if(model.configuration==null)item {Text("Конфигурация ещё не получена.",Modifier.testTag("admin-config-unknown"))}
                 else {
                     item {Text(model.configuration.summary,Modifier.testTag("admin-config-summary"))}
+                    model.configuration.publicationRef?.takeIf {it.device==model.selected}?.let {reference->
+                        item {OutlinedButton(actions.publication,enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("admin-publication-load")) {
+                            Text("Сведения о публикации")
+                        }}
+                        model.publication?.takeIf {it.reference==reference}?.let {facts->
+                            item {Column(Modifier.fillMaxWidth().testTag("admin-publication-facts"),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text("Ревизия ${reference.revision}")
+                                Text("Автор публикации",style=MaterialTheme.typography.labelLarge)
+                                Text(facts.authorRef,Modifier.fillMaxWidth().testTag("admin-publication-author"),fontFamily=FontFamily.Monospace)
+                                Text("Время публикации",style=MaterialTheme.typography.labelLarge)
+                                Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM)
+                                    .format(java.util.Date(facts.publishedAtMs)),Modifier.testTag("admin-publication-time"))
+                            }}
+                        }
+                    }
                     item {TextButton(actions.toggleConfiguration,modifier=Modifier.testTag("admin-config-toggle")) {Text(if(model.showConfiguration)"Скрыть конфигурацию" else "Показать конфигурацию целиком")}}
                     if(model.showConfiguration)itemsIndexed(model.configuration.chunks) {index,chunk->
                         SelectionContainer {Text(chunk,Modifier.testTag("admin-config-chunk-$index"),fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)}

@@ -107,7 +107,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn('compose.activityRule.scenario.state.name', helper)
         runner = (root / 'tools/run_packaged_instrumentation.py').read_text(encoding='utf-8')
         self.assertIn("choices=(1200, 1500), default=1200", runner)
-        self.assertIn('subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)', runner)
+        self.assertIn('collect_instrumentation(command, timeout=args.timeout_seconds, timing=timing)', runner)
 
     def test_kotlin_lambda_reports_only_the_current_source_line(self):
         for function in ("ExampleTest.secondCase$lambda$12", "ExampleTest.secondCase$lambda-12",
@@ -196,7 +196,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
                         mock.patch('run_packaged_instrumentation.verify_apks'), \
                         mock.patch('run_packaged_instrumentation.subprocess.check_output',
                                    side_effect=['a' * 40, serial, avd]), \
-                        mock.patch('run_packaged_instrumentation.subprocess.run',
+                        mock.patch('run_packaged_instrumentation.collect_instrumentation',
                                    side_effect=RuntimeError('synthetic dispatch captured')) as dispatch:
                     with self.assertRaises(RuntimeError if admitted else ValueError):
                         main()

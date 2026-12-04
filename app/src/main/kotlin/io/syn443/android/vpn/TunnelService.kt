@@ -446,9 +446,12 @@ class TunnelService : VpnService() {
     private var notificationText = ""
     private var bindingAt = 0L
     private val fence = HostFence(UUID.randomUUID().toString().replace("-", ""), startTimeoutMs = 15_000, stopTimeoutMs = 3_000)
+    private val dispatchOwner = io.syn443.host.NativeDispatchOwner()
+    private var dispatchReceipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt? = null
     private var hostToken: HostFence.Token? = null
     private var connection: ServiceConnection? = null
     private var retirementAt = 0L
+    private var retirementUnbound = false
     private var latestStartId = 0
     private var startNetworkEpoch = -1L
     private class NetworkObservation {
@@ -988,15 +991,19 @@ class TunnelService : VpnService() {
             // An expired/invalid config cannot spend the budget while waiting for a replacement.
             val now = System.currentTimeMillis()
             if (now < cp.nextWallMs) { phase("Recovering", "retry_scheduled"); return }
+            // Reserve pending work before charging or binding. The receipt is
+            // retained until this dispatcher is fenced and any bound host exits.
+            val dispatch = dispatchOwner.reserve(cp.generation, epoch) ?: return
+            dispatchReceipt = dispatch
             if (retryHeavy) {
                 var allowed = false
                 store.adjustCheckpoint { current ->
                     if (!Recovery.current(current, cp.generation)) current
                     else Recovery.heavyAdmission(current, now).let { (admitted, accepted) -> allowed = accepted; admitted }
                 }
-                if (!allowed) { phase("Recovering", "native_restart_budget"); return }
+                if (!allowed) { abandonUnboundDispatch(dispatch); phase("Recovering", "native_restart_budget"); return }
             }
-            if (!blackhole(cp.generation, runningConfigHash)) return
+            if (!blackhole(cp.generation, runningConfigHash)) { abandonUnboundDispatch(dispatch); return }
             appliedLeaseDeadline = pendingLeaseDeadline
             token = UUID.randomUUID().toString()
             stableSince = 0; successes = 0; lastProbe = 0
@@ -1014,17 +1021,31 @@ class TunnelService : VpnService() {
             val reservation = fence.reserveStart(startAt)
             check(reservation.rejection == null)
             hostToken = reservation.snapshot.token
-            val newConnection = connectionFor(checkNotNull(token), cp.generation)
+            check(dispatchOwner.bind(dispatch, checkNotNull(hostToken)))
+            val newConnection = connectionFor(checkNotNull(token), cp.generation, dispatch)
             connection = newConnection
+            retirementUnbound = false
             if (!store.updateCurrent(cp.generation) { it.put("engineActive", true) }) { retire(false); return }
             binding = bindService(Intent(this, EngineHostService::class.java), newConnection, Context.BIND_AUTO_CREATE)
             bindingAt = SystemClock.uptimeMillis()
             if (!binding) failed("native_bind_failed") else phase("Connecting", "native_start", cp.generation)
-        } catch (_: OverlayLaunchPending) { phase("Recovering","overlay_credentials_pending",cp.generation) }
-        catch (_: IllegalArgumentException) { phase("NeedsAction", "configuration_invalid", cp.generation) }
+        } catch (_: OverlayLaunchPending) {
+            if (dispatchReceipt != null) retire(false)
+            phase("Recovering","overlay_credentials_pending",cp.generation)
+        }
+        catch (_: IllegalArgumentException) {
+            if (dispatchReceipt != null) retire(false)
+            phase("NeedsAction", "configuration_invalid", cp.generation)
+        }
         catch (_: Exception) { failed("start_failed", cp.generation) }
     }
     private class PendingConfig(val engine: String, val routeSelection: String)
+    private fun abandonUnboundDispatch(receipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt) {
+        dispatchOwner.revoke(receipt)
+        // No bind or callback was created on this synchronous early-return path.
+        check(dispatchOwner.dispatcherAborted(receipt) && dispatchOwner.release(receipt))
+        if (dispatchReceipt === receipt) dispatchReceipt = null
+    }
     private var pendingConfig: PendingConfig? = null
     private var startingConfig: ReadyConfig? = null
     private var pendingLeaseDeadline = 0L
@@ -1158,6 +1179,11 @@ class TunnelService : VpnService() {
         }
         override fun event(session: String, kind: Int) { handler.post {
             if (session != token || !Recovery.current(store.checkpoint(), boundGeneration)) return@post
+            if (kind == EngineHostService.READY) {
+                val dispatch = dispatchReceipt ?: return@post
+                val ownedHost = hostToken ?: return@post
+                if (!dispatchOwner.ready(dispatch, ownedHost)) return@post
+            }
             val observed = when (kind) {
                 EngineHostService.READY -> io.syn443.observability.EngineSignal.READY
                 EngineHostService.FAILED -> io.syn443.observability.EngineSignal.FAILED
@@ -1190,9 +1216,11 @@ class TunnelService : VpnService() {
             }
         } }
     }
-    private fun connectionFor(session: String, generation: Long) = object : ServiceConnection {
+    private fun connectionFor(session: String, generation: Long,
+                              dispatch: io.syn443.host.NativeDispatchOwner.DispatchReceipt) = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (session != token || !Recovery.current(store.checkpoint(), generation) || retiring) {
+            if (session != token || !Recovery.current(store.checkpoint(), generation) || retiring ||
+                !dispatchOwner.current(dispatch, generation)) {
                 runCatching { unbindService(this) }; return
             }
             host = IEngineHost.Stub.asInterface(binder)
@@ -1201,7 +1229,10 @@ class TunnelService : VpnService() {
                 // frozen before the handshake must not freeze the supervisor.
                 hostPid = checkNotNull(getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
                     ?.firstOrNull { it.uid == Process.myUid() && it.processName == "$packageName:engine" }).pid
-                pidIdentity = processIdentity(hostPid)
+                pidIdentity = if (nativeUnderlayFixture() == "identity-unavailable") {
+                    store.updateCurrent(generation) { it.put("testNativeIdentityUnavailable", true) }
+                    null
+                } else processIdentity(hostPid)
                 check(verifiedPid())
                 binder.linkToDeath({ handler.post { if (session == token && !retiring) failed("native_died") } }, 0)
                 if (nativeUnderlayFixture() == "hold") {
@@ -1211,11 +1242,11 @@ class TunnelService : VpnService() {
                             if (destroyed || session != token || retiring) return
                             if (nativeUnderlayFixture() == "hold" && SystemClock.uptimeMillis() < holdUntil) {
                                 handler.postDelayed(this, 100)
-                            } else startConnectedEngine(session, generation)
+                            } else startConnectedEngine(session, generation, dispatch)
                         }
                     })
                 } else {
-                    startConnectedEngine(session, generation)
+                    startConnectedEngine(session, generation, dispatch)
                 }
             } catch (_: Exception) { failed("native_handshake_failed") }
         }
@@ -1223,8 +1254,9 @@ class TunnelService : VpnService() {
         override fun onBindingDied(name: ComponentName) { if (session == token && !retiring) failed("native_binding_died") }
         override fun onNullBinding(name: ComponentName) { if (session == token) failed("native_null_binding") }
     }
-    private fun startConnectedEngine(session: String, generation: Long) {
-        if (destroyed || session != token || retiring) return
+    private fun startConnectedEngine(session: String, generation: Long,
+                                     dispatch: io.syn443.host.NativeDispatchOwner.DispatchReceipt) {
+        if (destroyed || session != token || retiring || !dispatchOwner.current(dispatch, generation)) return
         try {
             var authorized = false
             store.effectCurrent(generation) {
@@ -1240,6 +1272,7 @@ class TunnelService : VpnService() {
                 startNetworkEpoch = epoch
                 appliedLeaseDeadline = deadline
                 val config = checkNotNull(pendingConfig)
+                if (!dispatchOwner.dispatch(dispatch, checkNotNull(hostToken), generation, startNetworkEpoch, epoch)) return@effectCurrent
                 checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
                     session, underlay.name, underlay.index, deadline, platform)
                 clearUnderlayWait()
@@ -1270,6 +1303,7 @@ class TunnelService : VpnService() {
         }
     }.getOrDefault(false)
     private fun retire(heavy: Boolean) {
+        dispatchReceipt?.let(dispatchOwner::revoke)
         clearReadyNetworkUpdate()
         deliveredReadyNetworkEpoch = -1L
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
@@ -1299,10 +1333,24 @@ class TunnelService : VpnService() {
         }
     }
     private fun completeRetirement() {
+        // Revoke/fence first, then cancel the binding before awaiting death.
+        // A host whose PID identity could not be read has no start token yet:
+        // its onUnbind fallback is what terminates that owned service process.
+        if (!unbindRetiringConnection()) return
         if (binding && hostPid == 0 && SystemClock.uptimeMillis() - retirementAt < 3_000) return
         if (verifiedPid() || !ownerReleased()) return
+        // An unavailable /proc identity is not proof that a bound process died.
+        // Pending callbacks are fenced below independently of this exit proof.
+        if (dispatchReceipt != null && !NativeRetirement.released(this)) return
         token?.let{LoginController.get(this).overlayStopped(it)}
-        if (binding) connection?.let { runCatching { unbindService(it) } }
+        dispatchReceipt?.let { dispatch ->
+            // All dispatch entry points run on this handler and recheck this
+            // revoked receipt. Late connection/hold callbacks cannot start.
+            check(dispatchOwner.dispatcherAborted(dispatch))
+            hostToken?.let { check(dispatchOwner.confirmedExit(dispatch, it, true)) }
+            check(dispatchOwner.release(dispatch))
+        }
+        dispatchReceipt = null
         hostToken?.let { fence.confirmedExit(it, true, SystemClock.uptimeMillis()) }
         hostToken = null
         connection = null
@@ -1318,6 +1366,19 @@ class TunnelService : VpnService() {
             stopForeground(STOP_FOREGROUND_REMOVE); foreground = false
             stopSelf(latestStartId)
         } else handler.post(tick)
+    }
+    private fun unbindRetiringConnection(): Boolean {
+        if (!binding || retirementUnbound) return true
+        val retiringConnection = connection ?: return false
+        retirementUnbound = try {
+            unbindService(retiringConnection)
+            true
+        } catch (_: IllegalArgumentException) {
+            // This exact connection is already unregistered; a late callback
+            // still checks the permanently revoked DispatchReceipt.
+            true
+        } catch (_: Exception) { false }
+        return retirementUnbound
     }
     private fun failed(code: String, expectedGeneration: Long? = null) {
         if (!store.checkpoint().desiredOn || retiring) return
@@ -1656,6 +1717,7 @@ class TunnelService : VpnService() {
         }
     }
     override fun onDestroy() {
+        dispatchReceipt?.let(dispatchOwner::revoke)
         homeWiFi.observe(null); if(homeWorker.isInitialized())homeWorker.value.close()
         startingConfig = null
         ReadyConfig.publish(null)

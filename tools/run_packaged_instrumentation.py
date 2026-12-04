@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from collect_public_emulator import CLASS, METHOD
+from instrumentation_timing import HostReceiptTiming, collect_instrumentation
 
 
 def verify_apks(root, manifest, source, run, attempt):
@@ -109,7 +110,7 @@ def resource_ui_checkpoint(stack_line):
     return match.groups() if match else None
 
 
-def parse_run(output, *, timed_out=False):
+def parse_run(output, *, timed_out=False, timing=None):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
     cases = {}
@@ -176,6 +177,8 @@ def parse_run(output, *, timed_out=False):
                 active = None
             else:
                 raise ValueError('Unpaired instrumentation outcome')
+            if timing is not None:
+                timing.confirm(identity, code)
             fields.clear()
         elif reading_stack:
             if active == RESOURCE_UI_IDENTITY and failure_categories.get(active) == 'compose_timeout':
@@ -222,13 +225,13 @@ def parse_run(output, *, timed_out=False):
     return suite
 
 
-def deadline_failure(raw):
+def deadline_failure(raw, *, timing=None):
     # adb can stop halfway through a status line. Only parse complete reporter
     # events; neither malformed data nor a final status can make a timeout pass.
     if raw and len(raw) <= 8 * 1024 * 1024:
         prefix = raw.rpartition(b'\n')[0].decode('utf-8', errors='replace')
         try:
-            parse_run(prefix, timed_out=True)
+            parse_run(prefix, timed_out=True, timing=timing)
         except InstrumentationInterrupted as ended:
             return ended
         except (ValueError, OverflowError):
@@ -256,17 +259,31 @@ def main():
                'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
                '-e', 'syn443CiFixtureWifi', 'api29-open',
                'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
+    timing = HostReceiptTiming.from_source(root, args.timeout_seconds)
     try:
-        result = subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=args.timeout_seconds)
+        result = collect_instrumentation(command, timeout=args.timeout_seconds, timing=timing)
     except subprocess.TimeoutExpired as exc:
-        raise deadline_failure(exc.stdout) from None
+        error = deadline_failure(exc.stdout, timing=timing)
+        timing.write_failure(root, 'deadline')
+        raise error from None
+    except subprocess.CalledProcessError:
+        timing.write_failure(root, 'runner_stopped')
+        raise
     if len(result.stdout) > 8 * 1024 * 1024:
         raise ValueError('Instrumentation result exceeded its output limit')
-    suite = parse_run(result.stdout.decode('utf-8', errors='replace'))
+    try:
+        suite = parse_run(result.stdout.decode('utf-8', errors='replace'), timing=timing)
+    except InstrumentationInterrupted:
+        timing.write_failure(root, 'runner_stopped')
+        raise
+    except ValueError:
+        timing.write_failure(root, 'invalid_stream')
+        raise
     path = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
     if any(suite.find('.//' + tag) is not None for tag in ('failure', 'error', 'skipped')):
+        timing.write_failure(root, 'case_failure')
         raise SystemExit('Packaged instrumentation had unsuccessful tests')
 
 

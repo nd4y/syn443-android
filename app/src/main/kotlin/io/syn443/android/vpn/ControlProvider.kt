@@ -278,7 +278,9 @@ class ControlProvider : ContentProvider() {
                         when(method) {
                             "admin-read-start" -> putBoolean("admitted",admin.readStart(id,generation,
                                 requireNotNull(input.getString("action")),requireNotNull(input.getString("target")),
-                                if(input.containsKey("prefix"))requireNotNull(input.getString("prefix")) else ""))
+                                if(input.containsKey("prefix"))requireNotNull(input.getString("prefix")) else "",
+                                if(input.containsKey("publicationRevision"))requireNotNull(input.get("publicationRevision") as? Long) else 0L,
+                                if(input.containsKey("publicationHash"))requireNotNull(input.getString("publicationHash")) else ""))
                             "admin-read-cancel" -> putBoolean("admitted",admin.readCancel(id,generation))
                             else -> {
                                 val result=admin.readResult(id,generation)
@@ -696,7 +698,7 @@ class ControlProvider : ContentProvider() {
                     val releaseEpoch = arg?.takeIf { it.startsWith("ready-release:") && it.length <= 32 }
                         ?.substringAfter(':')?.toLongOrNull()?.takeIf { it >= 1L }
                     require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing",
-                        "ready-lookup-error", "release") || releaseEpoch != null)
+                        "ready-lookup-error", "identity-unavailable", "release") || releaseEpoch != null)
                     store.update { value ->
                         if (releaseEpoch != null) {
                             value.put("testReadyNetworkReleaseEpoch", releaseEpoch)
@@ -704,6 +706,7 @@ class ControlProvider : ContentProvider() {
                         }
                         value.remove("testReadyNetworkReleaseEpoch")
                         if (arg != "release") {
+                            value.remove("testNativeIdentityUnavailable")
                             value.remove("testMissingNativeUnderlayObserved")
                             value.remove("testNativeUnderlayChecks")
                             value.remove("testNativeUnderlayRechecked")
@@ -739,6 +742,7 @@ class ControlProvider : ContentProvider() {
                         value.remove("testNativeUnderlayChecks")
                         value.remove("testNativeUnderlayRechecked")
                         value.remove("testNativeUnderlayPolicyTick")
+                        value.remove("testNativeIdentityUnavailable")
                         value.remove("testReadyNetworkBlockedEpoch")
                         value.remove("testReadyNetworkReleaseEpoch")
                         value.remove("testReadyNetworkFailedRetryEpoch")

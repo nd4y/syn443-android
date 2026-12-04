@@ -8,7 +8,7 @@ IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
     'AdminServiceDiscovery', 'AdminServiceDiscovery.Companion', 'AdminServiceManifest',
     'AdminLayerControl', 'AdminLayerAction', 'AdminLayerEdit',
     'AdminLayerRequest', 'AdminLayerExpected', 'AdminLayerProposal', 'AdminLayerReply',
-    'AdminLayerInventory', 'AdminLayerDraft', 'AdminLayerDraftSummary', 'AdminLayerDraftList',
+    'AdminLayerInventory', 'AdminPublicationFacts', 'AdminLayerDraft', 'AdminLayerDraftSummary', 'AdminLayerDraftList',
     'AdminLayerDiscarded', 'AdminLayerPublishedHead', 'AdminLayerPreview', 'AdminLayerJob',
     'AdminLayerJson', 'AdminLayerJson.Reader', 'AdminLayerJson.Document', 'AdminLayerOwnership',
     'AdminLayerConflict', 'AdminLayerDifference', 'AdminLayerDiff', 'AdminLayerComparison',
