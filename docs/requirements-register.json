@@ -1206,11 +1206,12 @@
       "status": "partial",
       "evidence": [
         "docs/route-search-status.md",
+        "docs/route-lifecycle.md",
         "app/src/main/kotlin/io/syn443/android/vpn/RouteProbeDurations.kt",
         "app/src/androidTest/kotlin/io/syn443/android/RouteSnapshotTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt"
       ],
-      "implementationScope": "The route details report p50, p95 and sample count for recent, comparable successful application checks on the same observed path. The display reuses existing measurements and requires a fresh working route.",
+      "implementationScope": "The route details report p50, p95 and sample count for recent, comparable successful application checks on the same observed path. The display reuses existing measurements and requires a fresh working route. The source rejects pre-request native samples without affecting fresh sibling routes. Two mandatory Android regressions cover terminal and running batches.",
       "remainingScope": "Separate setup/throughput measurements and full scoring acceptance."
     },
     {

@@ -42,6 +42,10 @@ until old workers drain; a non-interruptible call cannot grow the pool. No probe
 are admitted outside the managed lease; a shortened lease cancels existing probes.
 Native monotonic sample time, intent/network/activation/engine/config scope and
 request ID are retained. Repeated heartbeats never refresh observation time.
+Each result must be sampled on the shared boot clock at or after its request.
+A pre-request sample leaves that route waiting for current evidence while the
+batch runs. If the batch ends without a current sample, only the affected row
+becomes incomplete. Fresh sibling results keep their original observations.
 Records live only in controller RAM; no targets, credentials or exception text
 enter event logs. Local UI labels can contain private profile names and must not
 be copied into public evidence.
