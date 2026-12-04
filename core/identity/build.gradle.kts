@@ -27,7 +27,7 @@ tasks.jacocoTestCoverageVerification {
             "io.syn443.identity.AdminServiceDiscovery", "io.syn443.identity.AdminServiceDiscovery.Companion", "io.syn443.identity.AdminServiceManifest",
             "io.syn443.identity.AdminLayerControl", "io.syn443.identity.AdminLayerAction", "io.syn443.identity.AdminLayerEdit",
             "io.syn443.identity.AdminLayerRequest", "io.syn443.identity.AdminLayerExpected", "io.syn443.identity.AdminLayerProposal", "io.syn443.identity.AdminLayerReply",
-            "io.syn443.identity.AdminLayerInventory", "io.syn443.identity.AdminLayerDraft", "io.syn443.identity.AdminLayerDraftSummary", "io.syn443.identity.AdminLayerDraftList",
+            "io.syn443.identity.AdminLayerInventory", "io.syn443.identity.AdminPublicationFacts", "io.syn443.identity.AdminLayerDraft", "io.syn443.identity.AdminLayerDraftSummary", "io.syn443.identity.AdminLayerDraftList",
             "io.syn443.identity.AdminLayerDiscarded", "io.syn443.identity.AdminLayerPublishedHead", "io.syn443.identity.AdminLayerPreview", "io.syn443.identity.AdminLayerJob",
             "io.syn443.identity.AdminLayerJson", "io.syn443.identity.AdminLayerJson.Reader", "io.syn443.identity.AdminLayerJson.Document", "io.syn443.identity.AdminLayerOwnership",
             "io.syn443.identity.AdminLayerConflict", "io.syn443.identity.AdminLayerDifference", "io.syn443.identity.AdminLayerDiff", "io.syn443.identity.AdminLayerComparison",

@@ -10,10 +10,10 @@ elif mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=535
+    minimum=536
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
-    minimum=11
+    minimum=23
 elif mode=="recovery":
     paths=list((root/"core/recovery/build/test-results/test").glob("TEST-*.xml"))
     minimum=15
@@ -45,9 +45,15 @@ for path in paths:
 assert len(cases)>=minimum,(mode,len(cases),minimum)
 identities=[(c.get("classname"),c.get("name")) for c in cases]
 assert len(identities)==len(set(identities)), "Duplicate actual test outcomes"
+if mode == "host":
+    from native_dispatch_owner import verify as verify_native_dispatch_owner
+    verify_native_dispatch_owner(root, identities)
 if mode in ("identity", "emulator"):
     from renewed_activation_evidence import verify as verify_renewed_activation
     verify_renewed_activation(root, mode, identities)
+if mode == "emulator":
+    from native_dispatch_owner import verify_emulator as verify_native_dispatch_emulator
+    verify_native_dispatch_emulator(root, identities)
 ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
 if mode == "root-rotation":
     assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"
@@ -783,6 +789,29 @@ ADMIN_SERVICE_REFRESH_REQUIRED = {
 }
 if mode in ADMIN_SERVICE_REFRESH_REQUIRED:
     assert set(ADMIN_SERVICE_REFRESH_REQUIRED[mode]) <= set(identities), "Missing anonymous transport, signed store refresh or pre-key admission outcomes"
+
+# Publication provenance is a separately requested exact historical read, never an activation signal.
+ADMIN_PUBLICATION_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AdminPublicationTest', 'publicationReadOptsInWithoutChangingLegacyHistoryOrCreatingAuthority'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationFactsBindExactSelectedRevisionDeviceHashAndTrustedTime'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationMetadataRejectsMalformedUnsolicitedFutureAndCrossScopeReplies'),
+        ('io.syn443.identity.AdminPublicationTest', 'legacyAndMissingPublicationNeverInferAuthorFromOwnerOrPreviousFacts'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationProtocolUsesExistingSignedOriginExactBodyDpopAndFreshMfa'),
+        ('io.syn443.identity.AdminPublicationTest', 'publicationProtocolRejectsGoneScopeAndKeepsMalformedFailureClosed'),
+    ],
+    'emulator': [
+        ('io.syn443.android.AdminControllerTest', 'publicationReadRequiresExplicitExactRefAndReturnsOnlyClosedFacts'),
+        ('io.syn443.android.AdminControllerTest', 'publicationReadDropsCancelledLoggedOutLateOrMissingMetadata'),
+        ('io.syn443.android.AdminPublicationUiTest', 'publicationFactsRequireOneExplicitActionAndKeepDesiredAndActiveLabelsSeparate'),
+        ('io.syn443.android.AdminPublicationUiTest', 'foreignPublicationReplyDoesNotReplaceTheSelectedDeviceFacts'),
+        ('io.syn443.android.AdminPublicationUiTest', 'changedAdministrativeSessionDiscardsTheReplyWithoutAutomaticRetry'),
+        ('io.syn443.android.AdminPublicationUiTest', 'stoppedHostCannotRestoreALateReplyAndDoesNotRefetchPublicationOnReturn'),
+        ('io.syn443.android.AdminPublicationUiTest', 'absentOrForeignDocumentReferenceAndMalformedProjectionCannotDisplayCachedFacts'),
+    ],
+}
+if mode in ADMIN_PUBLICATION_REQUIRED:
+    assert set(ADMIN_PUBLICATION_REQUIRED[mode]) <= set(identities), "Missing exact publication provenance protocol, controller or foreground outcomes"
 
 # Layer edits require exact encrypted ownership, current admin proof and explicit review.
 ADMIN_LAYER_EDITOR_REQUIRED = {
