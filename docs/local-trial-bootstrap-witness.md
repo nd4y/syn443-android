@@ -18,7 +18,8 @@ fence for session, bootstrap and acknowledged baseline. Each send, including
 the single allowed nonce retry, and receipt acceptance recheck that fence.
 
 The client accepts HTTP 200 with v2 `witnessId` and `expiresAtMs` in the closed
-response. The short receipt expires inside the active access lease. The
+response. The receipt deadline is bounded by the access lease and signed
+descriptor expiry. The addressed device ID uses the v2 limit of 64 characters. The
 ordinary device identity and VPN lifecycle remain independent of this operation.
 An unavailable endpoint returns no witness and the operation ends.
 

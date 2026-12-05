@@ -18,12 +18,14 @@ import java.util.Base64
 import java.util.Locale
 
 class AuthProtocolTest {
-    private fun trialWitness(device: String, sourceAuthority: String = Identity.bootstrapAuthority(b)) =
+    private fun trialWitness(
+        device: String, sourceAuthority: String = Identity.bootstrapAuthority(b), descriptorUntil: Long = now + 300_000,
+    ) =
         LocalTrialWitnessRequest(
             Identity.hash("trial".toByteArray()), device, Identity.hash("intent".toByteArray()), 11,
             Identity.hash("baseline".toByteArray()), 4, InstalledBootstrapEvidence(
                 b.serviceId, 7, Identity.hash("descriptor".toByteArray()), Identity.hash("anchor".toByteArray()),
-                sourceAuthority, now + 300_000,
+                sourceAuthority, descriptorUntil,
             )
         )
 
@@ -132,6 +134,19 @@ class AuthProtocolTest {
         val shortLease = current.copy(session = current.session.copy(accessUntilMs = now + 60_000))
         error(AuthFailure.INVALID_REPLY) { f.client.localTrialWitness(request, shortLease, IdentityScope()) { _, _ -> } }
         assertEquals(invalid.size + 2, f.requests.size)
+    }
+
+    @Test fun localTrialWitnessReceiptStopsAtExactDescriptorDeadline() {
+        val f = Fixture()
+        val current = f.current()
+        val deadline = now + 90_000
+        val request = trialWitness(current.session.deviceId, descriptorUntil = deadline)
+        f.handler = { _, _, _, _, _, _ -> json(text = witnessReply(expires = deadline)) }
+        val receipt = f.client.localTrialWitness(request, current, IdentityScope()) { _, _ -> }
+        assertEquals(deadline, receipt.expiresAtMs)
+        f.handler = { _, _, _, _, _, _ -> json(text = witnessReply(expires = deadline + 1)) }
+        error(AuthFailure.INVALID_REPLY) { f.client.localTrialWitness(request, current, IdentityScope()) { _, _ -> } }
+        assertEquals(2, f.requests.size)
     }
 
     @Test fun onlyTerminalEnrollmentRefreshRepliesProveHttpRefusal() {

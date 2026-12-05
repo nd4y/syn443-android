@@ -73,7 +73,7 @@ class LocalTrialWitnessRequest(
     private val encoded: String
 
     init {
-        require(targetDevice.matches(Regex("[A-Za-z0-9_-]{24,128}")))
+        require(targetDevice.matches(Regex("[A-Za-z0-9_-]{24,64}")))
         require(baselinePolicyRevision in 1..MAX_INTEGER && baselineActivationGeneration in 1..MAX_INTEGER)
         requireDigest(trialId)
         requireDigest(adminIntentHash)
@@ -110,7 +110,7 @@ class LocalTrialWitnessReceipt private constructor(val witnessId: String, val ex
     override fun toString() = "LocalTrialWitnessReceipt([redacted])"
 
     companion object {
-        internal fun verify(reply: JsonObject, nowUpperMs: Long, accessUntilMs: Long): LocalTrialWitnessReceipt {
+        internal fun verify(reply: JsonObject, nowUpperMs: Long, notAfterMs: Long): LocalTrialWitnessReceipt {
             require(reply.keys == setOf("schemaVersion", "witnessId", "expiresAtMs"))
             require(reply["schemaVersion"] == JsonPrimitive(2))
             val witnessId = reply.getValue("witnessId").jsonPrimitive.let {
@@ -123,7 +123,7 @@ class LocalTrialWitnessReceipt private constructor(val witnessId: String, val ex
                 it.content.toLong()
             }
             require(nowUpperMs in 1..MAX_INTEGER && expires in 1..MAX_INTEGER &&
-                expires > nowUpperMs && expires <= accessUntilMs && expires - nowUpperMs <= 180_000L)
+                expires > nowUpperMs && expires <= notAfterMs && expires - nowUpperMs <= 180_000L)
             return LocalTrialWitnessReceipt(witnessId, expires)
         }
     }

@@ -585,7 +585,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(delivered.reply.body.size in 1..LocalTrialWitnessRequest.MAX_BYTES)
         val upper = delivered.time.window(boot(), elapsed()).upperMs
         require(upper < installed.descriptorExpiresAtMs)
-        LocalTrialWitnessReceipt.verify(json(delivered.reply), upper, current.session.accessUntilMs).also { guard() }
+        val notAfter = minOf(current.session.accessUntilMs, installed.descriptorExpiresAtMs)
+        LocalTrialWitnessReceipt.verify(json(delivered.reply), upper, notAfter).also { guard() }
     }
     /** Explicit foreground one-shot only. The caller fence is checked at both real HTTP writes. */
     fun supportStatusOffer(current:SessionReply,scope:IdentityScope,dispatchFence:(Int,Long)->Unit):SupportStatusOffer?=checked {

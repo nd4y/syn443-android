@@ -7,6 +7,7 @@ import kotlinx.serialization.json.long
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class LocalTrialWitnessTest {
@@ -23,15 +24,16 @@ class LocalTrialWitnessTest {
             installed.getValue("serviceAuthority").jsonPrimitive.content,
             1_900_000_300_000,
         )
-        val request = LocalTrialWitnessRequest(
+        fun addressedTo(device: String) = LocalTrialWitnessRequest(
             expected.getValue("trialId").jsonPrimitive.content,
-            expected.getValue("targetDevice").jsonPrimitive.content,
+            device,
             expected.getValue("adminIntentHash").jsonPrimitive.content,
             expected.getValue("baselinePolicyRevision").jsonPrimitive.long,
             expected.getValue("baselineEnvelopeHash").jsonPrimitive.content,
             expected.getValue("baselineActivationGeneration").jsonPrimitive.long,
             evidence,
         )
+        val request = addressedTo(expected.getValue("targetDevice").jsonPrimitive.content)
         val body = request.body()
         assertArrayEquals(Canonical.encode(expected).toByteArray(Charsets.UTF_8), body)
         assertEquals(vector.getValue("bodyHash").jsonPrimitive.content, Identity.hash(body))
@@ -42,5 +44,9 @@ class LocalTrialWitnessTest {
         assertFalse(receipt.toString().contains(receipt.witnessId))
         assertFalse(evidence.toString().contains(evidence.anchorHash))
         assertFalse(request.toString().contains(request.targetDevice))
+        val maxTarget = "x".repeat(64)
+        val bounded = Canonical.parse(addressedTo(maxTarget).body().toString(Charsets.UTF_8)).jsonObject
+        assertEquals(maxTarget, bounded.getValue("targetDevice").jsonPrimitive.content)
+        assertThrows(IllegalArgumentException::class.java) { addressedTo(maxTarget + "x") }
     }
 }
