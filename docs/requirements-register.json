@@ -2101,7 +2101,8 @@
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorUiTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorUiTest.kt",
+        "docs/local-trial-bootstrap-witness.md"
       ],
       "remainingScope": "Local save, private server draft, server validation/preview and confirmed publication are separate actions. Activation of a temporary trial policy only on the administrator phone remains open."
     },

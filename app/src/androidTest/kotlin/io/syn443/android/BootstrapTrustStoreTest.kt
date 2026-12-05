@@ -28,6 +28,43 @@ class BootstrapTrustStoreTest {
         val der=Signature.getInstance("SHA256withECDSA").run {initSign(key.private);update(text.toByteArray());sign()}
         return text+"."+Identity.encode(Identity.derToRaw(der))
     }
+    @Test fun installedWitnessReadsCommittedProfileOrExactRetainedDescriptor() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        AdminFixture().use { f -> f.worker {
+            val packaged = f.descriptor.copy(adminBootstrap = null)
+            val raw = f.manifest(packaged)
+            val profile = InstallationProfile(1, f.anchor, raw)
+            val store = BootstrapTrustStore(f.context, f.namespace, testProfile = profile)
+            val ordinary = Bootstrap(packaged.serviceId, packaged.issuer, packaged.clientId, packaged.apiOrigin, packaged.roots)
+            val absent = f.trustBytes()
+            assertNull(store.localTrialInstalledBootstrap(ordinary, f.now))
+            f.unchanged(absent)
+            assertEquals(ordinary, store.defaultBootstrap())
+            assertTrue(f.caches().isEmpty())
+            val committed = f.trustBytes()
+            val first = checkNotNull(store.localTrialInstalledBootstrap(ordinary, f.now))
+            assertEquals(1L, first.descriptorRevision)
+            assertEquals(Identity.bootstrapAuthority(ordinary), first.serviceAuthority)
+            assertNull(store.localTrialInstalledBootstrap(ordinary, 0))
+            assertNull(store.localTrialInstalledBootstrap(ordinary, packaged.expires))
+            assertNull(store.localTrialInstalledBootstrap(ordinary.copy(apiOrigin = "https://foreign.example.invalid"), f.now))
+            f.unchanged(committed)
+
+            val changed = f.descriptor.copy(revision = 2)
+            assertTrue(store.refreshAdminDescriptor(f.manifest(changed), ordinary))
+            val retained = f.trustBytes()
+            val second = checkNotNull(store.localTrialInstalledBootstrap(ordinary, f.now))
+            assertEquals(2L, second.descriptorRevision)
+            assertNotEquals(first.descriptorHash, second.descriptorHash)
+            assertEquals(first.anchorHash, second.anchorHash)
+            f.unchanged(retained)
+            assertTrue(f.caches().single().delete())
+            val missing = f.trustBytes()
+            assertNull(store.localTrialInstalledBootstrap(ordinary, f.now))
+            f.unchanged(missing)
+        } }
+    }
+
     private inner class AdminFixture : java.io.Closeable {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val namespace="test-admin-"+UUID.randomUUID().toString().replace("-","").take(20)

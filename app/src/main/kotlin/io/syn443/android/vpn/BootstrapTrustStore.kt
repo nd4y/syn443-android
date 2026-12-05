@@ -171,7 +171,7 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         worker()
         return synchronized(lock) {try {
             expected.validate()
-            val state=adminStateWithoutUpgrade()
+            val state=stateWithoutUpgrade()
             val current=state.floors[expected.serviceId] ?: return@synchronized null
             val retained=readAdminDescriptor(expected.serviceId) ?: return@synchronized null
             require(retained.floor==current && retained.manifest.length in 1..BootstrapTrust.MAX_MANIFEST)
@@ -182,9 +182,28 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
     /** Compatibility projection only. Device Bootstrap and its authority are unchanged. */
     internal fun adminBootstrap(expected:Bootstrap):AdminBootstrap?=adminDiscovery(expected)?.metadata
 
-    /** Administrative lookup and refresh cannot drive an installation upgrade.
-     * A pending upgrade must first pass the existing ordinary trust flow. */
-    private fun adminStateWithoutUpgrade():TrustRecord {
+    /** Worker-only proof from a locked committed anchor, service floor and signed descriptor. */
+    internal fun localTrialInstalledBootstrap(expected: Bootstrap, nowSeconds: Long): InstalledBootstrapEvidence? {
+        worker()
+        return synchronized(lock) {
+            try {
+                require(nowSeconds > 0)
+                val state = stateWithoutUpgrade()
+                val floor = state.floors[expected.serviceId] ?: return@synchronized null
+                val retained = runCatching { readAdminDescriptor(expected.serviceId) }
+                    .getOrNull()?.takeIf { it.floor == floor }?.manifest
+                val now = maxOf(nowSeconds, state.timeFloor)
+                listOfNotNull(retained, installationProfile?.service).distinct().firstNotNullOfOrNull { raw ->
+                    InstalledBootstrapEvidence.verify(raw, state.anchor, floor, expected, now)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /** Scoped readers cannot drive an installation upgrade. The ordinary trust flow owns it. */
+    private fun stateWithoutUpgrade():TrustRecord {
         val installation=installed().also(BootstrapTrust::validateAnchor)
         return (readRecord()?:TrustRecord(anchor=installation)).also {validate(it,installation)}
     }
@@ -194,7 +213,7 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         worker()
         val owned=expected.copy(roots=expected.roots.toMap()).also {it.validate()}
         return synchronized(lock) {
-            val state=adminStateWithoutUpgrade()
+            val state=stateWithoutUpgrade()
             val now=maxOf(System.currentTimeMillis()/1000,state.timeFloor)
             val (descriptor,floor)=defaultDescriptor(raw,state,now)
             require(deviceBootstrap(descriptor)==owned)
