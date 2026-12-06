@@ -1,5 +1,7 @@
 package io.syn443.android
 
+import android.os.Build
+import android.util.AtomicFile
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.identity.*
@@ -21,6 +23,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class BootstrapTrustStoreTest {
+    private fun trustFile(namespace: String, file: File) = file.name == "$namespace.bin" ||
+        file.name.startsWith("$namespace.bin.") || file.name.startsWith("$namespace-admin-") ||
+        file.name.startsWith("$namespace-device-")
+
     private fun pair()=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
     private fun signed(key:KeyPair,id:String,payload:JsonElement,type:String):String {
         val head=Canonical.encode(buildJsonObject {put("alg","ES256");put("kid",id);put("typ",type)})
@@ -41,6 +47,7 @@ class BootstrapTrustStoreTest {
             f.unchanged(absent)
             assertEquals(ordinary, store.defaultBootstrap())
             assertTrue(f.caches().isEmpty())
+            assertTrue(f.deviceCaches().single().delete()) // Exercise the packaged legacy fallback.
             val committed = f.trustBytes()
             val first = checkNotNull(store.localTrialInstalledBootstrap(ordinary, f.now))
             assertEquals(1L, first.descriptorRevision)
@@ -58,10 +65,87 @@ class BootstrapTrustStoreTest {
             assertNotEquals(first.descriptorHash, second.descriptorHash)
             assertEquals(first.anchorHash, second.anchorHash)
             f.unchanged(retained)
+            assertTrue(f.deviceCaches().single().delete())
+            val legacy = f.trustBytes()
+            assertEquals(second.descriptorHash,
+                checkNotNull(store.localTrialInstalledBootstrap(ordinary, f.now)).descriptorHash)
+            f.unchanged(legacy)
             assertTrue(f.caches().single().delete())
             val missing = f.trustBytes()
             assertNull(store.localTrialInstalledBootstrap(ordinary, f.now))
             f.unchanged(missing)
+        } }
+    }
+
+    @Test fun ordinaryInvitationRetainsSignedWitnessAcrossReopenWithoutAdminMetadata() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        AdminFixture().use { f -> f.worker {
+            val profile = InstallationProfile(1, f.anchor, f.manifest(f.descriptor.copy(adminBootstrap = null)))
+            fun open() = BootstrapTrustStore(f.context, f.namespace, testProfile = profile)
+            val store = open()
+            val packaged = store.defaultBootstrap()
+            val invitation = f.descriptor.copy(
+                serviceId = "ordinary-invitation", revision = 7, apiOrigin = "https://invite-api.example.invalid",
+                adminBootstrap = null,
+            )
+            val accepted = store.accept(f.invitation(invitation))
+            val ordinary = accepted.bootstrap()
+            assertNotEquals(packaged.serviceId, ordinary.serviceId)
+            assertTrue(f.caches().isEmpty())
+            assertEquals(2, f.deviceCaches().size)
+            val before = f.trustBytes()
+            val first = checkNotNull(open().localTrialInstalledBootstrap(ordinary, f.now))
+            assertEquals(7L, first.descriptorRevision)
+            assertEquals(accepted.floor.hash, first.descriptorHash)
+            assertNull(open().adminDiscovery(ordinary))
+            f.unchanged(before)
+
+            val later = open().accept(f.invitation(invitation.copy(revision = 8)))
+            val next = checkNotNull(open().localTrialInstalledBootstrap(later.bootstrap(), f.now))
+            assertEquals(8L, next.descriptorRevision)
+            assertEquals(later.floor.hash, next.descriptorHash)
+            assertNotEquals(first.descriptorHash, next.descriptorHash)
+            assertEquals(first.serviceAuthority, next.serviceAuthority)
+            assertTrue(f.caches().isEmpty())
+        } }
+    }
+
+    @Test fun failedOrdinaryDescriptorWriteRetainsEnrollmentAndRejectsStaleWitnessUntilReaccepted() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        AdminFixture().use { f -> f.worker {
+            val first = f.descriptor.copy(adminBootstrap = null)
+            val ordinary = f.store().accept(f.invitation(first)).bootstrap()
+            assertNotNull(f.store().localTrialInstalledBootstrap(ordinary, f.now))
+            val cache = f.deviceCaches().single()
+            val original = cache.readBytes()
+            // Android 10 backs up the base file, then writes its replacement in place.
+            val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+            val backup = File(cache.path + ".bak")
+            val obstructed = if (legacy) cache else File(cache.path + ".new")
+            val blocker = File(obstructed, "blocker")
+            val next = f.invitation(first.copy(revision = 2))
+            if (legacy) assertTrue(cache.renameTo(backup))
+            assertTrue(obstructed.mkdir())
+            try {
+                assertTrue(blocker.createNewFile())
+                val accepted = f.store().accept(next)
+                assertEquals(2L, accepted.floor.revision)
+                assertEquals(ordinary, accepted.bootstrap())
+                val preserved = if (legacy) backup else cache
+                assertArrayEquals(original, preserved.readBytes())
+            } finally {
+                assertTrue(blocker.delete())
+                assertTrue(obstructed.delete())
+            }
+            assertArrayEquals(original, AtomicFile(cache).openRead().use { it.readBytes() })
+            val before = f.trustBytes()
+            assertNull(f.store().localTrialInstalledBootstrap(ordinary, f.now))
+            assertNull(f.store().adminDiscovery(ordinary))
+            f.unchanged(before)
+            val repaired = f.store().accept(next)
+            val proof = checkNotNull(f.store().localTrialInstalledBootstrap(ordinary, f.now))
+            assertEquals(repaired.floor.hash, proof.descriptorHash)
+            assertEquals(2L, proof.descriptorRevision)
         } }
     }
 
@@ -84,10 +168,16 @@ class BootstrapTrustStoreTest {
         fun store()=BootstrapTrustStore(context,namespace,testAnchor=anchor,testAdminNow={lookupNow})
         fun manifest(value:ServiceDescriptor=descriptor,key:KeyPair=root,id:String=anchor.id)=
             signed(key,id,Canonical.json.encodeToJsonElement(value),"syn443-bootstrap+jws")
+        fun invitation(value: ServiceDescriptor): String = "syn443://enroll/v1?" + Identity.form(linkedMapOf(
+            "service" to value.serviceId, "origin" to value.apiOrigin,
+            "code" to Identity.hash("synthetic ordinary invitation".toByteArray()), "bootstrap" to manifest(value),
+        ))
         fun caches()=context.noBackupFilesDir.listFiles {file -> file.name.startsWith("$namespace-admin-") && file.name.endsWith(".bin")}
             ?.toList().orEmpty()
+        fun deviceCaches()=context.noBackupFilesDir.listFiles {file -> file.name.startsWith("$namespace-device-") && file.name.endsWith(".bin")}
+            ?.toList().orEmpty()
         fun trustBytes()=context.noBackupFilesDir.listFiles {file -> file.isFile &&
-            (file.name=="$namespace.bin" || file.name.startsWith("$namespace.bin.") || file.name.startsWith("$namespace-admin-"))}
+            trustFile(namespace, file)}
             .orEmpty().associate {it.name to it.readBytes()}
         fun unchanged(before:Map<String,ByteArray>) {
             val after=trustBytes();assertEquals(before.keys,after.keys)
@@ -96,7 +186,7 @@ class BootstrapTrustStoreTest {
         fun worker(action:()->Unit) {executor.submit {action()}.get(30,TimeUnit.SECONDS)}
         override fun close() {
             executor.shutdownNow();check(executor.awaitTermination(5,TimeUnit.SECONDS))
-            context.noBackupFilesDir.listFiles {file -> file.name=="$namespace.bin" || file.name.startsWith("$namespace.bin.") || file.name.startsWith("$namespace-admin-")}
+            context.noBackupFilesDir.listFiles {trustFile(namespace, it)}
                 ?.forEach {check(it.delete())}
         }
     }
@@ -377,7 +467,6 @@ class BootstrapTrustStoreTest {
         val namespace="test-upgrade-"+UUID.randomUUID().toString().replace("-","").take(20)
         val file=File(context.noBackupFilesDir,"$namespace.bin")
         val freshNamespace="$namespace-new"
-        val freshFile=File(context.noBackupFilesDir,"$freshNamespace.bin")
         val oldKey=pair();val nextKey=pair();val online=pair()
         fun spki(key:KeyPair)=Base64.getEncoder().encodeToString(key.public.encoded)
         val old=TrustAnchor("root-old",spki(oldKey),1)
@@ -423,7 +512,11 @@ class BootstrapTrustStoreTest {
                 assertEquals("service-a",BootstrapTrustStore(context,freshNamespace,
                     testProfile=upgraded.copy(upgrade=expired)).defaultBootstrap().serviceId)
             }.get(20,TimeUnit.SECONDS)
-        }finally{executor.shutdownNow();file.delete();freshFile.delete()}
+        }finally{
+            executor.shutdownNow()
+            context.noBackupFilesDir.listFiles { trustFile(namespace, it) || trustFile(freshNamespace, it) }
+                ?.forEach { check(it.delete()) }
+        }
     }
     @Test fun floorsPersistAcrossRecreationAndCorruptionNeverResetsToInstallationRoot(){
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
@@ -469,6 +562,9 @@ class BootstrapTrustStoreTest {
                 file.writeBytes(raw.copyOf().apply {this[lastIndex]=(this[lastIndex].toInt() xor 1).toByte()})
                 try {BootstrapTrustStore(context,namespace,anchor).preview(third);fail("corruption reset trust")}catch(_:Exception){}
             }.get(20,TimeUnit.SECONDS)
-        }finally{executor.shutdownNow();File(context.noBackupFilesDir,"$namespace.bin").delete()}
+        }finally{
+            executor.shutdownNow()
+            context.noBackupFilesDir.listFiles { trustFile(namespace, it) }?.forEach { check(it.delete()) }
+        }
     }
 }

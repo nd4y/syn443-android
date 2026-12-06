@@ -149,6 +149,29 @@ class AuthProtocolTest {
         assertEquals(2, f.requests.size)
     }
 
+    @Test fun localTrialWitnessDropsReceiptThatExpiresDuringFinalOwnershipCheck() {
+        val f = Fixture()
+        val current = f.current()
+        val request = trialWitness(current.session.deviceId)
+        val deadline = current.time.window(f.boot, f.elapsed + 10_000).upperMs
+        var answered = false
+        var readbackChecks = 0
+        f.handler = { _, _, _, _, _, _ ->
+            answered = true
+            json(text = witnessReply(expires = deadline))
+        }
+        error(AuthFailure.INVALID_REPLY) {
+            f.client.localTrialWitness(request, current, IdentityScope()) { _, _ ->
+                if (answered && ++readbackChecks == 2) {
+                    f.elapsed += 10_000
+                    assertEquals(deadline, current.time.window(f.boot, f.elapsed).upperMs)
+                }
+            }
+        }
+        assertEquals(2, readbackChecks)
+        assertEquals(1, f.requests.size)
+    }
+
     @Test fun onlyTerminalEnrollmentRefreshRepliesProveHttpRefusal() {
         val operation = IdentityOperation.refresh()
         val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))

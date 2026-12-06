@@ -720,9 +720,12 @@ LOCAL_TRIAL_WITNESS_REQUIRED = {
         ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessRejectsForeignOrRetiredOwnersBeforeSendAndReadback"),
         ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessRejectsLegacyMalformedAndExpiredReceiptsWithoutRetry"),
         ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessReceiptStopsAtExactDescriptorDeadline"),
+        ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessDropsReceiptThatExpiresDuringFinalOwnershipCheck"),
     ],
     "emulator": [
         ("io.syn443.android.BootstrapTrustStoreTest", "installedWitnessReadsCommittedProfileOrExactRetainedDescriptor"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "ordinaryInvitationRetainsSignedWitnessAcrossReopenWithoutAdminMetadata"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "failedOrdinaryDescriptorWriteRetainsEnrollmentAndRejectsStaleWitnessUntilReaccepted"),
     ],
 }
 if mode in LOCAL_TRIAL_WITNESS_REQUIRED:
