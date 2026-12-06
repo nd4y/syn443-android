@@ -15,6 +15,11 @@ capabilities. A device accepts an adaptive XMUX policy only after its approved
 capability snapshot has been durably recorded. Classic XHTTP assignments
 can still use the native XMUX configuration with the existing capability set.
 
+The key-bound policy GET sends `X-SYN443-Accept-Adaptive-XMux: 1` on ordinary
+and diagnostic-window retrieval. An XMUX-capable APK declares support on each
+read, so the server can withhold an adaptive XMUX policy after an APK downgrade.
+The approved capability snapshot and signed policy continue to govern admission.
+
 The client reads the authenticated capability snapshot and derives a stable
 operation ID from its authority, key, device/session generation, current authority
 hash and old/new capability hashes. Pending or unknown acknowledgements repeat

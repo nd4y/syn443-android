@@ -255,6 +255,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
+            if (path == "/v1/device/policy" && body == null) headers["X-SYN443-Accept-Adaptive-XMux"] = "1"
             if(acceptMeasurementScope) {
                 check(path=="/v1/device/policy" && body==null)
                 headers["X-SYN443-Accept-Measurement-Scope"]="1"

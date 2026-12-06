@@ -986,6 +986,7 @@ class AuthProtocolTest {
             assertEquals(bootstrap.apiOrigin + "/v1/device/policy", url)
             assertNull(raw)
             assertTrue(headers.containsKey("DPoP"))
+            assertEquals("1", headers["X-SYN443-Accept-Adaptive-XMux"])
             assertEquals(if (optIn) "1" else null, headers["X-SYN443-Accept-Measurement-Scope"])
             val wire = buildString {
                 append("HTTP/1.1 200 OK\r\nContent-Type: application/jose\r\nDate: ${date()}\r\n")
@@ -1061,6 +1062,7 @@ class AuthProtocolTest {
             assertEquals("GET",method);assertEquals(b.apiOrigin+"/v1/device/policy",url)
             assertEquals(524_288,maximum);assertNull(raw)
             assertTrue(headers.containsKey("DPoP"))
+            assertEquals("1", headers["X-SYN443-Accept-Adaptive-XMux"])
             assertEquals(if(optIn)"1" else null,headers["X-SYN443-Accept-Diagnostic-Window"])
             assertFalse(headers.containsKey("X-SYN443-Accept-Measurement-Scope"))
             val responseHeaders=mapOf("content-type" to listOf("application/jose"),"date" to listOf(date()))
@@ -1084,6 +1086,7 @@ class AuthProtocolTest {
             assertEquals("DPoP "+current.session.accessToken,headers["Authorization"])
             assertEquals("application/json",headers["Content-Type"])
             assertFalse(headers.containsKey("Origin"))
+            assertFalse(headers.containsKey("X-SYN443-Accept-Adaptive-XMux"))
             assertEquals(1024,maximum)
             val bytes=checkNotNull(raw)
             assertEquals(expected,String(bytes,Charsets.UTF_8))
