@@ -13,6 +13,38 @@ import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 class BootstrapTrustTest {
+    @Test fun installedWitnessUsesExactSignedFloorAndFullCurrentAnchor() {
+        val current = nextAnchor.copy(lastTransition = Identity.hash("installed transition".toByteArray()))
+        val value = descriptor().copy(rootEpoch = current.epoch, revision = 7)
+        fun signedDescriptor(v: ServiceDescriptor) =
+            signed(Canonical.parse(Canonical.json.encodeToString(v)), "syn443-bootstrap+jws", next, current.id)
+        val raw = signedDescriptor(value)
+        val floor = BootstrapTrust.descriptor(raw, current, ServiceFloor(), now).second
+        val expected = AuthenticatedInvite(value, floor, "").bootstrap()
+        val evidence = checkNotNull(InstalledBootstrapEvidence.verify(raw, current, floor, expected, now))
+        assertEquals(floor.serviceId, evidence.serviceId)
+        assertEquals(floor.revision, evidence.descriptorRevision)
+        assertEquals(floor.hash, evidence.descriptorHash)
+        assertEquals(Identity.bootstrapAuthority(expected), evidence.serviceAuthority)
+        assertEquals(value.expires * 1000, evidence.descriptorExpiresAtMs)
+        val anchorBytes = Canonical.encode(buildJsonObject {
+            put("id", current.id)
+            put("epoch", current.epoch)
+            put("spki", current.spki)
+            put("lastTransition", current.lastTransition)
+        }).toByteArray()
+        assertEquals(Identity.hash(anchorBytes), evidence.anchorHash)
+        assertNotEquals(evidence.anchorHash, checkNotNull(
+            InstalledBootstrapEvidence.verify(raw, nextAnchor, floor, expected, now)
+        ).anchorHash)
+        assertNull(InstalledBootstrapEvidence.verify(raw, current, ServiceFloor(), expected, now))
+        assertNull(InstalledBootstrapEvidence.verify(raw, current, floor.copy(revision = 6), expected, now))
+        assertNull(InstalledBootstrapEvidence.verify(signedDescriptor(value.copy(revision = 8)), current, floor, expected, now))
+        assertNull(InstalledBootstrapEvidence.verify(raw, current.copy(spki = anchor.spki), floor, expected, now))
+        assertNull(InstalledBootstrapEvidence.verify(raw, current, floor, expected.copy(apiOrigin = "https://other.example.invalid"), now))
+        assertNull(InstalledBootstrapEvidence.verify(raw, current, floor, expected, value.expires))
+    }
+
     @Test fun signedAdminMetadataPreservesLegacyBytesAndDeviceBootstrapAuthority() {
         val legacy=descriptor()
         val bytes=Canonical.encode(Canonical.parse(Canonical.json.encodeToString(legacy)))

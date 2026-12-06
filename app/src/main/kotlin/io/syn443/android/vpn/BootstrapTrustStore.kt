@@ -20,8 +20,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 @Serializable private data class TrustRecord(val revision:Long=0,val anchor:TrustAnchor,
     val floors:Map<String,ServiceFloor> = emptyMap(),val timeFloor:Long=0,val installationHash:String="")
-@Serializable private data class RetainedAdminDescriptor(val floor:ServiceFloor,val manifest:String) {
-    override fun toString()="RetainedAdminDescriptor([redacted])"
+@Serializable private data class RetainedDescriptor(val floor:ServiceFloor,val manifest:String) {
+    override fun toString()="RetainedDescriptor([redacted])"
 }
 
 /** Controller worker only. Corruption is a blocked state, never a fresh install.
@@ -43,7 +43,11 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
     companion object {
         private val lock=Any()
         private const val alias="syn443-bootstrap-trust-v1"
-        private const val adminCacheLimit=8192
+        private const val descriptorCacheLimit=8192
+    }
+    private enum class DescriptorPurpose(val filename: String, val aad: String) {
+        ADMIN("admin", "SYN443-ADMIN-DESCRIPTOR-1"),
+        DEVICE("device", "SYN443-DEVICE-DESCRIPTOR-1"),
     }
     private val installationProfile by lazy {
         testProfile?:io.syn443.android.BuildConfig.INSTALLATION_PROFILE.takeIf {testAnchor==null && it.isNotEmpty()}
@@ -51,12 +55,13 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
     }
     private fun worker(){check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))}
     private fun aad()="SYN443-BOOTSTRAP-TRUST-1\n$namespace".toByteArray(Charsets.US_ASCII)
-    private fun adminFile(service:String):AtomicFile {
+    private fun descriptorFile(service:String, purpose: DescriptorPurpose):AtomicFile {
         require(service.matches(Regex("[A-Za-z0-9_-]{1,64}")))
         val id=Identity.hash(service.toByteArray(Charsets.US_ASCII))
-        return AtomicFile(File(context.noBackupFilesDir,"$namespace-admin-$id.bin"))
+        return AtomicFile(File(context.noBackupFilesDir,"$namespace-${purpose.filename}-$id.bin"))
     }
-    private fun adminAAD(service:String)="SYN443-ADMIN-DESCRIPTOR-1\n$namespace\n$service".toByteArray(Charsets.US_ASCII)
+    private fun descriptorAAD(service:String, purpose: DescriptorPurpose) =
+        "${purpose.aad}\n$namespace\n$service".toByteArray(Charsets.US_ASCII)
     private fun key(create:Boolean):SecretKey {
         val store=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
         (store.getKey(alias,null) as? SecretKey)?.let {return it};check(create)
@@ -100,7 +105,7 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         val (descriptor,floor)=defaultDescriptor(checkNotNull(profile).service,record.copy(anchor=next),now)
         val committed=write(record.copy(revision=Math.addExact(record.revision,1),anchor=next,
             floors=record.floors+(floor.serviceId to floor),timeFloor=maxOf(record.timeFloor,descriptor.issuedAt)))
-        retainAdminDescriptor(profile.service,descriptor,floor)
+        retainDescriptors(profile.service,descriptor,floor)
         return committed
     }
     private fun readRecord():TrustRecord? {
@@ -123,20 +128,27 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         require(readRecord()==bound)
         return bound
     }
-    /** The committed floor is authoritative. This optional cache is written
-     * afterwards, so an interrupted/missing write can only remove admin metadata
-     * availability. It cannot change a valid device bootstrap or its journal. */
-    private fun retainAdminDescriptor(raw:String,descriptor:ServiceDescriptor,floor:ServiceFloor) {
+    /** Separate readers own distinct ciphertext even when both retain the same signed document.
+     * A failed optional write leaves the committed floor and ordinary enrollment intact. */
+    private fun retainDescriptors(raw: String, descriptor: ServiceDescriptor, floor: ServiceFloor) {
+        retainDescriptor(raw, descriptor, floor, DescriptorPurpose.ADMIN)
+        retainDescriptor(raw, descriptor, floor, DescriptorPurpose.DEVICE)
+    }
+
+    private fun retainDescriptor(
+        raw: String, descriptor: ServiceDescriptor, floor: ServiceFloor, purpose: DescriptorPurpose,
+    ) {
         try {
             require(floor.serviceId==descriptor.serviceId && raw.length in 1..BootstrapTrust.MAX_MANIFEST)
-            val target=adminFile(descriptor.serviceId)
-            if(descriptor.adminBootstrap==null) {target.delete();return}
-            val plain=Canonical.encode(Canonical.parse(Canonical.json.encodeToString(RetainedAdminDescriptor(floor,raw))))
+            val target=descriptorFile(descriptor.serviceId, purpose)
+            if (purpose == DescriptorPurpose.ADMIN && descriptor.adminBootstrap == null) { target.delete(); return }
+            val plain=Canonical.encode(Canonical.parse(Canonical.json.encodeToString(RetainedDescriptor(floor,raw))))
                 .toByteArray(Charsets.UTF_8)
             val data=try {
-                require(plain.size<=adminCacheLimit-29)
+                require(plain.size<=descriptorCacheLimit-29)
                 Cipher.getInstance("AES/GCM/NoPadding").run {
-                    init(Cipher.ENCRYPT_MODE,key(false));updateAAD(adminAAD(descriptor.serviceId));byteArrayOf(1)+iv+doFinal(plain)
+                    init(Cipher.ENCRYPT_MODE,key(false));updateAAD(descriptorAAD(descriptor.serviceId, purpose))
+                    byteArrayOf(1)+iv+doFinal(plain)
                 }
             }finally {plain.fill(0)}
             try {
@@ -148,18 +160,19 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
             // full signed projection. An old/partial cache is never a fallback.
         }
     }
-    private fun readAdminDescriptor(service:String):RetainedAdminDescriptor? {
-        val file=adminFile(service)
+    private fun readDescriptor(service:String, purpose: DescriptorPurpose):RetainedDescriptor? {
+        val file=descriptorFile(service, purpose)
         if(!file.baseFile.exists() && !File(file.baseFile.path+".bak").exists() && !File(file.baseFile.path+".new").exists())return null
-        val bytes=bounded(file.openRead(),adminCacheLimit)
+        val bytes=bounded(file.openRead(),descriptorCacheLimit)
         val plain=try {
             require(bytes.size>=30 && bytes[0]==1.toByte())
             Cipher.getInstance("AES/GCM/NoPadding").run {
-                init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes.copyOfRange(1,13)));updateAAD(adminAAD(service))
+                init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes.copyOfRange(1,13)))
+                updateAAD(descriptorAAD(service, purpose))
                 doFinal(bytes.copyOfRange(13,bytes.size))
             }
         }finally {bytes.fill(0)}
-        return try {Canonical.json.decodeFromString<RetainedAdminDescriptor>(Policy.utf8(plain))}finally {plain.fill(0)}
+        return try {Canonical.json.decodeFromString<RetainedDescriptor>(Policy.utf8(plain))}finally {plain.fill(0)}
     }
     private fun deviceBootstrap(descriptor:ServiceDescriptor)=
         Bootstrap(descriptor.serviceId,descriptor.issuer,descriptor.clientId,descriptor.apiOrigin,
@@ -171,9 +184,9 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         worker()
         return synchronized(lock) {try {
             expected.validate()
-            val state=adminStateWithoutUpgrade()
+            val state=stateWithoutUpgrade()
             val current=state.floors[expected.serviceId] ?: return@synchronized null
-            val retained=readAdminDescriptor(expected.serviceId) ?: return@synchronized null
+            val retained=readDescriptor(expected.serviceId, DescriptorPurpose.ADMIN) ?: return@synchronized null
             require(retained.floor==current && retained.manifest.length in 1..BootstrapTrust.MAX_MANIFEST)
             val now=maxOf(testAdminNow?.invoke() ?: (System.currentTimeMillis()/1000),state.timeFloor)
             BootstrapTrust.adminDiscovery(retained.manifest,state.anchor,current,expected,now)
@@ -182,9 +195,30 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
     /** Compatibility projection only. Device Bootstrap and its authority are unchanged. */
     internal fun adminBootstrap(expected:Bootstrap):AdminBootstrap?=adminDiscovery(expected)?.metadata
 
-    /** Administrative lookup and refresh cannot drive an installation upgrade.
-     * A pending upgrade must first pass the existing ordinary trust flow. */
-    private fun adminStateWithoutUpgrade():TrustRecord {
+    /** Worker-only proof from a locked committed anchor, service floor and signed descriptor. */
+    internal fun localTrialInstalledBootstrap(expected: Bootstrap, nowSeconds: Long): InstalledBootstrapEvidence? {
+        worker()
+        return synchronized(lock) {
+            try {
+                require(nowSeconds > 0)
+                val state = stateWithoutUpgrade()
+                val floor = state.floors[expected.serviceId] ?: return@synchronized null
+                val now = maxOf(nowSeconds, state.timeFloor)
+                fun cached(purpose: DescriptorPurpose): InstalledBootstrapEvidence? {
+                    val retained = runCatching { readDescriptor(expected.serviceId, purpose) }
+                        .getOrNull()?.takeIf { it.floor == floor } ?: return null
+                    return InstalledBootstrapEvidence.verify(retained.manifest, state.anchor, floor, expected, now)
+                }
+                cached(DescriptorPurpose.DEVICE) ?: cached(DescriptorPurpose.ADMIN)
+                    ?: installationProfile?.service?.let { InstalledBootstrapEvidence.verify(it, state.anchor, floor, expected, now) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /** Scoped readers cannot drive an installation upgrade. The ordinary trust flow owns it. */
+    private fun stateWithoutUpgrade():TrustRecord {
         val installation=installed().also(BootstrapTrust::validateAnchor)
         return (readRecord()?:TrustRecord(anchor=installation)).also {validate(it,installation)}
     }
@@ -194,7 +228,7 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         worker()
         val owned=expected.copy(roots=expected.roots.toMap()).also {it.validate()}
         return synchronized(lock) {
-            val state=adminStateWithoutUpgrade()
+            val state=stateWithoutUpgrade()
             val now=maxOf(System.currentTimeMillis()/1000,state.timeFloor)
             val (descriptor,floor)=defaultDescriptor(raw,state,now)
             require(deviceBootstrap(descriptor)==owned)
@@ -202,7 +236,7 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
             if(floor!=state.floors[floor.serviceId] || timeFloor!=state.timeFloor)
                 write(state.copy(revision=Math.addExact(state.revision,1),
                     floors=state.floors+(floor.serviceId to floor),timeFloor=timeFloor))
-            retainAdminDescriptor(raw,descriptor,floor)
+            retainDescriptors(raw,descriptor,floor)
             true
         }
     }
@@ -215,7 +249,7 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         val verified=BootstrapTrust.authenticate(raw,state.anchor,state.floors[link.serviceId]?:ServiceFloor(),maxOf(System.currentTimeMillis()/1000,state.timeFloor))
         require(verified.floor.serviceId in state.floors || state.floors.size<32)
         val next=state.copy(revision=Math.addExact(state.revision,1),floors=state.floors+(verified.floor.serviceId to verified.floor),timeFloor=maxOf(state.timeFloor,verified.descriptor.issuedAt))
-        write(next);retainAdminDescriptor(link.manifest,verified.descriptor,verified.floor);verified
+        write(next);retainDescriptors(link.manifest,verified.descriptor,verified.floor);verified
     }}
 
     fun defaultBootstrap():Bootstrap = acceptDefaultDescriptor(checkNotNull(installationProfile).service)
@@ -250,7 +284,7 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
             val bootstrap=deviceBootstrap(descriptor)
             if(floor!=state.floors[floor.serviceId])write(state.copy(revision=Math.addExact(state.revision,1),
                 floors=state.floors+(floor.serviceId to floor),timeFloor=maxOf(state.timeFloor,descriptor.issuedAt)))
-            retainAdminDescriptor(raw,descriptor,floor)
+            retainDescriptors(raw,descriptor,floor)
             bootstrap
         }
     }
