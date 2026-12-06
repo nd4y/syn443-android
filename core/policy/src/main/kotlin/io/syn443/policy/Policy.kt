@@ -1,5 +1,6 @@
 package io.syn443.policy
 
+import io.syn443.decision.AdaptiveRuntime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -131,10 +132,11 @@ object Policy {
     const val DECISION_BUNDLE = "decision.bundle.v1"
     const val ROUTE_DECISION = "route.decision.v1"
     const val ROUTE_ADAPTIVE_TCP = "route.adaptive-tcp.v1"
+    const val ROUTE_XHTTP_XMUX = "route.xhttp.xmux.v1"
     const val BASELINE_ALGORITHM = "m1-local-v1"
     const val CONFIRMED_ALGORITHM = "m4-confirmed-v1"
     const val ADAPTIVE_ALGORITHM = "m4-graph-tcp-v1"
-    val capabilities = setOf("engine-config.v1", "policy.es256.v1", "policy.keybound.v2", "tun.lease.v1", "netbird.direct", "netbird.vless", "overlay.credentials.v1", "route.health.v1", "route.failover.v1", RESERVE_PROBE_COOLDOWN, ROUTE_EXIT_IP, ROUTE_EXIT_COUNTRY, ROUTE_DECISION, DECISION_BUNDLE, ROUTE_ADAPTIVE_TCP, ROUTE_CHECK_PLAN, ROUTE_HTTPS_STATUS, HOME_WIFI_PROOF, NETWORK_MODE_SELECTION)
+    val capabilities = setOf("engine-config.v1", "policy.es256.v1", "policy.keybound.v2", "tun.lease.v1", "netbird.direct", "netbird.vless", "overlay.credentials.v1", "route.health.v1", "route.failover.v1", RESERVE_PROBE_COOLDOWN, ROUTE_EXIT_IP, ROUTE_EXIT_COUNTRY, ROUTE_DECISION, DECISION_BUNDLE, ROUTE_ADAPTIVE_TCP, ROUTE_CHECK_PLAN, ROUTE_HTTPS_STATUS, HOME_WIFI_PROOF, NETWORK_MODE_SELECTION, ROUTE_XHTTP_XMUX)
     fun hash(raw: String): String = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     fun decode64(value: String): ByteArray {
         require(value.matches(Regex("[A-Za-z0-9_-]+")))
@@ -143,6 +145,25 @@ object Policy {
         return bytes
     }
     fun utf8(bytes: ByteArray): String = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+
+    private fun adaptiveUsesXhttpXmux(engine: JsonObject): Boolean {
+        val wire = engine.getValue("adaptive_routes").jsonObject
+        val catalogue = wire["catalogueB64"] as? JsonPrimitive
+        require(catalogue != null && catalogue.isString)
+        var usesXmux = AdaptiveRuntime.catalogueUsesXhttpXmux(catalogue.content)
+        for (value in engine.getValue("outbounds").jsonArray) {
+            val outbound = value.jsonObject
+            if (outbound["type"] != JsonPrimitive("vless")) continue
+            val transport = outbound["transport"]?.jsonObject ?: continue
+            if (transport["type"] != JsonPrimitive("xhttp")) continue
+            transport["xmux"]?.let {
+                require(it is JsonObject)
+                usesXmux = true
+            }
+        }
+        return usesXmux
+    }
+
     internal fun signedDocument(raw: String, keys: Map<String, String>, type: String, limit: Int): JsonObject {
         require(raw.length in 1..limit && raw.all { it.code < 128 })
         val parts = raw.split('.', limit = 4); require(parts.size == 3 && parts[0].length <= 1024 && parts[2].length == 86)
@@ -211,6 +232,8 @@ object Policy {
                 "route_failover" !in engineConfig.orEmpty() &&
                 engineConfig?.get("adaptive_routes") is JsonObject)
         }
+        val requiresXmux = adaptiveVariant && adaptiveUsesXhttpXmux(requireNotNull(engineConfig))
+        require(requiresXmux == (ROUTE_XHTTP_XMUX in p.requiredCapabilities))
         if (decisionVariant) {
             require(p.schemaVersion == 2 && p.operation == "configure" &&
                 p.requiredCapabilities.containsAll(setOf("route.health.v1", "route.failover.v1")) &&

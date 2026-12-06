@@ -13,15 +13,18 @@ class AdaptivePolicyTest {
     private val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
     private val roots = mapOf("adaptive-test" to Base64.getEncoder().encodeToString(key.public.encoded))
     private val thumb = enc(ByteArray(32) { 7 })
+    private val httpCatalogue = """{"hop":{"server":"192.0.2.1","server_port":443,"tag":"hop","type":"http"}}"""
+    private val xmuxOutbound = """{"server":"192.0.2.1","server_port":443,"tag":"hop","transport":{"type":"xhttp","xmux":{}},"type":"vless","uuid":"00000000-0000-4000-8000-000000000001"}"""
     private fun enc(raw: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
-    private fun engine(country: Boolean = false): String {
+    private fun engine(country: Boolean = false, catalogue: String = httpCatalogue, outer: String? = null): String {
         val intent = if (country) "RU" else "INTERNAL"
         val graph = """{"edges":[],"groups":[{"features":["TCP","IPV4"],"id":"inside","intent":"$intent","templates":["one"]}],"hops":[{"entryModes":["WIFI"],"exitClass":"$intent","features":["TCP","IPV4"],"id":"hop"}],"schemaVersion":1,"templates":[{"id":"one","slots":[["hop"]]}]}"""
-        val catalogue = """{"hop":{"server":"192.0.2.1","server_port":443,"tag":"hop","type":"http"}}"""
         val wire = """{"catalogueB64":"${enc(catalogue.toByteArray())}","graphB64":"${enc(graph.toByteArray())}","groups":{"inside":"managed-inside"},"schemaVersion":1}"""
         val check = if (country) """{"method":"https_exit_country","target":"https://country.example.invalid/","expected_exit_class":"RU"}"""
             else """{"method":"tcp","target":"192.0.2.7:22"}"""
-        return """{"outbounds":[{"type":"syn443-adaptive","tag":"managed-inside","group":"inside"}],"route":{"final":"managed-inside"},"route_checks":[{"outbound":"managed-inside","checks":[$check]}],"adaptive_routes":$wire}"""
+        val outbounds = listOfNotNull("""{"type":"syn443-adaptive","tag":"managed-inside","group":"inside"}""", outer)
+            .joinToString(",")
+        return """{"outbounds":[$outbounds],"route":{"final":"managed-inside"},"route_checks":[{"outbound":"managed-inside","checks":[$check]}],"adaptive_routes":$wire}"""
     }
     private fun payload(config: String = engine()): Payload = Payload(
         schemaVersion = 2, revision = 1, securityEpoch = 0, revocationFloor = 0,
@@ -45,6 +48,36 @@ class AdaptivePolicyTest {
         catch (_: NoSuchElementException) { }
     }
     private fun withEngine(payload: Payload, engine: String): Payload = payload.copy(engineConfigB64 = enc(engine.toByteArray()), contentHash = Policy.hash(engine))
+
+    @Test fun signedAdaptiveXmuxCapabilityMatchesBothTransportLocations() {
+        val marker = Policy.ROUTE_XHTTP_XMUX
+        val base = payload()
+        rejected { verify(base.copy(requiredCapabilities = base.requiredCapabilities + marker)) }
+        for (config in listOf(engine(catalogue = """{"hop":$xmuxOutbound}"""), engine(outer = xmuxOutbound))) {
+            val missingMarker = payload(config)
+            rejected { verify(missingMarker) }
+            val gated = missingMarker.copy(requiredCapabilities = missingMarker.requiredCapabilities + marker)
+            assertEquals(config, verify(gated).engineConfig)
+            rejected { verify(gated.copy(operation = "release")) }
+        }
+        val classic = """{"outbounds":[$xmuxOutbound],"route":{"final":"hop"}}"""
+        val oldPolicy = withEngine(base, classic).copy(algorithmRevision = Policy.BASELINE_ALGORITHM,
+            requiredCapabilities = base.requiredCapabilities - Policy.ROUTE_ADAPTIVE_TCP - Policy.ROUTE_DECISION)
+        assertEquals(classic, verify(oldPolicy).engineConfig)
+        rejected { verify(oldPolicy.copy(requiredCapabilities = oldPolicy.requiredCapabilities + marker)) }
+    }
+
+    @Test fun malformedAdaptiveCatalogueCannotHideXmuxBehindAnOuterMarker() {
+        val marker = Policy.ROUTE_XHTTP_XMUX
+        val duplicate = """{"hop":$xmuxOutbound,"hop":$xmuxOutbound}"""
+        val invalidXmux = xmuxOutbound.replace(""""xmux":{}""", """"xmux":null""")
+        for (catalogue in listOf("{}", duplicate, "[]", """{"hop":$invalidXmux}""")) {
+            val fixture = payload(engine(catalogue = catalogue, outer = xmuxOutbound))
+            rejected { verify(fixture.copy(requiredCapabilities = fixture.requiredCapabilities + marker)) }
+        }
+        val invalidOuter = payload(engine(catalogue = """{"hop":$xmuxOutbound}""", outer = invalidXmux))
+        rejected { verify(invalidOuter.copy(requiredCapabilities = invalidOuter.requiredCapabilities + marker)) }
+    }
 
     @Test fun signedAdaptiveConfigurationRequiresExactKeyBoundCapabilityAndAlgorithm() {
         val base = payload()

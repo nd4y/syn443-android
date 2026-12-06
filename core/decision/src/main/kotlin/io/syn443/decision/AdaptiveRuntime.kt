@@ -39,9 +39,7 @@ class AdaptiveRuntime private constructor(
                 require(root.keys == setOf("schemaVersion", "graphB64", "catalogueB64", "groups"))
                 require((root["schemaVersion"] as? AdaptiveNumber)?.literal == "1")
                 val graphInput = unbase64(root.getValue("graphB64"))
-                val catalogueInput = unbase64(root.getValue("catalogueB64"))
-                val catalogue = AdaptiveParser(catalogueInput, budget, 500, 256, false).parse().objectValue()
-                require(catalogue.size in 1..500 && catalogueInput.contentEquals(AdaptiveCanonical.bytes(AdaptiveObject(catalogue))))
+                val catalogue = readCatalogue(root.getValue("catalogueB64"), budget)
                 val owned = linkedMapOf<String, ByteArray>()
                 val identities = mutableSetOf<String>()
                 var size = 0
@@ -78,6 +76,32 @@ class AdaptiveRuntime private constructor(
             } catch (_: Exception) {
                 throw IllegalArgumentException("invalid_adaptive_runtime")
             }
+        }
+
+        /** Presence for signed capability binding. Graph and native profile admission remain separate. */
+        fun catalogueUsesXhttpXmux(encoded: String): Boolean = try {
+            require(encoded.length <= MAX_WIRE_BYTES)
+            var usesXmux = false
+            for (value in readCatalogue(AdaptiveString(encoded), AdaptiveBudget()).values) {
+                val profile = value.objectValue()
+                if ((profile["type"] as? AdaptiveString)?.value != "vless") continue
+                val transport = profile["transport"]?.objectValue() ?: continue
+                if ((transport["type"] as? AdaptiveString)?.value != "xhttp") continue
+                transport["xmux"]?.let {
+                    require(it is AdaptiveObject)
+                    usesXmux = true
+                }
+            }
+            usesXmux
+        } catch (_: Exception) {
+            throw IllegalArgumentException("invalid_adaptive_runtime")
+        }
+
+        private fun readCatalogue(encoded: AdaptiveValue, budget: AdaptiveBudget): Map<String, AdaptiveValue> {
+            val input = unbase64(encoded)
+            val catalogue = AdaptiveParser(input, budget, 500, 256, false).parse().objectValue()
+            require(catalogue.size in 1..500 && input.contentEquals(AdaptiveCanonical.bytes(AdaptiveObject(catalogue))))
+            return catalogue
         }
 
         private fun unbase64(value: AdaptiveValue): ByteArray {

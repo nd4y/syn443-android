@@ -30,6 +30,15 @@ class AssignmentsTest {
     private fun policy(revision:Long=1)=Payload(2,revision,0,0,login.deviceId,"syn443-device",now,now,now+30_000,now+3_600_000,
         IdentityOperation.requiredCapabilities,"m1-local-v1",Identity.encode(engine.toByteArray()),Policy.hash(engine),
         Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),keyThumbprint=thumb)
+    private fun xmuxPolicy(): Payload {
+        val catalogue = """{"hop":{"server":"192.0.2.1","server_port":443,"tag":"hop","transport":{"type":"xhttp","xmux":{}},"type":"vless","uuid":"00000000-0000-4000-8000-000000000001"}}"""
+        val graph = """{"edges":[],"groups":[{"features":["TCP","IPV4"],"id":"inside","intent":"INTERNAL","templates":["one"]}],"hops":[{"entryModes":["WIFI"],"exitClass":"INTERNAL","features":["TCP","IPV4"],"id":"hop"}],"schemaVersion":1,"templates":[{"id":"one","slots":[["hop"]]}]}"""
+        val config = """{"outbounds":[{"type":"syn443-adaptive","tag":"managed-inside","group":"inside"}],"route":{"final":"managed-inside"},"route_checks":[{"outbound":"managed-inside","checks":[{"method":"tcp","target":"192.0.2.7:22"}]}],"adaptive_routes":{"catalogueB64":"${Identity.encode(catalogue.toByteArray())}","graphB64":"${Identity.encode(graph.toByteArray())}","groups":{"inside":"managed-inside"},"schemaVersion":1}}"""
+        return policy(3).copy(securityEpoch = 2, revocationFloor = 2, algorithmRevision = Policy.ADAPTIVE_ALGORITHM,
+            requiredCapabilities = IdentityOperation.requiredCapabilities + listOf(
+                "route.health.v1", Policy.ROUTE_ADAPTIVE_TCP, Policy.ROUTE_DECISION, Policy.ROUTE_XHTTP_XMUX,
+            ), engineConfigB64 = Identity.encode(config.toByteArray()), contentHash = Policy.hash(config))
+    }
     private fun signed(p:Payload=policy()):String {
         val header="""{"alg":"ES256","kid":"fixture-root","typ":"syn443-policy+jws"}"""
         val input=Identity.encode(header.toByteArray())+"."+Identity.encode(Canonical.encode(Canonical.parse(Policy.json.encodeToString(p))).toByteArray())
@@ -40,6 +49,32 @@ class AssignmentsTest {
         Assignments.receive(state,intent,payload,PolicyReply(signed(p),time),1,1000)
     private fun acknowledged(state:AssignmentState)=LoginRecovery.policyCached(login,1,Assignments.receipt(state,login,payload,1,1000),login.protectedHash)
     private fun invalid(block:()->Unit) {assertThrows(IllegalArgumentException::class.java,block)}
+
+    @Test fun adaptiveXmuxNeedsPersistedApprovalAcrossColdStartAndReauthentication() {
+        val marker = Policy.ROUTE_XHTTP_XMUX
+        val legacy = CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities - marker)
+        val oldPayload = payload.copy(advertisedCapabilities = legacy)
+        val reply = PolicyReply(signed(xmuxPolicy()), time)
+        invalid { Assignments.receive(AssignmentState(), login, payload, reply, 1, 1000) }
+        invalid { Assignments.receive(AssignmentState(), login, oldPayload, reply, 1, 1000) }
+
+        val classic = receive(p = policy(2).copy(securityEpoch = 2, revocationFloor = 2))
+        val reentered = login.copy(reauthRevision = 5)
+        val reauthenticated = oldPayload.copy(registration = RegisteredLogin.from(reentered))
+        invalid { Assignments.receive(classic, reentered, reauthenticated, reply, 1, 1000) }
+
+        val supported = CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)
+        val approved = reauthenticated.copy(advertisedCapabilities = supported)
+        val restored = LoginPayload.decode(approved.encode(), reentered)
+        assertEquals(supported, restored.advertisedCapabilities)
+        val staged = Assignments.receive(classic, reentered, restored, reply, 1, 1000)
+        assertEquals(classic.identity, staged.identity)
+        assertEquals(classic.journal.floor, staged.journal.floor)
+        assertEquals(classic.journal.epoch, staged.journal.epoch)
+        assertEquals(3L, staged.journal.maxRevision)
+        invalid { Assignments.receive(staged, reentered, restored, PolicyReply(signed(xmuxPolicy().copy(revision = 2)), time), 1, 1000) }
+    }
+
     @Test fun reauthenticationReanchorsStaleTimeWithoutResettingPolicyFloors() {
         val before=receive(p=policy(3).copy(securityEpoch=2,revocationFloor=2))
         val renewedLogin=login.copy(reauthRevision=5)
