@@ -1248,15 +1248,32 @@ class LoginController private constructor(private val context:android.app.Applic
         val next=protect(s,payload) {hash->LoginRecovery.prepared(s,s.generation,thumb,hash)}
         synchronized(commands) {current(next);browser=next.generation to Identity.authorization(b,pending)}
     }
-    private fun protect(s:LoginIntent,payload:LoginPayload,next:(String)->LoginIntent):LoginIntent =
-        journal.prepare(s,payload.encode()).use {prepared->synchronized(commands) {
+    private fun protect(s:LoginIntent,payload:LoginPayload,next:(String)->LoginIntent):LoginIntent {
+        val projected=payload.copy(advertisedCapabilities=payload.advertisedCapabilities?.filterNot {
+            it==io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        })
+        return journal.prepare(s,projected.encode()).use {prepared->synchronized(commands) {
             current(s)
             val target=next(prepared.hash);payload.requireBound(target)
-            journal.commit(s,target,prepared).also {cached=it to payload}
+            journal.commit(s,target,prepared).also {
+                val confirmed=payload!=projected && journal.retainAdaptiveXMux(it)
+                cached=it to if(confirmed)payload else projected
+            }
         }}
-    private fun payload(s:LoginIntent):LoginPayload=LoginPayload.decode(journal.readProtected(s),s).also {
+    }
+    private fun committedPayload(s:LoginIntent):LoginPayload =
+        checkNotNull(cached?.takeIf {it.first==s}).second
+
+    private fun payload(s:LoginIntent):LoginPayload {
+        val stored=LoginPayload.decode(journal.readProtected(s),s)
         require(Identity.thumbprint(DeviceKey.open(s.keyAlias).publicKey)==s.thumbprint)
-        synchronized(commands) {current(s);cached=s to it}
+        val capabilities=stored.advertisedCapabilities
+        val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val restored=if(capabilities!=null && xmux !in capabilities && journal.hasAdaptiveXMux(s))
+            stored.copy(advertisedCapabilities=CapabilityNegotiation.canonical(capabilities+xmux)).requireBound(s)
+            else stored
+        synchronized(commands) {current(s);cached=s to restored}
+        return restored
     }
     /** Exact URL is returned only to this app's UI, not placed in the public status/log feed. */
     fun browserUrl(expectedGeneration:Long):String=synchronized(commands) {
@@ -1417,7 +1434,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val session=LoginPayload(original.bootstrap,session=completed.session,advertisedCapabilities=CapabilityNegotiation.canonical(declared));val before=state
             val next=protect(before,session){hash->LoginRecovery.invited(before,before.generation,completed,hash)}
             synchronized(commands){current(next);invitePair="";inviteState=""}
-            registered=next to session
+            registered=next to committedPayload(next)
         } finally {scope.cancel();synchronized(commands){if(activeScope===scope)activeScope=null}}
         registered.let {(next,payload)->withProtocol(next,payload.bootstrap){protocol,child->fetchAssignment(next,payload,protocol,child)}}
     }
@@ -1450,7 +1467,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val sessionPayload=LoginPayload(p.bootstrap,session=reply,registration=p.registration,
             advertisedCapabilities=CapabilityNegotiation.canonical(operation.enrollmentCapabilities()))
         val registered=protect(s,sessionPayload) {hash->LoginRecovery.enrolled(s,s.generation,reply,hash)}
-        fetchAssignment(registered,sessionPayload,protocol,scope)
+        fetchAssignment(registered,committedPayload(registered),protocol,scope)
     }
     private fun fetchAssignment(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
         current(s)
@@ -2271,14 +2288,14 @@ class LoginController private constructor(private val context:android.app.Applic
             val previous=s
             s=protect(previous,refreshed) {hash->LoginRecovery.refreshed(previous,previous.generation,operation.body,reply,hash)}
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
-            p=refreshed
+            p=committedPayload(s)
         }
         if(p.advertisedCapabilities!=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)) {
             val declared=protocol.negotiateCapabilities(checkNotNull(p.session),IdentityOperation.supportedCapabilities,scope)
             val recorded=p.copy(advertisedCapabilities=declared)
             val previous=s
             s=protect(previous,recorded) {hash->LoginRecovery.capabilitiesRecorded(previous,previous.generation,hash)}
-            p=recorded
+            p=committedPayload(s)
             // A metadata-only write keeps an existing lease/activation ticket.
             // Rebuild its immutable view without starting or stopping an engine.
             journal.readAssignment(s)?.let {assignment->

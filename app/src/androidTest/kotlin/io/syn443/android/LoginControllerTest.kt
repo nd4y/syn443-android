@@ -773,7 +773,8 @@ class LoginControllerTest {
         assertEquals(first.deviceId,after.deviceId);assertEquals(first.keyAlias,after.keyAlias);assertEquals(first.generation,after.generation)
         assertEquals(f.server.capabilityBodies[0],f.server.capabilityBodies[1]);assertEquals(1,f.server.enrollBodies.size)
         val p=LoginPayload.decode(f.journal.readProtected(after),after)
-        assertEquals(IdentityOperation.supportedCapabilities.sorted(),p.advertisedCapabilities)
+        assertEquals(IdentityOperation.supportedCapabilities.filterNot {it==Policy.ROUTE_XHTTP_XMUX}.sorted(),p.advertisedCapabilities)
+        assertTrue(f.journal.hasAdaptiveXMux(after))
         val posts=f.server.capabilityBodies.size;f.restart();assertEquals(posts,f.server.capabilityBodies.size)
     }
     @Test fun cachedPolicyRefreshUsesTheSignedDeadlineOrFiveMinuteLimit() {
@@ -1290,9 +1291,36 @@ class LoginControllerTest {
     @Test fun confirmedCapabilitiesSurviveRefreshAndCannotBecomePublicStatusMetadata()=fixture {f->
         f.server.policyReady=true;f.server.shortAccess=true;f.controller.callback(f.begin());f.idle();f.restart()
         val s=f.journal.snapshot();val p=LoginPayload.decode(f.journal.readProtected(s),s)
-        assertEquals(1L,s.sessionGeneration);assertEquals(IdentityOperation.supportedCapabilities.sorted(),p.advertisedCapabilities)
+        assertEquals(1L,s.sessionGeneration)
+        assertEquals(IdentityOperation.supportedCapabilities.filterNot {it==Policy.ROUTE_XHTTP_XMUX}.sorted(),p.advertisedCapabilities)
+        assertTrue(f.journal.hasAdaptiveXMux(s))
         assertTrue(f.server.capabilityBodies.isEmpty())
         val status=f.controller.status().toString();assertFalse(status.contains("advertisedCapabilities"));assertFalse(status.contains("overlay.credentials.v1"))
+    }
+
+    @Test fun corruptAdaptiveApprovalKeepsLegacyCredentialsAndColdStartReobservesServerApproval()=fixture {f->
+        f.server.policyReady=true
+        f.controller.callback(f.begin());f.idle()
+        val before=f.journal.snapshot()
+        val legacy=LoginPayload.decode(f.journal.readProtected(before),before)
+        val approval=File(context.noBackupFilesDir,"login/${f.namespace}/adaptive-xmux.bin")
+        assertTrue(f.journal.hasAdaptiveXMux(before))
+        approval.writeBytes(byteArrayOf(1))
+        assertFalse(f.journal.hasAdaptiveXMux(before))
+        assertEquals(legacy,LoginPayload.decode(f.journal.readProtected(before),before))
+
+        val reads=f.server.paths.count {it=="/v1/device/capabilities"}
+        f.restart()
+        val after=f.journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED,after.phase)
+        assertEquals(before.deviceId,after.deviceId)
+        assertEquals(before.keyAlias,after.keyAlias)
+        assertEquals(before.thumbprint,after.thumbprint)
+        assertEquals(before.policyHash,after.policyHash)
+        assertEquals(reads+1,f.server.paths.count {it=="/v1/device/capabilities"})
+        assertTrue(f.server.capabilityBodies.isEmpty())
+        assertTrue(f.journal.hasAdaptiveXMux(after))
+        assertEquals(legacy,LoginPayload.decode(f.journal.readProtected(after),after))
     }
     @Test fun administrationEntryUsesTrustedMetadataAndCannotOutliveItsLoginGeneration()=fixture(controlPanelOrigin="https://control.example.invalid") {f->
         assertNull(f.controller.adminPanelUrl(f.journal.snapshot().generation))

@@ -16,7 +16,7 @@ case "${1:---system-installer}" in
     python3 tools/run_release_operator_consent.py
     base="$RUNNER_TEMP/base-debug.apk"
     driver=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ;;
-  --historical)
+  --historical|--compatibility-rollback)
     base="$RUNNER_TEMP/historical-upgrade/previous.apk"
     driver="$RUNNER_TEMP/historical-upgrade/driver.apk" ;;
   *) exit 2 ;;

@@ -12,6 +12,10 @@ on:
       previous_run:
         description: Protected CI run with the older version (closest prior version by default)
         type: string
+      compatibility_rollback:
+        description: Verify an exact same-version return to the protected pre-XMUX APK
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/historical-upgrade.yml
@@ -47,11 +51,12 @@ jobs:
         with:
           cmdline-tools-version: '15859902'
           packages: 'platform-tools build-tools;36.0.0'
-      - name: Prepare two provenance-checked protected packages
+      - name: Prepare two provenance-checked packages
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_RUN: ${{ inputs.candidate_run || github.event.workflow_run.id || '' }}
           PREVIOUS_RUN: ${{ inputs.previous_run || '' }}
+          COMPATIBILITY_ROLLBACK: ${{ inputs.compatibility_rollback && 'true' || 'false' }}
         run: |
           python3 -m unittest discover -s tools -p 'test_protected_upgrade_inputs.py'
           python3 -m unittest discover -s tools -p 'test_fixture_capabilities.py'
@@ -76,7 +81,7 @@ jobs:
           disk-size: 6G
           disable-animations: true
           emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim -no-metrics
-          script: bash tools/run_installer_acceptance.sh --historical
+          script: bash tools/run_installer_acceptance.sh ${{ inputs.compatibility_rollback && '--compatibility-rollback' || '--historical' }}
       - name: Check the two public evidence files
         run: |
           python3 tools/check_public_data.py "$RUNNER_TEMP/historical-upgrade/upgrade.json" "$RUNNER_TEMP/historical-upgrade/result.xml"

@@ -18,6 +18,7 @@ from verify_signed_apk import signer_digest
 REPOSITORY = "nd4y/syn443-android"
 MANIFEST = "syn443-build-manifest"
 PACKAGES = "syn443-prototype-debug-apks"
+PRE_XMUX_COMMIT = "7588be473db7e6dae880001510a500c3247b7bc8"
 
 
 def api(endpoint, repository=REPOSITORY):
@@ -50,6 +51,21 @@ def select_runs(runs, main_history, candidate_id, previous_id):
                      and version(r["head_sha"]) < current_version), None)
     if previous is None:
         raise ValueError("No protected ancestor with a lower Android version in the available inputs")
+    return previous, current
+
+
+def select_rollback_runs(runs, main_history, source, candidate_id, previous_id):
+    valid = {r["id"]: r for r in runs if r.get("conclusion") == "success"
+             and r.get("path") == ".github/workflows/ci.yml"
+             and r.get("head_repository", {}).get("full_name") == REPOSITORY}
+    previous, current = valid.get(previous_id), valid.get(candidate_id)
+    if (not previous or not current or previous.get("event") != "push"
+            or previous.get("head_branch") != "main" or previous.get("head_sha") != PRE_XMUX_COMMIT
+            or PRE_XMUX_COMMIT not in main_history or current.get("head_sha") != source
+            or current.get("event") not in ("push", "pull_request")
+            or (current["event"] == "push" and (current.get("head_branch") != "main" or source not in main_history))
+            or source == PRE_XMUX_COMMIT or version(source) != version(PRE_XMUX_COMMIT)):
+        raise ValueError("Expected exact same-version rollback inputs with the protected pre-XMUX build")
     return previous, current
 
 
@@ -144,7 +160,13 @@ def main():
         if number and not any(r["id"] == number for r in recent):
             recent.append(api(f"actions/runs/{number}"))
     history = subprocess.check_output(["git", "rev-list", "--first-parent", "origin/main"], text=True).splitlines()
-    old_run, new_run = select_runs(recent, history, candidate_id, previous_id)
+    rollback = os.environ.get("COMPATIBILITY_ROLLBACK") == "true"
+    if rollback:
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        old_run, new_run = select_rollback_runs(recent, history, source, candidate_id, previous_id)
+        subprocess.run(["git", "merge-base", "--is-ancestor", PRE_XMUX_COMMIT, source], check=True)
+    else:
+        old_run, new_run = select_runs(recent, history, candidate_id, previous_id)
     old = collect(work / "previous", old_run, True)
     new = collect(work / "candidate", new_run, False)
     sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0/apksigner"
@@ -165,6 +187,8 @@ def main():
         if len({signer_digest(sdk, dest) for _, dest in pairs}) != 1:
             raise ValueError("The three packages must share a disposable signer")
     public = {"previousBuild": old, "candidateBuild": new, "previous": old["version"], "following": new["version"]}
+    if rollback:
+        public["sameVersionRollback"] = True
     (work / "upgrade.json").write_text(json.dumps(public, indent=2) + "\n")
 
 

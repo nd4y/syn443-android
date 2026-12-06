@@ -466,6 +466,7 @@ if mode=="emulator":
     assert ('io.syn443.android.LoginControllerTest','assignedLeaseRenewalPersistsWithoutNewActivationAndRetainsDeviceIdentityAcrossRestart') in {(c.get('classname'),c.get('name')) for c in cases}, 'Required durable Android lease renewal case missing'
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'legacyCapabilityApprovalSurvivesRestartWithoutChangingAssignedPolicyOrDeviceIdentity',
+        'corruptAdaptiveApprovalKeepsLegacyCredentialsAndColdStartReobservesServerApproval',
         'lostCapabilityAckAndUnavailableEndpointKeepCurrentAssignmentAndStopStillWins',
         'oldEnrollmentAckCreatesANewPersistedRequestAndPendingApprovalCanPoll',
         'confirmedCapabilitiesSurviveRefreshAndCannotBecomePublicStatusMetadata'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability lifecycle cases missing'
@@ -596,6 +597,8 @@ if mode=="emulator":
         "cancelledCommittedEnrollmentCannotReturnAndFreshOwnerLoginCleansItsOrphan",
         "unreadableJournalStillCancelsNetworkAndRetiresTheOwnedPrivateKey"}
     required |= {"assignmentJournalIsSeparateEncryptedAndCancellationFencesLateStorage",
+        "adaptiveApprovalMatchesOnlyTheCurrentProtectedDeviceSession",
+        "adaptiveApprovalWriteFailureLeavesProtectedCredentialsUsable",
         "assignmentCiphertextCannotCrossNamespaceGenerationDeviceKeyOrTrustScope",
         "assignmentBoundsOrphansMissingReceiptsAndWrongThreadFailClosed",
         "assignmentEscapedByteOverflowLeavesItsPreviousCiphertextAndReceiptIntact",

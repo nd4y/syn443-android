@@ -62,6 +62,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
     private val protected:AtomicFile
     private val previousProtected:AtomicFile
     private val assignment:AtomicFile
+    private val adaptiveXMux:AtomicFile
     @Volatile private var diagnosticFence=Any()
     init {
         require(namespace.matches(Regex("[a-z0-9-]{1,48}")))
@@ -69,6 +70,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         intent=AtomicFile(File(directory,"intent.json"));protected=AtomicFile(File(directory,"protected.bin"))
         assignment=AtomicFile(File(directory,"assignment.bin"))
         previousProtected=AtomicFile(File(directory,"protected.previous.bin"))
+        adaptiveXMux=AtomicFile(File(directory,"adaptive-xmux.bin"))
     }
     class Prepared internal constructor(internal val generation:Long,internal val authority:String,
         internal val namespace:String,internal val data:ByteArray) : AutoCloseable {
@@ -201,6 +203,58 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
             Policy.utf8(plain).also {Identity.objectJSON(it)}
         } finally {plain.fill(0)}
     }
+
+    private fun adaptiveXMuxAad(expected:LoginIntent) =
+        ("SYN443-XMUX-CAPABILITY-1\n$namespace\n" +
+            "${expected.generation}\n${expected.authority}\n${expected.deviceId}\n${expected.thumbprint}\n" +
+            "${expected.sessionGeneration}\n${expected.protectedHash}").toByteArray(Charsets.US_ASCII)
+
+    private fun LoginIntent.canUseAdaptiveXMux(): Boolean =
+        phase in setOf(LoginPhase.PROVISIONING, LoginPhase.POLICY_CACHED, LoginPhase.REFRESHING) &&
+            deviceId.isNotEmpty() && protectedHash.isNotEmpty()
+
+    // The legacy credential commit wins even if this optional receipt cannot be stored.
+    // A missed write leaves the new client able to re-observe server approval using that session.
+    internal fun retainAdaptiveXMux(expected:LoginIntent):Boolean = guarded {
+        worker()
+        require(expected.canUseAdaptiveXMux())
+        val wire=try {
+            val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE,key(false))
+            cipher.updateAAD(adaptiveXMuxAad(expected))
+            byteArrayOf(1)+cipher.iv+cipher.doFinal(byteArrayOf(1))
+        } catch(_:Exception) {return@guarded false}
+        try {
+            synchronized(intentLock) {
+                requireCurrent(expected)
+                try {
+                    write(adaptiveXMux,wire)
+                    val written=read(adaptiveXMux,wire.size)
+                    try {written.contentEquals(wire)} finally {written.fill(0)}
+                } catch(_:Exception) {false}
+            }
+        } finally {wire.fill(0)}
+    }
+
+    internal fun hasAdaptiveXMux(expected:LoginIntent):Boolean = guarded {
+        worker()
+        val wire=synchronized(intentLock) {
+            requireCurrent(expected)
+            if(!expected.canUseAdaptiveXMux() || !exists(adaptiveXMux))return@guarded false
+            try {read(adaptiveXMux,30)} catch(_:Exception) {return@guarded false}
+        }
+        val valid=try {
+            if(wire.size!=30 || wire[0]!=1.toByte())false
+            else Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,wire.copyOfRange(1,13)))
+                updateAAD(adaptiveXMuxAad(expected))
+                val marker=doFinal(wire,13,wire.size-13)
+                try {marker.size==1 && marker[0]==1.toByte()} finally {marker.fill(0)}
+            }
+        } catch(_:Exception) {false} finally {wire.fill(0)}
+        synchronized(intentLock) {requireCurrent(expected)}
+        valid
+    }
     class PreparedAssignment internal constructor(internal val identity:AssignmentIdentity,
         internal val namespace:String,internal val data:ByteArray):AutoCloseable {
         internal var closed=false
@@ -264,6 +318,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
     private fun eraseLocked() {
         diagnosticFence=Any()
         protected.delete();previousProtected.delete();assignment.delete()
+        adaptiveXMux.delete()
         check(!exists(protected) && !exists(previousProtected) && !exists(assignment))
     }
     /** Retry erasure after a persisted Cancel; retirement cannot be acknowledged until it succeeds. */
