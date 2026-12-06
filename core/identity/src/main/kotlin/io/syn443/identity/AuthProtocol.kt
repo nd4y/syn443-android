@@ -101,8 +101,7 @@ data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:Tr
                 val key=o.getValue("key").jsonObject
                 require(key.keys==setOf("crv","kty","x","y") && key.getValue("crv").text()=="P-256" && key.getValue("kty").text()=="EC")
                 require(opaque(key.getValue("x").text()) && opaque(key.getValue("y").text()))
-                val caps=o.getValue("capabilities").jsonArray.map {it.text()}
-                require(caps.size in 3..16 && caps.distinct().size==caps.size && caps.all {it.matches(Regex("[a-zA-Z0-9._-]{1,64}"))} && caps.containsAll(requiredCapabilities))
+                CapabilityNegotiation.canonical(o.getValue("capabilities").jsonArray.map {it.text()})
             }
             "/v1/identity/devices/revoke" -> {
                 require(o.keys==setOf("requestId","thumbprints"))
@@ -117,7 +116,8 @@ data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:Tr
         // The base remains valid for old immutable retry bodies. New installs
         // advertise implemented optional modules without rewriting old requests.
         val supportedCapabilities=requiredCapabilities+listOf("overlay.credentials.v1","route.health.v1","route.failover.v1",
-            io.syn443.policy.Policy.RESERVE_PROBE_COOLDOWN,io.syn443.policy.Policy.ROUTE_EXIT_IP,io.syn443.policy.Policy.ROUTE_EXIT_COUNTRY,io.syn443.policy.Policy.ROUTE_DECISION,io.syn443.policy.Policy.ROUTE_ADAPTIVE_TCP,io.syn443.policy.Policy.ROUTE_CHECK_PLAN,io.syn443.policy.Policy.ROUTE_HTTPS_STATUS,io.syn443.policy.Policy.HOME_WIFI_PROOF, io.syn443.policy.Policy.NETWORK_MODE_SELECTION, io.syn443.policy.Policy.DECISION_BUNDLE)
+            io.syn443.policy.Policy.RESERVE_PROBE_COOLDOWN,io.syn443.policy.Policy.ROUTE_EXIT_IP,io.syn443.policy.Policy.ROUTE_EXIT_COUNTRY,io.syn443.policy.Policy.ROUTE_DECISION,io.syn443.policy.Policy.ROUTE_ADAPTIVE_TCP,io.syn443.policy.Policy.ROUTE_CHECK_PLAN,io.syn443.policy.Policy.ROUTE_HTTPS_STATUS,io.syn443.policy.Policy.HOME_WIFI_PROOF, io.syn443.policy.Policy.NETWORK_MODE_SELECTION, io.syn443.policy.Policy.DECISION_BUNDLE,
+            io.syn443.policy.Policy.ROUTE_XHTTP_XMUX)
         fun enroll(key:ECPublicKey)=IdentityOperation("/v1/devices/enroll",Canonical.encode(buildJsonObject {
             put("requestId",Identity.random());put("key",Identity.jwk(key));put("capabilities",JsonArray(supportedCapabilities.map(::JsonPrimitive)))
         }))

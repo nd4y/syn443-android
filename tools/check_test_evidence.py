@@ -413,7 +413,9 @@ if mode=="identity":
     capability_required={('io.syn443.identity.CapabilityNegotiationTest',name) for name in {
         'canonicalAvailabilityAndOperationAreStableWithoutMutatingAnOldRequest',
         'malformedUnknownAndInconsistentHistoryCannotBecomeAvailability',
-        'pendingAndApprovedRepliesAreBoundToExactOperationAndExpectedHead'}}
+        'pendingAndApprovedRepliesAreBoundToExactOperationAndExpectedHead',
+        'xmuxExtendsSixteenCapabilitiesToVersionFourteenWithoutDowngrade',
+        'oldEnrollmentBodyRemainsExactAndNewEnrollmentDeclaresXmux'}}
     capability_required.update({('io.syn443.identity.AuthProtocolTest',name) for name in {
         'deviceCapabilitiesReusePendingBytesAndRecoverAnUnknownApprovalAck',
         'independentlyApprovedCapabilitiesAreConfirmedBeforeBecomingProtectedMetadata',
@@ -424,6 +426,7 @@ if mode=="identity":
         'legacyInterruptedRefreshExpiresOnlyInItsBootAndClearsAtomicallyOnExplicitLogin',
         'legacyEnrollmentCanBeSupersededOnlyAfterItsBoundAcknowledgement'}})
     capability_required.add(('io.syn443.identity.LoginPayloadTest','confirmedCapabilitiesAreProtectedCanonicalAndAbsentFromLegacyBytes'))
+    capability_required.add(('io.syn443.identity.AssignmentsTest','adaptiveXmuxNeedsPersistedApprovalAcrossColdStartAndReauthentication'))
     assert capability_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability negotiation cases missing'
     assert ("io.syn443.identity.AuthProtocolTest","localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch") in {(c.get("classname"),c.get("name")) for c in cases}, "Required expired refresh pre-dispatch fence case missing"
     assert ("io.syn443.identity.OverlayEnrollmentTest","newCapabilityAdvertisementPreservesExactLegacyEnrollmentAndInvitationRetries") in {(c.get("classname"),c.get("name")) for c in cases}, "Required capability migration case missing"
@@ -638,6 +641,13 @@ print(f"{mode}: {len(cases)} SYN443 test cases passed, zero skipped/failures/err
 # Closed managed runtime outcomes are mandatory even if the aggregate count is green.
 ADAPTIVE_REQUIRED = {'emulator': [('io.syn443.android.AdaptiveEngineConfigTest', 'managedCatalogueValidatesEveryProtocolAndRetainsNativeExtractionMetadata'), ('io.syn443.android.AdaptiveEngineConfigTest', 'managedMappingsChecksAndEnvelopeTypesFailClosed'), ('io.syn443.android.AdaptiveEngineConfigTest', 'unsafeNormalizedCredentialsTlsSshAndTransportsCannotEnterAdaptiveCatalogue'), ('io.syn443.android.AdaptiveEngineConfigTest', 'ordinaryDependenciesAndNetBirdKeepOwnedBoundedPaths'), ('io.syn443.android.AdaptiveEngineConfigTest', 'fiveHundredProfilesAndUtf8BoundsRemainExplicit'), ('io.syn443.android.AdaptiveEngineConfigTest', 'renderCopiesAndLegacyBehaviorRemainUnchanged'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'contextEpochAndNewEngineFenceRejectStaleReports'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'protectedWireBoundsPreserveOriginalSyntaxAndEscapedRootKeys'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'nativeBusyAndLostAcknowledgementsNeverReleaseAnUnknownOwner'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'freshBoundReceiptCommitsOnceAndRejectsWrongPaths'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'roundRobinAndMinuteBudgetRemainSharedAcrossGroups'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'hourBudgetSurvivesContextRebindAndForce'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'healthyMeteredModesConfirmCurrentWithoutExploration'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'latencySwitchRequiresThreeFreshSignificantComparableSamples'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'failedReserveCannotOverwriteHealthyRouteOrLeakEndpoints')], 'policy': [('io.syn443.policy.AdaptivePolicyTest', 'signedAdaptiveConfigurationRequiresExactKeyBoundCapabilityAndAlgorithm'), ('io.syn443.policy.AdaptivePolicyTest', 'adaptiveFieldPresenceNullAndLegacyFailoverCannotDowngradeAuthority'), ('io.syn443.policy.AdaptivePolicyTest', 'countryPredicatesKeepIndependentCapabilitiesOnAdaptivePolicies')], 'jvm': [('io.syn443.decision.AdaptiveRuntimeTest', 'closedWireOwnsCanonicalProfilesMappingsAndHash'), ('io.syn443.decision.AdaptiveRuntimeTest', 'strictShapeAndCanonicalBase64CannotBeCoerced'), ('io.syn443.decision.AdaptiveRuntimeTest', 'catalogueAndGroupGuardsRejectUnsafeOrUnboundInputs'), ('io.syn443.decision.AdaptiveRuntimeTest', 'goCanonicalStringsAndNumberLexemesArePreserved'), ('io.syn443.decision.AdaptiveRuntimeTest', 'fiveHundredProfilesFitWithoutTruncation'), ('io.syn443.decision.AdaptiveRuntimeTest', 'wholeWireAndPerProfileByteBoundariesRemainExact'), ('io.syn443.decision.AdaptiveRuntimeTest', 'dedicatedParserBoundsDepthArraysObjectsAndSharedTokens'), ('io.syn443.decision.AdaptiveRuntimeTest', 'publicGraphKeepsSeparateGroupMappingsAndNoObservedExitAuthority')]}
 if mode in ADAPTIVE_REQUIRED:
+    if mode == 'policy':
+        ADAPTIVE_REQUIRED[mode].extend([
+            ('io.syn443.policy.AdaptivePolicyTest', 'signedAdaptiveXmuxCapabilityMatchesBothTransportLocations'),
+            ('io.syn443.policy.AdaptivePolicyTest', 'malformedAdaptiveCatalogueCannotHideXmuxBehindAnOuterMarker'),
+        ])
+    if mode == 'jvm':
+        ADAPTIVE_REQUIRED[mode].append(('io.syn443.decision.AdaptiveRuntimeTest', 'xmuxPresenceScanCoversEveryProfileWithinCommonBounds'))
     if mode == 'emulator':
         ADAPTIVE_REQUIRED[mode].extend([
             ('io.syn443.android.AdaptiveEngineConfigTest', 'adaptiveXhttpXmuxPreservesCanonicalNativeOptions'),

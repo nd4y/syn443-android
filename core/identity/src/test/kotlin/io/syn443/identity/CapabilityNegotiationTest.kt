@@ -2,6 +2,9 @@ package io.syn443.identity
 
 import io.syn443.policy.Canonical
 import kotlinx.serialization.json.*
+import java.security.KeyPairGenerator
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -49,5 +52,41 @@ class CapabilityNegotiationTest {
         assertEquals(operation, CapabilityNegotiation.operation("device/scope", before, all))
         val after = CapabilityNegotiation.snapshot(raw(all, version = operation.expectedVersion))
         assertNull(CapabilityNegotiation.operation("device/scope", after, all))
+    }
+
+    @Test fun xmuxExtendsSixteenCapabilitiesToVersionFourteenWithoutDowngrade() {
+        val marker = io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val current = IdentityOperation.supportedCapabilities
+        val legacy = current - marker
+        assertEquals(17, current.size)
+        assertEquals(16, legacy.size)
+        val old = CapabilityNegotiation.snapshot(raw(legacy, version = 13))
+        val operation = requireNotNull(CapabilityNegotiation.operation("device/scope", old, current))
+        assertEquals(14L, operation.expectedVersion)
+        assertEquals(operation, CapabilityNegotiation.operation("device/scope", old, current.reversed()))
+        val approved = CapabilityNegotiation.snapshot(raw(current, version = 14))
+        assertEquals(approved.hash, operation.proposedHash)
+        assertNull(CapabilityNegotiation.operation("device/scope", approved, current))
+        fail { CapabilityNegotiation.operation("device/scope", approved, legacy) }
+        fail { CapabilityNegotiation.snapshot(raw(legacy, version = 14)) }
+        fail { CapabilityNegotiation.snapshot(raw(current, version = 15)) }
+        fail { CapabilityNegotiation.canonical(current + "extra.fixture") }
+    }
+
+    @Test fun oldEnrollmentBodyRemainsExactAndNewEnrollmentDeclaresXmux() {
+        val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair().public as ECPublicKey
+        val operation = IdentityOperation.enroll(key)
+        val parsed = Identity.objectJSON(operation.body)
+        fun body(caps: List<String>): String =
+            Canonical.encode(JsonObject(parsed + ("capabilities" to JsonArray(caps.map(::JsonPrimitive)))))
+        val current = IdentityOperation.supportedCapabilities
+        val legacy = current - io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val original = body(legacy)
+        val retried = IdentityOperation(operation.path, original)
+        assertEquals(original, retried.body)
+        assertEquals(legacy, retried.enrollmentCapabilities())
+        assertEquals(current, operation.enrollmentCapabilities())
+        fail { IdentityOperation(operation.path, body(current + "extra.fixture")) }
     }
 }

@@ -42,6 +42,10 @@ integer in seconds. Provider spellings and string ranges require normalization
 before signing. Android passes the validated catalogue bytes through unchanged.
 Hosted coverage verifies this preservation and sends a synthetic payload
 through the native catalogue's SOCKS and XHTTP/h2 chain with XMUX enabled.
+The signer requires `route.xhttp.xmux.v1` when the adaptive catalogue or an
+outer XHTTP outbound of the same adaptive assignment contains `xmux`. The
+device verifies that exact requirement against the signed configuration and
+checks its recorded capability approval before activating the assignment.
 
 The actual native box registers the managed outbound before options decoding,
 then binds its catalogue/hub to that exact registry, router and manager before
