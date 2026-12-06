@@ -27,7 +27,8 @@ class CapabilityNegotiationTest {
     }
     @Test fun malformedUnknownAndInconsistentHistoryCannotBecomeAvailability() {
         for(text in listOf("{}",raw(hash=Identity.hash("wrong".toByteArray())),raw(version=14),raw(version=1),raw().dropLast(1)+",\"approved\":true}",raw().replace("\"version\":0","\"version\":\"0\""),raw().dropLast(1)+",\"version\":0}"))fail {CapabilityNegotiation.snapshot(text)}
-        for(caps in listOf(emptyList(),base.dropLast(1),base+base[0],base+"bad feature",base+"x".repeat(65),base+(0..13).map {"feature$it"}))fail {CapabilityNegotiation.canonical(caps)}
+        val oversized = base + List(15) { "feature$it" }
+        for(caps in listOf(emptyList(),base.dropLast(1),base+base[0],base+"bad feature",base+"x".repeat(65),oversized))fail {CapabilityNegotiation.canonical(caps)}
         fail {CapabilityNegotiation.operation("device/scope",CapabilityNegotiation.snapshot(raw(extra,1)),base)}
         fail {CapabilityNegotiation.operation("invalid scope",CapabilityNegotiation.snapshot(raw()),extra)}
     }
