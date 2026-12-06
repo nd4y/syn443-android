@@ -7,6 +7,19 @@ account/device authorization and either the fresh OIDC identity or a narrow live
 device-session fence before appending a strictly additive capability version.
 Deploy the control-plane schema, roles and publisher before this APK.
 
+Adaptive XHTTP multiplexing adds `route.xhttp.xmux.v1`, bringing the
+maximum enrollment and upgrade declaration to 17 entries and the maximum
+additive head version to 14. Present declarations retain their original
+request body and version. The signed policy still permits up to 16 required
+capabilities. A device accepts an adaptive XMUX policy only after its approved
+capability snapshot has been durably recorded. Classic XHTTP assignments
+can still use the native XMUX configuration with the existing capability set.
+
+The key-bound policy GET sends `X-SYN443-Accept-Adaptive-XMux: 1` on ordinary
+and diagnostic-window retrieval. An XMUX-capable APK declares support on each
+read, so the server can withhold an adaptive XMUX policy after an APK downgrade.
+The approved capability snapshot and signed policy continue to govern admission.
+
 The client reads the authenticated capability snapshot and derives a stable
 operation ID from its authority, key, device/session generation, current authority
 hash and old/new capability hashes. Pending or unknown acknowledgements repeat

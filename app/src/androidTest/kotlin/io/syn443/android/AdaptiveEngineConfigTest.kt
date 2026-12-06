@@ -58,6 +58,12 @@ class AdaptiveEngineConfigTest {
     }
     private fun reject(config: JSONObject) = reject(config.toString())
 
+    private fun adaptiveXhttp(xmux: String, transport: String = "xhttp"): JSONObject = setting().apply {
+        // Encode the exact number tokens so JSONObject cannot coerce 1.0 or 1e0.
+        val profile = """{"server":"192.0.2.1","server_port":2000,"tag":"hop-000","transport":{"type":"$transport","xmux":$xmux},"type":"vless","uuid":"$uuid"}"""
+        getJSONObject("adaptive_routes").put("catalogueB64", b64("""{"hop-000":$profile}"""))
+    }
+
     @Test fun managedCatalogueValidatesEveryProtocolAndRetainsNativeExtractionMetadata() {
         val config = setting(4)
         val catalogue = payload(config, "catalogueB64")
@@ -83,6 +89,47 @@ class AdaptiveEngineConfigTest {
         assertEquals("5m", rendered.getJSONArray("inbounds").getJSONObject(0).getString("udp_timeout"))
         assertTrue(rendered.getJSONObject("log").getBoolean("disabled"))
         assertEquals(raw, config.toString())
+    }
+
+    @Test fun adaptiveXhttpXmuxPreservesCanonicalNativeOptions() {
+        val options = listOf(
+            "{}",
+            """{"c_max_reuse_times":3,"h_keep_alive_period":-1,"h_max_request_times":{"from":600,"to":900},"h_max_reusable_secs":2147483647,"max_concurrency":{"from":0,"to":2147483647},"max_connections":0}""",
+            """{"h_keep_alive_period":2147483647,"max_concurrency":0,"max_connections":{"from":1,"to":3}}""",
+            """{"h_keep_alive_period":-2147483648}""",
+        )
+        for (xmux in options) {
+            val profile = adaptiveXhttp(xmux)
+            val raw = profile.toString()
+            EngineConfig.validateAssigned(raw)
+            val rendered = JSONObject(EngineConfig.render(raw, File("/synthetic/state")))
+            assertEquals(profile.getJSONObject("adaptive_routes").getString("catalogueB64"),
+                rendered.getJSONObject("adaptive_routes").getString("catalogueB64"))
+        }
+    }
+
+    @Test fun adaptiveXhttpXmuxRejectsNoncanonicalAndConflictingOptions() {
+        val invalid = listOf(
+            "null", "true", "[]",
+            """{"maxConnections":2}""",
+            """{"max_concurrency":"2"}""",
+            """{"max_concurrency":"1-2"}""",
+            """{"max_concurrency":1.0}""",
+            """{"max_concurrency":1e0}""",
+            """{"max_concurrency":-1}""",
+            """{"max_concurrency":2147483648}""",
+            """{"max_concurrency":{"from":2,"to":1}}""",
+            """{"max_concurrency":{"to":1}}""",
+            """{"max_concurrency":{"from":1,"to":2,"unit":"threads"}}""",
+            """{"max_concurrency":{"from":0,"to":1},"max_connections":1}""",
+            """{"h_keep_alive_period":{"from":1,"to":2}}""",
+            """{"h_keep_alive_period":-2147483649}""",
+            """{"h_keep_alive_period":2147483648}""",
+        )
+        invalid.forEach { reject(adaptiveXhttp(it)) }
+        for (transport in listOf("ws", "grpc")) {
+            reject(adaptiveXhttp("""{"max_concurrency":2}""", transport))
+        }
     }
 
     @Test fun managedMappingsChecksAndEnvelopeTypesFailClosed() {

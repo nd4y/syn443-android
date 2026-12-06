@@ -51,7 +51,7 @@ class CapabilityHead:
 
     @staticmethod
     def normalize(values):
-        assert isinstance(values, list) and 3 <= len(values) <= 16
+        assert isinstance(values, list) and 3 <= len(values) <= 17
         assert all(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name) for name in values)
         assert len(set(values)) == len(values)
         assert {'engine-config.v1', 'tun.lease.v1', 'policy.keybound.v2'}.issubset(values)

@@ -179,6 +179,24 @@ class AdaptiveRuntimeTest {
         assertNotEquals(numeric.hash, changed.hash)
     }
 
+    @Test fun xmuxPresenceScanCoversEveryProfileWithinCommonBounds() {
+        val catalogue = fixture(500).catalogue
+        val encoded = b64(catalogue.toByteArray())
+        assertFalse(AdaptiveRuntime.catalogueUsesXhttpXmux(encoded))
+        val id = "hop-499"
+        val plain = profile(id, 2499)
+        val xmux = profile(id, 2499, "vless",
+            ""","transport":{"type":"xhttp","xmux":{}},"uuid":"00000000-0000-4000-8000-000000000001"""")
+        val lastProfile = catalogue.replace(plain, xmux)
+        assertTrue(AdaptiveRuntime.catalogueUsesXhttpXmux(b64(lastProfile.toByteArray())))
+        assertThrows(IllegalArgumentException::class.java) {
+            AdaptiveRuntime.catalogueUsesXhttpXmux(b64(fixture(501).catalogue.toByteArray()))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AdaptiveRuntime.catalogueUsesXhttpXmux(encoded + "=")
+        }
+    }
+
     @Test fun fiveHundredProfilesFitWithoutTruncation() {
         val input = fixture(500)
         val raw = wire(input)

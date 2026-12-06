@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,50 @@ func TestPrivateCatalogueOwnsNormalizedProfilesAndRuntimeFactory(t *testing.T) {
 	cancel()
 	if path, retained, e := buildPrivatePath(c.ctx, []string{"entry"}, c.create); path != nil || retained != nil || e != errPrivatePath {
 		t.Fatal("cancelled catalogue constructed a path")
+	}
+}
+
+func TestPrivateCatalogueXHTTPXMUXCarriesPayloadThroughDeclaredChain(t *testing.T) {
+	target := listenWire(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
+	exit, _ := vlessWire(t, "xhttp-h2")
+	exit["transport"].(map[string]any)["xmux"] = map[string]any{
+		"max_concurrency":     map[string]int{"from": 1, "to": 2},
+		"c_max_reuse_times":   4,
+		"h_max_request_times": map[string]int{"from": 20, "to": 30},
+		"h_max_reusable_secs": 60,
+		"h_keep_alive_period": -1,
+	}
+	entry := socksWire(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(exit["server_port"].(int))))
+	instance, parent := wireNetworkBox(t, nil, []map[string]any{{"type": "direct", "tag": "existing"}}, nil)
+	profiles := make(map[string]json.RawMessage, 2)
+	for id, node := range map[string]map[string]any{"entry": entry.node("socks", "entry"), "exit": exit} {
+		raw, err := json.Marshal(node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profiles[id] = raw
+	}
+	catalogue, err := newPrivatePathCatalogue(parent, instance.Router(), profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, retained, err := buildPrivatePath(catalogue.ctx, []string{"entry", "exit"}, catalogue.create)
+	if retained != nil {
+		t.Cleanup(func() { _ = retained.Close() })
+	}
+	if err != nil || retained != nil {
+		t.Fatal("normalized XHTTP XMUX path could not be constructed", err)
+	}
+	t.Cleanup(func() {
+		if err := path.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := payloadWire(t, path.owned[1], target.listener.Addr().String()); err != nil {
+		t.Fatal("normalized XHTTP XMUX did not carry payload", err)
+	}
+	if entry.calls.Load() == 0 || target.calls.Load() != 1 {
+		t.Fatal("XHTTP XMUX bypassed a declared hop or duplicated the payload")
 	}
 }
 
