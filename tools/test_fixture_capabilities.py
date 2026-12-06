@@ -6,6 +6,30 @@ from enrollment_fixture import CapabilityHead, canonical, digest
 class FixtureCapabilityTest(unittest.TestCase):
     required = ['engine-config.v1', 'policy.keybound.v2', 'tun.lease.v1']
 
+    def test_enrollment_and_upgrade_preserve_the_seventeen_capability_boundary(self):
+        previous = self.required + [f'fixture.feature-{i}' for i in range(13)]
+        current = previous + ['route.xhttp.xmux.v1']
+        enrolled = CapabilityHead('fixture-fresh', current)
+        self.assertEqual(enrolled.respond('GET', None)['capabilities'], sorted(current))
+
+        existing = CapabilityHead('fixture-existing', previous)
+        before = existing.respond('GET', None)
+        upgrade = {'requestId': digest(b'fixture-xmux-upgrade'), 'previousHash': before['hash'],
+                   'capabilities': current}
+        body = canonical(upgrade)
+        accepted = existing.respond('POST', body)
+        self.assertEqual(accepted['version'], 1)
+        self.assertEqual(accepted, existing.respond('POST', body))
+        self.assertEqual(existing.respond('GET', None)['capabilities'], sorted(current))
+
+        oversized = current + ['fixture.overflow']
+        with self.assertRaises(AssertionError):
+            CapabilityHead('fixture-oversized', oversized)
+        with self.assertRaises(AssertionError):
+            existing.respond('POST', canonical(dict(upgrade, requestId=digest(b'fixture-overflow'),
+                                                    previousHash=accepted['hash'], capabilities=oversized)))
+        self.assertEqual(existing.respond('GET', None)['capabilities'], sorted(current))
+
     def test_snapshot_extension_replay_and_isolation(self):
         first = CapabilityHead('fixture-one', self.required)
         other = CapabilityHead('fixture-two', self.required)
