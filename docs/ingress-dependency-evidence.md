@@ -94,6 +94,11 @@ policy rebind, backward clock or exact deadline cannot produce this detail.
 Reset and owner revocation clear it. At most sixteen configured group rows are
 copied; no candidate graph is traversed for diagnostics.
 
+`syn443ctl --local-read routes-status` accepts this exact optional object at the
+same two numeric boundaries. Its existing closed reply decoder rejects unknown
+details without echoing them. A legacy reply without this object remains valid;
+plain status and archive decoders are unchanged.
+
 Seven additive named Android regression roots cover the actual coordinator
 producer, generic/malformed/expired failures, immutable bounds and expiry,
 scope/owner fencing, a passive Compose screen and the closed granted projection

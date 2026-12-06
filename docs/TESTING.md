@@ -7,6 +7,8 @@ two `IngressDependencyProjectionTest`, two `ManagedAdaptiveRoutesTest`, two
 fields, original monotonic expiry, opt-in/current-owner fencing, generic failure
 exclusion, passive UI and the unchanged archive boundary. They add no transport
 probe or shared capability. Exact-head hosted execution remains required.
+The local CLI decoder also has a positive/negative regression for both allowed
+cooldown boundaries, unknown fields/reasons and strict JSON integer typing.
 
 The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
 outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.
