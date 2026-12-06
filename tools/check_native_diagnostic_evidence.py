@@ -42,6 +42,7 @@ PATH_REQUIRED = {
     'TestPrivateSelectionProofBindingsFreshnessAndSharedPins',
     'TestPrivateSelectionBlockedProbeCannotBeReplacedOrPublishLate',
     'TestPrivateCatalogueOwnsNormalizedProfilesAndRuntimeFactory',
+    'TestPrivateCatalogueXHTTPXMUXCarriesPayloadThroughDeclaredChain',
     'TestPrivateCatalogueRejectsNoncanonicalUnsafeAndSubstitutedOptions',
     'TestPrivateCatalogueBoundsContextAndFreshTypedConstruction',
     'TestPrivatePoolWorkBudgetCannotPublishLateOrCancelPublishedOwners',

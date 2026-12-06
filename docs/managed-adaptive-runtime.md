@@ -34,6 +34,15 @@ profiles,16 managed TCP groups, four hops,32768 shared decoded tokens and depth1
 The rendered native config has a separate524288 bound for owned TUN/DNS/overlay
 material; this does not broaden the assigned policy or wire limits.
 
+Managed VLESS/XHTTP catalogue profiles accept the closed native `xmux` object.
+Its five range limits use nonnegative 32-bit integers or exact inclusive
+`{from,to}` objects. Only one of `max_concurrency` and `max_connections` may
+have a positive upper endpoint. The keepalive period is a signed 32-bit
+integer in seconds. Provider spellings and string ranges require normalization
+before signing. Android passes the validated catalogue bytes through unchanged.
+Hosted coverage verifies this preservation and sends a synthetic payload
+through the native catalogue's SOCKS and XHTTP/h2 chain with XMUX enabled.
+
 The actual native box registers the managed outbound before options decoding,
 then binds its catalogue/hub to that exact registry, router and manager before
 Start. No uninitialized adapter or missing selection may borrow a default route.
