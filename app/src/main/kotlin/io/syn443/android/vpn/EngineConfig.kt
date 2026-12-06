@@ -296,7 +296,7 @@ object EngineConfig {
             only(transport, "type " + when (kind) {
                 "ws" -> "path headers max_early_data early_data_header_name"
                 "grpc" -> "service_name"
-                "xhttp" -> "host path mode headers"
+                "xhttp" -> "host path mode headers xmux"
                 else -> error("unsupported_transport")
             })
             for (key in listOf("path", "host", "mode", "service_name", "early_data_header_name")) text(transport, key, 4096)
@@ -309,9 +309,32 @@ object EngineConfig {
                 }
             }
             if (transport.has("max_early_data")) integer(transport, "max_early_data", 0, 65536)
-            if (kind == "xhttp") require(text(transport, "mode", 4096) in setOf("", "auto", "packet-up", "stream-up", "stream-one"))
+            if (kind == "xhttp") {
+                require(text(transport, "mode", 4096) in setOf("", "auto", "packet-up", "stream-up", "stream-one"))
+                if (transport.has("xmux")) validateXhttpXmux(transport.getJSONObject("xmux"))
+            }
         }
     }
+
+    private fun validateXhttpXmux(xmux: JSONObject) {
+        only(xmux, "max_concurrency max_connections c_max_reuse_times h_max_request_times h_max_reusable_secs h_keep_alive_period")
+        val maximum = Int.MAX_VALUE.toLong()
+        fun upperBound(key: String): Long {
+            val setting = xmux.opt(key) ?: return 0
+            if (setting !is JSONObject) return integer(xmux, key, 0, maximum)
+            require(setting.length() == 2)
+            val from = integer(setting, "from", 0, maximum)
+            return integer(setting, "to", from, maximum)
+        }
+        val concurrency = upperBound("max_concurrency")
+        val connections = upperBound("max_connections")
+        require(concurrency == 0L || connections == 0L)
+        upperBound("c_max_reuse_times")
+        upperBound("h_max_request_times")
+        upperBound("h_max_reusable_secs")
+        if (xmux.has("h_keep_alive_period")) integer(xmux, "h_keep_alive_period", Int.MIN_VALUE.toLong(), maximum)
+    }
+
     private fun validSshPin(pin: Any?): Boolean = pin is String && pin.isNotBlank() &&
         '\u0000' !in pin && pin.toByteArray(Charsets.UTF_8).size <= 8192
 
