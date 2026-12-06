@@ -1481,6 +1481,10 @@
       "text": "В UI/ADB видны временно исключённые кандидаты, контекст, причина, оставшийся срок и evidence freshness. Администратор может запросить единичную повторную проверку или сбросить локальные оценки; действие не снимает серверный запрет и не включает прямой обход.",
       "status": "partial",
       "evidence": [
+        "docs/ingress-dependency-evidence.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/IngressDependencyProjection.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/IngressDependencyProjectionTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt",
         "docs/route-lifecycle.md",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
         "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt",
@@ -1491,7 +1495,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/AdminAdvisoryResetUiTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/RouteAdvisoryResetTest.kt"
       ],
-      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields. A separately confirmed online administrator action resets advisory stability for one currently routed local path under the exact committed policy and bound session.",
+      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields. A passive opt-in local projection exposes only a finite root TCP-refusal reason and remaining original dependency cooldown for the last observed or deferred adaptive candidate ingress; it is owner-fenced and adds no probe, identity or archive/telemetry data. A separately confirmed online administrator action resets advisory stability for one currently routed local path under the exact committed policy and bound session.",
       "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe, and live-device acceptance of the administrator reset against a compatible Control Plane."
     },
     {

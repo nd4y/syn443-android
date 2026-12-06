@@ -1,5 +1,13 @@
 # Testing and release gates
 
+The [passive ingress dependency projection](ingress-dependency-evidence.md#passive-local-dependency-diagnostics-bad-10-partial)
+adds seven exact Android outcome roots to the existing API29/35/37 evidence gate:
+two `IngressDependencyProjectionTest`, two `ManagedAdaptiveRoutesTest`, two
+`RouteSearchStatusTest` and one `OperatorReadConsentTest`. They exercise finite
+fields, original monotonic expiry, opt-in/current-owner fencing, generic failure
+exclusion, passive UI and the unchanged archive boundary. They add no transport
+probe or shared capability. Exact-head hosted execution remains required.
+
 The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
 outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.
 Four Python gate tests protect that inventory and one actual-host handshake
