@@ -690,8 +690,8 @@
         "tools/run_enrolled_vpn.py",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
       ],
-      "implementationScope": "The active VPN supervisor and a visible enrolled client share signed-deadline admission with a five-minute default cap. The user can explicitly fetch an assignment with VPN Off. The higher-version emulator drill receives a new signed revision before reconnecting with the same device.",
-      "remainingScope": "Convergence timing across a real cohort, suspended-device delivery, explicit operator interval overrides and external endpoint revocation."
+      "implementationScope": "The active VPN supervisor and a visible enrolled client share signed-deadline admission. An ordinary refresh with a valid session becomes eligible after four minutes to leave time for the existing status tick and authenticated request. The user can explicitly fetch an assignment with VPN Off. The higher-version emulator drill receives a new signed revision before reconnecting with the same device.",
+      "remainingScope": "Policy receipt within five minutes across a real cohort, background delivery with VPN Off or a suspended app, multi-operation recovery timing, explicit operator interval overrides and external endpoint revocation."
     },
     {
       "id": "PROV-08",
@@ -917,8 +917,8 @@
       "evidence": [
         "docs/route-lifecycle.md#captive-portal-wait"
       ],
-      "implementationScope": "Exclude Android-confirmed captive networks from VPN admission; show sign-in and lockdown guidance while preserving intent.",
-      "remainingScope": "End-to-end actual captive login and lockdown acceptance."
+      "implementationScope": "Exclude Android-confirmed captive networks from VPN admission and preserve intent. Show the applicable Android sign-in or lockdown guidance using the current controller observation, and clear it when that observation becomes stale or the portal clears.",
+      "remainingScope": "End-to-end captive login on a physical network and recovery with Android lockdown active."
     },
     {
       "id": "MODE-05",
