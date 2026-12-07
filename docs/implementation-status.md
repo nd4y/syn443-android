@@ -440,19 +440,38 @@ remaining scope for each case.
 
 ## Physical Wi-Fi and LTE handover measurements
 
-On 7 December 2026, three separately measured series used independent HTTP 204
-responses through the current app-owned tunnel to check traffic after changing
-physical transport. The table reports the recovery p95 for each direction.
+The 7 December 2026 series used independent HTTPS checks through the app-owned
+tunnel after changing physical transport. The table keeps each recovery
+measurement series separate and reports p95 for each direction.
 
 | Tested source | Wi-Fi to LTE | LTE to Wi-Fi | LTE p95 | Wi-Fi p95 |
 | --- | ---: | ---: | ---: | ---: |
 | Reference `85d258cd` | 50/50 | 50/50 | 10.704 s | 16.891 s |
 | PR #349 `2f741246` | 6/6 | 6/6 | 10.484 s | 9.297 s |
 | PR #351 `568c8ccb` | 50/50 | 50/50 | 10.734 s | 21.844 s |
+| Draft PR #357 `3280d97f`, one device | 50/50 | 50/50 | 10.9 s | 14.4 s |
 
-Both 50-cycle series exceeded the 15-second Wi-Fi p95 objective. Five Wi-Fi
-returns in the PR #351 series took longer than 15 seconds. The six-cycle
-series has its own timing sample. [Reference build](https://github.com/nd4y/syn443-android/actions/runs/47774236873) · [PR #349 build](https://github.com/nd4y/syn443-android/actions/runs/47829787803) · [PR #351 build](https://github.com/nd4y/syn443-android/actions/runs/47838210013)
+The reference and PR #351 50-cycle series exceeded the 15-second Wi-Fi p95
+objective. Five Wi-Fi returns in the PR #351 series took longer than 15 seconds.
+The six-cycle series has its own timing sample. [Reference build](https://github.com/nd4y/syn443-android/actions/runs/47774236873) · [PR #349 build](https://github.com/nd4y/syn443-android/actions/runs/47829787803) · [PR #351 build](https://github.com/nd4y/syn443-android/actions/runs/47838210013)
+
+### Single-device #357 measurements and rapid switches
+
+Each recovery was timed from the first observed eligible physical underlay
+until an independent owned HTTP 204 on the same network epoch and transport.
+The p95 uses nearest rank for each direction. The #357 50-cycle series met
+the 15-second p95 target in both directions on one physical device. It
+recorded zero timeouts. One LTE recovery and two Wi-Fi recoveries exceeded
+15 seconds, with a maximum of 44.2 seconds across both directions. The CI run
+tracks verification of the draft source.
+[Android draft #357](https://github.com/nd4y/syn443-android/pull/357) · [Exact GitHub Actions run](https://github.com/nd4y/syn443-android/actions/runs/47869535108)
+
+A separate series on the same device completed 20 rapid switches. The final
+owned HTTPS check completed 6.7 seconds after the first eligible Wi-Fi
+observation following the final switch. The Android event log showed zero
+new crash or ANR events during this series. AC12 remains partial. It still
+requires a second physical device and verification of the crash, ANR and
+deadlock criteria across the full two-device campaign.
 
 ### Separate TLS observations and no-VPN control
 
@@ -463,6 +482,6 @@ HTTP 204 at the 67-second cutoff. A separate diagnostic cycle recorded
 
 In a separate no-VPN control, both HTTPS targets returned HTTP 204 after
 each of six Wi-Fi returns, for 12/12 successful requests. The cause of the
-TLS failures and the Wi-Fi p95 objective remain open. Device diversity,
-restricted-cellular detection, natural Doze, unplugged energy and endurance
-also require separate evidence.
+TLS failures and the Wi-Fi p95 objective across devices remain open. Device
+diversity, restricted-cellular detection, natural Doze, unplugged energy and
+endurance also require separate evidence.
