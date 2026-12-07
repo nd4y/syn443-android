@@ -30,21 +30,27 @@ emit_direct_diagnostics() {
     )
     for kind in unavailable host srflx prflx relay other; do
         markers+=("b.diag-local-candidate-$kind" "b.diag-remote-candidate-$kind")
-        for phase in p2p returned; do
+        for phase in p2p return-ready returned; do
             markers+=("b.diag-proof-$phase-local-candidate-$kind" "b.diag-proof-$phase-remote-candidate-$kind")
         done
     done
     for kind in unparseable shared-bridge mapped-shared-bridge control-bridge outside-owned-bridges; do
-        for phase in p2p returned; do
+        for phase in p2p return-ready returned; do
             markers+=("b.diag-proof-$phase-local-endpoint-$kind" "b.diag-proof-$phase-remote-endpoint-$kind")
         done
     done
-    markers+=("b.diag-proof-p2p-shared-bridge-endpoints" "b.diag-proof-returned-shared-bridge-endpoints")
+    markers+=("b.diag-proof-p2p-shared-bridge-endpoints"
+        "b.diag-proof-return-ready-shared-bridge-endpoints" "b.diag-proof-returned-shared-bridge-endpoints")
     for phase in p2p relay returned; do
         for stage in sender-ready exact-deliveries status control-connected single-peer transport \
             handshake bidirectional-bytes owned-endpoints identity-valid; do
             markers+=("b.diag-proof-$phase-$stage")
         done
+    done
+    # Observations here cannot publish readiness or the final payload proof.
+    for stage in status control-connected single-peer transport handshake \
+        bidirectional-bytes owned-endpoints identity-valid; do
+        markers+=("b.diag-proof-return-ready-$stage")
     done
     markers+=("a.after-restoration" "b.after-restoration" "b.returned-ready"
         "b.diag-proof-relay-identity-unchanged" "b.diag-proof-returned-identity-unchanged")
