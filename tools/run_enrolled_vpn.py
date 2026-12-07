@@ -181,12 +181,14 @@ def root_rotation_phase(phase):
         'Installed root migration fixture failed'
 
 
-def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=False, historical=False, root_rotation=False):
+def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=False, historical=False, root_rotation=False,
+                           compatibility_rollback=False):
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
             or adb('emu', 'avd', 'name').splitlines() != [b'syn443-ci', b'OK']):
         raise ValueError('This APK upgrade requires the disposable CI emulator')
     directory = upgrade_directory(system_installer, historical, root_rotation)
     receipt = json.loads((directory / 'upgrade.json').read_bytes())
+    assert (receipt.get('sameVersionRollback') is True) == compatibility_rollback
 
     def installed_version():
         versions = re.findall(rb'^\s*versionCode=(\d+)\b', adb('shell', 'dumpsys', 'package', PACKAGE), re.MULTILINE)
@@ -196,6 +198,12 @@ def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=Fal
 
     def binding():
         return {(thumb, session['deviceId']) for thumb, session in fixture.sessions.copy().items()}
+
+    def installed_uid():
+        data = adb('shell', 'pm', 'list', 'packages', '-U', PACKAGE).splitlines()
+        matches = [line for line in data if re.fullmatch(rb'package:io\.syn443\.android uid:\d+', line)]
+        assert len(matches) == 1
+        return matches[0]
 
     original = binding()
     assert len(original) == 1 and fixture.registrations == 1
@@ -207,6 +215,7 @@ def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=Fal
     await_condition(vpn_stopped)
     before = call('status')
     assert before['desiredOn'] is False
+    uid = installed_uid() if compatibility_rollback else None
     if system_installer:
         from installer_cancel_ui import cancel_installer
         cancel_installer(directory, next(iter(original))[1], installed_version, receipt['previous'])
@@ -214,7 +223,11 @@ def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=Fal
         assert vpn_stopped() and call('status')['generation'] == before['generation']
         assert call('status')['policy']['activeRevision'] == 1
     response = adb('install', '-r', str(directory / 'new-debug.apk'), timeout=120)
-    assert b'Success' in response.splitlines() and installed_version() == receipt['following'] > receipt['previous']
+    assert b'Success' in response.splitlines() and installed_version() == receipt['following']
+    if compatibility_rollback:
+        assert receipt['following'] == receipt['previous'] and installed_uid() == uid
+    else:
+        assert receipt['following'] > receipt['previous']
     if root_rotation:
         root_rotation_phase('migrate')
         root_rotation_phase('reopen')
@@ -246,6 +259,34 @@ def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=Fal
             assert set(head.current) == set(head.initial) | {'decision.bundle.v1'}
             assert head.version == 1 and len(head.receipts) == 1
             print('Historical bound capability extension: passed', flush=True)
+
+    if compatibility_rollback:
+        head = fixture.capability_heads[next(iter(original))[0]]
+        assert len(head.initial) == 16 and set(head.current) == set(head.initial) | {'route.xhttp.xmux.v1'}
+        assert head.version == 1 and len(head.receipts) == 1
+        receipt_path = 'no_backup/login/device-login-v1/adaptive-xmux.bin'
+        assert adb('shell', 'run-as', PACKAGE, 'stat', '-c', '%s', receipt_path).strip() == b'30'
+        call('disconnect')
+        await_condition(vpn_stopped)
+        adb('shell', 'am', 'force-stop', PACKAGE)
+        adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+        await_condition(lambda: not call('auth-status')['busy'] and call('status')['policy'].get('activeRevision') == 2)
+        assert fixture.registrations == 1 and call('auth-status')['generation'] == auth_generation
+        adb('shell', 'am', 'force-stop', PACKAGE)
+        response = adb('install', '-r', str(directory / 'previous.apk'), timeout=120)
+        assert b'Success' in response.splitlines() and installed_version() == receipt['previous'] and installed_uid() == uid
+        adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+        await_condition(lambda: not call('auth-status')['busy'] and call('status')['policy'].get('activeRevision') == 2)
+        assert call('auth-status')['phase'] == 'POLICY_CACHED' and vpn_stopped()
+        requests = fixture.policy_requests
+        fixture.revision = 3
+        await_condition(lambda: call('policy-refresh').get('admitted') is True, 30)
+        await_condition(lambda: fixture.policy_requests > requests and call('status')['policy'].get('desiredRevision') == 3)
+        call('connect')
+        await_condition(lambda: call('status')['phase'] == 'Online' and call('status')['policy'].get('activeRevision') == 3)
+        exchange_through_proxy(proxy)
+        assert binding() == original and fixture.registrations == 1 and call('auth-status')['generation'] == auth_generation
+        assert head.version == 1 and len(head.current) == 17 and len(head.receipts) == 1
 
 
 def committed_online(status, revision):
@@ -910,10 +951,11 @@ def main():
         prepare_emulator_wifi()
         return
     suite=ET.Element('testsuite',name='SYN443 enrolled native VPN')
-    if args not in ([], ['--system-installer'], ['--historical'], ['--root-rotation']):
+    if args not in ([], ['--system-installer'], ['--historical'], ['--root-rotation'], ['--compatibility-rollback']):
         raise ValueError('Unexpected enrollment scenario')
     installer_only=args==['--system-installer']
-    historical=args==['--historical']
+    compatibility_rollback=args==['--compatibility-rollback']
+    historical=args==['--historical'] or compatibility_rollback
     root_rotation=args==['--root-rotation']
     out=(Path(os.environ['RUNNER_TEMP'])/'syn443-installer-private'/'result.xml' if installer_only
          else ROOT/'app/build/outputs/androidTest-results/external/TEST-enrolled-vpn.xml')
@@ -996,6 +1038,8 @@ def main():
            'enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff']
     if installer_only:
         names=['enrolledSystemInstallerCancelKeepsBoundPolicy']
+    elif compatibility_rollback:
+        names=['enrolledSameVersionRollbackKeepsOriginalBindingAndClassicPayload']
     elif historical:
         names=['enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload']
     elif root_rotation:
@@ -1152,9 +1196,9 @@ def main():
                     assert vpn_stopped() and call('status')['generation']==stopped
                     assert fixture.registrations==1 and call('auth-status')['generation']==generation
                 elif name in ('enrolledVersionUpgradeRetainsBindingPolicyAndRealTun','enrolledSystemInstallerCancelKeepsBoundPolicy','enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload',
-                              'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation'):
+                              'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation','enrolledSameVersionRollbackKeepsOriginalBindingAndClassicPayload'):
                     check_enrolled_upgrade(fixture, proxy, generation, system_installer=installer_only, historical=historical,
-                                           root_rotation=root_rotation)
+                                           root_rotation=root_rotation, compatibility_rollback=compatibility_rollback)
                 elif name=='enrolledRevocationStopsNativeWithoutLocalFallback':
                     fixture.policy_status=403;call('policy-refresh')
                     await_condition(lambda:call('auth-status').get('phase')=='NEEDS_REAUTH' and

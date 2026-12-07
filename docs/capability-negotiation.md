@@ -28,13 +28,21 @@ without another mutation. An approved response is checked against the expected
 hash/version, then the device path reads back the independently published head.
 Unknown modules, downgrades, malformed replies and unbound heads fail closed.
 
-Confirmed availability is stored only in the encrypted login payload. The absent
-optional field preserves legacy payload bytes. Recording it preserves identity,
-intent generation, assignment receipt, overlay ownership and activation state;
-session refresh retains it. Pending approval or temporary server failure leaves
-an existing authorized assignment intact. Existing worker cancellation, lease,
-single-writer and backoff limits remain authoritative; no extra timer or VPN
-restart is introduced.
+The encrypted login payload keeps the capabilities understood by the earlier
+APK. The worker stores adaptive XMUX approval in a separate encrypted receipt
+bound to the exact credential ciphertext, service authority, device, DPoP key
+and session. A missing or mismatched receipt leaves the original credentials
+usable and the newer client can recover approval through its normal authenticated
+capability query. Previously confirmed availability follows a successfully
+rotated session. Reauthentication and retirement fence the previous receipt.
+
+Recording approval preserves identity, intent generation, assignment receipt,
+overlay ownership and activation state. Pending approval or temporary server
+failure leaves an existing authorized assignment intact. Existing worker
+cancellation, lease, single-writer and backoff limits remain authoritative.
+Before reinstalling the earlier APK, move the device to a newer signed classic
+assignment. The older APK keeps the binding but cannot consume a marked adaptive
+XMUX assignment.
 
 Fresh OIDC enrollment can request the independent capability approval after the
 specific `capabilities_update_required` conflict and then repeat its original
