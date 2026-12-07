@@ -9,4 +9,5 @@ interface IPlatform {
     oneway void routeState(String token, String state);
     oneway void routeSelected(String token, String receipt, boolean selected);
     oneway void event(String token, int kind);
+    oneway void networkApplied(String token, long intentGeneration, long networkEpoch, long appliedElapsedMs);
 }
