@@ -65,6 +65,41 @@ class LoginJournalTest {
     private fun assignment(s:LoginIntent)=AssignmentState(AssignmentIdentity(s.authority,s.generation,s.deviceId,s.thumbprint),
         Journal(desired="synthetic-private-assignment-"+"x".repeat(70_000)),TrustedTime(1,1000,1_800_000_000_000,1_800_000_001_000))
 
+    @Test fun freshRefreshAbortCommitsOnlyCurrentJournalWithoutRewritingProtectedAssignment()=withFixture {f->
+        val registered=registered(f)
+        val previous=f.journal.commit(registered,LoginRecovery.policyCached(
+            registered,registered.generation,Identity.random(),registered.protectedHash))
+        val assigned=assignment(previous)
+        f.journal.prepareAssignment(previous,assigned).use {f.journal.commitAssignment(previous,it)}
+        val credentials=f.journal.readProtected(previous)
+        val assignmentBytes=File(f.directory,"assignment.bin").readBytes()
+        val pending=f.journal.commit(previous,LoginRecovery.beginRefresh(previous,previous.generation,1,1000))
+        val fence=f.journal.captureDiagnosticFence(pending)
+        val attempt=checkNotNull(FreshRefreshAttempt.afterNewCommit(previous,pending,3))
+        val candidate=checkNotNull(attempt.abandonTransportFailure(AuthFailure.TRANSPORT,f.journal.snapshot(),
+            3,3,-1,true,f.journal.ownsDiagnosticFence(fence)))
+        val restored=f.journal.commit(pending,candidate)
+        assertEquals(previous.copy(revision=pending.revision+1),restored)
+        assertEquals(credentials,f.journal.readProtected(restored))
+        assertEquals(assigned,f.journal.readAssignment(restored))
+        assertArrayEquals(assignmentBytes,File(f.directory,"assignment.bin").readBytes())
+        assertEquals(restored,LoginJournal(context,f.name).snapshot())
+        assertNull(restored.operation)
+    }
+    @Test fun staleFreshAbortCandidateCannotResurrectRetiredJournalOrCredentials()=withFixture {f->
+        val previous=registered(f)
+        val pending=f.journal.commit(previous,LoginRecovery.beginRefresh(previous,previous.generation,1,1000))
+        val fence=f.journal.captureDiagnosticFence(pending)
+        val attempt=checkNotNull(FreshRefreshAttempt.afterNewCommit(previous,pending,3))
+        val candidate=checkNotNull(attempt.abandonTransportFailure(AuthFailure.TRANSPORT,f.journal.snapshot(),
+            3,3,-1,true,f.journal.ownsDiagnosticFence(fence)))
+        val retired=f.journal.commit(pending,LoginRecovery.cancel(pending,pending.generation))
+        assertTrue(f.journal.eraseRetired(retired))
+        reason(LoginStorageFailure.STALE) {f.journal.commit(pending,candidate)}
+        reason(LoginStorageFailure.STALE) {f.journal.readProtected(candidate)}
+        assertEquals(retired,f.journal.snapshot())
+        assertFalse(File(f.directory,"protected.bin").exists())
+    }
     @Test fun adaptiveApprovalMatchesOnlyTheCurrentProtectedDeviceSession()=withFixture {f->
         val login=registered(f)
         val store=f.journal

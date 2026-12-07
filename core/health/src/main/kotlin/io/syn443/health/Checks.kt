@@ -1,21 +1,36 @@
 package io.syn443.health
 
 import io.syn443.policy.Check
+import java.io.EOFException
+import java.io.IOException
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.cert.CertificateException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.PKIXReason
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 enum class Outcome { PASS, FAIL, UNAVAILABLE, CANCELLED, DEADLINE }
 enum class Failure { DNS, TLS, EOF, TIMEOUT, TRANSPORT, WORKER_REJECTED, WORKER_START_TIMEOUT }
 enum class DnsResult { NXDOMAIN, SERVFAIL, REFUSED, NO_ADDRESSES, OTHER_RCODE, RESOLVER_ERROR }
+/** Ordered so a specific inner certificate cause takes precedence over an I/O wrapper. */
+enum class TlsFailureDetail { HANDSHAKE, TRANSPORT, EOF, CERTIFICATE, TRUST }
+private val tlsDetailFailures = setOf(Failure.TLS, Failure.EOF, Failure.TRANSPORT)
 class ProbeDnsException(val result:DnsResult): java.net.UnknownHostException()
 /** Fixed vocabulary only: never contains an endpoint, exception message or response bytes. */
 enum class Stage { QUEUED, RESOLVE, CONNECT, TLS, REQUEST, RESPONSE }
 /** Positional diagnostic only. No check identifier, target, exception or response is retained. */
 data class CheckObservation(val outcome: Outcome, val failure: Failure? = null, val stage: Stage? = null,
-    val dnsResult: DnsResult? = null) {
-    init { require(dnsResult == null || (outcome == Outcome.FAIL && failure == Failure.DNS && stage == Stage.RESOLVE)) }
+    val dnsResult: DnsResult? = null, val tlsDetail: TlsFailureDetail? = null) {
+    init {
+        require(dnsResult == null || (outcome == Outcome.FAIL && failure == Failure.DNS && stage == Stage.RESOLVE))
+        require(tlsDetail == null || (outcome == Outcome.FAIL && stage == Stage.TLS &&
+            failure in tlsDetailFailures))
+    }
 }
 data class Batch(val outcomes: List<Outcome>, val observations: List<CheckObservation> = emptyList()) {
     init { require(observations.isEmpty() || observations.map { it.outcome } == outcomes) }
@@ -118,6 +133,7 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
         if (cancelled.get()) { scope.cancel(); active.compareAndSet(scope, null); return CheckObservation(Outcome.CANCELLED) }
         var checkFailure: Failure? = null
         var dnsResult: DnsResult? = null
+        var tlsDetail: TlsFailureDetail? = null
         fun failed(value: Failure) { checkFailure = value; failure = value; failureStage = scope.stage }
         fun completed(result: () -> Outcome): Outcome {
             val now = clockMillis()
@@ -153,13 +169,15 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
             val cause = error.cause
             val typedFailure = when (cause) {
                 is java.net.UnknownHostException -> Failure.DNS
-                is javax.net.ssl.SSLException -> Failure.TLS
-                is java.io.EOFException -> Failure.EOF
-                is java.net.SocketTimeoutException -> Failure.TIMEOUT
+                is SSLException -> Failure.TLS
+                is EOFException -> Failure.EOF
+                is SocketTimeoutException -> Failure.TIMEOUT
                 else -> Failure.TRANSPORT
             }
             completed {
                 if (scope.stage == Stage.RESOLVE) dnsResult = (cause as? ProbeDnsException)?.result
+                if (scope.stage == Stage.TLS && typedFailure in tlsDetailFailures)
+                    tlsDetail = classifyTlsFailure(cause)
                 failed(typedFailure)
                 Outcome.FAIL
             }
@@ -169,6 +187,28 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
             active.compareAndSet(scope, null); pending.compareAndSet(future, null)
         }
         return CheckObservation(outcome, checkFailure, if (scope.started) scope.stage else null,
-            dnsResult.takeIf { outcome == Outcome.FAIL })
+            dnsResult.takeIf { outcome == Outcome.FAIL }, tlsDetail.takeIf { outcome == Outcome.FAIL })
     }
+}
+
+private fun classifyTlsFailure(error: Throwable?): TlsFailureDetail {
+    var next = error
+    var detail = TlsFailureDetail.HANDSHAKE
+    repeat(8) {
+        val cause = next ?: return detail
+        val typed = when (cause) {
+            is CertPathValidatorException -> {
+                if (cause.reason == PKIXReason.NO_TRUST_ANCHOR) return TlsFailureDetail.TRUST
+                TlsFailureDetail.CERTIFICATE
+            }
+            is CertificateException, is SSLPeerUnverifiedException -> TlsFailureDetail.CERTIFICATE
+            is EOFException -> TlsFailureDetail.EOF
+            is SSLException -> TlsFailureDetail.HANDSHAKE
+            is IOException -> TlsFailureDetail.TRANSPORT
+            else -> TlsFailureDetail.HANDSHAKE
+        }
+        detail = maxOf(detail, typed)
+        next = cause.cause
+    }
+    return detail
 }
