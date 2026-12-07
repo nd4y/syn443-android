@@ -2269,6 +2269,56 @@ class LoginControllerTest {
         assertTrue(f.controller.finishAssignment(oldTicket,listOf(false),false));f.idle()
         assertEquals(after,f.journal.snapshot());assertTrue(f.controller.allowsConnect())
     }
+    @Test fun provisioningDiagnosticExplainsRejectedRevisionWithoutChangingSameKeyAssignment()=fixture { f ->
+        f.server.policyReady = true
+        f.server.policyRevision = 3
+        f.controller.callback(f.begin())
+        f.idle()
+        val before = f.journal.snapshot()
+        val assignment = checkNotNull(f.journal.readAssignment(before))
+        f.server.policyStatus = 409
+        f.server.policyProblem = "reauthentication_required"
+        f.controller.retry(before.generation)
+        f.idle()
+
+        val callback = f.repeatLogin()
+        f.server.policyStatus = 200
+        f.server.policyRevision = 2
+        f.controller.callback(callback)
+        f.idle()
+        val rejected = f.journal.snapshot()
+        assertEquals(LoginPhase.PROVISIONING, rejected.phase)
+        assertEquals(before.generation, rejected.generation)
+        assertEquals(before.deviceId, rejected.deviceId)
+        assertEquals(before.thumbprint, rejected.thumbprint)
+        assertEquals(before.policyHash, rejected.policyHash)
+        assertEquals(assignment, f.journal.readAssignment(rejected))
+        assertEquals("LOGIN_UNAVAILABLE", f.controller.loginReadStatus().getString("reason"))
+        assertFalse(f.controller.loginReadStatus().has("assignmentCheck"))
+        assertFalse(f.controller.status().has("assignmentCheck"))
+        val diagnostic = f.controller.provisioningReadStatus()
+        assertEquals(setOf("schemaVersion", "availability", "stage", "assignmentCheck"),
+            diagnostic.keys().asSequence().toSet())
+        assertEquals("current", diagnostic.getString("availability"))
+        assertEquals("assignment_admission", diagnostic.getString("stage"))
+        assertEquals("monotonic_revision", diagnostic.getString("assignmentCheck"))
+
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        f.server.policyRevision = 4
+        f.server.policyDelay = entered to release
+        f.controller.retry(rejected.generation)
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertEquals("unavailable", f.controller.provisioningReadStatus().getString("availability"))
+        } finally {
+            release.countDown()
+        }
+        f.idle()
+        assertEquals(LoginPhase.POLICY_CACHED, f.journal.snapshot().phase)
+        assertEquals("unavailable", f.controller.provisioningReadStatus().getString("availability"))
+    }
+
     @Test fun repeatKeycloakLoginRejectsWrongOwnerAndDifferentDevice()=fixture {f->
         f.server.policyStatus=409;f.server.policyProblem="reauthentication_required"
         f.controller.callback(f.begin());f.idle()

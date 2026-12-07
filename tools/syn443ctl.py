@@ -21,7 +21,7 @@ URI = "content://io.syn443.control"
 LOCAL_READ_URI = "content://io.syn443.operator.read"
 LOCAL_READ_BASE = ("capabilities", "status", "logs")
 LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status", "config-render",
-                                         "routes-cooldown-status", "policy-activation-status")
+                                         "routes-cooldown-status", "policy-activation-status", "provisioning-status")
 METHODS = {
     "auth-status": "auth-status", "status": "status", "logs": "logs", "routes-status": "routes-status",
     "routes-check": "routes-check", "routes-cancel": "routes-cancel",
@@ -39,7 +39,8 @@ OPERATIONS = ("capabilities", "status", "auth-status", "logs", "diagnostic-bundl
               "routes-check", "routes-cancel", "overlay-status", "netbird-status", "netbird-diagnose", "netbird-view", "netbird-cancel",
               "vpn-start", "vpn-stop", "vpn-resume", "config-plan", "config-apply", "mode-get", "mode-set",
               "support-bundle", "support-bundle-collect", "support-bundle-status",
-              "support-bundle-cancel", "support-bundle-export", "config-render", "policy-activation-status")
+              "support-bundle-cancel", "support-bundle-export", "config-render", "policy-activation-status",
+              "provisioning-status")
 OVERLAY_PROVIDERS = ("netbird", "tailscale", "zerotier")
 CONFIG = {"config-plan", "config-apply"}
 MAX_CONFIG = 262_144
@@ -192,6 +193,34 @@ def login_read_status(data, local_read):
         if result.get("busy") is True and not expired_refresh:
             result["reason"] = ""
     return result
+
+
+PROVISIONING_STAGES = {"session", "capabilities", "policy_read", "assignment_journal",
+                       "assignment_admission", "assignment_receipt", "assignment_commit"}
+ASSIGNMENT_ADMISSION_CHECKS = {"binding", "clock_continuity", "signed_envelope", "not_before",
+                               "capabilities", "operation", "revocation_floor", "activation_ownership",
+                               "historical_lease", "monotonic_revision", "quarantined_snapshot"}
+
+
+def local_provisioning_status(data):
+    if type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
+        raise ControlError("invalid_reply", 5)
+    basic = {"schemaVersion", "availability"}
+    if data.get("availability") == "unavailable" and set(data) == basic:
+        return data
+    stage = data.get("stage")
+    if data.get("availability") != "current" or not isinstance(stage, str) or stage not in PROVISIONING_STAGES:
+        raise ControlError("invalid_reply", 5)
+    fields = basic | {"stage"}
+    if "assignmentCheck" in data:
+        check = data["assignmentCheck"]
+        if (stage != "assignment_admission" or not isinstance(check, str)
+                or check not in ASSIGNMENT_ADMISSION_CHECKS):
+            raise ControlError("invalid_reply", 5)
+        fields.add("assignmentCheck")
+    if set(data) != fields:
+        raise ControlError("invalid_reply", 5)
+    return data
 
 
 POLICY_ACTIVATION_PHASES = {"idle", "prepared", "applying", "committed", "degraded",
@@ -982,7 +1011,8 @@ def main(argv=None):
         elif any(value is not None for value in mode_fields):
             raise ControlError("invalid_arguments", 2)
         if (args.local_read and args.operation not in LOCAL_READ_OPERATIONS) or (
-                args.operation in ("config-render", "routes-cooldown-status", "policy-activation-status") and not args.local_read):
+                args.operation in ("config-render", "routes-cooldown-status", "policy-activation-status",
+                                   "provisioning-status") and not args.local_read):
             raise ControlError("unsupported_operation", 4)
         device = Device(args.serial, args.timeout, local_read=True) if args.local_read else Device(args.serial, args.timeout)
         if args.local_read and args.operation == "capabilities":
@@ -1013,6 +1043,10 @@ def main(argv=None):
             if "policy-activation-status" not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)
             data = local_policy_activation(device.call("policy-activation-status"))
+        elif args.operation == "provisioning-status":
+            if "provisioning-status" not in local_read_operations(device.call("capabilities")):
+                raise ControlError("unsupported_by_device", 4)
+            data = local_provisioning_status(device.call("provisioning-status"))
         elif args.operation == "config-render":
             if "config-render" not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)
@@ -1025,7 +1059,7 @@ def main(argv=None):
             state = device.call("status")
             operations = [
                 op for op in OPERATIONS
-                if op not in {"config-render", "policy-activation-status"}
+                if op not in {"config-render", "policy-activation-status", "provisioning-status"}
                 and (op not in CONFIG or state.get("localConfigControl") is True)
                 and (op not in {"mode-get", "mode-set"} or state.get("operatorNetworkMode") is True)
                 and (op != "overlay-status" or state.get("overlayProviderHealth") is True)
