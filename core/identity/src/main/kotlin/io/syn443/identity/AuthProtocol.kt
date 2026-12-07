@@ -337,7 +337,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                     beforeDispatch?.invoke(dispatchBoot, now)
                 }
             } ?: foregroundSupportDispatch
-            val dispatch = if(cellularPolicyDispatch==null && recoveryDispatch==null)checkDispatch else {
+            val dispatch: (() -> Unit)? = if(cellularPolicyDispatch==null && recoveryDispatch==null)checkDispatch else {
                 {
                     checkDispatch?.invoke()
                     recoveryDispatch?.invoke()
