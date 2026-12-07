@@ -1333,7 +1333,7 @@ class LoginControllerTest {
             val state = checkNotNull(f.server.authorization.toUri().getQueryParameter("state"))
             val refusal = Identity.callback+"?"+Identity.form(mapOf("state" to state,"iss" to f.server.bootstrap.issuer,
                 "error" to "access_denied"))
-            f.controller.callback(refusal); idle()
+            f.controller.callback(refusal); f.idle()
             val denied = f.journal.snapshot()
             assertEquals(LoginPhase.NEEDS_REAUTH,denied.phase)
             assertEquals(browser.deviceId,denied.deviceId)
