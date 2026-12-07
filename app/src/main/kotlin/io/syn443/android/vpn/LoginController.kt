@@ -270,7 +270,7 @@ class LoginController private constructor(private val context:android.app.Applic
                     request.transport=scope
                 }
                 route.check()
-                val offer=protocol.diagnosticWindow(session,policy,scope)
+                val offer=protocol.diagnosticWindow(session,policy,scope,cellularPolicyRead(login,data))
                 route.check()
                 val now=elapsed()
                 val deadline=offer?.let {
@@ -1249,31 +1249,52 @@ class LoginController private constructor(private val context:android.app.Applic
         synchronized(commands) {current(next);browser=next.generation to Identity.authorization(b,pending)}
     }
     private fun protect(s:LoginIntent,payload:LoginPayload,next:(String)->LoginIntent):LoginIntent {
-        val projected=payload.copy(advertisedCapabilities=payload.advertisedCapabilities?.filterNot {
-            it==io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
-        })
+        val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val detector=CapabilityNegotiation.CELLULAR_DETECTION
+        val capabilities=payload.advertisedCapabilities
+        val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector})
         return journal.prepare(s,projected.encode()).use {prepared->synchronized(commands) {
             current(s)
             val target=next(prepared.hash);payload.requireBound(target)
             journal.commit(s,target,prepared).also {
-                val confirmed=payload!=projected && journal.retainAdaptiveXMux(it)
-                cached=it to if(confirmed)payload else projected
+                val xmuxConfirmed=xmux in capabilities.orEmpty() && journal.retainAdaptiveXMux(it)
+                val detectorConfirmed=detector in capabilities.orEmpty() && journal.retainCellularDetection(it)
+                cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed)
             }
         }}
     }
     private fun committedPayload(s:LoginIntent):LoginPayload =
         checkNotNull(cached?.takeIf {it.first==s}).second
 
+    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean):LoginPayload {
+        val available=advertisedCapabilities ?: return this
+        val confirmed=buildList {
+            addAll(available)
+            val xmuxName=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+            if(xmux && xmuxName !in available)add(xmuxName)
+            if(detector)add(CapabilityNegotiation.CELLULAR_DETECTION)
+        }
+        return if(confirmed==available)this
+            else copy(advertisedCapabilities=CapabilityNegotiation.canonical(confirmed))
+    }
+
     private fun payload(s:LoginIntent):LoginPayload {
         val stored=LoginPayload.decode(journal.readProtected(s),s)
         require(Identity.thumbprint(DeviceKey.open(s.keyAlias).publicKey)==s.thumbprint)
-        val capabilities=stored.advertisedCapabilities
-        val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
-        val restored=if(capabilities!=null && xmux !in capabilities && journal.hasAdaptiveXMux(s))
-            stored.copy(advertisedCapabilities=CapabilityNegotiation.canonical(capabilities+xmux)).requireBound(s)
-            else stored
+        val restored=if(stored.advertisedCapabilities==null)stored else stored.withCapabilityApprovals(
+            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s)).requireBound(s)
         synchronized(commands) {current(s);cached=s to restored}
         return restored
+    }
+
+    private fun cellularPolicyRead(s:LoginIntent,payload:LoginPayload):CellularPolicyReadApproval? =
+        CellularPolicyReadApproval.forCurrentSession(s,payload) { cellularPolicyReadApproved(s) }
+
+    private fun cellularPolicyReadApproved(s: LoginIntent): Boolean = synchronized(commands) {
+        runCatching {
+            current(s)
+            journal.hasCellularDetection(s)
+        }.getOrDefault(false)
     }
     /** Exact URL is returned only to this app's UI, not placed in the public status/log feed. */
     fun browserUrl(expectedGeneration:Long):String=synchronized(commands) {
@@ -1469,10 +1490,25 @@ class LoginController private constructor(private val context:android.app.Applic
         val registered=protect(s,sessionPayload) {hash->LoginRecovery.enrolled(s,s.generation,reply,hash)}
         fetchAssignment(registered,committedPayload(registered),protocol,scope)
     }
-    private fun fetchAssignment(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
+    private fun fetchAssignment(s:LoginIntent,initial:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
         current(s)
         lastAssignmentFetch=elapsed()
-        val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true)
+        var p = initial
+        val approval = cellularPolicyRead(s, p)
+        val recovery = if (approval != null) null else CellularPolicyReadRecovery.forCurrentSession(s, p,
+            stillCurrent = { synchronized(commands) { runCatching { current(s) }.isSuccess } },
+            retain = { approved -> synchronized(commands) {
+                current(s)
+                if (!journal.hasAdaptiveXMux(s) || !journal.retainCellularDetection(s) || !journal.hasCellularDetection(s)) false
+                else {
+                    p = p.copy(advertisedCapabilities = approved).requireBound(s)
+                    cached = s to p
+                    true
+                }
+            } },
+            stillApproved = { cellularPolicyReadApproved(s) })
+        val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true,
+            cellularApproval=approval,cellularRecovery=recovery)
         var previous=journal.readAssignment(s)?:AssignmentState()
         if(s.phase==LoginPhase.PROVISIONING && s.reauthRevision>0 && previous.journal.phase=="applying")
             previous=Assignments.abort(previous,s,p,"interrupted_activation")
@@ -2000,7 +2036,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 val p = payload(current)
                 val session = checkNotNull(p.session)
                 check(telemetryKey(session) == scopeKey)
-                val permission = protocol.policy(session, scope)
+                val permission = protocol.policy(session, scope, cellularApproval = cellularPolicyRead(current,p))
                 val previous = checkNotNull(journal.readAssignment(current))
                 val verified = Assignments.receive(previous, current, p, permission, boot(), elapsed())
                 Assignments.receipt(verified, current, p, boot(), elapsed())
@@ -2290,7 +2326,8 @@ class LoginController private constructor(private val context:android.app.Applic
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=committedPayload(s)
         }
-        if(p.advertisedCapabilities!=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)) {
+        val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}
+        if(declaredModules!=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)) {
             val declared=protocol.negotiateCapabilities(checkNotNull(p.session),IdentityOperation.supportedCapabilities,scope)
             val recorded=p.copy(advertisedCapabilities=declared)
             val previous=s

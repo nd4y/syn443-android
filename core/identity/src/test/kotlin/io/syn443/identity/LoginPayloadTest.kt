@@ -23,6 +23,38 @@ class LoginPayloadTest {
         invalid {LoginPayload(bootstrap,user=user,advertisedCapabilities=declared).encode()}
         invalid {LoginPayload.decode(Canonical.encode(JsonObject(Identity.objectJSON(legacy.encode())+("advertisedCapabilities" to JsonNull))),registered)}
     }
+
+    @Test fun detectorAvailabilityBelongsOnlyToTheBoundInMemorySession() {
+        val detector=CapabilityNegotiation.CELLULAR_DETECTION
+        val base=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities-
+            io.syn443.policy.Policy.ROUTE_XHTTP_XMUX)
+        val legacy=LoginPayload(bootstrap,session=session,advertisedCapabilities=base)
+        val approved=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities+detector)
+        val inMemory=legacy.copy(advertisedCapabilities=approved)
+        assertSame(inMemory,inMemory.requireBound(registered))
+        invalid {inMemory.encode()}
+        invalid {inMemory.copy(advertisedCapabilities=CapabilityNegotiation.canonical(
+            IdentityOperation.requiredCapabilities+detector)).requireBound(registered)}
+        val embedded=JsonObject(Identity.objectJSON(legacy.encode())+
+            ("advertisedCapabilities" to JsonArray(approved.map(::JsonPrimitive))))
+        invalid {LoginPayload.decode(Canonical.encode(embedded),registered)}
+        assertEquals(16,LoginPayload.decode(legacy.encode(),registered).advertisedCapabilities?.size)
+    }
+
+    @Test fun detectorPolicyApprovalRequiresReaderSupportAndTheExactBoundInventory() {
+        val marker=CapabilityNegotiation.CELLULAR_DETECTION
+        val declared=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities.filterNot {it==marker})
+        val approved=CapabilityNegotiation.canonical(declared+marker)
+        val compatible=LoginPayload(bootstrap,session=session,advertisedCapabilities=approved)
+        val older=compatible.copy(advertisedCapabilities=declared)
+        val ready=CellularPolicyReadApproval.forCurrentSession(registered,compatible) {true}
+        assertEquals(marker in io.syn443.policy.Policy.capabilities,ready!=null)
+        assertNull(CellularPolicyReadApproval.forCurrentSession(registered,older) {true})
+        if(ready!=null)ready.check(session)
+        val recovery = CellularPolicyReadRecovery.forCurrentSession(registered, older, { true }, { false }, { false })
+        assertEquals(marker in io.syn443.policy.Policy.capabilities, recovery != null)
+        assertNull(CellularPolicyReadRecovery.forCurrentSession(registered, compatible, { true }, { false }, { false }))
+    }
     private val key=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
     private val bootstrap=Bootstrap("test","https://id.example.invalid/realms/test","test","https://api.example.invalid",
         mapOf("root" to Base64.getEncoder().encodeToString(key.public.encoded)))

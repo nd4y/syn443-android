@@ -16,9 +16,11 @@ enum class CapabilityRequestState { QUEUED, APPROVED, REJECTED }
  * or private key changes here. A repeated authenticated snapshot derives the
  * same operation bytes; a committed head makes another mutation unnecessary. */
 object CapabilityNegotiation {
+    const val CELLULAR_DETECTION = "network.cellular-detection.v1"
     private const val baseCapabilityCount = 3
-    private const val maxCapabilityCount = 17
-    private const val maxVersion = 14L
+    private const val maxDeclaredCount = 17
+    private const val maxCapabilityCount = 18
+    private const val maxVersion = 15L
 
     private val name=Regex("[A-Za-z0-9._-]{1,64}")
     private fun opaque(raw:String) {require(raw.matches(Regex("[A-Za-z0-9_-]{43}")) && Policy.decode64(raw).size==32)}
@@ -30,6 +32,24 @@ object CapabilityNegotiation {
         return input.sorted()
     }
     fun hash(input:List<String>):String=Identity.hash(Canonical.encode(JsonArray(canonical(input).map(::JsonPrimitive))).toByteArray(Charsets.UTF_8))
+
+    internal fun declaration(input:List<String>):List<String> {
+        require(input.size<=maxDeclaredCount && CELLULAR_DETECTION !in input)
+        return canonical(input)
+    }
+
+    internal fun coversDeviceDeclaration(approved:List<String>,implemented:List<String>):Boolean {
+        val declared=declaration(implemented)
+        if(approved==declared)return true
+        // An authenticated device may observe this exact extra approval before
+        // this APK can itself advertise or use detector support.
+        return declared==canonical(IdentityOperation.supportedCapabilities) &&
+            approved==canonical(declared+CELLULAR_DETECTION)
+    }
+
+    internal fun hasDetectorAvailability(approved:List<String>?):Boolean =
+        approved==(IdentityOperation.supportedCapabilities.toSet()+CELLULAR_DETECTION).sorted()
+
     fun snapshot(raw:String):CapabilitySnapshot {
         require(raw.toByteArray(Charsets.UTF_8).size<=8192)
         val o=Identity.objectJSON(raw);require(o.keys==setOf("version","hash","capabilities","authorityHash"))
@@ -42,7 +62,7 @@ object CapabilityNegotiation {
     fun operation(scope:String,before:CapabilitySnapshot,implemented:List<String>):CapabilityOperation? {
         require(scope.matches(Regex("[A-Za-z0-9_./-]{1,512}")))
         opaque(before.hash);opaque(before.authorityHash);require(before.version in 0L..maxVersion && hash(before.capabilities)==before.hash)
-        val wanted=canonical(implemented);val previous=canonical(before.capabilities)
+        val wanted=declaration(implemented);val previous=canonical(before.capabilities)
         require(wanted.containsAll(previous))
         if(wanted==previous)return null
         require(wanted.size>previous.size && before.version<maxVersion)

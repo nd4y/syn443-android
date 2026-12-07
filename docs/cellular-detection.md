@@ -1,9 +1,12 @@
 # Signed cellular detection (MODE-01 partial)
 
 The detector consumes the closed `network.cellular-detection.v1` grant from the
-normal assigned-policy path. The public identity declaration still has seventeen
-capabilities. Normal assignment admission rejects marked policies until the
-authorized identity transition and policy read negotiation are available.
+normal assigned-policy path. The initial identity declaration has seventeen
+capabilities. Reading and activating a marked policy requires an independently
+approved eighteenth capability and a durable receipt for the same registered
+device, key and session. The client can recover a missing receipt after a
+marked-policy refusal with the exact compatible server hint. It reads the
+existing approval and retries the policy read once after the receipt is saved.
 
 The signed `cellular_detection` object has exactly one `control` and two
 `comparisons`. Every endpoint requires a numeric public `address`, lower-case

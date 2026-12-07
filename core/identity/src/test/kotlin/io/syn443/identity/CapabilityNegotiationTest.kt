@@ -27,7 +27,7 @@ class CapabilityNegotiationTest {
     }
     @Test fun malformedUnknownAndInconsistentHistoryCannotBecomeAvailability() {
         for(text in listOf("{}",raw(hash=Identity.hash("wrong".toByteArray())),raw(version=14),raw(version=1),raw().dropLast(1)+",\"approved\":true}",raw().replace("\"version\":0","\"version\":\"0\""),raw().dropLast(1)+",\"version\":0}"))fail {CapabilityNegotiation.snapshot(text)}
-        val oversized = base + List(15) { "feature$it" }
+        val oversized = base + List(16) { "feature$it" }
         for(caps in listOf(emptyList(),base.dropLast(1),base+base[0],base+"bad feature",base+"x".repeat(65),oversized))fail {CapabilityNegotiation.canonical(caps)}
         fail {CapabilityNegotiation.operation("device/scope",CapabilityNegotiation.snapshot(raw(extra,1)),base)}
         fail {CapabilityNegotiation.operation("invalid scope",CapabilityNegotiation.snapshot(raw()),extra)}
@@ -71,7 +71,19 @@ class CapabilityNegotiationTest {
         fail { CapabilityNegotiation.operation("device/scope", approved, legacy) }
         fail { CapabilityNegotiation.snapshot(raw(legacy, version = 14)) }
         fail { CapabilityNegotiation.snapshot(raw(current, version = 15)) }
-        fail { CapabilityNegotiation.canonical(current + "extra.fixture") }
+        fail { CapabilityNegotiation.operation("device/scope", old, current + "extra.fixture") }
+    }
+
+    @Test fun cellularAvailabilityReadsEighteenAtRevisionFifteenWithoutDeclaringIt() {
+        val declared=IdentityOperation.supportedCapabilities
+        val approved=declared+CapabilityNegotiation.CELLULAR_DETECTION
+        val head=CapabilityNegotiation.snapshot(raw(approved,15))
+        assertEquals(approved.sorted(),head.capabilities)
+        assertEquals(15L,head.version)
+        val previous=CapabilityNegotiation.snapshot(raw(declared,14))
+        fail { CapabilityNegotiation.snapshot(raw(approved,16)) }
+        fail { CapabilityNegotiation.operation("device/scope",previous,approved) }
+        fail { CapabilityNegotiation.operation("device/scope",previous,declared.dropLast(1)+CapabilityNegotiation.CELLULAR_DETECTION) }
     }
 
     @Test fun oldEnrollmentBodyRemainsExactAndNewEnrollmentDeclaresXmux() {
@@ -89,5 +101,8 @@ class CapabilityNegotiationTest {
         assertEquals(legacy, retried.enrollmentCapabilities())
         assertEquals(current, operation.enrollmentCapabilities())
         fail { IdentityOperation(operation.path, body(current + "extra.fixture")) }
+        fail { IdentityOperation(operation.path, body(legacy + CapabilityNegotiation.CELLULAR_DETECTION)) }
+        val invite=InvitationOperation.claim(Identity.random(),key)
+        assertEquals(current,Identity.objectJSON(invite.body).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content})
     }
 }
