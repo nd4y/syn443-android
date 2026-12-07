@@ -2326,6 +2326,83 @@ class LoginControllerTest {
         assertEquals("unavailable", f.controller.provisioningReadStatus().getString("availability"))
     }
 
+    @Test fun sameKeyReauthenticationShowsQuarantinedPolicyUntilAnUpdatedAssignmentArrives() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin())
+        f.idle()
+        val first = f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(first, listOf(false)))
+        f.idle()
+        assertTrue(f.controller.finishAssignment(first, listOf(true), true))
+        f.idle()
+        val good = f.journal.snapshot()
+
+        f.server.policyRevision = 2
+        f.server.engineTag = "quarantined-candidate"
+        f.controller.retry(good.generation)
+        f.idle()
+        val attempt = f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(attempt, listOf(true)))
+        f.idle()
+        assertTrue(f.controller.abortAssignment(attempt, "activation_deadline"))
+        f.idle()
+        val before = f.journal.snapshot()
+        val rollback = checkNotNull(f.journal.readAssignment(before))
+        assertEquals("activation_deadline", rollback.journal.reason)
+        assertEquals(listOf(2L), rollback.journal.failedRevisions)
+        assertEquals(1, rollback.journal.failedSnapshots.size)
+
+        f.server.policyStatus = 409
+        f.server.policyProblem = "reauthentication_required"
+        f.controller.retry(before.generation)
+        f.idle()
+        assertEquals(LoginPhase.NEEDS_REAUTH, f.journal.snapshot().phase)
+        val callback = f.repeatLogin()
+        f.server.policyStatus = 200
+        f.server.policyRevision = 3
+        f.controller.callback(callback)
+        f.idle()
+
+        val rejected = f.journal.snapshot()
+        assertEquals(LoginPhase.PROVISIONING, rejected.phase)
+        assertEquals(before.generation, rejected.generation)
+        assertEquals(before.deviceId, rejected.deviceId)
+        assertEquals(before.keyAlias, rejected.keyAlias)
+        assertEquals(before.thumbprint, rejected.thumbprint)
+        assertEquals(before.policyHash, rejected.policyHash)
+        assertEquals(rollback, f.journal.readAssignment(rejected))
+        assertFalse(f.controller.allowsConnect())
+        val app = f.controller.status(includePolicyCondition = true)
+        val external = f.controller.status()
+        assertEquals(external.keys().asSequence().toSet(), app.keys().asSequence().toSet())
+        assertEquals("POLICY_QUARANTINED", app.getString("reason"))
+        assertFalse(app.getBoolean("canReauthenticate"))
+        assertEquals("LOGIN_UNAVAILABLE", external.getString("reason"))
+        val auth = f.controller.loginReadStatus()
+        assertEquals(setOf("schemaVersion", "phase", "reason", "busy", "canReauthenticate"), auth.keys().asSequence().toSet())
+        assertEquals("LOGIN_UNAVAILABLE", auth.getString("reason"))
+        assertEquals("quarantined_snapshot", f.controller.provisioningReadStatus().getString("assignmentCheck"))
+        val paths = f.server.paths.toList()
+        assertFalse(f.controller.pollProvisioning(rejected.generation))
+        assertEquals(paths, f.server.paths.toList())
+
+        f.server.policyRevision = 4
+        f.server.engineTag = "corrected-candidate"
+        f.controller.retry(rejected.generation)
+        f.idle()
+        val next = f.journal.snapshot()
+        val prepared = checkNotNull(f.journal.readAssignment(next))
+        assertEquals(LoginPhase.POLICY_CACHED, next.phase)
+        assertEquals(rejected.deviceId, next.deviceId)
+        assertEquals(rejected.thumbprint, next.thumbprint)
+        assertEquals(4L, prepared.journal.maxRevision)
+        assertEquals(rollback.journal.floor, prepared.journal.floor)
+        assertEquals(rollback.journal.epoch, prepared.journal.epoch)
+        assertEquals(rollback.journal.failedSnapshots, prepared.journal.failedSnapshots)
+        assertEquals("prepared", prepared.journal.phase)
+        assertEquals("", f.controller.status(includePolicyCondition = true).getString("reason"))
+    }
+
     @Test fun repeatKeycloakLoginRejectsWrongOwnerAndDifferentDevice()=fixture {f->
         f.server.policyStatus=409;f.server.policyProblem="reauthentication_required"
         f.controller.callback(f.begin());f.idle()

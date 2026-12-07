@@ -8,6 +8,7 @@ import org.json.JSONObject
 
 internal object ProvisioningDiagnostic {
     const val OPERATION = "provisioning-status"
+    const val POLICY_QUARANTINED = "POLICY_QUARANTINED"
 
     enum class Stage {
         SESSION, CAPABILITIES, POLICY_READ, ASSIGNMENT_JOURNAL, ASSIGNMENT_ADMISSION,
@@ -19,12 +20,15 @@ internal object ProvisioningDiagnostic {
 
     fun unavailable() = JSONObject().put("schemaVersion", 1).put("availability", "unavailable")
 
+    fun currentFailure(login: LoginIntent, busy: Boolean, failure: Failure?): Failure? =
+        failure?.takeIf { !busy && login.phase == LoginPhase.PROVISIONING &&
+            login.generation == it.generation && login.revision == it.revision }
+
     fun project(login: LoginIntent, busy: Boolean, failure: Failure?): JSONObject {
-        if (busy || login.phase != LoginPhase.PROVISIONING || failure == null ||
-            login.generation != failure.generation || login.revision != failure.revision) return unavailable()
+        val current = currentFailure(login, busy, failure) ?: return unavailable()
         return JSONObject().put("schemaVersion", 1).put("availability", "current")
-            .put("stage", failure.stage.name.lowercase(Locale.ROOT)).also { result ->
-                failure.check?.let { result.put("assignmentCheck", it.name.lowercase(Locale.ROOT)) }
+            .put("stage", current.stage.name.lowercase(Locale.ROOT)).also { result ->
+                current.check?.let { result.put("assignmentCheck", it.name.lowercase(Locale.ROOT)) }
             }
     }
 }

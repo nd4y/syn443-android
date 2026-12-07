@@ -42,8 +42,10 @@ import org.json.JSONObject
         if(visible)while(true) {
             val result=command("auth-status")
             status=runCatching {JSONObject(result?.getString("json")?:"{}")} .getOrDefault(JSONObject())
-            val awaitingPermit=needsForegroundRenewal(status.optString("phase"),status.optString("reason"),status.optJSONObject("assignedPolicy"))
+            val reason = status.optString("reason")
+            val awaitingPermit=needsForegroundRenewal(status.optString("phase"),reason,status.optJSONObject("assignedPolicy"))
             if((awaitingPermit || status.optString("phase") in setOf("PROVISIONING","INVITING","ENROLLING")) && !status.optBoolean("busy") &&
+                reason != ProvisioningDiagnostic.POLICY_QUARANTINED &&
                 lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 command("auth-poll",status.optLong("generation",-1).toString())
             }
@@ -98,7 +100,8 @@ import org.json.JSONObject
             "INVITING"->when(status.optString("inviteState")){"pending_approval"->"Ожидается подтверждение администратора";"provisioning"->"Подтверждено. Подготавливается конфигурация";else->"Ручная привязка устройства"}
             "BROWSER"->if(browserExpired) "Срок ссылки для входа истёк. Начните вход заново." else "Вход продолжается в браузере"
             "EXCHANGING","AUTHENTICATED","CLEANUP","ENROLLING"->"Проверка доступа и регистрация устройства"
-            "PROVISIONING"->"Устройство зарегистрировано. Ожидается конфигурация от сервера."
+            "PROVISIONING"->if(reason == ProvisioningDiagnostic.POLICY_QUARANTINED) "Устройство зарегистрировано."
+                else "Устройство зарегистрировано. Ожидается конфигурация от сервера."
             "POLICY_CACHED"->if(status.optJSONObject("assignedPolicy")?.let {it.optBoolean("candidateValidated") || it.optBoolean("runtimeAuthorized")}==true)
                 "Конфигурация получена и проверена." else "Ожидаем действующую конфигурацию."
             "REFRESHING"->"Обновление защищённой сессии"
@@ -118,6 +121,7 @@ import org.json.JSONObject
                 "Сервер привязки недоступен. Подключитесь к сети с доступом к SYN443 и нажмите «Повторить». Приглашение сохранено."
                 else "Сервер управления недоступен. Проверьте сеть и повторите попытку."
             "ACCESS_DENIED"->"Доступ ограничен. Обратитесь к администратору."
+            ProvisioningDiagnostic.POLICY_QUARANTINED -> "Конфигурация заблокирована после неудачной проверки. Запросите обновлённую конфигурацию у администратора."
             "SESSION_EXPIRED"->"Сессия истекла. Действующая офлайн-политика сохраняется до своего срока. Для обновления нужен вход."
             "REFRESH_REPLAY_EXPIRED"->if(status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true)
                 "Срок повтора обновления сессии истёк. Политика действует до своего срока. Для обновления войдите снова."
@@ -143,7 +147,9 @@ import org.json.JSONObject
             TextButton(enabled=!status.optBoolean("busy"),onClick={scope.launch {
             if(command("auth-retry",generation.toString())?.getBoolean("ok")!=true)message="Не удалось повторить операцию."
             else message=""
-        }},modifier=Modifier.testTag("auth-retry")) {Text(if(awaitingPermit)"Обновить конфигурацию" else "Повторить")}
+        }},modifier=Modifier.testTag("auth-retry")) {
+            Text(if (awaitingPermit || reason == ProvisioningDiagnostic.POLICY_QUARANTINED) "Обновить конфигурацию" else "Повторить")
+        }
         AccountExitControls(visible, phase, generation, revision, status.optBoolean("registrationMayExist", true)) {
             launchGeneration=null
             launchAfterRevision=null
