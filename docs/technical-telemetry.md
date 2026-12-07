@@ -130,6 +130,27 @@ retains the original encrypted queue and charged retry attempt; cancellation
 does not acknowledge data, retire credentials or penalize a proxy. Payload and
 telemetry projections remain unchanged.
 
+New active technical telemetry work is also deferred at its actual admission gate
+while the current prepared assignment view is `applying`, including batches with
+urgent events. This check runs before
+collection, cadence updates or charging an upload attempt. The encrypted batch
+and retry budget remain intact; ordinary maintenance may send it after the local
+assignment leaves that phase. It does not change signed activation deadlines,
+credential renewal, stopped delivery, or activation acknowledgments.
+
+An upload already holding the identity actor prevents `beginAssignment` from
+being admitted, so it cannot overlap a successfully persisted new apply window.
+This exclusion protects `finishAssignment` from a new upload admitted after that
+window starts; it does not cancel an existing upload or reserve the actor against
+every other maintenance operation. A normal signed-policy regression verifies
+routine and urgent deferral through the public maintenance entry and one
+acknowledged batch after commit in each case, without a charge or queue change
+during application.
+
+The guard uses only the currently published, owner-bound RAM view. It does not
+infer an applying phase when that view is absent or stale during process startup,
+and adds no disk read or new startup reservation for that case.
+
 This bounded ARC-06 slice adds no worker, periodic timer, wakeup alarm, permission
 or route-cap change. It is not the common socket/byte/CPU governor for every
 diagnostic, SDK and recovery job. Source regression uses controlled local TLS
