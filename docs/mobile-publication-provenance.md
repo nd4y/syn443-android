@@ -45,9 +45,14 @@ are unchanged. A Python meta-test verifies exact source names and rejects each
 missing or foreign root. UI fixtures use dark Material3 and synthetic data;
 they do not establish physical UX or live Keycloak/server access.
 
-Remaining EDIT-08 work includes initiating-device and publication-comment
-metadata, complete history navigation and their server contracts. The current
-server model supplies only author/time, so the client does not invent those
-fields. Real authorized metadata readback and physical mobile acceptance are
-separate pending checks; no deployment or device operation is part of this
-source slice.
+The publication review offers a separate optional comment action. It asks the
+current server whether comments are supported, shows the exact text at
+confirmation, and checks support again before dispatch. The comment uses the
+same encrypted pending operation as the rest of the request. Retry and
+reconciliation use its original bytes and request ID. Reviews that publish
+without a comment use the existing protocol and request shape.
+
+The native history still displays author and time. Initiating-device
+attribution, comment readback and complete history navigation remain open.
+The comment flow requires hosted checks, authorized server readback and physical
+mobile acceptance.

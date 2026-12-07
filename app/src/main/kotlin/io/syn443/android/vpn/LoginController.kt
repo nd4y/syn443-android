@@ -127,6 +127,9 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     private val telemetryTransport=java.util.concurrent.atomic.AtomicReference<IdentityScope?>()
     private val runtimeTransport=java.util.concurrent.atomic.AtomicReference<IdentityScope?>()
+    private class OptionalTelemetryUpload(val login:LoginIntent,val vpnGeneration:Long,val scope:IdentityScope)
+    private var optionalTelemetryUpload:OptionalTelemetryUpload?=null // commands only; active upload, never stopped credentials/policy.
+    private val telemetryCancellation=android.os.Handler(android.os.Looper.getMainLooper())
     private val runtimeDisk by lazy {RuntimeObservationDisk(context,
         if(namespace=="device-login-v1")"runtime-observation-v1" else "$namespace-runtime")}
     private var nextRuntimeElapsed=0L
@@ -1844,10 +1847,28 @@ class LoginController private constructor(private val context:android.app.Applic
         if(!assignmentRefreshDue(elapsed()-previous,remaining,force))return !force && visibleGeneration==null &&
             (refreshOverlayCredential() || reportActivation() || syncDeviceSubscription() || syncTechnicalTelemetry() || syncRuntimeObservation())
         if(runCatching {assignedRuntime.read(s).state.journal.phase=="applying"}.getOrDefault(false))return false
+        if(!force)withdrawRoutineTelemetryForRenewal(s,previous,remaining)
         return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous},
             onAdmission={lastAssignmentFetch=elapsed()}) {
             current(s);resumeWorker(s)
         }
+    }
+    private fun withdrawRoutineTelemetryForRenewal(login:LoginIntent,previousFetch:Long,remaining:Long?) {
+        val intent=state().checkpoint()
+        if(!(testReportVpnOn?.invoke() ?: intent.desiredOn))return
+        val scope=synchronized(commands) {
+            val owner=optionalTelemetryUpload ?: return@synchronized null
+            if(owner.login!=login || owner.vpnGeneration!=intent.generation || !journal.isCurrent(login) || lastAssignmentFetch!=previousFetch ||
+                pendingCommands.get()==0 || !assignmentRefreshDue(elapsed()-previousFetch,remaining,false) ||
+                !telemetryTransport.compareAndSet(owner.scope,null))return@synchronized null
+            optionalTelemetryUpload=null
+            owner.scope
+        } ?: return
+        // Fresh main-loop turn: never close a socket under commands or the
+        // caller's StateStore.serialized monitor. No join, receipt or retry here.
+        // The unique scope is already withdrawn; the actual command keeps its
+        // worker slot until its existing finally block exits.
+        telemetryCancellation.post {scope.cancel()}
     }
     /** Piggyback on the existing supervisor tick and physical account transport. */
     private fun reportVpnOn():Boolean = testReportVpnOn?.invoke() ?: state().checkpoint().desiredOn
@@ -1967,13 +1988,17 @@ class LoginController private constructor(private val context:android.app.Applic
                 override fun resolve(host:String)=physical.resolve(host)
                 override fun bind(socket:java.net.Socket)=physical.bind(socket)
                 override fun check() {
-                    currentConsent();require(state().checkpoint().let {it.desiredOn && it.generation==vpnGeneration})
+                    currentConsent();require(state().checkpoint().let {(testReportVpnOn?.invoke() ?: it.desiredOn) && it.generation==vpnGeneration})
                     physical.check()
                 }
             }
             withProtocol(expected,p.bootstrap,route) {protocol,scope->
-                check(telemetryTransport.compareAndSet(null,scope))
+                val owner=OptionalTelemetryUpload(expected,vpnGeneration,scope)
                 try {
+                    synchronized(commands) {
+                        currentConsent();check(optionalTelemetryUpload==null)
+                        check(telemetryTransport.compareAndSet(null,scope));optionalTelemetryUpload=owner
+                    }
                     route.check()
                     if(uploadTelemetryBatch(protocol,batch,session,scope,consent,now,route)) {
                         route.check()
@@ -1981,7 +2006,10 @@ class LoginController private constructor(private val context:android.app.Applic
                         telemetryDisk.write(queueKey, remaining)
                         pendingTelemetrySession = consent.session.takeIf { TelemetryCapture.isUrgent(remaining) }
                     }
-                } finally {telemetryTransport.compareAndSet(scope,null)}
+                } finally {synchronized(commands) {
+                    if(optionalTelemetryUpload===owner)optionalTelemetryUpload=null
+                    telemetryTransport.compareAndSet(scope,null)
+                }}
             }
         }
     }

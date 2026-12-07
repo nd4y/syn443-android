@@ -83,6 +83,7 @@ enum class EventCode(val wire: String, val channel: EventChannel = EventChannel.
     POLICY_LEASE_TIME_OR_SCOPE_INVALID("policy_lease_time_or_scope_invalid", EventChannel.ROUTING),
     POLICY_ROLLBACK("policy_rollback", EventChannel.PROVISIONING), POLICY_STORE_UNAVAILABLE("policy_store_unavailable", EventChannel.PROVISIONING),
     POLICY_WAITING_RESTART_BUDGET("policy_waiting_restart_budget", EventChannel.ROUTING),
+    REQUEST_TIMEOUT("request_timeout", EventChannel.PROTOCOL), RESPONSE_TIMEOUT("response_timeout", EventChannel.PROTOCOL),
     REQUIRED_HTTPS_OK("required_https_ok", EventChannel.PROTOCOL),
     REQUIRED_ROUTE_UNVERIFIED_OR_FAILED("required_route_unverified_or_failed", EventChannel.ROUTING),
     RETRY_SCHEDULED("retry_scheduled"), START_FAILED("start_failed"), TCP_TIMEOUT("tcp_timeout", EventChannel.PROTOCOL),

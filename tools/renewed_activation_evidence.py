@@ -20,7 +20,7 @@ VPN = 'app/src/main/kotlin/io/syn443/android/vpn/'
 
 def verify_source(root):
     service = (root / (VPN + 'TunnelService.kt')).read_text(encoding='utf-8')
-    probe_start = '    private fun probe(earlyCellular: Boolean = false) {'
+    probe_start = '    private fun probe(earlyHandover: Boolean = false) {'
     assert service.count(probe_start) == 1, 'Required HTTPS confirmation entry point is missing or ambiguous'
     probe = service.split(probe_start, 1)[1].split('    private val earlyProbe', 1)[0]
     capture = 'val reportTicket = if(synthetic)null else policies.pendingActivationReport(reportHash)'

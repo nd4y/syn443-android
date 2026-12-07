@@ -61,8 +61,8 @@ EVENT_CODES = {
     "network_update_failed", "overlay_credentials_pending", "overlay_material_changed", "policy_baseline_degraded",
     "policy_checks_unavailable", "policy_gate_pending", "policy_lease_time_or_scope_invalid", "policy_rollback",
     "policy_store_unavailable", "policy_waiting_restart_budget", "required_https_ok", "auth_access_denied",
-    "required_route_unverified_or_failed", "retry_scheduled", "start_failed", "tcp_timeout", "tls_failed",
-    "tls_timeout", "transport_eof", "user_stop", "vpn_permission_required", "vpn_permission_revoked",
+    "request_timeout", "required_route_unverified_or_failed", "response_timeout", "retry_scheduled", "start_failed",
+    "tcp_timeout", "tls_failed", "tls_timeout", "transport_eof", "user_stop", "vpn_permission_required", "vpn_permission_revoked",
 }
 ROUTE_STATES = {"off", "unavailable", "unverified", "checking", "working", "failed", "stale", "incomplete"}
 SUPPORT_OPERATIONS = {"support-bundle", "support-bundle-collect", "support-bundle-status",

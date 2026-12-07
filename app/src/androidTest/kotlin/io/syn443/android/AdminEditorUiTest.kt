@@ -18,15 +18,49 @@ class AdminEditorUiTest {
     @get:Rule val compose=createComposeRule()
     private fun model(phase:AdminEditorPhase=AdminEditorPhase.EDITING,busy:Boolean=false,readOnly:Boolean=false,
         unassigned:Boolean=false,pages:List<String> = listOf("{\"proposal\":\"synthetic\"}"),binding:String="document-a",
-        review:String="review-a",deadline:Long=60_000,error:String="")=AdminEditorModel(
+        review:String="review-a",deadline:Long=60_000,error:String="",commentSupported:Boolean=false)=AdminEditorModel(
         device="device-a",privateDraftRevision=3,desiredHeadRevision=7,phase=phase,busy=busy,readOnly=readOnly,
         unassigned=unassigned,documentBinding=binding,pages=pages,
         parents=listOf(AdminEditorParent("template","template-a",2)),reviewBinding=review,
         reviewDeadlineElapsed=deadline,recipients=listOf("device-a","device-b"),
-        diffSummaries=listOf("/network/dnsStrategy: изменение"),error=error)
+        diffSummaries=listOf("/network/dnsStrategy: изменение"),error=error,reviewCommentSupported=commentSupported)
     private fun scroll(tag:String)=compose.onNodeWithTag("editor-content").performScrollToNode(hasTestTag(tag))
     private fun input(value:String)=compose.onNodeWithTag("editor-page-input").assert(
         SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(value)))
+
+    @Test fun anOptionalCommentIsExplicitlyConfirmedAndRetainedWhenSupportIsUnavailable() {
+        val comment="Reviewed change 🧪"
+        val state=mutableStateOf(model(phase=AdminEditorPhase.REVIEW))
+        val probes=mutableListOf<Pair<String,Long>>()
+        val submitted=mutableListOf<Triple<String,Long,String>>()
+        compose.setContent {MaterialTheme {AdminEditorScreen(state.value,AdminEditorActions(
+            checkCommentSupport={binding,deadline->
+                probes.add(binding to deadline)
+                state.value=model(phase=AdminEditorPhase.REVIEW,commentSupported=true)
+            },
+            publishWithComment={binding,deadline,value->
+                submitted.add(Triple(binding,deadline,value))
+                state.value=model(phase=AdminEditorPhase.REVIEW,error="PUBLICATION_COMMENT_UNAVAILABLE",commentSupported=true)
+            }),elapsed={1000})}}
+        compose.onNodeWithTag("editor-publication-comment").assertDoesNotExist()
+        scroll("editor-check-comment-support");compose.onNodeWithTag("editor-check-comment-support").performClick()
+        scroll("editor-publication-comment")
+        compose.onNodeWithTag("editor-publication-comment").performTextReplacement("🧪".repeat(64)+"x")
+        scroll("editor-publish");compose.onNodeWithTag("editor-publish").assertIsNotEnabled()
+        scroll("editor-publication-comment");compose.onNodeWithTag("editor-publication-comment").performTextReplacement(comment)
+        scroll("editor-publish");compose.onNodeWithTag("editor-publish").performClick()
+        compose.onNodeWithTag("editor-confirm-comment").assertTextEquals(comment)
+        compose.runOnIdle {assertTrue(submitted.isEmpty())}
+        compose.onNodeWithTag("editor-confirm-publish").performClick()
+        scroll("editor-publication-comment")
+        compose.onNodeWithTag("editor-publication-comment").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(comment)))
+        scroll("editor-publish");compose.onNodeWithTag("editor-publish").assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf("review-a" to 60_000L),probes)
+            assertEquals(listOf(Triple("review-a",60_000L,comment)),submitted)
+        }
+    }
 
     @Test fun smallEditorSeparatesLocalSaveServerDraftAndPreviewAndShowsParentProvenance() {
         val commands=mutableListOf<String>();val snapshots=mutableListOf<List<String>>()
