@@ -75,6 +75,7 @@ class AdminLayerJob internal constructor(wire:String,val id:String,val state:Str
 }
 
 object AdminLayerControl {
+    const val MAX_PUBLICATION_COMMENT_BYTES=256
     private const val MAX=9_007_199_254_740_991L
     private const val REQUEST_LIMIT=262_144
     private val id=Regex("[A-Za-z0-9_-]{1,64}")
@@ -165,10 +166,58 @@ object AdminLayerControl {
         require(e.jobId==Identity.hash((e.actor+"\u0000"+e.initialRequestId).toByteArray(Charsets.UTF_8)))
         request(AdminLayerAction.REQUEST_GET,newRequestId,objectBytes("id" to quote(e.jobId)),e)
     }
-    fun publish(preview:AdminLayerPreview,actor:String,origin:String,requestId:String,time:TimeWindow,version:Int=1)=checked {
+    /** Publication comments use the server's UTF-8 limit and single-line Unicode rules. */
+    fun validPublicationComment(value:String):Boolean {
+        if(value.isEmpty() || value.length>MAX_PUBLICATION_COMMENT_BYTES) return false
+        if(publicationEdgeSpace(value.codePointAt(0)) || publicationEdgeSpace(value.codePointBefore(value.length))) return false
+        var index=0
+        var bytes=0
+        while(index<value.length) {
+            val point=value.codePointAt(index)
+            if(point in 0xD800..0xDFFF || point==0xFFFD || Character.isISOControl(point) ||
+                point==0x2028 || point==0x2029 || publicationFormat(point)) return false
+            bytes+=when {
+                point<=0x7F->1
+                point<=0x7FF->2
+                point<=0xFFFF->3
+                else->4
+            }
+            if(bytes>MAX_PUBLICATION_COMMENT_BYTES) return false
+            index+=Character.charCount(point)
+        }
+        return true
+    }
+
+    // The remaining Unicode White_Space values are already rejected as controls or separators.
+    private val publicationEdgeSpaces=setOf(0x20,0xA0,0x1680,0x202F,0x205F,0x3000)
+    private fun publicationEdgeSpace(point:Int)=point in 0x2000..0x200A || point in publicationEdgeSpaces
+
+    // Include format characters that may be unassigned on older Android versions.
+    private val publicationFormatPoints=setOf(0xAD,0x61C,0x6DD,0x70F,0x8E2,0x180E,0xFEFF,0x110BD,0x110CD,0xE0001)
+    private val publicationFormatRanges=listOf(
+        0x600..0x605,0x890..0x891,0x200B..0x200F,0x202A..0x202E,0x2060..0x2064,0x2066..0x206F,
+        0xFFF9..0xFFFB,0x13430..0x1343F,0x1BCA0..0x1BCA3,0x1D173..0x1D17A,0xE0020..0xE007F
+    )
+    private fun publicationFormat(point:Int)=Character.getType(point)==Character.FORMAT.toInt() ||
+        point in publicationFormatPoints || publicationFormatRanges.any {point in it}
+
+    private fun publicationPayload(previewId:String,ticket:String,comment:String?):String {
+        val preview="previewId" to quote(previewId)
+        val signedTicket="ticket" to quote(ticket)
+        if(comment==null) return objectBytes(preview,signedTicket)
+        require(ticket.isNotEmpty() && validPublicationComment(comment))
+        return objectBytes(preview,signedTicket,"comment" to quote(comment))
+    }
+
+    internal fun publicationPayload(payload:JsonObject):String {
+        shape(payload,setOf("previewId","ticket"),setOf("comment"))
+        return publicationPayload(text(payload.getValue("previewId")),text(payload.getValue("ticket")),payload["comment"]?.let(::text))
+    }
+
+    fun publish(preview:AdminLayerPreview,actor:String,origin:String,requestId:String,time:TimeWindow,version:Int=1,comment:String?=null)=checked {
         require(!preview.replayOnly && digest(actor)==preview.context.actor && origin==preview.context.origin && preview.expiresAtMs>time.upperMs)
         Identity.controlOrigin(origin);require(requestPattern.matches(requestId))
-        request(AdminLayerAction.PUBLISH,requestId,objectBytes("previewId" to quote(preview.previewId),"ticket" to quote(preview.ticket)),
+        request(AdminLayerAction.PUBLISH,requestId,publicationPayload(preview.previewId,preview.ticket,comment),
             AdminLayerExpected(proposal=preview.context.proposal,actor=actor,origin=origin,
                 jobId=Identity.hash((actor+"\u0000"+requestId).toByteArray(Charsets.UTF_8)),jobKind=AdminLayerAction.PUBLISH,initialRequestId=requestId,preview=preview),version)
     }
@@ -207,6 +256,7 @@ object AdminLayerControl {
         require(version==1 || action in setOf(AdminLayerAction.DRAFT_PUT,AdminLayerAction.DRAFT_DISCARD,AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH))
         require(digest(text(c.getValue("bodyHash")))==Identity.hash(exactBody))
         val payload=root.getValue("payload").jsonObject
+        val publishPayload=if(action==AdminLayerAction.PUBLISH)publicationPayload(payload) else null
         val proposalHash=text(c.getValue("proposalHash"))
         val proposal=if(proposalHash.isEmpty())null else {
             digest(proposalHash);proposal(checkNotNull(ownedProposalRaw)).also {require(Identity.hash(it.wireJson().toByteArray(Charsets.UTF_8))==proposalHash)}
@@ -232,7 +282,7 @@ object AdminLayerControl {
             // enough metadata to validate the desired-head result, never publish.
             savedPreview=AdminLayerPreview(previewId,"",issued,expires,draftHash,previewContext,"{}",true,ticketHash)
             if(action==AdminLayerAction.PUBLISH) {
-                shape(payload,setOf("previewId","ticket"));require(text(payload.getValue("previewId"))==previewId)
+                require(text(payload.getValue("previewId"))==previewId)
                 val ticket=text(payload.getValue("ticket"));require(Identity.hash(ticket.toByteArray(Charsets.UTF_8))==ticketHash)
                 val v=ticketPayload(ticket);val previewRequestId=text(v.getValue("requestId"))
                 require(requestPattern.matches(previewRequestId) && previewId==Identity.hash((actualActor+"\u0000"+previewRequestId).toByteArray(Charsets.UTF_8)))
@@ -256,7 +306,7 @@ object AdminLayerControl {
                     AdminLayerExpected(id=idValue,revision=revision,kind=kind,target=targetValue),version)}
             AdminLayerAction.PREVIEW->preview(checkNotNull(proposal),actualActor,actualOrigin,requestId,version)
             AdminLayerAction.REQUEST_GET->request(action,requestId,objectBytes("id" to quote(jobId)),expected)
-            AdminLayerAction.PUBLISH->request(action,requestId,objectBytes("previewId" to quote(previewId),"ticket" to quote(text(payload.getValue("ticket")))),expected,version)
+            AdminLayerAction.PUBLISH->request(action,requestId,checkNotNull(publishPayload),expected,version)
         }
         require(reconstructed.bodyBytes().contentEquals(exactBody))
         // Reject extraneous or changed context too; replayOnly is intentionally
