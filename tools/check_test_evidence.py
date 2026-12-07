@@ -116,6 +116,11 @@ if mode in DIAGNOSTIC_WINDOW_REQUIRED:
 if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
+    assert {("io.syn443.recovery.CellularRecoveryProbeTest", name) for name in {
+        "oneEarlyConfirmationIsBoundToTheCurrentGenerationAndPath",
+        "repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds",
+        "aReplacedOrAlreadyConfirmedPathCannotDispatchItsPendingProbe",
+    }} <= set(identities), "Required cellular confirmation retry cases missing"
 if mode=="jvm":
     assert {("io.syn443.decision.RouteGraphTest",name) for name in {
         "sharedGraphQueriesAndBoundsAgreeWithGo",

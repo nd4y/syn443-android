@@ -245,6 +245,13 @@ network. The emulator UI fixture checks both messages and clears the guidance
 when the status is stale or the portal clears. A real portal login and lockdown
 recovery still require device acceptance.
 
+An owned engine on a newly selected cellular path can repeat its required
+HTTPS confirmation early after a TCP or TLS timeout. The usual five-second
+spacing still applies. This allowance is scoped to the current VPN intent and
+path epoch, with at most one dispatch in thirty seconds. The existing native
+restart budget and policy authorization remain authoritative. The client still
+requires a successful HTTPS confirmation before marking this path Online.
+
 The controller rechecks the eligible physical network, Android VPN consent
 and the policy lease immediately before starting a bound native engine. If
 these conditions change during binding, the controller reports the applicable
