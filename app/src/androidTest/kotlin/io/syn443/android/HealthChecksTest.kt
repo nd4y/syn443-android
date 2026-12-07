@@ -3,6 +3,7 @@ package io.syn443.android
 import io.syn443.health.*
 import io.syn443.policy.Check
 import io.syn443.android.vpn.AndroidProbeResolver
+import io.syn443.android.vpn.PolicyChecks
 import android.os.CancellationSignal
 import org.junit.Assert.*
 import org.junit.Test
@@ -12,6 +13,18 @@ import java.util.concurrent.*
 
 /** Loopback only, safe on a configured physical phone; no VPN/configuration/OS changes. */
 class HealthChecksTest {
+    @Test fun cellularRecoveryMayRepeatAStalledHttpsResponse() {
+        val retryableStages = setOf(Stage.CONNECT, Stage.TLS, Stage.RESPONSE)
+        for (stage in Stage.entries) {
+            assertEquals(stage in retryableStages, PolicyChecks.isCellularRecoveryTimeout(Failure.TIMEOUT, stage))
+            for (failure in Failure.entries.filterNot { it == Failure.TIMEOUT }) {
+                assertFalse(PolicyChecks.isCellularRecoveryTimeout(failure, stage))
+            }
+        }
+        assertFalse(PolicyChecks.isCellularRecoveryTimeout(Failure.TIMEOUT, null))
+        assertFalse(PolicyChecks.isCellularRecoveryTimeout(null, Stage.RESPONSE))
+    }
+
     @Test fun slowAndroidSocketReadHasAnAbsoluteDeadline() {
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }

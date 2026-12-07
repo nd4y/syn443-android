@@ -1549,8 +1549,7 @@ class TunnelService : VpnService() {
                     val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation)
-                    if (job.failure == io.syn443.health.Failure.TIMEOUT &&
-                        (job.failureStage == io.syn443.health.Stage.CONNECT || job.failureStage == io.syn443.health.Stage.TLS) &&
+                    if (PolicyChecks.isCellularRecoveryTimeout(job.failure, job.failureStage) &&
                         cellularRecoveryProbe.request(retryScope, SystemClock.uptimeMillis())) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.
                         handler.postDelayed(earlyCellularProbe, healthProbeGap().coerceAtLeast(0L))

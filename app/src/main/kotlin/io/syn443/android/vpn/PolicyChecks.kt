@@ -1,9 +1,11 @@
 package io.syn443.android.vpn
 
 import io.syn443.health.CheckJob
+import io.syn443.health.Failure
 import io.syn443.health.NetworkProbe
 import io.syn443.health.Probe
 import io.syn443.health.ProbePool
+import io.syn443.health.Stage
 import io.syn443.policy.Check
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +19,9 @@ class PolicyChecks(synthetic: Boolean = false) {
     val failureStage get() = job.failureStage
     companion object {
         private val pool = ProbePool()
+        internal fun isCellularRecoveryTimeout(failure: Failure?, stage: Stage?): Boolean =
+            failure == Failure.TIMEOUT && (stage == Stage.CONNECT || stage == Stage.TLS || stage == Stage.RESPONSE)
+
         internal fun cellularJob(probe: Probe) = CheckJob(pool, probe, android.os.SystemClock::elapsedRealtime,
             checkMillis = 2_500, batchMillis = 9_000)
         private val results = PolicyCheckSnapshot()
