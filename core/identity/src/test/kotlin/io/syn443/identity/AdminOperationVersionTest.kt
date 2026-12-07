@@ -67,7 +67,7 @@ class AdminOperationVersionTest {
         // Portable proposals retain the required template even for a device-only wire case.
         fun proposal()=AdminLayerControl.proposal("""{"draftId":"synthetic-draft","draftRevision":1,"targetKind":"device","targetId":"synthetic-device","mode":"wifi","approvalUntilMs":${oauth.wall+600_000},"bundles":[{"device":"synthetic-device","baseRevision":1,"baseHash":"${"a".repeat(64)}","layers":[{"id":"synthetic-template","kind":"template","priority":0,"revision":1,"changes":[],"permissions":[]},{"id":"synthetic-device","kind":"device","priority":0,"revision":1,"changes":[],"permissions":[]}]}]}""")
     }
-    private fun verify(f:Fixture,call:Fixture.Call,session:AdminSession) {
+    private fun verify(f:Fixture,call:Fixture.Call,session:AdminSession,includeComment:Boolean=false) {
         assertEquals("POST",call.method);assertEquals(f.oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals(setOf("Content-Type","Cache-Control","Authorization","DPoP"),call.headers.keys)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("no-store",call.headers["Cache-Control"])
@@ -76,7 +76,8 @@ class AdminOperationVersionTest {
         val request=Identity.objectJSON(Policy.utf8(body))
         assertEquals(setOf("version","action","requestId","payload"),request.keys)
         assertEquals(JsonPrimitive(1),request["version"]);assertEquals(JsonPrimitive("configuration.protocol.get"),request["action"])
-        assertTrue(AdminIdentity.digest(request.getValue("requestId").jsonPrimitive.content));assertEquals(buildJsonObject {},request["payload"])
+        assertTrue(AdminIdentity.digest(request.getValue("requestId").jsonPrimitive.content))
+        assertEquals(buildJsonObject {if(includeComment)put("includePublicationComment",true)},request["payload"])
         assertEquals(Canonical.encode(request),Policy.utf8(body))
         val parts=call.headers.getValue("DPoP").split('.')
         val header=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[0])))
@@ -95,6 +96,36 @@ class AdminOperationVersionTest {
             initVerify(f.oauth.key.publicKey);update((parts[0]+"."+parts[1]).toByteArray(Charsets.US_ASCII))
             verify(byteArrayOf(0x30,integers.size.toByte())+integers)
         })
+    }
+
+    @Test fun publicationCommentCapabilityRequiresAnExplicitAndAuthenticatedPositiveReply() {
+        val f=Fixture()
+        val session=f.login()
+        val access=session.accessUntilElapsedMs
+        val lease=session.sessionUntilElapsedMs
+        val legacy="""{"version":1,"configurationRequestVersion":2}"""
+        f.handler={f.reply(legacy)}
+        assertNull(f.client.configurationPublicationCommentVersion(session,IdentityScope()))
+        verify(f,f.calls.last(),session,true)
+        f.handler={f.reply("""{"code":"catalog_invalid"}""",400,at=f.oauth.wall+600_000)}
+        assertNull(f.client.configurationPublicationCommentVersion(session,IdentityScope()))
+        verify(f,f.calls.last(),session,true)
+        for(version in 1..2) {
+            val extended="""{"version":1,"configurationRequestVersion":$version,"publicationComment":true}"""
+            f.handler={f.reply(extended)}
+            assertEquals(version,f.client.configurationPublicationCommentVersion(session,IdentityScope()))
+            verify(f,f.calls.last(),session,true)
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.configurationRequestVersion(session,IdentityScope()) }
+            verify(f,f.calls.last(),session)
+        }
+        for(value in listOf("false","null","\"true\"","1","true,\"publicationComment\":true")) {
+            f.handler={f.reply(legacy.dropLast(1)+",\"publicationComment\":$value}")}
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.configurationPublicationCommentVersion(session,IdentityScope()) }
+        }
+        f.handler={f.reply(legacy,503)}
+        AdminAuthFixture.failure(AdminFailure.TRANSPORT) { f.client.configurationPublicationCommentVersion(session,IdentityScope()) }
+        assertEquals(access,session.accessUntilElapsedMs)
+        assertEquals(lease,session.sessionUntilElapsedMs)
     }
 
     @Test fun protocolVersionReadUsesOnlyCurrentSignedControlOriginAndVerifiableOneShotProof() {

@@ -431,12 +431,21 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
 
     /** Read-only eligibility for a NEW mutation only. No cached feature grant,
      * session/MFA renewal or reinterpretation of a retained operation. */
-    fun configurationRequestVersion(current:AdminSession,scope:IdentityScope):Int=checked {
+    fun configurationRequestVersion(current:AdminSession,scope:IdentityScope):Int=
+        configurationProtocol(current,scope,false) ?: 1
+
+    /** Returns the request version only when the server explicitly advertises publication comments. */
+    fun configurationPublicationCommentVersion(current:AdminSession,scope:IdentityScope):Int?=
+        configurationProtocol(current,scope,true)
+
+    private fun configurationProtocol(current:AdminSession,scope:IdentityScope,includePublicationComment:Boolean):Int?=checked {
         controlAccess(current)
         val guard=checkNotNull(admission)
         val body=Canonical.encode(buildJsonObject {
             put("version",1);put("action","configuration.protocol.get")
-            put("requestId",Identity.random());put("payload",buildJsonObject {})
+            put("requestId",Identity.random());put("payload",buildJsonObject {
+                if(includePublicationComment)put("includePublicationComment",true)
+            })
         }).toByteArray(Charsets.UTF_8)
         try {
             require(body.size in 1..8192)
@@ -459,7 +468,7 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
             require(reply.body.size<=4096 && reply.headers.keys.none {it.equals("dpop-nonce",true)})
             if(reply.status==404 || reply.status==405 || reply.status==400 && catalogCode(reply)=="catalog_invalid") {
                 // An unsupported read provides no trusted clock or new authority.
-                return@checked scope.request {controlAccess(current);1}
+                return@checked scope.request {controlAccess(current);null}
             }
             if(reply.status!=200) {
                 val code=catalogCode(reply)
@@ -477,11 +486,15 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                 require(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json" && reply.body.isNotEmpty())
                 controlAccess(current,time)
                 val value=Identity.objectJSON(Policy.utf8(reply.body))
-                require(value.keys==setOf("version","configurationRequestVersion"))
+                val legacyFields=setOf("version","configurationRequestVersion")
+                val supportsComment=includePublicationComment && value.keys==legacyFields+"publicationComment"
+                require(value.keys==legacyFields || supportsComment)
+                if(supportsComment)require(value["publicationComment"]==JsonPrimitive(true))
                 val schema=value.getValue("version").jsonPrimitive
                 val selected=value.getValue("configurationRequestVersion").jsonPrimitive
                 require(!schema.isString && schema.content=="1" && !selected.isString && selected.content in setOf("1","2"))
-                selected.content.toInt().also {controlAccess(current,time)}
+                controlAccess(current,time)
+                if(!includePublicationComment || supportsComment)selected.content.toInt() else null
             }
             val accepted=guard.record(time)
             controlAccess(current,accepted,admit=false)
