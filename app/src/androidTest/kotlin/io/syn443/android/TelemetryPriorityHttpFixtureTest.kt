@@ -12,6 +12,45 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 class TelemetryPriorityHttpFixtureTest {
+    @Test fun serverParserMarkersRequireThePairedWorkerAndCannotOverrideDeliveryEvidence() {
+        val owner=Thread.currentThread()
+        val unrelated=Thread() // Identity only; no extra worker or network request is started.
+        val progress=TelemetryHttpWitness()
+        progress.headersParsed(owner)
+        progress.requestDispatched(unrelated)
+        assertEquals(TelemetryHttpWitness.Phase.UNOBSERVED,progress.snapshot())
+        progress.bind(owner);progress.bind(unrelated)
+        progress.headersParsed(unrelated)
+        assertEquals(TelemetryHttpWitness.Phase.WORKER_BOUND,progress.snapshot())
+        progress.headersParsed(owner)
+        progress.requestDispatched(unrelated)
+        assertEquals(TelemetryHttpWitness.Phase.HEADERS_PARSED,progress.snapshot())
+        progress.requestDispatched(owner);progress.headersParsed(owner)
+        assertEquals(TelemetryHttpWitness.Phase.REQUEST_DISPATCHED,progress.snapshot())
+        val abandoned=TelemetryHttpWitness()
+        abandoned.bind(owner);abandoned.invalidate()
+        abandoned.headersParsed(owner);abandoned.requestDispatched(owner);abandoned.bind(unrelated)
+        assertEquals(TelemetryHttpWitness.Phase.WORKER_BOUND,abandoned.snapshot())
+        val tls=TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED
+        val expected=mapOf(
+            TelemetryHttpWitness.Phase.UNOBSERVED to TelemetryPriorityHttpFixture.Proof.TCP_TLS_HANDSHAKES_NO_REQUEST,
+            TelemetryHttpWitness.Phase.WORKER_BOUND to TelemetryPriorityHttpFixture.Proof.TCP_SERVER_PARSER_BOUND,
+            TelemetryHttpWitness.Phase.HEADERS_PARSED to TelemetryPriorityHttpFixture.Proof.TCP_HTTP_HEADERS_PARSED,
+            TelemetryHttpWitness.Phase.REQUEST_DISPATCHED to TelemetryPriorityHttpFixture.Proof.TCP_HTTP_REQUEST_DISPATCHED)
+        assertEquals(TelemetryHttpWitness.Phase.entries.toSet(),expected.keys)
+        for((http,proof) in expected) {
+            assertEquals(proof,TelemetryPriorityHttpFixture.readiness(null,false,true,false,true,tls,tls,http))
+            assertEquals(TelemetryPriorityHttpFixture.Proof.REQUEST_RECEIVED,
+                TelemetryPriorityHttpFixture.readiness(null,true,true,false,true,tls,tls,http))
+            for(failure in DeliveryFailure.entries)assertEquals(
+                TelemetryPriorityHttpFixture.readiness(failure,false,true,false,true,tls,tls),
+                TelemetryPriorityHttpFixture.readiness(failure,false,true,false,true,tls,tls,http))
+        }
+        assertEquals(TelemetryPriorityHttpFixture.Proof.TCP_TLS_UNOBSERVED,
+            TelemetryPriorityHttpFixture.readiness(null,false,true,false,true,
+                TelemetryTLSWitness.Phase.UNOBSERVED,TelemetryTLSWitness.Phase.UNOBSERVED,
+                TelemetryHttpWitness.Phase.WORKER_BOUND))
+    }
     @Test fun closedTlsProgressCannotRegressOrOverrideAnObservedDeliveryFailure() {
         // State/classifier boundary only. The other three roots require actual owned TLS and HTTP.
         val witness=TelemetryTLSWitness()
@@ -78,6 +117,9 @@ class TelemetryPriorityHttpFixtureTest {
                     TelemetryPriorityHttpFixture.Proof.TCP_CLIENT_TLS_HANDSHAKE->fail("Client TLS handshake observed; server completion unobserved")
                     TelemetryPriorityHttpFixture.Proof.TCP_SERVER_TLS_HANDSHAKE->fail("Server TLS handshake observed; client completion unobserved")
                     TelemetryPriorityHttpFixture.Proof.TCP_TLS_HANDSHAKES_NO_REQUEST->fail("Both TLS handshakes observed; HTTP request unrecorded")
+                    TelemetryPriorityHttpFixture.Proof.TCP_SERVER_PARSER_BOUND->fail("Server parser worker bound; headers milestone unobserved")
+                    TelemetryPriorityHttpFixture.Proof.TCP_HTTP_HEADERS_PARSED->fail("Server HTTP headers parsed; complete request unrecorded")
+                    TelemetryPriorityHttpFixture.Proof.TCP_HTTP_REQUEST_DISPATCHED->fail("Server request dispatch observed; readiness poll unobserved")
                     TelemetryPriorityHttpFixture.Proof.CAPACITY->fail("Telemetry fixture capacity failure")
                     TelemetryPriorityHttpFixture.Proof.CANCELLED->fail("Telemetry fixture cancelled before readiness")
                     TelemetryPriorityHttpFixture.Proof.DEADLINE->fail("Telemetry fixture deadline before readiness")

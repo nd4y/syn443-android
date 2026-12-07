@@ -7,6 +7,8 @@ import io.syn443.identity.Reply
 import io.syn443.identity.TechnicalTelemetry
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.QueueDispatcher
+import mockwebserver3.RecordedRequest
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import java.io.Closeable
@@ -22,6 +24,7 @@ internal class TelemetryPriorityHttpFixture : Closeable {
         NOT_ENTERED,BUSY_BEFORE_ENTRY,ENTERED_NO_TCP,REQUEST_RECEIVED,
         TCP_TLS_UNOBSERVED,TCP_CLIENT_TLS_SOCKET,TCP_SERVER_TLS_SOCKET,TCP_TLS_SOCKETS,
         TCP_CLIENT_TLS_HANDSHAKE,TCP_SERVER_TLS_HANDSHAKE,TCP_TLS_HANDSHAKES_NO_REQUEST,
+        TCP_SERVER_PARSER_BOUND,TCP_HTTP_HEADERS_PARSED,TCP_HTTP_REQUEST_DISPATCHED,
         CAPACITY,CANCELLED,DEADLINE,DNS,TLS,EOF,TRANSPORT,PROTOCOL
     }
     class Observation(val proof:Proof,val request:mockwebserver3.RecordedRequest?)
@@ -30,14 +33,31 @@ internal class TelemetryPriorityHttpFixture : Closeable {
     private val clientTLS=HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
     private val clientWitness=TelemetryTLSWitness()
     private val serverWitness=TelemetryTLSWitness()
-    private val clientFactory=TelemetryTLSWitnessFactory(clientTLS.sslSocketFactory(),clientWitness) { raw ->
+    private val httpWitness=TelemetryHttpWitness()
+    private val clientFactory=TelemetryTLSWitnessFactory(clientTLS.sslSocketFactory(),clientWitness,owns={ raw ->
         raw!=null && raw===socket && raw.isConnected && !raw.isClosed
-    }
+    })
     private val http=BoundedHttp()
+    private val scripted=object:QueueDispatcher() {
+        override fun peek():MockResponse {
+            // 5.5.1: on this paired worker after TLS, peek follows all HTTP/1 headers.
+            // Accept-loop peeks are another thread; tunnel peeks precede TLS registration.
+            httpWitness.headersParsed(Thread.currentThread())
+            return super.peek()
+        }
+        override fun dispatch(request:RecordedRequest):MockResponse {
+            // 5.5.1 adds a completely parsed request to its queue before this callback.
+            if(request.requestLine=="POST ${TechnicalTelemetry.PATH} HTTP/1.1")
+                httpWitness.requestDispatched(Thread.currentThread())
+            return super.dispatch(request)
+        }
+    }
     val server=MockWebServer().apply {
         // The fixture serves the same HTTP/1.1 wire format that BoundedHttp writes after TLS.
         protocolNegotiationEnabled=false
-        useHttps(TelemetryTLSWitnessFactory(serverTLS.sslSocketFactory(),serverWitness,::ownsServerSocket))
+        dispatcher=scripted
+        useHttps(TelemetryTLSWitnessFactory(serverTLS.sslSocketFactory(),serverWitness,::ownsServerSocket,
+            onOwnedSocketCreated={httpWitness.bind(Thread.currentThread())}))
         start(InetAddress.getByName("127.0.0.1"),0)
     }
     val entered=CountDownLatch(1)
@@ -57,11 +77,12 @@ internal class TelemetryPriorityHttpFixture : Closeable {
     }
     fun observe(request:mockwebserver3.RecordedRequest?,actorBusy:Boolean=false):Observation {
         return Observation(readiness(failure,request!=null,entered.count==0L,actorBusy,connected,
-            clientWitness.snapshot(),serverWitness.snapshot()),request)
+            clientWitness.snapshot(),serverWitness.snapshot(),httpWitness.snapshot()),request)
     }
     companion object {
         internal fun readiness(failure:DeliveryFailure?,requestReceived:Boolean,entered:Boolean,actorBusy:Boolean,
-                               connected:Boolean,client:TelemetryTLSWitness.Phase,server:TelemetryTLSWitness.Phase):Proof = when(failure) {
+                               connected:Boolean,client:TelemetryTLSWitness.Phase,server:TelemetryTLSWitness.Phase,
+                               http:TelemetryHttpWitness.Phase=TelemetryHttpWitness.Phase.UNOBSERVED):Proof = when(failure) {
             DeliveryFailure.CAPACITY->Proof.CAPACITY
             DeliveryFailure.CANCELLED->Proof.CANCELLED
             DeliveryFailure.DEADLINE->Proof.DEADLINE
@@ -74,6 +95,10 @@ internal class TelemetryPriorityHttpFixture : Closeable {
                 requestReceived->Proof.REQUEST_RECEIVED
                 !entered->if(actorBusy)Proof.BUSY_BEFORE_ENTRY else Proof.NOT_ENTERED
                 connected->when {
+                    http==TelemetryHttpWitness.Phase.REQUEST_DISPATCHED->Proof.TCP_HTTP_REQUEST_DISPATCHED
+                    http==TelemetryHttpWitness.Phase.HEADERS_PARSED->Proof.TCP_HTTP_HEADERS_PARSED
+                    client==TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED && server==TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED &&
+                        http==TelemetryHttpWitness.Phase.WORKER_BOUND->Proof.TCP_SERVER_PARSER_BOUND
                     client==TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED && server==TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED->Proof.TCP_TLS_HANDSHAKES_NO_REQUEST
                     client==TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED->Proof.TCP_CLIENT_TLS_HANDSHAKE
                     server==TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED->Proof.TCP_SERVER_TLS_HANDSHAKE
@@ -106,6 +131,7 @@ internal class TelemetryPriorityHttpFixture : Closeable {
     }
 
     override fun close() {
+        httpWitness.invalidate()
         releaseOwner.countDown()
         // Release the empty response queue even on a failed assertion.
         server.enqueue(MockResponse.Builder().code(204).build())
