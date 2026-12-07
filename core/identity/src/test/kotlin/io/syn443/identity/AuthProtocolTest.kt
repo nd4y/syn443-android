@@ -303,6 +303,144 @@ class AuthProtocolTest {
         error(AuthFailure.INVALID_REPLY){f.client.negotiateCapabilities(f.current(),declared,IdentityScope())}
         assertEquals(2,f.requests.size)
     }
+
+    private fun detectorPolicyRefusal(hints: List<String> = listOf("18/15"), code: String = "client_capability_required") =
+        json(409, """{"code":"$code"}""", mapOf("content-type" to "application/json", "cache-control" to "no-store")).let {
+            it.copy(headers = it.headers + ("x-syn443-device-capability-schema" to hints))
+        }
+
+    private fun detectorSnapshot(caps: List<String> = IdentityOperation.supportedCapabilities + CapabilityNegotiation.CELLULAR_DETECTION) =
+        json(text = capabilitySnapshot(caps, if (caps.size == 18) 15 else 14), extra = mapOf("content-type" to "application/json"))
+
+    @Test fun markedPolicyRecoversExactApprovedDetectorWithoutPosting() {
+        val f = Fixture()
+        val current = f.current()
+        val config = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""
+        val policy = Payload(2, 1, 0, 0, current.session.deviceId, "syn443-device", now - 1_000, now - 1_000,
+            now + 300_000, now + 600_000, IdentityOperation.requiredCapabilities, "m1-local-v1", Identity.encode(config.toByteArray()),
+            Policy.hash(config), Gate(30, false, listOf(Check("internet", "https_204", "https://health.example.invalid/generate_204"))),
+            keyThumbprint = current.keyThumbprint)
+        val header = """{"alg":"ES256","kid":"test-root","typ":"syn443-policy+jws"}"""
+        val wire = Canonical.encode(Canonical.parse(Policy.json.encodeToString(policy)))
+        val input = Identity.encode(header.toByteArray()) + "." + Identity.encode(wire.toByteArray())
+        val envelope = input + "." + Identity.encode(Signature.getInstance("SHA256withECDSAinP1363Format").run {
+            initSign(root.private)
+            update(input.toByteArray())
+            sign()
+        })
+        var retained = false
+        var writes = 0
+        var refuseAgain = false
+        val recovery = CellularPolicyReadRecovery.forAvailableReader(current, { true }, { approved ->
+            assertTrue(CapabilityNegotiation.hasDetectorAvailability(approved))
+            retained = true
+            writes++
+            true
+        }, { retained })
+        f.handler = { method, url, headers, body, _, maximum ->
+            assertEquals("GET", method)
+            assertNull(body)
+            assertEquals("DPoP " + current.session.accessToken, headers["Authorization"])
+            val proof = Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+            assertEquals(url, proof.getValue("htu").jsonPrimitive.content)
+            assertEquals("GET", proof.getValue("htm").jsonPrimitive.content)
+            assertFalse(proof.containsKey("req_hash"))
+            if (url.endsWith("/capabilities")) {
+                assertEquals(8192, maximum)
+                assertFalse(headers.containsKey("X-SYN443-Accept-Cellular-Detection"))
+                assertFalse(retained)
+                detectorSnapshot()
+            } else {
+                assertTrue(url.endsWith("/policy"))
+                assertEquals("1", headers["X-SYN443-Accept-Measurement-Scope"])
+                assertEquals(if (retained) "1" else null, headers["X-SYN443-Accept-Cellular-Detection"])
+                if (!retained || refuseAgain) detectorPolicyRefusal()
+                else Reply(200, mapOf("content-type" to listOf("application/jose"), "date" to listOf(date())), envelope.toByteArray())
+            }
+        }
+        assertEquals(envelope, f.client.policy(current, IdentityScope(), true, cellularRecovery = recovery).envelope)
+        val expected = listOf("/policy", "/capabilities", "/policy").map { b.apiOrigin + "/v1/device" + it }
+        assertEquals(expected, f.requests)
+        assertEquals(1, writes)
+        retained = false
+        refuseAgain = true
+        error(AuthFailure.CONFLICT) { f.client.policy(current, IdentityScope(), true, cellularRecovery = recovery) }
+        assertEquals(expected + expected, f.requests)
+        assertEquals(2, writes)
+    }
+
+    @Test fun cellularPolicyRecoveryIgnoresMissingAmbiguousOrUnrelatedHints() {
+        val f = Fixture()
+        val current = f.current()
+        val recovery = CellularPolicyReadRecovery.forAvailableReader(current, { true }, { kotlin.error("unexpected enrollment") }, { false })
+        val exact = detectorPolicyRefusal()
+        val untrusted = listOf(detectorPolicyRefusal(emptyList()), detectorPolicyRefusal(listOf("18/15", "18/15")),
+            detectorPolicyRefusal(listOf("18/15, 18/15")), detectorPolicyRefusal(listOf("17/14")),
+            detectorPolicyRefusal(code = "configuration_conflict"), exact.copy(headers = exact.headers + ("etag" to listOf("private"))),
+            exact.copy(body = """{"code":"client_capability_required","extra":true}""".toByteArray()),
+            exact.copy(headers = exact.headers - "cache-control"))
+        untrusted.forEach { response ->
+            f.handler = { method, url, _, _, _, _ ->
+                assertEquals("GET", method)
+                assertTrue(url.endsWith("/policy"))
+                response
+            }
+            error(AuthFailure.CONFLICT) { f.client.policy(current, IdentityScope(), cellularRecovery = recovery) }
+        }
+        f.handler = { _, url, _, _, _, _ -> assertTrue(url.endsWith("/policy")); exact }
+        error(AuthFailure.CONFLICT) { f.client.policy(current, IdentityScope()) }
+        assertEquals(untrusted.size + 1, f.requests.size)
+    }
+
+    @Test fun cellularPolicyRecoveryDoesNotRetryAfterOfflineUnapprovedOrUnstoredHead() {
+        val f = Fixture()
+        val current = f.current()
+        var writes = 0
+        val recovery = CellularPolicyReadRecovery.forAvailableReader(current, { true }, { writes++; false }, { false })
+        fun attempt(reason: AuthFailure, response: () -> Reply) {
+            f.handler = { method, url, _, body, _, _ ->
+                assertEquals("GET", method)
+                assertNull(body)
+                if (url.endsWith("/policy")) detectorPolicyRefusal() else response()
+            }
+            error(reason) { f.client.policy(current, IdentityScope(), cellularRecovery = recovery) }
+        }
+        attempt(AuthFailure.TRANSPORT) { throw DeliveryException(DeliveryFailure.TRANSPORT) }
+        attempt(AuthFailure.CONFLICT) { detectorSnapshot(IdentityOperation.supportedCapabilities) }
+        attempt(AuthFailure.CONFLICT) { detectorSnapshot(IdentityOperation.supportedCapabilities + "fixture.unknown") }
+        assertEquals(0, writes)
+        attempt(AuthFailure.CONFLICT) { detectorSnapshot() }
+        assertEquals(1, writes)
+        assertEquals(8, f.requests.size)
+    }
+
+    @Test fun cellularPolicyRecoveryFencesSessionNonceRetryAndExpiry() {
+        val f = Fixture()
+        val current = f.current(session().copy(accessUntilMs = now + 2_000))
+        var active = true
+        val recovery = CellularPolicyReadRecovery.forAvailableReader(current, { active }, { kotlin.error("stale approval") }, { false })
+        f.handler = { _, url, _, _, _, _ ->
+            if (url.endsWith("/policy")) detectorPolicyRefusal() else {
+                active = false
+                json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to Identity.random()))
+            }
+        }
+        error(AuthFailure.CANCELLED) { f.client.policy(current, IdentityScope(), cellularRecovery = recovery) }
+        assertEquals(2, f.requests.size)
+        active = true
+        val replacement = current.copy(session = current.session.copy(generation = current.session.generation + 1))
+        error(AuthFailure.CANCELLED) { f.client.policy(replacement, IdentityScope(), cellularRecovery = recovery) }
+        assertEquals(3, f.requests.size)
+        f.handler = { _, url, _, _, _, _ ->
+            if (url.endsWith("/policy")) detectorPolicyRefusal() else {
+                f.elapsed += 1_100
+                detectorSnapshot()
+            }
+        }
+        error(AuthFailure.SESSION_EXPIRED) { f.client.policy(current, IdentityScope(), cellularRecovery = recovery) }
+        assertEquals(5, f.requests.size)
+    }
+
     @Test fun oidcCapabilityApprovalRetainsTheOriginalDurableEnrollmentOperation() {
         val f=Fixture();val op=IdentityOperation.enroll(pub);val enrolls=mutableListOf<String>();val upgrades=mutableListOf<String>()
         var approved=false;var queued=true

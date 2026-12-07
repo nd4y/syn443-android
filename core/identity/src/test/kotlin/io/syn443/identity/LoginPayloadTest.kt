@@ -51,6 +51,9 @@ class LoginPayloadTest {
         assertEquals(marker in io.syn443.policy.Policy.capabilities,ready!=null)
         assertNull(CellularPolicyReadApproval.forCurrentSession(registered,older) {true})
         if(ready!=null)ready.check(session)
+        val recovery = CellularPolicyReadRecovery.forCurrentSession(registered, older, { true }, { false }, { false })
+        assertEquals(marker in io.syn443.policy.Policy.capabilities, recovery != null)
+        assertNull(CellularPolicyReadRecovery.forCurrentSession(registered, compatible, { true }, { false }, { false }))
     }
     private val key=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
     private val bootstrap=Bootstrap("test","https://id.example.invalid/realms/test","test","https://api.example.invalid",
