@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/netbirdio/netbird/client/embed"
@@ -36,6 +37,66 @@ func (p *pendingPeer) Start(ctx context.Context) error {
 	return ctx.Err()
 }
 func (p *pendingPeer) Stop(context.Context) error { p.stops.Add(1); return embed.ErrClientNotStarted }
+
+type networkChangePeer struct {
+	pendingPeer
+	notifications atomic.Int32
+	release       chan struct{}
+}
+
+func (*networkChangePeer) ConnectionSnapshot() embed.ConnectionSnapshot {
+	return embed.ConnectionSnapshot{}
+}
+
+func (*networkChangePeer) ProbePeer(context.Context, string) (time.Duration, error) {
+	return 0, nil
+}
+
+func (p *networkChangePeer) NotifyNetworkChange() {
+	if p.notifications.Add(1) == 1 {
+		<-p.release
+	}
+}
+
+func TestDirectNetworkChangeCoalescesInFlightNotifications(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		closeWhileInFlight bool
+		want               int32
+	}{
+		{name: "retain most recent change", want: 2},
+		{name: "discard queued change after close", closeWhileInFlight: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				peer := &networkChangePeer{release: make(chan struct{})}
+				o := &Outbound{options: OutboundOptions{ConnectionMode: "direct"}, client: peer, ready: true}
+				o.InterfaceUpdated()
+				synctest.Wait()
+				if got := peer.notifications.Load(); got != 1 {
+					t.Errorf("notifications after first change = %d, want 1", got)
+				}
+				for range 8 {
+					o.InterfaceUpdated()
+				}
+				synctest.Wait()
+				if got := peer.notifications.Load(); got != 1 {
+					t.Errorf("notifications while first call is blocked = %d, want 1", got)
+				}
+				if tc.closeWhileInFlight {
+					if err := o.Close(); err != nil {
+						t.Errorf("close direct outbound: %v", err)
+					}
+				}
+				close(peer.release)
+				synctest.Wait()
+				if got := peer.notifications.Load(); got != tc.want {
+					t.Errorf("notifications after releasing first call = %d, want %d", got, tc.want)
+				}
+			})
+		})
+	}
+}
 
 func TestCloseCancelsEnrollmentWithoutWaitingForStartupTimeout(t *testing.T) {
 	peer := &pendingPeer{entered: make(chan struct{})}
