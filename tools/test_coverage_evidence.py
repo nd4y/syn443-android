@@ -7,6 +7,42 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def assert_named_outcome_gate(self, name, groups, message):
+        root = Path(__file__).resolve().parent.parent
+        source = root / 'tools/check_test_evidence.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        guard, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        required = ast.literal_eval(declaration.value)
+        self.assertEqual({mode for mode, _, _ in groups}, set(required))
+        gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
+        for mode, count, folder in groups:
+            cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
+            for owner, method in cases:
+                path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
+                self.assertEqual(1, re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8')).count(method))
+            exec(gate, {'mode': mode, 'identities': cases})
+            for case in cases:
+                for observed in (cases - {case}, cases - {case} | {('foreign.' + case[0], case[1])}):
+                    with self.assertRaisesRegex(AssertionError, message):
+                        exec(gate, {'mode': mode, 'identities': observed})
+
+    def test_cellular_detector_gate_rejects_every_missing_or_foreign_outcome(self):
+        self.assert_named_outcome_gate('CELLULAR_DETECTION_REQUIRED', [
+            ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
+            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact cellular detector')
+
+    def test_offline_reauthentication_gate_rejects_every_missing_or_foreign_outcome(self):
+        self.assert_named_outcome_gate('OFFLINE_REAUTH_REQUIRED', [
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact offline reauthentication')
+
     def test_publication_provenance_gate_requires_exact_source_outcomes_and_rejects_missing_or_foreign_roots(self):
         root = Path(__file__).resolve().parent.parent
         source = root / 'tools/check_test_evidence.py'
@@ -566,7 +602,8 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual(1, len(declarations))
         required = ast.literal_eval(declarations[0].value)
         expected = set()
-        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 9)]:
+        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 11),
+                            ('IngressDependencyProjectionTest', 2)]:
             path = root / 'app/src/androidTest/kotlin/io/syn443/android' / (name + '.kt')
             methods = re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8'))
             self.assertEqual(count, len(methods))
@@ -577,6 +614,8 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'emptyReservePageKeepsIncumbentFreshAndResumesFromItsCursor',
                 'lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit',
                 'threeAttributedFailuresLetAStableSlowerReserveReplaceTheRecoveredIncumbent',
+                'actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline',
+                'genericMalformedOrExpiredFailureCannotPublishAnIngressDependency',
             },
             'ManagedAdaptiveRoutesFairnessTest': {
                 'sparseRecoveryFindsTheLastEligibleHopWithoutForceOrExtraNetworkProbes',
@@ -611,6 +650,49 @@ class CoverageEvidenceTest(unittest.TestCase):
                        required - {expected} | {('io.syn443.android.ForeignTest', expected[1])}):
             with self.assertRaisesRegex(AssertionError, 'Missing exact bounded adaptive search'):
                 exec(code, {'mode': 'emulator', 'identities': absent})
+
+    def test_ingress_dependency_gate_rejects_every_missing_or_foreign_named_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        start = source.index('ADAPTIVE_SEARCH_REQUIRED = [')
+        end = source.index('\nCHECK_PLAN_REQUIRED =', start)
+        code = compile(source[start:end], '<ingress-dependency-gate>', 'exec')
+        scope = {'mode': 'inventory', 'identities': set()}
+        exec(code, scope)
+        required = set(scope['ADAPTIVE_SEARCH_REQUIRED'])
+        methods = {
+            'IngressDependencyProjectionTest': {'immutableCooldownHonorsExactExpiryClockAndNumericBounds',
+                'localProjectionRejectsUnknownFieldsReasonsAndCoercedNumbersWithoutWalkingThem'},
+            'ManagedAdaptiveRoutesTest': {'actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline',
+                'genericMalformedOrExpiredFailureCannotPublishAnIngressDependency'},
+            'RouteSearchStatusTest': {'ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock',
+                'ingressDependencyScreenIsPassiveAndDropsUnknownOrExpiredDetails'},
+        }
+        ingress = {('io.syn443.android.' + name, method) for name, cases in methods.items() for method in cases}
+        self.assertEqual(6, len(ingress))
+        self.assertTrue(ingress <= required)
+        exec(code, {'mode': 'emulator', 'identities': required})
+        for case in ingress:
+            for identities in (required - {case}, required - {case} | {('io.syn443.android.ForeignTest', case[1])}):
+                with self.assertRaisesRegex(AssertionError, 'Missing exact bounded adaptive search'):
+                    exec(code, {'mode': 'emulator', 'identities': identities})
+        start = source.index('    operator_read = ')
+        end = source.index('    route_history = ', start)
+        code = compile('\n'.join(line[4:] for line in source[start:end].splitlines()), '<operator-read-gate>', 'exec')
+        scope = {'identities': set()}
+        with self.assertRaises(AssertionError):
+            exec(code, scope)
+        required = scope['operator_read']
+        case = ('io.syn443.android.OperatorReadConsentTest',
+                'grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed')
+        self.assertIn(case, required)
+        methods = re.findall(r'@Test\s+fun\s+(\w+)',
+            (root / 'app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt').read_text(encoding='utf-8'))
+        self.assertEqual(1, methods.count(case[1]))
+        exec(code, {'identities': required})
+        for identities in (required - {case}, required - {case} | {('io.syn443.android.ForeignTest', case[1])}):
+            with self.assertRaisesRegex(AssertionError, 'Missing ordinary operator read'):
+                exec(code, {'identities': identities})
 
     def test_check_plan_roots_are_source_bound_and_every_missing_or_foreign_outcome_fails(self):
         root = Path(__file__).resolve().parent.parent

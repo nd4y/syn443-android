@@ -376,6 +376,13 @@ class ControlProvider : ContentProvider() {
                     val admitted=LoginController.get(context).startReauthentication(parts[0].toLong(),parts[1].toLong())
                     return Bundle().apply {putBoolean("ok",admitted)}
                 }
+                "auth-local-browser-expiry" -> {
+                    require(caller==Process.myUid() && extras==null)
+                    val parts=requireNotNull(arg).split(':',limit=3)
+                    require(parts.size==2)
+                    val admitted=LoginController.get(context).finishLocalBrowserExpiry(parts[0].toLong(),parts[1].toLong())
+                    return Bundle().apply {putBoolean("admitted",admitted)}
+                }
                 "auth-policy-poll" -> {
                     require(caller==Process.myUid() && extras==null)
                     val generation=requireNotNull(arg?.toLongOrNull()).also { require(it>=0) }
@@ -788,7 +795,8 @@ class ControlProvider : ContentProvider() {
                 val policy = RuntimePolicies(context).status(includeRollbackPreflight = ownStatus, includeHistory = showHistory,
                     retryHistory = showHistory && extras?.getBoolean("retryRouteFailureHistory") == true)
                 result.put("netbird", overlay).put("policy", policy)
-                    .put("routeHealth", RouteSnapshot.view(result, includeManual = ownStatus)).put("osPolicy", os)
+                    .put("routeHealth", RouteSnapshot.view(result, includeManual = ownStatus,
+                        includeIngressDependencies = ownStatus)).put("osPolicy", os)
                 result.put("internetChecks",PolicyChecks.internetView(result.optLong("generation"),result.optLong("networkEpoch"),
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive") && result.optBoolean("desiredOn")))
                 result.put("policyChecks",PolicyChecks.view(result.optLong("generation"),result.optLong("networkEpoch"),

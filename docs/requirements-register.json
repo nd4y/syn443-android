@@ -671,8 +671,13 @@
         "docs/capability-negotiation.md",
         "docs/TESTING.md#opening-the-app-after-a-policy-expires",
         "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginJournal.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/OfflineReauthContinuation.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AssignmentsTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
-      ]
+      ],
+      "implementationScope": "After the same-key sign-in page expires locally, Android can recover a still-valid committed offline policy through the sealed continuation on the same boot. The original policy and deadline remain binding. VPN start still requires an explicit Connect and online authentication still requires sign-in.",
+      "remainingScope": "Physical Xperia acceptance of this recovery, cold recovery of managed overlays and their credential lifetimes, and full offline dependency and Android lockdown acceptance remain open. Read exact CI and device evidence separately."
     },
     {
       "id": "PROV-07",
@@ -685,8 +690,8 @@
         "tools/run_enrolled_vpn.py",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
       ],
-      "implementationScope": "The active VPN supervisor and a visible enrolled client share signed-deadline admission with a five-minute default cap. The user can explicitly fetch an assignment with VPN Off. The higher-version emulator drill receives a new signed revision before reconnecting with the same device.",
-      "remainingScope": "Convergence timing across a real cohort, suspended-device delivery, explicit operator interval overrides and external endpoint revocation."
+      "implementationScope": "The active VPN supervisor and a visible enrolled client share signed-deadline admission. An ordinary refresh with a valid session becomes eligible after four minutes to leave time for the existing status tick and authenticated request. The user can explicitly fetch an assignment with VPN Off. The higher-version emulator drill receives a new signed revision before reconnecting with the same device.",
+      "remainingScope": "Policy receipt within five minutes across a real cohort, background delivery with VPN Off or a suspended app, multi-operation recovery timing, explicit operator interval overrides and external endpoint revocation."
     },
     {
       "id": "PROV-08",
@@ -873,11 +878,15 @@
       "text": "Вид транспортной сети и её пригодность - отдельные признаки. LTE/5G не означает наличие белых списков. Ошибка одного сайта не является достаточным основанием для смены режима.",
       "status": "partial",
       "evidence": [
+        "docs/cellular-detection.md",
+        "core/policy/src/main/kotlin/io/syn443/policy/CellularDetectionPolicy.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/CellularDetectionPolicyTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/CellularDetectionBindingTest.kt",
         "docs/route-lifecycle.md#physical-network-preference",
         "docs/route-lifecycle.md#physical-ip-families"
       ],
-      "implementationScope": "Local physical candidate ranking separates platform validation and captive state from the transport. Local diagnostics report IPv4 and IPv6 address and default route presence for the selected physical link.",
-      "remainingScope": "Evidence-backed service modes, independent reachability checks and physical cross-mode acceptance."
+      "implementationScope": "Local physical candidate ranking separates platform validation and captive state from the transport. Local diagnostics report IPv4 and IPv6 address and default route presence for the selected physical link. A dormant closed cellular grant parser prepares typed metadata in the normal assigned binding and strips it before native rendering; public identity capabilities remain seventeen and detector reads/traffic remain disabled.",
+      "remainingScope": "Coordinated detector capability/read/installed rollback, physical probe admission and execution, evidence-backed service modes, independent reachability checks and physical cross-mode acceptance."
     },
     {
       "id": "MODE-02",
@@ -908,8 +917,8 @@
       "evidence": [
         "docs/route-lifecycle.md#captive-portal-wait"
       ],
-      "implementationScope": "Exclude Android-confirmed captive networks from VPN admission; show sign-in and lockdown guidance while preserving intent.",
-      "remainingScope": "End-to-end actual captive login and lockdown acceptance."
+      "implementationScope": "Exclude Android-confirmed captive networks from VPN admission and preserve intent. Show the applicable Android sign-in or lockdown guidance using the current controller observation, and clear it when that observation becomes stale or the portal clears.",
+      "remainingScope": "End-to-end captive login on a physical network and recovery with Android lockdown active."
     },
     {
       "id": "MODE-05",
@@ -1481,6 +1490,10 @@
       "text": "В UI/ADB видны временно исключённые кандидаты, контекст, причина, оставшийся срок и evidence freshness. Администратор может запросить единичную повторную проверку или сбросить локальные оценки; действие не снимает серверный запрет и не включает прямой обход.",
       "status": "partial",
       "evidence": [
+        "docs/ingress-dependency-evidence.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/IngressDependencyProjection.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/IngressDependencyProjectionTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt",
         "docs/route-lifecycle.md",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
         "core/decision/src/main/kotlin/io/syn443/decision/FailoverAdmission.kt",
@@ -1491,7 +1504,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/AdminAdvisoryResetUiTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/RouteAdvisoryResetTest.kt"
       ],
-      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields. A separately confirmed online administrator action resets advisory stability for one currently routed local path under the exact committed policy and bound session.",
+      "implementationScope": "The Android UI and debug ADB can request one configured route in the current VPN session. Adaptive groups retain shared budgets and sibling schedules. The fixed signed Wi-Fi selector exposes remaining cooldown in the UI and through a separate capability-discovered, consented ADB read with closed current evidence fields. A passive opt-in local projection exposes only a finite root TCP-refusal reason and remaining original dependency cooldown for the last observed or deferred adaptive candidate ingress; it is owner-fenced and adds no probe, identity or archive/telemetry data. A separately confirmed online administrator action resets advisory stability for one currently routed local path under the exact committed policy and bound session.",
       "remainingScope": "Full per-candidate attribution and evidence freshness for all route engines, an independent administrator reprobe, and live-device acceptance of the administrator reset against a compatible Control Plane."
     },
     {
@@ -1772,9 +1785,12 @@
         "docs/assigned-route-activation.md",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "core/recovery/src/main/kotlin/io/syn443/recovery/RouteEvidence.kt",
-        "tools/run_enrolled_vpn.py"
+        "tools/run_enrolled_vpn.py",
+        "native/bridge/route_checks_test.go",
+        "native/bridge/route_selection_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSnapshotTest.kt"
       ],
-      "implementationScope": "Signed route-profile activation pilot requires fresh candidate-scoped native outbound proof, independently of global HTTPS; final worker storage fence, bounded retries and required-route rollback. Optional routes remain independent.",
+      "implementationScope": "Signed route-profile activation pilot requires fresh candidate-scoped native outbound proof, independently of global HTTPS; final worker storage fence, bounded retries and required-route rollback. Optional routes remain independent. Legacy route checks withdraw path attribution when snapshots change or the engine cannot corroborate the TCP member used by a selector or URLTest group. Android rejects path attribution on incomplete results.",
       "remainingScope": "Full requirement remains open, including complete dependency graph/compiler, overlay account namespaces and all network/energy/operational scenarios. Exact device and CI evidence must be read separately."
     },
     {

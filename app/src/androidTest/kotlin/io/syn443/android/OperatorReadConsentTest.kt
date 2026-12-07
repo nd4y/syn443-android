@@ -104,6 +104,34 @@ class OperatorReadConsentTest {
         assertFalse(result.toString().contains("private-test"))
     }
 
+    @Test fun grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed() {
+        val dependency=JSONObject().put("reason","ingress_tcp_refused").put("retryInMs",30000)
+        fun row(value:JSONObject)=JSONObject().put("id","route-1").put("required",true).put("state","unverified")
+            .put("ageMs",JSONObject.NULL).put("label","synthetic-private-value").put("profile","synthetic-private-value")
+            .put("ingressDependency",value)
+        val snapshot=JSONObject().put("routes",JSONArray().put(row(dependency)))
+        val exported=DiagnosticProjection.operatorRoutes(snapshot)
+        val result=exported.getJSONArray("routes").getJSONObject(0)
+        assertEquals(setOf("position","required","state","ingressDependency"),result.keys().asSequence().toSet())
+        assertEquals(setOf("reason","retryInMs"),result.getJSONObject("ingressDependency").keys().asSequence().toSet())
+        dependency.put("retryInMs",1)
+        assertEquals(30000,result.getJSONObject("ingressDependency").getInt("retryInMs"))
+        assertFalse(exported.toString().contains("synthetic-private-value"))
+        for(value in listOf(JSONObject().put("reason","unknown").put("retryInMs",1),
+            JSONObject().put("reason","ingress_tcp_refused").put("retryInMs","1"),
+            JSONObject().put("reason","ingress_tcp_refused").put("retryInMs",0),
+            JSONObject().put("reason","ingress_tcp_refused").put("retryInMs",30001),
+            JSONObject().put("reason","ingress_tcp_refused").put("retryInMs",1).put("nativeScope","synthetic-private-value"))) {
+            assertFalse(DiagnosticProjection.operatorRoutes(JSONObject().put("routes",JSONArray().put(row(value))))
+                .toString().contains("ingressDependency"))
+        }
+        assertFalse(DiagnosticProjection.operatorStatus(JSONObject().put("routeHealth",snapshot))
+            .toString().contains("ingressDependency"))
+        val archive=DiagnosticProjection.project(JSONObject().put("routeHealth",snapshot),null,null,null,"1.0.0",1,35)
+            .mapNotNull { it.bytes?.toString(Charsets.UTF_8) }.joinToString("\n")
+        assertFalse(archive.contains("ingressDependency") || archive.contains("ingress_tcp_refused"))
+    }
+
     @Test fun monotonicReadWindowEndsAtItsDeadlineAndRejectsAnImpossibleClock() {
         val length = OperatorReadGrant.durationMs
         assertEquals(length, OperatorReadGrant.remaining(100, 100 + length))

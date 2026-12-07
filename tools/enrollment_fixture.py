@@ -178,6 +178,9 @@ class Fixture:
             token=self.jwt(thumb);self.tokens[token]=thumb
             return 200,{'token_type':'DPoP','expires_in':300,'access_token':token,'id_token':self.jwt(thumb,query['nonce'])},{}
         token=headers['Authorization'][5:]
+        if parsed.path=='/v1/devices/capabilities':
+            assert self.tokens[token]==thumb
+            return 200,self.capability_heads[thumb].respond(method,body),{}
         if parsed.path=='/v1/devices/enroll':
             assert self.tokens[token]==thumb;value=json.loads(body);assert digest(canonical(value['key']))==thumb
             if body not in self.receipts:
@@ -209,7 +212,8 @@ class Fixture:
             return self.receive_diagnostic_counters(method,path,headers,body,thumb,session)
         if parsed.path=='/v1/device/capabilities':
             assert session['accessUntilMs']>int(time.time()*1000)
-            return 200,self.capability_heads[thumb].respond(method,body),{}
+            hint={'X-SYN443-Device-Capability-Schema':'18/15'} if method=='GET' else {}
+            return 200,self.capability_heads[thumb].respond(method,body),hint
         if parsed.path=='/v1/device/revoke':self.sessions.pop(thumb);return 204,None,{}
         if parsed.path=='/v1/device/telemetry':
             assert self.telemetry_enabled and method=='POST' and session['accessUntilMs']>int(time.time()*1000)

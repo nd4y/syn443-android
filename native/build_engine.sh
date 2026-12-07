@@ -64,6 +64,9 @@ python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.js
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --path-candidates
 python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-tests.jsonl"
 check_selector_sessions "$work/native-tests.jsonl"
+for evidence_test in TestRouteCheckRetiresPathThatChangesDuringDial TestRouteProbeUsesActualTCPSelectionInsteadOfStableStaleStatus; do
+  jq -es --arg name "$evidence_test" '[.[] | select(.Package == "io.syn443/bridge" and .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$work/native-tests.jsonl"
+done
 python3 "$root/tools/check_native_check_plan_evidence.py" "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_report_evidence.py" "$work/native-tests.jsonl"
 jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Test == "TestManualAdaptiveCancellationDrainsOnlyItsRequestAndPreservesSelection" and .Action != "output") | .Action] == ["run","pass"]' "$work/native-tests.jsonl"

@@ -25,13 +25,18 @@ import kotlinx.serialization.json.*
     override fun toString()="LoginPayload([redacted])"
     fun encode():String {
         validate()
+        require(CapabilityNegotiation.CELLULAR_DETECTION !in advertisedCapabilities.orEmpty())
         return Canonical.encode(Canonical.parse(Canonical.json.encodeToString(this))).also {Identity.objectJSON(it)}
     }
     private fun opaque(s:String)=s.matches(Regex("[A-Za-z0-9_-]{43}")) && runCatching {Policy.decode64(s).size==32}.getOrDefault(false)
     private fun validate() {
         bootstrap.validate();require(listOf(pending,user,session,invitation).count {it!=null}==1)
         advertisedCapabilities?.let {
-            require(session!=null && it==CapabilityNegotiation.canonical(it) && IdentityOperation.supportedCapabilities.containsAll(it))
+            val base=it.filterNot {name->name==CapabilityNegotiation.CELLULAR_DETECTION}
+            require(session!=null && it==CapabilityNegotiation.canonical(it) && IdentityOperation.supportedCapabilities.containsAll(base))
+            if(base.size!=it.size)require(base.containsAll(IdentityOperation.supportedCapabilities.filterNot {name->
+                name==Policy.ROUTE_XHTTP_XMUX
+            }))
         }
         val authority=Identity.bootstrapAuthority(bootstrap)
         pending?.let {

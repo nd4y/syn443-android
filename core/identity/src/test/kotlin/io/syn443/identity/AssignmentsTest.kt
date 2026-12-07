@@ -50,6 +50,91 @@ class AssignmentsTest {
     private fun acknowledged(state:AssignmentState)=LoginRecovery.policyCached(login,1,Assignments.receipt(state,login,payload,1,1000),login.protectedHash)
     private fun invalid(block:()->Unit) {assertThrows(IllegalArgumentException::class.java,block)}
 
+    private class OfflineBrowserFixture(
+        val state: AssignmentState, val refresh: LoginIntent, val permit: AssignmentPermit,
+        val browser: LoginIntent, val pending: Pending, val offline: LoginIntent,
+    ) {
+        val started = pending.startedElapsedMs
+        val expired = started + 300_000
+        fun arm() = OfflineReauthContinuation.arm(refresh, state, permit, browser, pending, 1, started)
+        fun ready() = arm().afterBrowserExpiry(browser, pending, offline, 1, expired)
+    }
+
+    private fun offlineBrowser(): OfflineBrowserFixture {
+        val staged = receive(p = policy(3).copy(securityEpoch = 2, revocationFloor = 2))
+        val current = acknowledged(staged)
+        val applying = Assignments.begin(staged, current, payload, listOf(false), 1, 1000)
+        val committed = Assignments.finish(applying, current, payload, listOf(true), true, 1, 1000)
+        val permit = Assignments.permit(committed, current, payload, 1, 1000)
+        val refresh = LoginRecovery.beginRefresh(current, current.generation, 1, 1000)
+        val started = 181_000L
+        val pending = Identity.newPending(refresh.generation, refresh.thumbprint, 1, started)
+        val browser = LoginRecovery.beginReauthentication(refresh, refresh.generation, 1, started)
+            .copy(protectedHash = Identity.random())
+        val offline = LoginRecovery.needsReauthentication(browser, browser.generation)
+        return OfflineBrowserFixture(committed, refresh, permit, browser, pending, offline)
+    }
+
+    @Test fun expiredSameKeyBrowserRestoresOnlyTheOriginalCommittedOfflineLease() {
+        val f = offlineBrowser()
+        val hold = f.arm()
+        invalid { hold.authorize(f.browser, f.state, bootstrap, thumb, 1, f.expired) }
+        invalid { hold.authorize(f.offline, f.state, bootstrap, thumb, 1, f.expired) }
+        val ready = hold.afterBrowserExpiry(f.browser, f.pending, f.offline, 1, f.expired)
+        val restored = ready.authorize(f.offline, f.state, bootstrap, thumb, 1, f.expired)
+        assertEquals(f.state.journal.active, restored.envelope)
+        assertEquals(3L, restored.payload.revision)
+        assertEquals(2L, restored.payload.revocationFloor)
+        assertEquals(2L, restored.payload.securityEpoch)
+        assertEquals(f.refresh.deviceId, f.offline.deviceId)
+        assertEquals(f.refresh.thumbprint, f.offline.thumbprint)
+        assertTrue(f.offline.reauthRevision > f.refresh.reauthRevision)
+        assertNull(f.offline.operation)
+        assertEquals(f.permit.deadlineElapsed, ready.deadlineElapsed)
+        assertEquals("OfflineReauthContinuation([redacted])", ready.toString())
+        ready.authorize(f.offline, f.state, bootstrap, thumb, 1, ready.deadlineElapsed - 1_000)
+        invalid { ready.authorize(f.offline, f.state, bootstrap, thumb, 1, ready.deadlineElapsed - 1) }
+        invalid { ready.authorize(f.offline, f.state, bootstrap, thumb, 1, ready.deadlineElapsed) }
+    }
+
+    @Test fun offlineReauthenticationRejectsEarlyForeignAndConsumedBrowserAttempts() {
+        val f = offlineBrowser()
+        val hold = f.arm()
+        invalid { OfflineReauthContinuation.arm(f.refresh, f.state, f.permit, f.browser, f.pending, 1, f.started - 1) }
+        val denied = LoginRecovery.needsReauthentication(f.refresh, f.refresh.generation)
+        invalid { OfflineReauthContinuation.arm(denied, f.state, f.permit, f.browser, f.pending, 1, f.started) }
+        invalid { hold.afterBrowserExpiry(f.browser, f.pending, f.offline, 1, f.expired - 1) }
+        invalid { hold.afterBrowserExpiry(f.browser, f.pending, f.offline, 2, f.expired) }
+        invalid { hold.afterBrowserExpiry(f.browser, f.pending.copy(startedElapsedMs = f.started + 1), f.offline, 1, f.expired + 1) }
+        invalid { hold.afterBrowserExpiry(f.browser.copy(protectedHash = Identity.random()), f.pending, f.offline, 1, f.expired) }
+        val consumed = LoginRecovery.consumeCallback(f.browser, f.browser.generation)
+        val attempted = LoginRecovery.needsReauthentication(consumed, consumed.generation)
+        invalid { hold.afterBrowserExpiry(consumed, f.pending, attempted, 1, f.expired) }
+        val ready = f.ready()
+        val loggedOut = LoginRecovery.cancel(f.offline, f.offline.generation)
+        invalid { ready.authorize(loggedOut, f.state, bootstrap, thumb, 1, f.expired) }
+        invalid { ready.authorize(attempted, f.state, bootstrap, thumb, 1, f.expired) }
+        invalid { ready.authorize(f.offline, f.state, bootstrap, thumb, 2, f.expired) }
+    }
+
+    @Test fun offlineReauthenticationRejectsNewFloorsForeignKeyAndChangedJournal() {
+        val f = offlineBrowser()
+        val ready = f.ready()
+        invalid { ready.authorize(f.offline, f.state, bootstrap, Identity.random(), 1, f.expired) }
+        invalid { ready.authorize(f.offline, f.state, bootstrap.copy(apiOrigin = "https://foreign.example.invalid"), thumb, 1, f.expired) }
+        invalid { ready.authorize(f.offline.copy(ownerTag = LoginRecovery.ownerTag(bootstrap,"different")), f.state, bootstrap, thumb, 1, f.expired) }
+        val journal = f.state.journal
+        val replacement = signed(policy(4).copy(securityEpoch = 2, revocationFloor = 2))
+        val changed = listOf(journal.copy(floor = 3), journal.copy(epoch = 3),
+            journal.copy(activationGeneration = journal.activationGeneration + 1),
+            journal.copy(active = replacement, desired = replacement))
+        for (current in changed) {
+            invalid { ready.authorize(f.offline, f.state.copy(journal = current), bootstrap, thumb, 1, f.expired) }
+        }
+        val newAnchor = time.copy(upperMs = time.upperMs + 1)
+        invalid { ready.authorize(f.offline, f.state.copy(time = newAnchor), bootstrap, thumb, 1, f.expired) }
+    }
+
     @Test fun adaptiveXmuxNeedsPersistedApprovalAcrossColdStartAndReauthentication() {
         val marker = Policy.ROUTE_XHTTP_XMUX
         val legacy = CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities - marker)
@@ -73,6 +158,24 @@ class AssignmentsTest {
         assertEquals(classic.journal.epoch, staged.journal.epoch)
         assertEquals(3L, staged.journal.maxRevision)
         invalid { Assignments.receive(staged, reentered, restored, PolicyReply(signed(xmuxPolicy().copy(revision = 2)), time), 1, 1000) }
+    }
+
+    @Test fun legacySignedXmuxAcceptsFullEighteenButPartialDetectorAvailabilityStaysClosed() {
+        val detector = CapabilityNegotiation.CELLULAR_DETECTION
+        val base = CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)
+        assertEquals(17, base.size)
+        val full = payload.copy(advertisedCapabilities=CapabilityNegotiation.canonical(base + detector))
+        val partial = payload.copy(advertisedCapabilities=CapabilityNegotiation.canonical(base - Policy.ROUTE_XHTTP_XMUX + detector))
+        partial.requireBound(login) // Representable partial sidecar state is not a read approval.
+        assertNull(CellularPolicyReadApproval.forCurrentSession(login, partial) { true })
+        assertNotNull(CellularPolicyReadApproval.forCurrentSession(login, full) { true })
+        val reply = PolicyReply(signed(xmuxPolicy()), time)
+        val verified = Policy.verifyBound(reply.envelope, bootstrap.roots, login.deviceId, login.thumbprint, time.upperMs)
+        assertTrue(Policy.ROUTE_XHTTP_XMUX in verified.payload.requiredCapabilities)
+        assertFalse(detector in verified.payload.requiredCapabilities)
+        val staged = Assignments.receive(AssignmentState(), login, full, reply, 1, 1000)
+        assertEquals(reply.envelope, staged.journal.desired)
+        invalid { Assignments.receive(AssignmentState(), login, partial, reply, 1, 1000) }
     }
 
     @Test fun reauthenticationReanchorsStaleTimeWithoutResettingPolicyFloors() {

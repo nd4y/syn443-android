@@ -157,16 +157,20 @@ class OverlayEnrollmentTest {
     @Test fun newCapabilityAdvertisementPreservesExactLegacyEnrollmentAndInvitationRetries() {
         val key=java.security.KeyPairGenerator.getInstance("EC").apply{initialize(java.security.spec.ECGenParameterSpec("secp256r1"))}.generateKeyPair().public as java.security.interfaces.ECPublicKey
         val enroll=IdentityOperation.enroll(key);val claim=InvitationOperation.claim(Identity.random(),key)
-        val expected=kotlinx.serialization.json.JsonArray(IdentityOperation.supportedCapabilities.map{ kotlinx.serialization.json.JsonPrimitive(it) })
+        val expected=kotlinx.serialization.json.JsonArray(IdentityOperation.legacyEnrollmentCapabilities.map{ kotlinx.serialization.json.JsonPrimitive(it) })
         assertEquals(expected,Identity.objectJSON(enroll.body).getValue("capabilities"))
         assertEquals(expected,Identity.objectJSON(claim.body).getValue("capabilities"))
         assertTrue(IdentityOperation.supportedCapabilities.containsAll(IdentityOperation.requiredCapabilities))
         assertTrue("overlay.credentials.v1" in IdentityOperation.supportedCapabilities)
         val routeCapabilities = io.syn443.policy.Policy.capabilities.filter { it.startsWith("route.") }
         assertTrue(io.syn443.policy.Policy.ROUTE_CHECK_PLAN in routeCapabilities)
+        assertTrue(IdentityOperation.supportedCapabilities.containsAll(routeCapabilities))
+        val xmux = io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
         for (body in listOf(enroll.body, claim.body)) {
             val advertised = Identity.objectJSON(body).getValue("capabilities") as kotlinx.serialization.json.JsonArray
-            assertTrue(advertised.map { (it as kotlinx.serialization.json.JsonPrimitive).content }.containsAll(routeCapabilities))
+            val names = advertised.map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+            assertTrue(names.containsAll(routeCapabilities - xmux))
+            assertFalse(xmux in names)
         }
         val old=kotlinx.serialization.json.JsonArray(IdentityOperation.requiredCapabilities.map{ kotlinx.serialization.json.JsonPrimitive(it) })
         val oldEnrollBody=Canonical.encode(kotlinx.serialization.json.JsonObject(Identity.objectJSON(enroll.body)+("capabilities" to old)))

@@ -198,7 +198,7 @@ def local_route_health(data):
         raise ControlError("invalid_reply", 5)
     for position, row in enumerate(data["routes"], 1):
         if (not isinstance(row, dict) or not {"position", "required", "state"} <= row.keys()
-                or row.keys() - {"position", "required", "state", "ageMs", "search"}
+                or row.keys() - {"position", "required", "state", "ageMs", "search", "ingressDependency"}
                 or type(row["position"]) is not int or row["position"] != position
                 or type(row["required"]) is not bool or not isinstance(row["state"], str) or row["state"] not in ROUTE_STATES):
             raise ControlError("invalid_reply", 5)
@@ -208,6 +208,12 @@ def local_route_health(data):
         if "search" in row and (row["search"] not in ("WAITING_CONTEXT", "SEARCHING", "BUDGET_WAIT", "SEARCH_INCOMPLETE", "VERIFIED")
                                 or row["search"] == "VERIFIED" and row["state"] != "working"):
             raise ControlError("invalid_reply", 5)
+        if "ingressDependency" in row:
+            dependency = row["ingressDependency"]
+            if (not isinstance(dependency, dict) or set(dependency) != {"reason", "retryInMs"}
+                    or dependency["reason"] != "ingress_tcp_refused" or type(dependency["retryInMs"]) is not int
+                    or not 1 <= dependency["retryInMs"] <= 30_000):
+                raise ControlError("invalid_reply", 5)
     return data
 
 

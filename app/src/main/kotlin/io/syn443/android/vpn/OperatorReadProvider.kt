@@ -92,7 +92,7 @@ class OperatorReadProvider : ContentProvider() {
                     "overlay-status" -> OverlayProviderHealth.live(app, requireNotNull(arg))
                     "routes-status" -> {
                         val status = LifecycleAccess.engineStatus(app, StateStore.get(app).read())
-                        DiagnosticProjection.operatorRoutes(RouteSnapshot.view(status))
+                        DiagnosticProjection.operatorRoutes(RouteSnapshot.view(status, includeIngressDependencies = true))
                     }
                     "routes-cooldown-status" -> {
                         val status = StateStore.get(app).read()

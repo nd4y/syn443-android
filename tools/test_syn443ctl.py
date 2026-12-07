@@ -93,6 +93,34 @@ class AdbControlTest(unittest.TestCase):
                 if code == 0:
                     self.assertEqual(json.loads(out.getvalue())["result"], snapshot)
 
+    def test_consented_ingress_dependency_is_optional_closed_and_never_echoes_unknown_details(self):
+        caps = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE),
+                "optionalOperations": ["routes-status"]}
+        def dependency(remaining):
+            return {"reason": "ingress_tcp_refused", "retryInMs": remaining}
+        valid = [dependency(1), dependency(30000)]
+        invalid = [None, [], {}, dependency(True), dependency("1"), dependency(1.0), dependency(0),
+                   dependency(30001), dependency(2**63), dict(dependency(1), reason="synthetic-private-value"),
+                   dict(dependency(1), host="synthetic-private-value")]
+        for detail, expected in [(detail, 0) for detail in valid] + [(detail, 5) for detail in invalid]:
+            with self.subTest(detail=detail):
+                row = {"position": 1, "required": True, "state": "unverified", "ingressDependency": detail}
+                snapshot = {"schemaVersion": 1, "routes": [row]}
+                payloads = [caps, snapshot]
+                def reply(command, **kwargs):
+                    self.assertEqual(command[command.index("--uri") + 1], syn443ctl.LOCAL_READ_URI)
+                    self.assertEqual(command[command.index("--method") + 1],
+                                     "capabilities" if len(payloads) == 2 else "routes-status")
+                    raw = ("Result: Bundle[{ok=true, json=" + json.dumps(payloads.pop(0)) + "}]").encode()
+                    return subprocess.CompletedProcess(command, 0, raw, b"")
+                with patch("syn443ctl.subprocess.run", side_effect=reply), contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = syn443ctl.main(["--serial", "synthetic", "--local-read", "routes-status"])
+                self.assertEqual(expected, code)
+                self.assertEqual([], payloads)
+                self.assertNotIn("synthetic-private-value", out.getvalue())
+                if code == 0:
+                    self.assertEqual(snapshot, json.loads(out.getvalue())["result"])
+
     def test_consented_route_cooldown_is_discovered_and_accepts_only_ordinal_fresh_values(self):
         caps = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE)}
         current = dict(caps, optionalOperations=["routes-status", "routes-cooldown-status"])

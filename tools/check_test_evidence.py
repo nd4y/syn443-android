@@ -116,6 +116,15 @@ if mode in DIAGNOSTIC_WINDOW_REQUIRED:
 if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
+    assert {("io.syn443.recovery.CellularRecoveryProbeTest", name) for name in {
+        "oneEarlyConfirmationIsBoundToTheCurrentGenerationAndPath",
+        "repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds",
+        "aReplacedOrAlreadyConfirmedPathCannotDispatchItsPendingProbe",
+    }} <= set(identities), "Required cellular confirmation retry cases missing"
+    assert {("io.syn443.recovery.RequiredHealthBackoffTest", name) for name in {
+        "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
+        "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
+    }} <= set(identities), "Required separate health backoff cases missing"
 if mode=="jvm":
     assert {("io.syn443.decision.RouteGraphTest",name) for name in {
         "sharedGraphQueriesAndBoundsAgreeWithGo",
@@ -168,6 +177,7 @@ if mode=="emulator":
     )} <= set(identities), "Missing local route explanation outcomes"
     assert {
         ("io.syn443.android.RouteSnapshotTest", "terminalOmissionAndDeadlineClearOnlyMissingMeasurements"),
+        ("io.syn443.android.RouteSnapshotTest", "incompleteAttemptDropsPathAttributionAndKeepsCompletedSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestTerminalSampleCannotProveReadinessOrReplaceFreshSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestRunningSampleDoesNotConsumeTheFreshRouteReceipt"),
     } <= set(identities), "Missing route measurement consistency outcomes"
@@ -259,6 +269,7 @@ if mode=="emulator":
         ("io.syn443.android.VpnPrimaryActionTest", "startRequiresKnownReadyStateAndStopDoesNotRequireReadiness"),
         ("io.syn443.android.VpnPrimaryActionTest", "statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileDistinguishesPortalLoginAndUnknownIntentWithoutACommandGuess"),
+        ("io.syn443.android.VpnPrimaryActionTest", "portalGuidanceTracksLivePortalAndRespectsAndroidLockdown"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileRefreshTracksLiveVpnWithoutReopeningQuickSettings"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileRefreshDropsLateReadsAcrossActionsAndListenerLifetimes"),
         ("io.syn443.android.VpnPrimaryActionTest", "tileRefreshRetriesUnappliedDisplayWhenAndroidTileAppears"),
@@ -415,10 +426,14 @@ if mode=="identity":
         'malformedUnknownAndInconsistentHistoryCannotBecomeAvailability',
         'pendingAndApprovedRepliesAreBoundToExactOperationAndExpectedHead',
         'xmuxExtendsSixteenCapabilitiesToVersionFourteenWithoutDowngrade',
-        'oldEnrollmentBodyRemainsExactAndNewEnrollmentDeclaresXmux'}}
+        'cellularAvailabilityReadsEighteenAtRevisionFifteenWithoutDeclaringIt',
+        'newEnrollmentUsesLegacyWireAndKeepsPersistedXmuxBodiesExact'}}
     capability_required.update({('io.syn443.identity.AuthProtocolTest',name) for name in {
         'deviceCapabilitiesReusePendingBytesAndRecoverAnUnknownApprovalAck',
         'independentlyApprovedCapabilitiesAreConfirmedBeforeBecomingProtectedMetadata',
+        'oldCapabilitySchemaDoesNotAdmitAnXmuxProposalAndStillRecognizesApprovedAvailability',
+        'sameKeyEnrollmentOnlyRepeatsAnAlreadyApprovedXmuxDeclaration',
+        'authenticatedDeviceObservesOnlyTheExactDetectorExtensionWithoutPosting',
         'oidcCapabilityApprovalRetainsTheOriginalDurableEnrollmentOperation',
         'capabilityErrorsUnknownModulesCancellationAndMalformedApprovalDoNotGrantAccess'}})
     capability_required.update({('io.syn443.identity.LoginRecoveryTest',name) for name in {
@@ -426,6 +441,14 @@ if mode=="identity":
         'legacyInterruptedRefreshExpiresOnlyInItsBootAndClearsAtomicallyOnExplicitLogin',
         'legacyEnrollmentCanBeSupersededOnlyAfterItsBoundAcknowledgement'}})
     capability_required.add(('io.syn443.identity.LoginPayloadTest','confirmedCapabilitiesAreProtectedCanonicalAndAbsentFromLegacyBytes'))
+    capability_required.add(('io.syn443.identity.LoginPayloadTest','detectorAvailabilityBelongsOnlyToTheBoundInMemorySession'))
+    capability_required.add(('io.syn443.identity.LoginPayloadTest','detectorPolicyApprovalRequiresReaderSupportAndTheExactBoundInventory'))
+    capability_required.update({('io.syn443.identity.AuthProtocolTest', name) for name in (
+        'markedPolicyRecoversExactApprovedDetectorWithoutPosting',
+        'cellularPolicyRecoveryIgnoresMissingAmbiguousOrUnrelatedHints',
+        'cellularPolicyRecoveryDoesNotRetryAfterOfflineUnapprovedOrUnstoredHead',
+        'cellularPolicyRecoveryFencesSessionNonceRetryAndExpiry',
+    )})
     capability_required.add(('io.syn443.identity.AssignmentsTest','adaptiveXmuxNeedsPersistedApprovalAcrossColdStartAndReauthentication'))
     assert capability_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability negotiation cases missing'
     assert ("io.syn443.identity.AuthProtocolTest","localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch") in {(c.get("classname"),c.get("name")) for c in cases}, "Required expired refresh pre-dispatch fence case missing"
@@ -451,7 +474,8 @@ if mode=="emulator":
     assert {('io.syn443.android.PolicyCheckSnapshotTest',name) for name in {
         'diagnosticsArePositionalBoundedAndReturnedAsIndependentCopies',
         'changedOwnerIntentNetworkActivationOrStoppedVpnCannotRelabelEvidenceAsCurrent',
-        'staleOrBackwardClockKeepsHistoryWithoutClaimingCurrentHealth'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required fenced policy diagnostic cases missing'
+        'staleOrBackwardClockKeepsHistoryWithoutClaimingCurrentHealth',
+        'currentInternetDiagnosticsDistinguishDnsTcpTlsAndResponseFailures'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required fenced policy diagnostic cases missing'
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession',
         'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android expired-session retirement cases missing'
@@ -466,7 +490,10 @@ if mode=="emulator":
     assert ('io.syn443.android.LoginControllerTest','assignedLeaseRenewalPersistsWithoutNewActivationAndRetainsDeviceIdentityAcrossRestart') in {(c.get('classname'),c.get('name')) for c in cases}, 'Required durable Android lease renewal case missing'
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'legacyCapabilityApprovalSurvivesRestartWithoutChangingAssignedPolicyOrDeviceIdentity',
+        'oldServerColdLoginKeepsTheSameSignedClassicAssignmentWithoutAnOversizeProposal',
+        'legacyPendingApprovalStillLetsEnrollmentAndPolicyAdjudicateTheSameKey',
         'corruptAdaptiveApprovalKeepsLegacyCredentialsAndColdStartReobservesServerApproval',
+        'alreadyApprovedDetectorRestoresVersionOneWithoutChangingSealedCredentialWire',
         'lostCapabilityAckAndUnavailableEndpointKeepCurrentAssignmentAndStopStillWins',
         'oldEnrollmentAckCreatesANewPersistedRequestAndPendingApprovalCanPoll',
         'confirmedCapabilitiesSurviveRefreshAndCannotBecomePublicStatusMetadata'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability lifecycle cases missing'
@@ -599,6 +626,7 @@ if mode=="emulator":
     required |= {"assignmentJournalIsSeparateEncryptedAndCancellationFencesLateStorage",
         "adaptiveApprovalMatchesOnlyTheCurrentProtectedDeviceSession",
         "adaptiveApprovalWriteFailureLeavesProtectedCredentialsUsable",
+        "detectorReceiptIsIndependentOfVersionOneAndFailsClosedAfterCredentialCommit",
         "assignmentCiphertextCannotCrossNamespaceGenerationDeviceKeyOrTrustScope",
         "assignmentBoundsOrphansMissingReceiptsAndWrongThreadFailClosed",
         "assignmentEscapedByteOverflowLeavesItsPreviousCiphertextAndReceiptIntact",
@@ -642,6 +670,56 @@ print(f"{mode}: {len(cases)} SYN443 test cases passed, zero skipped/failures/err
 
 
 # Closed managed runtime outcomes are mandatory even if the aggregate count is green.
+CELLULAR_DETECTION_REQUIRED = {
+    'policy': [
+        ('io.syn443.policy.CellularDetectionPolicyTest', 'goGrantPreservesIndependentTargetsAndDefensiveMetadata'),
+        ('io.syn443.policy.CellularDetectionPolicyTest', 'numericAddressAdmissionMatchesGoPublicExclusionsWithoutNameResolution'),
+        ('io.syn443.policy.CellularDetectionPolicyTest', 'closedFieldsIntegerPinAndTargetShapeRejectMalformedWire'),
+        ('io.syn443.policy.CellularDetectionPolicyTest', 'grantRawSizeAndRootExtractionRemainBounded'),
+        ('io.syn443.policy.CellularDetectionPolicyTest', 'canonicalIPv6AliasesCannotMasqueradeAsIndependentTargets'),
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedCellularGrantRequiresExactCapabilityAndAdaptiveConfigure'),
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedCellularGrantRejectsRawDuplicatesAndMalformedTargets'),
+    ],
+    'identity': [
+        ('io.syn443.identity.AuthProtocolTest', 'dormantCellularDetectorIsNeitherAdvertisedNorRequestedOnPolicyReads'),
+        ('io.syn443.identity.AssignmentsTest', 'legacySignedXmuxAcceptsFullEighteenButPartialDetectorAvailabilityStaysClosed'),
+    ],
+    'health': [
+        ('io.syn443.health.TlsTest', 'optionalPeerPinFollowsTrustAndPrecedesTheHttpRequest'),
+    ],
+    'emulator': [
+        ('io.syn443.android.CellularDetectionBindingTest', 'verifiedCellularMetadataReachesPreparedBindingAndIsStrippedBeforeNative'),
+        ('io.syn443.android.CellularDetectionBindingTest', 'seventeenCapabilityAssignmentCannotActivateDetectorOrReplaceItsCurrentBinding'),
+        ('io.syn443.android.LoginControllerTest', 'reauthenticationRecoversApprovedCellularReceiptAndCommitsMarkedPolicy'),
+        ('io.syn443.android.LoginControllerTest', 'reauthenticationWithUnapprovedCellularHeadKeepsPriorAssignment'),
+        ('io.syn443.android.LoginControllerTest', 'signedXmuxAssignmentSurvivesFailedDetectorReceiptAndRestoresInOrder'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'restrictedEvidenceNeedsIndependentFailuresAndAControl'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'evidenceRequiresRepeatedRoundsAndCannotCrossScopeOrLease'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'missingStartDeadlineAndProtectionFailureCannotSendFurtherChecks'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'passiveModeStatusExpiresAtTheDetectorDeadlineBeforeTheNextTick'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'settledModeUsesFewerChecksAndANewObservationCanRestoreFastConfirmation'),
+    ],
+}
+if mode in CELLULAR_DETECTION_REQUIRED:
+    assert set(CELLULAR_DETECTION_REQUIRED[mode]) <= set(identities), "Missing exact cellular detector outcomes"
+
+OFFLINE_REAUTH_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AssignmentsTest', 'expiredSameKeyBrowserRestoresOnlyTheOriginalCommittedOfflineLease'),
+        ('io.syn443.identity.AssignmentsTest', 'offlineReauthenticationRejectsEarlyForeignAndConsumedBrowserAttempts'),
+        ('io.syn443.identity.AssignmentsTest', 'offlineReauthenticationRejectsNewFloorsForeignKeyAndChangedJournal'),
+    ],
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'expiredBrowserRestoresOfflinePolicyAcrossBothJournalWriteBoundaries'),
+        ('io.syn443.android.LoginControllerTest', 'corruptedOfflineBrowserRecordCannotRestorePolicyOnRestart'),
+        ('io.syn443.android.LoginControllerTest', 'unwritableOfflineRecordLeavesNormalBrowserAndReauthenticationAvailable'),
+        ('io.syn443.android.LoginControllerTest', 'restoredHistoricalOfflineRecordCannotAuthorizeANewerBrowserAttempt'),
+        ('io.syn443.android.LoginControllerTest', 'consumedBrowserRefusalCannotRestoreOfflinePolicyAfterDeadline'),
+    ],
+}
+if mode in OFFLINE_REAUTH_REQUIRED:
+    assert set(OFFLINE_REAUTH_REQUIRED[mode]) <= set(identities), "Missing exact offline reauthentication outcomes"
+
 ADAPTIVE_REQUIRED = {'emulator': [('io.syn443.android.AdaptiveEngineConfigTest', 'managedCatalogueValidatesEveryProtocolAndRetainsNativeExtractionMetadata'), ('io.syn443.android.AdaptiveEngineConfigTest', 'managedMappingsChecksAndEnvelopeTypesFailClosed'), ('io.syn443.android.AdaptiveEngineConfigTest', 'unsafeNormalizedCredentialsTlsSshAndTransportsCannotEnterAdaptiveCatalogue'), ('io.syn443.android.AdaptiveEngineConfigTest', 'ordinaryDependenciesAndNetBirdKeepOwnedBoundedPaths'), ('io.syn443.android.AdaptiveEngineConfigTest', 'fiveHundredProfilesAndUtf8BoundsRemainExplicit'), ('io.syn443.android.AdaptiveEngineConfigTest', 'renderCopiesAndLegacyBehaviorRemainUnchanged'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'contextEpochAndNewEngineFenceRejectStaleReports'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'protectedWireBoundsPreserveOriginalSyntaxAndEscapedRootKeys'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'nativeBusyAndLostAcknowledgementsNeverReleaseAnUnknownOwner'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'freshBoundReceiptCommitsOnceAndRejectsWrongPaths'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'roundRobinAndMinuteBudgetRemainSharedAcrossGroups'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'hourBudgetSurvivesContextRebindAndForce'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'healthyMeteredModesConfirmCurrentWithoutExploration'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'latencySwitchRequiresThreeFreshSignificantComparableSamples'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'failedReserveCannotOverwriteHealthyRouteOrLeakEndpoints')], 'policy': [('io.syn443.policy.AdaptivePolicyTest', 'signedAdaptiveConfigurationRequiresExactKeyBoundCapabilityAndAlgorithm'), ('io.syn443.policy.AdaptivePolicyTest', 'adaptiveFieldPresenceNullAndLegacyFailoverCannotDowngradeAuthority'), ('io.syn443.policy.AdaptivePolicyTest', 'countryPredicatesKeepIndependentCapabilitiesOnAdaptivePolicies')], 'jvm': [('io.syn443.decision.AdaptiveRuntimeTest', 'closedWireOwnsCanonicalProfilesMappingsAndHash'), ('io.syn443.decision.AdaptiveRuntimeTest', 'strictShapeAndCanonicalBase64CannotBeCoerced'), ('io.syn443.decision.AdaptiveRuntimeTest', 'catalogueAndGroupGuardsRejectUnsafeOrUnboundInputs'), ('io.syn443.decision.AdaptiveRuntimeTest', 'goCanonicalStringsAndNumberLexemesArePreserved'), ('io.syn443.decision.AdaptiveRuntimeTest', 'fiveHundredProfilesFitWithoutTruncation'), ('io.syn443.decision.AdaptiveRuntimeTest', 'wholeWireAndPerProfileByteBoundariesRemainExact'), ('io.syn443.decision.AdaptiveRuntimeTest', 'dedicatedParserBoundsDepthArraysObjectsAndSharedTokens'), ('io.syn443.decision.AdaptiveRuntimeTest', 'publicGraphKeepsSeparateGroupMappingsAndNoObservedExitAuthority')]}
 if mode in ADAPTIVE_REQUIRED:
     if mode == 'policy':
@@ -1094,6 +1172,12 @@ if mode == 'emulator':
         assert case in identities, "Missing exact administrator advisory reset evidence"
 
 ADAPTIVE_SEARCH_REQUIRED = [
+    ('io.syn443.android.IngressDependencyProjectionTest', 'immutableCooldownHonorsExactExpiryClockAndNumericBounds'),
+    ('io.syn443.android.IngressDependencyProjectionTest', 'localProjectionRejectsUnknownFieldsReasonsAndCoercedNumbersWithoutWalkingThem'),
+    ('io.syn443.android.ManagedAdaptiveRoutesTest', 'actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline'),
+    ('io.syn443.android.ManagedAdaptiveRoutesTest', 'genericMalformedOrExpiredFailureCannotPublishAnIngressDependency'),
+    ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock'),
+    ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyScreenIsPassiveAndDropsUnknownOrExpiredDetails'),
     ('io.syn443.android.ManagedAdaptiveRoutesFairnessTest', 'signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'emptyReservePageKeepsIncumbentFreshAndResumesFromItsCursor'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit'),
@@ -1503,6 +1587,7 @@ if mode == "emulator":
         "shellCanReadOnlyDuringAnExplicitLocalDiagnosticsGrant",
         "monotonicReadWindowEndsAtItsDeadlineAndRejectsAnImpossibleClock",
         "routeHealthProjectionPreservesOrdinalFreshnessAndDropsPrivateFields",
+        "grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed",
     )}
     assert operator_read <= set(identities), "Missing ordinary operator read consent or deadline evidence"
     route_history = {("io.syn443.android.RouteFailureHistoryTest", method) for method in (

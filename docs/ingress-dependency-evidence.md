@@ -70,3 +70,38 @@ polls, sibling deferral, independent ingress recovery, stale bindings and
 malformed optional metadata. The [exact source run](https://github.com/nd4y/syn443-android/actions/runs/46534176473)
 passed the five required Linux native cases and the ten new Android cases on
 API 29, 35 and 37. Physical-network acceptance remains open.
+
+## Passive local dependency diagnostics (BAD-10 partial)
+
+An optional `ingressDependency` on a configured adaptive route row contains only
+`reason=ingress_tcp_refused` and integer `retryInMs` in `1..30000`. It describes
+the last observed or actually deferred candidate ingress for that group, not
+the health of every candidate or of a replacement already selected. It carries
+no address, hostname, hop/profile/graph/identity identifier, raw error, receipt
+or native scope. The controller copies an existing dependency deadline; reading
+or displaying it cannot start work, renew cooldown, change health or authorize
+readiness. The screen says when a recheck becomes possible, not when one will
+necessarily be scheduled.
+
+The ordinary route snapshot omits this member. Only the app's private same-UID
+status used by its local screen and the existing explicitly granted, unlocked,
+time-limited shell `routes-status` operator read opt in. The latter preserves
+its existing ordinal-only route projection and local grant/revocation checks.
+Ordinary shell status/routes-status, technical telemetry and the offline
+diagnostic archive are unchanged. An unknown reason, extra key, coerced number,
+invalid bound, old intent/network/config/activation/engine owner, native or
+policy rebind, backward clock or exact deadline cannot produce this detail.
+Reset and owner revocation clear it. At most sixteen configured group rows are
+copied; no candidate graph is traversed for diagnostics.
+
+`syn443ctl --local-read routes-status` accepts this exact optional object at the
+same two numeric boundaries. Its existing closed reply decoder rejects unknown
+details without echoing them. A legacy reply without this object remains valid;
+plain status and archive decoders are unchanged.
+
+Seven additive named Android regression roots cover the actual coordinator
+producer, generic/malformed/expired failures, immutable bounds and expiry,
+scope/owner fencing, a passive Compose screen and the closed granted projection
+including archive exclusion. The existing consent/deadline tests remain
+mandatory. Exact-head hosted outcomes are required; this source addition does
+not establish physical network acceptance or full per-candidate BAD-10 coverage.

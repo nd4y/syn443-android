@@ -11,10 +11,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONObject
 
-/** A signed absolute deadline and time since the previous request are independent clocks. */
+/** Independent clocks. Four-minute admission leaves room for an ordinary
+ * nonce retry and the existing visible-client polling cadence; it grants no lease. */
 internal fun assignmentRefreshDue(sinceLastMs:Long,untilSignedDeadlineMs:Long?,force:Boolean):Boolean {
     if(force)return sinceLastMs>=5_000
-    return sinceLastMs>=300_000 || sinceLastMs>=30_000 && (untilSignedDeadlineMs==null || untilSignedDeadlineMs<=0)
+    return sinceLastMs>=240_000 || sinceLastMs>=30_000 && (untilSignedDeadlineMs==null || untilSignedDeadlineMs<=0)
 }
 
 /** An already accepted policy can lose its permit while the VPN is off. */
@@ -91,6 +92,20 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         value=null
     }
     fun revokeHistoryAdmission() { value?.history?.invalidate() }
+    private fun bindingFor(value: Verified?, deadline: Long, login: LoginIntent, roots: Map<String, String>,
+        currentBoot: Int, anchor: String?): AdaptivePolicyBinding? {
+        if(value==null || value.payload.algorithmRevision!=Policy.ADAPTIVE_ALGORITHM ||
+            Policy.ROUTE_ADAPTIVE_TCP !in value.payload.requiredCapabilities)return null
+        // Without a verified anchor the binding cannot be reused across envelopes.
+        val authority=if(anchor!=null) {
+            runCatching {PolicyLeaseSemantics.authority(value,roots,login.authority,anchor)}.getOrNull() ?: return null
+        } else {
+            val encoded=Canonical.encode(JsonObject(roots.mapValues {JsonPrimitive(it.value)}))
+            Policy.hash("syn443/adaptive-strict-envelope/v1\n"+value.envelope+"\n"+login.authority+"\n"+encoded)
+        }
+        return AdaptivePolicyBinding.fromVerified(value,authority,deadline,currentBoot)
+    }
+
     fun prepare(login:LoginIntent,payload:LoginPayload,state:AssignmentState,delivery:PolicyReply?=null):Prepared {
         check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
         payload.requireBound(login)
@@ -109,23 +124,9 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
                     runCatching {Policy.decode64(value).size==32}.getOrDefault(false)
             }
         } else null
-        fun binding(value:Verified?,deadline:Long):AdaptivePolicyBinding? {
-            if(value==null || value.payload.algorithmRevision!=Policy.ADAPTIVE_ALGORITHM ||
-                Policy.ROUTE_ADAPTIVE_TCP !in value.payload.requiredCapabilities)return null
-            // All expensive hashing/header/SPKI work stays on this worker.
-            // A missing/corrupt trust record permits no cross-envelope reuse;
-            // current parent authorization remains mandatory in every reader.
-            val authority=if(anchor!=null) {
-                runCatching {PolicyLeaseSemantics.authority(value,payload.bootstrap.roots,login.authority,anchor)}.getOrNull() ?: return null
-            } else {
-                val roots=Canonical.encode(JsonObject(payload.bootstrap.roots.mapValues {JsonPrimitive(it.value)}))
-                Policy.hash("syn443/adaptive-strict-envelope/v1\n"+value.envelope+"\n"+login.authority+"\n"+roots)
-            }
-            return AdaptivePolicyBinding(value.payload.revision,value.payload.contentHash,authority,deadline,currentBoot,value.homeProof,value.modeSelection)
-        }
-        val candidateBinding=binding(candidate,candidateDeadline)
+        val candidateBinding=bindingFor(candidate,candidateDeadline,login,payload.bootstrap.roots,currentBoot,anchor)
         val active=permit?.authorized(login,state,currentBoot,now)
-        val permitBinding=permit?.let {binding(active,it.deadlineElapsed)}
+        val permitBinding=permit?.let {bindingFor(active,it.deadlineElapsed,login,payload.bootstrap.roots,currentBoot,anchor)}
         val previous = value?.takeIf { sameIdentity(login, it.login) }
         val entries = setOfNotNull(state.journal.active, state.journal.candidate)
         val scopes = previous?.measurementScopes.orEmpty().filterKeys { it in entries }.toMutableMap()
@@ -169,6 +170,18 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         return Prepared(login,state,candidate,candidateDeadline,permit,candidateBinding,permitBinding,lastWorking,
             failoverMeasurements,scopes,continuity,history)
     }
+    fun prepareOffline(login: LoginIntent, state: AssignmentState, permit: AssignmentPermit, roots: Map<String, String>): Prepared {
+        check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
+        require(permit.offlineOnly)
+        val currentBoot = boot()
+        val active = permit.authorized(login, state, currentBoot, elapsed())
+        require(usable(active))
+        EngineConfig.validateAssigned(active.engineConfig, overlay(active.payload.contentHash))
+        val binding = bindingFor(active, permit.deadlineElapsed, login, roots, currentBoot, null)
+        val policy = active.payload
+        return Prepared(login, state, null, 0, permit, null, binding,
+            Assignments.LastWorkingPolicy(policy.revision, policy.algorithmRevision, policy.offlineUntilMs))
+    }
     /** Caller must hold its current-generation fence; preparation never holds that lock. */
     fun publish(prepared:Prepared) {
         value?.measurementContinuity?.takeUnless { it === prepared.measurementContinuity }?.invalidate()
@@ -181,8 +194,9 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
 
     private fun current(login:LoginIntent):Prepared {
         LoginRecovery.validate(login)
-        require(login.hasCachedPolicyPhase())
         val view=checkNotNull(value)
+        if (view.permit?.offlineOnly == true) view.permit.authorized(login, view.state, boot(), elapsed())
+        else require(login.hasCachedPolicyPhase())
         require(sameIdentity(login, view.login) && login.policyHash==view.login.policyHash)
         return view
     }

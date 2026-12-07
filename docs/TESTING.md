@@ -1,5 +1,21 @@
 # Testing and release gates
 
+The [signed cellular grant](cellular-detection.md) requires exact parser,
+identity and Android runtime outcomes. Hosted tests cover signed capability
+negotiation, classic clients, bound TLS probes and conditional mode
+classification. Restricted and ordinary cellular detection still require
+physical acceptance.
+
+The [passive ingress dependency projection](ingress-dependency-evidence.md#passive-local-dependency-diagnostics-bad-10-partial)
+adds seven exact Android outcome roots to the existing API29/35/37 evidence gate:
+two `IngressDependencyProjectionTest`, two `ManagedAdaptiveRoutesTest`, two
+`RouteSearchStatusTest` and one `OperatorReadConsentTest`. They exercise finite
+fields, original monotonic expiry, opt-in/current-owner fencing, generic failure
+exclusion, passive UI and the unchanged archive boundary. They add no transport
+probe or shared capability. Exact-head hosted execution remains required.
+The local CLI decoder also has a positive/negative regression for both allowed
+cooldown boundaries, unknown fields/reasons and strict JSON integer typing.
+
 The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
 outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.
 Four Python gate tests protect that inventory and one actual-host handshake
@@ -82,7 +98,8 @@ in addition to the retained path/XHTTP/check-plan gates. The diagnostic-cache
 fixtures gain valid owned peer/count data without changing their assertions.
 These are source requirements, pending exact Actions and separate phone checks.
 The packaged view test uses the actual public Runtime constructor without
-starting it. The emulator instrumentation host has a20minute deadline and
+starting it. The emulator non-lifecycle instrumentation host has a20minute
+deadline (25minutes on API37), followed by a separate bounded lifecycle phase, and
 prints only the eight allowlisted new test identities and fixed JNI phases on
 exit. Markers never replace JUnit outcomes. Paging test scrolls temporarily
 advance frames, preserve the8second pending window and restore clock mode on
@@ -163,7 +180,21 @@ events share an offset. Only start/finish records accepted by the unchanged
 instrumentation parser can confirm timings, and only checked-in
 `VpnLifecycleTest` methods are retained. This distinguishes an observed late
 case start from a long observed active interval without inventing old timestamps.
-The1200/1500-second invocation budgets and8MiB raw bound stay unchanged. The
+The main invocation keeps its1200/1500-second budget and8MiB raw bound. All22
+`VpnLifecycleTest` methods run in a separate600-second invocation; the whole
+workflow job remains80/90minutes and all29/35/37 APIs remain required. This is an
+explicit measured allocation: one791-case API37 run entered the lifecycle class
+at1249seconds and hit1500seconds after18 completions, with only6seconds observed
+for its active method. These are receipt offsets, not successful case runtimes.
+The main uses `notClass` and the lifecycle phase uses the exact `class` filter.
+Only two complete, passing, disjoint results matching every current source
+identity can produce the aggregate XML. Missing, duplicate, foreign, interrupted
+or nonpassing outcomes cannot satisfy it; a stale aggregate is removed before
+dispatch. Existing final evidence gates and external scenarios remain required.
+Each invocation has its own receipt-clock origin. A fully parsed, source-matched
+failing phase is retained separately as `instrumentation-phase-failure.xml`;
+an interrupted prefix never becomes a passing XML outcome.
+The
 collector has no reader threads; cancellation/timeout kills and reaps only its
 owned child, closes its pipe/selector and never admits post-deadline bytes.
 Real synthetic pipe tests cover EOF, long valid output, a partial final event,
@@ -580,6 +611,18 @@ They also run independently on an enrolled phone with VPN off. They require no
 provider credentials, VPN permission, configuration import or enrollment change.
 The fixture covers the packaged dialer and diagnostics, without opening a TUN
 or qualifying an external provider or XHTTP/TLS deployment.
+
+### Route attribution during a selector change
+
+The native test covers a stable selector, a selector that changes during dial,
+and one that returns to its original member before the report. Android also
+consumes an incomplete report carrying an older path and verifies that it drops
+that path while retaining a completed sibling. Missing attribution leaves the
+check incomplete and cannot qualify a route. The test covers observations at
+probe boundaries. For selector and URLTest groups, the engine also reports the
+member used by the TCP dial. The integration test uses real proxy sockets and
+stable stale snapshots for both selectors and URLTest. An unknown member leaves
+the report without path attribution.
 
 ### Current route failure details
 

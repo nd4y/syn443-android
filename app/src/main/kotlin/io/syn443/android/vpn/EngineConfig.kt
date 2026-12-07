@@ -53,7 +53,11 @@ object EngineConfig {
         }
         val value = JSONObject(raw)
         if (RouteCheckPlans.hasProfiles(value)) io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
-        require(value.keys().asSequence().all { it in setOf("outbounds", "dns", "route", "route_checks", "route_failover", "adaptive_routes", "home_proof", "network_mode") }) { "unsupported root field" }
+        require(value.keys().asSequence().all { it in setOf("outbounds", "dns", "route", "route_checks", "route_failover", "adaptive_routes", "home_proof", "network_mode", "cellular_detection") }) { "unsupported root field" }
+        if (value.has("cellular_detection")) {
+            require(value.has("adaptive_routes"))
+            requireNotNull(io.syn443.policy.CellularDetectionPolicy.fromEngine(raw))
+        }
         if(value.has("network_mode")) {
             require(value.has("adaptive_routes"))
             io.syn443.policy.NetworkModePolicy.parse(Decision.json.parseToJsonElement(raw).jsonObject.getValue("network_mode"),value.has("home_proof"))
@@ -381,6 +385,7 @@ object EngineConfig {
         if (!adaptive && !hasProfiles) value.remove("route_checks")
         value.remove("home_proof")
         value.remove("network_mode")
+        value.remove("cellular_detection")
         value.remove("route_failover")
         value.put("log", JSONObject().put("disabled", true))
         val outbounds = value.getJSONArray("outbounds")

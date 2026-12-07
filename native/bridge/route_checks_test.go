@@ -169,6 +169,81 @@ type routeTestOutbound struct {
 func (o routeTestOutbound) DialContext(c context.Context, n string, a M.Socksaddr) (net.Conn, error) {
 	return o.dial(c, n, a)
 }
+
+type routeTestGroup struct {
+	routeTestOutbound
+	selected func() string
+}
+
+func (o routeTestGroup) Now() string { return o.selected() }
+
+type routeTestClose struct {
+	net.Conn
+	onClose func()
+}
+
+func (c routeTestClose) Close() error {
+	c.onClose()
+	return c.Conn.Close()
+}
+
+func TestRouteCheckRetiresPathThatChangesDuringDial(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		move    bool
+		restore bool
+	}{
+		{name: "stable"},
+		{name: "changed", move: true},
+		{name: "returned_before_report", move: true, restore: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var alternate atomic.Bool
+			group := routeTestGroup{
+				routeTestOutbound: routeTestOutbound{dial: func(context.Context, string, M.Socksaddr) (net.Conn, error) {
+					client, peer := net.Pipe()
+					t.Cleanup(func() { _ = peer.Close() })
+					alternate.Store(test.move)
+					if test.restore {
+						return routeTestClose{Conn: client, onClose: func() { alternate.Store(false) }}, nil
+					}
+					return client, nil
+				}},
+				selected: func() string {
+					if alternate.Load() {
+						return "reserve"
+					}
+					return "primary"
+				},
+			}
+			runner := newRouteRunner(context.Background(), func(tag string) (adapter.Outbound, bool) {
+				if tag == "group" {
+					return group, true
+				}
+				return routeTestOutbound{}, true
+			})
+			runner.nodes = map[string]routeNode{
+				"group":   {ID: "route-1"},
+				"primary": {ID: "route-2"},
+				"reserve": {ID: "route-3"},
+			}
+			result := runner.runPlan(context.Background(), routePlan{
+				ID: "route-1", Outbound: "group",
+				Checks: []routeCheck{{Method: "tcp", Target: "192.0.2.1:443"}},
+			})
+			if !test.move {
+				if !result.OK || !result.Complete || result.Code != "ok" || strings.Join(result.Path, "/") != "route-1/route-2" {
+					t.Fatal("stable path did not retain successful evidence")
+				}
+				return
+			}
+			if result.OK || result.Complete || result.Code != "path_changed" || len(result.Path) != 0 {
+				t.Fatal("changed path published attributed route evidence")
+			}
+		})
+	}
+}
+
 func TestCancelledUninterruptibleRouteCannotAdmitAnotherBatchOrPublishLate(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})

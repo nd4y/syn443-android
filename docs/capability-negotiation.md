@@ -15,6 +15,25 @@ capabilities. A device accepts an adaptive XMUX policy only after its approved
 capability snapshot has been durably recorded. Classic XHTTP assignments
 can still use the native XMUX configuration with the existing capability set.
 
+New OIDC and invitation operations start with the 16-capability declaration
+accepted by older servers. A repeat login with the registered key can use a
+17-capability enrollment when its authenticated OIDC capability read confirms
+that same declaration is already approved. Persisted operation bodies retain
+their original bytes.
+
+An enrolled device proposes the 17th capability after a successful authenticated
+`GET /v1/device/capabilities` returns exactly one
+`X-SYN443-Device-Capability-Schema: 18/15` value. An absent, unknown or duplicated
+value limits proposals to the compatible 16 entries. The device can still read
+its classic signed policy and recognize an exact already-approved XMUX snapshot.
+The header describes the server schema. It gives no approval, changes no
+assignment and does not cause the client to declare cellular detection.
+Session-only refresh for chat, telemetry and overlay credentials leaves capability
+discovery to the normal policy refresh.
+While enrollment approval is pending, an exact approval-read denial can precede
+ordinary enrollment or policy processing. Only the result of that ordinary
+request can authorize the session or provide an assignment.
+
 The key-bound policy GET sends `X-SYN443-Accept-Adaptive-XMux: 1` on ordinary
 and diagnostic-window retrieval. An XMUX-capable APK declares support on each
 read, so the server can withhold an adaptive XMUX policy after an APK downgrade.
@@ -49,7 +68,7 @@ specific `capabilities_update_required` conflict and then repeat its original
 durable enrollment operation. Visible pending enrollment uses existing bounded
 poll admission. An old enrollment body with an unknown acknowledgement is never
 rewritten. Only after its bound acknowledgement can the controller persist a new
-current-version operation and dispatch it. Manual pairing and cached device
+compatible enrollment operation for a smaller legacy declaration. Manual pairing and cached device
 sessions need no new Keycloak login for this additive negotiation.
 
 Actions requires ten new JVM cases, an independent 90% coverage check for the

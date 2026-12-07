@@ -25,7 +25,8 @@ import java.util.Base64
     val engineConfigB64: String, val contentHash: String, val activation: Gate, val operation: String = "configure",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val keyThumbprint: String = "",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val decisionBundle: String = "")
-data class Verified(val envelope: String, val payload: Payload, val engineConfig: String, val homeProof:HomeWiFiProof?=null, val modeSelection:NetworkModePolicy?=null, val decisionProgram: VerifiedFailoverProgram? = null)
+data class Verified(val envelope: String, val payload: Payload, val engineConfig: String, val homeProof:HomeWiFiProof?=null, val modeSelection:NetworkModePolicy?=null, val decisionProgram: VerifiedFailoverProgram? = null,
+    val cellularDetection: CellularDetectionPolicy? = null)
 enum class Preparation { WAIT, REVOKE_OWNER, BEGIN_WITHOUT_BASELINE, CHECK_BASELINE }
 @Serializable data class Journal(val phase: String = "idle", val desired: String? = null,
     val active: String? = null, val lastGood: String? = null, val candidate: String? = null,
@@ -126,6 +127,7 @@ object Policy {
     const val ROUTE_EXIT_IP = "route.exit-ip.v1"
     const val ROUTE_EXIT_COUNTRY = "route.exit-country.v1"
     const val NETWORK_MODE_SELECTION = "network.mode-selection.v1"
+    const val CELLULAR_DETECTION = CellularDetectionPolicy.CAPABILITY
     const val HOME_WIFI_PROOF = "network.home-proof.v1"
     const val ROUTE_HTTPS_STATUS = "route.https-status.v1"
     const val ROUTE_CHECK_PLAN = "route.check-plan.v2"
@@ -136,7 +138,7 @@ object Policy {
     const val BASELINE_ALGORITHM = "m1-local-v1"
     const val CONFIRMED_ALGORITHM = "m4-confirmed-v1"
     const val ADAPTIVE_ALGORITHM = "m4-graph-tcp-v1"
-    val capabilities = setOf("engine-config.v1", "policy.es256.v1", "policy.keybound.v2", "tun.lease.v1", "netbird.direct", "netbird.vless", "overlay.credentials.v1", "route.health.v1", "route.failover.v1", RESERVE_PROBE_COOLDOWN, ROUTE_EXIT_IP, ROUTE_EXIT_COUNTRY, ROUTE_DECISION, DECISION_BUNDLE, ROUTE_ADAPTIVE_TCP, ROUTE_CHECK_PLAN, ROUTE_HTTPS_STATUS, HOME_WIFI_PROOF, NETWORK_MODE_SELECTION, ROUTE_XHTTP_XMUX)
+    val capabilities = setOf("engine-config.v1", "policy.es256.v1", "policy.keybound.v2", "tun.lease.v1", "netbird.direct", "netbird.vless", "overlay.credentials.v1", "route.health.v1", "route.failover.v1", RESERVE_PROBE_COOLDOWN, ROUTE_EXIT_IP, ROUTE_EXIT_COUNTRY, ROUTE_DECISION, DECISION_BUNDLE, ROUTE_ADAPTIVE_TCP, ROUTE_CHECK_PLAN, ROUTE_HTTPS_STATUS, HOME_WIFI_PROOF, NETWORK_MODE_SELECTION, ROUTE_XHTTP_XMUX, CELLULAR_DETECTION)
     fun hash(raw: String): String = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     fun decode64(value: String): ByteArray {
         require(value.matches(Regex("[A-Za-z0-9_-]+")))
@@ -225,6 +227,10 @@ object Policy {
         val homeProof = engineConfig?.get("home_proof")?.let { HomeWiFiProof.parse(it) }
         require((homeProof!=null) == (HOME_WIFI_PROOF in p.requiredCapabilities))
         if (homeProof!=null) require(adaptiveVariant && p.schemaVersion==2 && p.operation=="configure")
+        val cellularDetection = if (engineConfig?.containsKey("cellular_detection") == true)
+            requireNotNull(CellularDetectionPolicy.fromEngine(engine)) else null
+        require((cellularDetection != null) == (CELLULAR_DETECTION in p.requiredCapabilities))
+        if (cellularDetection != null) require(adaptiveVariant && p.schemaVersion == 2 && p.operation == "configure")
         if (adaptiveVariant) {
             require(p.schemaVersion == 2 && p.operation == "configure" &&
                 "route.health.v1" in p.requiredCapabilities &&
@@ -272,7 +278,7 @@ object Policy {
                 ROUTE_DECISION in p.requiredCapabilities)
             VerifiedFailoverProgram.verify(p, keys, now)
         } else null
-        return Verified(raw, p, engine, homeProof, modeSelection, program)
+        return Verified(raw, p, engine, homeProof, modeSelection, program, cellularDetection)
     }
     fun verifyBound(raw:String,keys:Map<String,String>,device:String,ownThumbprint:String,now:Long):Verified =
         verify(raw,keys,device,now).also {require(it.payload.schemaVersion==2 && it.payload.keyThumbprint==ownThumbprint)}

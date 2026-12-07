@@ -56,6 +56,7 @@ object RouteSnapshot {
     private var observations = emptyMap<String,RouteObservation>()
     private var searchScope:RouteScope?=null
     private var searches=emptyMap<String,AdaptiveSearchState>()
+    private var ingressDependencies=emptyMap<String,IngressDependencyCooldown>()
     private var codes = emptyMap<String,String>()
     private var timings = emptyMap<String,Long>()
     private var durations = emptyMap<String,RouteProbeDurations>()
@@ -243,7 +244,7 @@ object RouteSnapshot {
         }
     }
 
-    @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
+    @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
         completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
         require(intervalMs in 10_000..60_000)
@@ -251,12 +252,14 @@ object RouteSnapshot {
     }
     @Synchronized fun owner(scope:RouteScope?){if(live!=scope){invalidate();live=scope}}
     /** Coordinator-prepared diagnostics only; never route evidence. */
-    @Synchronized internal fun adaptiveSearch(scope:RouteScope,states:Map<String,AdaptiveSearchState>) {
-        if(scope!=live || states.size>16)return
+    @Synchronized internal fun adaptiveSearch(scope:RouteScope,states:Map<String,AdaptiveSearchState>,
+        dependencies:Map<String,IngressDependencyCooldown> = emptyMap()) {
+        if(scope!=live || states.size>16 || dependencies.size>16)return
         // Copy only configured adaptive rows. No graph IDs, paths, receipts or
         // native scopes are exposed by this additive diagnostic projection.
         searchScope=scope
         searches=rows.filter {it.type=="syn443-adaptive"}.mapNotNull {row->states[row.tag]?.let {row.id to it}}.toMap()
+        ingressDependencies=rows.filter {it.type=="syn443-adaptive"}.mapNotNull {row->dependencies[row.tag]?.let {row.id to it}}.toMap()
     }
 
     /** Native ownership revocation is not a failed route measurement. Retract
@@ -264,6 +267,7 @@ object RouteSnapshot {
      * remain unchanged. Compatible negative cooldown lives in its own memory. */
     @Synchronized internal fun adaptiveOwnerChanged(scope:RouteScope,tags:Set<String>) {
         if(scope!=live || tags.size>16)return
+        ingressDependencies=ingressDependencies.filterKeys { id -> rows.none { it.id==id && it.tag in tags } }
         val ids=rows.filter {it.type=="syn443-adaptive" && it.tag in tags}.map {it.id}.toSet()
         if(adaptiveManual?.id?.let { it in ids }==true)adaptiveManual=null
         observations=observations-ids;codes=codes-ids;timings=timings-ids;receipts=receipts-ids
@@ -344,12 +348,12 @@ object RouteSnapshot {
     }
     @Synchronized internal fun canCancelAdaptiveManual(generation:Long,ticket:String):Boolean =
         adaptiveManual?.let {it.scope==live && it.scope.intent==generation && it.ticket==ticket && !it.cancelling}==true
-    @Synchronized fun view(status:JSONObject,includeManual:Boolean=false):JSONObject {
+    @Synchronized fun view(status:JSONObject,includeManual:Boolean=false,includeIngressDependencies:Boolean=false):JSONObject {
         val scope = live?.copy(intent=status.optLong("generation"),network=status.optLong("networkEpoch"))
         val on = status.optBoolean("desiredOn")
         val ready = status.optBoolean("engineActive") && live != null
         val sameConfig = live?.config == revision && status.optString("configRevision") == revision
-        return readAt(on,ready,scope,SystemClock.elapsedRealtime(),sameConfig).also { report ->
+        return readAt(on,ready,scope,SystemClock.elapsedRealtime(),sameConfig,includeIngressDependencies).also { report ->
             if (on && ready && scope != null && scope == live && scope.config == revision &&
                  revision == status.optString("configRevision")) {
                 report.put("measurementRevision", revision)
@@ -444,7 +448,7 @@ object RouteSnapshot {
                     val measured = (0 until path.length()).map { path.getString(it) }
                     nextDurations[id] = RouteProbeDurations.append(durations[id], measured, pending, sampled, r.getLong("elapsedMs"))
                 } else nextDurations.remove(id)
-                nextPaths=if(inconsistentSuccess)nextPaths-id else nextPaths+(id to path)
+                nextPaths=if(complete)nextPaths+(id to path) else nextPaths-id
                 nextPlans=if(diagnostic!=null)nextPlans+(id to diagnostic) else nextPlans-id
             }
         }
@@ -606,7 +610,8 @@ object RouteSnapshot {
     }
 
     /** Internal deterministic test seam. Production callers cannot supply a clock. */
-    @Synchronized internal fun readAt(on:Boolean,ready:Boolean,scope:RouteScope?,now:Long,sameConfig:Boolean=true):JSONObject {
+    @Synchronized internal fun readAt(on:Boolean,ready:Boolean,scope:RouteScope?,now:Long,sameConfig:Boolean=true,
+        includeIngressDependencies:Boolean=false):JSONObject {
         require(now>=0)
         val sameOwner = sameConfig && scope != null && scope == live
         val activeOwner = on && ready && sameOwner
@@ -655,6 +660,8 @@ object RouteSnapshot {
                         val visible=if(search==AdaptiveSearchState.VERIFIED && state!=RouteState.WORKING)
                             AdaptiveSearchState.SEARCH_INCOMPLETE else search
                         value.put("search",JSONObject().put("state",visible.name))
+                        if (includeIngressDependencies && currentSnapshot && searchScope==scope)
+                            ingressDependencies[row.id]?.at(now)?.let { value.put("ingressDependency", it) }
                     }
                     if(currentSnapshot)failoverAdmission?.second?.cooldown(row.tag,now)?.let {cooldown->
                         value.put("selectionState",cooldown.readiness.name.lowercase(java.util.Locale.ROOT))

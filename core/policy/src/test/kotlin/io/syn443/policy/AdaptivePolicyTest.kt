@@ -49,6 +49,35 @@ class AdaptivePolicyTest {
     }
     private fun withEngine(payload: Payload, engine: String): Payload = payload.copy(engineConfigB64 = enc(engine.toByteArray()), contentHash = Policy.hash(engine))
 
+    private val cellularGrant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
+    private fun cellularEngine(grant: String = cellularGrant) = engine().dropLast(1) + ",\"cellular_detection\":" + grant + "}"
+
+    @Test fun signedCellularGrantRequiresExactCapabilityAndAdaptiveConfigure() {
+        val marker = Policy.CELLULAR_DETECTION
+        val base = payload()
+        rejected { verify(base.copy(requiredCapabilities = base.requiredCapabilities + marker)) }
+        rejected { verify(payload(cellularEngine())) }
+        val gated = payload(cellularEngine()).let { it.copy(requiredCapabilities = it.requiredCapabilities + marker) }
+        val verified = verify(gated)
+        assertNotNull(verified.cellularDetection)
+        assertEquals("control.example.invalid", verified.cellularDetection!!.control.hostname)
+        assertEquals(cellularEngine(), verified.engineConfig)
+        rejected { verify(gated.copy(operation = "release")) }
+        val ordinary = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},"cellular_detection":$cellularGrant}"""
+        rejected { verify(withEngine(base, ordinary).copy(algorithmRevision = Policy.BASELINE_ALGORITHM,
+            requiredCapabilities = (base.requiredCapabilities - Policy.ROUTE_ADAPTIVE_TCP - Policy.ROUTE_DECISION) + marker)) }
+        assertNull(verify(base).cellularDetection)
+    }
+
+    @Test fun signedCellularGrantRejectsRawDuplicatesAndMalformedTargets() {
+        for (config in listOf(cellularEngine("null"), cellularEngine(cellularGrant.replace("8.8.8.8", "192.0.2.1")),
+            cellularEngine(cellularGrant.replace("\"port\":443", "\"port\":443,\"port\":444")),
+            cellularEngine().dropLast(1) + ",\"cellular_detection\":" + cellularGrant + "}")) {
+            val base = payload(config)
+            rejected { verify(base.copy(requiredCapabilities = base.requiredCapabilities + Policy.CELLULAR_DETECTION)) }
+        }
+    }
+
     @Test fun signedAdaptiveXmuxCapabilityMatchesBothTransportLocations() {
         val marker = Policy.ROUTE_XHTTP_XMUX
         val base = payload()

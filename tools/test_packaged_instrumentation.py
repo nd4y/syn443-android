@@ -107,7 +107,8 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn('compose.activityRule.scenario.state.name', helper)
         runner = (root / 'tools/run_packaged_instrumentation.py').read_text(encoding='utf-8')
         self.assertIn("choices=(1200, 1500), default=1200", runner)
-        self.assertIn('collect_instrumentation(command, timeout=args.timeout_seconds, timing=timing)', runner)
+        self.assertIn('collect_instrumentation(command, timeout=seconds, timing=timing)', runner)
+        self.assertIn('args.timeout_seconds, expected - lifecycle)', runner)
 
     def test_kotlin_lambda_reports_only_the_current_source_line(self):
         for function in ("ExampleTest.secondCase$lambda$12", "ExampleTest.secondCase$lambda-12",

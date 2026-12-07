@@ -20,7 +20,9 @@ VPN = 'app/src/main/kotlin/io/syn443/android/vpn/'
 
 def verify_source(root):
     service = (root / (VPN + 'TunnelService.kt')).read_text(encoding='utf-8')
-    probe = service.split('    private fun probe() {', 1)[1].split('    private val earlyProbe', 1)[0]
+    probe_start = '    private fun probe(earlyCellular: Boolean = false) {'
+    assert service.count(probe_start) == 1, 'Required HTTPS confirmation entry point is missing or ambiguous'
+    probe = service.split(probe_start, 1)[1].split('    private val earlyProbe', 1)[0]
     capture = 'val reportTicket = if(synthetic)null else policies.pendingActivationReport(reportHash)'
     assert probe.count(capture) == 1 and probe.index(capture) < probe.index('job.run(targets)'), 'Renewal receipt was not captured before the request'
     assert service.count('policies.confirmActive(') == 1, 'Unexpected confirmation caller'

@@ -239,6 +239,25 @@ network callbacks without issuing route checks or starting a native
 owner. A running owner is handled as on ordinary network loss, with new
 socket protection fenced to the current eligible network.
 
+The Android UI announces the portal guidance as the current status changes.
+When lockdown is active it points to Android's sign-in flow or an alternative
+network. The emulator UI fixture checks both messages and clears the guidance
+when the status is stale or the portal clears. A real portal login and lockdown
+recovery still require device acceptance.
+
+An owned engine on a newly selected cellular path can repeat its required
+HTTPS confirmation early after a TCP or TLS timeout. The usual five-second
+spacing still applies. This allowance is scoped to the current VPN intent and
+path epoch, with at most one dispatch in thirty seconds. The existing native
+restart budget and policy authorization remain authoritative. The client still
+requires a successful HTTPS confirmation before marking this path Online.
+
+Required HTTPS confirmation uses a monotonic retry deadline scoped to the
+live path. Native faults use the durable engine checkpoint and its existing
+restart window. Successful checks still need to demonstrate sustained health
+before clearing an accumulated backoff. A newly selected path starts its
+own confirmation backoff at the normal initial interval.
+
 The controller rechecks the eligible physical network, Android VPN consent
 and the policy lease immediately before starting a bound native engine. If
 these conditions change during binding, the controller reports the applicable

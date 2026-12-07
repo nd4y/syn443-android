@@ -221,7 +221,6 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         val desiredOn = status.opt("desiredOn") as? Boolean
         val phase = status.optString("phase")
         val reason = status.optString("reason")
-        val portal = statusAvailable == true && phase == "NoNetwork" && reason == "captive_portal"
         val policy = status.optJSONObject("policy")
         val accountPolicyBlocked = status.hasBlockedAccountPolicy()
         val waitingForPolicy = statusAvailable == true && status.pendingPolicyConnectId() != null
@@ -253,12 +252,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             if (phase == "NeedsAction" && (status.optBoolean("resumeRequired") || reason == "os_start_restricted"))
                 TextButton(onClick = ::requestConnect) { Text("Возобновить подключение") }
         }
-        if(portal) {
-            Text(if(status.optJSONObject("osPolicy")?.optBoolean("lockdown")==true)
-                "Android блокирует подключения без VPN. Если системный вход в Wi-Fi недоступен, выберите другую сеть или обратитесь к администратору."
-            else "Откройте системное уведомление о входе в Wi-Fi. SYN443 продолжит подключение после входа.",
-                Modifier.testTag("wifi-portal-help"))
-        }
+        VpnPortalGuidance(status, statusAvailable)
         val next = maxOf(status.optLong("nextWallMs"), status.optLong("policyRetryAt"))
         if (statusAvailable == true && desiredOn == true && next > System.currentTimeMillis())
             Text("Повтор не ранее чем через ${(next - System.currentTimeMillis()) / 1_000} с, при доступной сети")
@@ -392,7 +386,7 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
     RouteControls(status, routeHeading, command)
     if (status.opt("desiredOn") == true) {
         PhysicalLinkDetails(status.optJSONObject("physicalLink"))
-        for (detail in internetDnsFailures(status.optJSONObject("internetChecks"))) Text(detail)
+        for (detail in internetCheckFailures(status.optJSONObject("internetChecks"))) Text(detail)
     }
     if (status.optBoolean("testHealth")) Text("ТЕСТОВЫЙ СТЕНД: синтетический HTTP, проверка TLS не выполняется")
     val reason = status.optString("reason")
@@ -430,6 +424,15 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
             onClick = { command("policy-refresh", null) }) { Text("Проверить обновление политики") }
     }
     status.optJSONObject("netbird")?.let { NetBirdControls(it, command) }
+}
+
+@Composable
+internal fun VpnPortalGuidance(status: JSONObject, available: Boolean?) {
+    if (available != true || status.optString("phase") != "NoNetwork" || status.optString("reason") != "captive_portal") return
+    val message = if (status.optJSONObject("osPolicy")?.optBoolean("lockdown") == true)
+        "Android блокирует подключения без VPN. Если системный вход в Wi-Fi недоступен, выберите другую сеть или обратитесь к администратору."
+    else "Откройте системное уведомление о входе в Wi-Fi. SYN443 продолжит подключение после входа."
+    Text(message, Modifier.testTag("wifi-portal-help").semantics { liveRegion = LiveRegionMode.Polite })
 }
 
 @Composable

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -88,7 +89,7 @@ type routeRunner struct {
 	limit          func() time.Duration
 }
 
-func (r *routeRunner) path(tag string) []string {
+func (r *routeRunner) path(tag string, expectedChoices map[string]string) []string {
 	path := []string{}
 	seen := map[string]bool{}
 	for tag != "" && !seen[tag] && len(path) < 64 {
@@ -102,14 +103,47 @@ func (r *routeRunner) path(tag string) []string {
 		if !ok {
 			break
 		}
+		next := node.Detour
 		if selected, ok := outbound.(interface{ Now() string }); ok {
-			tag = selected.Now()
-		} else {
-			tag = node.Detour
+			next = selected.Now()
 		}
+		if expectedChoices != nil && (node.Kind == "selector" || node.Kind == "urltest") {
+			expectedChoices[tag] = next
+		}
+		tag = next
 	}
 	return path
 }
+
+// One check may dial through nested groups. Record only the groups in its
+// sampled path. A competing observation for the same group makes it ambiguous.
+type routeChoiceWitness struct {
+	mu       sync.Mutex
+	expected map[string]string
+	observed map[string]bool
+	changed  bool
+}
+
+func (w *routeChoiceWitness) observe(groupTag, memberTag string) {
+	expected, owned := w.expected[groupTag]
+	if !owned {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if memberTag == "" || memberTag != expected {
+		w.changed = true
+		return
+	}
+	w.observed[groupTag] = true
+}
+
+func (w *routeChoiceWitness) status() (complete, changed bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.expected) == len(w.observed), w.changed
+}
+
 func newRouteRunner(ctx context.Context, lookup func(string) (adapter.Outbound, bool)) *routeRunner {
 	return &routeRunner{ctx: ctx, lookup: lookup, report: routeReport{Results: []routeResult{}}}
 }
@@ -534,6 +568,9 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		if result.OK || !result.Complete {
 			result.Cause = ""
 		}
+		if !result.Complete {
+			result.Path = []string{}
+		}
 		result.SampledElapsedMS = bootMillis()
 	}()
 	if programErr != nil {
@@ -546,7 +583,8 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		result.Code = "cancelled"
 		return
 	}
-	result.Path = r.path(p.Outbound)
+	expectedChoices := map[string]string{}
+	result.Path = r.path(p.Outbound, expectedChoices)
 	outbound, ok := r.lookup(p.Outbound)
 	if !ok {
 		result.OK = false
@@ -596,11 +634,17 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		}
 		return
 	}
+	pathChanged := false
+	observePath := func() {
+		pathChanged = pathChanged || !slices.Equal(result.Path, r.path(p.Outbound, nil))
+	}
 	dial := func(c context.Context, n string, a M.Socksaddr) (net.Conn, error) {
 		if !r.allowed() || !routeBudgetCurrent(ctx) {
 			return nil, errLeaseExpired
 		}
+		observePath()
 		conn, err := outbound.DialContext(c, n, a)
+		observePath()
 		if err != nil {
 			return nil, err
 		}
@@ -613,8 +657,20 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		}
 		return &authorizedRouteConn{Conn: conn, allowed: func() bool { return r.allowed() && routeBudgetCurrent(ctx) }}, nil
 	}
+	pathUnconfirmed := false
 	for _, c := range p.Checks {
-		code, complete := probeRouteWithDetail(ctx, dial, c, nil, bootMillis, &result.Cause)
+		probeCtx := ctx
+		var witness *routeChoiceWitness
+		if len(expectedChoices) != 0 {
+			witness = &routeChoiceWitness{expected: expectedChoices, observed: map[string]bool{}}
+			probeCtx = group.WithTCPChoiceObserver(ctx, witness.observe)
+		}
+		code, complete := probeRouteWithDetail(probeCtx, dial, c, nil, bootMillis, &result.Cause)
+		if witness != nil {
+			observed, changed := witness.status()
+			pathChanged = pathChanged || changed
+			pathUnconfirmed = pathUnconfirmed || !observed
+		}
 		if code != "ok" {
 			result.OK = false
 			result.Complete = complete
@@ -622,10 +678,16 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 			break
 		}
 	}
-	if strings.Join(result.Path, "/") != strings.Join(r.path(p.Outbound), "/") {
+	observePath()
+	if pathChanged {
 		result.OK = false
 		result.Complete = false
 		result.Code = "path_changed"
+	} else if pathUnconfirmed {
+		result.Path = []string{}
+		if result.OK {
+			result.OK, result.Complete, result.Code = false, false, "probe_unavailable"
+		}
 	}
 	return
 }
