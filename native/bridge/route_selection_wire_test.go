@@ -1,12 +1,15 @@
 package bridge
 
 import (
+	"bufio"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,4 +229,150 @@ func TestVerifiedSelectorSwitchKeepsExistingTrafficAndRejectsStaleProof(t *testi
 		t.Fatal("new physical context inherited an adaptive selection")
 	}
 	echo("after-context-reset")
+}
+
+// Count actual successful group DialContext returns, preserving its live Now view
+// and the existing context-bound native TCP choice witness.
+type countedGroupOutbound struct {
+	adapter.Outbound
+	successfulDials *atomic.Int32
+}
+
+func (o countedGroupOutbound) Now() string {
+	return o.Outbound.(interface{ Now() string }).Now()
+}
+
+func (o countedGroupOutbound) DialContext(ctx context.Context, network string, target M.Socksaddr) (net.Conn, error) {
+	conn, err := o.Outbound.DialContext(ctx, network, target)
+	if conn != nil && err == nil {
+		o.successfulDials.Add(1)
+	}
+	return conn, err
+}
+
+// This records a current diagnostic boundary, not a desired recovery policy:
+// a configured URL test is not proof that another mandatory HTTPS target works.
+// The native fixture does not replace signed Android assignment acceptance.
+func TestClassicURLTestPostDialTLSFailureRetainsItsProbeHealthyMember(t *testing.T) {
+	var healthRequests, mandatoryRequests, mandatoryConnections, rejectedClientHellos atomic.Int32
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		healthRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(health.Close)
+	mandatory := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mandatoryRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mandatory.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			mandatoryConnections.Add(1)
+		}
+	}
+	mandatory.StartTLS()
+	t.Cleanup(mandatory.Close)
+	healthAddress := health.Listener.Addr().String()
+	mandatoryAddress := mandatory.Listener.Addr().String()
+	member := listenWire(t, func(conn net.Conn) {
+		reader := bufio.NewReader(conn)
+		request, err := http.ReadRequest(reader)
+		if err != nil || request.Method != http.MethodConnect {
+			t.Error("fixture did not receive the expected proxy CONNECT")
+			return
+		}
+		switch request.Host {
+		case healthAddress:
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+			relayWire(conn, reader, healthAddress)
+		case mandatoryAddress:
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+			// The proxy accepts CONNECT, then rejects a real TLS ClientHello.
+			// No target connection or direct fallback is opened by this branch.
+			var header [5]byte
+			if _, err := io.ReadFull(reader, header[:]); err != nil || header[0] != 22 || header[1] != 3 {
+				t.Error("accepted proxy path did not carry a TLS handshake record")
+				return
+			}
+			size := int(header[3])<<8 | int(header[4])
+			if size < 4 || size > 18432 {
+				t.Error("unexpected bounded TLS record length")
+				return
+			}
+			hello := make([]byte, size)
+			if _, err := io.ReadFull(reader, hello); err != nil || hello[0] != 1 {
+				t.Error("accepted proxy path did not carry a complete ClientHello record")
+				return
+			}
+			rejectedClientHellos.Add(1)
+		default:
+			t.Error("fixture attempted an unassigned destination")
+		}
+	})
+	control := httpWire(t, mandatoryAddress, "", "")
+	instance, _ := wireNetworkBox(t, nil, []map[string]any{
+		member.node("http", "primary"), control.node("http", "control"),
+		{"type": "urltest", "tag": "group", "outbounds": []string{"primary"}, "url": health.URL, "interval": "1m"},
+	}, map[string]any{"route": map[string]any{"final": "group"}})
+	groupNode, ok := instance.Outbound().Outbound("group")
+	if !ok {
+		t.Fatal("fixture URLTest group unavailable")
+	}
+	selected := groupNode.(interface{ Now() string })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	waitSelected := func(minimum int32) {
+		t.Helper()
+		for selected.Now() != "primary" || healthRequests.Load() < minimum {
+			select {
+			case <-ctx.Done():
+				t.Fatal("current-network configured URL probe did not complete")
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	waitSelected(1)
+	beforeReset := healthRequests.Load()
+	instance.Network().ResetNetwork()
+	waitSelected(beforeReset + 1)
+
+	// The destination and strict test CA are independently valid through the
+	// separate registered control proxy; the failing member cannot borrow it.
+	controlNode, _ := instance.Outbound().Outbound("control")
+	roots := x509.NewCertPool()
+	roots.AddCert(mandatory.Certificate())
+	check := routeCheck{Method: "https_204", Target: mandatory.URL}
+	if code, complete := probeRouteWithRoots(ctx, controlNode.DialContext, check, roots); code != "ok" || !complete {
+		t.Fatal("strict TLS control did not reach its expected HTTPS response")
+	}
+	if mandatoryRequests.Load() != 1 || mandatoryConnections.Load() != 1 || control.calls.Load() != 1 {
+		t.Fatal("strict TLS control lost its exact proxy or request count")
+	}
+	configuredProbeRequests := healthRequests.Load()
+	var successfulDials atomic.Int32
+	runner := newRouteRunner(ctx, func(tag string) (adapter.Outbound, bool) {
+		node, exists := instance.Outbound().Outbound(tag)
+		if exists && tag == "group" {
+			node = countedGroupOutbound{Outbound: node, successfulDials: &successfulDials}
+		}
+		return node, exists
+	})
+	runner.nodes = map[string]routeNode{
+		"primary": {ID: "route-1", Kind: "http"},
+		"control": {ID: "route-2", Kind: "http"},
+		"group":   {ID: "route-3", Kind: "urltest"},
+	}
+	for range 2 {
+		result := runner.runPlan(ctx, routePlan{ID: "route-3", Outbound: "group", Checks: []routeCheck{check}})
+		if result.OK || !result.Complete || result.Code != "tls_failed" || result.selectionProof ||
+			len(result.Path) != 2 || result.Path[0] != "route-3" || result.Path[1] != "route-1" {
+			t.Fatal("post-dial TLS failure lost its actual current member or acquired selection authority")
+		}
+	}
+	if successfulDials.Load() != 2 || rejectedClientHellos.Load() != 2 || selected.Now() != "primary" {
+		t.Fatal("late TLS failure did not reproduce on the same actual successfully dialed member")
+	}
+	if mandatoryRequests.Load() != 1 || mandatoryConnections.Load() != 1 || control.calls.Load() != 1 ||
+		healthRequests.Load() != configuredProbeRequests {
+		t.Fatal("diagnostic TLS failure triggered fallback, selection or an extra configured URL probe")
+	}
 }
