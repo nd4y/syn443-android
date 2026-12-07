@@ -448,7 +448,7 @@ object RouteSnapshot {
                     val measured = (0 until path.length()).map { path.getString(it) }
                     nextDurations[id] = RouteProbeDurations.append(durations[id], measured, pending, sampled, r.getLong("elapsedMs"))
                 } else nextDurations.remove(id)
-                nextPaths=if(inconsistentSuccess)nextPaths-id else nextPaths+(id to path)
+                nextPaths=if(complete)nextPaths+(id to path) else nextPaths-id
                 nextPlans=if(diagnostic!=null)nextPlans+(id to diagnostic) else nextPlans-id
             }
         }

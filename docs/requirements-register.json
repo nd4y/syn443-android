@@ -1780,9 +1780,12 @@
         "docs/assigned-route-activation.md",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "core/recovery/src/main/kotlin/io/syn443/recovery/RouteEvidence.kt",
-        "tools/run_enrolled_vpn.py"
+        "tools/run_enrolled_vpn.py",
+        "native/bridge/route_checks_test.go",
+        "native/bridge/route_selection_wire_test.go",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSnapshotTest.kt"
       ],
-      "implementationScope": "Signed route-profile activation pilot requires fresh candidate-scoped native outbound proof, independently of global HTTPS; final worker storage fence, bounded retries and required-route rollback. Optional routes remain independent.",
+      "implementationScope": "Signed route-profile activation pilot requires fresh candidate-scoped native outbound proof, independently of global HTTPS; final worker storage fence, bounded retries and required-route rollback. Optional routes remain independent. Legacy route checks withdraw path attribution when snapshots change or the engine cannot corroborate the TCP member used by a selector or URLTest group. Android rejects path attribution on incomplete results.",
       "remainingScope": "Full requirement remains open, including complete dependency graph/compiler, overlay account namespaces and all network/energy/operational scenarios. Exact device and CI evidence must be read separately."
     },
     {

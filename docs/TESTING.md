@@ -597,6 +597,18 @@ provider credentials, VPN permission, configuration import or enrollment change.
 The fixture covers the packaged dialer and diagnostics, without opening a TUN
 or qualifying an external provider or XHTTP/TLS deployment.
 
+### Route attribution during a selector change
+
+The native test covers a stable selector, a selector that changes during dial,
+and one that returns to its original member before the report. Android also
+consumes an incomplete report carrying an older path and verifies that it drops
+that path while retaining a completed sibling. Missing attribution leaves the
+check incomplete and cannot qualify a route. The test covers observations at
+probe boundaries. For selector and URLTest groups, the engine also reports the
+member used by the TCP dial. The integration test uses real proxy sockets with
+a stable but stale selector snapshot. An unknown member leaves the report
+without path attribution.
+
 ### Current route failure details
 
 A third packaged test connects to a bound, non-listening loopback port. The JNI

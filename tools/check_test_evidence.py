@@ -168,6 +168,7 @@ if mode=="emulator":
     )} <= set(identities), "Missing local route explanation outcomes"
     assert {
         ("io.syn443.android.RouteSnapshotTest", "terminalOmissionAndDeadlineClearOnlyMissingMeasurements"),
+        ("io.syn443.android.RouteSnapshotTest", "incompleteAttemptDropsPathAttributionAndKeepsCompletedSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestTerminalSampleCannotProveReadinessOrReplaceFreshSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestRunningSampleDoesNotConsumeTheFreshRouteReceipt"),
     } <= set(identities), "Missing route measurement consistency outcomes"
