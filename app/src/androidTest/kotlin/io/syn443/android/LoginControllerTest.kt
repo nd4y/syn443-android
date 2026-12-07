@@ -2303,6 +2303,13 @@ class LoginControllerTest {
         assertEquals("assignment_admission", diagnostic.getString("stage"))
         assertEquals("monotonic_revision", diagnostic.getString("assignmentCheck"))
 
+        val chatId = "a".repeat(32)
+        assertTrue(f.controller.chatStart(chatId, rejected.generation, "self", "{}"))
+        f.idle()
+        assertEquals("done", f.controller.chatResult(chatId, rejected.generation).getString("state"))
+        assertEquals(rejected, f.journal.snapshot())
+        assertEquals(diagnostic.toString(), f.controller.provisioningReadStatus().toString())
+
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         f.server.policyRevision = 4

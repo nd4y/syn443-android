@@ -808,8 +808,10 @@ class LoginController private constructor(private val context:android.app.Applic
                     if (admitted != commandEpoch) false else {
                         val newlyDenied = reason == AuthFailure.ACCESS_DENIED.name && error != reason
                         error = reason
-                        provisioningFailure = provisioningStep?.takeIf { reason.isNotEmpty() }?.let {
-                            ProvisioningDiagnostic.Failure(it.generation, it.revision, it.stage, it.trace?.check)
+                        // Only an observed provisioning attempt can replace its result.
+                        provisioningStep?.let {
+                            provisioningFailure = if (reason.isEmpty()) null else
+                                ProvisioningDiagnostic.Failure(it.generation, it.revision, it.stage, it.trace?.check)
                         }
                         newlyDenied
                     }
