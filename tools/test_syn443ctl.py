@@ -45,6 +45,17 @@ class AdbControlTest(unittest.TestCase):
         self.assertEqual({"schemaVersion":1, "phase":"BROWSER","reason":"","busy":True},
                          closed({"phase":"BROWSER","reason":"ACCESS_DENIED","busy":True,"canReauthenticate":1}, False))
 
+    def test_expired_refresh_reason_remains_visible_in_needs_reauth(self):
+        for local in (False, True):
+            for busy in (False, True):
+                with self.subTest(local=local, busy=busy):
+                    status = {"schemaVersion": 1, "phase": "NEEDS_REAUTH", "reason": "REFRESH_REPLAY_EXPIRED",
+                              "busy": busy, "canReauthenticate": True}
+                    self.assertEqual(status, syn443ctl.login_read_status(status, local))
+                    if busy:
+                        self.assertEqual("", syn443ctl.login_read_status(dict(status, reason="TRANSPORT"), local)["reason"])
+                        self.assertEqual("", syn443ctl.login_read_status(dict(status, phase="REFRESHING"), local)["reason"])
+
     def test_consented_policy_activation_is_negotiated_without_a_legacy_fallback(self):
         operation = "policy-activation-status"
         older = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE)}

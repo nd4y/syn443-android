@@ -167,7 +167,7 @@ LOGIN_PHASES = {
 }
 LOGIN_REASONS = {
     "", "CANCELLED", "TRANSPORT", "INVALID_REPLY", "ACCESS_DENIED", "REAUTHENTICATE", "SESSION_EXPIRED",
-    "CONFLICT", "PENDING", "THROTTLED", "UNAVAILABLE", "STALE", "CORRUPT", "WRONG_THREAD",
+    "REFRESH_REPLAY_EXPIRED", "CONFLICT", "PENDING", "THROTTLED", "UNAVAILABLE", "STALE", "CORRUPT", "WRONG_THREAD",
     "LOGIN_UNAVAILABLE", "LOGIN_STORE_UNAVAILABLE", "unknown",
 }
 
@@ -187,7 +187,9 @@ def login_read_status(data, local_read):
         for key in ("busy", "canReauthenticate"):
             if type(data.get(key)) is bool:
                 result[key] = data[key]
-        if result.get("busy") is True:
+        # An expired retry is current even if the actor has not finished its command.
+        expired_refresh = phase == "NEEDS_REAUTH" and reason == "REFRESH_REPLAY_EXPIRED"
+        if result.get("busy") is True and not expired_refresh:
             result["reason"] = ""
     return result
 
