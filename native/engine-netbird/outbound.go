@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/netbirdio/netbird/client/embed"
@@ -43,13 +42,14 @@ type Outbound struct {
 	views      reportSelections
 	// Local hard limit; tests may shorten it. Not a remotely configurable option.
 	diagnosticSnapshotTimeout time.Duration
-	notifyPending             atomic.Bool
 	mu                        sync.RWMutex
 	client                    peerClient
 	newClient                 func(embed.Options) (peerClient, error)
 	underlay                  *trackedUnderlay
 	closed                    bool
 	ready                     bool
+	directNetworkChanged      bool
+	directNotifierRunning     bool
 	startDone                 chan struct{}
 	startCancel               context.CancelFunc
 	releaseIdentity           func()
@@ -307,14 +307,35 @@ func (o *Outbound) InterfaceUpdated() {
 	if u != nil {
 		u.Reset()
 	}
-	if o.options.ConnectionMode == "direct" {
-		if client, err := o.getClient(); err == nil {
-			if p, ok := client.(observablePeer); ok {
-				if o.notifyPending.CompareAndSwap(false, true) {
-					go func() { defer o.notifyPending.Store(false); p.NotifyNetworkChange() }()
-				}
-			}
+	if o.options.ConnectionMode != "direct" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	peer, ok := o.client.(observablePeer)
+	if o.closed || !o.ready || !ok {
+		return
+	}
+	// Keep one pending notification for changes that arrive during the SDK call.
+	o.directNetworkChanged = true
+	if !o.directNotifierRunning {
+		o.directNotifierRunning = true
+		go o.notifyDirectNetworkChanges(peer)
+	}
+}
+
+func (o *Outbound) notifyDirectNetworkChanges(peer observablePeer) {
+	for {
+		o.mu.Lock()
+		if o.closed || !o.directNetworkChanged {
+			o.directNetworkChanged = false
+			o.directNotifierRunning = false
+			o.mu.Unlock()
+			return
 		}
+		o.directNetworkChanged = false
+		o.mu.Unlock()
+		peer.NotifyNetworkChange()
 	}
 }
 
