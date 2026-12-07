@@ -20,6 +20,11 @@ SOURCE = 'c445587f959f34b34747080a402ed9b745595ca0'
 POSTGRES = 'postgres@sha256:afc7e2d441324c0388fa80c3d24f733b4194a4eb7f47dd8ee2b08eb1a24a647c'
 DRIVER = 'io.syn443.android.test/io.syn443.android.EnrollmentDriver'
 DOCKER = ('docker', '--host', 'unix:///var/run/docker.sock')
+TEST_BINARY = 'syn443-control-editor.test'
+HOST_TESTS = (
+    REPO / 'tools/ac26-client-host/ac26_canonical_activation_test.go',
+    REPO / 'tools/ac27-client-host/ac27_android_conflict_test.go',
+)
 
 
 def hosted_temp():
@@ -36,7 +41,7 @@ def command(*args, timeout=10, **options):
 
 
 def prepare(runner):
-    target = runner / 'syn443-ac27-conflict.test'
+    target = runner / TEST_BINARY
     if target.exists() or target.is_symlink():
         raise RuntimeError('AC27 test destination already exists')
     with tempfile.TemporaryDirectory(prefix='syn443-ac27-source-', dir=runner) as source:
@@ -47,10 +52,10 @@ def prepare(runner):
         command('git', 'checkout', '--quiet', '--detach', 'FETCH_HEAD', cwd=source, env=env, timeout=30)
         if command('git', 'rev-parse', 'HEAD', cwd=source, env=env).decode().strip() != SOURCE:
             raise RuntimeError('AC27 server pin mismatch')
-        fixture = REPO / 'tools/ac27-client-host/ac27_android_conflict_test.go'
-        destination = Path(source) / 'internal/deviceprovisioning/ac27_android_conflict_test.go'
-        with fixture.open('rb') as body, destination.open('xb') as output:
-            shutil.copyfileobj(body, output)
+        for fixture in HOST_TESTS:
+            destination = Path(source) / 'internal/deviceprovisioning' / fixture.name
+            with fixture.open('rb') as body, destination.open('xb') as output:
+                shutil.copyfileobj(body, output)
         subprocess.run(['go', 'test', '-tags', 'postgres', '-c', '-mod=readonly', '-o', str(target), './internal/deviceprovisioning'],
                        cwd=source, env=env, check=True, timeout=300)
 
@@ -82,7 +87,7 @@ def adb(*args, timeout=10):
 def run_client(runner, dsn, password):
     with tempfile.TemporaryDirectory(prefix='syn443-ac27-host-', dir=runner) as owned:
         path = Path(owned) / 'ready.json'
-        binary = runner / 'syn443-ac27-conflict.test'
+        binary = runner / TEST_BINARY
         with subprocess.Popen([str(binary), '-test.run=^TestAndroidAC27ConflictWire$', '-test.timeout=120s', '-test.v'],
                               env=dict(os.environ, SYN443_AC27_READY=str(path), SYN443_TEST_DATABASE=dsn, PGPASSWORD=password),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as host:
@@ -119,12 +124,15 @@ def run_client(runner, dsn, password):
                     host.wait(timeout=10)
 
 
-def run(runner):
+def require_disposable_api35():
     if (os.environ.get('SYN443_CI_AVD') != 'syn443-ci' or
             adb('emu', 'avd', 'name').splitlines() != [b'syn443-ci', b'OK'] or
             adb('shell', 'getprop', 'ro.hardware').strip() not in (b'ranchu', b'goldfish') or
             adb('shell', 'getprop', 'ro.build.version.sdk').strip() != b'35'):
         raise RuntimeError('AC27 requires the disposable API 35 emulator')
+
+
+def with_disposable_postgres(action):
     password = secrets.token_hex(32)
     container = command(*DOCKER, 'run', '--detach', '--rm', '--cpus=1', '--memory=1g', '--shm-size=32m',
                         '--publish', '127.0.0.1::5432', '--env', 'POSTGRES_PASSWORD', POSTGRES,
@@ -145,9 +153,14 @@ def run(runner):
             if time.monotonic() >= deadline:
                 raise RuntimeError('AC27 PostgreSQL fixture did not become ready')
             time.sleep(0.2)
-        run_client(runner, f'postgres://postgres@{address}/postgres?sslmode=disable', password)
+        action(f'postgres://postgres@{address}/postgres?sslmode=disable', password)
     finally:
         command(*DOCKER, 'rm', '-f', container)
+
+
+def run(runner):
+    require_disposable_api35()
+    with_disposable_postgres(lambda dsn, password: run_client(runner, dsn, password))
 
 
 def stop(_signal, _frame):
