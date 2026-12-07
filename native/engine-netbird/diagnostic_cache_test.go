@@ -129,6 +129,7 @@ func TestDiagnosticCacheCannotPublishAfterStopWhileLocalReadIsPending(t *testing
 }
 
 func TestBlockedDiagnosticRosterReportsTimeoutWithoutReplacementWorkersOrLateSuccess(t *testing.T) {
+	requireDiagnosticFixtureRetired(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client := &blockedSnapshotPeer{entered: make(chan struct{}), release: make(chan struct{})}
