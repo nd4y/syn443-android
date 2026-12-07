@@ -117,6 +117,7 @@ class SupportReconnectDialogTest {
         compose.runOnIdle { shown.value = second }
         compose.onNodeWithTag("support-reconnect-dialog").assertIsDisplayed()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         assertEquals(1, responses.size)
         assertNull(second.choose(SupportReconnectDisposition.ACKNOWLEDGED))
