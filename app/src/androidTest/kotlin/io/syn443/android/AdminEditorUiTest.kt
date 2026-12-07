@@ -3,6 +3,7 @@ package io.syn443.android
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -154,8 +155,19 @@ class AdminEditorUiTest {
         compose.onNodeWithTag("editor-error-split").assertIsDisplayed().performClick()
         scroll("editor-page-input"); input(left)
         compose.onNodeWithTag("editor-page-error").assertDoesNotExist()
-        scroll("editor-page-next"); compose.onNodeWithTag("editor-page-next").performClick()
-        scroll("editor-page-input"); input(right)
+        scroll("editor-page-next")
+        val pageNumber = compose.onNodeWithTag("editor-page-number")
+        pageNumber.assertTextEquals("1 / 3")
+        // Exercise the button action without depending on the text field's IME or touch geometry.
+        compose.onNodeWithTag("editor-page-next")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        pageNumber.assertTextEquals("2 / 3")
+        scroll("editor-page-input")
+        compose.onNodeWithTag("editor-page-input").assertIsDisplayed()
+        input(right)
         scroll("editor-publish"); compose.onNodeWithTag("editor-publish").assertIsEnabled()
         compose.runOnIdle { assertEquals(0,edits); assertTrue(saved.isEmpty()) }
         scroll("editor-page-input")
