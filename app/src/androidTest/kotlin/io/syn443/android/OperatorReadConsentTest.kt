@@ -38,6 +38,8 @@ class OperatorReadConsentTest {
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
             assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
+            assertTrue(shell("policy-activation-status").contains("local_consent_required"))
+            assertTrue(shell("provisioning-status").contains("local_consent_required"))
             assertTrue(shell("operator-read-access", privateUri, "grant").contains("ok=false"))
             assertTrue(shell("logs").contains("local_consent_required"))
             assertTrue(shell("overlay-status", argument = "netbird").contains("local_consent_required"))
@@ -52,6 +54,16 @@ class OperatorReadConsentTest {
             assertTrue(shell("overlay-status", argument = "tailscale").contains("not_implemented"))
             assertTrue(shell("overlay-status", argument = "invalid").contains("ok=false"))
             assertTrue(shell("capabilities").contains("routes-status"))
+            assertTrue(shell("capabilities").contains("policy-activation-status"))
+            val activation=shell("policy-activation-status")
+            assertTrue(activation.contains("ok=true") && activation.contains("\"availability\""))
+            assertFalse(listOf("deviceId","thumbprint","contentHash","configRevision").any {activation.contains(it)})
+            assertTrue(shell("policy-activation-status",argument="unexpected").contains("ok=false"))
+            assertTrue(shell("policy-activation-status",privateUri).contains("ok=false"))
+            assertTrue(shell("capabilities").contains("provisioning-status"))
+            assertTrue(shell("provisioning-status").contains("ok=true"))
+            assertTrue(shell("provisioning-status", argument = "unexpected").contains("ok=false"))
+            assertTrue(shell("provisioning-status", privateUri).contains("ok=false"))
             assertTrue(shell("routes-status").contains("\"routes\""))
             assertTrue(shell("routes-status", argument = "unexpected").contains("ok=false"))
             assertTrue(shell("capabilities").contains("routes-cooldown-status"))
@@ -68,11 +80,15 @@ class OperatorReadConsentTest {
             assertTrue(shell("status", argument = "unexpected").contains("ok=false"))
             val own = app.contentResolver.call(readUri.toUri(), "status", null, null)
             assertEquals("unauthorized", own!!.getString("error"))
+            assertEquals("unauthorized",app.contentResolver.call(readUri.toUri(),"policy-activation-status",null,null)!!.getString("error"))
+            assertEquals("unauthorized",app.contentResolver.call(readUri.toUri(),"provisioning-status",null,null)!!.getString("error"))
             revoke.performScrollTo().performClick()
             ui.waitUntil(10000) { ui.onAllNodesWithText("Разрешить на 15 минут").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
             assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
+            assertTrue(shell("policy-activation-status").contains("local_consent_required"))
+            assertTrue(shell("provisioning-status").contains("local_consent_required"))
         } finally { local("revoke") }
     }
 
@@ -132,6 +148,14 @@ class OperatorReadConsentTest {
         assertFalse(archive.contains("ingressDependency") || archive.contains("ingress_tcp_refused"))
     }
 
+    @Test fun activationObservationNeverEntersOrdinaryStatusOrArchivedDiagnostics() {
+        val input=JSONObject().put("phase","Online").put("policyActivation",JSONObject()
+            .put("phase","applying").put("activationState","applying_expired").put("timeoutMs",30_000).put("remainingMs",0))
+        assertFalse(DiagnosticProjection.operatorStatus(input).toString().contains("activationState"))
+        val archive=DiagnosticProjection.project(input,null,null,null,"1.0.0",1,35)
+            .mapNotNull {it.bytes?.toString(Charsets.UTF_8)}.joinToString("\n")
+        assertFalse(archive.contains("applying_expired") || archive.contains("activationState") || archive.contains("policyActivation"))
+    }
     @Test fun monotonicReadWindowEndsAtItsDeadlineAndRejectsAnImpossibleClock() {
         val length = OperatorReadGrant.durationMs
         assertEquals(length, OperatorReadGrant.remaining(100, 100 + length))

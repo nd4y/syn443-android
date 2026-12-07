@@ -184,7 +184,8 @@ def press(label):
 
 def denied(client):
     for method, arg in (("status", None), ("overlay-status", "netbird"), ("routes-status", None),
-                        ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None)):
+                        ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None),
+                        ("policy-activation-status", None), ("provisioning-status", None)):
         try:
             client.call(method, arg)
         except ControlError as err:
@@ -274,7 +275,8 @@ def run():
             capabilities = client.call("capabilities")
             assert capabilities["operations"] == ["capabilities", "status", "logs"]
             assert capabilities["optionalOperations"] == ["overlay-status", "routes-status", "auth-status",
-                                                           "config-render", "routes-cooldown-status"]
+                                                           "config-render", "routes-cooldown-status",
+                                                           "policy-activation-status", "provisioning-status"]
             netbird = client.call("overlay-status", "netbird")
             assert set(netbird) == {"schemaVersion", "provider", "implementation", "configured", "control", "controlTransport"}
             assert netbird["control"] == netbird["controlTransport"] == "unknown"
@@ -289,9 +291,15 @@ def run():
             assert login["phase"] in {"SIGNED_OUT", "unknown"} and login["schemaVersion"] == 1
             assert json.loads(subprocess.check_output(login_command, timeout=20))["result"] == login
             config_command = command[:command.index("overlay-status")] + ["config-render"]
-            empty_render = {"schemaVersion": 1, "availability": "unavailable"}
-            assert client.call("config-render") == empty_render
-            assert json.loads(subprocess.check_output(config_command, timeout=20))["result"] == empty_render
+            unavailable = {"schemaVersion": 1, "availability": "unavailable"}
+            assert client.call("config-render") == unavailable
+            assert json.loads(subprocess.check_output(config_command, timeout=20))["result"] == unavailable
+            activation_command = command[:command.index("overlay-status")] + ["policy-activation-status"]
+            assert client.call("policy-activation-status") == unavailable
+            assert json.loads(subprocess.check_output(activation_command, timeout=20))["result"] == unavailable
+            provisioning_command = command[:command.index("overlay-status")] + ["provisioning-status"]
+            assert client.call("provisioning-status") == unavailable
+            assert json.loads(subprocess.check_output(provisioning_command, timeout=20))["result"] == unavailable
             route_health = client.call("routes-status")
             assert json.loads(subprocess.check_output(route_command, timeout=20))["result"] == route_health
             assert all(row["state"] == "off" for row in route_health["routes"])
@@ -323,6 +331,7 @@ def run():
     print("releaseAdbLoginStatusUsesConsentAndReturnsOnlyCurrentPublicFields: passed", flush=True)
     print("releaseAdbConsentDeniesForeignUidOnBothProviders: passed", flush=True)
     print("releaseConfigRenderRequiresConsentAndReportsUnavailableWithoutEngine: passed", flush=True)
+    print("releasePolicyActivationRequiresConsentAndReportsUnavailableWithoutOwner: passed", flush=True)
 
 
 if __name__ == "__main__":

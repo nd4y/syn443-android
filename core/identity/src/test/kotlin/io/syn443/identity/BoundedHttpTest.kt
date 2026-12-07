@@ -215,6 +215,86 @@ class BoundedHttpTest {
         assertRefreshDispatchFailureBeforeWire(AuthException(AuthFailure.SESSION_EXPIRED))
     }
 
+    @Test fun freshRefreshAbortWinsBeforeClaimAndLateTlsWorkerWritesNoHeaders() {
+        assertRefreshWriteRace(abortWins=true)
+    }
+    @Test fun firstHeaderClaimWinsAndRetainsUnknownEvenWhenTlsReplyIsLost() {
+        assertRefreshWriteRace(abortWins=false)
+    }
+    private fun assertRefreshWriteRace(abortWins:Boolean) {
+        val loopback=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
+        val server=serverContext.serverSocketFactory.createServerSocket(0,1,loopback) as SSLServerSocket
+        val worker=Executors.newFixedThreadPool(2)
+        val gate=RefreshWriteGate();val entered=CountDownLatch(1);val release=CountDownLatch(1)
+        try {
+            val received=worker.submit<Int> {
+                server.accept().use {socket->
+                    socket.soTimeout=4_000
+                    try {socket.inputStream.read()}
+                    catch(_:java.io.EOFException) {-1}
+                    catch(_:SSLException) {-1}
+                }
+            }
+            BoundedHttp().use {http->
+                val scope=BoundedHttp.Scope(null) {
+                    if(!abortWins)gate.claimBeforeHeaderWrite()
+                    entered.countDown();check(release.await(3,TimeUnit.SECONDS))
+                    if(abortWins)gate.claimBeforeHeaderWrite()
+                }
+                val request=worker.submit<DeliveryFailure?> {
+                    try {
+                        http.exchange("POST","https://localhost:${server.localPort}/v1/device/session/refresh",
+                            body=byteArrayOf(42),scope=scope,factory=trusted,timeoutMs=5_000,
+                            connect={raw,_,remaining->raw.connect(java.net.InetSocketAddress(loopback,server.localPort),remaining)})
+                        null
+                    } catch(error:DeliveryException) {error.reason}
+                }
+                assertTrue(entered.await(3,TimeUnit.SECONDS))
+                assertEquals(abortWins,gate.abortBeforeHeaderWrite())
+                release.countDown()
+                val failure=request.get(6,TimeUnit.SECONDS)
+                if(abortWins) {
+                    assertEquals(DeliveryFailure.CANCELLED,failure)
+                    assertEquals(-1,received.get(5,TimeUnit.SECONDS).toInt())
+                } else {
+                    assertNotNull(failure)
+                    assertEquals('P'.code,received.get(5,TimeUnit.SECONDS).toInt())
+                    assertFalse(gate.abortBeforeHeaderWrite())
+                }
+            }
+        } finally {release.countDown();server.close();worker.shutdownNow()}
+    }
+    @Test fun headersAlreadyClaimedCannotBeAbandonedWhenBodyAdmissionThenFails() {
+        val loopback=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
+        val server=serverContext.serverSocketFactory.createServerSocket(0,1,loopback) as SSLServerSocket
+        val worker=Executors.newSingleThreadExecutor();val gate=RefreshWriteGate();val checks=AtomicInteger()
+        try {
+            val received=worker.submit<Int> {
+                server.accept().use {socket->
+                    socket.soTimeout=4_000
+                    val input=socket.inputStream.buffered();val headers=StringBuilder()
+                    while(!headers.endsWith("\r\n\r\n")) {
+                        val next=input.read();check(next>=0 && headers.length<8192);headers.append(next.toChar())
+                    }
+                    assertTrue(headers.startsWith("POST /v1/device/session/refresh HTTP/1.1\r\n"))
+                    try {input.read()} catch(_:java.io.EOFException) {-1} catch(_:SSLException) {-1}
+                }
+            }
+            BoundedHttp().use {http->
+                val scope=BoundedHttp.Scope({
+                    if(checks.incrementAndGet()==2)throw AuthException(AuthFailure.SESSION_EXPIRED)
+                },gate::claimBeforeHeaderWrite)
+                assertEquals(AuthFailure.SESSION_EXPIRED,assertThrows(AuthException::class.java) {
+                    http.exchange("POST","https://localhost:${server.localPort}/v1/device/session/refresh",
+                        body=byteArrayOf(42),scope=scope,factory=trusted,timeoutMs=5_000,
+                        connect={raw,_,remaining->raw.connect(java.net.InetSocketAddress(loopback,server.localPort),remaining)})
+                }.reason)
+            }
+            assertEquals(2,checks.get());assertFalse(gate.abortBeforeHeaderWrite())
+            assertEquals(-1,received.get(5,TimeUnit.SECONDS).toInt())
+        } finally {server.close();worker.shutdownNow()}
+    }
+
     @Test fun dispatchScopeRechecksCancellationAfterTheAdmissionCallback() {
         lateinit var scope:BoundedHttp.Scope
         var checks=0

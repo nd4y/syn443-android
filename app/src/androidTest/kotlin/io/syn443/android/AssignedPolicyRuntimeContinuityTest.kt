@@ -210,6 +210,40 @@ internal class AssignedPolicyContinuityFixture(val raw: String, initialConfirmat
 }
 
 class AssignedPolicyRuntimeContinuityTest {
+    @Test fun localActivationObservationDistinguishesExpiredApplyingWithoutChangingCandidateValidation() {
+        AssignedPolicyContinuityFixture(ManagedAdaptiveRoutesFairnessTest().config(choices=1)).use {f->
+            f.stage(2000) {it.copy(activation=it.activation.copy(timeoutSeconds=31))}
+            val prepared=checkNotNull(f.runtime.localActivationObservation(f.login,f.boot,f.elapsed))
+            assertEquals(ActivationObservation.State.PREPARED,prepared.state)
+            assertEquals(31_000L,prepared.timeoutMs);assertNull(prepared.remainingMs)
+            f.beginActivation()
+            val state=f.state;val login=f.login
+            f.elapsed=state.applyDeadlineElapsed-1
+            assertEquals(1L,checkNotNull(f.runtime.localActivationObservation(login,f.boot,f.elapsed)).remainingMs)
+            f.elapsed=state.applyDeadlineElapsed
+            assertTrue(f.runtime.status(login).getBoolean("candidateValidated"))
+            assertFalse(f.runtime.status(login).getBoolean("runtimeAuthorized"))
+            val expired=checkNotNull(f.runtime.localActivationObservation(login,f.boot,f.elapsed))
+            assertEquals(ActivationObservation.State.EXPIRED,expired.state)
+            assertEquals(0L,expired.remainingMs)
+            assertEquals(state,f.state);assertEquals(login,f.login)
+            assertTrue(f.runtime.status(login).getBoolean("candidateValidated"))
+            assertFalse(f.runtime.status(login).has("activationState"))
+        }
+    }
+    @Test fun localActivationObservationRejectsStaleOwnerAndNeverMakesAnotherBootCurrent() {
+        AssignedPolicyContinuityFixture(ManagedAdaptiveRoutesFairnessTest().config(choices=1)).use {f->
+            f.stage(2000) {it.copy(activation=it.activation.copy(timeoutSeconds=31))}
+            f.beginActivation()
+            assertNull(f.runtime.localActivationObservation(f.login.copy(revision=f.login.revision+1),f.boot,f.elapsed))
+            val other=checkNotNull(f.runtime.localActivationObservation(f.login,f.boot+1,f.elapsed))
+            assertEquals(ActivationObservation.State.OTHER_BOOT,other.state);assertNull(other.remainingMs)
+            val reversed=checkNotNull(f.runtime.localActivationObservation(f.login,f.boot,1999))
+            assertEquals(ActivationObservation.State.UNKNOWN,reversed.state);assertNull(reversed.timeoutMs)
+            f.runtime.clear()
+            assertNull(f.runtime.localActivationObservation(f.login,f.boot,f.elapsed))
+        }
+    }
     private fun config(choices: Int=3)=ManagedAdaptiveRoutesFairnessTest().config(choices=choices)
     private fun replacement(b: AdaptivePolicyBinding, revision: Long=b.revision, authority: String=b.semanticAuthority,
         deadline: Long=b.leaseDeadlineElapsed, boot: Int=b.boot)=

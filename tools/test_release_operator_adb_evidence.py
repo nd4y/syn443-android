@@ -172,7 +172,11 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
                    return_value=reply(b"Result: Bundle[{ok=false, error=local_consent_required}]\n")) as run:
             with redirect_stdout(output):
                 denied(client)
-        self.assertEqual(run.call_count, 6)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([command[command.index("--method") + 1] for command in commands], [
+            "status", "overlay-status", "routes-status", "auth-status", "config-render", "routes-cooldown-status",
+            "policy-activation-status", "provisioning-status",
+        ])
         self.assertTrue(all(call.args[0][3:6] == ["shell", "content", "call"] for call in run.call_args_list))
         self.assertEqual(output.getvalue(), "")
 
@@ -187,7 +191,7 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
             ("shell", "wm", "dismiss-keyguard"),
             ("shell", "am", "start", "-W", "-n", "io.syn443.android/.MainActivity"),
         ])
-        self.assertEqual(content.call_count, 6)
+        self.assertEqual(content.call_count, 8)
         with patch("run_release_operator_consent.adb", side_effect=[b"", b"", b"Status: timeout\n"]), \
                 patch("run_release_operator_consent.subprocess.run") as content:
             with self.assertRaises(AssertionError):

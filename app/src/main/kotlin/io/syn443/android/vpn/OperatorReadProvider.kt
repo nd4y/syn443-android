@@ -66,6 +66,7 @@ class OperatorReadProvider : ContentProvider() {
         if (Binder.getCallingUid() != 2000) return rejected("unauthorized")
         val validMethod = when (method) {
             "capabilities", "status", "logs", "routes-status", "routes-cooldown-status", "auth-status", "config-render" -> arg == null
+            PolicyActivationDiagnostic.OPERATION, ProvisioningDiagnostic.OPERATION -> arg == null
             "overlay-status" -> OverlayProviderHealth.supports(arg)
             else -> false
         }
@@ -80,8 +81,11 @@ class OperatorReadProvider : ContentProvider() {
                     "capabilities" -> JSONObject().put("schemaVersion", 1).put("operations",
                         JSONArray(listOf("capabilities", "status", "logs")))
                         .put("optionalOperations", JSONArray(listOf("overlay-status", "routes-status", "auth-status",
-                            "config-render", "routes-cooldown-status")))
+                            "config-render", "routes-cooldown-status", PolicyActivationDiagnostic.OPERATION,
+                            ProvisioningDiagnostic.OPERATION)))
                     "auth-status" -> LoginController.operatorLoginStatus()
+                    PolicyActivationDiagnostic.OPERATION -> LoginController.operatorPolicyActivationStatus()
+                    ProvisioningDiagnostic.OPERATION -> LoginController.operatorProvisioningStatus()
                     "config-render" -> {
                         operatorConfigRender(
                             { SupportBundleSources.readState(File(app.noBackupFilesDir, "vpn-intent.json")) },

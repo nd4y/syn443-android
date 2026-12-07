@@ -116,11 +116,13 @@ if mode in DIAGNOSTIC_WINDOW_REQUIRED:
 if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
-    assert {("io.syn443.recovery.CellularRecoveryProbeTest", name) for name in {
+    assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
         "oneEarlyConfirmationIsBoundToTheCurrentGenerationAndPath",
         "repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds",
         "aReplacedOrAlreadyConfirmedPathCannotDispatchItsPendingProbe",
-    }} <= set(identities), "Required cellular confirmation retry cases missing"
+        "wifiAndCellularKeepSeparateThirtySecondBudgets",
+        "samePhysicalPathCarriesOnlyAnUnusedAllowanceToANewEpoch",
+    }} <= set(identities), "Required handover confirmation retry cases missing"
     assert {("io.syn443.recovery.RequiredHealthBackoffTest", name) for name in {
         "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
         "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
@@ -915,6 +917,7 @@ ADMIN_LAYER_EDITOR_REQUIRED = {
     'identity': [
         ('io.syn443.identity.AdminDiscoveryTest', 'typedOperationCancellationPreservesClockButNeverGrantsOrSkipsFreshDiscoveryAdmission'),
         ('io.syn443.identity.AdminLayerControlTest', 'existingActionsBuildOwnedStableBytesWithoutCredentialsAndKeepLostAckIdentity'),
+        ('io.syn443.identity.AdminLayerControlTest', 'publicationCommentUsesTheOptionalClosedFieldAndExactUnicodeByteLimit'),
         ('io.syn443.identity.AdminLayerControlTest', 'inventoryHistoryAndDraftsRetainGoShapedProvenanceAndExactRawParents'),
         ('io.syn443.identity.AdminLayerControlTest', 'oneDeviceOverrideKeepsRawEscapesFractionExponentsParentsAndPermissionsUntouched'),
         ('io.syn443.identity.AdminLayerControlTest', 'deviceHelpersDistinguishDeletionInheritanceAndExplicitBoundNewLocalLayer'),
@@ -972,11 +975,13 @@ ADMIN_LAYER_EDITOR_REQUIRED = {
         ('io.syn443.android.AdminEditorStoreTest', 'missingAesOrNamespaceOrOrphanNeverCreatesAFreshEditorAndKnownBackupOnlyRecoversCommit'),
         ('io.syn443.android.AdminEditorStoreTest', 'namespaceBindingThreadGuardsAndTestFactoryCannotExposeOrResetAnotherEditor'),
         ('io.syn443.android.AdminEditorWireTest', 'closedModelRoundTripRetainsEveryFieldLocalRevisionEscapesAndOwnedCollections'),
+        ('io.syn443.android.AdminEditorWireTest', 'onlyASupportedLiveReviewAddsTheOptionalCapabilityField'),
         ('io.syn443.android.AdminEditorWireTest', 'exactUtf8TransportLimitAndAllCollectionBoundariesRoundTripWithoutTruncation'),
         ('io.syn443.android.AdminEditorWireTest', 'duplicateUnknownNullCoercedAndNestedFieldsNeverProduceAStateSnapshot'),
         ('io.syn443.android.AdminEditorWireTest', 'malformedUtf8SurrogatesEscapesAndWideOrRepeatedCollectionsFailFinitely'),
         ('io.syn443.android.AdminEditorWireTest', 'mainAndBinderCannotSerializeOrParseEvenMalformedOrOversizedInput'),
         ('io.syn443.android.AdminEditorUiTest', 'smallEditorSeparatesLocalSaveServerDraftAndPreviewAndShowsParentProvenance'),
+        ('io.syn443.android.AdminEditorUiTest', 'anOptionalCommentIsExplicitlyConfirmedAndRetainedWhenSupportIsUnavailable'),
         ('io.syn443.android.AdminEditorUiTest', 'offlineDraftNeedsExplicitSavedRecheckAndOffersNoServerMutation'),
         ('io.syn443.android.AdminEditorUiTest', 'sixtyFourPagesExposeFullRangeWithoutTruncatingOrJoiningProposalOnMain'),
         ('io.syn443.android.AdminEditorUiTest', 'splittingFullPagePreservesUnicodeAndReviewUntilContentChanges'),
@@ -990,6 +995,7 @@ ADMIN_LAYER_EDITOR_REQUIRED = {
         ('io.syn443.android.AdminEditorUiTest', 'unassignedAndLimitedModesOfferFullPanelWithoutFirstConfigurationOrVpnClaims'),
         ('io.syn443.android.AdminEditorUiTest', 'presentationModelOwnsBoundedPagesAndRejectsInvalidUtf16BeforeRendering'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'actualEncryptedEditorCompletesExplicitSavePreviewPublishWithFourRevisionDomainsSeparate'),
+        ('io.syn443.android.AdminEditorCoordinatorTest', 'commentedPublishRequiresCurrentCapabilityAndRestoredRetrySkipsDiscovery'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'freshQueuedJobsNeedExplicitPollAndOriginalReviewBindingBeforePublication'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'processRecreationRecoversPendingWithoutSendingAndRestoredReadyRequiresNewPreview'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'uncertainDraftSaveReplaysExactBodyIdAndNeverInventsAJobOrSavedCas'),
@@ -1063,6 +1069,7 @@ if mode in ADMIN_LAYER_COMPARISON_REQUIRED:
 ADMIN_OPERATION_RECONCILE_REQUIRED = {
     'identity': [
         ('io.syn443.identity.AdminOperationReconcileTest', 'explicitMutationVersionTwoKeepsEveryDefaultVersionOneByteAndReadBuilderUnchanged'),
+        ('io.syn443.identity.AdminOperationReconcileTest', 'commentedPublicationRestoresAndReconcilesOnlyTheExactOriginalBytes'),
         ('io.syn443.identity.AdminOperationReconcileTest', 'versionTwoRestoreAndWrapperPreserveExactBodyContextIdAndReplayOnlyOwnership'),
         ('io.syn443.identity.AdminOperationReconcileTest', 'reconciliationOnlyAcceptsClosedGoStyleOrderingWithoutRelaxingDurableRestoreOrRawHashes'),
         ('io.syn443.identity.AdminOperationReconcileTest', 'versionTwoNeverPromotesReadActionsPollsOrChangedPersistedVersionOneBodies'),
@@ -1091,6 +1098,7 @@ ADMIN_OPERATION_RECONCILE_REQUIRED = {
         ('io.syn443.identity.AdminOperationHttpTest', 'reconcileTlsRejectsOversizeOriginAndAmbiguousFramingWithoutFallbackDispatch'),
         ('io.syn443.identity.AdminOperationHttpTest', 'cancelledOrInvalidatedTlsReadsRetainActualWorkerOwnershipUntilExit'),
         ('io.syn443.identity.AdminOperationVersionTest', 'protocolVersionReadUsesOnlyCurrentSignedControlOriginAndVerifiableOneShotProof'),
+        ('io.syn443.identity.AdminOperationVersionTest', 'publicationCommentCapabilityRequiresAnExplicitAndAuthenticatedPositiveReply'),
         ('io.syn443.identity.AdminOperationVersionTest', 'closedVersionReplyRejectsNumbersShapeUtf8AndHeadersWithoutPublishingRejectedClock'),
         ('io.syn443.identity.AdminOperationVersionTest', 'onlyExplicitOldUnsupportedRoutesReturnOneWithoutAuthorityOrClockPromotion'),
         ('io.syn443.identity.AdminOperationVersionTest', 'deniedMfaQuotaTransientMalformedAndNonceRepliesNeverFallbackOrRetry'),

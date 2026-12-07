@@ -24,6 +24,24 @@ import kotlinx.serialization.ExperimentalSerializationApi
 
 /** Disk/CAS and native-owner retirement are supplied by the controller. No unsigned fallback. */
 object Assignments {
+    enum class AdmissionCheck {
+        BINDING, CLOCK_CONTINUITY, SIGNED_ENVELOPE, NOT_BEFORE, CAPABILITIES, OPERATION,
+        REVOCATION_FLOOR, ACTIVATION_OWNERSHIP, HISTORICAL_LEASE, MONOTONIC_REVISION, QUARANTINED_SNAPSHOT
+    }
+
+    /** Holds only the last fixed check, never policy or exception data. Owned by the caller's worker. */
+    class AdmissionTrace {
+        internal var step: AdmissionCheck? = null
+        internal var staging: Policy.StageTrace? = null
+
+        val check: AdmissionCheck? get() = when (staging?.check) {
+            Policy.StageCheck.ACTIVATION_OWNERSHIP -> AdmissionCheck.ACTIVATION_OWNERSHIP
+            Policy.StageCheck.MONOTONIC_REVISION -> AdmissionCheck.MONOTONIC_REVISION
+            Policy.StageCheck.QUARANTINED_SNAPSHOT -> AdmissionCheck.QUARANTINED_SNAPSHOT
+            null -> step
+        }
+    }
+
     private fun identity(login:LoginIntent,payload:LoginPayload):AssignmentIdentity {
         payload.requireBound(login);require(payload.session!=null)
         require(login.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING))
@@ -32,26 +50,35 @@ object Assignments {
     private fun bound(state:AssignmentState,login:LoginIntent,payload:LoginPayload) {
         require(state.identity==identity(login,payload) && state.time!=null)
     }
-    private fun verify(raw:String,login:LoginIntent,payload:LoginPayload,time:TrustedTime,boot:Int,elapsed:Long):Verified {
+    private fun verify(raw:String,login:LoginIntent,payload:LoginPayload,time:TrustedTime,boot:Int,elapsed:Long,
+                       trace: AdmissionTrace? = null):Verified {
+        trace?.step = AdmissionCheck.CLOCK_CONTINUITY
         val window=time.window(boot,elapsed)
+        trace?.step = AdmissionCheck.SIGNED_ENVELOPE
         return Policy.verifyBound(raw,payload.bootstrap.roots,login.deviceId,login.thumbprint,window.upperMs).also {
+            trace?.step = AdmissionCheck.NOT_BEFORE
             require(it.payload.notBeforeMs<=window.lowerMs)
             // Enrollment currently advertises these implemented capabilities. Extra native
             // modules must acquire a managed credential namespace before being advertised.
+            trace?.step = AdmissionCheck.CAPABILITIES
             val detector=CapabilityNegotiation.CELLULAR_DETECTION
             require(IdentityOperation.supportedCapabilities.containsAll(it.payload.requiredCapabilities.filterNot {name->name==detector}))
             if(detector in it.payload.requiredCapabilities)
                 require(CapabilityNegotiation.hasDetectorAvailability(payload.advertisedCapabilities))
             if (Policy.ROUTE_XHTTP_XMUX in it.payload.requiredCapabilities)
                 require(Policy.ROUTE_XHTTP_XMUX in payload.advertisedCapabilities.orEmpty())
+            trace?.step = AdmissionCheck.OPERATION
             require(it.payload.operation=="configure")
         }
     }
     /** Persist this journal first; then record its receipt in the login intent. */
     fun receive(state:AssignmentState,login:LoginIntent,payload:LoginPayload,reply:PolicyReply,
-                boot:Int,elapsed:Long):AssignmentState {
+                boot:Int,elapsed:Long,trace: AdmissionTrace? = null):AssignmentState {
+        trace?.staging = null
+        trace?.step = AdmissionCheck.BINDING
         val expected=identity(login,payload)
         if(state.identity==null)require(state==AssignmentState()) else bound(state,login,payload)
+        trace?.step = AdmissionCheck.CLOCK_CONTINUITY
         val window=reply.time.window(boot,elapsed)
         val freshRegistration=login.phase==LoginPhase.PROVISIONING && login.reauthRevision>0
         state.time?.let {
@@ -67,18 +94,22 @@ object Assignments {
                 }
             } else if(freshRegistration)require(window.upperMs>=it.lowerMs)
         }
-        val verified=verify(reply.envelope,login,payload,reply.time,boot,elapsed)
+        val verified=verify(reply.envelope,login,payload,reply.time,boot,elapsed,trace)
         val j=state.journal
+        trace?.step = AdmissionCheck.REVOCATION_FLOOR
         require(verified.payload.revision>=j.floor && verified.payload.securityEpoch>=j.epoch)
         if(reply.envelope==j.desired || reply.envelope==j.active || reply.envelope==j.candidate)
             return state.copy(time=reply.time)
+        trace?.step = AdmissionCheck.ACTIVATION_OWNERSHIP
         require(j.phase!="applying") // Finish/retire an activation before admitting another candidate.
+        trace?.step = AdmissionCheck.HISTORICAL_LEASE
         if(leaseRenewal(state,login,payload,verified))return state.copy(time=reply.time,activationReport=null,journal=j.copy(
             desired=reply.envelope,active=reply.envelope,
             lastGood=if(j.lastGood==j.active)reply.envelope else j.lastGood,
             maxRevision=verified.payload.revision))
         val base=if(j.phase=="prepared")j.copy(phase="rejected",candidate=null) else j
-        return AssignmentState(expected,Policy.stage(base,verified),reply.time)
+        val staging = trace?.let { Policy.StageTrace().also { stage -> it.staging = stage } }
+        return AssignmentState(expected,Policy.stage(base,verified,staging),reply.time)
     }
     /** Renew only an already activated execution. A new signed lease supplies all current
      * authority; the old signature is checked at its own start solely to identify historical

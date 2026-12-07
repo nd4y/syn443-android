@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 
@@ -65,6 +66,40 @@ class AdminOperationReconcileTest {
         assertEquals(AdminFailure.INVALID_REPLY,error.reason);assertNull(error.cause);assertEquals("INVALID_REPLY",error.message)
     }
     private fun changed(raw:String,key:String,value:JsonElement)=JsonObject(AdminLayerJson.reconciliationDocument(raw).root.jsonObject+mapOf(key to value)).toString()
+
+    @Test fun commentedPublicationRestoresAndReconcilesOnlyTheExactOriginalBytes() {
+        val f=Fixture()
+        val preview=f.ready()
+        val id=Identity.random()
+        for(version in 1..2) {
+            val original=AdminLayerControl.publish(preview,f.actor,f.origin,id,f.time,version,"Reviewed <sample> 🧪")
+            val body=original.bodyBytes()
+            val context=AdminLayerControl.replayContext(original,f.actor,f.origin)
+            val proposal=original.expected.proposal!!.wireJson()
+            val restored=AdminLayerControl.restoreRequest(body,context,proposal,f.actor,f.origin)
+            assertArrayEquals(body,restored.bodyBytes())
+            assertTrue(restored.expected.replayOnly)
+            assertArrayEquals(context,AdminLayerControl.replayContext(restored,f.actor,f.origin))
+            val lookup=f.request(restored)
+            assertArrayEquals(body,lookup.original.bodyBytes())
+            assertEquals(MessageDigest.getInstance("SHA-256").digest(body).joinToString(""){"%02x".format(it)},lookup.originalBodyHash)
+            assertEquals(lookup.originalBodyHash,f.parse(lookup).bodyHash)
+            val uncommented=AdminLayerControl.publish(preview,f.actor,f.origin,id,f.time,version)
+            assertNotEquals(lookup.originalBodyHash,f.request(uncommented).originalBodyHash)
+            invalid { AdminLayerControl.restoreRequest(uncommented.bodyBytes(),context,proposal,f.actor,f.origin) }
+            val alternate=original.wireJson().replace("<","\\u003c").replace(">","\\u003e").toByteArray()
+            val alternateRequest=AdminLayerRequest(AdminLayerAction.PUBLISH,id,alternate,original.expected)
+            assertArrayEquals(alternate,f.request(alternateRequest).original.bodyBytes())
+            assertNotEquals(lookup.originalBodyHash,f.request(alternateRequest).originalBodyHash)
+            invalid { AdminLayerControl.restoreRequest(alternate,context,proposal,f.actor,f.origin) }
+            for(value in listOf(JsonNull,JsonPrimitive(1),JsonPrimitive(""),JsonPrimitive("bad\ncomment"))) {
+                val root=AdminLayerJson.parse(original.wireJson()).jsonObject
+                val payload=root.getValue("payload").jsonObject
+                val forged=JsonObject(root+("payload" to JsonObject(payload+("comment" to value)))).toString().toByteArray()
+                invalid {f.request(AdminLayerRequest(AdminLayerAction.PUBLISH,id,forged,original.expected))}
+            }
+        }
+    }
 
     @Test fun explicitMutationVersionTwoKeepsEveryDefaultVersionOneByteAndReadBuilderUnchanged() {
         val f=Fixture();val id=Identity.random();val proposal=f.proposal();val draft=f.saved();val preview=f.ready()

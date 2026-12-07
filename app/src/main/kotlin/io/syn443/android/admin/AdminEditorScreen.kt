@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.syn443.identity.AdminLayerControl
 import kotlinx.coroutines.delay
 import java.util.Collections
 
@@ -35,6 +36,13 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     var expired by remember(model.reviewBinding) {mutableStateOf(false)}
     var reviewSubmitted by remember(model.reviewBinding) {mutableStateOf(false)}
     var reviewInvalidated by remember(model.reviewBinding) {mutableStateOf(false)}
+    var publicationComment by remember(model.documentBinding,model.reviewBinding) {mutableStateOf("")}
+    var publicationCommentTooLong by remember(model.documentBinding,model.reviewBinding) {mutableStateOf(false)}
+    val publicationCommentValid=!publicationCommentTooLong &&
+        (publicationComment.isEmpty() || AdminLayerControl.validPublicationComment(publicationComment))
+    LaunchedEffect(model.reviewBinding,model.busy,model.error) {
+        if(!model.busy && model.error in setOf("PUBLICATION_COMMENT_UNAVAILABLE","INVALID_PUBLICATION_COMMENT"))reviewSubmitted=false
+    }
     var localError by remember(model.device,model.documentBinding,model.reviewBinding) {mutableStateOf("")}
     var leaveConfirmation by remember(model.device,model.documentBinding) {mutableStateOf(false)}
     var leaveTarget by remember(model.device,model.documentBinding) {mutableStateOf("BACK")}
@@ -152,10 +160,26 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                     modifier=Modifier.fillMaxWidth().testTag("editor-full-comparison")) {Text("Показать полное сравнение изменений")}
             }
             if(expired)item {Text(adminEditorErrorText("REVIEW_EXPIRED"),Modifier.testTag("editor-review-expired"))}
+            if(model.reviewCommentSupported)item {
+                OutlinedTextField(value=publicationComment,onValueChange={value->
+                    publicationCommentTooLong=value.length>AdminLayerControl.MAX_PUBLICATION_COMMENT_BYTES
+                    if(!publicationCommentTooLong)publicationComment=value
+                },label={Text("Комментарий к публикации")},enabled=reviewAllowed(model,elapsed()),singleLine=true,
+                    isError=!publicationCommentValid,
+                    supportingText={if(!publicationCommentValid)Text(adminEditorErrorText("INVALID_PUBLICATION_COMMENT"))},
+                    modifier=Modifier.fillMaxWidth().testTag("editor-publication-comment"))
+            } else item {
+                TextButton(onClick={val current=latestModel
+                    if(reviewAllowed(current,latestElapsed()))latestActions.checkCommentSupport(current.reviewBinding,current.reviewDeadlineElapsed)
+                },enabled=reviewAllowed(model,elapsed()),modifier=Modifier.testTag("editor-check-comment-support")) {
+                    Text("Добавить комментарий")
+                }
+            }
             item {Button(onClick={val current=latestModel;val now=latestElapsed()
-                if(reviewAllowed(current,now))confirmation=EditorConfirmation(current.reviewBinding,current.reviewDeadlineElapsed,now)
+                if(reviewAllowed(current,now) && publicationCommentValid)
+                    confirmation=EditorConfirmation(current.reviewBinding,current.reviewDeadlineElapsed,now,publicationComment.takeIf {it.isNotEmpty()})
                 else localError="REVIEW_EXPIRED"
-            },enabled=reviewAllowed(model,elapsed()),modifier=Modifier.fillMaxWidth().testTag("editor-publish")) {Text("Опубликовать после подтверждения")}}
+            },enabled=reviewAllowed(model,elapsed()) && publicationCommentValid,modifier=Modifier.fillMaxWidth().testTag("editor-publish")) {Text("Опубликовать после подтверждения")}}
         }
         if(model.phase==AdminEditorPhase.UNCERTAIN) {
             item {Text("Ответ предыдущей операции неизвестен. Повтор использует только её прежние тело и ID; новая публикация не создаётся.",Modifier.testTag("editor-uncertain"))}
@@ -228,7 +252,10 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     confirmation?.let {captured->
         val current=model
         val currentTime=elapsed()
-        val valid=reviewAllowed(current,currentTime) && currentTime>=captured.openedAt && captured.binding==current.reviewBinding && captured.deadline==current.reviewDeadlineElapsed
+        fun allowed(model:AdminEditorModel,now:Long)=reviewAllowed(model,now) && now>=captured.openedAt &&
+            captured.binding==model.reviewBinding && captured.deadline==model.reviewDeadlineElapsed &&
+            (captured.comment==null || model.reviewCommentSupported && captured.comment==publicationComment && publicationCommentValid)
+        val valid=allowed(current,currentTime)
         AlertDialog(onDismissRequest={confirmation=null},modifier=Modifier.testTag("editor-confirm-dialog"),
             title={Text("Подтвердить публикацию?")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Будет изменена желаемая конфигурация получателей. Это не подтверждение применения и не включение VPN.")
@@ -237,17 +264,22 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("Изменения",style=MaterialTheme.typography.titleSmall)
                 if(current.diffSummaries.isEmpty())Text("Краткое описание отсутствует; сверяйте полное предложение.")
                 current.diffSummaries.forEachIndexed {index,text->Text(text,Modifier.testTag("editor-confirm-diff-$index"))}
+                captured.comment?.let {Text("Комментарий к публикации");Text(it,Modifier.testTag("editor-confirm-comment"))}
             }},confirmButton={Button(onClick={
                 val latest=latestModel;val now=latestElapsed()
-                val allowed=reviewAllowed(latest,now) && now>=captured.openedAt && captured.binding==latest.reviewBinding && captured.deadline==latest.reviewDeadlineElapsed
                 confirmation=null
-                if(allowed){reviewSubmitted=true;latestActions.publish(captured.binding,captured.deadline)} else localError="REVIEW_EXPIRED"
+                if(allowed(latest,now)){
+                    reviewSubmitted=true
+                    val comment=captured.comment
+                    if(comment==null)latestActions.publish(captured.binding,captured.deadline)
+                    else latestActions.publishWithComment(captured.binding,captured.deadline,comment)
+                } else localError="REVIEW_EXPIRED"
             },enabled=valid,modifier=Modifier.testTag("editor-confirm-publish")) {Text("Опубликовать желаемую конфигурацию")}},
             dismissButton={TextButton(onClick={confirmation=null},modifier=Modifier.testTag("editor-confirm-cancel")) {Text("Отмена")}})
     }
 }
 
-private class EditorConfirmation(val binding:String,val deadline:Long,val openedAt:Long)
+private class EditorConfirmation(val binding:String,val deadline:Long,val openedAt:Long,val comment:String?)
 private fun editorBusy(model:AdminEditorModel)=model.busy || model.phase in setOf(AdminEditorPhase.SAVING,AdminEditorPhase.PREVIEWING,AdminEditorPhase.PUBLISHING)
 private fun editorEditable(model:AdminEditorModel)=!model.readOnly && !model.unassigned && model.phase in setOf(
     AdminEditorPhase.INVENTORY,AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY,AdminEditorPhase.LOCAL_OFFLINE,AdminEditorPhase.REVIEW,AdminEditorPhase.PUBLISHED)

@@ -168,7 +168,9 @@ class SupportStatusPanelTest {
         }
         compose.onNodeWithTag("support-reconnect-start").performClick()
         compose.onNodeWithTag("support-reconnect-dialog").assertExists()
+        compose.awaitFocusedSupportDialog()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         compose.onNodeWithTag("support-reconnect-start").assertIsEnabled()
         compose.waitUntil(5_000) { calls.lastOrNull() == "support-reconnect-cancel" }

@@ -282,10 +282,20 @@ object Policy {
     }
     fun verifyBound(raw:String,keys:Map<String,String>,device:String,ownThumbprint:String,now:Long):Verified =
         verify(raw,keys,device,now).also {require(it.payload.schemaVersion==2 && it.payload.keyThumbprint==ownThumbprint)}
-    fun stage(j: Journal, v: Verified): Journal {
+    enum class StageCheck { ACTIVATION_OWNERSHIP, MONOTONIC_REVISION, QUARANTINED_SNAPSHOT }
+
+    class StageTrace {
+        var check: StageCheck? = null
+            internal set
+    }
+
+    fun stage(j: Journal, v: Verified, trace: StageTrace? = null): Journal {
         val p = v.payload
+        trace?.check = StageCheck.ACTIVATION_OWNERSHIP
         require(j.phase !in setOf("prepared", "applying"))
+        trace?.check = StageCheck.MONOTONIC_REVISION
         require(p.revision > j.maxRevision && p.securityEpoch >= j.epoch && p.revocationFloor >= j.floor)
+        trace?.check = StageCheck.QUARANTINED_SNAPSHOT
         require(snapshot(p) !in j.failedSnapshots)
         return j.copy(phase = "prepared", desired = v.envelope, candidate = v.envelope, maxRevision = p.revision,
             epoch = p.securityEpoch, floor = p.revocationFloor, activationGeneration = j.activationGeneration + 1,

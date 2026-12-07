@@ -78,4 +78,48 @@ class PolicyCheckSnapshotTest {
         clock = 31_001L
         assertTrue(internetCheckFailures(state.read(1, 2, 3, true)).isEmpty())
     }
+    @Test fun tlsFailureDetailsRemainLocalToCurrentOwnedSnapshot() {
+        var clock = 1_000L
+        val state = PolicyCheckSnapshot { clock }
+        val samples = listOf(
+            CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST),
+            CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.CERTIFICATE),
+            CheckObservation(Outcome.FAIL, Failure.EOF, Stage.TLS, tlsDetail = TlsFailureDetail.EOF),
+            CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT),
+            CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.HANDSHAKE),
+        )
+        state.record(Batch(samples.map { it.outcome }, samples), 1, 2, 3)
+        val current = state.read(1, 2, 3, true)
+        val currentRows = current.getJSONObject("lastBatch").getJSONArray("checks")
+        assertEquals(listOf("TRUST", "CERTIFICATE", "EOF", "TRANSPORT", "HANDSHAKE"),
+            (0 until currentRows.length()).map { currentRows.getJSONObject(it).getString("tlsDetail") })
+        assertEquals(listOf(
+            "TLS, проверка 1 - не удалось подтвердить доверие к сертификату",
+            "TLS, проверка 2 - не удалось проверить сертификат узла",
+            "TLS, проверка 3 - соединение закрыто до завершения рукопожатия",
+            "TLS, проверка 4 - ошибка транспорта при рукопожатии",
+            "TLS, проверка 5 - ошибка защищённого рукопожатия",
+        ), internetCheckFailures(current))
+        currentRows.getJSONObject(0).put("tlsDetail", "unrecognized detail")
+        assertEquals("TLS, проверка 1 - ошибка защищённого рукопожатия", internetCheckFailures(current).first())
+        assertEquals("TRUST", state.read(1, 2, 3, true)
+            .getJSONObject("lastBatch").getJSONArray("checks").getJSONObject(0).getString("tlsDetail"))
+
+        val exported = state.passiveSnapshot().getJSONObject("lastBatch").getJSONArray("checks")
+        for (i in 0 until exported.length()) {
+            assertEquals(setOf("index", "outcome", "stage", "failure"), exported.getJSONObject(i).keys().asSequence().toSet())
+        }
+        val wrongNetwork = state.read(1, 3, 3, true)
+        assertFalse(wrongNetwork.getJSONObject("lastBatch").getJSONArray("checks").getJSONObject(0).has("tlsDetail"))
+        assertTrue(internetCheckFailures(wrongNetwork).isEmpty())
+        clock = 31_001L
+        assertFalse(state.read(1, 2, 3, true).getJSONObject("lastBatch").getJSONArray("checks")
+            .getJSONObject(0).has("tlsDetail"))
+        state.invalidate()
+        assertFalse(state.read(1, 2, 3, true).getJSONObject("lastBatch").getJSONArray("checks")
+            .getJSONObject(0).has("tlsDetail"))
+        state.record(batch, 1, 2, 4)
+        assertFalse(state.read(1, 2, 4, true).getJSONObject("lastBatch").getJSONArray("checks")
+            .getJSONObject(0).has("tlsDetail"))
+    }
 }

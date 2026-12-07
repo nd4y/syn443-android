@@ -53,6 +53,10 @@ class LoginController private constructor(private val context:android.app.Applic
         @Synchronized fun get(context:Context):LoginController = instance ?: LoginController(context.applicationContext as android.app.Application).also {instance=it}
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
+        internal fun operatorPolicyActivationStatus():JSONObject = instance?.policyActivationReadStatus()
+            ?: PolicyActivationDiagnostic.project(null)
+        internal fun operatorProvisioningStatus():JSONObject = instance?.provisioningReadStatus()
+            ?: ProvisioningDiagnostic.unavailable()
 
         internal fun isolatedForTest(context:Context,namespace:String,exchange:IdentityExchange,beforeQueue:(()->Unit)?=null,
             anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
@@ -127,6 +131,9 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     private val telemetryTransport=java.util.concurrent.atomic.AtomicReference<IdentityScope?>()
     private val runtimeTransport=java.util.concurrent.atomic.AtomicReference<IdentityScope?>()
+    private class OptionalTelemetryUpload(val login:LoginIntent,val vpnGeneration:Long,val scope:IdentityScope)
+    private var optionalTelemetryUpload:OptionalTelemetryUpload?=null // commands only; active upload, never stopped credentials/policy.
+    private val telemetryCancellation=android.os.Handler(android.os.Looper.getMainLooper())
     private val runtimeDisk by lazy {RuntimeObservationDisk(context,
         if(namespace=="device-login-v1")"runtime-observation-v1" else "$namespace-runtime")}
     private var nextRuntimeElapsed=0L
@@ -770,6 +777,17 @@ class LoginController private constructor(private val context:android.app.Applic
         login.phase==LoginPhase.REFRESHING && LoginRecovery.refreshReplayExpired(login,boot(),elapsed())
 
     private val pendingCommands=java.util.concurrent.atomic.AtomicInteger()
+    private class ProvisioningStep(val generation: Long, val revision: Long, val stage: ProvisioningDiagnostic.Stage,
+                                   val trace: Assignments.AdmissionTrace?)
+    private var provisioningStep: ProvisioningStep? = null // Identity worker only.
+    private var provisioningFailure: ProvisioningDiagnostic.Failure? = null // Under commands.
+
+    private fun noteProvisioning(login: LoginIntent, stage: ProvisioningDiagnostic.Stage,
+                                 trace: Assignments.AdmissionTrace? = null) {
+        if (login.phase == LoginPhase.PROVISIONING)
+            provisioningStep = ProvisioningStep(login.generation, login.revision, stage, trace)
+    }
+
     private inner class Command(private val admitted:Long,private val block:()->Unit,private val quiet:Boolean=false):Runnable {
         private val completed=java.util.concurrent.atomic.AtomicBoolean()
         fun obsolete()=admitted!=commandEpoch
@@ -790,6 +808,11 @@ class LoginController private constructor(private val context:android.app.Applic
                     if (admitted != commandEpoch) false else {
                         val newlyDenied = reason == AuthFailure.ACCESS_DENIED.name && error != reason
                         error = reason
+                        // Only an observed provisioning attempt can replace its result.
+                        provisioningStep?.let {
+                            provisioningFailure = if (reason.isEmpty()) null else
+                                ProvisioningDiagnostic.Failure(it.generation, it.revision, it.stage, it.trace?.check)
+                        }
                         newlyDenied
                     }
                 }
@@ -798,6 +821,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 }
             }
         } finally {
+            provisioningStep = null
             complete()
             if(telemetryPurge.getAndSet(false))runCatching {telemetryDisk.erase()}
                 .also {runCatching {runtimeDisk.clearPending()}}
@@ -1101,15 +1125,44 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    fun status():JSONObject = runCatching {
+    internal fun provisioningReadStatus(): JSONObject = synchronized(commands) {
+        try {
+            ProvisioningDiagnostic.project(journal.snapshot(), pendingCommands.get() > 0, provisioningFailure)
+        } catch (_: LoginStorageException) {
+            ProvisioningDiagnostic.unavailable()
+        }
+    }
+
+    internal fun policyActivationReadStatus():JSONObject = synchronized(commands) {
+        PolicyActivationDiagnostic.project(runCatching {
+            assignedRuntime.localActivationObservation(journal.snapshot(),boot(),elapsed())
+        }.getOrNull())
+    }
+
+    private fun appProvisioningReason(login: LoginIntent): String = synchronized(commands) {
+        val failure = error
+        val observation = ProvisioningDiagnostic.currentFailure(login, pendingCommands.get() > 0, provisioningFailure)
+        if ((failure.isEmpty() || failure == "LOGIN_UNAVAILABLE") &&
+            observation != null && observation.stage == ProvisioningDiagnostic.Stage.ASSIGNMENT_ADMISSION &&
+            observation.check == Assignments.AdmissionCheck.QUARANTINED_SNAPSHOT && journal.isCurrent(login))
+            ProvisioningDiagnostic.POLICY_QUARANTINED
+        else failure
+    }
+
+    fun status(includePolicyCondition: Boolean = false):JSONObject = runCatching {
         val s=journal.snapshot()
         val stale=refreshReplayExpired(s)
         val linkCurrent=browserCurrent(s)
         val telemetry=telemetryFor(s)
         val telemetryScope=telemetry?.scope ?: cached?.takeIf {it.first.generation==s.generation &&
             it.first.sessionGeneration==s.sessionGeneration}?.second?.session?.let(::telemetryKey)
+        val reason = when {
+            stale -> AuthFailure.REFRESH_REPLAY_EXPIRED.name
+            includePolicyCondition -> appProvisioningReason(s)
+            else -> error
+        }
         JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation).put("configured",configured)
-            .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else error)
+            .put("busy",pendingCommands.get()>0).put("reason",reason)
             .put("intentRevision",s.revision).put("canReauthenticate",LoginRecovery.canReauthenticate(s) || stale && s.method=="oidc")
             .put("registrationMayExist",s.maybeRegistered)
             .put("browserReady",linkCurrent==true).put("browserExpired",linkCurrent==false)
@@ -1523,10 +1576,12 @@ class LoginController private constructor(private val context:android.app.Applic
         val sessionPayload=LoginPayload(p.bootstrap,session=reply,registration=p.registration,
             advertisedCapabilities=CapabilityNegotiation.canonical(operation.enrollmentCapabilities()))
         val registered=protect(s,sessionPayload) {hash->LoginRecovery.enrolled(s,s.generation,reply,hash)}
+        noteProvisioning(registered, ProvisioningDiagnostic.Stage.SESSION)
         val (ready,payload)=observeDeviceCapabilities(registered,committedPayload(registered),protocol,scope)
         fetchAssignment(ready,payload,protocol,scope)
     }
     private fun fetchAssignment(s:LoginIntent,initial:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
+        noteProvisioning(s, ProvisioningDiagnostic.Stage.POLICY_READ)
         current(s)
         lastAssignmentFetch=elapsed()
         var p = initial
@@ -1545,13 +1600,18 @@ class LoginController private constructor(private val context:android.app.Applic
             stillApproved = { cellularPolicyReadApproved(s) })
         val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true,
             cellularApproval=approval,cellularRecovery=recovery)
+        noteProvisioning(s, ProvisioningDiagnostic.Stage.ASSIGNMENT_JOURNAL)
         var previous=journal.readAssignment(s)?:AssignmentState()
         if(s.phase==LoginPhase.PROVISIONING && s.reauthRevision>0 && previous.journal.phase=="applying")
             previous=Assignments.abort(previous,s,p,"interrupted_activation")
-        val next=Assignments.receive(previous,s,p,response,boot(),elapsed())
+        val trace=if(s.phase==LoginPhase.PROVISIONING) Assignments.AdmissionTrace() else null
+        noteProvisioning(s, ProvisioningDiagnostic.Stage.ASSIGNMENT_ADMISSION, trace)
+        val next=Assignments.receive(previous,s,p,response,boot(),elapsed(),trace)
+        noteProvisioning(s, ProvisioningDiagnostic.Stage.ASSIGNMENT_RECEIPT)
         val receipt=Assignments.receipt(next,s,p,boot(),elapsed())
         val target=if(s.phase==LoginPhase.POLICY_CACHED && s.policyHash==receipt)s
             else LoginRecovery.policyCached(s,s.generation,receipt,s.protectedHash)
+        noteProvisioning(s, ProvisioningDiagnostic.Stage.ASSIGNMENT_COMMIT)
         val accepted=persistAssignment(s,p,next,target,delivery=response)
         synchronized(commands) {
             current(accepted)
@@ -1844,10 +1904,28 @@ class LoginController private constructor(private val context:android.app.Applic
         if(!assignmentRefreshDue(elapsed()-previous,remaining,force))return !force && visibleGeneration==null &&
             (refreshOverlayCredential() || reportActivation() || syncDeviceSubscription() || syncTechnicalTelemetry() || syncRuntimeObservation())
         if(runCatching {assignedRuntime.read(s).state.journal.phase=="applying"}.getOrDefault(false))return false
+        if(!force)withdrawRoutineTelemetryForRenewal(s,previous,remaining)
         return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous},
             onAdmission={lastAssignmentFetch=elapsed()}) {
             current(s);resumeWorker(s)
         }
+    }
+    private fun withdrawRoutineTelemetryForRenewal(login:LoginIntent,previousFetch:Long,remaining:Long?) {
+        val intent=state().checkpoint()
+        if(!(testReportVpnOn?.invoke() ?: intent.desiredOn))return
+        val scope=synchronized(commands) {
+            val owner=optionalTelemetryUpload ?: return@synchronized null
+            if(owner.login!=login || owner.vpnGeneration!=intent.generation || !journal.isCurrent(login) || lastAssignmentFetch!=previousFetch ||
+                pendingCommands.get()==0 || !assignmentRefreshDue(elapsed()-previousFetch,remaining,false) ||
+                !telemetryTransport.compareAndSet(owner.scope,null))return@synchronized null
+            optionalTelemetryUpload=null
+            owner.scope
+        } ?: return
+        // Fresh main-loop turn: never close a socket under commands or the
+        // caller's StateStore.serialized monitor. No join, receipt or retry here.
+        // The unique scope is already withdrawn; the actual command keeps its
+        // worker slot until its existing finally block exits.
+        telemetryCancellation.post {scope.cancel()}
     }
     /** Piggyback on the existing supervisor tick and physical account transport. */
     private fun reportVpnOn():Boolean = testReportVpnOn?.invoke() ?: state().checkpoint().desiredOn
@@ -1908,6 +1986,10 @@ class LoginController private constructor(private val context:android.app.Applic
         lateinit var consent:TelemetryCapture.Consent
         return submitIfIdle(quiet=true,admit={
             val state=journal.snapshot()
+            // The same actor must remain available to finish the signed apply
+            // window. Deferral must precede collection or charging an attempt.
+            if(runCatching {assignedRuntime.read(state).state.journal.phase=="applying"}.getOrDefault(false))
+                return@submitIfIdle false
             val active=telemetryFor(state)
             val preference=active?.let {runCatching {telemetryCapture.consent(it.scope)}.getOrNull()}
             if (active == null || preference == null) return@submitIfIdle false
@@ -1967,13 +2049,17 @@ class LoginController private constructor(private val context:android.app.Applic
                 override fun resolve(host:String)=physical.resolve(host)
                 override fun bind(socket:java.net.Socket)=physical.bind(socket)
                 override fun check() {
-                    currentConsent();require(state().checkpoint().let {it.desiredOn && it.generation==vpnGeneration})
+                    currentConsent();require(state().checkpoint().let {(testReportVpnOn?.invoke() ?: it.desiredOn) && it.generation==vpnGeneration})
                     physical.check()
                 }
             }
             withProtocol(expected,p.bootstrap,route) {protocol,scope->
-                check(telemetryTransport.compareAndSet(null,scope))
+                val owner=OptionalTelemetryUpload(expected,vpnGeneration,scope)
                 try {
+                    synchronized(commands) {
+                        currentConsent();check(optionalTelemetryUpload==null)
+                        check(telemetryTransport.compareAndSet(null,scope));optionalTelemetryUpload=owner
+                    }
                     route.check()
                     if(uploadTelemetryBatch(protocol,batch,session,scope,consent,now,route)) {
                         route.check()
@@ -1981,7 +2067,10 @@ class LoginController private constructor(private val context:android.app.Applic
                         telemetryDisk.write(queueKey, remaining)
                         pendingTelemetrySession = consent.session.takeIf { TelemetryCapture.isUrgent(remaining) }
                     }
-                } finally {telemetryTransport.compareAndSet(scope,null)}
+                } finally {synchronized(commands) {
+                    if(optionalTelemetryUpload===owner)optionalTelemetryUpload=null
+                    telemetryTransport.compareAndSet(scope,null)
+                }}
             }
         }
     }
@@ -2329,8 +2418,12 @@ class LoginController private constructor(private val context:android.app.Applic
         val refresh=s.phase==LoginPhase.REFRESHING || trustedUpper==null ||
             Math.addExact(trustedUpper,30_000)>=session.session.accessUntilMs
         if(refresh) {
+            val beforeRefresh=s
             val next=LoginRecovery.beginRefresh(s,s.generation,boot(),elapsed())
             if(next!=s)s=commit(s,next)
+            // Only this invocation's new operation on our actual HTTP transport
+            // can prove a pre-write abort. An opaque injected exchange is unknown.
+            val freshAttempt=if(testExchange==null)FreshRefreshAttempt.afterNewCommit(beforeRefresh,s,workerEpoch) else null
             // A newly pinned issuer HTTPS Date is only a proof/expiry anchor. The device API
             // must still verify the old refresh credential and return a rotated session.
             if(reanchor)session=session.copy(time=protocol.discover(scope).time)
@@ -2340,7 +2433,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val refreshFence=journal.captureDiagnosticFence(refreshing)
             val rejectedDispatch = AtomicReference<AuthFailure?>()
             val reply=try {
-                protocol.refresh(operation,session,scope) { dispatchBoot,dispatchElapsed ->
+                protocol.refresh(operation,session,scope,beforeHeaderWrite=freshAttempt?.let {it::claimBeforeHeaderWrite}) { dispatchBoot,dispatchElapsed ->
                     try {
                         requireRefreshReplay(refreshing,dispatchBoot,dispatchElapsed)
                         if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==refreshing.generation ||
@@ -2352,6 +2445,15 @@ class LoginController private constructor(private val context:android.app.Applic
                 }
             } catch(e:AuthException) {
                 observeRefreshFailure(refreshing, e, local = rejectedDispatch.get() == e.reason)
+                if(freshAttempt!=null) {
+                    synchronized(commands) {
+                        val grantCurrent=runCatching {
+                            session.time.window(boot(),elapsed()).upperMs<session.session.refreshUntilMs
+                        }.getOrDefault(false)
+                        freshAttempt.abandonTransportFailure(e.reason,journal.snapshot(),commandEpoch,workerEpoch,
+                            cancelledGeneration,grantCurrent,journal.ownsDiagnosticFence(refreshFence))?.let {commit(refreshing,it)}
+                    }
+                }
                 // Optional consumers can swallow failures, but a known server denial must retire the shared permit.
                 if(e.reason in setOf(AuthFailure.REAUTHENTICATE,AuthFailure.ACCESS_DENIED))handleSessionFailure(e.reason)
                 throw e
@@ -2359,6 +2461,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val refreshed=p.copy(session=reply)
             val previous=s
             s=protect(previous,refreshed) {hash->LoginRecovery.refreshed(previous,previous.generation,operation.body,reply,hash)}
+            noteProvisioning(s, ProvisioningDiagnostic.Stage.SESSION)
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=committedPayload(s)
         }
@@ -2368,6 +2471,7 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
     private fun observeDeviceCapabilities(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope):Pair<LoginIntent,LoginPayload> {
+        noteProvisioning(s, ProvisioningDiagnostic.Stage.CAPABILITIES)
         val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}
         val supported=IdentityOperation.supportedCapabilities
         if(declaredModules==CapabilityNegotiation.canonical(supported))return s to p
@@ -2375,6 +2479,7 @@ class LoginController private constructor(private val context:android.app.Applic
             awaitingAssignment=s.phase==LoginPhase.PROVISIONING) ?: return s to p
         if(declared==p.advertisedCapabilities)return s to p
         val ready=protect(s,p.copy(advertisedCapabilities=declared)) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
+        noteProvisioning(ready, ProvisioningDiagnostic.Stage.CAPABILITIES)
         val payload=committedPayload(ready)
         // A metadata-only write keeps the lease and its activation ticket.
         journal.readAssignment(ready)?.let {assignment->
@@ -2457,6 +2562,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun resumeWorker(initial:LoginIntent) {
         var s=initial
         if(s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.ENROLLING))lastAssignmentFetch=elapsed()
+        noteProvisioning(s, ProvisioningDiagnostic.Stage.SESSION)
         val p=payload(s)
         if(s.phase==LoginPhase.NEEDS_REAUTH && restoreOfflineReauth(s,p.bootstrap))return
         if(s.phase in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING)) {

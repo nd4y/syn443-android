@@ -108,3 +108,51 @@ only after verifying the acknowledgment for the window and the exact bytes
 sent. A lost reply leaves delivery unconfirmed. There is no background
 delivery queue or automatic retry after an ambiguous outcome.
 Live device-to-Control Plane delivery and support readback remain to be tested.
+
+### Scoped policy-renewal priority
+
+Only an active routine telemetry upload publishes an optional transport owner.
+When ordinary automatic policy refresh is due, the same current login, unchanged
+fetch clock, non-applying assignment and active intent must still match before
+that owner is withdrawn. Manual, not-due, stale-generation and stopped-intent
+calls do not obtain this priority.
+
+Owner removal and transport withdrawal are atomic under the controller fence.
+The captured unique scope is canceled in a fresh main-loop turn, outside both
+controller monitors. This only closes the existing raw socket and cancels its
+future; it does not join a worker, wait for an acknowledgment or retry on main.
+The existing identity command retains its slot until actual exit. Later ticks
+may admit renewal; withdrawal never fabricates free capacity or a second batch.
+
+Stopped telemetry credential rotation and policy verification are not optional
+upload owners and cannot be withdrawn by this path. A lost upload acknowledgment
+retains the original encrypted queue and charged retry attempt; cancellation
+does not acknowledge data, retire credentials or penalize a proxy. Payload and
+telemetry projections remain unchanged.
+
+New active technical telemetry work is also deferred at its actual admission gate
+while the current prepared assignment view is `applying`, including batches with
+urgent events. This check runs before
+collection, cadence updates or charging an upload attempt. The encrypted batch
+and retry budget remain intact; ordinary maintenance may send it after the local
+assignment leaves that phase. It does not change signed activation deadlines,
+credential renewal, stopped delivery, or activation acknowledgments.
+
+An upload already holding the identity actor prevents `beginAssignment` from
+being admitted, so it cannot overlap a successfully persisted new apply window.
+This exclusion protects `finishAssignment` from a new upload admitted after that
+window starts; it does not cancel an existing upload or reserve the actor against
+every other maintenance operation. A normal signed-policy regression verifies
+routine and urgent deferral through the public maintenance entry and one
+acknowledged batch after commit in each case, without a charge or queue change
+during application.
+
+The guard uses only the currently published, owner-bound RAM view. It does not
+infer an applying phase when that view is absent or stale during process startup,
+and adds no disk read or new startup reservation for that case.
+
+This bounded ARC-06 slice adds no worker, periodic timer, wakeup alarm, permission
+or route-cap change. It is not the common socket/byte/CPU governor for every
+diagnostic, SDK and recovery job. Source regression uses controlled local TLS
+and an explicit owner-drain latch; physical, energy and natural-Doze acceptance
+remain separate from exact hosted Android outcomes.

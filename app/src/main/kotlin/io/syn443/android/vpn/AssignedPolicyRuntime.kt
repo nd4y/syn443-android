@@ -7,6 +7,7 @@ import io.syn443.policy.VerifiedMeasurementScope
 import io.syn443.policy.Policy
 import io.syn443.policy.PolicyLeaseSemantics
 import io.syn443.policy.Canonical
+import io.syn443.policy.ActivationObservation
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONObject
@@ -340,4 +341,20 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         JSONObject().put("phase",view.state.journal.phase).put("revision",view.state.journal.maxRevision)
             .put("candidateValidated",candidateValid).put("runtimeAuthorized",runtimeValid)
     }.getOrElse {JSONObject().put("phase","unavailable").put("candidateValidated",false).put("runtimeAuthorized",false)}
+    /** Optional local observation from the current worker-verified view. No parsing,
+     * journal mutation, probe, grant or admission change. The caller owns the clock sample. */
+    fun localActivationObservation(login:LoginIntent,currentBoot:Int,now:Long):ActivationObservation? = runCatching {
+        val view=current(login)
+        require(view.login==login)
+        val time=view.state.time
+        val clockCurrent=time!=null && time.boot==currentBoot && now>=time.elapsedMs && time.isCurrent(currentBoot,now)
+        val candidate=view.candidate
+        val candidateCurrent=candidate!=null && !LoginRecovery.refreshReplayExpired(login,currentBoot,now) &&
+            clockCurrent && now<view.candidateDeadline && launchable(candidate)
+        val result=ActivationObservation.capture(view.state.journal.phase,candidateCurrent,
+            candidate?.payload?.activation?.timeoutSeconds,view.state.applyBoot,view.state.applyDeadlineElapsed,
+            currentBoot,now,clockCurrent)
+        require(value===view)
+        result
+    }.getOrNull()
 }

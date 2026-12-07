@@ -33,6 +33,19 @@ class AdminEditorWireTest {
     private fun encoded(value:ByteArray)=Base64.getUrlEncoder().withoutPadding().encodeToString(value)
     private fun encodedArray(values:List<String>)=array(values.map {encoded(bytes(it))})
 
+    @Test fun onlyASupportedLiveReviewAddsTheOptionalCapabilityField()=worker {
+        val review=AdminEditorModel(phase=AdminEditorPhase.REVIEW,reviewBinding="review-a",reviewDeadlineElapsed=60_000,
+            reviewCommentSupported=true)
+        val frame=AdminEditorWire.encode(review).toString(Charsets.UTF_8)
+        assertTrue(AdminEditorWire.decode(bytes(frame)).reviewCommentSupported)
+        assertFalse(AdminEditorWire.decode(bytes(raw())).reviewCommentSupported)
+        assertFalse(raw().contains("reviewCommentSupported"))
+        for(value in listOf("false","null","\"true\"","1")) {
+            failure {AdminEditorWire.decode(bytes(frame.replace("\"reviewCommentSupported\":true","\"reviewCommentSupported\":$value")))}
+        }
+        failure {AdminEditorWire.decode(bytes(frame.replace("\"phase\":\"REVIEW\"","\"phase\":\"EDITING\"")))}
+    }
+
     @Test fun closedModelRoundTripRetainsEveryFieldLocalRevisionEscapesAndOwnedCollections()=worker {
         val pages=mutableListOf("{\"private-value\":true}","Русский текст \uD83D\uDE00 \" \\ /\n\t\u0000\u2028\u2029")
         val parents=mutableListOf(AdminEditorParent("template","template-a",2),AdminEditorParent("group","group-a",4))
