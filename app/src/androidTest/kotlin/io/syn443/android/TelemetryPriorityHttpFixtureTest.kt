@@ -44,6 +44,7 @@ class TelemetryPriorityHttpFixtureTest {
                     TelemetryPriorityHttpFixture.Proof.REQUEST_RECEIVED->Unit
                 }
                 val received=checkNotNull(observed.request)
+                assertEquals("POST ${TechnicalTelemetry.PATH} HTTP/1.1",received.requestLine)
                 assertArrayEquals(body,checkNotNull(received.body).toByteArray())
                 assertEquals(1,held.server.requestCount)
                 scope.cancel()
