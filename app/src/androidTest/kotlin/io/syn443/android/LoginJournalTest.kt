@@ -65,6 +65,53 @@ class LoginJournalTest {
     private fun assignment(s:LoginIntent)=AssignmentState(AssignmentIdentity(s.authority,s.generation,s.deviceId,s.thumbprint),
         Journal(desired="synthetic-private-assignment-"+"x".repeat(70_000)),TrustedTime(1,1000,1_800_000_000_000,1_800_000_001_000))
 
+    @Test fun adaptiveApprovalMatchesOnlyTheCurrentProtectedDeviceSession()=withFixture {f->
+        val login=registered(f)
+        val store=f.journal
+        val credentials=store.readProtected(login)
+        val receipt=File(f.directory,"adaptive-xmux.bin")
+        assertFalse(store.hasAdaptiveXMux(login))
+        assertTrue(store.retainAdaptiveXMux(login))
+        assertTrue(LoginJournal(context,f.name).hasAdaptiveXMux(login))
+        assertEquals(credentials,store.readProtected(login))
+
+        val wire=receipt.readBytes()
+        withFixture {other->
+            registered(other)
+            File(other.directory,"intent.json").writeText(LoginRecovery.encode(login))
+            File(other.directory,"adaptive-xmux.bin").writeBytes(wire)
+            assertFalse(other.journal.hasAdaptiveXMux(login))
+        }
+        for(changed in listOf(login.copy(generation=2),login.copy(authority=Identity.random()),
+            login.copy(deviceId=Identity.random()),login.copy(thumbprint=Identity.random()),
+            login.copy(sessionGeneration=1),login.copy(protectedHash=Identity.random()))) {
+            File(f.directory,"intent.json").writeText(LoginRecovery.encode(changed))
+            assertFalse(store.hasAdaptiveXMux(changed))
+        }
+        File(f.directory,"intent.json").writeText(LoginRecovery.encode(login))
+        val reauth=store.commit(login,LoginRecovery.needsReauthentication(login,login.generation))
+        reason(LoginStorageFailure.STALE) {store.hasAdaptiveXMux(login)}
+        assertFalse(store.hasAdaptiveXMux(reauth))
+        assertEquals(credentials,store.readProtected(reauth))
+
+        val retired=store.commit(reauth,LoginRecovery.cancel(reauth,reauth.generation))
+        reason(LoginStorageFailure.STALE) {store.retainAdaptiveXMux(login)}
+        assertFalse(store.hasAdaptiveXMux(retired))
+        assertFalse(receipt.exists())
+    }
+
+    @Test fun adaptiveApprovalWriteFailureLeavesProtectedCredentialsUsable()=withFixture {f->
+        val login=registered(f)
+        val wire=f.journal.readProtected(login)
+        val destination=File(f.directory,"adaptive-xmux.bin")
+        assertTrue(destination.mkdir())
+        File(destination,"blocked").writeText("synthetic")
+        assertFalse(f.journal.retainAdaptiveXMux(login))
+        assertFalse(f.journal.hasAdaptiveXMux(login))
+        assertEquals(login,f.journal.snapshot())
+        assertEquals(wire,f.journal.readProtected(login))
+    }
+
     @Test fun diagnosticCounterFenceStopsAtAssignmentRewriteAndAccountRetirement() = withFixture { fixture ->
         val login = registered(fixture)
         val store = fixture.journal

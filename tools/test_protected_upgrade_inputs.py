@@ -9,7 +9,7 @@ import zipfile
 from unittest.mock import patch
 
 from run_route_lifecycle import exchange_through_proxy
-from protected_upgrade_inputs import REPOSITORY, read_members, select_runs
+from protected_upgrade_inputs import PRE_XMUX_COMMIT, REPOSITORY, read_members, select_rollback_runs, select_runs
 
 
 class ProtectedUpgradeTest(unittest.TestCase):
@@ -38,6 +38,24 @@ class ProtectedUpgradeTest(unittest.TestCase):
             with self.subTest(invalid=invalid), patch("protected_upgrade_inputs.version", return_value=9):
                 with self.assertRaises(ValueError):
                     select_runs([good, excluded], ["new", "prior"], 2, None)
+
+    def test_same_version_rollback_requires_the_exact_protected_pre_xmux_build_and_checkout(self):
+        protected = self.run_record(1, PRE_XMUX_COMMIT)
+        candidate = self.run_record(2, "candidate", event="pull_request", head_branch="candidate")
+        history = ["new", PRE_XMUX_COMMIT]
+        with patch("protected_upgrade_inputs.version", return_value=161):
+            self.assertEqual(select_rollback_runs([protected, candidate], history, "candidate", 2, 1),
+                             (protected, candidate))
+            for invalid in ({"head_sha": "other"}, {"event": "workflow_dispatch"},
+                            {"head_repository": {"full_name": "another/repo"}}, {"conclusion": "failure"}):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    select_rollback_runs([protected, candidate | invalid], history, "candidate", 2, 1)
+            with self.assertRaises(ValueError):
+                select_rollback_runs([protected, candidate], history, "other", 2, 1)
+            with self.assertRaises(ValueError):
+                select_rollback_runs([protected, candidate], ["new"], "candidate", 2, 1)
+        with patch("protected_upgrade_inputs.version", side_effect=(162, 161)), self.assertRaises(ValueError):
+            select_rollback_runs([protected, candidate], history, "candidate", 2, 1)
 
     def test_corrupt_or_expired_archives_cannot_supply_a_package(self):
         data = io.BytesIO()
