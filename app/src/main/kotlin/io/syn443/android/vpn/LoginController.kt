@@ -159,6 +159,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun diagnosticPolicy(login:LoginIntent):Pair<io.syn443.policy.Verified,AssignmentPermit> {
         val view=assignedRuntime.read(login)
         val permit=checkNotNull(view.permit)
+        require(!permit.offlineOnly)
         val verified=permit.authorized(login,view.state,boot(),elapsed())
         require(verified.envelope==view.state.journal.active && verified.payload.operation=="configure")
         return verified to permit
@@ -1228,12 +1229,28 @@ class LoginController private constructor(private val context:android.app.Applic
                 else LoginRecovery.renewFirstBrowser(expected,generation)
             val pending=Identity.newPending(generation,expected.thumbprint,boot(),elapsed())
             val protected=LoginPayload(old.bootstrap,pending=pending,registration=RegisteredLogin.from(next))
-            val ready=protect(expected,protected) {hash->next.copy(protectedHash=hash)}
+            fun beginBrowser(stage: (LoginIntent) -> Unit) =
+                protect(expected,protected,beforeStoppedCommit=stage) {hash->next.copy(protectedHash=hash)}
+            val ready=try {
+                beginBrowser { target ->
+                    val continuation = runCatching {
+                        val previous = assignedRuntime.read(expected)
+                        OfflineReauthContinuation.arm(expected, previous.state, checkNotNull(previous.permit), target,
+                            pending, boot(), elapsed())
+                    }.getOrNull()
+                    if (continuation != null) stageOfflineReauth(expected, target, continuation)
+                }
+            } catch (_: OfflineReauthStagingUnavailable) {
+                // Fresh ciphertext cannot match a sidecar from a partially completed write.
+                beginBrowser { }
+            }
             synchronized(commands) {
                 current(ready)
+                assignedRuntime.clear()
                 if (ready.reauthRevision != expected.reauthRevision) clearRouteFailureHistory()
                 browser=generation to Identity.authorization(old.bootstrap,pending,registered)
             }
+            policyChanged()
         }
     }
 
@@ -1248,20 +1265,27 @@ class LoginController private constructor(private val context:android.app.Applic
         val next=protect(s,payload) {hash->LoginRecovery.prepared(s,s.generation,thumb,hash)}
         synchronized(commands) {current(next);browser=next.generation to Identity.authorization(b,pending)}
     }
-    private fun protect(s:LoginIntent,payload:LoginPayload,next:(String)->LoginIntent):LoginIntent {
+    private fun protect(s:LoginIntent,payload:LoginPayload,beforeStoppedCommit:((LoginIntent)->Unit)?=null,
+        next:(String)->LoginIntent):LoginIntent {
         val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
         val detector=CapabilityNegotiation.CELLULAR_DETECTION
         val capabilities=payload.advertisedCapabilities
         val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector})
-        return journal.prepare(s,projected.encode()).use {prepared->synchronized(commands) {
-            current(s)
-            val target=next(prepared.hash);payload.requireBound(target)
-            journal.commit(s,target,prepared).also {
-                val xmuxConfirmed=xmux in capabilities.orEmpty() && journal.retainAdaptiveXMux(it)
-                val detectorConfirmed=detector in capabilities.orEmpty() && journal.retainCellularDetection(it)
-                cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed)
+        return journal.prepare(s,projected.encode()).use {prepared->
+            fun commitPrepared() = synchronized(commands) {
+                current(s)
+                val target=next(prepared.hash);payload.requireBound(target)
+                beforeStoppedCommit?.invoke(target)
+                journal.commit(s,target,prepared).also {
+                    val xmuxConfirmed=xmux in capabilities.orEmpty() && journal.retainAdaptiveXMux(it)
+                    val detectorConfirmed=detector in capabilities.orEmpty() && journal.retainCellularDetection(it)
+                    cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed)
+                }
             }
-        }}
+            if(beforeStoppedCommit==null)commitPrepared() else state().serialized {
+                noVpn();commitPrepared()
+            }
+        }
     }
     private fun committedPayload(s:LoginIntent):LoginPayload =
         checkNotNull(cached?.takeIf {it.first==s}).second
@@ -1349,7 +1373,10 @@ class LoginController private constructor(private val context:android.app.Applic
             val payload=payload(expected);val pending=checkNotNull(payload.pending)
             val callback=Identity.callback(raw,payload.bootstrap,pending,expected.generation,boot(),elapsed())
             val consumed=synchronized(commands) {
-                commit(expected,LoginRecovery.consumeCallback(expected,expected.generation)).also {browser=null}
+                commit(expected,LoginRecovery.consumeCallback(expected,expected.generation)).also {
+                    browser=null
+                    runCatching { journal.clearOfflineReauth(it) }
+                }
             }
             if(callback.error!=null) {reauthenticate(consumed);return@submit}
             withProtocol(consumed,payload.bootstrap) {protocol,scope->
@@ -2351,12 +2378,73 @@ class LoginController private constructor(private val context:android.app.Applic
         reauthenticate(s)
     }}
     private fun reauthenticate(s:LoginIntent) {synchronized(commands) {
+        runCatching { journal.clearOfflineReauth(s) }
         clearOverlays();assignedRuntime.clear();commit(s,LoginRecovery.needsReauthentication(s,s.generation));browser=null;policyChanged()
     }}
+
+    private fun restoreOfflineReauth(s: LoginIntent, bootstrap: Bootstrap): Boolean {
+        val prepared = runCatching {
+            val continuation = journal.readOfflineReauth(s) ?: return false
+            val assignment = checkNotNull(journal.readOfflineAssignment(s))
+            val thumbprint = Identity.thumbprint(DeviceKey.open(s.keyAlias).publicKey)
+            val permit = continuation.permit(s, assignment, bootstrap, thumbprint, boot(), elapsed())
+            assignedRuntime.prepareOffline(s, assignment, permit, bootstrap.roots)
+        }.getOrNull() ?: return false
+        synchronized(commands) { current(s);assignedRuntime.publish(prepared) }
+        policyChanged()
+        return true
+    }
+
+    private class OfflineReauthStagingUnavailable : Exception()
+
+    private fun stageOfflineReauth(s: LoginIntent, next: LoginIntent, continuation: OfflineReauthContinuation) {
+        try {
+            journal.stageOfflineReauth(s, next, continuation)
+        } catch (_: LoginStorageException) {
+            runCatching { journal.clearOfflineReauth(s) }
+            throw OfflineReauthStagingUnavailable()
+        }
+    }
+
+    private fun expireOfflineBrowser(s: LoginIntent, payload: LoginPayload): Boolean {
+        val pending = payload.pending ?: return false
+        val next = LoginRecovery.needsReauthentication(s, s.generation)
+        val continuation = runCatching {
+            journal.readOfflineReauth(s)?.afterBrowserExpiry(s, pending, next, boot(), elapsed())
+        }.getOrNull() ?: return false
+        try {
+            state().serialized {synchronized(commands) {
+                current(s);noVpn()
+                stageOfflineReauth(s, next, continuation)
+                commit(s, next)
+                browser = null
+            }}
+        } catch (_: OfflineReauthStagingUnavailable) {
+            val ordinary = protect(s,payload,beforeStoppedCommit={}) { hash -> next.copy(protectedHash=hash) }
+            synchronized(commands) {current(ordinary);clearOverlays();assignedRuntime.clear();browser=null}
+            policyChanged()
+            return true
+        }
+        restoreOfflineReauth(next, payload.bootstrap)
+        return true
+    }
+
+    internal fun finishLocalBrowserExpiry(generation: Long, revision: Long): Boolean {
+        val expected = journal.snapshot()
+        return submitIfIdle(admit={
+            expected.generation == generation && expected.revision == revision && expected.phase == LoginPhase.BROWSER &&
+                journal.isCurrent(expected) && browserCurrent(expected) == false
+        }) {
+            current(expected)
+            expireOfflineBrowser(expected, payload(expected))
+        }
+    }
+
     private fun resumeWorker(initial:LoginIntent) {
         var s=initial
         if(s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.ENROLLING))lastAssignmentFetch=elapsed()
         val p=payload(s)
+        if(s.phase==LoginPhase.NEEDS_REAUTH && restoreOfflineReauth(s,p.bootstrap))return
         if(s.phase in setOf(LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING)) {
             var assignment=journal.readAssignment(s)
             if(assignment!=null) {
@@ -2388,6 +2476,7 @@ class LoginController private constructor(private val context:android.app.Applic
             LoginResume.AUTHENTICATED,LoginResume.RETRY_CLEANUP,LoginResume.RETRY_ENROLLMENT->withProtocol(s,p.bootstrap) {protocol,scope->provision(s,p,protocol,scope)}
             LoginResume.SESSION,LoginResume.REANCHOR_SESSION,LoginResume.RETRY_REFRESH->withProtocol(s,p.bootstrap) {protocol,scope->resumeSession(s,p,protocol,scope)}
             else->{
+                if(s.phase==LoginPhase.BROWSER && expireOfflineBrowser(s,p))return
                 if(s.phase==LoginPhase.REFRESHING)
                     observeRegisteredRefresh(s, Outcome.LOCAL_PRECONDITION, AuthFailure.REAUTHENTICATE)
                 reauthenticate(s)

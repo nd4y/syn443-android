@@ -62,6 +62,16 @@ import org.json.JSONObject
     val canReauthenticate=status.optBoolean("canReauthenticate")
     val browserExpired=phase=="BROWSER" && status.optBoolean("browserExpired")
     val canRestartLogin=canReauthenticate || browserExpired && !status.optBoolean("registrationMayExist",true)
+    val loginBusy=status.optBoolean("busy")
+    var expiryAdmitted by remember(generation,revision) { mutableStateOf(false) }
+    LaunchedEffect(visible,vpnStopped,browserExpired,canReauthenticate,generation,revision,loginBusy) {
+        if(visible && vpnStopped && browserExpired && canReauthenticate && !loginBusy && !expiryAdmitted) {
+            expiryAdmitted=true
+            scope.launch {
+                expiryAdmitted=command("auth-local-browser-expiry","$generation:$revision")?.getBoolean("admitted")==true
+            }
+        }
+    }
     val reason=status.optString("reason")
     val panelConfigured=status.optBoolean("controlPanelConfigured")
     LaunchedEffect(visible,generation,panelConfigured) {
@@ -93,6 +103,8 @@ import org.json.JSONObject
                 "Конфигурация получена и проверена." else "Ожидаем действующую конфигурацию."
             "REFRESHING"->"Обновление защищённой сессии"
             "NEEDS_REAUTH"->when {
+                status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true ->
+                    "Можно включить VPN по действующей офлайн-политике. Для обновления войдите снова через Keycloak."
                 canReauthenticate->"Войдите в тот же аккаунт Keycloak. Привязка устройства сохранится."
                 status.optBoolean("registrationMayExist")->"Обратитесь к администратору, чтобы восстановить доступ к этому устройству."
                 else->"Отмените незавершённый вход и начните его снова."

@@ -437,6 +437,11 @@ if mode=="identity":
         'cellularPolicyRecoveryFencesSessionNonceRetryAndExpiry',
     )})
     capability_required.add(('io.syn443.identity.AssignmentsTest','adaptiveXmuxNeedsPersistedApprovalAcrossColdStartAndReauthentication'))
+    capability_required.update({('io.syn443.identity.AssignmentsTest', name) for name in (
+        'expiredSameKeyBrowserRestoresOnlyTheOriginalCommittedOfflineLease',
+        'offlineReauthenticationRejectsEarlyForeignAndConsumedBrowserAttempts',
+        'offlineReauthenticationRejectsNewFloorsForeignKeyAndChangedJournal',
+    )})
     assert capability_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability negotiation cases missing'
     assert ("io.syn443.identity.AuthProtocolTest","localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch") in {(c.get("classname"),c.get("name")) for c in cases}, "Required expired refresh pre-dispatch fence case missing"
     assert ("io.syn443.identity.OverlayEnrollmentTest","newCapabilityAdvertisementPreservesExactLegacyEnrollmentAndInvitationRetries") in {(c.get("classname"),c.get("name")) for c in cases}, "Required capability migration case missing"
@@ -675,6 +680,11 @@ CELLULAR_DETECTION_REQUIRED = {
         ('io.syn443.android.CellularDetectionBindingTest', 'seventeenCapabilityAssignmentCannotActivateDetectorOrReplaceItsCurrentBinding'),
         ('io.syn443.android.LoginControllerTest', 'reauthenticationRecoversApprovedCellularReceiptAndCommitsMarkedPolicy'),
         ('io.syn443.android.LoginControllerTest', 'reauthenticationWithUnapprovedCellularHeadKeepsPriorAssignment'),
+        ('io.syn443.android.LoginControllerTest', 'expiredBrowserRestoresOfflinePolicyAcrossBothJournalWriteBoundaries'),
+        ('io.syn443.android.LoginControllerTest', 'corruptedOfflineBrowserRecordCannotRestorePolicyOnRestart'),
+        ('io.syn443.android.LoginControllerTest', 'unwritableOfflineRecordLeavesNormalBrowserAndReauthenticationAvailable'),
+        ('io.syn443.android.LoginControllerTest', 'restoredHistoricalOfflineRecordCannotAuthorizeANewerBrowserAttempt'),
+        ('io.syn443.android.LoginControllerTest', 'consumedBrowserRefusalCannotRestoreOfflinePolicyAfterDeadline'),
         ('io.syn443.android.CellularModeEvidenceTest', 'restrictedEvidenceNeedsIndependentFailuresAndAControl'),
         ('io.syn443.android.CellularModeEvidenceTest', 'evidenceRequiresRepeatedRoundsAndCannotCrossScopeOrLease'),
         ('io.syn443.android.CellularModeEvidenceTest', 'missingStartDeadlineAndProtectionFailureCannotSendFurtherChecks'),
