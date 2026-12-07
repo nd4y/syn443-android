@@ -99,6 +99,7 @@ func reportViewRequest(section string, page int, request string) string {
 }
 
 func TestReportViewStrictRequestsCannotMutateOwnerOrCallSDK(t *testing.T) {
+	requireDiagnosticFixtureRetired(t)
 	p := &reportTestPeer{snapshot: reportRoster(17)}
 	o := reportOwner(t, p)
 	oldAllowed := DiagnosticsAllowed

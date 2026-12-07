@@ -12,6 +12,40 @@ import (
 	"github.com/sagernet/sing-box/adapter/outbound"
 )
 
+// A failed fixture drain must not let a later serial test replace a callback
+// that can still be read by an owned diagnostic worker.
+var diagnosticFixtureRetirementFailed atomic.Bool
+
+func requireDiagnosticFixtureRetired(t *testing.T) {
+	t.Helper()
+	if diagnosticFixtureRetirementFailed.Load() {
+		t.Fatal("an earlier diagnostic fixture did not retire its workers")
+	}
+}
+
+func cancelAndRetireDiagnosticFixture(t *testing.T, o *Outbound) {
+	t.Helper()
+	o.diagMu.Lock()
+	if o.diagCancel != nil {
+		o.diagCancel()
+	}
+	o.diagMu.Unlock()
+	deadline := time.Now().Add(time.Second)
+	for {
+		o.diagMu.Lock()
+		busy := o.diagBusy
+		o.diagMu.Unlock()
+		if !busy {
+			return // diagBusy is cleared only after the actual worker WaitGroup.
+		}
+		if time.Now().After(deadline) {
+			diagnosticFixtureRetirementFailed.Store(true)
+			t.Fatal("owned diagnostic fixture workers did not retire")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 type diagnosticPeer struct {
 	peerClient
 	concurrent, maximum atomic.Int32
@@ -33,7 +67,12 @@ func TestEmptyRosterIsNotACompletedHealthCheckAndCanBeRetried(t *testing.T) {
 	old := runtimePeer.outbound
 	runtimePeer.outbound = o
 	runtimePeer.Unlock()
-	defer func() { runtimePeer.Lock(); runtimePeer.outbound = old; runtimePeer.Unlock() }()
+	defer func() {
+		cancelAndRetireDiagnosticFixture(t, o)
+		runtimePeer.Lock()
+		runtimePeer.outbound = old
+		runtimePeer.Unlock()
+	}()
 	var result DiagnosticJob
 	if e := json.Unmarshal([]byte(StartDiagnostics()), &result); e != nil || result.State != "no_peers" || len(result.Results) != 0 || result.Started.IsZero() || result.Stale {
 		t.Fatal("empty recorder reported successful completion", e)
@@ -65,6 +104,7 @@ func TestEmptyRosterIsNotACompletedHealthCheckAndCanBeRetried(t *testing.T) {
 }
 
 func TestExpiredAuthorizationDoesNotAdmitDiagnosticTraffic(t *testing.T) {
+	requireDiagnosticFixtureRetired(t)
 	previous := DiagnosticsAllowed
 	DiagnosticsAllowed = func() bool { return false }
 	defer func() { DiagnosticsAllowed = previous }()
