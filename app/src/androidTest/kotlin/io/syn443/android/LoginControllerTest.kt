@@ -900,7 +900,8 @@ class LoginControllerTest {
     }
     @Test fun cachedPolicyRefreshUsesTheSignedDeadlineOrFiveMinuteLimit() {
         assertFalse(assignmentRefreshDue(150_000,150_000,false))
-        assertFalse(assignmentRefreshDue(299_999,1,false))
+        assertFalse(assignmentRefreshDue(239_999,1,false))
+        assertTrue(assignmentRefreshDue(240_000,600_000,false))
         assertTrue(assignmentRefreshDue(300_000,600_000,false))
         assertTrue(assignmentRefreshDue(60_000,0,false))
         assertFalse(assignmentRefreshDue(29_999,-10_000,false))
@@ -908,6 +909,34 @@ class LoginControllerTest {
         assertFalse(assignmentRefreshDue(-1,null,true))
         assertFalse(assignmentRefreshDue(4_999,0,true))
         assertTrue(assignmentRefreshDue(5_000,600_000,true))
+    }
+    @Test fun normalPolicyRefreshAdmissionReservesNonceAndVisibleCadenceHeadroom() {
+        val defaultAdmission=240_000L
+        val existingVisibleCadence=15_000L
+        val nonceExchangeBudget=2*20_000L
+        assertFalse(assignmentRefreshDue(defaultAdmission-1,600_000,false))
+        for(pollOvershoot in 0L..existingVisibleCadence step 1_000L) {
+            val admittedAt=defaultAdmission+pollOvershoot
+            assertTrue(assignmentRefreshDue(admittedAt,600_000-pollOvershoot,false))
+            assertTrue(admittedAt+nonceExchangeBudget<300_000L)
+        }
+        assertEquals(5_000L,300_000L-(defaultAdmission+existingVisibleCadence+nonceExchangeBudget))
+        assertFalse(assignmentRefreshDue(29_999,-1,false))
+        assertTrue(assignmentRefreshDue(30_000,-1,false))
+        assertFalse(assignmentRefreshDue(-1,600_000,false))
+    }
+    @Test fun refreshAdmissionCannotAuthorizeAnExpiredLeaseOrDeniedCurrentIntent() {
+        AssignedPolicyContinuityFixture(ManagedAdaptiveRoutesFairnessTest().config(choices=1)).use {f->
+            val binding=f.binding()
+            assertTrue(assignmentRefreshDue(240_000,600_000,false))
+            assertNotNull(f.read())
+            assertNull(f.read(intent=f.login.copy(phase=LoginPhase.NEEDS_REAUTH)))
+            assertNull(f.read(intent=f.login.copy(phase=LoginPhase.RETIRING)))
+            assertNotNull(f.read())
+            f.elapsed=binding.leaseDeadlineElapsed
+            assertTrue(assignmentRefreshDue(240_000,0,false))
+            assertNull(f.read())
+        }
     }
     @Test fun failedPolicyFetchPreservesCommittedBytesAndMakesNoAdditionalRequest()=fixture { f ->
         f.server.policyReady=true

@@ -80,6 +80,24 @@ Doze and energy observations must be reported separately from emulator evidence.
 
 Managed bundles must require `tun.lease.v1`. A native CLOCK_BOOTTIME guard checks TUN reads (including after a blocking read), writes and batched I/O. Expiry permanently retires that TUN owner; a renewal needs a new owner. No wakeup alarm or Java timer is required to deny data packets after suspend. Delivery admission is persisted across controller death, with a five-second manual minimum and a bounded 30-300-second automatic interval.
 
+Enrolled current-session refresh admission uses a240-second healthy default cap
+on the existing active-VPN tick or visible-client15-second poll. For an ordinary
+valid-session policy GET, two existing20-second exchanges (one DPoP nonce retry)
+plus15seconds of polling fit within295seconds, leaving5seconds of headroom.
+This is admission-budget arithmetic, not an end-to-end latency measurement or a
+guarantee while the serialized worker is busy. Healthy default fetch frequency
+increases25% versus300seconds; no timer, wakeup, permission or foreground service
+is added. The30-second missing/expired signed-deadline floor and five-second
+manual floor are retained. Admission cannot extend a lease, clear a denial,
+change intent or revive an expired native owner.
+
+PROV-07 remains partial: token rotation, boot reanchoring, capability recovery,
+local I/O and serialized multi-operation work are outside that ordinary GET
+budget. A closed UI with VPN Off has no automatic assigned-policy scheduler;
+the separate opt-in telemetry WorkManager task is neither policy delivery nor
+a five-minute guarantee. Natural Doze and unplugged energy remain unverified;
+existing Handler/Compose timers cannot promise delivery while the CPU sleeps.
+
 Candidate activation time starts only after local restart admission is available. Expired/revoked access is closed immediately while its healthy replacement stays prepared; waiting does not poison the snapshot or consume starts. Native start authorization is rechecked under the durable intent fence immediately before IPC. The Force stop token is retained by one inexact ELAPSED_REALTIME (non-wakeup) alarm ten years ahead; Stop cancels it. It never reconnects VPN. ActivityManager weak references alone are not used as durable ownership.
 
 A Connect without the Android VPN grant retains user intent and reports NeedsPermission before attempting a foreground service. Reopening the UI can request the ordinary OS consent; no app-op or permission bypass exists in the physical client path. The same permission preflight applies to background policy reconciliation and boot.

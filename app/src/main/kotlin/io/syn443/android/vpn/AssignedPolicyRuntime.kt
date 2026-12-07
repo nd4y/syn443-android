@@ -11,10 +11,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONObject
 
-/** A signed absolute deadline and time since the previous request are independent clocks. */
+/** Independent clocks. Four-minute admission leaves room for an ordinary
+ * nonce retry and the existing visible-client polling cadence; it grants no lease. */
 internal fun assignmentRefreshDue(sinceLastMs:Long,untilSignedDeadlineMs:Long?,force:Boolean):Boolean {
     if(force)return sinceLastMs>=5_000
-    return sinceLastMs>=300_000 || sinceLastMs>=30_000 && (untilSignedDeadlineMs==null || untilSignedDeadlineMs<=0)
+    return sinceLastMs>=240_000 || sinceLastMs>=30_000 && (untilSignedDeadlineMs==null || untilSignedDeadlineMs<=0)
 }
 
 /** An already accepted policy can lose its permit while the VPN is off. */
