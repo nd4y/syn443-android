@@ -18,6 +18,7 @@ import javax.net.ssl.TrustManagerFactory
 /** Test APK only. Ordinary runs retain AndroidJUnitRunner; explicit fixture runs enroll by own UID. */
 class EnrollmentDriver:AndroidJUnitRunner() {
     private var fixtureArguments:Bundle?=null
+    private var ac26Arguments: Bundle? = null
     private var observeCameraPermission = false
     private var observeWifi = false
     private var rootRotationPhase: String? = null
@@ -26,6 +27,7 @@ class EnrollmentDriver:AndroidJUnitRunner() {
         observeWifi = args?.getString("observeFixtureWifi") == "true"
         observeCameraPermission = args?.getString("observeCameraPermission") == "true"
         fixtureArguments=args?.takeIf {it.containsKey("fixturePort")}
+        ac26Arguments = args?.takeIf { it.containsKey("ac26Port") }
         super.onCreate(args)
     }
     private fun fixtureWifi(): String {
@@ -55,6 +57,16 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     }
 
     override fun onStart() {
+        ac26Arguments?.let { arguments ->
+            val ok = runCatching {
+                require(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+                AdminEditorCoordinatorTest.verifyAc26Witness(Ac26WitnessFixture(arguments))
+            }.isSuccess
+            finish(if (ok) android.app.Activity.RESULT_OK else 0, Bundle().apply {
+                putString("ac26WitnessWire", if (ok) "verified" else "failed")
+            })
+            return
+        }
         rootRotationPhase?.let { phase ->
             val ok = runCatching { RootRotationFixture.run(targetContext, phase) }.isSuccess
             finish(if (ok) -1 else 0, Bundle().apply {
