@@ -25,12 +25,19 @@ internal data class CellularModeScope(
 }
 
 internal class CellularModeEvidence {
+    companion object {
+        const val MIN_INTERVAL_MS = 30_000L
+        private const val SETTLED_INTERVAL_MS = 120_000L
+        private const val PROOF_LIFETIME_MS = 180_000L
+    }
+
     data class Proof(val mode: NetworkMode, val until: Long)
     private data class Vote(val mode: NetworkMode, val at: Long)
     private data class Bound(val scope: CellularModeScope, val proof: Proof)
 
     private var active: CellularModeScope? = null
     private var vote: Vote? = null
+    private var inconclusiveRounds = 0
     @Volatile private var bound: Bound? = null
 
     fun observe(scope: CellularModeScope?) {
@@ -38,20 +45,29 @@ internal class CellularModeEvidence {
         active = scope
         vote = null
         bound = null
+        inconclusiveRounds = 0
     }
 
     fun proof(scope: CellularModeScope?, now: Long): Proof? = bound?.takeIf { it.scope == scope && now < it.proof.until }?.proof
+
+    fun interval(scope: CellularModeScope, now: Long): Long {
+        val current = proof(scope, now)
+        if (current != null && current.mode == vote?.mode) return SETTLED_INTERVAL_MS
+        return MIN_INTERVAL_MS shl inconclusiveRounds
+    }
 
     fun complete(scope: CellularModeScope, result: NetworkMode?, now: Long) {
         if (active != scope || now >= scope.lease) return
         val earlier = vote
         if (result != NetworkMode.CELLULAR && result != NetworkMode.CELLULAR_RESTRICTED) {
             vote = null
+            inconclusiveRounds = (inconclusiveRounds + 1).coerceAtMost(2)
             return
         }
+        inconclusiveRounds = 0
         vote = Vote(result, now)
         if (proof(scope, now)?.mode == result || earlier?.mode == result && now - earlier.at in 20_000L..90_000L) {
-            bound = Bound(scope, Proof(result, minOf(scope.lease, now + 90_000L)))
+            bound = Bound(scope, Proof(result, minOf(scope.lease, now + PROOF_LIFETIME_MS)))
         }
     }
 }
@@ -79,7 +95,7 @@ internal class CellularModeDetector(
     private val evidence = CellularModeEvidence()
     private var observed: CellularModeScope? = null
     private var running: Attempt? = null
-    private var lastStart = -30_000L
+    private var lastStart = -CellularModeEvidence.MIN_INTERVAL_MS
 
     fun proof(scope: CellularModeScope?, now: Long) = evidence.proof(scope, now)
 
@@ -94,7 +110,8 @@ internal class CellularModeDetector(
         current: () -> Boolean, completed: () -> Unit) {
         observe(scope)
         val now = clock()
-        if (running != null || now >= scope.lease || now - lastStart < 30_000L || !admission.canStart(now, true)) return
+        if (running != null || now >= scope.lease || now - lastStart < evidence.interval(scope, now) ||
+            !admission.canStart(now, true)) return
         val attempt = Attempt(scope)
         running = attempt
         lastStart = now

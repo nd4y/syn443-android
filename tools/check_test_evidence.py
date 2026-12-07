@@ -665,6 +665,7 @@ CELLULAR_DETECTION_REQUIRED = {
         ('io.syn443.android.CellularModeEvidenceTest', 'evidenceRequiresRepeatedRoundsAndCannotCrossScopeOrLease'),
         ('io.syn443.android.CellularModeEvidenceTest', 'missingStartDeadlineAndProtectionFailureCannotSendFurtherChecks'),
         ('io.syn443.android.CellularModeEvidenceTest', 'passiveModeStatusExpiresAtTheDetectorDeadlineBeforeTheNextTick'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'settledModeUsesFewerChecksAndANewObservationCanRestoreFastConfirmation'),
     ],
 }
 if mode in CELLULAR_DETECTION_REQUIRED:

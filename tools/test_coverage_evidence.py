@@ -22,7 +22,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         for mode, count, folder in [('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
                                     ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
                                     ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
-                                    ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android')]:
+                                    ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android')]:
             cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')

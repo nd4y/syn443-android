@@ -82,4 +82,27 @@ class CellularModeEvidenceTest {
         assertFalse(view.withAutomaticCellularDeadline(40_000L).validAt(30_000L))
         assertTrue(view.copy(source = "assigned").withAutomaticCellularDeadline(0L).validAt(2_000L))
     }
+
+    @Test fun settledModeUsesFewerChecksAndANewObservationCanRestoreFastConfirmation() {
+        val scope = CellularModeScope(RouteScope(1, 2, 3, "engine", "config"), PhysicalPathToken(),
+            24, 7, "authority", "grant", 4, 500_000L)
+        val evidence = CellularModeEvidence()
+        evidence.observe(scope)
+        assertEquals(30_000L, evidence.interval(scope, 0L))
+        evidence.complete(scope, NetworkMode.CELLULAR_RESTRICTED, 1_000L)
+        assertEquals(30_000L, evidence.interval(scope, 1_000L))
+        evidence.complete(scope, NetworkMode.CELLULAR_RESTRICTED, 31_000L)
+        assertEquals(120_000L, evidence.interval(scope, 31_000L))
+        assertEquals(211_000L, evidence.proof(scope, 31_000L)?.until)
+        evidence.complete(scope, NetworkMode.CELLULAR, 151_000L)
+        assertEquals(30_000L, evidence.interval(scope, 151_000L))
+        evidence.complete(scope, NetworkMode.CELLULAR, 181_000L)
+        assertEquals(NetworkMode.CELLULAR, evidence.proof(scope, 181_000L)?.mode)
+        assertEquals(120_000L, evidence.interval(scope, 181_000L))
+        evidence.complete(scope, null, 301_000L)
+        assertEquals(60_000L, evidence.interval(scope, 301_000L))
+        evidence.complete(scope, null, 361_000L)
+        assertEquals(120_000L, evidence.interval(scope, 361_000L))
+        assertNull(evidence.proof(scope, 361_000L))
+    }
 }
