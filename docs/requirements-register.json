@@ -2167,10 +2167,13 @@
       "evidence": [
         "docs/mobile-publication-provenance.md",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminPublicationTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationVersionTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationReconcileTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt"
       ],
-      "implementationScope": "Source-pending native selected-review action reads only existing immutable author/time through exact scoped history with includePublication true. Decoder, actual synthetic authenticated controller and foreground tests are mandatory hosted outcomes; no execution or live acceptance is claimed.",
-      "remainingScope": "Initiating-device and comment metadata and server contracts, complete history navigation and exact authorized live/physical readback remain open. Desired, issued, last activation and current connection facts stay separate."
+      "implementationScope": "Native source reads immutable author/time through exact scoped history. In a fresh publication review an operator can explicitly request optional comment support, enter a bounded comment and confirm the exact text. The client checks support again before dispatch and retains original encrypted operation bytes for lookup and retry. The comment flow awaits hosted and authorized live acceptance.",
+      "remainingScope": "Initiating-device attribution, native comment readback, complete history navigation and exact authorized live/physical acceptance remain open. Desired, issued, last activation and current connection facts stay separate."
     },
     {
       "id": "EDIT-09",

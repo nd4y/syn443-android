@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Base64
 import androidx.core.os.BundleCompat
+import io.syn443.identity.AdminLayerControl
 import io.syn443.recovery.Recovery
 import org.json.JSONObject
 
@@ -231,7 +232,8 @@ class ControlProvider : ContentProvider() {
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
                     val input=requireNotNull(extras)
                     val fields=setOf("generation","kind","device","binding","localRevision","pages","reviewBinding","reviewDeadline","comparisonBinding")
-                    require(input.keySet()==fields || input.keySet()==fields+"operationBinding")
+                    val supplied=input.keySet()
+                    require(supplied.containsAll(fields) && supplied.all {it in fields || it in setOf("operationBinding","publicationComment")})
                     val generation=input.getLong("generation",-1).also {require(it>=0)}
                     val kind=AdminEditorCoordinator.Kind.valueOf(requireNotNull(input.getString("kind")))
                     val device=requireNotNull(input.getString("device")).also {require(it.length<=64)}
@@ -244,7 +246,10 @@ class ControlProvider : ContentProvider() {
                     val deadline=input.getLong("reviewDeadline",-1).also {require(it>=0)}
                     val comparison=requireNotNull(input.getString("comparisonBinding")).also {require(it.length<=43)}
                     val operation=input.getString("operationBinding","").also {require(it.length<=43)}
-                    val command=AdminEditorCoordinator.Command(kind,device,binding,local,pages,review,deadline,comparison,operation)
+                    val comment=if("publicationComment" in supplied)requireNotNull(input.getString("publicationComment")).also {
+                        require(kind==AdminEditorCoordinator.Kind.PUBLISH && AdminLayerControl.validPublicationComment(it))
+                    } else null
+                    val command=AdminEditorCoordinator.Command(kind,device,binding,local,pages,review,deadline,comparison,operation,comment)
                     return Bundle().apply {putBoolean("ok",true);putBoolean("admitted",AdminController.get(context).editorStart(id,generation,command))}
                 }
                 "admin-comparison-start" -> {
