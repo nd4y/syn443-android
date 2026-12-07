@@ -8,6 +8,14 @@ device, key and session. The client can recover a missing receipt after a
 marked-policy refusal with the exact compatible server hint. It reads the
 existing approval and retries the policy read once after the receipt is saved.
 
+This activation cut requires the exact full eighteen-capability approval and
+the current mature XMUX receipt. A partial seventeen-item payload containing
+the detector but missing XMUX can represent incomplete local sidecar state;
+it grants no detector read or runtime authority. Independently ordering those
+availability features remains outside this cut. An already authorized signed
+XMUX-only assignment must remain usable when optional detector receipt storage
+fails, including after a restart, and with the full approval before replacement.
+
 The signed `cellular_detection` object has exactly one `control` and two
 `comparisons`. Every endpoint requires a numeric public `address`, lower-case
 TLS `hostname`, integer `port` and bounded origin `path`. An optional non-null
