@@ -75,6 +75,24 @@ class AssignmentsTest {
         invalid { Assignments.receive(staged, reentered, restored, PolicyReply(signed(xmuxPolicy().copy(revision = 2)), time), 1, 1000) }
     }
 
+    @Test fun legacySignedXmuxAcceptsFullEighteenButPartialDetectorAvailabilityStaysClosed() {
+        val detector = CapabilityNegotiation.CELLULAR_DETECTION
+        val base = CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)
+        assertEquals(17, base.size)
+        val full = payload.copy(advertisedCapabilities=CapabilityNegotiation.canonical(base + detector))
+        val partial = payload.copy(advertisedCapabilities=CapabilityNegotiation.canonical(base - Policy.ROUTE_XHTTP_XMUX + detector))
+        partial.requireBound(login) // Representable partial sidecar state is not a read approval.
+        assertNull(CellularPolicyReadApproval.forCurrentSession(login, partial) { true })
+        assertNotNull(CellularPolicyReadApproval.forCurrentSession(login, full) { true })
+        val reply = PolicyReply(signed(xmuxPolicy()), time)
+        val verified = Policy.verifyBound(reply.envelope, bootstrap.roots, login.deviceId, login.thumbprint, time.upperMs)
+        assertTrue(Policy.ROUTE_XHTTP_XMUX in verified.payload.requiredCapabilities)
+        assertFalse(detector in verified.payload.requiredCapabilities)
+        val staged = Assignments.receive(AssignmentState(), login, full, reply, 1, 1000)
+        assertEquals(reply.envelope, staged.journal.desired)
+        invalid { Assignments.receive(AssignmentState(), login, partial, reply, 1, 1000) }
+    }
+
     @Test fun reauthenticationReanchorsStaleTimeWithoutResettingPolicyFloors() {
         val before=receive(p=policy(3).copy(securityEpoch=2,revocationFloor=2))
         val renewedLogin=login.copy(reauthRevision=5)
