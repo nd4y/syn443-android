@@ -198,12 +198,13 @@ object LoginRecovery {
         return revised(withoutOperation(s).copy(phase=LoginPhase.AUTHENTICATED,
             tombstones=s.tombstones.filterNot {it.ownerTag==s.ownerTag && it.thumbprint in batch}))
     }
-    fun beginEnrollment(s:LoginIntent,generation:Long,key:ECPublicKey,boot:Int,elapsed:Long):LoginIntent {
+    fun beginEnrollment(s:LoginIntent,generation:Long,key:ECPublicKey,boot:Int,elapsed:Long,
+        capabilities:List<String> = IdentityOperation.legacyEnrollmentCapabilities):LoginIntent {
         current(s,generation);require(Identity.thumbprint(key)==s.thumbprint)
         if(s.phase==LoginPhase.ENROLLING)return s
         require(s.phase==LoginPhase.AUTHENTICATED && (s.reauthRevision>0 ||
             s.tombstones.size<32 && s.tombstones.none {it.ownerTag==s.ownerTag}))
-        return revised(operation(s,IdentityOperation.enroll(key),boot,elapsed,LoginPhase.ENROLLING).copy(maybeRegistered=true))
+        return revised(operation(s,IdentityOperation.enroll(key,capabilities),boot,elapsed,LoginPhase.ENROLLING).copy(maybeRegistered=true))
     }
     fun enrolled(s:LoginIntent,generation:Long,reply:SessionReply,protectedHash:String):LoginIntent {
         current(s,generation);require(s.phase==LoginPhase.ENROLLING && reply.authority==s.authority && reply.keyThumbprint==s.thumbprint && reply.session.generation==0L)
@@ -218,7 +219,8 @@ object LoginRecovery {
         require(s.phase==LoginPhase.ENROLLING && s.operation?.body==body && Identity.thumbprint(key)==s.thumbprint &&
             reply.authority==s.authority && reply.keyThumbprint==s.thumbprint && reply.session.generation==0L)
         val old=checkNotNull(s.operation).enrollmentCapabilities()
-        require(old.toSet()!=IdentityOperation.supportedCapabilities.toSet() && IdentityOperation.supportedCapabilities.containsAll(old))
+        val legacy=IdentityOperation.legacyEnrollmentCapabilities
+        require(old.size<legacy.size && legacy.containsAll(old))
         return revised(operation(s,IdentityOperation.enroll(key),boot,elapsed,LoginPhase.ENROLLING))
     }
     /** Encrypted availability metadata cannot change identity, activation or intent. */

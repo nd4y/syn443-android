@@ -417,10 +417,12 @@ if mode=="identity":
         'pendingAndApprovedRepliesAreBoundToExactOperationAndExpectedHead',
         'xmuxExtendsSixteenCapabilitiesToVersionFourteenWithoutDowngrade',
         'cellularAvailabilityReadsEighteenAtRevisionFifteenWithoutDeclaringIt',
-        'oldEnrollmentBodyRemainsExactAndNewEnrollmentDeclaresXmux'}}
+        'newEnrollmentUsesLegacyWireAndKeepsPersistedXmuxBodiesExact'}}
     capability_required.update({('io.syn443.identity.AuthProtocolTest',name) for name in {
         'deviceCapabilitiesReusePendingBytesAndRecoverAnUnknownApprovalAck',
         'independentlyApprovedCapabilitiesAreConfirmedBeforeBecomingProtectedMetadata',
+        'oldCapabilitySchemaDoesNotAdmitAnXmuxProposalAndStillRecognizesApprovedAvailability',
+        'sameKeyEnrollmentOnlyRepeatsAnAlreadyApprovedXmuxDeclaration',
         'authenticatedDeviceObservesOnlyTheExactDetectorExtensionWithoutPosting',
         'oidcCapabilityApprovalRetainsTheOriginalDurableEnrollmentOperation',
         'capabilityErrorsUnknownModulesCancellationAndMalformedApprovalDoNotGrantAccess'}})
@@ -478,6 +480,7 @@ if mode=="emulator":
     assert ('io.syn443.android.LoginControllerTest','assignedLeaseRenewalPersistsWithoutNewActivationAndRetainsDeviceIdentityAcrossRestart') in {(c.get('classname'),c.get('name')) for c in cases}, 'Required durable Android lease renewal case missing'
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'legacyCapabilityApprovalSurvivesRestartWithoutChangingAssignedPolicyOrDeviceIdentity',
+        'oldServerColdLoginKeepsTheSameSignedClassicAssignmentWithoutAnOversizeProposal',
         'corruptAdaptiveApprovalKeepsLegacyCredentialsAndColdStartReobservesServerApproval',
         'alreadyApprovedDetectorRestoresVersionOneWithoutChangingSealedCredentialWire',
         'lostCapabilityAckAndUnavailableEndpointKeepCurrentAssignmentAndStopStillWins',

@@ -65,7 +65,7 @@ class LoginRecoveryTest {
         val reply=f.reply()
         val next=LoginRecovery.renewEnrollmentAfterAck(old,f.generation,oldOp.body,reply,f.key,2,2000)
         assertNotEquals(oldOp.body,next.operation!!.body)
-        assertEquals(IdentityOperation.supportedCapabilities,next.operation!!.enrollmentCapabilities())
+        assertEquals(IdentityOperation.legacyEnrollmentCapabilities,next.operation!!.enrollmentCapabilities())
         assertEquals(old,next.copy(revision=old.revision,operation=oldOp,operationBoot=old.operationBoot,operationElapsedMs=old.operationElapsedMs))
         assertEquals(oldOp.body,old.operation!!.body)
         invalid {LoginRecovery.renewEnrollmentAfterAck(old,f.generation-1,oldOp.body,reply,f.key,2,2000)}

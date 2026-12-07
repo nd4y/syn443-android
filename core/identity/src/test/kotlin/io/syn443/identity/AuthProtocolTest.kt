@@ -273,7 +273,7 @@ class AuthProtocolTest {
             val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
             assertEquals(session().nonce,proof.getValue("nonce").jsonPrimitive.content)
             assertEquals("DPoP "+session().accessToken,headers.getValue("Authorization"))
-            if(method=="GET")json(text=capabilitySnapshot(caps,version)) else {
+            if(method=="GET")json(text=capabilitySnapshot(caps,version),extra=mapOf("x-syn443-device-capability-schema" to "18/15")) else {
                 val raw=checkNotNull(body);assertEquals(Identity.hash(raw),proof.getValue("req_hash").jsonPrimitive.content)
                 bodies+=raw.toString(Charsets.UTF_8);posts++
                 if(posts==1)json(text=capabilityReply(raw,"queued")) else {
@@ -290,7 +290,8 @@ class AuthProtocolTest {
     @Test fun independentlyApprovedCapabilitiesAreConfirmedBeforeBecomingProtectedMetadata() {
         val f=Fixture();var approved=false;var posts=0
         f.handler={method,_,_,body,_,_->
-            if(method=="GET")json(text=capabilitySnapshot(if(approved)IdentityOperation.supportedCapabilities else IdentityOperation.requiredCapabilities,if(approved)1 else 0))
+            if(method=="GET")json(text=capabilitySnapshot(if(approved)IdentityOperation.supportedCapabilities else IdentityOperation.requiredCapabilities,if(approved)1 else 0),
+                extra=mapOf("x-syn443-device-capability-schema" to "18/15"))
             else {approved=true;posts++;json(text=capabilityReply(checkNotNull(body),"approved",1))}
         }
         assertEquals(IdentityOperation.supportedCapabilities.sorted(),f.client.negotiateCapabilities(f.current(),IdentityOperation.supportedCapabilities,IdentityScope()))
@@ -299,6 +300,44 @@ class AuthProtocolTest {
         f.handler={method,_,_,body,_,_->if(method=="GET")json(text=capabilitySnapshot(IdentityOperation.requiredCapabilities,0))
             else json(text=capabilityReply(checkNotNull(body),"approved",1))}
         error(AuthFailure.INVALID_REPLY){f.client.negotiateCapabilities(f.current(),IdentityOperation.supportedCapabilities,IdentityScope())}
+    }
+
+    @Test fun oldCapabilitySchemaDoesNotAdmitAnXmuxProposalAndStillRecognizesApprovedAvailability() {
+        val f=Fixture()
+        val before=IdentityOperation.legacyEnrollmentCapabilities
+        val supported=IdentityOperation.supportedCapabilities
+        val header="x-syn443-device-capability-schema"
+        for(hints in listOf(emptyList(),listOf("17/14"),listOf("18/15","18/15"),listOf("18/15, 18/15"))) {
+            f.handler={method,_,_,body,_,_->
+                assertEquals("GET",method);assertNull(body)
+                val response=json(text=capabilitySnapshot(before,4))
+                if(hints.isEmpty())response else response.copy(headers=response.headers+(header to hints))
+            }
+            assertEquals(before.sorted(),f.client.negotiateCapabilities(f.current(),supported,IdentityScope()))
+        }
+        f.handler={method,_,_,body,_,_->
+            assertEquals("GET",method);assertNull(body)
+            json(text=capabilitySnapshot(supported,5))
+        }
+        assertEquals(supported.sorted(),f.client.negotiateCapabilities(f.current(),supported,IdentityScope()))
+        assertEquals(5,f.requests.size)
+    }
+
+    @Test fun sameKeyEnrollmentOnlyRepeatsAnAlreadyApprovedXmuxDeclaration() {
+        val f=Fixture()
+        val legacy=IdentityOperation.legacyEnrollmentCapabilities
+        val supported=IdentityOperation.supportedCapabilities
+        var approved=legacy
+        f.handler={method,url,_,body,_,_->
+            assertEquals("GET",method);assertEquals(b.apiOrigin+"/v1/devices/capabilities",url);assertNull(body)
+            json(text=capabilitySnapshot(approved,4),extra=mapOf("x-syn443-device-capability-schema" to "18/15"))
+        }
+        assertEquals(legacy, IdentityOperation.enroll(pub).enrollmentCapabilities())
+        assertEquals(legacy,f.client.existingEnrollmentDeclaration(f.user(),IdentityScope()))
+        approved=supported
+        assertEquals(supported,f.client.existingEnrollmentDeclaration(f.user(),IdentityScope()))
+        f.handler={_,_,_,_,_,_->json(403)}
+        error(AuthFailure.ACCESS_DENIED){f.client.existingEnrollmentDeclaration(f.user(),IdentityScope())}
     }
 
     @Test fun authenticatedDeviceObservesOnlyTheExactDetectorExtensionWithoutPosting() {
@@ -481,7 +520,8 @@ class AuthProtocolTest {
     }
     @Test fun capabilityErrorsUnknownModulesCancellationAndMalformedApprovalDoNotGrantAccess() {
         val f=Fixture();val wanted=IdentityOperation.supportedCapabilities
-        for((status,reason) in listOf(403 to AuthFailure.ACCESS_DENIED,503 to AuthFailure.UNAVAILABLE,404 to AuthFailure.INVALID_REPLY)) {
+        for((status,reason) in listOf(401 to AuthFailure.REAUTHENTICATE,403 to AuthFailure.ACCESS_DENIED,
+            503 to AuthFailure.UNAVAILABLE,404 to AuthFailure.INVALID_REPLY)) {
             f.handler={_,_,_,_,_,_->json(status)}
             error(reason){f.client.negotiateCapabilities(f.current(),wanted,IdentityScope())}
         }

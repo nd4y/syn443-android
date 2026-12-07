@@ -189,9 +189,13 @@ class CellularPolicyReadRecovery private constructor(
         val supportedCapabilities=requiredCapabilities+listOf("overlay.credentials.v1","route.health.v1","route.failover.v1",
             io.syn443.policy.Policy.RESERVE_PROBE_COOLDOWN,io.syn443.policy.Policy.ROUTE_EXIT_IP,io.syn443.policy.Policy.ROUTE_EXIT_COUNTRY,io.syn443.policy.Policy.ROUTE_DECISION,io.syn443.policy.Policy.ROUTE_ADAPTIVE_TCP,io.syn443.policy.Policy.ROUTE_CHECK_PLAN,io.syn443.policy.Policy.ROUTE_HTTPS_STATUS,io.syn443.policy.Policy.HOME_WIFI_PROOF, io.syn443.policy.Policy.NETWORK_MODE_SELECTION, io.syn443.policy.Policy.DECISION_BUNDLE,
             io.syn443.policy.Policy.ROUTE_XHTTP_XMUX)
-        fun enroll(key:ECPublicKey)=IdentityOperation("/v1/devices/enroll",Canonical.encode(buildJsonObject {
-            put("requestId",Identity.random());put("key",Identity.jwk(key));put("capabilities",JsonArray(supportedCapabilities.map(::JsonPrimitive)))
-        }))
+        val legacyEnrollmentCapabilities=supportedCapabilities-Policy.ROUTE_XHTTP_XMUX
+        fun enroll(key:ECPublicKey,capabilities:List<String> = legacyEnrollmentCapabilities):IdentityOperation {
+            require(capabilities==legacyEnrollmentCapabilities || capabilities==supportedCapabilities)
+            return IdentityOperation("/v1/devices/enroll",Canonical.encode(buildJsonObject {
+                put("requestId",Identity.random());put("key",Identity.jwk(key));put("capabilities",JsonArray(capabilities.map(::JsonPrimitive)))
+            }))
+        }
         fun cleanup(thumbprints:List<String>)=IdentityOperation("/v1/identity/devices/revoke",Canonical.encode(buildJsonObject {
             put("requestId",Identity.random());put("thumbprints",JsonArray(thumbprints.map(::JsonPrimitive)))
         }))
@@ -282,8 +286,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class DeviceSubscriptionUnavailable:Exception()
     private class TelemetryUnavailable:Exception()
     private class RuntimeObservationUnavailable:Exception()
+    private fun supportsCurrentCapabilitySchema(reply: Reply): Boolean = runCatching {
+        reply.single("x-syn443-device-capability-schema") == "18/15"
+    }.getOrDefault(false)
+
     private fun cellularRecoveryRefusal(reply: Reply): Boolean = runCatching {
-        reply.single("x-syn443-device-capability-schema") == "18/15" &&
+        supportsCurrentCapabilitySchema(reply) &&
             reply.single("content-type") == "application/json" && reply.single("cache-control") == "no-store" &&
             setOf("etag", "x-syn443-measurement-scope", "x-syn443-diagnostic-window").none(reply.headers::containsKey) &&
             json(reply) == JsonObject(mapOf("code" to JsonPrimitive("client_capability_required")))
@@ -400,7 +408,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             val snapshot=api(path,null,user.accessToken,"",user.time,scope,8192)
             val before=CapabilityNegotiation.snapshot(Policy.utf8(snapshot.reply.body))
             val wanted=op.enrollmentCapabilities()
-            val operation=CapabilityNegotiation.operation("oidc/$authority/$thumbprint/"+Identity.hash(op.body.toByteArray(Charsets.UTF_8)),before,wanted)
+            if (Policy.ROUTE_XHTTP_XMUX in wanted && Policy.ROUTE_XHTTP_XMUX !in before.capabilities)
+                throw AuthException(AuthFailure.CONFLICT)
+            val approvedProjection=wanted.toSet()==IdentityOperation.legacyEnrollmentCapabilities.toSet() &&
+                CapabilityNegotiation.coversDeviceDeclaration(before.capabilities,IdentityOperation.supportedCapabilities)
+            val operation=if(approvedProjection || CapabilityNegotiation.coversDeviceDeclaration(before.capabilities,wanted))null
+                else CapabilityNegotiation.operation("oidc/$authority/$thumbprint/"+Identity.hash(op.body.toByteArray(Charsets.UTF_8)),before,wanted)
             if(operation!=null) {
                 val queued=api(path,operation.body,user.accessToken,snapshot.nonce,snapshot.time,scope,8192)
                 when(CapabilityNegotiation.response(Policy.utf8(queued.reply.body),operation)) {
@@ -415,6 +428,15 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         }
         SessionReply(session(result),result.time,authority,thumbprint)
     }
+    /** A new same-key login can repeat an already approved declaration for this OIDC owner. */
+    fun existingEnrollmentDeclaration(user:UserCredential,scope:IdentityScope):List<String> = checked {
+        require(user.keyThumbprint==thumbprint && user.authority==authority)
+        val observed=api("/v1/devices/capabilities",null,user.accessToken,"",user.time,scope,8192)
+        val approved=CapabilityNegotiation.snapshot(Policy.utf8(observed.reply.body))
+        val supported=IdentityOperation.supportedCapabilities
+        if(CapabilityNegotiation.coversDeviceDeclaration(approved.capabilities,supported))supported
+        else IdentityOperation.legacyEnrollmentCapabilities
+    }
     fun negotiateCapabilities(current:SessionReply,implemented:List<String>,scope:IdentityScope):List<String> = checked {
         bound(current)
         if(current.time.window(boot(),elapsed()).upperMs>=current.session.accessUntilMs)throw AuthException(AuthFailure.REAUTHENTICATE)
@@ -422,8 +444,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val observed=api(path,null,current.session.accessToken,current.session.nonce,current.time,scope,8192)
         val before=CapabilityNegotiation.snapshot(Policy.utf8(observed.reply.body))
         if(CapabilityNegotiation.coversDeviceDeclaration(before.capabilities,implemented))return@checked before.capabilities
-        val operation=checkNotNull(CapabilityNegotiation.operation(
-            "device/$authority/$thumbprint/${current.session.deviceId}/${current.session.generation}",before,implemented))
+        // A current capability list describes approvals, not the server's accepted proposal size.
+        val wanted=if(supportsCurrentCapabilitySchema(observed.reply))implemented else implemented-Policy.ROUTE_XHTTP_XMUX
+        val operation=CapabilityNegotiation.operation(
+            "device/$authority/$thumbprint/${current.session.deviceId}/${current.session.generation}",before,wanted)
+            ?:return@checked before.capabilities
         val reply=api(path,operation.body,current.session.accessToken,observed.nonce,observed.time,scope,8192)
         when(CapabilityNegotiation.response(Policy.utf8(reply.reply.body),operation)) {
             CapabilityRequestState.QUEUED->throw AuthException(AuthFailure.PENDING)
@@ -432,7 +457,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         }
         val confirmed=api(path,null,current.session.accessToken,reply.nonce,reply.time,scope,8192)
         val after=CapabilityNegotiation.snapshot(Policy.utf8(confirmed.reply.body))
-        require(CapabilityNegotiation.coversDeviceDeclaration(after.capabilities,implemented))
+        require(CapabilityNegotiation.coversDeviceDeclaration(after.capabilities,wanted))
         after.capabilities
     }
     fun cleanup(op:IdentityOperation,user:UserCredential,scope:IdentityScope):TrustedTime=checked {

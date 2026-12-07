@@ -157,7 +157,7 @@ class OverlayEnrollmentTest {
     @Test fun newCapabilityAdvertisementPreservesExactLegacyEnrollmentAndInvitationRetries() {
         val key=java.security.KeyPairGenerator.getInstance("EC").apply{initialize(java.security.spec.ECGenParameterSpec("secp256r1"))}.generateKeyPair().public as java.security.interfaces.ECPublicKey
         val enroll=IdentityOperation.enroll(key);val claim=InvitationOperation.claim(Identity.random(),key)
-        val expected=kotlinx.serialization.json.JsonArray(IdentityOperation.supportedCapabilities.map{ kotlinx.serialization.json.JsonPrimitive(it) })
+        val expected=kotlinx.serialization.json.JsonArray(IdentityOperation.legacyEnrollmentCapabilities.map{ kotlinx.serialization.json.JsonPrimitive(it) })
         assertEquals(expected,Identity.objectJSON(enroll.body).getValue("capabilities"))
         assertEquals(expected,Identity.objectJSON(claim.body).getValue("capabilities"))
         assertTrue(IdentityOperation.supportedCapabilities.containsAll(IdentityOperation.requiredCapabilities))

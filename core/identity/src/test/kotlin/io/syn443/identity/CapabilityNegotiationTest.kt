@@ -86,7 +86,7 @@ class CapabilityNegotiationTest {
         fail { CapabilityNegotiation.operation("device/scope",previous,declared.dropLast(1)+CapabilityNegotiation.CELLULAR_DETECTION) }
     }
 
-    @Test fun oldEnrollmentBodyRemainsExactAndNewEnrollmentDeclaresXmux() {
+    @Test fun newEnrollmentUsesLegacyWireAndKeepsPersistedXmuxBodiesExact() {
         val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
             .generateKeyPair().public as ECPublicKey
         val operation = IdentityOperation.enroll(key)
@@ -99,10 +99,14 @@ class CapabilityNegotiationTest {
         val retried = IdentityOperation(operation.path, original)
         assertEquals(original, retried.body)
         assertEquals(legacy, retried.enrollmentCapabilities())
-        assertEquals(current, operation.enrollmentCapabilities())
+        assertEquals(legacy, operation.enrollmentCapabilities())
+        val registered=body(current)
+        val resumed=IdentityOperation(operation.path,registered)
+        assertEquals(registered,resumed.body)
+        assertEquals(current,resumed.enrollmentCapabilities())
         fail { IdentityOperation(operation.path, body(current + "extra.fixture")) }
         fail { IdentityOperation(operation.path, body(legacy + CapabilityNegotiation.CELLULAR_DETECTION)) }
         val invite=InvitationOperation.claim(Identity.random(),key)
-        assertEquals(current,Identity.objectJSON(invite.body).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content})
+        assertEquals(legacy,Identity.objectJSON(invite.body).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content})
     }
 }

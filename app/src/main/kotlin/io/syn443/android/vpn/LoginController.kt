@@ -1497,13 +1497,17 @@ class LoginController private constructor(private val context:android.app.Applic
             }
         }
         val public=DeviceKey.open(s.keyAlias).publicKey
-        val next=LoginRecovery.beginEnrollment(s,s.generation,public,boot(),elapsed())
+        val legacy=IdentityOperation.legacyEnrollmentCapabilities
+        val declaration=if(s.phase!=LoginPhase.ENROLLING && p.registration!=null)
+            protocol.existingEnrollmentDeclaration(user,scope) else legacy
+        val next=LoginRecovery.beginEnrollment(s,s.generation,public,boot(),elapsed(),declaration)
         if(next!=s)s=commit(s,next)
         var operation=checkNotNull(s.operation)
         var reply=protocol.enroll(operation,user,scope)
-        if(operation.enrollmentCapabilities().toSet()!=IdentityOperation.supportedCapabilities.toSet()) {
+        val acknowledged=operation.enrollmentCapabilities()
+        if(acknowledged.size<legacy.size && legacy.containsAll(acknowledged)) {
             // This call returned its ACK. A new persisted operation can safely
-            // declare current modules without rewriting an unknown old request.
+            // declare the compatible set without rewriting an unknown old request.
             s=commit(s,LoginRecovery.renewEnrollmentAfterAck(s,s.generation,operation.body,reply,public,boot(),elapsed()))
             operation=checkNotNull(s.operation)
             reply=protocol.enroll(operation,user,scope)
@@ -1515,7 +1519,8 @@ class LoginController private constructor(private val context:android.app.Applic
         val sessionPayload=LoginPayload(p.bootstrap,session=reply,registration=p.registration,
             advertisedCapabilities=CapabilityNegotiation.canonical(operation.enrollmentCapabilities()))
         val registered=protect(s,sessionPayload) {hash->LoginRecovery.enrolled(s,s.generation,reply,hash)}
-        fetchAssignment(registered,committedPayload(registered),protocol,scope)
+        val (ready,payload)=observeDeviceCapabilities(registered,committedPayload(registered),protocol,scope)
+        fetchAssignment(ready,payload,protocol,scope)
     }
     private fun fetchAssignment(s:LoginIntent,initial:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
         current(s)
@@ -2353,21 +2358,23 @@ class LoginController private constructor(private val context:android.app.Applic
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=committedPayload(s)
         }
+        val (ready,payload)=observeDeviceCapabilities(s,p,protocol,scope)
+        if(fetch)fetchAssignment(ready,payload,protocol,scope)
+    }
+    private fun observeDeviceCapabilities(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope):Pair<LoginIntent,LoginPayload> {
         val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}
-        if(declaredModules!=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)) {
-            val declared=protocol.negotiateCapabilities(checkNotNull(p.session),IdentityOperation.supportedCapabilities,scope)
-            val recorded=p.copy(advertisedCapabilities=declared)
-            val previous=s
-            s=protect(previous,recorded) {hash->LoginRecovery.capabilitiesRecorded(previous,previous.generation,hash)}
-            p=committedPayload(s)
-            // A metadata-only write keeps an existing lease/activation ticket.
-            // Rebuild its immutable view without starting or stopping an engine.
-            journal.readAssignment(s)?.let {assignment->
-                val prepared=assignedRuntime.prepare(s,p,assignment)
-                synchronized(commands) {current(s);assignedRuntime.publish(prepared)}
-            }
+        val supported=IdentityOperation.supportedCapabilities
+        if(declaredModules==CapabilityNegotiation.canonical(supported))return s to p
+        val declared=protocol.negotiateCapabilities(checkNotNull(p.session),supported,scope)
+        if(declared==p.advertisedCapabilities)return s to p
+        val ready=protect(s,p.copy(advertisedCapabilities=declared)) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
+        val payload=committedPayload(ready)
+        // A metadata-only write keeps the lease and its activation ticket.
+        journal.readAssignment(ready)?.let {assignment->
+            val prepared=assignedRuntime.prepare(ready,payload,assignment)
+            synchronized(commands) {current(ready);assignedRuntime.publish(prepared)}
         }
-        if(fetch)fetchAssignment(s,p,protocol,scope)
+        return ready to payload
     }
     private fun handleSessionFailure(reason:AuthFailure) {synchronized(commands) {
         val s=journal.snapshot();current(s)
