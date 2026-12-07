@@ -2,7 +2,9 @@ package io.syn443.android
 
 import io.syn443.health.*
 import io.syn443.policy.Check
+import io.syn443.recovery.PhysicalTransport
 import io.syn443.android.vpn.AndroidProbeResolver
+import io.syn443.android.vpn.PolicyChecks
 import android.os.CancellationSignal
 import org.junit.Assert.*
 import org.junit.Test
@@ -12,6 +14,24 @@ import java.util.concurrent.*
 
 /** Loopback only, safe on a configured physical phone; no VPN/configuration/OS changes. */
 class HealthChecksTest {
+    @Test fun handoverRecoveryRetriesValidatedWifiDnsWithoutWideningCellularEligibility() {
+        for (transport in PhysicalTransport.entries) {
+            for (validated in listOf(false, true)) {
+                for (stage in Stage.entries + null) {
+                    val eligible = when (transport) {
+                        PhysicalTransport.WIFI -> validated && stage == Stage.RESOLVE
+                        PhysicalTransport.CELLULAR -> stage == Stage.CONNECT || stage == Stage.TLS
+                        else -> false
+                    }
+                    for (failure in Failure.entries + null) {
+                        assertEquals(eligible && failure == Failure.TIMEOUT,
+                            PolicyChecks.isHandoverRecoveryTimeout(failure, stage, transport, validated))
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun slowAndroidSocketReadHasAnAbsoluteDeadline() {
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
