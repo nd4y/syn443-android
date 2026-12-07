@@ -28,6 +28,8 @@ internal class TelemetryPriorityHttpFixture : Closeable {
     private val clientTLS=HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
     private val http=BoundedHttp()
     val server=MockWebServer().apply {
+        // The fixture serves the same HTTP/1.1 wire format that BoundedHttp writes after TLS.
+        protocolNegotiationEnabled=false
         useHttps(serverTLS.sslSocketFactory())
         start(InetAddress.getByName("127.0.0.1"),0)
     }
