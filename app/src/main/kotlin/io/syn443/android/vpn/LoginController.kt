@@ -53,6 +53,8 @@ class LoginController private constructor(private val context:android.app.Applic
         @Synchronized fun get(context:Context):LoginController = instance ?: LoginController(context.applicationContext as android.app.Application).also {instance=it}
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
+        internal fun operatorPolicyActivationStatus():JSONObject = instance?.policyActivationReadStatus()
+            ?: PolicyActivationDiagnostic.project(null)
 
         internal fun isolatedForTest(context:Context,namespace:String,exchange:IdentityExchange,beforeQueue:(()->Unit)?=null,
             anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
@@ -1102,6 +1104,12 @@ class LoginController private constructor(private val context:android.app.Applic
         } catch (_: LoginStorageException) {
             result.put("phase", "BLOCKED").put("reason", "LOGIN_STORE_UNAVAILABLE")
         }
+    }
+
+    internal fun policyActivationReadStatus():JSONObject = synchronized(commands) {
+        PolicyActivationDiagnostic.project(runCatching {
+            assignedRuntime.localActivationObservation(journal.snapshot(),boot(),elapsed())
+        }.getOrNull())
     }
 
     fun status():JSONObject = runCatching {
