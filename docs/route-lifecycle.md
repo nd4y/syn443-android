@@ -253,6 +253,10 @@ seconds. The existing native
 restart budget and policy authorization remain authoritative. The client still
 requires a successful HTTPS confirmation before marking this path Online.
 
+Local structured events and `syn443ctl logs` distinguish timeouts while
+sending an HTTPS request from timeouts while waiting for the response. Both
+entries contain a fixed reason code and the existing lifecycle metadata.
+
 Required HTTPS confirmation uses a monotonic retry deadline scoped to the
 live path. Native faults use the durable engine checkpoint and its existing
 restart window. Successful checks still need to demonstrate sustained health
