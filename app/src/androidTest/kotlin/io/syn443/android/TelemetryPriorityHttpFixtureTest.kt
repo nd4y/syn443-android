@@ -12,6 +12,28 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 class TelemetryPriorityHttpFixtureTest {
+    @Test fun mismatchedTlsNameIsRejectedBeforeAnyHttpRequestOnThePinnedLoopback() {
+        TelemetryPriorityHttpFixture(mismatchedTlsName=true).use {held->
+            val scope=BoundedHttp.Scope()
+            // This negative case has no deliberately retained controller owner.
+            held.releaseOwner.countDown()
+            val delivery=FutureTask<DeliveryFailure?> {
+                try {held.exchange("{}".toByteArray(),scope);null} catch(error:DeliveryException) {error.reason}
+            }
+            val thread=Thread(delivery,"synthetic-telemetry-name-rejection")
+            try {
+                thread.start()
+                assertEquals(DeliveryFailure.TLS,delivery.get(5,TimeUnit.SECONDS))
+                assertEquals(DeliveryFailure.TLS,held.failure)
+                assertTrue(held.pinnedLoopbackConnected)
+                assertEquals(0,held.server.requestCount)
+                assertTrue(checkNotNull(held.socket).isClosed)
+            } finally {
+                scope.cancel();held.releaseOwner.countDown()
+                thread.join(5_000);assertFalse(thread.isAlive)
+            }
+        }
+    }
     @Test fun actualTelemetryBodyReachesNumericTlsPeerAndCancellationRetainsTheOwnerUntilExit() {
         val key=Identity.hash("synthetic-telemetry-fixture".toByteArray())
         val event=TechnicalTelemetry.Event(Identity.random(),System.currentTimeMillis(),SystemClock.elapsedRealtime(),0,"vpn","online","wifi")
@@ -45,6 +67,8 @@ class TelemetryPriorityHttpFixtureTest {
                 }
                 val received=checkNotNull(observed.request)
                 assertEquals("POST ${TechnicalTelemetry.PATH} HTTP/1.1",received.requestLine)
+                assertEquals(listOf(TelemetryPriorityHttpFixture.TLS_HOST),received.handshakeServerNames)
+                assertTrue(held.pinnedLoopbackConnected)
                 assertArrayEquals(body,checkNotNull(received.body).toByteArray())
                 assertEquals(1,held.server.requestCount)
                 scope.cancel()
