@@ -296,8 +296,10 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 	})
 	writeDirectMarker(t, "b.relay")
 	requireDirectRestoration(t, ctx, side, ca)
+	// Keep readiness observations separate from the final three-delivery proof.
+	returnReadyStage := directProofStages(t, "return-ready")
 	waitDirect(t, ctx, "receiver did not switch to the original peer over restored host ICE", func() bool {
-		id, ok := directReceiverTransport(client, side, false, func(string) {})
+		id, ok := directReceiverTransport(client, side, false, returnReadyStage)
 		return ok && id == original && hostedDeliveryCount(directFixtureState, 1) == 2
 	})
 	writeDirectMarker(t, "b.returned-ready")
