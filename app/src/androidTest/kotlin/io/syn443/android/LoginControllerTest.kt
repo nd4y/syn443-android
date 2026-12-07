@@ -984,15 +984,16 @@ class LoginControllerTest {
         val disk=TechnicalTelemetryDisk(context,f.namespace+"-telemetry");disk.write(key,snapshot)
         return TelemetryQueueSeed(capture,consent,disk,key,snapshot)
     }
-    private fun awaitRoutineUpload(f:Fixture,held:TelemetryPriorityHttpFixture):mockwebserver3.RecordedRequest {
-        repeat(8) {
-            if(held.entered.count!=0L) {
-                f.controller.refreshAssignment(false)
-                if(!held.entered.await(100,TimeUnit.MILLISECONDS))f.idle()
-            }
+    private fun awaitRoutineUpload(f:Fixture,held:TelemetryPriorityHttpFixture):TelemetryPriorityHttpFixture.Observation {
+        val deadline=SystemClock.elapsedRealtime()+10_000
+        while(held.entered.count!=0L && SystemClock.elapsedRealtime()<deadline) {
+            // The admitted upload intentionally holds this actor. Never await idle
+            // after a short latch miss or keep submitting while it is already busy.
+            if(!f.controller.status().getBoolean("busy"))f.controller.refreshAssignment(false)
+            held.entered.await(50,TimeUnit.MILLISECONDS)
         }
-        assertTrue(held.entered.await(2,TimeUnit.SECONDS))
-        return checkNotNull(held.server.takeRequest(5,TimeUnit.SECONDS))
+        val request=if(held.entered.count==0L)held.server.takeRequest(5,TimeUnit.SECONDS) else null
+        return held.observe(request,f.controller.status().getBoolean("busy"))
     }
     @Test fun duePolicyRenewalWithdrawsOnlyRoutineTelemetryAndWaitsForActualOwnerExit() {
         val advance=AtomicLong();val vpnOn=AtomicBoolean(true)
@@ -1002,7 +1003,24 @@ class LoginControllerTest {
             TelemetryPriorityHttpFixture().use {held->
                 f.server.telemetryHttp=held
                 try {
-                    val received=awaitRoutineUpload(f,held)
+                    val observed=awaitRoutineUpload(f,held)
+                    // Root-local closed branches keep sanitized failure source lines decisive.
+                    when(observed.proof) {
+                        TelemetryPriorityHttpFixture.Proof.NOT_ENTERED->fail("Telemetry fixture was not entered")
+                        TelemetryPriorityHttpFixture.Proof.BUSY_BEFORE_ENTRY->fail("Telemetry actor remained busy before fixture entry")
+                        TelemetryPriorityHttpFixture.Proof.ENTERED_NO_TCP->fail("Telemetry fixture entered without a completed TCP connection")
+                        TelemetryPriorityHttpFixture.Proof.TCP_NO_REQUEST->fail("Telemetry TCP connected without a recorded HTTP request")
+                        TelemetryPriorityHttpFixture.Proof.CAPACITY->fail("Telemetry fixture capacity failure")
+                        TelemetryPriorityHttpFixture.Proof.CANCELLED->fail("Telemetry fixture cancelled before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DEADLINE->fail("Telemetry fixture deadline before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DNS->fail("Telemetry fixture DNS failure")
+                        TelemetryPriorityHttpFixture.Proof.TLS->fail("Telemetry fixture TLS failure")
+                        TelemetryPriorityHttpFixture.Proof.EOF->fail("Telemetry fixture EOF before readiness")
+                        TelemetryPriorityHttpFixture.Proof.TRANSPORT->fail("Telemetry fixture transport failure")
+                        TelemetryPriorityHttpFixture.Proof.PROTOCOL->fail("Telemetry fixture protocol failure")
+                        TelemetryPriorityHttpFixture.Proof.REQUEST_RECEIVED->Unit
+                    }
+                    val received=checkNotNull(observed.request)
                     val original=checkNotNull(queue.disk.read(queue.key).peek(queue.key)).body()
                     assertArrayEquals(original,checkNotNull(received.body).toByteArray())
                     val login=f.journal.snapshot();val beforePaths=f.server.paths.size
@@ -1054,7 +1072,23 @@ class LoginControllerTest {
             TelemetryPriorityHttpFixture().use {held->
                 f.server.telemetryHttp=held
                 try {
-                    awaitRoutineUpload(f,held)
+                    val observed=awaitRoutineUpload(f,held)
+                    when(observed.proof) {
+                        TelemetryPriorityHttpFixture.Proof.NOT_ENTERED->fail("Telemetry fixture was not entered")
+                        TelemetryPriorityHttpFixture.Proof.BUSY_BEFORE_ENTRY->fail("Telemetry actor remained busy before fixture entry")
+                        TelemetryPriorityHttpFixture.Proof.ENTERED_NO_TCP->fail("Telemetry fixture entered without a completed TCP connection")
+                        TelemetryPriorityHttpFixture.Proof.TCP_NO_REQUEST->fail("Telemetry TCP connected without a recorded HTTP request")
+                        TelemetryPriorityHttpFixture.Proof.CAPACITY->fail("Telemetry fixture capacity failure")
+                        TelemetryPriorityHttpFixture.Proof.CANCELLED->fail("Telemetry fixture cancelled before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DEADLINE->fail("Telemetry fixture deadline before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DNS->fail("Telemetry fixture DNS failure")
+                        TelemetryPriorityHttpFixture.Proof.TLS->fail("Telemetry fixture TLS failure")
+                        TelemetryPriorityHttpFixture.Proof.EOF->fail("Telemetry fixture EOF before readiness")
+                        TelemetryPriorityHttpFixture.Proof.TRANSPORT->fail("Telemetry fixture transport failure")
+                        TelemetryPriorityHttpFixture.Proof.PROTOCOL->fail("Telemetry fixture protocol failure")
+                        TelemetryPriorityHttpFixture.Proof.REQUEST_RECEIVED->Unit
+                    }
+                    assertNotNull(observed.request)
                     advance.set(245_000);f.server.clockAdvanceMs=advance.get()
                     val store=StateStore.get(context);val before=store.checkpoint()
                     val after=store.adjustCheckpoint {io.syn443.recovery.Recovery.command(it,false)}
