@@ -4,14 +4,17 @@ import io.syn443.policy.Check
 import java.io.EOFException
 import java.io.IOException
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.security.cert.CertificateException
 import java.security.cert.CertPathValidatorException
 import java.security.cert.PKIXReason
+import java.util.IdentityHashMap
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 
 enum class Outcome { PASS, FAIL, UNAVAILABLE, CANCELLED, DEADLINE }
@@ -23,13 +26,14 @@ private val tlsDetailFailures = setOf(Failure.TLS, Failure.EOF, Failure.TRANSPOR
 class ProbeDnsException(val result:DnsResult): java.net.UnknownHostException()
 /** Fixed vocabulary only: never contains an endpoint, exception message or response bytes. */
 enum class Stage { QUEUED, RESOLVE, CONNECT, TLS, REQUEST, RESPONSE }
-/** Positional diagnostic only. No check identifier, target, exception or response is retained. */
+/** Positional result only. No check identifier, target, exception or response is retained. */
 data class CheckObservation(val outcome: Outcome, val failure: Failure? = null, val stage: Stage? = null,
-    val dnsResult: DnsResult? = null, val tlsDetail: TlsFailureDetail? = null) {
+    val dnsResult: DnsResult? = null, val tlsDetail: TlsFailureDetail? = null, val transientTlsTransport: Boolean = false) {
     init {
         require(dnsResult == null || (outcome == Outcome.FAIL && failure == Failure.DNS && stage == Stage.RESOLVE))
         require(tlsDetail == null || (outcome == Outcome.FAIL && stage == Stage.TLS &&
             failure in tlsDetailFailures))
+        require(!transientTlsTransport || tlsDetail == TlsFailureDetail.EOF || tlsDetail == TlsFailureDetail.TRANSPORT)
     }
 }
 data class Batch(val outcomes: List<Outcome>, val observations: List<CheckObservation> = emptyList()) {
@@ -134,6 +138,7 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
         var checkFailure: Failure? = null
         var dnsResult: DnsResult? = null
         var tlsDetail: TlsFailureDetail? = null
+        var transientTlsTransport = false
         fun failed(value: Failure) { checkFailure = value; failure = value; failureStage = scope.stage }
         fun completed(result: () -> Outcome): Outcome {
             val now = clockMillis()
@@ -176,8 +181,10 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
             }
             completed {
                 if (scope.stage == Stage.RESOLVE) dnsResult = (cause as? ProbeDnsException)?.result
-                if (scope.stage == Stage.TLS && typedFailure in tlsDetailFailures)
+                if (scope.stage == Stage.TLS && typedFailure in tlsDetailFailures) {
                     tlsDetail = classifyTlsFailure(cause)
+                    transientTlsTransport = provesTransientTlsTransport(cause)
+                }
                 failed(typedFailure)
                 Outcome.FAIL
             }
@@ -187,8 +194,24 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
             active.compareAndSet(scope, null); pending.compareAndSet(future, null)
         }
         return CheckObservation(outcome, checkFailure, if (scope.started) scope.stage else null,
-            dnsResult.takeIf { outcome == Outcome.FAIL }, tlsDetail.takeIf { outcome == Outcome.FAIL })
+            dnsResult.takeIf { outcome == Outcome.FAIL }, tlsDetail.takeIf { outcome == Outcome.FAIL },
+            transientTlsTransport)
     }
+}
+
+/** A closed transport-only cause is one input to the existing bounded confirmation. */
+private fun provesTransientTlsTransport(error: Throwable?): Boolean {
+    var cause = error ?: return false
+    val visited = IdentityHashMap<Throwable, Unit>(8)
+    repeat(8) {
+        if (visited.put(cause, Unit) != null || cause.suppressed.isNotEmpty()) return false
+        when (cause.javaClass) {
+            EOFException::class.java, SocketException::class.java -> return cause.cause == null
+            SSLException::class.java, SSLHandshakeException::class.java -> cause = cause.cause ?: return false
+            else -> return false
+        }
+    }
+    return false
 }
 
 private fun classifyTlsFailure(error: Throwable?): TlsFailureDetail {

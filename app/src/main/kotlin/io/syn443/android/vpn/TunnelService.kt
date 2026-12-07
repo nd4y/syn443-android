@@ -1599,7 +1599,7 @@ class TunnelService : VpnService() {
                     val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation)
-                    if (retryScope != null && PolicyChecks.isHandoverRecoveryTimeout(job.failure, job.failureStage,
+                    if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result, job.failure, job.failureStage,
                             retryScope.transport, probeContext?.network?.validated == true) &&
                         handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis())) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.

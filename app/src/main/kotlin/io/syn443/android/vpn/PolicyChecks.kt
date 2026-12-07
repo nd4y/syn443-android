@@ -1,8 +1,10 @@
 package io.syn443.android.vpn
 
+import io.syn443.health.Batch
 import io.syn443.health.CheckJob
 import io.syn443.health.Failure
 import io.syn443.health.NetworkProbe
+import io.syn443.health.Outcome
 import io.syn443.health.Probe
 import io.syn443.health.ProbePool
 import io.syn443.health.Stage
@@ -28,6 +30,20 @@ class PolicyChecks(synthetic: Boolean = false) {
                 PhysicalTransport.WIFI -> networkValidated && stage == Stage.RESOLVE
                 PhysicalTransport.CELLULAR -> stage == Stage.CONNECT || stage == Stage.TLS
                 else -> false
+            }
+        }
+
+        internal fun isHandoverRecoveryEligible(
+            batch: Batch, failure: Failure?, stage: Stage?, transport: PhysicalTransport, networkValidated: Boolean,
+        ): Boolean {
+            if (!batch.complete) return false
+            if (transport != PhysicalTransport.WIFI)
+                return isHandoverRecoveryTimeout(failure, stage, transport, networkValidated)
+            if (!networkValidated) return false
+            val failed = batch.observations.filter { it.outcome == Outcome.FAIL }
+            // A later DNS/transport error cannot hide another failed mandatory check.
+            return failed.isNotEmpty() && failed.all {
+                it.transientTlsTransport || isHandoverRecoveryTimeout(it.failure, it.stage, transport, networkValidated)
             }
         }
 

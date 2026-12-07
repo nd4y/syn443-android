@@ -111,13 +111,49 @@ class TlsTest {
                     scope.enter(Stage.TLS)
                     throw error
                 }).run(listOf(target)).observations.single()
-                assertEquals(CheckObservation(Outcome.FAIL, failure, Stage.TLS, tlsDetail = detail), observed)
+                assertEquals(CheckObservation(Outcome.FAIL, failure, Stage.TLS, tlsDetail = detail),
+                    observed.copy(transientTlsTransport = false))
             }
             val responseFailure = CheckJob(pool, Probe { _, scope ->
                 scope.enter(Stage.RESPONSE)
                 throw handshake(CertificateException(noAnchor))
             }).run(listOf(target)).observations.single()
             assertEquals(CheckObservation(Outcome.FAIL, Failure.TLS, Stage.RESPONSE), responseFailure)
+        }
+    }
+    @Test fun transientTlsProofRejectsIncompleteUnknownAndTrustCauses() {
+        fun handshake(cause: Throwable) = SSLHandshakeException("fixture").apply { initCause(cause) }
+        fun wrap(cause: Throwable, times: Int) = (1..times).fold(cause) { wrapped, _ -> handshake(wrapped) }
+        val loop = SSLHandshakeException("loop")
+        loop.initCause(handshake(loop))
+        val noAnchor = CertPathValidatorException(null, null, null, -1, PKIXReason.NO_TRUST_ANCHOR)
+        val transportFailures = listOf(
+            EOFException(), SocketException(), handshake(EOFException()), SSLException("wrapper", SocketException()),
+            wrap(EOFException(), 7),
+        )
+        val otherFailures = listOf(
+            loop, wrap(EOFException(), 8), wrap(CertificateException(noAnchor), 8),
+            handshake(EOFException().apply { initCause(CertificateException(noAnchor)) }),
+            handshake(SocketException().apply { addSuppressed(SSLPeerUnverifiedException("fixture pin")) }),
+            handshake(SSLPeerUnverifiedException("fixture name")), handshake(CertificateException(noAnchor)),
+            handshake(java.io.IOException("fixture transport")), handshake(SocketTimeoutException()),
+            handshake(java.net.ConnectException()), handshake(IllegalStateException(EOFException())),
+            javax.net.ssl.SSLProtocolException("protocol").apply { initCause(EOFException()) },
+            SSLHandshakeException("EOF or socket reset"),
+        )
+        val target = Check("tls", "https_204", "https://fixture.example.invalid/generate_204")
+        ProbePool().use { pool ->
+            fun observe(stage: Stage, error: Throwable) = CheckJob(pool, Probe { _, scope ->
+                scope.enter(stage)
+                throw error
+            }).run(listOf(target)).observations.single()
+            for (error in transportFailures) {
+                assertTrue(observe(Stage.TLS, error).transientTlsTransport)
+            }
+            for (error in otherFailures) {
+                assertFalse(observe(Stage.TLS, error).transientTlsTransport)
+            }
+            assertFalse(observe(Stage.RESPONSE, EOFException()).transientTlsTransport)
         }
     }
     @Test fun optionalPeerPinFollowsTrustAndPrecedesTheHttpRequest() {

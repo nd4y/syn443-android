@@ -32,6 +32,41 @@ class HealthChecksTest {
         }
     }
 
+    @Test fun validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck() {
+        val pass = CheckObservation(Outcome.PASS)
+        val dnsTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.RESOLVE)
+        val closedTransport = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.EOF,
+            transientTlsTransport = true)
+        val tlsTrust = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST)
+        val ambiguousTls = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT)
+        val responseTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.RESPONSE)
+        val tlsTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.TLS)
+        fun eligible(vararg observations: CheckObservation, transport: PhysicalTransport = PhysicalTransport.WIFI,
+                     validated: Boolean = true): Boolean {
+            val batch = Batch(observations.map { it.outcome }, observations.toList())
+            val last = observations.lastOrNull { it.failure != null }
+            return PolicyChecks.isHandoverRecoveryEligible(batch, last?.failure, last?.stage, transport, validated)
+        }
+
+        assertTrue(eligible(pass, closedTransport))
+        assertTrue(eligible(dnsTimeout, closedTransport))
+        assertTrue(eligible(closedTransport, dnsTimeout))
+        assertTrue(eligible(pass, dnsTimeout))
+        assertFalse(eligible(closedTransport, tlsTrust, dnsTimeout))
+        assertFalse(eligible(tlsTrust, closedTransport))
+        assertFalse(eligible(ambiguousTls, closedTransport))
+        assertFalse(eligible(responseTimeout, dnsTimeout))
+        assertFalse(eligible(ambiguousTls))
+        assertFalse(eligible(tlsTimeout))
+        assertFalse(eligible(closedTransport, CheckObservation(Outcome.DEADLINE)))
+        assertFalse(eligible(pass))
+        assertFalse(eligible(closedTransport, validated = false))
+        assertFalse(eligible(closedTransport, transport = PhysicalTransport.CELLULAR))
+        assertTrue(eligible(tlsTimeout, transport = PhysicalTransport.CELLULAR, validated = false))
+        assertFalse(PolicyChecks.isHandoverRecoveryEligible(Batch(listOf(Outcome.FAIL)), Failure.TIMEOUT, Stage.RESOLVE,
+            PhysicalTransport.WIFI, networkValidated = true))
+    }
+
     @Test fun slowAndroidSocketReadHasAnAbsoluteDeadline() {
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
