@@ -11,6 +11,13 @@ internal class ManagedNetworkMode {
     data class Scope(val generation: Long, val epoch: Long, val engine: String, val contentHash: String, val authority: String, val boot: Int)
     data class View(val scope: Scope, val effective: NetworkMode, val source: String, val allowed: List<NetworkMode>,
                     val maxMinutes: Int, val until: Long, val validUntil: Long, val stamp: String) {
+        fun withAutomaticCellularDeadline(deadline: Long): View =
+            if (source == "automatic" && effective == NetworkMode.CELLULAR_RESTRICTED)
+                copy(validUntil = minOf(validUntil, deadline))
+            else this
+
+        fun validAt(now: Long): Boolean = now in 0L until validUntil
+
         fun json() = JSONObject().put("effective", effective.name).put("source", source)
             .put("allowed", JSONArray(allowed.map { it.name })).put("maxMinutes", maxMinutes)
             .put("until", until).put("stamp", stamp)
