@@ -1,11 +1,20 @@
 # Testing and release gates
 
-The [dormant cellular grant](cellular-detection.md) adds seven policy, one identity
-and two Android exact outcome roots with a missing/foreign-root Python guard.
-It keeps the public capability declaration at17 and the new read marker off.
-Tests cover the compiled parser and normal prepared binding/rendering, including
-actual assignment rejection until the capability upgrade is implemented. There
-is no detector socket, network classification or physical acceptance in this cut.
+The [signed cellular grant](cellular-detection.md) requires exact parser,
+identity and Android runtime outcomes. Hosted tests cover signed capability
+negotiation, classic clients, bound TLS probes and conditional mode
+classification. Restricted and ordinary cellular detection still require
+physical acceptance.
+
+The [passive ingress dependency projection](ingress-dependency-evidence.md#passive-local-dependency-diagnostics-bad-10-partial)
+adds seven exact Android outcome roots to the existing API29/35/37 evidence gate:
+two `IngressDependencyProjectionTest`, two `ManagedAdaptiveRoutesTest`, two
+`RouteSearchStatusTest` and one `OperatorReadConsentTest`. They exercise finite
+fields, original monotonic expiry, opt-in/current-owner fencing, generic failure
+exclusion, passive UI and the unchanged archive boundary. They add no transport
+probe or shared capability. Exact-head hosted execution remains required.
+The local CLI decoder also has a positive/negative regression for both allowed
+cooldown boundaries, unknown fields/reasons and strict JSON integer typing.
 
 The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
 outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.

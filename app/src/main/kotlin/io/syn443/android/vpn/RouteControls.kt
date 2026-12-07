@@ -72,6 +72,9 @@ import org.json.JSONObject
                     else->"Поиск ещё не завершён"
                 },Modifier.testTag("route-${i+1}-search"))
             }
+            IngressDependencyProjection.label(row.optJSONObject("ingressDependency"))?.let {
+                Text(it, Modifier.testTag("route-${i+1}-ingress-dependency"))
+            }
             if(!row.getBoolean("configured"))Text("Профиль проверки не назначен; доступность не подтверждена")
             row.optJSONObject("checkPlan")?.let {plan->
                 Text("План проверки ${plan.optString("id")}: "+checkPlanOutcomeLabel(plan.optString("outcome")),Modifier.testTag("route-${i+1}-check-plan"))

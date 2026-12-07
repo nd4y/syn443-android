@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import io.syn443.android.vpn.AdaptiveSearchState
+import io.syn443.android.vpn.IngressDependencyCooldown
 import io.syn443.android.vpn.RouteControls
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.policy.Policy
@@ -39,6 +40,60 @@ class RouteSearchStatusTest {
     private fun row(scope:RouteScope,now:Long=SystemClock.elapsedRealtime(),ready:Boolean=true)=
         RouteSnapshot.readAt(true,ready,scope,now).getJSONArray("routes").getJSONObject(0)
     private fun search(value:JSONObject)=value.getJSONObject("search").getString("state")
+
+    @Test fun ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock() {
+        val scope=configure()
+        val states=mapOf("managed-00" to AdaptiveSearchState.SEARCH_INCOMPLETE)
+        val dependencies=mutableMapOf("managed-00" to checkNotNull(IngressDependencyCooldown.create(1000,31000)))
+        RouteSnapshot.adaptiveSearch(scope,states,dependencies)
+        dependencies.clear()
+        fun read(owner:RouteScope=scope,on:Boolean=true,ready:Boolean=true,now:Long=1000,sameConfig:Boolean=true)=
+            RouteSnapshot.readAt(on,ready,owner,now,sameConfig,includeIngressDependencies=true)
+        assertFalse(RouteSnapshot.readAt(true,true,scope,1000).toString().contains("ingressDependency"))
+        val local=read().getJSONArray("routes").getJSONObject(0)
+        assertEquals(30000,local.getJSONObject("ingressDependency").getInt("retryInMs"))
+        assertEquals("unverified",local.getString("state"))
+        assertFalse(read().getBoolean("requiredReady"))
+        assertEquals(RouteActivation.WAIT,RouteSnapshot.activation(scope))
+        for(owner in listOf(scope.copy(intent=2),scope.copy(network=3),scope.copy(activation=4),
+            scope.copy(engine="other-engine"),scope.copy(config="other-config")))
+            assertFalse(read(owner=owner).toString().contains("ingressDependency"))
+        for(report in listOf(read(on=false),read(ready=false),read(now=999),read(now=31000),read(sameConfig=false)))
+            assertFalse(report.toString().contains("ingressDependency"))
+        RouteSnapshot.adaptiveOwnerChanged(scope,setOf("managed-00"))
+        assertFalse(read().toString().contains("ingressDependency"))
+        val dependency=checkNotNull(IngressDependencyCooldown.create(1000,31000))
+        RouteSnapshot.adaptiveSearch(scope,states,mapOf("unconfigured-synthetic-group" to dependency))
+        assertFalse(read().toString().contains("ingressDependency"))
+        RouteSnapshot.adaptiveSearch(scope,states,(0..16).associate {"managed-%02d".format(it) to dependency})
+        assertFalse(read().toString().contains("ingressDependency"))
+        RouteSnapshot.adaptiveSearch(scope,states,mapOf("managed-00" to checkNotNull(IngressDependencyCooldown.create(1000,31000))))
+        RouteSnapshot.invalidate()
+        assertFalse(read().toString().contains("ingressDependency"))
+    }
+
+    @Test fun ingressDependencyScreenIsPassiveAndDropsUnknownOrExpiredDetails() {
+        val scope=configure()
+        RouteSnapshot.adaptiveSearch(scope,mapOf("managed-00" to AdaptiveSearchState.SEARCH_INCOMPLETE),
+            mapOf("managed-00" to checkNotNull(IngressDependencyCooldown.create(1000,31000))))
+        val model=mutableStateOf(JSONObject().put("routeHealth",RouteSnapshot.readAt(true,true,scope,1000,
+            includeIngressDependencies=true)))
+        val commands=mutableListOf<String>()
+        compose.setContent {MaterialTheme {RouteControls(model.value) {command,_->commands+=command}}}
+        compose.onNodeWithTag("route-1-ingress-dependency").assertTextEquals(
+            "Вход кандидата временно недоступен · повторная проверка возможна через 30 с")
+        compose.runOnIdle {
+            val malformed=JSONObject(model.value.toString())
+            malformed.getJSONObject("routeHealth").getJSONArray("routes").getJSONObject(0)
+                .getJSONObject("ingressDependency").put("host","synthetic-private-value")
+            model.value=malformed
+        }
+        compose.onNodeWithTag("route-1-ingress-dependency").assertDoesNotExist()
+        compose.runOnIdle {model.value=JSONObject().put("routeHealth",RouteSnapshot.readAt(true,true,scope,31000,
+            includeIngressDependencies=true))}
+        compose.onNodeWithTag("route-1-ingress-dependency").assertDoesNotExist()
+        compose.runOnIdle {assertTrue(commands.isEmpty())}
+    }
 
     @Test fun mixedChecksRequireIndependentCurrentReceiptsAndDropOldModeWork() {
         val config = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices=1, groupCount=1))

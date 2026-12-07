@@ -1137,6 +1137,12 @@ if mode == 'emulator':
         assert case in identities, "Missing exact administrator advisory reset evidence"
 
 ADAPTIVE_SEARCH_REQUIRED = [
+    ('io.syn443.android.IngressDependencyProjectionTest', 'immutableCooldownHonorsExactExpiryClockAndNumericBounds'),
+    ('io.syn443.android.IngressDependencyProjectionTest', 'localProjectionRejectsUnknownFieldsReasonsAndCoercedNumbersWithoutWalkingThem'),
+    ('io.syn443.android.ManagedAdaptiveRoutesTest', 'actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline'),
+    ('io.syn443.android.ManagedAdaptiveRoutesTest', 'genericMalformedOrExpiredFailureCannotPublishAnIngressDependency'),
+    ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock'),
+    ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyScreenIsPassiveAndDropsUnknownOrExpiredDetails'),
     ('io.syn443.android.ManagedAdaptiveRoutesFairnessTest', 'signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'emptyReservePageKeepsIncumbentFreshAndResumesFromItsCursor'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit'),
@@ -1546,6 +1552,7 @@ if mode == "emulator":
         "shellCanReadOnlyDuringAnExplicitLocalDiagnosticsGrant",
         "monotonicReadWindowEndsAtItsDeadlineAndRejectsAnImpossibleClock",
         "routeHealthProjectionPreservesOrdinalFreshnessAndDropsPrivateFields",
+        "grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed",
     )}
     assert operator_read <= set(identities), "Missing ordinary operator read consent or deadline evidence"
     route_history = {("io.syn443.android.RouteFailureHistoryTest", method) for method in (

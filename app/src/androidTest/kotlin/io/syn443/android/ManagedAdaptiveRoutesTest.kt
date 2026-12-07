@@ -90,6 +90,45 @@ class ManagedAdaptiveRoutesTest {
         h.result(probe,"check_failed",selected=selected).put("checkCode","dial_failed")
             .put("checkCompletedBootMs",completed).put("ingressFailure",ingressWitness())
 
+    @Test fun actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline() {
+        Harness(sharedIngressConfig()).use { h ->
+            h.ready(); h.selected(checkNotNull(h.tick(1000)),1000)
+            val recheck=checkNotNull(h.tick(61000))
+            h.report(ingressFailure(h,recheck,61000,selected=true),61000)
+            val commands=h.commands.size
+            assertFalse(h.view().toString().contains("ingressDependency"))
+            val local=h.view(includeIngressDependencies=true).getJSONArray("routes").getJSONObject(0)
+                .getJSONObject("ingressDependency")
+            assertEquals(setOf("reason","retryInMs"),local.keys().asSequence().toSet())
+            assertEquals("ingress_tcp_refused",local.getString("reason"))
+            assertEquals(30000,local.getInt("retryInMs"))
+            h.report(h.status(),70000)
+            val later=h.view(includeIngressDependencies=true).getJSONArray("routes").getJSONObject(0)
+            assertEquals(21000,later.getJSONObject("ingressDependency").getInt("retryInMs"))
+            assertFalse(local.toString().contains("hop-"))
+            assertEquals(commands,h.commands.size)
+            assertTrue(h.historicalFailures.isEmpty())
+            h.report(h.status(),91000)
+            assertFalse(h.view(includeIngressDependencies=true).toString().contains("ingressDependency"))
+        }
+    }
+
+    @Test fun genericMalformedOrExpiredFailureCannotPublishAnIngressDependency() {
+        val mutations=listOf<(JSONObject)->Unit>(
+            { it.remove("ingressFailure") },
+            { it.getJSONObject("ingressFailure").put("hopIndex",1) },
+            { it.getJSONObject("ingressFailure").put("target","synthetic-private-value") },
+            { it.put("checkCode","tls_failed") },
+            { it.put("checkCompletedBootMs",31000) },
+        )
+        for(mutate in mutations) Harness(sharedIngressConfig()).use { h ->
+            h.ready();h.selected(checkNotNull(h.tick(1000)),1000)
+            val recheck=checkNotNull(h.tick(61000))
+            h.report(ingressFailure(h,recheck,61000,selected=true).also(mutate),61000)
+            assertFalse(h.view(includeIngressDependencies=true).toString().contains("ingressDependency"))
+        }
+    }
+
     @Test fun rootRefusalDefersSharedIngressWithoutPenalizingItsExitsOrCurrentFlows() {
         Harness(sharedIngressConfig()).use {h->
             h.ready();val first=checkNotNull(h.tick(1_000));h.selected(first,1_000)
@@ -457,7 +496,8 @@ class ManagedAdaptiveRoutesTest {
             report(result(probe, "selected", latency, selected = true), now)
         }
         fun starts(): List<JSONObject> = commands.filter { it.getString("command") == "start" }
-        fun view(): JSONObject = RouteSnapshot.readAt(true, true, scope, displayTime)
+        fun view(includeIngressDependencies:Boolean=false): JSONObject = RouteSnapshot.readAt(true, true, scope, displayTime,
+            includeIngressDependencies=includeIngressDependencies)
         fun manualStatus(own:Boolean=true):JSONObject? = RouteSnapshot.view(
             JSONObject().put("desiredOn",true).put("engineActive",true).put("generation",scope.intent)
                 .put("networkEpoch",scope.network).put("configRevision",scope.config),includeManual=own,

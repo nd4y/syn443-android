@@ -104,6 +104,9 @@ object DiagnosticProjection {
                     result.put("search", if (it == "VERIFIED" && visible != "working") "SEARCH_INCOMPLETE" else it)
                 }
             }
+            io.syn443.android.vpn.IngressDependencyProjection.copy(row.optJSONObject("ingressDependency"))?.let {
+                result.put("ingressDependency", it)
+            }
             projected.put(result)
         }
         return document().put("routes", projected)

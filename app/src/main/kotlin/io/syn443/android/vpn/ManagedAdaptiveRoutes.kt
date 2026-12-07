@@ -41,6 +41,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         var improvementAt:Long=0,var recheckFailed:Boolean=false,
         var failure:CurrentFailure?=null,var selectionToken:Long=0,var hintSequence:Long=0,var urgentRecheck:Boolean=false,var forceCheck:Boolean=false,
         var activationStarted:Long=0,
+        var diagnosticIngress:IngressKey?=null,
         var search:AdaptiveSearchState=AdaptiveSearchState.WAITING_CONTEXT) {
         private var nextHint: WarmPath? = null
         var frontierHints: List<List<String>> = emptyList()
@@ -199,7 +200,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         groupCursor=0;cpuYields.clear()
         groups.values.forEach { it.prepareRecheck(lastNow, preserveFailures) }
         groups.values.forEach {it.frontier=null;it.current=null;it.measuredAt=0;it.nextAt=0;it.clearImprovement();it.recheckFailed=false;it.failure=null;it.selectionToken=0;it.hintSequence=0;it.urgentRecheck=false;it.forceCheck=false}
-        groups.values.forEach {it.search=AdaptiveSearchState.WAITING_CONTEXT}
+        groups.values.forEach {it.search=AdaptiveSearchState.WAITING_CONTEXT;it.diagnosticIngress=null}
         RouteSnapshot.adaptiveOwnerChanged(scope,wire.groupTags().values.toSet())
         publishSearch()
         return true
@@ -239,8 +240,14 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     private fun publishSearch() {
         val scope=routeScope ?: return
         val waiting=retireOwner || !nativeReady || nativeScope.isEmpty() || drainingSince!=null
+        val dependencies = if (waiting) emptyMap() else order.mapNotNull { id ->
+            val key = groups.getValue(id).diagnosticIngress ?: return@mapNotNull null
+            if (key != IngressKey(checkNotNull(context), scope, mode, nativeEpoch, nativeScope, policyScope, key.firstHop)) return@mapNotNull null
+            val until = ingressFences[key] ?: return@mapNotNull null
+            IngressDependencyCooldown.create(lastNow, until)?.let { wire.groupTags().getValue(id) to it }
+        }.toMap()
         RouteSnapshot.adaptiveSearch(scope,order.associate {id->wire.groupTags().getValue(id) to
-            if(waiting)AdaptiveSearchState.WAITING_CONTEXT else groups.getValue(id).search})
+            if(waiting)AdaptiveSearchState.WAITING_CONTEXT else groups.getValue(id).search}, dependencies)
         val request=manualCheck?.takeUnless {waiting}
         val work=pending?.takeIf {request!=null && it.manual===request}
         RouteSnapshot.adaptiveManual(scope,request?.let {wire.groupTags().getValue(it.group)},
@@ -329,6 +336,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             it.clearImprovement();it.recheckFailed=false;it.failure=null
             it.selectionToken=0;it.hintSequence=0;it.urgentRecheck=false;it.forceCheck=false
             it.search=AdaptiveSearchState.WAITING_CONTEXT
+            it.diagnosticIngress=null
         }
         RouteSnapshot.adaptiveOwnerChanged(checkNotNull(routeScope),wire.groupTags().values.toSet())
         if(!checkNotNull(memory).revokeVerified(checkNotNull(context),now))retireOwner=true
@@ -550,7 +558,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 exactIngressFailure(raw.optJSONObject("ingressFailure"))
             if(ingressFailure) {
                 // The completion stamp, not a later status poll, owns cooldown.
-                ingressKey(work.path)?.let {key->
+                val observedIngress=ingressKey(work.path)
+                observedIngress?.let {key->
                     if(key in ingressFences || ingressFences.size<500)
                         ingressFences[key]=maxOf(ingressFences[key] ?: 0L,checkedAt+30_000)
                 }
@@ -558,6 +567,9 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 // Do not turn that suspicion into an exit/path penalty after
                 // independently locating this shared dependency failure.
                 groups.values.forEach {affected->
+                    if (observedIngress != null && ingressFences[observedIngress] != null &&
+                        (affected === group || affected.current?.hops?.firstOrNull() == work.path.hops.first()))
+                        affected.diagnosticIngress=observedIngress
                     affected.failure?.takeIf {it.nativeEpoch==nativeEpoch && it.nativeScope==nativeScope &&
                         it.path.hops.firstOrNull()==work.path.hops.firstOrNull()}?.let {affected.failure=null}
                     recoverIngress(affected,work.path.hops.first(),now)
@@ -645,6 +657,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     }
     private fun deferIngress(group:Group,path:PlannedPath,now:Long,frontier:FrontierCandidate?,manual:ManualCheck?):Boolean {
         val until=ingressBlockedUntil(path,now) ?: return false
+        group.diagnosticIngress=ingressKey(path)
         val recovering=recoverIngress(group,path.hops.first(),now)
         group.firstRetryAt=minOf(group.firstRetryAt ?: until,until)
         if(frontier!=null && group.frontierCandidate===frontier)group.frontierCandidate=null
