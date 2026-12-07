@@ -18,6 +18,11 @@ import java.util.concurrent.TimeUnit
 
 /** Test-only TLS receiver: payload arrives, but no ACK is sent before cancellation. */
 internal class TelemetryPriorityHttpFixture : Closeable {
+    enum class Proof {
+        NOT_ENTERED,BUSY_BEFORE_ENTRY,ENTERED_NO_TCP,TCP_NO_REQUEST,REQUEST_RECEIVED,
+        CAPACITY,CANCELLED,DEADLINE,DNS,TLS,EOF,TRANSPORT,PROTOCOL
+    }
+    class Observation(val proof:Proof,val request:mockwebserver3.RecordedRequest?)
     private val certificate=HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
     private val serverTLS=HandshakeCertificates.Builder().heldCertificate(certificate).build()
     private val clientTLS=HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
@@ -33,6 +38,27 @@ internal class TelemetryPriorityHttpFixture : Closeable {
         private set
     @Volatile var failure:DeliveryFailure?=null
         private set
+    @Volatile private var connected=false
+
+    fun observe(request:mockwebserver3.RecordedRequest?,actorBusy:Boolean=false):Observation {
+        val proof=when(failure) {
+            DeliveryFailure.CAPACITY->Proof.CAPACITY
+            DeliveryFailure.CANCELLED->Proof.CANCELLED
+            DeliveryFailure.DEADLINE->Proof.DEADLINE
+            DeliveryFailure.DNS->Proof.DNS
+            DeliveryFailure.TLS->Proof.TLS
+            DeliveryFailure.EOF->Proof.EOF
+            DeliveryFailure.TRANSPORT->Proof.TRANSPORT
+            DeliveryFailure.PROTOCOL->Proof.PROTOCOL
+            null->when {
+                request!=null->Proof.REQUEST_RECEIVED
+                entered.count!=0L->if(actorBusy)Proof.BUSY_BEFORE_ENTRY else Proof.NOT_ENTERED
+                connected->Proof.TCP_NO_REQUEST
+                else->Proof.ENTERED_NO_TCP
+            }
+        }
+        return Observation(proof,request)
+    }
 
     fun exchange(body:ByteArray,scope:BoundedHttp.Scope):Reply {
         entered.countDown()
@@ -42,6 +68,7 @@ internal class TelemetryPriorityHttpFixture : Closeable {
                 factory=clientTLS.sslSocketFactory(),connect={raw,uri,remaining->
                     check(uri.host=="127.0.0.1" && uri.port==server.port)
                     socket=raw;raw.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"),server.port),remaining)
+                    connected=true
                 })
         } catch(error:DeliveryException) {
             failure=error.reason
