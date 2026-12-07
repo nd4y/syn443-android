@@ -605,9 +605,9 @@ consumes an incomplete report carrying an older path and verifies that it drops
 that path while retaining a completed sibling. Missing attribution leaves the
 check incomplete and cannot qualify a route. The test covers observations at
 probe boundaries. For selector and URLTest groups, the engine also reports the
-member used by the TCP dial. The integration test uses real proxy sockets with
-a stable but stale selector snapshot. An unknown member leaves the report
-without path attribution.
+member used by the TCP dial. The integration test uses real proxy sockets and
+stable stale snapshots for both selectors and URLTest. An unknown member leaves
+the report without path attribution.
 
 ### Current route failure details
 
