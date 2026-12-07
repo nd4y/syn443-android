@@ -19,7 +19,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Test-only TLS receiver: payload arrives, but no ACK is sent before cancellation. */
-internal class TelemetryPriorityHttpFixture : Closeable {
+internal class TelemetryPriorityHttpFixture(private val mismatchedTlsName:Boolean=false) : Closeable {
     enum class Proof {
         NOT_ENTERED,BUSY_BEFORE_ENTRY,ENTERED_NO_TCP,REQUEST_RECEIVED,
         TCP_TLS_UNOBSERVED,TCP_CLIENT_TLS_SOCKET,TCP_SERVER_TLS_SOCKET,TCP_TLS_SOCKETS,
@@ -28,7 +28,10 @@ internal class TelemetryPriorityHttpFixture : Closeable {
         CAPACITY,CANCELLED,DEADLINE,DNS,TLS,EOF,TRANSPORT,PROTOCOL
     }
     class Observation(val proof:Proof,val request:mockwebserver3.RecordedRequest?)
-    private val certificate=HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+    // A DNS-shaped TLS identity supplies SNI, but the raw connection never resolves it.
+    private val loopback=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
+    private val tlsHost=if(mismatchedTlsName)"mismatch.fixture.invalid" else TLS_HOST
+    private val certificate=HeldCertificate.Builder().addSubjectAlternativeName(TLS_HOST).build()
     private val serverTLS=HandshakeCertificates.Builder().heldCertificate(certificate).build()
     private val clientTLS=HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
     private val clientWitness=TelemetryTLSWitness()
@@ -58,7 +61,7 @@ internal class TelemetryPriorityHttpFixture : Closeable {
         dispatcher=scripted
         useHttps(TelemetryTLSWitnessFactory(serverTLS.sslSocketFactory(),serverWitness,::ownsServerSocket,
             onOwnedSocketCreated={httpWitness.bind(Thread.currentThread())}))
-        start(InetAddress.getByName("127.0.0.1"),0)
+        start(loopback,0)
     }
     val entered=CountDownLatch(1)
     val cancelled=CountDownLatch(1)
@@ -68,6 +71,8 @@ internal class TelemetryPriorityHttpFixture : Closeable {
     @Volatile var failure:DeliveryFailure?=null
         private set
     @Volatile private var connected=false
+    val pinnedLoopbackConnected:Boolean
+        get()=connected && socket?.inetAddress==loopback && socket?.port==server.port
 
     private fun ownsServerSocket(raw:Socket?):Boolean {
         val client=socket ?: return false
@@ -80,6 +85,7 @@ internal class TelemetryPriorityHttpFixture : Closeable {
             clientWitness.snapshot(),serverWitness.snapshot(),httpWitness.snapshot()),request)
     }
     companion object {
+        internal const val TLS_HOST="telemetry.fixture.invalid"
         internal fun readiness(failure:DeliveryFailure?,requestReceived:Boolean,entered:Boolean,actorBusy:Boolean,
                                connected:Boolean,client:TelemetryTLSWitness.Phase,server:TelemetryTLSWitness.Phase,
                                http:TelemetryHttpWitness.Phase=TelemetryHttpWitness.Phase.UNOBSERVED):Proof = when(failure) {
@@ -115,12 +121,15 @@ internal class TelemetryPriorityHttpFixture : Closeable {
     fun exchange(body:ByteArray,scope:BoundedHttp.Scope):Reply {
         entered.countDown()
         try {
-            return http.exchange("POST","https://127.0.0.1:${server.port}${TechnicalTelemetry.PATH}",
+            return http.exchange("POST","https://$tlsHost:${server.port}${TechnicalTelemetry.PATH}",
                 mapOf("Content-Type" to "application/json"),body,scope,maxBody=2048,
                 factory=clientFactory,connect={raw,uri,remaining->
-                    check(uri.host=="127.0.0.1" && uri.port==server.port)
-                    socket=raw;raw.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"),server.port),remaining)
+                    check(uri.host==tlsHost && uri.port==server.port)
+                    val target=InetSocketAddress(loopback,server.port)
+                    check(!target.isUnresolved && target.address.isLoopbackAddress)
+                    socket=raw;raw.connect(target,remaining)
                     connected=true
+                    check(pinnedLoopbackConnected)
                 })
         } catch(error:DeliveryException) {
             failure=error.reason
