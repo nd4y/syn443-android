@@ -92,6 +92,7 @@ def interruption(reporter_line, completed, total, active):
 
 
 VPN_LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
+VPN_STARTUP_IDENTITY = (VPN_LIFECYCLE_CLASS, 'stopDuringForegroundServiceStartupNeverCrashesController')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
 VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recovering', 'Degraded',
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
@@ -147,6 +148,14 @@ def vpn_lifecycle_snapshot(stack_head):
             wifi, fixture[1] if fixture is not None else None)
 
 
+def vpn_startup_checkpoint(stack_head):
+    match = re.fullmatch(
+        r'java\.lang\.AssertionError: SYN443_VPN_STARTUP_V1 iteration=([1-3]) action=(connect|disconnect) '
+        r'result=(reply_rejected|transport_unavailable|transport_exception)', stack_head,
+    )
+    return match.groups() if match else None
+
+
 def resource_ui_checkpoint(stack_line):
     match = re.fullmatch(
         r'\s*Suppressed: java\.lang\.AssertionError: SYN443_RESOURCE_UI_V1 '
@@ -165,6 +174,7 @@ def parse_run(output, *, timed_out=False, timing=None):
     source_lines = {}
     failure_categories = {}
     vpn_snapshots = {}
+    vpn_startup_checkpoints = {}
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
     reading_stack = False
@@ -197,6 +207,9 @@ def parse_run(output, *, timed_out=False, timing=None):
                     snapshot = vpn_lifecycle_snapshot(value)
                     if snapshot is not None:
                         vpn_snapshots[active] = snapshot
+                if active == VPN_STARTUP_IDENTITY:
+                    checkpoint = vpn_startup_checkpoint(value)
+                    vpn_startup_checkpoints[active] = checkpoint if active not in vpn_startup_checkpoints else None
                 if active[0] == LARGE_TEXT_CLASS and active[1] in LARGE_TEXT_METHODS:
                     checkpoint = large_text_checkpoint(value)
                     if checkpoint is not None:
@@ -266,6 +279,9 @@ def parse_run(output, *, timed_out=False, timing=None):
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
                 if fixture is not None:
                     print(f'VPN fixture Wi-Fi: {fixture}')
+            if code == -2 and vpn_startup_checkpoints.get((classname, method)) is not None:
+                iteration, action, result = vpn_startup_checkpoints[classname, method]
+                print(f'VPN startup command: iteration={iteration}, action={action}, result={result}')
             if (classname, method) in large_text_checkpoints:
                 stage, checkpoint = large_text_checkpoints[classname, method]
                 print(f'Large-text checkpoint: stage={stage}, code={checkpoint}')

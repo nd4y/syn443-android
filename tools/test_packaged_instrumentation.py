@@ -13,6 +13,7 @@ from build_manifest import APKS, apk_record
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
+    VPN_STARTUP_IDENTITY,
     deadline_failure, parse_run, verify_apks,
     main,
 )
@@ -179,6 +180,38 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 rows = [line for line in log.getvalue().splitlines() if line.startswith('VPN fixture Wi-Fi:')]
                 self.assertEqual([] if expected is None else [f'VPN fixture Wi-Fi: {expected}'], rows)
                 self.assertNotIn('private', log.getvalue())
+
+    def test_vpn_startup_checkpoint_retains_only_closed_failed_command_evidence(self):
+        def observe(owner, method, message, outcome, extra_stack=''):
+            pending = SECOND.replace('io.syn443.android.ExampleTest', owner).replace('secondCase', method)
+            finish = event('secondCase', 2, outcome).replace('io.syn443.android.ExampleTest', owner).replace('secondCase', method)
+            stack = f'INSTRUMENTATION_STATUS: stack={message}\n{extra_stack}'
+            output = io.StringIO()
+            with redirect_stdout(output):
+                suite = parse_run(START + PASS + pending + stack + finish + END)
+            self.assertEqual(bool(outcome), bool(list(suite[1])))
+            self.assertNotIn('private', output.getvalue())
+            return [line for line in output.getvalue().splitlines() if line.startswith('VPN startup command:')]
+
+        owner, method = VPN_STARTUP_IDENTITY
+        prefix = 'java.lang.AssertionError: SYN443_VPN_STARTUP_V1 '
+        for iteration, action, result in product((1, 2, 3), ('connect', 'disconnect'),
+                                                ('reply_rejected', 'transport_unavailable', 'transport_exception')):
+            with self.subTest(iteration=iteration, action=action, result=result):
+                fields = f'iteration={iteration} action={action} result={result}'
+                self.assertEqual(['VPN startup command: ' + fields.replace(' ', ', ')],
+                                 observe(owner, method, prefix + fields, -2))
+
+        marker = prefix + 'iteration=1 action=connect result=reply_rejected'
+        for wrong in (marker + ' private', marker.replace('=1', '=0'), marker.replace('=1', '=4'),
+                      marker.replace('connect', 'private'), marker.replace('reply_rejected', 'private'),
+                      marker.replace('AssertionError', 'RuntimeException')):
+            self.assertEqual([], observe(owner, method, wrong, -2))
+        self.assertEqual([], observe('io.syn443.android.ExampleTest', method, marker, -2))
+        self.assertEqual([], observe(owner, 'secondCase', marker, -2))
+        self.assertEqual([], observe(owner, method, marker, 0))
+        self.assertEqual([], observe(owner, method, marker, -3))
+        self.assertEqual([], observe(owner, method, marker, -2, f'INSTRUMENTATION_STATUS: stack={marker}\n'))
 
     def test_saved_wifi_selection_opt_in_is_after_all_disposable_runner_guards(self):
         environment = {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci',

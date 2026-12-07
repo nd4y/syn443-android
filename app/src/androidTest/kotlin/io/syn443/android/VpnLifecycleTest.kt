@@ -759,7 +759,23 @@ class VpnLifecycleTest {
     }
 
     @Test fun stopDuringForegroundServiceStartupNeverCrashesController() {
-        repeat(3) { call("connect"); call("disconnect") }
+        fun command(iteration: Int, action: String) {
+            fun failure(result: String) = AssertionError("SYN443_VPN_STARTUP_V1 iteration=$iteration action=$action result=$result")
+            val accepted = try {
+                context.contentResolver.call(uri, action, null, null)?.getBoolean("ok")
+            } catch (_: Exception) {
+                throw failure("transport_exception")
+            }
+            when (accepted) {
+                true -> Unit
+                false -> throw failure("reply_rejected")
+                null -> throw failure("transport_unavailable")
+            }
+        }
+        repeat(3) { iteration ->
+            command(iteration + 1, "connect")
+            command(iteration + 1, "disconnect")
+        }
         await { !status().optBoolean("desiredOn") && pid() == null }
         Thread.sleep(8_000)
         assertFalse(status().getBoolean("desiredOn"))
