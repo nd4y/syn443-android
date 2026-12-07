@@ -18,6 +18,23 @@ import java.util.Base64
 import java.util.Locale
 
 class AuthProtocolTest {
+    @Test fun dormantCellularDetectorIsNeitherAdvertisedNorRequestedOnPolicyReads() {
+        assertEquals(17, IdentityOperation.supportedCapabilities.size)
+        assertFalse(Policy.CELLULAR_DETECTION in IdentityOperation.supportedCapabilities)
+        for (measurement in listOf(false, true)) {
+            val f=Fixture();val current=f.current();var calls=0
+            f.handler={method,url,headers,_,_,_->
+                assertEquals("GET",method)
+                assertEquals(b.apiOrigin+"/v1/device/policy",url)
+                assertFalse(headers.containsKey("X-SYN443-Accept-Cellular-Detection"))
+                calls++
+                json(503)
+            }
+            error(AuthFailure.UNAVAILABLE) { f.client.policy(current,IdentityScope(),measurement) }
+            assertEquals(1,calls)
+        }
+    }
+
     @Test fun onlyTerminalEnrollmentRefreshRepliesProveHttpRefusal() {
         val operation = IdentityOperation.refresh()
         val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))

@@ -7,6 +7,31 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_dormant_cellular_grant_gate_rejects_every_missing_or_foreign_outcome(self):
+        root = Path(__file__).resolve().parent.parent
+        source = root / 'tools/check_test_evidence.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        name = 'CELLULAR_DETECTION_REQUIRED'
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        guard, = [node for node in tree.body if isinstance(node, ast.If) and
+                  any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
+        required = ast.literal_eval(declaration.value)
+        self.assertEqual({'policy', 'identity', 'emulator'}, set(required))
+        gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
+        for mode, count, folder in [('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
+                                    ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+                                    ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android')]:
+            cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
+            for owner, method in cases:
+                path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
+                self.assertEqual(1, re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8')).count(method))
+            exec(gate, {'mode': mode, 'identities': cases})
+            for case in cases:
+                for observed in (cases - {case}, cases - {case} | {('foreign.' + case[0], case[1])}):
+                    with self.assertRaisesRegex(AssertionError, 'Missing exact dormant cellular grant'):
+                        exec(gate, {'mode': mode, 'identities': observed})
+
     def test_publication_provenance_gate_requires_exact_source_outcomes_and_rejects_missing_or_foreign_roots(self):
         root = Path(__file__).resolve().parent.parent
         source = root / 'tools/check_test_evidence.py'

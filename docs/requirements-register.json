@@ -873,11 +873,15 @@
       "text": "Вид транспортной сети и её пригодность - отдельные признаки. LTE/5G не означает наличие белых списков. Ошибка одного сайта не является достаточным основанием для смены режима.",
       "status": "partial",
       "evidence": [
+        "docs/cellular-detection.md",
+        "core/policy/src/main/kotlin/io/syn443/policy/CellularDetectionPolicy.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/CellularDetectionPolicyTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/CellularDetectionBindingTest.kt",
         "docs/route-lifecycle.md#physical-network-preference",
         "docs/route-lifecycle.md#physical-ip-families"
       ],
-      "implementationScope": "Local physical candidate ranking separates platform validation and captive state from the transport. Local diagnostics report IPv4 and IPv6 address and default route presence for the selected physical link.",
-      "remainingScope": "Evidence-backed service modes, independent reachability checks and physical cross-mode acceptance."
+      "implementationScope": "Local physical candidate ranking separates platform validation and captive state from the transport. Local diagnostics report IPv4 and IPv6 address and default route presence for the selected physical link. A dormant closed cellular grant parser prepares typed metadata in the normal assigned binding and strips it before native rendering; public identity capabilities remain seventeen and detector reads/traffic remain disabled.",
+      "remainingScope": "Coordinated detector capability/read/installed rollback, physical probe admission and execution, evidence-backed service modes, independent reachability checks and physical cross-mode acceptance."
     },
     {
       "id": "MODE-02",

@@ -1,5 +1,12 @@
 # Testing and release gates
 
+The [dormant cellular grant](cellular-detection.md) adds seven policy, one identity
+and two Android exact outcome roots with a missing/foreign-root Python guard.
+It keeps the public capability declaration at17 and the new read marker off.
+Tests cover the compiled parser and normal prepared binding/rendering, including
+actual assignment rejection until the capability upgrade is implemented. There
+is no detector socket, network classification or physical acceptance in this cut.
+
 The [pending native owner](native-dispatch-owner.md) adds twelve exact JVM
 outcomes to the hosted host-lifecycle gate, preserving its coverage thresholds.
 Four Python gate tests protect that inventory and one actual-host handshake

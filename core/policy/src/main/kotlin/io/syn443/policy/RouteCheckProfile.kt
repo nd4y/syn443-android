@@ -233,7 +233,7 @@ object RouteCheckProfiles {
             }
         }
     }
-    private fun extract(raw: String): String? {
+    internal fun extract(raw: String, fieldName: String = "route_checks"): String? {
         var i = 0
         fun ws() { while (i < raw.length && raw[i] in " \r\n\t") i++ }
         fun stringEnd(): Int {
@@ -267,7 +267,7 @@ object RouteCheckProfiles {
             val key = (Canonical.parse(raw.substring(start, keyEnd)) as JsonPrimitive).content
             require(keys.size < 64 && keys.add(key)); ws(); require(i < raw.length && raw[i++] == ':'); ws()
             val valueStart = i; val valueEnd = end()
-            if (key == "route_checks") result = raw.substring(valueStart, valueEnd)
+            if (key == fieldName) result = raw.substring(valueStart, valueEnd)
             ws(); require(i < raw.length)
             if (raw[i] == '}') break
             require(raw[i++] == ','); ws()
