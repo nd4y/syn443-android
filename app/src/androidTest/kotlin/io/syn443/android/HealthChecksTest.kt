@@ -41,13 +41,6 @@ class HealthChecksTest {
         val ambiguousTls = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT)
         val responseTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.RESPONSE)
         val tlsTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.TLS)
-        fun eligible(vararg observations: CheckObservation, transport: PhysicalTransport = PhysicalTransport.WIFI,
-                     validated: Boolean = true): Boolean {
-            val batch = Batch(observations.map { it.outcome }, observations.toList())
-            val last = observations.lastOrNull { it.failure != null }
-            return PolicyChecks.isHandoverRecoveryEligible(batch, last?.failure, last?.stage, transport, validated)
-        }
-
         assertTrue(eligible(pass, closedTransport))
         assertTrue(eligible(dnsTimeout, closedTransport))
         assertTrue(eligible(closedTransport, dnsTimeout))
@@ -61,10 +54,51 @@ class HealthChecksTest {
         assertFalse(eligible(closedTransport, CheckObservation(Outcome.DEADLINE)))
         assertFalse(eligible(pass))
         assertFalse(eligible(closedTransport, validated = false))
-        assertFalse(eligible(closedTransport, transport = PhysicalTransport.CELLULAR))
-        assertTrue(eligible(tlsTimeout, transport = PhysicalTransport.CELLULAR, validated = false))
         assertFalse(PolicyChecks.isHandoverRecoveryEligible(Batch(listOf(Outcome.FAIL)), Failure.TIMEOUT, Stage.RESOLVE,
             PhysicalTransport.WIFI, networkValidated = true))
+    }
+
+    @Test fun cellularHandoverRequiresCompleteTransportProofAndPreservesLegacyTimeoutEligibility() {
+        val eof = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.EOF,
+            transientTlsTransport = true)
+        val socket = CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT,
+            transientTlsTransport = true)
+        val trust = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST)
+        val ambiguous = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT)
+        val connectTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.CONNECT)
+        val tlsTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.TLS)
+        val dnsTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.RESOLVE)
+        fun lte(vararg observations: CheckObservation, validated: Boolean = false) =
+            eligible(*observations, transport = PhysicalTransport.CELLULAR, validated = validated)
+
+        assertTrue(lte(eof))
+        assertTrue(lte(eof, validated = true))
+        assertTrue(lte(socket))
+        assertTrue(lte(tlsTimeout, eof))
+        assertTrue(lte(socket, connectTimeout))
+        assertFalse(lte(trust, eof))
+        assertFalse(lte(eof, trust, tlsTimeout))
+        assertFalse(lte(eof, ambiguous))
+        assertFalse(lte(ambiguous, socket, connectTimeout))
+        assertFalse(lte(dnsTimeout, eof))
+        for (incomplete in listOf(Outcome.UNAVAILABLE, Outcome.CANCELLED, Outcome.DEADLINE)) {
+            assertFalse(lte(eof, CheckObservation(incomplete)))
+        }
+        assertFalse(lte(trust))
+        assertFalse(lte(ambiguous))
+        assertTrue(lte(tlsTimeout))
+        assertTrue(lte(connectTimeout, validated = true))
+        assertTrue(lte(trust, tlsTimeout))
+        assertFalse(lte(tlsTimeout, trust))
+        assertFalse(lte(dnsTimeout))
+    }
+
+    private fun eligible(
+        vararg observations: CheckObservation, transport: PhysicalTransport = PhysicalTransport.WIFI, validated: Boolean = true,
+    ): Boolean {
+        val batch = Batch(observations.map { it.outcome }, observations.toList())
+        val last = observations.lastOrNull { it.failure != null }
+        return PolicyChecks.isHandoverRecoveryEligible(batch, last?.failure, last?.stage, transport, validated)
     }
 
     @Test fun slowAndroidSocketReadHasAnAbsoluteDeadline() {
