@@ -148,6 +148,7 @@ class LoginControllerTest {
         }
         @Volatile var policyRevision=1L
         @Volatile var policyLifetimeMs=3_600_000L
+        @Volatile var activationTimeoutSeconds=30
         @Volatile var activationStatus=204
         @Volatile var technicalTelemetry=false
         @Volatile var telemetryHttp:TelemetryPriorityHttpFixture?=null
@@ -353,7 +354,7 @@ class LoginControllerTest {
                     val issued=now()
                     val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(policyRefreshAfterMs,policyLifetimeMs),issued+policyLifetimeMs,
                         IdentityOperation.requiredCapabilities+extra,algorithm,Identity.encode(engine.toByteArray()),Policy.hash(engine),
-                        Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),
+                        Gate(activationTimeoutSeconds,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),
                         keyThumbprint=if(foreignPolicyKey)Identity.random() else thumb)
                     val input=Identity.encode("""{"alg":"ES256","kid":"root","typ":"syn443-policy+jws"}""".toByteArray())+"."+
                         Identity.encode(Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload))).toByteArray())
@@ -983,6 +984,47 @@ class LoginControllerTest {
             capturedThrough=consent.through)
         val disk=TechnicalTelemetryDisk(context,f.namespace+"-telemetry");disk.write(key,snapshot)
         return TelemetryQueueSeed(capture,consent,disk,key,snapshot)
+    }
+    @Test fun applyingAssignmentDefersActiveTelemetryWithoutChargingOrLosingItsBatch() {
+        for(urgent in listOf(false,true)) {
+            val advance=AtomicLong()
+            fixture(reportVpnOn={true},monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+                val queue=prepareTelemetryQueue(f)
+                if(urgent) {
+                    val entry=queue.snapshot.entries.single()
+                    queue.disk.write(queue.key,queue.snapshot.copy(entries=listOf(entry.copy(
+                        event=entry.event.copy(kind="engine",code="unexpected_exit")))))
+                }
+                assertEquals(urgent,TelemetryCapture.isUrgent(queue.disk.read(queue.key)))
+                val original=checkNotNull(queue.disk.read(queue.key).peek(queue.key)).body()
+                val attempt=checkNotNull(queue.capture.activeConsent()).attemptedAt
+                assertEquals(0L,attempt)
+                // A changed signed gate stages an actual candidate, not a lease-only renewal.
+                f.server.policyRevision=2;f.server.activationTimeoutSeconds=31
+                advance.set(6_000);f.server.clockAdvanceMs=advance.get()
+                assertTrue(f.controller.refreshAssignment(true));f.idle()
+                val ticket=f.controller.assignmentTicket()
+                assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
+                val applying=checkNotNull(f.journal.readAssignment(f.journal.snapshot()))
+                assertEquals("applying",applying.journal.phase)
+                assertTrue(applying.applyDeadlineElapsed>SystemClock.elapsedRealtime()+advance.get())
+                val beforePaths=f.server.paths.size
+                // Exercise the normal not-due maintenance entry, not a test-only gate.
+                repeat(4) {f.controller.refreshAssignment(false);f.idle()}
+                assertTrue(f.server.telemetryBodies.isEmpty())
+                assertEquals(0,f.server.paths.drop(beforePaths).count {it.endsWith(TechnicalTelemetry.PATH)})
+                assertEquals(attempt,checkNotNull(queue.capture.activeConsent()).attemptedAt)
+                assertArrayEquals(original,checkNotNull(queue.disk.read(queue.key).peek(queue.key)).body())
+                assertEquals(applying,f.journal.readAssignment(f.journal.snapshot()))
+                assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+                assertEquals("committed",checkNotNull(f.journal.readAssignment(f.journal.snapshot())).journal.phase)
+                repeat(4) {if(f.server.telemetryBodies.isEmpty()) {f.controller.refreshAssignment(false);f.idle()}}
+                assertEquals(1,f.server.telemetryBodies.size)
+                assertArrayEquals(original,f.server.telemetryBodies.single())
+                assertFalse(queue.disk.read(queue.key).entries.any {it.event.id==queue.snapshot.entries.single().event.id})
+                assertTrue(checkNotNull(queue.capture.activeConsent()).attemptedAt>attempt)
+            }
+        }
     }
     private fun awaitRoutineUpload(f:Fixture,held:TelemetryPriorityHttpFixture):TelemetryPriorityHttpFixture.Observation {
         val deadline=SystemClock.elapsedRealtime()+10_000

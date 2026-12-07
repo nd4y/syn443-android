@@ -1986,6 +1986,10 @@ class LoginController private constructor(private val context:android.app.Applic
         lateinit var consent:TelemetryCapture.Consent
         return submitIfIdle(quiet=true,admit={
             val state=journal.snapshot()
+            // The same actor must remain available to finish the signed apply
+            // window. Deferral must precede collection or charging an attempt.
+            if(runCatching {assignedRuntime.read(state).state.journal.phase=="applying"}.getOrDefault(false))
+                return@submitIfIdle false
             val active=telemetryFor(state)
             val preference=active?.let {runCatching {telemetryCapture.consent(it.scope)}.getOrNull()}
             if (active == null || preference == null) return@submitIfIdle false
