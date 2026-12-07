@@ -173,9 +173,10 @@ class AdaptivePolicyTest {
         // Signature/configuration acceptance complements the native real-TLS
         // receipt fixture. It does not claim a physical radio or JWS-to-TUN run.
         val ids = (0 until 23).map { "p" + it.toString().padStart(2, '0') }
-        val catalogue = ids.mapIndexed { index, id ->
+        val rawCatalogue = ids.mapIndexed { index, id ->
             """"$id":{"type":"http","tag":"$id","server":"192.0.2.${index + 1}","server_port":443}"""
         }.joinToString(",", "{", "}")
+        val catalogue = Canonical.encode(Canonical.parse(rawCatalogue))
         val hops = ids.joinToString(",") { id ->
             """{"id":"$id","entryModes":["WIFI","CELLULAR"],"exitClass":"NON_RU","features":["TCP","IPV4"]}"""
         }
@@ -189,6 +190,8 @@ class AdaptivePolicyTest {
         val config = """{"outbounds":[{"type":"syn443-adaptive","tag":"managed-internet","group":"internet"}],"route":{"final":"managed-internet"},"route_checks":[{"outbound":"managed-internet","checks":$checks}],"adaptive_routes":$wire}"""
         val signed = payload(config).let { it.copy(requiredCapabilities = it.requiredCapabilities + Policy.ROUTE_EXIT_COUNTRY) }
         assertEquals(config, verify(signed).engineConfig)
+        assertNotEquals(rawCatalogue, catalogue)
+        rejected { verify(withEngine(signed, config.replace(enc(catalogue.toByteArray()), enc(rawCatalogue.toByteArray())))) }
         rejected { verify(signed.copy(requiredCapabilities = signed.requiredCapabilities - Policy.ROUTE_ADAPTIVE_TCP)) }
         rejected { verify(signed.copy(requiredCapabilities = signed.requiredCapabilities - Policy.ROUTE_EXIT_COUNTRY)) }
         // The envelope binds the exact bytes; graph/intent semantics are then
