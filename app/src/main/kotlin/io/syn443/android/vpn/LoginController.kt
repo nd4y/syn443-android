@@ -1288,14 +1288,14 @@ class LoginController private constructor(private val context:android.app.Applic
     }
 
     private fun cellularPolicyRead(s:LoginIntent,payload:LoginPayload):CellularPolicyReadApproval? =
-        CellularPolicyReadApproval.forCurrentSession(s,payload) {
-            synchronized(commands) {
-                runCatching {
-                    current(s)
-                    journal.hasCellularDetection(s)
-                }.getOrDefault(false)
-            }
-        }
+        CellularPolicyReadApproval.forCurrentSession(s,payload) { cellularPolicyReadApproved(s) }
+
+    private fun cellularPolicyReadApproved(s: LoginIntent): Boolean = synchronized(commands) {
+        runCatching {
+            current(s)
+            journal.hasCellularDetection(s)
+        }.getOrDefault(false)
+    }
     /** Exact URL is returned only to this app's UI, not placed in the public status/log feed. */
     fun browserUrl(expectedGeneration:Long):String=synchronized(commands) {
         val s=journal.snapshot();require(s.generation==expectedGeneration && s.phase==LoginPhase.BROWSER)
@@ -1490,11 +1490,25 @@ class LoginController private constructor(private val context:android.app.Applic
         val registered=protect(s,sessionPayload) {hash->LoginRecovery.enrolled(s,s.generation,reply,hash)}
         fetchAssignment(registered,committedPayload(registered),protocol,scope)
     }
-    private fun fetchAssignment(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
+    private fun fetchAssignment(s:LoginIntent,initial:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
         current(s)
         lastAssignmentFetch=elapsed()
+        var p = initial
+        val approval = cellularPolicyRead(s, p)
+        val recovery = if (approval != null) null else CellularPolicyReadRecovery.forCurrentSession(s, p,
+            stillCurrent = { synchronized(commands) { runCatching { current(s) }.isSuccess } },
+            retain = { approved -> synchronized(commands) {
+                current(s)
+                if (!journal.hasAdaptiveXMux(s) || !journal.retainCellularDetection(s) || !journal.hasCellularDetection(s)) false
+                else {
+                    p = p.copy(advertisedCapabilities = approved).requireBound(s)
+                    cached = s to p
+                    true
+                }
+            } },
+            stillApproved = { cellularPolicyReadApproved(s) })
         val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true,
-            cellularApproval=cellularPolicyRead(s,p))
+            cellularApproval=approval,cellularRecovery=recovery)
         var previous=journal.readAssignment(s)?:AssignmentState()
         if(s.phase==LoginPhase.PROVISIONING && s.reauthRevision>0 && previous.journal.phase=="applying")
             previous=Assignments.abort(previous,s,p,"interrupted_activation")
