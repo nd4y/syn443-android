@@ -101,7 +101,7 @@ data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:Tr
                 val key=o.getValue("key").jsonObject
                 require(key.keys==setOf("crv","kty","x","y") && key.getValue("crv").text()=="P-256" && key.getValue("kty").text()=="EC")
                 require(opaque(key.getValue("x").text()) && opaque(key.getValue("y").text()))
-                CapabilityNegotiation.canonical(o.getValue("capabilities").jsonArray.map {it.text()})
+                CapabilityNegotiation.declaration(o.getValue("capabilities").jsonArray.map {it.text()})
             }
             "/v1/identity/devices/revoke" -> {
                 require(o.keys==setOf("requestId","thumbprints"))
@@ -323,8 +323,9 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val path="/v1/device/capabilities"
         val observed=api(path,null,current.session.accessToken,current.session.nonce,current.time,scope,8192)
         val before=CapabilityNegotiation.snapshot(Policy.utf8(observed.reply.body))
-        val operation=CapabilityNegotiation.operation("device/$authority/$thumbprint/${current.session.deviceId}/${current.session.generation}",before,implemented)
-            ?:return@checked before.capabilities
+        if(CapabilityNegotiation.coversDeviceDeclaration(before.capabilities,implemented))return@checked before.capabilities
+        val operation=checkNotNull(CapabilityNegotiation.operation(
+            "device/$authority/$thumbprint/${current.session.deviceId}/${current.session.generation}",before,implemented))
         val reply=api(path,operation.body,current.session.accessToken,observed.nonce,observed.time,scope,8192)
         when(CapabilityNegotiation.response(Policy.utf8(reply.reply.body),operation)) {
             CapabilityRequestState.QUEUED->throw AuthException(AuthFailure.PENDING)
@@ -333,7 +334,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         }
         val confirmed=api(path,null,current.session.accessToken,reply.nonce,reply.time,scope,8192)
         val after=CapabilityNegotiation.snapshot(Policy.utf8(confirmed.reply.body))
-        require(after.capabilities==CapabilityNegotiation.canonical(implemented))
+        require(CapabilityNegotiation.coversDeviceDeclaration(after.capabilities,implemented))
         after.capabilities
     }
     fun cleanup(op:IdentityOperation,user:UserCredential,scope:IdentityScope):TrustedTime=checked {

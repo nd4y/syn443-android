@@ -1249,29 +1249,40 @@ class LoginController private constructor(private val context:android.app.Applic
         synchronized(commands) {current(next);browser=next.generation to Identity.authorization(b,pending)}
     }
     private fun protect(s:LoginIntent,payload:LoginPayload,next:(String)->LoginIntent):LoginIntent {
-        val projected=payload.copy(advertisedCapabilities=payload.advertisedCapabilities?.filterNot {
-            it==io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
-        })
+        val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val detector=CapabilityNegotiation.CELLULAR_DETECTION
+        val capabilities=payload.advertisedCapabilities
+        val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector})
         return journal.prepare(s,projected.encode()).use {prepared->synchronized(commands) {
             current(s)
             val target=next(prepared.hash);payload.requireBound(target)
             journal.commit(s,target,prepared).also {
-                val confirmed=payload!=projected && journal.retainAdaptiveXMux(it)
-                cached=it to if(confirmed)payload else projected
+                val xmuxConfirmed=xmux in capabilities.orEmpty() && journal.retainAdaptiveXMux(it)
+                val detectorConfirmed=detector in capabilities.orEmpty() && journal.retainCellularDetection(it)
+                cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed)
             }
         }}
     }
     private fun committedPayload(s:LoginIntent):LoginPayload =
         checkNotNull(cached?.takeIf {it.first==s}).second
 
+    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean):LoginPayload {
+        val available=advertisedCapabilities ?: return this
+        val confirmed=buildList {
+            addAll(available)
+            val xmuxName=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+            if(xmux && xmuxName !in available)add(xmuxName)
+            if(detector)add(CapabilityNegotiation.CELLULAR_DETECTION)
+        }
+        return if(confirmed==available)this
+            else copy(advertisedCapabilities=CapabilityNegotiation.canonical(confirmed))
+    }
+
     private fun payload(s:LoginIntent):LoginPayload {
         val stored=LoginPayload.decode(journal.readProtected(s),s)
         require(Identity.thumbprint(DeviceKey.open(s.keyAlias).publicKey)==s.thumbprint)
-        val capabilities=stored.advertisedCapabilities
-        val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
-        val restored=if(capabilities!=null && xmux !in capabilities && journal.hasAdaptiveXMux(s))
-            stored.copy(advertisedCapabilities=CapabilityNegotiation.canonical(capabilities+xmux)).requireBound(s)
-            else stored
+        val restored=if(stored.advertisedCapabilities==null)stored else stored.withCapabilityApprovals(
+            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s)).requireBound(s)
         synchronized(commands) {current(s);cached=s to restored}
         return restored
     }
@@ -2290,7 +2301,8 @@ class LoginController private constructor(private val context:android.app.Applic
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=committedPayload(s)
         }
-        if(p.advertisedCapabilities!=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)) {
+        val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}
+        if(declaredModules!=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)) {
             val declared=protocol.negotiateCapabilities(checkNotNull(p.session),IdentityOperation.supportedCapabilities,scope)
             val recorded=p.copy(advertisedCapabilities=declared)
             val previous=s

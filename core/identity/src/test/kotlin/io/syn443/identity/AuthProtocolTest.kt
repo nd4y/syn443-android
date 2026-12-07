@@ -283,6 +283,26 @@ class AuthProtocolTest {
             else json(text=capabilityReply(checkNotNull(body),"approved",1))}
         error(AuthFailure.INVALID_REPLY){f.client.negotiateCapabilities(f.current(),IdentityOperation.supportedCapabilities,IdentityScope())}
     }
+
+    @Test fun authenticatedDeviceObservesOnlyTheExactDetectorExtensionWithoutPosting() {
+        val f=Fixture()
+        val declared=IdentityOperation.supportedCapabilities
+        val approved=declared+CapabilityNegotiation.CELLULAR_DETECTION
+        var server=approved
+        f.handler={method,url,headers,body,_,maximum->
+            assertEquals("GET",method)
+            assertEquals(b.apiOrigin+"/v1/device/capabilities",url)
+            assertEquals("DPoP "+session().accessToken,headers.getValue("Authorization"))
+            assertFalse(headers.containsKey("X-SYN443-Accept-Cellular-Detection"))
+            assertNull(body)
+            assertEquals(8192,maximum)
+            json(text=capabilitySnapshot(server,15))
+        }
+        assertEquals(approved.sorted(),f.client.negotiateCapabilities(f.current(),declared,IdentityScope()))
+        server=declared+"fixture.unknown"
+        error(AuthFailure.INVALID_REPLY){f.client.negotiateCapabilities(f.current(),declared,IdentityScope())}
+        assertEquals(2,f.requests.size)
+    }
     @Test fun oidcCapabilityApprovalRetainsTheOriginalDurableEnrollmentOperation() {
         val f=Fixture();val op=IdentityOperation.enroll(pub);val enrolls=mutableListOf<String>();val upgrades=mutableListOf<String>()
         var approved=false;var queued=true

@@ -1322,6 +1322,45 @@ class LoginControllerTest {
         assertTrue(f.journal.hasAdaptiveXMux(after))
         assertEquals(legacy,LoginPayload.decode(f.journal.readProtected(after),after))
     }
+
+    @Test fun alreadyApprovedDetectorRestoresVersionOneWithoutChangingSealedCredentialWire()=fixture {f->
+        f.server.policyReady=true
+        f.controller.callback(f.begin());f.idle()
+        val before=f.journal.snapshot()
+        val legacy=LoginPayload.decode(f.journal.readProtected(before),before)
+        val directory=File(context.noBackupFilesDir,"login/${f.namespace}")
+        val xmux=File(directory,"adaptive-xmux.bin")
+        val detector=File(directory,"cellular-detection.bin")
+        assertTrue(f.journal.hasAdaptiveXMux(before))
+        assertFalse(f.journal.hasCellularDetection(before))
+
+        f.server.capabilities[before.thumbprint]=IdentityOperation.supportedCapabilities+
+            CapabilityNegotiation.CELLULAR_DETECTION
+        f.server.capabilityVersions[before.thumbprint]=15
+        assertTrue(xmux.delete())
+        val reads=f.server.paths.count {it=="/v1/device/capabilities"}
+        f.restart()
+        val recovered=f.journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED,recovered.phase)
+        assertEquals(before.deviceId,recovered.deviceId)
+        assertEquals(before.keyAlias,recovered.keyAlias)
+        assertEquals(before.thumbprint,recovered.thumbprint)
+        assertEquals(before.policyHash,recovered.policyHash)
+        assertEquals(legacy,LoginPayload.decode(f.journal.readProtected(recovered),recovered))
+        assertTrue(f.journal.hasAdaptiveXMux(recovered))
+        assertTrue(f.journal.hasCellularDetection(recovered))
+        assertEquals(reads+1,f.server.paths.count {it=="/v1/device/capabilities"})
+        assertTrue(f.server.capabilityBodies.isEmpty())
+
+        detector.writeBytes(byteArrayOf(2))
+        f.restart()
+        val same=f.journal.snapshot()
+        assertTrue(f.journal.hasAdaptiveXMux(same))
+        assertFalse(f.journal.hasCellularDetection(same))
+        assertEquals(legacy,LoginPayload.decode(f.journal.readProtected(same),same))
+        assertEquals(reads+1,f.server.paths.count {it=="/v1/device/capabilities"})
+        assertTrue(f.server.capabilityBodies.isEmpty())
+    }
     @Test fun administrationEntryUsesTrustedMetadataAndCannotOutliveItsLoginGeneration()=fixture(controlPanelOrigin="https://control.example.invalid") {f->
         assertNull(f.controller.adminPanelUrl(f.journal.snapshot().generation))
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()

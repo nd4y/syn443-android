@@ -415,10 +415,12 @@ if mode=="identity":
         'malformedUnknownAndInconsistentHistoryCannotBecomeAvailability',
         'pendingAndApprovedRepliesAreBoundToExactOperationAndExpectedHead',
         'xmuxExtendsSixteenCapabilitiesToVersionFourteenWithoutDowngrade',
+        'cellularAvailabilityReadsEighteenAtRevisionFifteenWithoutDeclaringIt',
         'oldEnrollmentBodyRemainsExactAndNewEnrollmentDeclaresXmux'}}
     capability_required.update({('io.syn443.identity.AuthProtocolTest',name) for name in {
         'deviceCapabilitiesReusePendingBytesAndRecoverAnUnknownApprovalAck',
         'independentlyApprovedCapabilitiesAreConfirmedBeforeBecomingProtectedMetadata',
+        'authenticatedDeviceObservesOnlyTheExactDetectorExtensionWithoutPosting',
         'oidcCapabilityApprovalRetainsTheOriginalDurableEnrollmentOperation',
         'capabilityErrorsUnknownModulesCancellationAndMalformedApprovalDoNotGrantAccess'}})
     capability_required.update({('io.syn443.identity.LoginRecoveryTest',name) for name in {
@@ -426,6 +428,7 @@ if mode=="identity":
         'legacyInterruptedRefreshExpiresOnlyInItsBootAndClearsAtomicallyOnExplicitLogin',
         'legacyEnrollmentCanBeSupersededOnlyAfterItsBoundAcknowledgement'}})
     capability_required.add(('io.syn443.identity.LoginPayloadTest','confirmedCapabilitiesAreProtectedCanonicalAndAbsentFromLegacyBytes'))
+    capability_required.add(('io.syn443.identity.LoginPayloadTest','detectorAvailabilityBelongsOnlyToTheBoundInMemorySession'))
     capability_required.add(('io.syn443.identity.AssignmentsTest','adaptiveXmuxNeedsPersistedApprovalAcrossColdStartAndReauthentication'))
     assert capability_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability negotiation cases missing'
     assert ("io.syn443.identity.AuthProtocolTest","localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch") in {(c.get("classname"),c.get("name")) for c in cases}, "Required expired refresh pre-dispatch fence case missing"
@@ -467,6 +470,7 @@ if mode=="emulator":
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'legacyCapabilityApprovalSurvivesRestartWithoutChangingAssignedPolicyOrDeviceIdentity',
         'corruptAdaptiveApprovalKeepsLegacyCredentialsAndColdStartReobservesServerApproval',
+        'alreadyApprovedDetectorRestoresVersionOneWithoutChangingSealedCredentialWire',
         'lostCapabilityAckAndUnavailableEndpointKeepCurrentAssignmentAndStopStillWins',
         'oldEnrollmentAckCreatesANewPersistedRequestAndPendingApprovalCanPoll',
         'confirmedCapabilitiesSurviveRefreshAndCannotBecomePublicStatusMetadata'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability lifecycle cases missing'
@@ -599,6 +603,7 @@ if mode=="emulator":
     required |= {"assignmentJournalIsSeparateEncryptedAndCancellationFencesLateStorage",
         "adaptiveApprovalMatchesOnlyTheCurrentProtectedDeviceSession",
         "adaptiveApprovalWriteFailureLeavesProtectedCredentialsUsable",
+        "detectorReceiptIsIndependentOfVersionOneAndFailsClosedAfterCredentialCommit",
         "assignmentCiphertextCannotCrossNamespaceGenerationDeviceKeyOrTrustScope",
         "assignmentBoundsOrphansMissingReceiptsAndWrongThreadFailClosed",
         "assignmentEscapedByteOverflowLeavesItsPreviousCiphertextAndReceiptIntact",

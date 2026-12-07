@@ -112,6 +112,44 @@ class LoginJournalTest {
         assertEquals(wire,f.journal.readProtected(login))
     }
 
+    @Test fun detectorReceiptIsIndependentOfVersionOneAndFailsClosedAfterCredentialCommit()=withFixture {f->
+        val login=registered(f)
+        val store=f.journal
+        val credentials=store.readProtected(login)
+        val xmux=File(f.directory,"adaptive-xmux.bin")
+        val detector=File(f.directory,"cellular-detection.bin")
+        assertTrue(store.retainAdaptiveXMux(login))
+        val original=xmux.readBytes()
+        assertEquals(1.toByte(),original.first())
+
+        assertTrue(detector.mkdir())
+        File(detector,"blocked").writeText("synthetic")
+        assertFalse(store.retainCellularDetection(login))
+        assertTrue(store.hasAdaptiveXMux(login))
+        assertFalse(store.hasCellularDetection(login))
+        assertArrayEquals(original,xmux.readBytes())
+        assertEquals(credentials,store.readProtected(login))
+        assertTrue(detector.deleteRecursively())
+
+        assertTrue(store.retainCellularDetection(login))
+        assertEquals(2.toByte(),detector.readBytes().first())
+        assertTrue(store.hasCellularDetection(login))
+        assertArrayEquals(original,xmux.readBytes())
+        // Neither a different receipt type nor a crash before refreshing the
+        // supplements may authorize access under the next credential hash.
+        val foreignProof=detector.readBytes().apply {this[0]=1}
+        xmux.writeBytes(foreignProof)
+        assertFalse(store.hasAdaptiveXMux(login))
+        xmux.writeBytes(original)
+        val updated=store.prepare(login,credentials).use {prepared->
+            store.commit(login,LoginRecovery.capabilitiesRecorded(login,login.generation,prepared.hash),prepared)
+        }
+        assertNotEquals(login.protectedHash,updated.protectedHash)
+        assertEquals(credentials,store.readProtected(updated))
+        assertFalse(store.hasAdaptiveXMux(updated))
+        assertFalse(store.hasCellularDetection(updated))
+    }
+
     @Test fun diagnosticCounterFenceStopsAtAssignmentRewriteAndAccountRetirement() = withFixture { fixture ->
         val login = registered(fixture)
         val store = fixture.journal
