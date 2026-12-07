@@ -191,7 +191,7 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
             ("shell", "wm", "dismiss-keyguard"),
             ("shell", "am", "start", "-W", "-n", "io.syn443.android/.MainActivity"),
         ])
-        self.assertEqual(content.call_count, 7)
+        self.assertEqual(content.call_count, 8)
         with patch("run_release_operator_consent.adb", side_effect=[b"", b"", b"Status: timeout\n"]), \
                 patch("run_release_operator_consent.subprocess.run") as content:
             with self.assertRaises(AssertionError):
