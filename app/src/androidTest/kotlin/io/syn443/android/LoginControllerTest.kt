@@ -1272,33 +1272,41 @@ class LoginControllerTest {
     }
 
     @Test fun unwritableOfflineRecordLeavesNormalBrowserAndReauthenticationAvailable() {
-        fun blockStage(record: File) {
+        fun blockStage(record: File): AutoCloseable {
             val staging = File(record.path+".new")
             assertTrue(staging.mkdir())
-            File(staging,"nonempty").writeText("synthetic")
+            val marker=File(staging,"nonempty").apply { writeText("synthetic") }
+            return AutoCloseable {
+                check(!marker.exists() || marker.delete())
+                check(!staging.exists() || staging.delete())
+            }
         }
         val beforeStart = AtomicLong()
         fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeStart.get()}) { f ->
-            val (browser) = f.beginOfflineBrowser(beforeStart,expectSidecar=false,beforeBrowser=::blockStage)
-            assertEquals(LoginPhase.BROWSER,browser.phase)
-            assertTrue(f.controller.status().getBoolean("browserReady"))
-            assertFalse(f.controller.allowsConnect())
+            var blocker:AutoCloseable?=null
+            try {
+                val (browser) = f.beginOfflineBrowser(beforeStart,expectSidecar=false,beforeBrowser={blocker=blockStage(it)})
+                assertEquals(LoginPhase.BROWSER,browser.phase)
+                assertTrue(f.controller.status().getBoolean("browserReady"))
+                assertFalse(f.controller.allowsConnect())
+            } finally { blocker?.close() }
         }
 
         val beforeExpiry = AtomicLong()
         fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeExpiry.get()}) { f ->
             val (browser) = f.beginOfflineBrowser(beforeExpiry)
             val paths = f.server.paths.toList()
-            blockStage(File(context.noBackupFilesDir,"login/${f.namespace}/offline-reauth.bin"))
-            beforeExpiry.addAndGet(301_000)
-            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation,browser.revision)); f.idle()
-            val after = f.journal.snapshot()
-            assertEquals(LoginPhase.NEEDS_REAUTH,after.phase)
-            assertEquals(browser.deviceId,after.deviceId)
-            assertEquals(browser.thumbprint,after.thumbprint)
-            assertNotEquals(browser.protectedHash,after.protectedHash)
-            assertFalse(f.controller.allowsConnect())
-            assertEquals(paths,f.server.paths)
+            blockStage(File(context.noBackupFilesDir,"login/${f.namespace}/offline-reauth.bin")).use {
+                beforeExpiry.addAndGet(301_000)
+                assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation,browser.revision)); f.idle()
+                val after = f.journal.snapshot()
+                assertEquals(LoginPhase.NEEDS_REAUTH,after.phase)
+                assertEquals(browser.deviceId,after.deviceId)
+                assertEquals(browser.thumbprint,after.thumbprint)
+                assertNotEquals(browser.protectedHash,after.protectedHash)
+                assertFalse(f.controller.allowsConnect())
+                assertEquals(paths,f.server.paths)
+            }
         }
     }
 
