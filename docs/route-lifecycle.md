@@ -239,6 +239,12 @@ network callbacks without issuing route checks or starting a native
 owner. A running owner is handled as on ordinary network loss, with new
 socket protection fenced to the current eligible network.
 
+The Android UI announces the portal guidance as the current status changes.
+When lockdown is active it points to Android's sign-in flow or an alternative
+network. The emulator UI fixture checks both messages and clears the guidance
+when the status is stale or the portal clears. A real portal login and lockdown
+recovery still require device acceptance.
+
 The controller rechecks the eligible physical network, Android VPN consent
 and the policy lease immediately before starting a bound native engine. If
 these conditions change during binding, the controller reports the applicable

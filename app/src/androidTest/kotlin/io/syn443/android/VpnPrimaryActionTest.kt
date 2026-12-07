@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import io.syn443.android.vpn.LifecycleAccess
 import io.syn443.android.vpn.VpnHomeStatus
+import io.syn443.android.vpn.VpnPortalGuidance
 import io.syn443.android.vpn.VpnPrimaryAction
 import io.syn443.android.vpn.VpnSnapshotDiagnostics
 import io.syn443.android.vpn.VpnStatusSummary
@@ -135,6 +136,30 @@ class VpnPrimaryActionTest {
         assertNull(vpnTileIntent(null))
         expect("Проверяем состояние VPN")
         assertEquals("Состояние VPN временно недоступно", vpnStatusLabel(JSONObject(), false, false))
+    }
+
+    @Test fun portalGuidanceTracksLivePortalAndRespectsAndroidLockdown() {
+        fun portal(lockdown: Boolean) = JSONObject().put("phase", "NoNetwork").put("reason", "captive_portal")
+            .put("osPolicy", JSONObject().put("lockdown", lockdown))
+        val status = mutableStateOf(portal(false))
+        val available = mutableStateOf<Boolean?>(null)
+        compose.setContent { MaterialTheme { VpnPortalGuidance(status.value, available.value) } }
+        val guidance = compose.onNodeWithTag("wifi-portal-help")
+
+        guidance.assertDoesNotExist()
+        compose.runOnIdle { available.value = true }
+        guidance.assertTextEquals("Откройте системное уведомление о входе в Wi-Fi. SYN443 продолжит подключение после входа.")
+        compose.runOnIdle { status.value = portal(true) }
+        guidance.assertTextEquals("Android блокирует подключения без VPN. Если системный вход в Wi-Fi недоступен, выберите другую сеть или обратитесь к администратору.")
+        compose.runOnIdle { available.value = false }
+        guidance.assertDoesNotExist()
+        compose.runOnIdle {
+            available.value = true
+            status.value = portal(true).put("reason", "network_unavailable")
+        }
+        guidance.assertDoesNotExist()
+        compose.runOnIdle { status.value = portal(true).put("phase", "Online") }
+        guidance.assertDoesNotExist()
     }
 
     @Test fun tileRefreshTracksLiveVpnWithoutReopeningQuickSettings() {
