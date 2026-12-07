@@ -64,6 +64,8 @@ class AdminEditorCoordinatorTest {
         var afterInventory:(()->Unit)?=null
         private val inventories=mutableMapOf<Long,String>()
         var device="device-a"
+        var witnessDeviceThumbprint: String? = null
+        var lastPreview: AdminLayerPreview? = null
         val owner=Identity.hash("synthetic-device-owner".toByteArray())
         val baseHash="a".repeat(64)
         val calls=mutableListOf<AdminLayerAction>()
@@ -107,7 +109,9 @@ class AdminEditorCoordinatorTest {
             override fun action(request:AdminLayerRequest):AdminLayerReply {
                 calls+=request.action
                 if(request.action==unavailableRead)throw AdminException(AdminFailure.TRANSPORT)
-                return protocol.layerAction(request,session,IdentityScope())
+                return protocol.layerAction(request,session,IdentityScope()).also { reply ->
+                    if (reply is AdminLayerJob && reply.preview != null) lastPreview = reply.preview
+                }
             }
         }
         init {
@@ -199,7 +203,7 @@ class AdminEditorCoordinatorTest {
             val v=JSONObject().put("schemaVersion",1).put("origin",o.apiOrigin).put("actor",o.actor).put("requestId",request.getString("requestId"))
                 .put("draftId",p.getString("draftId")).put("draftRevision",p.getLong("draftRevision")).put("draftHash","c".repeat(64))
                 .put("targetKind","device").put("targetId",device).put("mode",p.getString("mode")).put("dependencyHash","d".repeat(64)).put("effectiveHash","e".repeat(64))
-                .put("recipients",JSONArray().put(JSONObject().put("owner",owner).put("device",device).put("thumbprint",Identity.hash("phone-key".toByteArray()))
+                .put("recipients",JSONArray().put(JSONObject().put("owner",owner).put("device",device).put("thumbprint",witnessDeviceThumbprint ?: Identity.hash("phone-key".toByteArray()))
                     .put("grantHash",Identity.hash("grant".toByteArray())).put("baseRevision",b.getLong("baseRevision")).put("baseHash",b.getString("baseHash")).put("capabilitiesHash","b".repeat(64))))
                 .put("issuedAtMs",wall).put("expiresAtMs",wall+120_000)
             val message=Identity.encode("""{"alg":"ES256","typ":"syn443-configuration-preview+jws","kid":"synthetic-preview"}""".toByteArray())+"."+Identity.encode(v.toString().toByteArray())
@@ -258,6 +262,51 @@ class AdminEditorCoordinatorTest {
             val header=Canonical.encode(buildJsonObject {put("alg","ES256");put("kid",anchor.id);put("typ","syn443-bootstrap+jws")})
             val input=Identity.encode(header.toByteArray())+"."+Identity.encode(Canonical.encode(Canonical.parse(Canonical.json.encodeToString(value))).toByteArray())
             return input+"."+Identity.encode(Identity.derToRaw(Signature.getInstance("SHA256withECDSA").run {initSign(key.private);update(input.toByteArray(Charsets.US_ASCII));sign()}))
+        }
+
+        internal fun verifyAc26Witness(host: Ac26WitnessFixture) {
+            Fixture().use { fixture ->
+                val deviceKey = fixture.worker { DeviceKey.create() }
+                try {
+                    fixture.device = Identity.random()
+                    fixture.witnessDeviceThumbprint = fixture.worker { Identity.thumbprint(deviceKey.publicKey) }
+                    val opened = fixture.run(AdminEditorCoordinator.Kind.OPEN)
+                    val original = opened.pages.joinToString("")
+                    val candidate = original.replace(
+                        "\"changes\":[],\"permissions\":[]",
+                        "\"changes\":[{\"path\":\"/schemaVersion\",\"operation\":\"set\",\"value\":1}],\"permissions\":[]",
+                    )
+                    check(candidate != original)
+                    val local = fixture.run(AdminEditorCoordinator.Kind.SAVE_LOCAL, opened, listOf(candidate))
+                    val saved = fixture.run(AdminEditorCoordinator.Kind.SAVE_DRAFT, local)
+                    val review = fixture.run(AdminEditorCoordinator.Kind.PREVIEW, saved)
+                    check(review.phase == AdminEditorPhase.REVIEW && review.reviewBinding.isNotEmpty())
+                    val preview = checkNotNull(fixture.lastPreview)
+                    val remaining = review.reviewDeadlineElapsed - fixture.now
+                    val draft = fixture.record()
+                    fixture.worker {
+                        val ownership = fixture.access.ownership()
+                        val now = System.currentTimeMillis() / 1000
+                        val root = ec()
+                        val anchor = TrustAnchor("ac26-root", Base64.getEncoder().encodeToString(root.public.encoded), 1)
+                        val descriptor = ServiceDescriptor(1, "syn443-client-bootstrap", 1, 1, "ac26-fixture",
+                            "https://ac26-device.example.invalid/realms/device", "syn443-android", host.origin,
+                            mapOf("online" to Base64.getEncoder().encodeToString(ec().public.encoded)),
+                            now - 60, now - 60, now + 300)
+                        val signed = signManifest(descriptor, anchor, root)
+                        val floor = BootstrapTrust.descriptor(signed, anchor, ServiceFloor(), now).second
+                        val bootstrap = Bootstrap(descriptor.serviceId, descriptor.issuer, descriptor.clientId, host.origin, descriptor.roots)
+                        val installed = checkNotNull(InstalledBootstrapEvidence.verify(signed, anchor, floor, bootstrap, now))
+                        host.verify(ownership.apiOrigin, ownership.actor, preview.previewId,
+                            Identity.hash(preview.ticket.toByteArray(Charsets.UTF_8)), fixture.device, fixture.key, deviceKey,
+                            bootstrap, installed, remaining)
+                    }
+                    check(fixture.record() == draft && draft.pending == null && !draft.closed)
+                    check(fixture.desiredRevision == opened.desiredHeadRevision && AdminLayerAction.PUBLISH !in fixture.calls)
+                } finally {
+                    fixture.worker { deviceKey.delete() }
+                }
+            }
         }
     }
 
