@@ -169,6 +169,34 @@ class AdaptivePolicyTest {
         rejected { verify(combined.copy(requiredCapabilities = combined.requiredCapabilities - Policy.ROUTE_EXIT_IP)) }
     }
 
+    @Test fun signedNormalInternetEnvelopeBindsTwentyThreeChoicesAndBothModesToMandatoryChecks() {
+        // Signature/configuration acceptance complements the native real-TLS
+        // receipt fixture. It does not claim a physical radio or JWS-to-TUN run.
+        val ids = (0 until 23).map { "p" + it.toString().padStart(2, '0') }
+        val catalogue = ids.mapIndexed { index, id ->
+            """"$id":{"type":"http","tag":"$id","server":"192.0.2.${index + 1}","server_port":443}"""
+        }.joinToString(",", "{", "}")
+        val hops = ids.joinToString(",") { id ->
+            """{"id":"$id","entryModes":["WIFI","CELLULAR"],"exitClass":"NON_RU","features":["TCP","IPV4"]}"""
+        }
+        val templates = ids.mapIndexed { index, id ->
+            """{"id":"t$index","slots":[["$id"]]}"""
+        }.joinToString(",")
+        val references = ids.indices.joinToString(",") { "\"t$it\"" }
+        val graph = """{"schemaVersion":1,"hops":[$hops],"edges":[],"templates":[$templates],"groups":[{"id":"internet","intent":"NON_RU","features":["TCP","IPV4"],"templates":[$references]}]}"""
+        val wire = """{"schemaVersion":1,"catalogueB64":"${enc(catalogue.toByteArray())}","graphB64":"${enc(graph.toByteArray())}","groups":{"internet":"managed-internet"}}"""
+        val checks = """[{"method":"https_exit_country","target":"https://country.example.invalid/","expected_exit_class":"NON_RU"},{"method":"https_204","target":"https://health.example.invalid/generate_204"}]"""
+        val config = """{"outbounds":[{"type":"syn443-adaptive","tag":"managed-internet","group":"internet"}],"route":{"final":"managed-internet"},"route_checks":[{"outbound":"managed-internet","checks":$checks}],"adaptive_routes":$wire}"""
+        val signed = payload(config).let { it.copy(requiredCapabilities = it.requiredCapabilities + Policy.ROUTE_EXIT_COUNTRY) }
+        assertEquals(config, verify(signed).engineConfig)
+        rejected { verify(signed.copy(requiredCapabilities = signed.requiredCapabilities - Policy.ROUTE_ADAPTIVE_TCP)) }
+        rejected { verify(signed.copy(requiredCapabilities = signed.requiredCapabilities - Policy.ROUTE_EXIT_COUNTRY)) }
+        // The envelope binds the exact bytes; graph/intent semantics are then
+        // checked by the native decoder, not by this signature verifier.
+        val changedCheck = config.replace("\"expected_exit_class\":\"NON_RU\"", "\"expected_exit_class\":\"RU\"")
+        rejected { verify(signed.copy(engineConfigB64 = enc(changedCheck.toByteArray()))) }
+    }
+
     @Test fun signedHomeProofRequiresExactCapabilityPrivateAddressAndCanonicalLeafPin() {
         val addr=listOf(10,51,1,3).joinToString(".")
         val pin=enc(ByteArray(32) { it.toByte() })
