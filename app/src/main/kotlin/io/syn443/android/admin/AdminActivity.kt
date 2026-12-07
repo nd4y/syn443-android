@@ -146,12 +146,12 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         }
     }
     fun editCommand(kind:io.syn443.android.vpn.AdminEditorCoordinator.Kind,pages:List<String> = emptyList(),
-        review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="") {
+        review:String="",deadline:Long=0,comparisonBinding:String="",operationBinding:String="",publicationComment:String?=null) {
         val captured=model.editor?:return
         val generation=model.status.generation
         execute {ticket->
             val command=io.syn443.android.vpn.AdminEditorCoordinator.Command(kind,captured.device,captured.documentBinding,
-                captured.localRevision,pages,review,deadline,comparisonBinding,operationBinding)
+                captured.localRevision,pages,review,deadline,comparisonBinding,operationBinding,publicationComment)
             val next=bridge.editor(generation,command)
             if(current(ticket,generation) && model.editor?.documentBinding==captured.documentBinding)
                 model=model.copy(editor=if(kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE && next.localRevision==0L)null else next,comparison=null)
@@ -267,6 +267,9 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         saveDraft={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.SAVE_DRAFT)},
         preview={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.PREVIEW)},
         publish={binding,deadline->editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH,review=binding,deadline=deadline)},
+        checkCommentSupport={binding,deadline->editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CHECK_COMMENT_SUPPORT,review=binding,deadline=deadline)},
+        publishWithComment={binding,deadline,comment->editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH,
+            review=binding,deadline=deadline,publicationComment=comment)},
         poll={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.POLL)},
         retryExact={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.RETRY_EXACT)},
         checkOutcome={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CHECK_OUTCOME,operationBinding=model.editor?.operationBinding?:"")},

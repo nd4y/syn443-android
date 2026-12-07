@@ -582,7 +582,7 @@ internal class AdminController private constructor(private val context:Applicati
     fun editorStart(id:String,expectedGeneration:Long,command:AdminEditorCoordinator.Command):Boolean =
         editorOperationStart(id,expectedGeneration,command.kind !in setOf(AdminEditorCoordinator.Kind.OPEN,
             AdminEditorCoordinator.Kind.SAVE_LOCAL,AdminEditorCoordinator.Kind.CLOSE),
-            if(command.kind==AdminEditorCoordinator.Kind.PUBLISH)command.reviewDeadline else null) {coordinator,access->
+            if(command.kind in setOf(AdminEditorCoordinator.Kind.PUBLISH,AdminEditorCoordinator.Kind.CHECK_COMMENT_SUPPORT))command.reviewDeadline else null) {coordinator,access->
             io.syn443.android.admin.AdminEditorWire.encode(coordinator.execute(command,access))
         }
     fun comparisonStart(id:String,expectedGeneration:Long,command:AdminEditorCoordinator.ComparisonCommand):Boolean =
@@ -635,6 +635,7 @@ internal class AdminController private constructor(private val context:Applicati
                     override fun check() {checkedSession(false)}
                     override fun action(request:AdminLayerRequest)=owned.protocol.layerAction(request,checkedSession(true),scope)
                     override fun configurationRequestVersion()=owned.protocol.configurationRequestVersion(checkedSession(true),scope)
+                    override fun configurationPublicationCommentVersion()=owned.protocol.configurationPublicationCommentVersion(checkedSession(true),scope)
                     override fun reconcile(request:AdminOperationRequest)=owned.protocol.operationReconcile(request,checkedSession(true),scope)
                     override fun reviewDeadline(preview:AdminLayerPreview)=owned.protocol.layerReviewDeadline(preview,checkedSession(false))
                 }

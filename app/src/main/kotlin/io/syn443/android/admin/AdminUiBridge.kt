@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.net.toUri
+import io.syn443.identity.AdminLayerControl
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.coroutines.CancellationException
@@ -194,6 +195,10 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
             putLong("reviewDeadline",command.reviewDeadline)
             putString("comparisonBinding",command.comparisonBinding)
             putString("operationBinding",command.operationBinding)
+            command.publicationComment?.let { comment ->
+                require(command.kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.PUBLISH && AdminLayerControl.validPublicationComment(comment))
+                putString("publicationComment",comment)
+            }
         }
         AdminEditorWire.decode(editorReply(generation,"admin-editor-start",input,AdminEditorWire.MAX_BODY))
     }

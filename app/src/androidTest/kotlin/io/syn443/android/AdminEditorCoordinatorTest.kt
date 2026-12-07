@@ -52,6 +52,8 @@ class AdminEditorCoordinatorTest {
         var enabled=true
         var queuePreview=false
         var queuePublish=false
+        var commentVersion:Int?=null
+        var commentChecks=0
         var desiredRevision=2L
         var loseNext=false
         var revokeNext=false
@@ -98,6 +100,10 @@ class AdminEditorCoordinatorTest {
             override fun check(){if(!enabled)throw AdminException(AdminFailure.REAUTHENTICATE)}
             override fun ownership()=protocol.layerOwnership(session)
             override fun reviewDeadline(preview:AdminLayerPreview)=protocol.layerReviewDeadline(preview,session)
+            override fun configurationPublicationCommentVersion():Int? {
+                commentChecks++
+                return commentVersion
+            }
             override fun action(request:AdminLayerRequest):AdminLayerReply {
                 calls+=request.action
                 if(request.action==unavailableRead)throw AdminException(AdminFailure.TRANSPORT)
@@ -143,9 +149,10 @@ class AdminEditorCoordinatorTest {
             check(busy.compareAndSet(false,true))
             return executor.submit<T> {try {action()}finally {busy.set(false)}}.get(30,TimeUnit.SECONDS)
         }
-        fun run(kind:AdminEditorCoordinator.Kind,model:AdminEditorModel?=null,pages:List<String> = emptyList(),binding:String?=null,revision:Long?=null,comparisonBinding:String=""):AdminEditorModel=worker {
+        fun run(kind:AdminEditorCoordinator.Kind,model:AdminEditorModel?=null,pages:List<String> = emptyList(),binding:String?=null,revision:Long?=null,
+            comparisonBinding:String="",publicationComment:String?=null):AdminEditorModel=worker {
             coordinator.execute(AdminEditorCoordinator.Command(kind,model?.device?:device,binding?:model?.documentBinding?:"",revision?:model?.localRevision?:0,
-                pages,model?.reviewBinding?:"",model?.reviewDeadlineElapsed?:0,comparisonBinding),access)
+                pages,model?.reviewBinding?:"",model?.reviewDeadlineElapsed?:0,comparisonBinding,publicationComment=publicationComment),access)
         }
         fun compare(kind:AdminEditorCoordinator.ComparisonKind,model:AdminEditorModel,current:AdminComparisonModel?=null,
             section:AdminComparisonSection=current?.section?:AdminComparisonSection.CONFLICTS,offset:Int=0,row:String="",
@@ -267,6 +274,53 @@ class AdminEditorCoordinatorTest {
             val beforePublish=f.sent.size;m=f.run(AdminEditorCoordinator.Kind.PUBLISH,m);assertEquals(AdminEditorPhase.PUBLISHED,m.phase);assertTrue(m.readOnly);assertEquals(beforePublish+1,f.sent.size);assertNull(f.record().pending)
             assertEquals(3L,m.desiredHeadRevision);assertEquals(3L,f.desiredRevision)
             assertTrue(f.sent.all {it.second.size<=262_144})
+            assertEquals(0,f.commentChecks)
+            assertFalse(JSONObject(Policy.utf8(f.sent.last().second)).getJSONObject("payload").has("comment"))
+        }
+    }
+    @Test fun commentedPublishRequiresCurrentCapabilityAndRestoredRetrySkipsDiscovery() {
+        Fixture().use {f->
+            val comment="Reviewed synthetic publication 🧪"
+            val opened=f.run(AdminEditorCoordinator.Kind.OPEN)
+            var review=f.run(AdminEditorCoordinator.Kind.PREVIEW,opened)
+            assertFalse(review.reviewCommentSupported)
+            val sentBefore=f.sent.size
+            review=f.run(AdminEditorCoordinator.Kind.CHECK_COMMENT_SUPPORT,review)
+            assertEquals(AdminEditorPhase.REVIEW,review.phase)
+            assertFalse(review.reviewCommentSupported)
+            assertEquals("PUBLICATION_COMMENT_UNAVAILABLE",review.error)
+            f.commentVersion=2
+            review=f.run(AdminEditorCoordinator.Kind.CHECK_COMMENT_SUPPORT,review)
+            assertTrue(review.reviewCommentSupported)
+            f.commentVersion=null
+            review=f.run(AdminEditorCoordinator.Kind.PUBLISH,review,publicationComment=comment)
+            assertEquals("PUBLICATION_COMMENT_UNAVAILABLE",review.error)
+            assertTrue(review.reviewCommentSupported)
+            assertEquals(AdminEditorPhase.REVIEW,review.phase)
+            assertEquals(sentBefore,f.sent.size)
+            assertNull(f.record().pending)
+            assertEquals(3,f.commentChecks)
+
+            f.commentVersion=2
+            f.queuePublish=true
+            val submitted=f.run(AdminEditorCoordinator.Kind.PUBLISH,review,publicationComment=comment)
+            assertEquals(AdminEditorPhase.UNCERTAIN,submitted.phase)
+            val retained=checkNotNull(f.record().pending)
+            val original=JSONObject(Policy.utf8(retained.body))
+            assertEquals(2,original.getInt("version"))
+            assertEquals(comment,original.getJSONObject("payload").getString("comment"))
+            assertEquals(4,f.commentChecks)
+            f.coordinator=f.newCoordinator()
+            f.commentVersion=null
+            val recovered=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertEquals(AdminEditorPhase.UNCERTAIN,recovered.phase)
+            val retried=f.run(AdminEditorCoordinator.Kind.RETRY_EXACT,recovered)
+            assertEquals(AdminEditorPhase.UNCERTAIN,retried.phase)
+            assertEquals(retained.requestId,f.sent.last().first)
+            assertArrayEquals(retained.body,f.sent.last().second)
+            assertEquals(4,f.commentChecks)
+            assertEquals(AdminEditorPhase.PUBLISHED,f.run(AdminEditorCoordinator.Kind.POLL,retried).phase)
+            assertNull(f.record().pending)
         }
     }
     @Test fun freshQueuedJobsNeedExplicitPollAndOriginalReviewBindingBeforePublication() {

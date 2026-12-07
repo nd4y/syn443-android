@@ -18,9 +18,10 @@ internal object AdminEditorWire {
     private val binding=Regex("[A-Za-z0-9_-]{1,128}")
     private val code=Regex("[A-Z][A-Z0-9_]{0,63}")
     private val kinds=setOf("template","group","user","device","local")
-    private val fields=setOf("schemaVersion","device","privateDraftRevision","desiredHeadRevision","localRevision",
+    private val requiredFields=setOf("schemaVersion","device","privateDraftRevision","desiredHeadRevision","localRevision",
         "phase","busy","readOnly","unassigned","documentBinding","pages64","parents","reviewBinding",
         "reviewDeadlineElapsed","recipients","diffSummaries64","error","comparisonBinding","operationBinding","operationOutcome","canSeal")
+    private val fields=requiredFields+"reviewCommentSupported"
 
     private fun utf8Size(value:String):Int {
         val raw=value.toByteArray(Charsets.UTF_8)
@@ -119,6 +120,7 @@ internal object AdminEditorWire {
             field("operationBinding") {out.text(value.operationBinding)}
             field("operationOutcome") {out.text(value.operationOutcome)}
             field("canSeal") {out.raw(value.canSeal.toString())}
+            if(value.reviewCommentSupported)field("reviewCommentSupported") {out.raw("true")}
             out.raw("}");out.body()
         }
     }
@@ -218,7 +220,7 @@ internal object AdminEditorWire {
             var phase=AdminEditorPhase.INVENTORY;var busy=false;var readOnly=false;var unassigned=false
             var document="";var pages:List<String> = emptyList();var parents:List<AdminEditorParent> = emptyList()
             var review="";var deadline=0L;var recipients:List<String> = emptyList();var differences:List<String> = emptyList();var error="";var comparison=""
-            var operation="";var outcome="";var canSeal=false
+            var operation="";var outcome="";var canSeal=false;var commentSupported=false
             do {
                 val name=text(32);require(name in fields && seen.add(name));expect(':')
                 when(name) {
@@ -243,13 +245,14 @@ internal object AdminEditorWire {
                     "operationBinding"->operation=text(43)
                     "operationOutcome"->outcome=text(32)
                     "canSeal"->canSeal=boolean()
+                    "reviewCommentSupported"->{ require(boolean());commentSupported=true }
                 }
             }while(take(','))
-            expect('}');space();require(at==source.length && seen==fields)
+            expect('}');space();require(at==source.length && seen.containsAll(requiredFields))
             return AdminEditorModel(device=device,privateDraftRevision=privateRevision,desiredHeadRevision=desiredRevision,
                 localRevision=localRevision,phase=phase,busy=busy,readOnly=readOnly,unassigned=unassigned,documentBinding=document,
                 pages=pages,parents=parents,reviewBinding=review,reviewDeadlineElapsed=deadline,recipients=recipients,diffSummaries=differences,error=error,comparisonBinding=comparison,
-                operationBinding=operation,operationOutcome=outcome,canSeal=canSeal)
+                operationBinding=operation,operationOutcome=outcome,canSeal=canSeal,reviewCommentSupported=commentSupported)
         }
     }
 }
