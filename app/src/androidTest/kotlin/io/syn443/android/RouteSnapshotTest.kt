@@ -120,6 +120,34 @@ class RouteSnapshotTest {
         }
     }
 
+    @Test fun incompleteAttemptDropsPathAttributionAndKeepsCompletedSibling() {
+        val owner = scope.copy(config = java.util.UUID.randomUUID().toString())
+        RouteSnapshot.configure(config, owner.config)
+        RouteSnapshot.owner(owner)
+        try {
+            val first = checkNotNull(RouteSnapshot.request(owner, force = true))
+            assertTrue(RouteSnapshot.update(owner, report(first, true)))
+            val retry = checkNotNull(RouteSnapshot.request(owner, force = true))
+            val attempt = JSONObject(report(retry, false))
+            attempt.getJSONArray("results").getJSONObject(0)
+                .put("complete", false).put("code", "path_changed")
+
+            assertTrue(RouteSnapshot.update(owner, attempt.toString()))
+            val snapshot = RouteSnapshot.read(true, true, owner)
+            assertFalse(snapshot.getBoolean("requiredReady"))
+            val routes = snapshot.getJSONArray("routes")
+            val changed = routes.getJSONObject(0)
+            assertEquals("incomplete", changed.getString("state"))
+            assertEquals("path_changed", changed.getString("reason"))
+            assertEquals(0, changed.getJSONArray("measuredPath").length())
+            val stable = routes.getJSONObject(1)
+            assertEquals("failed", stable.getString("state"))
+            assertEquals("route-2", stable.getJSONArray("measuredPath").getString(0))
+        } finally {
+            RouteSnapshot.owner(null)
+        }
+    }
+
     @Test fun preRequestTerminalSampleCannotProveReadinessOrReplaceFreshSibling() {
         val owner = scope.copy(config = java.util.UUID.randomUUID().toString())
         RouteSnapshot.configure(config, owner.config)

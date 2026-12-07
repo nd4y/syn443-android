@@ -534,6 +534,9 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		if result.OK || !result.Complete {
 			result.Cause = ""
 		}
+		if !result.Complete {
+			result.Path = []string{}
+		}
 		result.SampledElapsedMS = bootMillis()
 	}()
 	if programErr != nil {
@@ -596,11 +599,17 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		}
 		return
 	}
+	pathChanged := false
+	observePath := func() {
+		pathChanged = pathChanged || !slices.Equal(result.Path, r.path(p.Outbound))
+	}
 	dial := func(c context.Context, n string, a M.Socksaddr) (net.Conn, error) {
 		if !r.allowed() || !routeBudgetCurrent(ctx) {
 			return nil, errLeaseExpired
 		}
+		observePath()
 		conn, err := outbound.DialContext(c, n, a)
+		observePath()
 		if err != nil {
 			return nil, err
 		}
@@ -622,7 +631,8 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 			break
 		}
 	}
-	if strings.Join(result.Path, "/") != strings.Join(r.path(p.Outbound), "/") {
+	observePath()
+	if pathChanged {
 		result.OK = false
 		result.Complete = false
 		result.Code = "path_changed"
