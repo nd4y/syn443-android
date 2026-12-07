@@ -12,6 +12,45 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 class TelemetryPriorityHttpFixtureTest {
+    @Test fun closedTlsProgressCannotRegressOrOverrideAnObservedDeliveryFailure() {
+        // State/classifier boundary only. The other three roots require actual owned TLS and HTTP.
+        val witness=TelemetryTLSWitness()
+        val unseen=TelemetryTLSWitness.Phase.UNOBSERVED
+        val created=TelemetryTLSWitness.Phase.SOCKET_CREATED
+        val completed=TelemetryTLSWitness.Phase.HANDSHAKE_COMPLETED
+        assertEquals(unseen,witness.snapshot())
+        witness.socketCreated();assertEquals(created,witness.snapshot())
+        witness.handshakeCompleted();assertEquals(completed,witness.snapshot())
+        witness.socketCreated();assertEquals(completed,witness.snapshot())
+        val expected=mapOf(
+            (unseen to unseen) to TelemetryPriorityHttpFixture.Proof.TCP_TLS_UNOBSERVED,
+            (created to unseen) to TelemetryPriorityHttpFixture.Proof.TCP_CLIENT_TLS_SOCKET,
+            (unseen to created) to TelemetryPriorityHttpFixture.Proof.TCP_SERVER_TLS_SOCKET,
+            (created to created) to TelemetryPriorityHttpFixture.Proof.TCP_TLS_SOCKETS,
+            (completed to unseen) to TelemetryPriorityHttpFixture.Proof.TCP_CLIENT_TLS_HANDSHAKE,
+            (completed to created) to TelemetryPriorityHttpFixture.Proof.TCP_CLIENT_TLS_HANDSHAKE,
+            (unseen to completed) to TelemetryPriorityHttpFixture.Proof.TCP_SERVER_TLS_HANDSHAKE,
+            (created to completed) to TelemetryPriorityHttpFixture.Proof.TCP_SERVER_TLS_HANDSHAKE,
+            (completed to completed) to TelemetryPriorityHttpFixture.Proof.TCP_TLS_HANDSHAKES_NO_REQUEST)
+        val typed=mapOf(DeliveryFailure.CAPACITY to TelemetryPriorityHttpFixture.Proof.CAPACITY,
+            DeliveryFailure.CANCELLED to TelemetryPriorityHttpFixture.Proof.CANCELLED,
+            DeliveryFailure.DEADLINE to TelemetryPriorityHttpFixture.Proof.DEADLINE,
+            DeliveryFailure.DNS to TelemetryPriorityHttpFixture.Proof.DNS,
+            DeliveryFailure.TLS to TelemetryPriorityHttpFixture.Proof.TLS,
+            DeliveryFailure.EOF to TelemetryPriorityHttpFixture.Proof.EOF,
+            DeliveryFailure.TRANSPORT to TelemetryPriorityHttpFixture.Proof.TRANSPORT,
+            DeliveryFailure.PROTOCOL to TelemetryPriorityHttpFixture.Proof.PROTOCOL)
+        assertEquals(DeliveryFailure.entries.toSet(),typed.keys)
+        for((pair,proof) in expected) {
+            assertEquals(proof,TelemetryPriorityHttpFixture.readiness(null,false,true,false,true,pair.first,pair.second))
+            assertEquals(TelemetryPriorityHttpFixture.Proof.REQUEST_RECEIVED,
+                TelemetryPriorityHttpFixture.readiness(null,true,true,false,true,pair.first,pair.second))
+            for((failure,reason) in typed)assertEquals(reason,
+                TelemetryPriorityHttpFixture.readiness(failure,true,true,false,true,pair.first,pair.second))
+        }
+        assertEquals(TelemetryPriorityHttpFixture.Proof.ENTERED_NO_TCP,
+            TelemetryPriorityHttpFixture.readiness(null,false,true,false,false,completed,completed))
+    }
     @Test fun actualTelemetryBodyReachesNumericTlsPeerAndCancellationRetainsTheOwnerUntilExit() {
         val key=Identity.hash("synthetic-telemetry-fixture".toByteArray())
         val event=TechnicalTelemetry.Event(Identity.random(),System.currentTimeMillis(),SystemClock.elapsedRealtime(),0,"vpn","online","wifi")
@@ -32,7 +71,13 @@ class TelemetryPriorityHttpFixtureTest {
                     TelemetryPriorityHttpFixture.Proof.NOT_ENTERED->fail("Telemetry fixture was not entered")
                     TelemetryPriorityHttpFixture.Proof.BUSY_BEFORE_ENTRY->fail("Telemetry owner remained busy before entry")
                     TelemetryPriorityHttpFixture.Proof.ENTERED_NO_TCP->fail("Telemetry fixture entered without a completed TCP connection")
-                    TelemetryPriorityHttpFixture.Proof.TCP_NO_REQUEST->fail("Telemetry TCP connected without a recorded HTTP request")
+                    TelemetryPriorityHttpFixture.Proof.TCP_TLS_UNOBSERVED->fail("TCP connected; owned TLS socket creation unobserved")
+                    TelemetryPriorityHttpFixture.Proof.TCP_CLIENT_TLS_SOCKET->fail("Client TLS socket observed; server TLS socket unobserved")
+                    TelemetryPriorityHttpFixture.Proof.TCP_SERVER_TLS_SOCKET->fail("Server TLS socket observed; client TLS socket unobserved")
+                    TelemetryPriorityHttpFixture.Proof.TCP_TLS_SOCKETS->fail("Both TLS sockets observed; handshake completion unobserved")
+                    TelemetryPriorityHttpFixture.Proof.TCP_CLIENT_TLS_HANDSHAKE->fail("Client TLS handshake observed; server completion unobserved")
+                    TelemetryPriorityHttpFixture.Proof.TCP_SERVER_TLS_HANDSHAKE->fail("Server TLS handshake observed; client completion unobserved")
+                    TelemetryPriorityHttpFixture.Proof.TCP_TLS_HANDSHAKES_NO_REQUEST->fail("Both TLS handshakes observed; HTTP request unrecorded")
                     TelemetryPriorityHttpFixture.Proof.CAPACITY->fail("Telemetry fixture capacity failure")
                     TelemetryPriorityHttpFixture.Proof.CANCELLED->fail("Telemetry fixture cancelled before readiness")
                     TelemetryPriorityHttpFixture.Proof.DEADLINE->fail("Telemetry fixture deadline before readiness")
