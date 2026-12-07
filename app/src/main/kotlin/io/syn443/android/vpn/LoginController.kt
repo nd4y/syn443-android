@@ -2357,8 +2357,12 @@ class LoginController private constructor(private val context:android.app.Applic
         val refresh=s.phase==LoginPhase.REFRESHING || trustedUpper==null ||
             Math.addExact(trustedUpper,30_000)>=session.session.accessUntilMs
         if(refresh) {
+            val beforeRefresh=s
             val next=LoginRecovery.beginRefresh(s,s.generation,boot(),elapsed())
             if(next!=s)s=commit(s,next)
+            // Only this invocation's new operation on our actual HTTP transport
+            // can prove a pre-write abort. An opaque injected exchange is unknown.
+            val freshAttempt=if(testExchange==null)FreshRefreshAttempt.afterNewCommit(beforeRefresh,s,workerEpoch) else null
             // A newly pinned issuer HTTPS Date is only a proof/expiry anchor. The device API
             // must still verify the old refresh credential and return a rotated session.
             if(reanchor)session=session.copy(time=protocol.discover(scope).time)
@@ -2368,7 +2372,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val refreshFence=journal.captureDiagnosticFence(refreshing)
             val rejectedDispatch = AtomicReference<AuthFailure?>()
             val reply=try {
-                protocol.refresh(operation,session,scope) { dispatchBoot,dispatchElapsed ->
+                protocol.refresh(operation,session,scope,beforeHeaderWrite=freshAttempt?.let {it::claimBeforeHeaderWrite}) { dispatchBoot,dispatchElapsed ->
                     try {
                         requireRefreshReplay(refreshing,dispatchBoot,dispatchElapsed)
                         if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==refreshing.generation ||
@@ -2380,6 +2384,15 @@ class LoginController private constructor(private val context:android.app.Applic
                 }
             } catch(e:AuthException) {
                 observeRefreshFailure(refreshing, e, local = rejectedDispatch.get() == e.reason)
+                if(freshAttempt!=null) {
+                    synchronized(commands) {
+                        val grantCurrent=runCatching {
+                            session.time.window(boot(),elapsed()).upperMs<session.session.refreshUntilMs
+                        }.getOrDefault(false)
+                        freshAttempt.abandonTransportFailure(e.reason,journal.snapshot(),commandEpoch,workerEpoch,
+                            cancelledGeneration,grantCurrent,journal.ownsDiagnosticFence(refreshFence))?.let {commit(refreshing,it)}
+                    }
+                }
                 // Optional consumers can swallow failures, but a known server denial must retire the shared permit.
                 if(e.reason in setOf(AuthFailure.REAUTHENTICATE,AuthFailure.ACCESS_DENIED))handleSessionFailure(e.reason)
                 throw e

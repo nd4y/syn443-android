@@ -41,8 +41,10 @@ class BoundedHttp:AutoCloseable {
         .apply {allowCoreThreadTimeOut(true)}
     internal val waitingRequests:Int get()=workers.queue.size
     private class DispatchAuthFailure(val failure: AuthException) : Exception()
-    class Scope internal constructor(private val dispatchCheck: (() -> Unit)?) {
-        constructor():this(null)
+    class Scope internal constructor(private val dispatchCheck: (() -> Unit)?,
+                                     private val beforeHeaderWrite: (() -> Unit)?) {
+        constructor():this(null,null)
+        internal constructor(dispatchCheck:(()->Unit)?):this(dispatchCheck,null)
         private val socket=AtomicReference<Socket?>()
         private val stopped=AtomicBoolean()
         private val future=AtomicReference<Future<*>?>()
@@ -54,6 +56,7 @@ class BoundedHttp:AutoCloseable {
             dispatchCheck?.invoke()
             active()
         }
+        internal fun claimHeaderWrite() {active();beforeHeaderWrite?.invoke();active()}
         internal fun finish() {socket.getAndSet(null)?.let {runCatching {it.close()}}}
         fun cancel() {stopped.set(true);finish();future.get()?.cancel(true)}
     }
@@ -150,6 +153,7 @@ class BoundedHttp:AutoCloseable {
                     tls.soTimeout=remaining()
                     val output=tls.outputStream
                     checkWriteAdmission()
+                    scope.claimHeaderWrite()
                     output.write(request)
                     if(safeBody!=null) {
                         if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}

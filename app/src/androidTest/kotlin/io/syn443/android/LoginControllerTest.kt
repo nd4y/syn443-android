@@ -1392,6 +1392,20 @@ class LoginControllerTest {
         assertEquals(previousEngine,f.controller.assignedRuntime.config(f.journal.snapshot()))
     }
 
+    @Test fun opaqueInjectedRefreshCannotClaimAnUndispatchedAbortOrReplaceItsOperation()=fixture {f->
+        f.server.policyReady=true;f.server.shortAccess=true
+        f.controller.callback(f.begin());f.idle()
+        val previous=f.journal.snapshot()
+        f.server.refuseRefreshTransport=true
+        f.controller.retry(previous.generation);f.idle()
+        val pending=f.journal.snapshot();val body=checkNotNull(pending.operation).body
+        assertEquals(LoginPhase.REFRESHING,pending.phase)
+        assertEquals(previous.sessionGeneration,pending.sessionGeneration)
+        f.controller.retry(previous.generation);f.idle()
+        assertEquals(pending,f.journal.snapshot())
+        assertEquals(listOf(body,body),f.server.refreshBodies)
+        assertEquals(0L,f.server.sessions.getValue(previous.thumbprint).generation)
+    }
     @Test fun interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment() {
         val advance=AtomicLong()
         fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->

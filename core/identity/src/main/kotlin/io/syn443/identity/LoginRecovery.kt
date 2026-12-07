@@ -243,6 +243,17 @@ object LoginRecovery {
             reply.keyThumbprint==s.thumbprint && reply.session.deviceId==s.deviceId && reply.session.generation==next(s.sessionGeneration))
         return revised(withoutOperation(s).copy(phase=checkNotNull(s.refreshReturnPhase),protectedHash=protectedHash,sessionGeneration=reply.session.generation))
     }
+    /** Caller must own an abort-winning RAM fence for this invocation's new operation.
+     * Existing/recreated uncertain refreshes never obtain that authority.
+     */
+    fun abandonNewUndispatchedRefresh(previous:LoginIntent,pending:LoginIntent,generation:Long,body:String):LoginIntent {
+        current(previous,generation);current(pending,generation)
+        require(previous.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.POLICY_CACHED) &&
+            pending.phase==LoginPhase.REFRESHING && pending.refreshReturnPhase==previous.phase &&
+            pending.operation?.body==body && pending.revision==next(previous.revision))
+        require(withoutOperation(pending).copy(phase=previous.phase,revision=previous.revision)==previous)
+        return revised(withoutOperation(pending).copy(phase=previous.phase))
+    }
     fun needsReauthentication(s:LoginIntent,generation:Long):LoginIntent {
         current(s,generation);require(s.phase !in setOf(LoginPhase.SIGNED_OUT,LoginPhase.RESERVED,LoginPhase.RETIRING))
         return revised(withoutOperation(s).copy(phase=LoginPhase.NEEDS_REAUTH))
