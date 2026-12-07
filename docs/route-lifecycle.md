@@ -246,11 +246,16 @@ when the status is stale or the portal clears. A real portal login and lockdown
 recovery still require device acceptance.
 
 An owned engine on a newly selected cellular path can repeat its required
-HTTPS confirmation early after a TCP or TLS timeout. The usual five-second
-spacing still applies. This allowance is scoped to the current VPN intent and
-path epoch, with at most one dispatch in thirty seconds. The existing native
+HTTPS confirmation early after a TCP connect, TLS handshake or HTTP response
+timeout. The usual five-second spacing still applies. The allowance is scoped
+to the current VPN intent and path epoch, with at most one dispatch in thirty
+seconds. The existing native
 restart budget and policy authorization remain authoritative. The client still
 requires a successful HTTPS confirmation before marking this path Online.
+
+Local structured events and `syn443ctl logs` distinguish timeouts while
+sending an HTTPS request from timeouts while waiting for the response. Both
+entries contain a fixed reason code and the existing lifecycle metadata.
 
 Required HTTPS confirmation uses a monotonic retry deadline scoped to the
 live path. Native faults use the durable engine checkpoint and its existing
