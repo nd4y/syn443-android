@@ -185,7 +185,7 @@ def press(label):
 def denied(client):
     for method, arg in (("status", None), ("overlay-status", "netbird"), ("routes-status", None),
                         ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None),
-                        ("policy-activation-status", None)):
+                        ("policy-activation-status", None), ("provisioning-status", None)):
         try:
             client.call(method, arg)
         except ControlError as err:
@@ -276,7 +276,7 @@ def run():
             assert capabilities["operations"] == ["capabilities", "status", "logs"]
             assert capabilities["optionalOperations"] == ["overlay-status", "routes-status", "auth-status",
                                                            "config-render", "routes-cooldown-status",
-                                                           "policy-activation-status"]
+                                                           "policy-activation-status", "provisioning-status"]
             netbird = client.call("overlay-status", "netbird")
             assert set(netbird) == {"schemaVersion", "provider", "implementation", "configured", "control", "controlTransport"}
             assert netbird["control"] == netbird["controlTransport"] == "unknown"
@@ -297,6 +297,9 @@ def run():
             activation_command = command[:command.index("overlay-status")] + ["policy-activation-status"]
             assert client.call("policy-activation-status") == unavailable
             assert json.loads(subprocess.check_output(activation_command, timeout=20))["result"] == unavailable
+            provisioning_command = command[:command.index("overlay-status")] + ["provisioning-status"]
+            assert client.call("provisioning-status") == unavailable
+            assert json.loads(subprocess.check_output(provisioning_command, timeout=20))["result"] == unavailable
             route_health = client.call("routes-status")
             assert json.loads(subprocess.check_output(route_command, timeout=20))["result"] == route_health
             assert all(row["state"] == "off" for row in route_health["routes"])

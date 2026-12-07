@@ -187,14 +187,16 @@ class AssignmentsTest {
         val renewedPayload=payload.copy(session=session.copy(time=fresh),registration=RegisteredLogin.from(renewedLogin))
         val newPolicy=policy(4).copy(securityEpoch=2,revocationFloor=2,issuedAtMs=current,
             notBeforeMs=current,refreshAfterMs=current+30_000,offlineUntilMs=current+3_600_000)
-        fun receiveRenewed(p:Payload,time:TrustedTime)=Assignments.receive(before,renewedLogin,renewedPayload,
-            PolicyReply(signed(p),time),1,elapsed)
+        fun receiveRenewed(p:Payload,time:TrustedTime,trace: Assignments.AdmissionTrace? = null)=
+            Assignments.receive(before,renewedLogin,renewedPayload,PolicyReply(signed(p),time),1,elapsed,trace)
         val result=receiveRenewed(newPolicy,fresh)
         assertEquals(before.identity,result.identity);assertEquals(2L,result.journal.floor)
         assertEquals(2L,result.journal.epoch);assertEquals(4L,result.journal.maxRevision)
         invalid {receiveRenewed(newPolicy.copy(revision=2),fresh)}
         invalid {receiveRenewed(newPolicy.copy(securityEpoch=1),fresh)}
-        invalid {receiveRenewed(newPolicy,fresh.copy(lowerMs=current-600_000,upperMs=current-599_000))}
+        val trace = Assignments.AdmissionTrace()
+        invalid {receiveRenewed(newPolicy,fresh.copy(lowerMs=current-600_000,upperMs=current-599_000),trace)}
+        assertEquals(Assignments.AdmissionCheck.CLOCK_CONTINUITY, trace.check)
     }
     @Test fun activationReportPersistsOnlyFinalCurrentEnvelopeDecisions() {
         val first=receive();val enrolled=acknowledged(first)
@@ -454,7 +456,12 @@ class AssignmentsTest {
         assertEquals(rolled.journal.failedSnapshots,renewed.journal.failedSnapshots)
         assertEquals(rolled.journal.failedRevisions,renewed.journal.failedRevisions)
         assertEquals(renewed.journal.active,renewed.journal.lastGood)
-        invalid {receive(renewed,bad.copy(revision=4),acknowledged(renewed))}
+        val trace = Assignments.AdmissionTrace()
+        invalid {
+            Assignments.receive(renewed,acknowledged(renewed),payload,PolicyReply(signed(bad.copy(revision=4)),time),
+                1,1000,trace)
+        }
+        assertEquals(Assignments.AdmissionCheck.QUARANTINED_SNAPSHOT, trace.check)
         val degraded=good.copy(journal=good.journal.copy(phase="degraded",lastGood="unrelated-fallback",reason="baseline_also_unavailable"))
         val refreshed=receive(degraded,policy(2),current)
         assertEquals("degraded",refreshed.journal.phase);assertEquals("unrelated-fallback",refreshed.journal.lastGood)

@@ -56,6 +56,32 @@ class AdbControlTest(unittest.TestCase):
                         self.assertEqual("", syn443ctl.login_read_status(dict(status, reason="TRANSPORT"), local)["reason"])
                         self.assertEqual("", syn443ctl.login_read_status(dict(status, phase="REFRESHING"), local)["reason"])
 
+    def test_provisioning_diagnostic_requires_local_capability_and_closed_fields(self):
+        operation = "provisioning-status"
+        base = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE)}
+        supported = dict(base, optionalOperations=[operation])
+        diagnostic = {"schemaVersion": 1, "availability": "current", "stage": "assignment_admission",
+                      "assignmentCheck": "monotonic_revision"}
+        for local, replies, calls, expected in [
+            (False, [], [], 4),
+            (True, [base], ["capabilities"], 4),
+            (True, [supported, diagnostic], ["capabilities", operation], 0),
+            (True, [supported, dict(diagnostic, assignmentCheck="synthetic-private")], ["capabilities", operation], 5),
+        ]:
+            with self.subTest(local=local, expected=expected), patch("syn443ctl.Device") as device, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                device.return_value.call.side_effect = replies
+                args = ["--serial", "synthetic"] + (["--local-read"] if local else []) + [operation]
+                self.assertEqual(expected, syn443ctl.main(args))
+                self.assertEqual(calls, [call.args[0] for call in device.return_value.call.call_args_list])
+                self.assertNotIn("synthetic-private", out.getvalue())
+                if expected == 0:
+                    self.assertEqual(diagnostic, json.loads(out.getvalue())["result"])
+        for bad in (dict(diagnostic, stage="session"), dict(diagnostic, deviceId="synthetic-private"),
+                    dict(diagnostic, availability="unavailable")):
+            with self.assertRaises(syn443ctl.ControlError):
+                syn443ctl.local_provisioning_status(bad)
+
     def test_consented_policy_activation_is_negotiated_without_a_legacy_fallback(self):
         operation = "policy-activation-status"
         older = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE)}

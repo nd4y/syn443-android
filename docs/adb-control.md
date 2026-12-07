@@ -25,6 +25,14 @@ The current reason belongs to the running controller. After a restart, use
 event in the provisioning channel. It records the denial without an account
 identifier and leaves the VPN state and its current reason intact.
 
+If the phase is `PROVISIONING` and a policy attempt has failed, run
+`python3 tools/syn443ctl.py --serial <adb-serial> --local-read provisioning-status`.
+On a supported release it shows the current failure's stage and, when an
+assignment check rejected it, a fixed check name. The result expires when the
+login revision changes or the controller restarts and becomes unavailable
+while another attempt is running. This optional read contains no account,
+device, policy, network or exception details.
+
 To inspect the latest route checks, run
 `python3 tools/syn443ctl.py --serial <adb-serial> --local-read routes-status`.
 Each row identifies a route by its position in the current configuration.
