@@ -8,6 +8,7 @@ import io.syn443.android.support.DiagnosticProjection
 import io.syn443.android.support.DiagnosticsRoute
 import org.json.JSONArray
 import org.json.JSONObject
+import io.syn443.android.vpn.NetworkApplyTiming
 import io.syn443.android.vpn.OperatorReadGrant
 import java.io.FileInputStream
 import org.junit.Assert.*
@@ -38,6 +39,7 @@ class OperatorReadConsentTest {
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
             assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
+            assertTrue(shell("network-apply-status").contains("local_consent_required"))
             assertTrue(shell("operator-read-access", privateUri, "grant").contains("ok=false"))
             assertTrue(shell("logs").contains("local_consent_required"))
             assertTrue(shell("overlay-status", argument = "netbird").contains("local_consent_required"))
@@ -60,6 +62,11 @@ class OperatorReadConsentTest {
             assertFalse(listOf("configRevision", "checkContext", "target", "receipt").any { cooldown.contains(it) })
             assertTrue(shell("routes-cooldown-status", argument = "unexpected").contains("ok=false"))
             assertTrue(shell("routes-cooldown-status", privateUri).contains("ok=false"))
+            val handover = shell("network-apply-status")
+            assertTrue(handover.contains("ok=true") && handover.contains("\"appliedElapsedMs\""))
+            assertFalse(listOf("session", "interface", "target", "route").any { "\"$it\"" in handover })
+            assertTrue(shell("network-apply-status", argument = "unexpected").contains("ok=false"))
+            assertTrue(shell("network-apply-status", privateUri).contains("ok=false"))
             val status = shell("status")
             assertTrue(status.contains("ok=true") && status.contains("\"phase\""))
             assertFalse(status.contains("configRevision") || status.contains("targetDevice"))
@@ -68,12 +75,44 @@ class OperatorReadConsentTest {
             assertTrue(shell("status", argument = "unexpected").contains("ok=false"))
             val own = app.contentResolver.call(readUri.toUri(), "status", null, null)
             assertEquals("unauthorized", own!!.getString("error"))
+            assertEquals("unauthorized",
+                app.contentResolver.call(readUri.toUri(), "network-apply-status", null, null)!!.getString("error"))
             revoke.performScrollTo().performClick()
             ui.waitUntil(10000) { ui.onAllNodesWithText("Разрешить на 15 минут").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
             assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
+            assertTrue(shell("network-apply-status").contains("local_consent_required"))
         } finally { local("revoke") }
+    }
+
+    @Test fun nativeNetworkTimingIgnoresStaleOwnersAndPreservesFirstCurrentCompletion() {
+        val samples = NetworkApplyTiming()
+        val first = NetworkApplyTiming.Owner("first", 1L, 2L)
+        val current = first.copy(epoch = 3L)
+        val consent = Any()
+        val newConsent = Any()
+        samples.sent(first, consent, 100L)
+        assertNull(samples.read(current, consent, 105L))
+        samples.sent(current, consent, 110L)
+        val stale = listOf(first, current.copy(session = "retired"), current.copy(generation = 0L))
+        for (owner in stale) samples.applied(owner, current, consent, 112L, 113L)
+        samples.applied(current, null, consent, 112L, 113L)
+        samples.applied(current, current, newConsent, 112L, 113L)
+        samples.applied(current, current, consent, 109L, 113L)
+        samples.applied(current, current, consent, 114L, 113L)
+        assertEquals(NetworkApplyTiming.Sample(1L, 3L, 110L), samples.read(current, consent, 113L))
+
+        samples.applied(current, current, consent, 112L, 113L)
+        samples.applied(current, current, consent, 115L, 116L)
+        assertEquals(NetworkApplyTiming.Sample(1L, 3L, 110L, 112L), samples.read(current, consent, 120_110L))
+        assertNull(samples.read(current, consent, 120_111L))
+        assertNull(samples.read(null, consent, 117L))
+        assertNull(samples.read(current.copy(session = "replacement"), consent, 117L))
+        assertNull(samples.read(current, newConsent, 117L))
+        samples.clear()
+        samples.applied(current, current, consent, 118L, 119L)
+        assertNull(samples.read(current, consent, 119L))
     }
 
     @Test fun routeHealthProjectionPreservesOrdinalFreshnessAndDropsPrivateFields() {

@@ -62,6 +62,11 @@ object LifecycleAccess {
         return owner.routeCooldownRows(generation, networkEpoch)?.takeIf { service?.get() === owner }
     }
 
+    internal fun nativeNetworkApplyTiming(consent: Any): NetworkApplyTiming.Sample? {
+        val owner = service?.get() ?: return null
+        return owner.nativeNetworkApplyTiming(consent)?.takeIf { service?.get() === owner }
+    }
+
     internal fun physicalLink(status: JSONObject): JSONObject? =
         if (status.optBoolean("desiredOn")) service?.get()?.physicalLinkReport(
             status.optLong("generation", -1), status.optLong("networkEpoch", -1)) else null

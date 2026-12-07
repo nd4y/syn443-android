@@ -55,7 +55,9 @@ class EngineHostService : Service() {
     private var tun: ParcelFileDescriptor? = null
     private var lockFile: RandomAccessFile? = null
     private var lock: FileLock? = null
-    private data class NetworkUpdate(val session: String, val name: String, val index: Int)
+    private data class NetworkUpdate(
+        val session: String, val name: String, val index: Int, val generation: Long, val epoch: Long, val measure: Boolean,
+    )
     @Volatile private var latestNetwork: NetworkUpdate? = null
     @Volatile private var adaptiveInvalidated=false
     private val proofRunning=java.util.concurrent.atomic.AtomicBoolean()
@@ -124,10 +126,15 @@ class EngineHostService : Service() {
         latestNetwork?.let { update -> if (update.session == token) {
             val runtime = engine
             stopRoutePoll(); runtime?.updateNetwork(update.name, update.index)
-            synchronized(controlLock) {
-                if (runtime != null && engine === runtime && token == update.session && latestNetwork === update)
+            val appliedAt = if (update.measure && runtime != null) SystemClock.elapsedRealtime() else 0L
+            val observer = synchronized(controlLock) {
+                if (runtime != null && engine === runtime && token == update.session && latestNetwork === update) {
                     assignedNetworkPending = false
+                    if (update.measure) callback else null
+                } else null
             }
+            // Receipt delivery is optional and never runs under the owner lock.
+            if (observer != null) runCatching { observer.networkApplied(update.session, update.generation, update.epoch, appliedAt) }
         } }
     }
 
@@ -223,9 +230,9 @@ class EngineHostService : Service() {
                 engine?.let {publishAdaptive(session,it)}
             } }
         }
-        override fun networkChanged(session: String, name: String, index: Int) {
+        override fun networkChanged(session: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) {
             if (session != token) return
-            latestNetwork = NetworkUpdate(session, name, index)
+            latestNetwork = NetworkUpdate(session, name, index, generation, epoch, measure)
             invalidateAssignedOwner(session, networkPending = true)
             // Revoke path authority before a possibly blocked SDK worker runs.
             synchronized(controlLock) { invalidateMixedProbes(); runCatching {engine?.invalidateAdaptiveContext()} }
@@ -368,7 +375,8 @@ class EngineHostService : Service() {
         override fun selectVerifiedRoute(token:String,receipt:String,checkId:String,group:String,previous:String,candidate:String)=
             binder.selectVerifiedRoute(token,receipt,checkId,group,previous,candidate)
         override fun debugFatal(token: String, kind: String) = binder.debugFatal(token, kind)
-        override fun networkChanged(token: String, name: String, index: Int) = binder.networkChanged(token, name, index)
+        override fun networkChanged(token: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) =
+            binder.networkChanged(token, name, index, generation, epoch, measure)
     }
     private fun finishHost() {
         invalidateAssignedOwner(notReady = true)

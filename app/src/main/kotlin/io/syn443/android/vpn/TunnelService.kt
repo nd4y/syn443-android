@@ -92,6 +92,7 @@ class TunnelService : VpnService() {
     private var healthJob: PolicyChecks? = null
     private val requiredHealthBackoff = RequiredHealthBackoff()
     private val handoverRecoveryProbe = HandoverRecoveryProbe()
+    private val networkApplyTiming = NetworkApplyTiming()
     private var retryHeavy = false
     @Volatile private var retiring = false
     @Volatile private var boundGeneration = -1L
@@ -398,6 +399,24 @@ class TunnelService : VpnService() {
     }
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
+
+    private fun networkApplyOwner(now: Long): NetworkApplyTiming.Owner? {
+        val session = token ?: return null
+        val generation = boundGeneration
+        val currentEpoch = epoch
+        val leaseDeadline = appliedLeaseDeadline
+        if (!ownsReadyEngine(generation) || host == null || network == null || currentEpoch != deliveredReadyNetworkEpoch ||
+            (leaseDeadline > 0 && now >= leaseDeadline) || !Recovery.current(store.checkpoint(), generation)) return null
+        return NetworkApplyTiming.Owner(session, generation, currentEpoch)
+    }
+
+    internal fun nativeNetworkApplyTiming(consent: Any): NetworkApplyTiming.Sample? {
+        if (!ownsReadyEngine(boundGeneration)) return null
+        return store.serialized {
+            val now = SystemClock.elapsedRealtime()
+            networkApplyTiming.read(networkApplyOwner(now), consent, now)
+        }
+    }
 
     /** Read-only worker capture of an existing ready runtime. No Binder/native
      * call occurs on main, under StateStore, or under a lifecycle lock. */
@@ -926,12 +945,19 @@ class TunnelService : VpnService() {
             update.nextDelayMs = (2 * update.nextDelayMs).coerceAtMost(60_000L)
             return
         }
+        val timingConsent = OperatorReadGrant.activeTimingScope()
         val delivered = try {
             store.effectCurrent(update.generation) {
-                currentHost.networkChanged(update.session, underlay.name, underlay.index)
+                if (timingConsent != null) {
+                    networkApplyTiming.sent(NetworkApplyTiming.Owner(update.session, update.generation, update.epoch),
+                        timingConsent, SystemClock.elapsedRealtime())
+                }
+                currentHost.networkChanged(update.session, underlay.name, underlay.index, update.generation, update.epoch,
+                    timingConsent != null)
                 deliveredReadyNetworkEpoch = update.epoch
             }
         } catch (_: Exception) {
+            networkApplyTiming.clear()
             clearReadyNetworkUpdate()
             failed("network_update_failed", update.generation)
             return
@@ -1125,7 +1151,7 @@ class TunnelService : VpnService() {
     private var pendingConfig: PendingConfig? = null
     private var startingConfig: ReadyConfig? = null
     private var pendingLeaseDeadline = 0L
-    private var appliedLeaseDeadline = -1L
+    @Volatile private var appliedLeaseDeadline = -1L
     private val platform = object : IPlatform.Stub() {
         override fun physicalInterfaces(session: String): String {
             check(session == token && Recovery.current(store.checkpoint(), boundGeneration))
@@ -1252,6 +1278,20 @@ class TunnelService : VpnService() {
             if (session != token || !store.checkpoint().let { it.desiredOn && it.generation == boundGeneration }) return false
             val n = network ?: return false
             return try { if (!protect(it.fd)) false else { n.bindSocket(it.fileDescriptor); true } } catch (_: Exception) { false }
+        }
+        override fun networkApplied(session: String, generation: Long, reportedEpoch: Long, appliedAt: Long) {
+            if (Binder.getCallingUid() != Process.myUid()) return
+            val timingConsent = OperatorReadGrant.activeTimingScope() ?: return
+            handler.post {
+                if (OperatorReadGrant.activeTimingScope() !== timingConsent) return@post
+                runCatching {
+                    store.serialized {
+                        val now = SystemClock.elapsedRealtime()
+                        networkApplyTiming.applied(NetworkApplyTiming.Owner(session, generation, reportedEpoch),
+                            networkApplyOwner(now), timingConsent, appliedAt, now)
+                    }
+                }
+            }
         }
         override fun event(session: String, kind: Int) { handler.post {
             if (session != token || !Recovery.current(store.checkpoint(), boundGeneration)) return@post
@@ -1381,6 +1421,7 @@ class TunnelService : VpnService() {
     private fun retire(heavy: Boolean) {
         dispatchReceipt?.let(dispatchOwner::revoke)
         clearReadyNetworkUpdate()
+        networkApplyTiming.clear()
         deliveredReadyNetworkEpoch = -1L
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L

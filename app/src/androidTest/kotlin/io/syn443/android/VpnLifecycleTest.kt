@@ -678,7 +678,7 @@ class VpnLifecycleTest {
         return status()
     }
 
-    private fun releaseReadyNetworkOnTimer(generation: Long, minimumEpoch: Long) {
+    private fun releaseReadyNetworkOnTimer(generation: Long, minimumEpoch: Long): Long {
         var armedEpoch = -1L
         await(45_000) {
             val current = status()
@@ -697,6 +697,14 @@ class VpnLifecycleTest {
             false
         }
         assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+        return armedEpoch
+    }
+
+    private fun networkApplyTiming(): JSONObject {
+        val report = shell("content call --uri content://io.syn443.operator.read --method network-apply-status")
+            .toString(Charsets.UTF_8)
+        check("ok=true" in report && "json=" in report) { "Network apply timing was not available to the active diagnostic grant" }
+        return JSONObject(report.substringAfter("json=").substringBefore('}') + "}")
     }
 
     @Test fun runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback() {
@@ -707,6 +715,7 @@ class VpnLifecycleTest {
             val before = status()
             call("test-native-start", fixture)
             try {
+                call("operator-read-access", "grant")
                 var waiting = reconnectWithReadyNetworkLookupFault()
                 if (fixture == "ready-lookup-error") {
                     val obsoleteEpoch = waiting.getLong("networkEpoch")
@@ -725,13 +734,20 @@ class VpnLifecycleTest {
                 assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
                 assertEquals(before.getJSONArray("heavyWallMs").length(), waiting.getJSONArray("heavyWallMs").length())
                 val requests = tunnels.get()
-                releaseReadyNetworkOnTimer(waiting.getLong("generation"), waiting.getLong("networkEpoch"))
+                val generation = waiting.getLong("generation")
+                val deliveredEpoch = releaseReadyNetworkOnTimer(generation, waiting.getLong("networkEpoch"))
+                await(20_000) {
+                    val timing = networkApplyTiming()
+                    timing.optString("availability") == "current" && timing.optLong("generation", -1) == generation &&
+                        timing.optLong("networkEpoch", -1) == deliveredEpoch && timing.optLong("sentElapsedMs", -1) >= 0 &&
+                        timing.optLong("appliedElapsedMs", -1) >= timing.optLong("sentElapsedMs", -1)
+                }
                 call("test-native-start", "release")
                 await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
                 assertEquals(owner, pid())
                 assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
             } finally {
-                call("test-native-start", "release")
+                try { call("test-native-start", "release") } finally { call("operator-read-access", "revoke") }
             }
         }
     }
