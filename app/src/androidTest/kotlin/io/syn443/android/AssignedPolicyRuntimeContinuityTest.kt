@@ -145,10 +145,6 @@ internal class AssignedPolicyContinuityFixture(val raw: String, initialConfirmat
         state=Assignments.finish(state, login, payload, listOf(true), true, boot, elapsed)
         check(state.journal.phase=="committed")
     }
-    fun beginActivation() {
-        state=Assignments.begin(state,login,payload,List(policy.activation.checks.size){false},boot,elapsed)
-        publish()
-    }
     fun publish(): AssignedPolicyRuntime.Prepared {
         val prepared=worker.submit<AssignedPolicyRuntime.Prepared> {
             runtime.prepare(login, payload, state, pendingDelivery)
