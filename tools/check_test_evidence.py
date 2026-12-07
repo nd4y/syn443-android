@@ -673,6 +673,8 @@ CELLULAR_DETECTION_REQUIRED = {
     'emulator': [
         ('io.syn443.android.CellularDetectionBindingTest', 'verifiedCellularMetadataReachesPreparedBindingAndIsStrippedBeforeNative'),
         ('io.syn443.android.CellularDetectionBindingTest', 'seventeenCapabilityAssignmentCannotActivateDetectorOrReplaceItsCurrentBinding'),
+        ('io.syn443.android.LoginControllerTest', 'reauthenticationRecoversApprovedCellularReceiptAndCommitsMarkedPolicy'),
+        ('io.syn443.android.LoginControllerTest', 'reauthenticationWithUnapprovedCellularHeadKeepsPriorAssignment'),
         ('io.syn443.android.CellularModeEvidenceTest', 'restrictedEvidenceNeedsIndependentFailuresAndAControl'),
         ('io.syn443.android.CellularModeEvidenceTest', 'evidenceRequiresRepeatedRoundsAndCannotCrossScopeOrLease'),
         ('io.syn443.android.CellularModeEvidenceTest', 'missingStartDeadlineAndProtectionFailureCannotSendFurtherChecks'),
