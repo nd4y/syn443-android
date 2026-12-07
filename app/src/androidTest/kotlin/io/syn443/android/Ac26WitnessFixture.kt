@@ -18,8 +18,8 @@ import io.syn443.identity.SessionReply
 import io.syn443.identity.TrustedTime
 import io.syn443.policy.Canonical
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import org.json.JSONObject
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.Base64
@@ -96,10 +96,10 @@ internal class Ac26WitnessFixture(arguments: Bundle) {
             check(reply.status == 200)
             val now = elapsed()
             val time = TrustedTime.observe(checkNotNull(reply.single("date")), 1, prepareStarted, now)
-            val credentials = JSONObject(reply.body.toString(Charsets.UTF_8))
-            check(credentials.keySet() == setOf("access", "nonce"))
-            val access = credentials.getString("access")
-            val nonce = credentials.getString("nonce")
+            val credentials = Identity.objectJSON(reply.body.toString(Charsets.UTF_8))
+            check(credentials.keys == setOf("access", "nonce"))
+            val access = credentials.getValue("access").jsonPrimitive.also { check(it.isString) }.content
+            val nonce = credentials.getValue("nonce").jsonPrimitive.also { check(it.isString) }.content
             val session = SessionReply(DeviceSession(device, access, Identity.random(),
                 time.upperMs + 120_000, time.upperMs + 180_000, 1, nonce), time,
                 Identity.bootstrapAuthority(bootstrap), Identity.thumbprint(deviceKey.publicKey))
