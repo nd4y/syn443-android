@@ -2358,8 +2358,10 @@ class LoginController private constructor(private val context:android.app.Applic
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=committedPayload(s)
         }
-        val (ready,payload)=observeDeviceCapabilities(s,p,protocol,scope)
-        if(fetch)fetchAssignment(ready,payload,protocol,scope)
+        if(fetch) {
+            val (ready,payload)=observeDeviceCapabilities(s,p,protocol,scope)
+            fetchAssignment(ready,payload,protocol,scope)
+        }
     }
     private fun observeDeviceCapabilities(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope):Pair<LoginIntent,LoginPayload> {
         val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}

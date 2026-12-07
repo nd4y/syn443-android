@@ -28,6 +28,8 @@ value limits proposals to the compatible 16 entries. The device can still read
 its classic signed policy and recognize an exact already-approved XMUX snapshot.
 The header describes the server schema. It gives no approval, changes no
 assignment and does not cause the client to declare cellular detection.
+Session-only refresh for chat, telemetry and overlay credentials leaves capability
+discovery to the normal policy refresh.
 
 The key-bound policy GET sends `X-SYN443-Accept-Adaptive-XMux: 1` on ordinary
 and diagnostic-window retrieval. An XMUX-capable APK declares support on each

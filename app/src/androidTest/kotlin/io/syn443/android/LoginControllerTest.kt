@@ -2057,9 +2057,12 @@ class LoginControllerTest {
     }
     @Test fun chatResumesPersistedRefreshAfterTransportLossWithoutManualLogin()=fixture {f->
         f.server.policyReady=true;f.server.shortAccess=true
+        f.server.capabilitySchemaHints=emptyList()
+        f.server.maximumCapabilityCount=16
         f.controller.callback(f.begin());f.idle();val initial=f.journal.snapshot()
         f.server.dropRefresh=true;f.restart();val uncertain=f.journal.snapshot()
         assertEquals(LoginPhase.REFRESHING,uncertain.phase)
+        val paths=f.server.paths.size
         val id="e".repeat(32)
         assertFalse(f.controller.chatStart(id,uncertain.generation+1,"self","{}"))
         assertTrue(f.controller.chatStart(id,uncertain.generation,"self","{}"));f.idle()
@@ -2068,6 +2071,7 @@ class LoginControllerTest {
         assertEquals(initial.policyHash,resumed.policyHash);assertEquals(initial.keyAlias,resumed.keyAlias)
         assertEquals(2,f.server.refreshBodies.size);assertEquals(f.server.refreshBodies[0],f.server.refreshBodies[1])
         assertEquals(1,f.server.enrollBodies.size);assertEquals(1L,resumed.sessionGeneration)
+        assertEquals(listOf("/v1/device/session/refresh","/v1/chat/self"),f.server.paths.drop(paths))
     }
     @Test fun chatCannotResumeRefreshFromAnObsoleteBootOrBypassRecoveryAdmission()=fixture {f->
         f.server.policyReady=true;f.server.shortAccess=true
