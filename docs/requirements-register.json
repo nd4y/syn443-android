@@ -3152,8 +3152,13 @@
     {
       "id": "AC05",
       "specRow": " Публикация полной политики | Клиент показывает desired/active, применяет ровно разрешённые поля, сохраняет локальное состояние |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
+      ],
+      "implementationScope": "The signed assignment survives controller recreation and commits after the durable prepare and apply transitions.",
+      "remainingScope": "Accept a complete server publication against the full editable-field and retained-client-state matrix."
     },
     {
       "id": "AC06",
@@ -3169,8 +3174,13 @@
     {
       "id": "AC07",
       "specRow": " Падение на этапах применения | После запуска целостный конфиг, ограниченный откат, нет повторной регистрации NetBird |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
+      ],
+      "implementationScope": "Interrupted or failed activation preserves the last working assignment and fences late results after recovery.",
+      "remainingScope": "Accept faults at all apply phases with the native runtime and verify that a single NetBird enrollment survives them."
     },
     {
       "id": "AC08",
@@ -3252,8 +3262,13 @@
     {
       "id": "AC17",
       "specRow": " Панель/IdP/телеметрия недоступны, очередь полна | Рабочий VPN в пределах lease сохранён, очередь ограничена, потери событий учтены |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
+      ],
+      "implementationScope": "A refresh family expiry can preserve an independently authorized signed policy within its lease.",
+      "remainingScope": "Prove real VPN continuity during combined service outages and full queue pressure, including event-loss accounting."
     },
     {
       "id": "AC18",
@@ -3264,8 +3279,13 @@
     {
       "id": "AC19",
       "specRow": " Секреты во вложенном JSON, URL paths, serviceName и crash text | Обычные логи/бандл не содержат тестовых секретов |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticProjectionTest.kt"
+      ],
+      "implementationScope": "Android archive components use closed projections that discard injected nested secrets, targets and arbitrary text.",
+      "remainingScope": "Exercise every named data source across ordinary logs, crash capture, bundle assembly and delivery."
     },
     {
       "id": "AC20",
