@@ -47,6 +47,9 @@ object CapabilityNegotiation {
             approved==canonical(declared+CELLULAR_DETECTION)
     }
 
+    internal fun hasDetectorAvailability(approved:List<String>?):Boolean =
+        approved==(IdentityOperation.supportedCapabilities.toSet()+CELLULAR_DETECTION).sorted()
+
     fun snapshot(raw:String):CapabilitySnapshot {
         require(raw.toByteArray(Charsets.UTF_8).size<=8192)
         val o=Identity.objectJSON(raw);require(o.keys==setOf("version","hash","capabilities","authorityHash"))

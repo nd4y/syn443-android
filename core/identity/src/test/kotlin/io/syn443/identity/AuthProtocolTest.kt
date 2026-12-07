@@ -1076,6 +1076,7 @@ class AuthProtocolTest {
         }
         val grant=signed(Canonical.encode(body),"syn443-diagnostic-window+jws")
         var optIn=false
+        var cellularOptIn=false
         var responseEnvelope=activeEnvelope
         var offers=listOf(grant)
         fixture.handler={method,url,headers,raw,_,maximum->
@@ -1083,6 +1084,7 @@ class AuthProtocolTest {
             assertEquals(524_288,maximum);assertNull(raw)
             assertTrue(headers.containsKey("DPoP"))
             assertEquals("1", headers["X-SYN443-Accept-Adaptive-XMux"])
+            assertEquals(if(cellularOptIn)"1" else null,headers["X-SYN443-Accept-Cellular-Detection"])
             assertEquals(if(optIn)"1" else null,headers["X-SYN443-Accept-Diagnostic-Window"])
             assertFalse(headers.containsKey("X-SYN443-Accept-Measurement-Scope"))
             val responseHeaders=mapOf("content-type" to listOf("application/jose"),"date" to listOf(date()))
@@ -1094,6 +1096,33 @@ class AuthProtocolTest {
         val optInHandler=fixture.handler
         val window=checkNotNull(fixture.client.diagnosticWindow(current,active,IdentityScope()))
         assertEquals(id,window.window.id)
+        val marker=CapabilityNegotiation.CELLULAR_DETECTION
+        val declared=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities.filterNot {it==marker})
+        var stillApproved=true
+        assertNull(CellularPolicyReadApproval.fromConfirmedAvailability(current,declared) {stillApproved})
+        val cellular=checkNotNull(CellularPolicyReadApproval.fromConfirmedAvailability(
+            current,CapabilityNegotiation.canonical(declared+marker)) {stillApproved})
+        cellularOptIn=true
+        optIn=false
+        assertEquals(activeEnvelope,fixture.client.policy(current,IdentityScope(),cellularApproval=cellular).envelope)
+        optIn=true
+        assertEquals(id,fixture.client.diagnosticWindow(current,active,IdentityScope(),cellular)?.window?.id)
+        val beforeRevocation=fixture.requests.size
+        stillApproved=false
+        error(AuthFailure.CANCELLED) {fixture.client.policy(current,IdentityScope(),cellularApproval=cellular)}
+        error(AuthFailure.CANCELLED) {fixture.client.diagnosticWindow(current,active,IdentityScope(),cellular)}
+        stillApproved=true
+        val replacementSession=current.copy(session=current.session.copy(generation=current.session.generation+1))
+        error(AuthFailure.CANCELLED) {fixture.client.policy(replacementSession,IdentityScope(),cellularApproval=cellular)}
+        assertEquals(beforeRevocation,fixture.requests.size)
+        fixture.handler={method,url,headers,raw,scope,maximum->
+            optInHandler(method,url,headers,raw,scope,maximum)
+            stillApproved=false
+            json(401,"""{"code":"use_dpop_nonce"}""",mapOf("dpop-nonce" to Identity.random()))
+        }
+        error(AuthFailure.CANCELLED) {fixture.client.diagnosticWindow(current,active,IdentityScope(),cellular)}
+        assertEquals(beforeRevocation+1,fixture.requests.size)
+        cellularOptIn=false
         val counts=DiagnosticCounterDelivery.categories.associateWith { if(it=="dns")2 else 0 }
         val expected="""{"windowId":"$id","counters":{"lifecycle":0,"recovery":0,"network":0,"dns":2,"transport":0,"engine":0,"engine_failure":0}}"""
         var validReceipt=true
@@ -1107,6 +1136,7 @@ class AuthProtocolTest {
             assertEquals("application/json",headers["Content-Type"])
             assertFalse(headers.containsKey("Origin"))
             assertFalse(headers.containsKey("X-SYN443-Accept-Adaptive-XMux"))
+            assertFalse(headers.containsKey("X-SYN443-Accept-Cellular-Detection"))
             assertEquals(1024,maximum)
             val bytes=checkNotNull(raw)
             assertEquals(expected,String(bytes,Charsets.UTF_8))

@@ -270,7 +270,7 @@ class LoginController private constructor(private val context:android.app.Applic
                     request.transport=scope
                 }
                 route.check()
-                val offer=protocol.diagnosticWindow(session,policy,scope)
+                val offer=protocol.diagnosticWindow(session,policy,scope,cellularPolicyRead(login,data))
                 route.check()
                 val now=elapsed()
                 val deadline=offer?.let {
@@ -1286,6 +1286,16 @@ class LoginController private constructor(private val context:android.app.Applic
         synchronized(commands) {current(s);cached=s to restored}
         return restored
     }
+
+    private fun cellularPolicyRead(s:LoginIntent,payload:LoginPayload):CellularPolicyReadApproval? =
+        CellularPolicyReadApproval.forCurrentSession(s,payload) {
+            synchronized(commands) {
+                runCatching {
+                    current(s)
+                    journal.hasCellularDetection(s)
+                }.getOrDefault(false)
+            }
+        }
     /** Exact URL is returned only to this app's UI, not placed in the public status/log feed. */
     fun browserUrl(expectedGeneration:Long):String=synchronized(commands) {
         val s=journal.snapshot();require(s.generation==expectedGeneration && s.phase==LoginPhase.BROWSER)
@@ -1483,7 +1493,8 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun fetchAssignment(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope) {
         current(s)
         lastAssignmentFetch=elapsed()
-        val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true)
+        val response=protocol.policy(checkNotNull(p.session),scope,acceptMeasurementScope=true,
+            cellularApproval=cellularPolicyRead(s,p))
         var previous=journal.readAssignment(s)?:AssignmentState()
         if(s.phase==LoginPhase.PROVISIONING && s.reauthRevision>0 && previous.journal.phase=="applying")
             previous=Assignments.abort(previous,s,p,"interrupted_activation")
@@ -2011,7 +2022,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 val p = payload(current)
                 val session = checkNotNull(p.session)
                 check(telemetryKey(session) == scopeKey)
-                val permission = protocol.policy(session, scope)
+                val permission = protocol.policy(session, scope, cellularApproval = cellularPolicyRead(current,p))
                 val previous = checkNotNull(journal.readAssignment(current))
                 val verified = Assignments.receive(previous, current, p, permission, boot(), elapsed())
                 Assignments.receipt(verified, current, p, boot(), elapsed())

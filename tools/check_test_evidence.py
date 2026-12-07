@@ -429,6 +429,7 @@ if mode=="identity":
         'legacyEnrollmentCanBeSupersededOnlyAfterItsBoundAcknowledgement'}})
     capability_required.add(('io.syn443.identity.LoginPayloadTest','confirmedCapabilitiesAreProtectedCanonicalAndAbsentFromLegacyBytes'))
     capability_required.add(('io.syn443.identity.LoginPayloadTest','detectorAvailabilityBelongsOnlyToTheBoundInMemorySession'))
+    capability_required.add(('io.syn443.identity.LoginPayloadTest','detectorPolicyApprovalRequiresReaderSupportAndTheExactBoundInventory'))
     capability_required.add(('io.syn443.identity.AssignmentsTest','adaptiveXmuxNeedsPersistedApprovalAcrossColdStartAndReauthentication'))
     assert capability_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required capability negotiation cases missing'
     assert ("io.syn443.identity.AuthProtocolTest","localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch") in {(c.get("classname"),c.get("name")) for c in cases}, "Required expired refresh pre-dispatch fence case missing"
