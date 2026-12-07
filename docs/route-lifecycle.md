@@ -245,13 +245,14 @@ network. The emulator UI fixture checks both messages and clears the guidance
 when the status is stale or the portal clears. A real portal login and lockdown
 recovery still require device acceptance.
 
-An owned engine on a newly selected cellular path can repeat its required
-HTTPS confirmation early after a TCP connect, TLS handshake or HTTP response
-timeout. The usual five-second spacing still applies. The allowance is scoped
-to the current VPN intent and path epoch, with at most one dispatch in thirty
-seconds. The existing native
-restart budget and policy authorization remain authoritative. The client still
-requires a successful HTTPS confirmation before marking this path Online.
+An owned engine on a newly selected Wi-Fi or cellular path can repeat its
+required HTTPS confirmation early after a TCP connect, TLS handshake or HTTP
+response timeout, or a TLS handshake failure. The five-second spacing applies
+to every probe. Each transport allows one early dispatch in thirty seconds.
+A capability update on the same physical path carries forward only an unused
+allowance, and the old epoch loses authority to dispatch it. Each confirmation
+validates TLS under the current policy and must succeed before the path can
+become Online. The native restart budget applies independently.
 
 Required HTTPS confirmation uses a monotonic retry deadline scoped to the
 live path. Native faults use the durable engine checkpoint and its existing
