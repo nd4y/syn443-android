@@ -85,8 +85,11 @@ on the existing active-VPN tick or visible-client15-second poll. For an ordinary
 valid-session policy GET, two existing20-second exchanges (one DPoP nonce retry)
 plus15seconds of polling fit within295seconds, leaving5seconds of headroom.
 This is admission-budget arithmetic, not an end-to-end latency measurement or a
-guarantee while the serialized worker is busy. Healthy default fetch frequency
-increases25% versus300seconds; no timer, wakeup, permission or foreground service
+guarantee while the serialized worker is busy. The nominal healthy admission
+frequency increases25% versus300seconds. Actual GET frequency also depends on
+signed deadlines and unchanged publications: an early GET may be followed by
+another GET when the unchanged signed deadline arrives. This is not a measured
+energy or battery-use increase. No timer, wakeup, permission or foreground service
 is added. The30-second missing/expired signed-deadline floor and five-second
 manual floor are retained. Admission cannot extend a lease, clear a denial,
 change intent or revive an expired native owner.
