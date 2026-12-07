@@ -26,11 +26,30 @@ from run_vpn_process_faults import PACKAGE, Server, adb, await_condition, call, 
 
 BRIDGE_HEADER = 'X-Syn443-Ac26-Bridge'
 ENROLLMENT_PATHS = {
-    ('POST', '/v1/devices/enroll'), ('GET', '/v1/device/policy'),
-    ('POST', '/v1/device/policy/status'), ('POST', '/v1/device/session/refresh'),
-    ('GET', '/v1/devices/capabilities'), ('POST', '/v1/devices/capabilities'),
-    ('GET', '/v1/device/capabilities'), ('POST', '/v1/device/capabilities'),
-    ('POST', '/v1/device/revoke'),
+    ('POST', '/v1/devices/enroll'): 'enrollment',
+    ('GET', '/v1/device/policy'): 'policy',
+    ('POST', '/v1/device/policy/status'): 'activation-status',
+    ('POST', '/v1/device/session/refresh'): 'session-refresh',
+    ('GET', '/v1/devices/capabilities'): 'account-capabilities',
+    ('POST', '/v1/devices/capabilities'): 'account-capabilities',
+    ('GET', '/v1/device/capabilities'): 'device-capabilities',
+    ('POST', '/v1/device/capabilities'): 'device-capabilities',
+    ('POST', '/v1/device/revoke'): 'session-revoke',
+}
+OIDC_PATHS = {
+    ('GET', '/realms/test/.well-known/openid-configuration'): 'oidc-discovery',
+    ('GET', '/realms/test/protocol/openid-connect/certs'): 'oidc-keys',
+    ('GET', '/realms/test/protocol/openid-connect/auth'): 'oidc-authorization',
+    ('POST', '/realms/test/protocol/openid-connect/token'): 'oidc-token',
+}
+DRIVER_STAGES = (
+    b'preflight', b'signed_out', b'authorization_start', b'authorization_url',
+    b'browser_tls', b'callback', b'assignment', b'candidate_validated',
+)
+HOST_MILESTONES = {
+    b'AC26 Go session accepted',
+    b'AC26 Go review published',
+    b'AC26 Go policy SQL witnessed',
 }
 
 
@@ -38,6 +57,13 @@ class DeviceRelay(Handler):
     def setup(self):
         super().setup()
         self.connection.settimeout(20)
+
+    def send_response_only(self, code, message=None):
+        super().send_response_only(code, message)
+        method = getattr(self, 'command', '')
+        path = getattr(self, 'path', '')
+        family = ENROLLMENT_PATHS.get((method, path), OIDC_PATHS.get((method, path.partition('?')[0]), 'other'))
+        print(f'AC26 relay {family} HTTP {int(code)}', flush=True)
 
     def respond(self):
         if not self.path.startswith('/v1/'):
@@ -126,6 +152,9 @@ def enroll_and_activate(oidc, spki, proxy):
                  '-e', 'fixtureCa', oidc.ca, DRIVER, timeout=75).splitlines()
     if (b'INSTRUMENTATION_RESULT: result=synthetic_enrollment_verified' not in result or
             b'INSTRUMENTATION_CODE: -1' not in result):
+        prefix = b'INSTRUMENTATION_RESULT: stage='
+        stage = next((value for value in DRIVER_STAGES if prefix + value in result), b'driver_launch')
+        print(f'AC26 Android enrollment stage {stage.decode("ascii")}', flush=True)
         raise RuntimeError('Actual Android enrollment did not cache the initial assigned policy')
     original_traffic = proxy.progress
     call('connect')
@@ -161,6 +190,7 @@ def run_client(runner, dsn, password):
             with subprocess.Popen([str(runner / TEST_BINARY), '-test.run=^TestAndroidAC26CanonicalActivationWire$',
                                    '-test.timeout=180s', '-test.v'], env=environment,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as host:
+                proof = None
                 try:
                     deadline = time.monotonic() + 40
                     while not ready.is_file():
@@ -182,7 +212,12 @@ def run_client(runner, dsn, password):
                 finally:
                     if host.poll() is None:
                         host.kill()
-                    host.wait(timeout=10)
+                    if proof is None:
+                        proof, _ = host.communicate(timeout=10)
+                    # Never print publisher output other than these fixed milestone lines.
+                    for line in proof.splitlines():
+                        if line in HOST_MILESTONES:
+                            print(line.decode('ascii'), flush=True)
         finally:
             try:
                 if mappings:

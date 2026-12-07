@@ -192,6 +192,7 @@ func (f *ac26Canonical) publish(ctx context.Context, previous int64, previousHas
 	if err := f.action(ctx, "configuration.request.get", name+" publication", map[string]string{"id": view.ID}, &view); err != nil || view.State != "published" {
 		return errors.Join(errors.New("ordinary publisher did not record completion"), err)
 	}
+	fmt.Println("AC26 Go review published")
 	if err := f.policyWorker.RunOnce(ctx, time.Now()); err != nil {
 		return fmt.Errorf("issue actual device policy: %w", err)
 	}
@@ -200,6 +201,7 @@ func (f *ac26Canonical) publish(ctx context.Context, previous int64, previousHas
 		Scan(&policyRevision, &sourceRevision, &f.headHash); err != nil || policyRevision != revision || sourceRevision != revision || f.headHash != review.Preview.DraftHash {
 		return errors.Join(errors.New("signed policy did not originate from the approved desired head"), err)
 	}
+	fmt.Println("AC26 Go policy SQL witnessed")
 	return nil
 }
 
@@ -214,6 +216,7 @@ func (f *ac26Canonical) enrolled(ctx context.Context, response *httptest.Respons
 		Scan(&owner, &f.thumbprint, &grant); err != nil || owner != f.owner || grant != f.grant || f.thumbprint == "" {
 		return errors.Join(errors.New("actual Enrollment device scope did not match the isolated grant"), err)
 	}
+	fmt.Println("AC26 Go session accepted")
 	if err := f.policyWorker.RunOnce(ctx, time.Now()); err != nil {
 		return fmt.Errorf("admit enrollment before any policy issuance: %w", err)
 	}
