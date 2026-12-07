@@ -20,9 +20,9 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({'policy', 'identity', 'health', 'emulator'}, set(required))
         gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
         for mode, count, folder in [('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
-                                    ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+                                    ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
                                     ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
-                                    ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android')]:
+                                    ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android')]:
             cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')

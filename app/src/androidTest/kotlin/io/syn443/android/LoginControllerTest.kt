@@ -72,6 +72,7 @@ class LoginControllerTest {
         val capabilities=mutableMapOf<String,List<String>>()
         val capabilityVersions=mutableMapOf<String,Long>()
         var cellularPolicyEngine: String? = null
+        var xmuxPolicyEngine: String? = null
         val cellularPolicyReads = mutableListOf<Boolean>()
         @Volatile var holdEnrollment=false
         @Volatile var holdRevoke=false
@@ -304,16 +305,20 @@ class LoginControllerTest {
                 if(!policyReady)return reply(202,"""{"code":"provisioning_pending"}""")
                 val session=sessions.getValue(thumb);check(headers.getValue("Authorization")=="DPoP "+session.accessToken)
                 val detectorEngine = cellularPolicyEngine
+                val xmuxEngine = xmuxPolicyEngine
+                if (xmuxEngine != null) check(headers["X-SYN443-Accept-Adaptive-XMux"] == "1")
                 val envelope=policies.getOrPut(thumb+foreignPolicyKey+policyRevision) {
-                    val engine=detectorEngine ?: assignedEngineOverride ?: if(managedOverlayPolicy)managedEngine(thumb) else if(overlayPolicy)"""{"outbounds":[{"type":"netbird","tag":"overlay","management_url":"https://overlay.example.invalid"}],"route":{"final":"overlay"}}"""
+                    val engine=detectorEngine ?: xmuxEngine ?: assignedEngineOverride ?: if(managedOverlayPolicy)managedEngine(thumb) else if(overlayPolicy)"""{"outbounds":[{"type":"netbird","tag":"overlay","management_url":"https://overlay.example.invalid"}],"route":{"final":"overlay"}}"""
                         else """{"outbounds":[{"type":"direct","tag":"$engineTag"}],"route":{"final":"$engineTag"}}"""
                     val extra = when {
-                        detectorEngine != null -> listOf("route.health.v1", Policy.ROUTE_DECISION, Policy.ROUTE_ADAPTIVE_TCP,
-                            Policy.CELLULAR_DETECTION)
+                        detectorEngine != null || xmuxEngine != null ->
+                            listOf("route.health.v1", Policy.ROUTE_DECISION, Policy.ROUTE_ADAPTIVE_TCP) +
+                                (if (xmuxEngine != null) listOf(Policy.ROUTE_XHTTP_XMUX) else emptyList()) +
+                                (if (detectorEngine != null) listOf(Policy.CELLULAR_DETECTION) else emptyList())
                         managedOverlayPolicy -> listOf("overlay.credentials.v1")
                         else -> emptyList()
                     }
-                    val algorithm = if (detectorEngine != null) Policy.ADAPTIVE_ALGORITHM else "m1-local-v1"
+                    val algorithm = if (detectorEngine != null || xmuxEngine != null) Policy.ADAPTIVE_ALGORITHM else "m1-local-v1"
                     val issued=now()
                     val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(30_000L,policyLifetimeMs),issued+policyLifetimeMs,
                         IdentityOperation.requiredCapabilities+extra,algorithm,Identity.encode(engine.toByteArray()),Policy.hash(engine),
@@ -1387,6 +1392,94 @@ class LoginControllerTest {
         assertTrue(f.server.capabilityBodies.isEmpty())
     }
 
+    private fun legacySignedXmuxEngine(): String {
+        val config = org.json.JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices=1, groupCount=1))
+        val adaptive = config.getJSONObject("adaptive_routes")
+        val catalogue = org.json.JSONObject(Policy.utf8(Policy.decode64(adaptive.getString("catalogueB64"))))
+        val tag = catalogue.keys().asSequence().single()
+        catalogue.put(tag, org.json.JSONObject().put("type", "vless").put("tag", tag)
+            .put("server", "proxy.example.invalid").put("server_port", 443)
+            .put("uuid", "11111111-2222-4333-8444-555555555555")
+            .put("transport", org.json.JSONObject().put("type", "xhttp").put("xmux", org.json.JSONObject())))
+        adaptive.put("catalogueB64", Identity.encode(Canonical.encode(Canonical.parse(catalogue.toString())).toByteArray()))
+        return config.toString()
+    }
+
+    private fun detectorGrant() = org.json.JSONObject("""{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}""")
+
+    @Test fun signedXmuxAssignmentSurvivesFailedDetectorReceiptAndRestoresInOrder()=fixture { f ->
+        val legacyEngine = legacySignedXmuxEngine()
+        f.server.xmuxPolicyEngine = legacyEngine
+        f.server.policyReady = true
+        f.controller.callback(f.begin());f.idle()
+        val ticket = f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(ticket, listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(ticket, listOf(true), true));f.idle()
+        val before = f.journal.snapshot()
+        val original = checkNotNull(f.journal.readAssignment(before))
+        assertEquals("committed", original.journal.phase)
+        val wire = f.journal.readProtected(before)
+        val oldTime = checkNotNull(original.time)
+        val signed = Policy.verifyBound(checkNotNull(original.journal.active), f.server.bootstrap.roots,
+            before.deviceId, before.thumbprint, oldTime.window(oldTime.boot, SystemClock.elapsedRealtime()).upperMs).payload
+        assertTrue(Policy.ROUTE_XHTTP_XMUX in signed.requiredCapabilities)
+        assertFalse(Policy.CELLULAR_DETECTION in signed.requiredCapabilities)
+        val directory = File(context.noBackupFilesDir, "login/${f.namespace}")
+        val xmux = File(directory, "adaptive-xmux.bin")
+        val xmuxWire = xmux.readBytes()
+        val detector = File(directory, "cellular-detection.bin")
+        assertFalse(f.journal.hasCellularDetection(before))
+        assertTrue(detector.mkdir())
+        val blocker = File(detector, "blocked").apply { writeText("synthetic") }
+
+        fun oldStillAuthorized(login: LoginIntent, detectorApproved: Boolean = false) {
+            assertEquals(before.deviceId, login.deviceId)
+            assertEquals(before.keyAlias, login.keyAlias)
+            assertEquals(before.thumbprint, login.thumbprint)
+            assertEquals(before.sessionGeneration, login.sessionGeneration)
+            assertEquals(before.protectedHash, login.protectedHash)
+            assertEquals(wire, f.journal.readProtected(login))
+            assertTrue(f.journal.hasAdaptiveXMux(login))
+            assertEquals(detectorApproved, f.journal.hasCellularDetection(login))
+            assertArrayEquals(xmuxWire, xmux.readBytes())
+            val assignment = checkNotNull(f.journal.readAssignment(login))
+            assertEquals(original.journal.active, assignment.journal.active)
+            assertEquals(original.journal.lastGood, assignment.journal.lastGood)
+            assertTrue(f.controller.assignedRuntime.status(login).getBoolean("runtimeAuthorized"))
+        }
+
+        f.server.capabilities[before.thumbprint] = IdentityOperation.supportedCapabilities + Policy.CELLULAR_DETECTION
+        f.server.capabilityVersions[before.thumbprint] = 15
+        f.server.cellularPolicyEngine = org.json.JSONObject(legacyEngine).put("cellular_detection", detectorGrant()).toString()
+        f.server.policyRevision++
+        val requestCount = f.server.paths.size
+        f.controller.retry(before.generation);f.idle()
+        val failed = f.journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED, failed.phase)
+        assertEquals("CONFLICT", f.controller.status().getString("reason"))
+        assertEquals(before.policyHash, failed.policyHash)
+        oldStillAuthorized(failed)
+        assertEquals(listOf("/v1/device/policy", "/v1/device/capabilities"),
+            f.server.paths.drop(requestCount).filter { it in setOf("/v1/device/policy", "/v1/device/capabilities") })
+        assertEquals(listOf(false), f.server.cellularPolicyReads)
+        assertTrue(f.server.capabilityBodies.isEmpty())
+
+        f.restart()
+        val restarted = f.journal.snapshot()
+        assertEquals(before.policyHash, restarted.policyHash)
+        oldStillAuthorized(restarted)
+        assertTrue(f.server.cellularPolicyReads.all { !it })
+        assertTrue(blocker.delete())
+        assertTrue(detector.delete())
+        val readCount = f.server.cellularPolicyReads.size
+        f.controller.retry(restarted.generation);f.idle()
+        val recovered = f.journal.snapshot()
+        oldStillAuthorized(recovered, detectorApproved=true)
+        assertEquals(listOf(false, true), f.server.cellularPolicyReads.drop(readCount))
+        assertTrue(f.server.capabilityBodies.isEmpty())
+        assertTrue(f.controller.assignedRuntime.status(recovered).getBoolean("candidateValidated"))
+    }
+
     private fun Fixture.prepareMarkedCellularReauthentication(alreadyApproved: Boolean): Pair<LoginIntent, AssignmentState> {
         server.policyReady = true
         controller.callback(begin());idle()
@@ -1407,9 +1500,8 @@ class LoginControllerTest {
             server.capabilities[before.thumbprint] = IdentityOperation.supportedCapabilities + Policy.CELLULAR_DETECTION
             server.capabilityVersions[before.thumbprint] = 15
         }
-        val grant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
         server.cellularPolicyEngine = org.json.JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices=1, groupCount=1))
-            .put("cellular_detection", org.json.JSONObject(grant)).toString()
+            .put("cellular_detection", detectorGrant()).toString()
         return before to baseline
     }
 

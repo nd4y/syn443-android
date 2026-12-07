@@ -666,6 +666,7 @@ CELLULAR_DETECTION_REQUIRED = {
     ],
     'identity': [
         ('io.syn443.identity.AuthProtocolTest', 'dormantCellularDetectorIsNeitherAdvertisedNorRequestedOnPolicyReads'),
+        ('io.syn443.identity.AssignmentsTest', 'legacySignedXmuxAcceptsFullEighteenButPartialDetectorAvailabilityStaysClosed'),
     ],
     'health': [
         ('io.syn443.health.TlsTest', 'optionalPeerPinFollowsTrustAndPrecedesTheHttpRequest'),
@@ -675,6 +676,7 @@ CELLULAR_DETECTION_REQUIRED = {
         ('io.syn443.android.CellularDetectionBindingTest', 'seventeenCapabilityAssignmentCannotActivateDetectorOrReplaceItsCurrentBinding'),
         ('io.syn443.android.LoginControllerTest', 'reauthenticationRecoversApprovedCellularReceiptAndCommitsMarkedPolicy'),
         ('io.syn443.android.LoginControllerTest', 'reauthenticationWithUnapprovedCellularHeadKeepsPriorAssignment'),
+        ('io.syn443.android.LoginControllerTest', 'signedXmuxAssignmentSurvivesFailedDetectorReceiptAndRestoresInOrder'),
         ('io.syn443.android.CellularModeEvidenceTest', 'restrictedEvidenceNeedsIndependentFailuresAndAControl'),
         ('io.syn443.android.CellularModeEvidenceTest', 'evidenceRequiresRepeatedRoundsAndCannotCrossScopeOrLease'),
         ('io.syn443.android.CellularModeEvidenceTest', 'missingStartDeadlineAndProtectionFailureCannotSendFurtherChecks'),
