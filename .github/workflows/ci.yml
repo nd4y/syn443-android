@@ -445,7 +445,7 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Prepare the pinned AC27 conflict server
+      - name: Prepare the pinned AC26 and AC27 server fixtures
         if: matrix.api == 35
         run: python3 tools/run_ac27_conflict_fixture.py prepare
       - name: Start ADB before emulator
