@@ -17,26 +17,31 @@ import org.json.JSONObject
 /** Owned by :controller. Process death, including reboot, revokes this local grant. */
 internal object OperatorReadGrant {
     const val durationMs = 15 * 60_000L
-    private var deadline = 0L
+    private class Grant(val deadline: Long)
+    @Volatile private var grant: Grant? = null
 
     @Synchronized fun applyOwnerAction(action: String): Long {
         val now = SystemClock.elapsedRealtime()
         when (action) {
-            "grant" -> deadline = now + durationMs
-            "revoke" -> deadline = 0
+            "grant" -> grant = Grant(now + durationMs)
+            "revoke" -> grant = null
             "inspect" -> Unit
             else -> throw IllegalArgumentException()
         }
-        return remaining(now, deadline)
+        return remaining(now, grant?.deadline ?: 0L)
     }
 
     internal fun remaining(now: Long, until: Long): Long =
         if (now >= 0 && until > now && until - now <= durationMs) until - now else 0
 
+    // The controller can check this after Binder without taking the grant lock.
+    fun activeTimingScope(): Any? =
+        grant?.takeIf { remaining(SystemClock.elapsedRealtime(), it.deadline) > 0 }
+
     @Synchronized fun read(block: () -> JSONObject): JSONObject? {
-        if (remaining(SystemClock.elapsedRealtime(), deadline) == 0L) return null
+        if (remaining(SystemClock.elapsedRealtime(), grant?.deadline ?: 0L) == 0L) return null
         val result = block()
-        return result.takeIf { remaining(SystemClock.elapsedRealtime(), deadline) > 0 }
+        return result.takeIf { remaining(SystemClock.elapsedRealtime(), grant?.deadline ?: 0L) > 0 }
     }
 }
 
@@ -65,7 +70,8 @@ class OperatorReadProvider : ContentProvider() {
         fun rejected(code: String) = Bundle().apply { putBoolean("ok", false); putString("error", code) }
         if (Binder.getCallingUid() != 2000) return rejected("unauthorized")
         val validMethod = when (method) {
-            "capabilities", "status", "logs", "routes-status", "routes-cooldown-status", "auth-status", "config-render" -> arg == null
+            "capabilities", "status", "logs", "routes-status", "routes-cooldown-status", "auth-status", "config-render",
+            "network-apply-status" -> arg == null
             "overlay-status" -> OverlayProviderHealth.supports(arg)
             else -> false
         }
@@ -82,6 +88,14 @@ class OperatorReadProvider : ContentProvider() {
                         .put("optionalOperations", JSONArray(listOf("overlay-status", "routes-status", "auth-status",
                             "config-render", "routes-cooldown-status")))
                     "auth-status" -> LoginController.operatorLoginStatus()
+                    "network-apply-status" -> {
+                        val timing = OperatorReadGrant.activeTimingScope()?.let(LifecycleAccess::nativeNetworkApplyTiming)
+                        JSONObject().put("schemaVersion", 1).put("availability", if (timing == null) "unavailable" else "current")
+                            .put("generation", timing?.generation ?: JSONObject.NULL)
+                            .put("networkEpoch", timing?.epoch ?: JSONObject.NULL)
+                            .put("sentElapsedMs", timing?.sentElapsedMs ?: JSONObject.NULL)
+                            .put("appliedElapsedMs", timing?.appliedElapsedMs ?: JSONObject.NULL)
+                    }
                     "config-render" -> {
                         operatorConfigRender(
                             { SupportBundleSources.readState(File(app.noBackupFilesDir, "vpn-intent.json")) },
