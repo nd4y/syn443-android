@@ -31,6 +31,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
 import java.math.BigInteger
 import java.net.URLDecoder
 import java.security.KeyFactory
@@ -49,6 +50,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
@@ -372,9 +374,13 @@ class LoginControllerTest {
         while(!predicate()) {check(SystemClock.elapsedRealtime()<end) {"isolated login timed out"};Thread.sleep(50)}
     }
     private inner class Fixture(val server:Server=Server(),val beforeQueue:(()->Unit)?=null,val reportVpnOn:(()->Boolean)?=null,
-        val testTrustAnchor:TrustAnchor?=null,val monotonicMillis:()->Long=SystemClock::elapsedRealtime) {
+        val testTrustAnchor:TrustAnchor?=null,val monotonicMillis:()->Long=SystemClock::elapsedRealtime,
+        private val beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null) {
         val namespace="test-"+UUID.randomUUID().toString()
-        var controller=LoginController.isolatedForTest(context,namespace,server,beforeQueue,anchor=testTrustAnchor,reportVpnOn=reportVpnOn,monotonicMillis=monotonicMillis)
+        private fun createController()=LoginController.isolatedForTest(context,namespace,server,beforeQueue,
+            anchor=testTrustAnchor,reportVpnOn=reportVpnOn,monotonicMillis=monotonicMillis,
+            beforeOfflineReauthWrite=beforeOfflineReauthWrite)
+        var controller=createController()
         val journal=LoginJournal(context,namespace)
         fun idle()=until {!controller.status().getBoolean("busy")}
         fun begin():String {
@@ -395,7 +401,7 @@ class LoginControllerTest {
             return Identity.callback+"?"+Identity.form(mapOf("state" to checkNotNull(uri.getQueryParameter("state")),
                 "iss" to server.bootstrap.issuer,"code" to "synthetic-code"))
         }
-        fun restart() {idle();controller.shutdownTest();controller=LoginController.isolatedForTest(context,namespace,server,beforeQueue,anchor=testTrustAnchor,reportVpnOn=reportVpnOn,monotonicMillis=monotonicMillis);controller.recover();idle()}
+        fun restart() {idle();controller.shutdownTest();controller=createController();controller.recover();idle()}
         fun legacyCache() {
             idle();controller.shutdownTest()
             server.capabilityBodies.clear()
@@ -403,7 +409,7 @@ class LoginControllerTest {
             journal.prepare(s,p.encode()).use {prepared->journal.commit(s,LoginRecovery.capabilitiesRecorded(s,s.generation,prepared.hash),prepared)}
             server.capabilities[s.thumbprint]=IdentityOperation.requiredCapabilities
             server.capabilityVersions.remove(s.thumbprint)
-            controller=LoginController.isolatedForTest(context,namespace,server,beforeQueue,anchor=testTrustAnchor,reportVpnOn=reportVpnOn,monotonicMillis=monotonicMillis)
+            controller=createController()
         }
         fun cleanup() {
             server.release.countDown();server.releaseRevoke.countDown();server.releaseOverlayFetch.countDown();controller.cancel();idle();check(journal.snapshot().phase==LoginPhase.SIGNED_OUT)
@@ -422,7 +428,8 @@ class LoginControllerTest {
         }
     }
     private fun fixture(beforeQueue:(()->Unit)?=null,controlPanelOrigin:String="",reportVpnOn:(()->Boolean)?=null,
-        testTrustAnchor:TrustAnchor?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,block:(Fixture)->Unit) {
+        testTrustAnchor:TrustAnchor?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
+        beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,block:(Fixture)->Unit) {
         check(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
         context.contentResolver.call("content://io.syn443.control".toUri(),"disconnect",null,null)
         until {
@@ -432,7 +439,8 @@ class LoginControllerTest {
                     it.optBoolean("engineStateKnown") && !it.getBoolean("engineActive")
             }
         }
-        val f=Fixture(server=Server(controlPanelOrigin),beforeQueue=beforeQueue,reportVpnOn=reportVpnOn,testTrustAnchor=testTrustAnchor,monotonicMillis=monotonicMillis)
+        val f=Fixture(server=Server(controlPanelOrigin),beforeQueue=beforeQueue,reportVpnOn=reportVpnOn,
+            testTrustAnchor=testTrustAnchor,monotonicMillis=monotonicMillis,beforeOfflineReauthWrite=beforeOfflineReauthWrite)
         var failure:Throwable?=null
         try {
             f.controller.configure(Canonical.json.encodeToString(f.server.bootstrap));f.idle()
@@ -1287,8 +1295,7 @@ class LoginControllerTest {
         }
     }
 
-    private fun Fixture.beginOfflineBrowser(advance: AtomicLong, expectSidecar: Boolean = true,
-        beforeBrowser: (File) -> Unit = {}): Pair<LoginIntent, Long> {
+    private fun Fixture.beginOfflineBrowser(advance: AtomicLong, expectSidecar: Boolean = true): Pair<LoginIntent, Long> {
         server.policyReady = true
         server.shortAccess = true
         controller.callback(begin()); idle()
@@ -1305,7 +1312,6 @@ class LoginControllerTest {
         server.clockAdvanceMs = advance.get()
         restart()
         assertTrue(controller.allowsConnect())
-        beforeBrowser(File(context.noBackupFilesDir,"login/$namespace/offline-reauth.bin"))
         repeatLogin()
         val browser = journal.snapshot()
         assertEquals(LoginPhase.BROWSER, browser.phase)
@@ -1392,41 +1398,43 @@ class LoginControllerTest {
     }
 
     @Test fun unwritableOfflineRecordLeavesNormalBrowserAndReauthenticationAvailable() {
-        fun blockStage(record: File): AutoCloseable {
-            val staging = File(record.path+".new")
-            assertTrue(staging.mkdir())
-            val marker=File(staging,"nonempty").apply { writeText("synthetic") }
-            return AutoCloseable {
-                check(!marker.exists() || marker.delete())
-                check(!staging.exists() || staging.delete())
-            }
-        }
+        // AtomicFile writes the base file on API29 and a .new file on newer releases.
+        // Inject the same I/O error after validation and encryption on either implementation.
         val beforeStart = AtomicLong()
-        fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeStart.get()}) { f ->
-            var blocker:AutoCloseable?=null
-            try {
-                val (browser) = f.beginOfflineBrowser(beforeStart,expectSidecar=false,beforeBrowser={blocker=blockStage(it)})
-                assertEquals(LoginPhase.BROWSER,browser.phase)
-                assertTrue(f.controller.status().getBoolean("browserReady"))
-                assertFalse(f.controller.allowsConnect())
-            } finally { blocker?.close() }
+        val failedArmingWrites=AtomicInteger()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeStart.get()},beforeOfflineReauthWrite={ phase ->
+            if(phase==LoginPhase.BROWSER) {
+                failedArmingWrites.incrementAndGet()
+                throw IOException("synthetic sidecar write error")
+            }
+        }) { f ->
+            val (browser)=f.beginOfflineBrowser(beforeStart,expectSidecar=false)
+            assertEquals(1,failedArmingWrites.get())
+            assertEquals(LoginPhase.BROWSER,browser.phase)
+            assertTrue(f.controller.status().getBoolean("browserReady"))
+            assertFalse(f.controller.allowsConnect())
         }
 
         val beforeExpiry = AtomicLong()
-        fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeExpiry.get()}) { f ->
+        val failedExpiryWrites=AtomicInteger()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeExpiry.get()},beforeOfflineReauthWrite={ phase ->
+            if(phase==LoginPhase.NEEDS_REAUTH) {
+                failedExpiryWrites.incrementAndGet()
+                throw IOException("synthetic sidecar write error")
+            }
+        }) { f ->
             val (browser) = f.beginOfflineBrowser(beforeExpiry)
             val paths = f.server.paths.toList()
-            blockStage(File(context.noBackupFilesDir,"login/${f.namespace}/offline-reauth.bin")).use {
-                beforeExpiry.addAndGet(301_000)
-                assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation,browser.revision)); f.idle()
-                val after = f.journal.snapshot()
-                assertEquals(LoginPhase.NEEDS_REAUTH,after.phase)
-                assertEquals(browser.deviceId,after.deviceId)
-                assertEquals(browser.thumbprint,after.thumbprint)
-                assertNotEquals(browser.protectedHash,after.protectedHash)
-                assertFalse(f.controller.allowsConnect())
-                assertEquals(paths,f.server.paths)
-            }
+            beforeExpiry.addAndGet(301_000)
+            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation,browser.revision)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(1,failedExpiryWrites.get())
+            assertEquals(LoginPhase.NEEDS_REAUTH,after.phase)
+            assertEquals(browser.deviceId,after.deviceId)
+            assertEquals(browser.thumbprint,after.thumbprint)
+            assertNotEquals(browser.protectedHash,after.protectedHash)
+            assertFalse(f.controller.allowsConnect())
+            assertEquals(paths,f.server.paths)
         }
     }
 

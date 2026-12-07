@@ -33,8 +33,16 @@ class LoginStorageException(val reason:LoginStorageFailure):Exception(reason.nam
  * One process owns this journal, like StateStore; it must not be opened by a native host process.
  */
 @OptIn(ExperimentalSerializationApi::class)
-class LoginJournal(context:Context,private val namespace:String="device-login-v1") {
+class LoginJournal private constructor(context:Context,private val namespace:String,
+    private val testBeforeOfflineReauthWrite:((LoginPhase)->Unit)?) {
+    constructor(context:Context,namespace:String="device-login-v1"):this(context,namespace,null)
+
     companion object {
+        internal fun isolatedWithOfflineWriteFault(context:Context,namespace:String,beforeWrite:(LoginPhase)->Unit):LoginJournal {
+            require(io.syn443.android.BuildConfig.DEBUG && namespace.matches(Regex("test-[a-z0-9-]{1,40}")))
+            return LoginJournal(context,namespace,beforeWrite)
+        }
+
         private const val maximum=65_536
         private const val assignmentMaximum=2_097_152
         private const val approvalWireBytes=30
@@ -289,6 +297,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         try {
             synchronized(intentLock) {
                 requireCurrent(expected)
+                testBeforeOfflineReauthWrite?.invoke(successor.phase)
                 write(offlineReauth, wire)
                 val stored = read(offlineReauth, wire.size)
                 try { check(stored.contentEquals(wire)) } finally { stored.fill(0) }

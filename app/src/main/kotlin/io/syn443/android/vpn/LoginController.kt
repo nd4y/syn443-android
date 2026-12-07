@@ -46,6 +46,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private val namespace:String="device-login-v1",private val testExchange:IdentityExchange?=null,
     private val testBeforeQueue:(()->Unit)?=null,private val testTrustAnchor:TrustAnchor?=null,
     private val testReportVpnOn:(()->Boolean)?=null,private val testVpnStopped:(()->Boolean)?=null,
+    testBeforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,
     private val monotonicMillis:()->Long=SystemClock::elapsedRealtime) {
     companion object {
         @Volatile private var instance:LoginController?=null
@@ -54,10 +55,11 @@ class LoginController private constructor(private val context:android.app.Applic
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
         internal fun isolatedForTest(context:Context,namespace:String,exchange:IdentityExchange,beforeQueue:(()->Unit)?=null,
-            anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime):LoginController {
+            anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
+            beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null):LoginController {
             require(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish") && namespace.matches(Regex("test-[a-z0-9-]{1,40}")))
             return LoginController(context.applicationContext as android.app.Application,namespace,exchange,beforeQueue,anchor,reportVpnOn,
-                monotonicMillis=monotonicMillis, testVpnStopped={
+                monotonicMillis=monotonicMillis,testBeforeOfflineReauthWrite=beforeOfflineReauthWrite,testVpnStopped={
                     val status=context.contentResolver.call("content://io.syn443.control".toUri(),"status",null,null)
                         ?.getString("json")?.let(::JSONObject)
                     status!=null && status.optString("phase")=="Off" && !status.optBoolean("desiredOn") &&
@@ -65,7 +67,9 @@ class LoginController private constructor(private val context:android.app.Applic
                 })
         }
     }
-    private val journal=LoginJournal(context,namespace)
+    private val journal=testBeforeOfflineReauthWrite?.let {
+        LoginJournal.isolatedWithOfflineWriteFault(context,namespace,it)
+    } ?: LoginJournal(context,namespace)
     private val routeFailureHistory = RouteFailureHistory.open(context, namespace)
     private val bootstrapTrust=BootstrapTrustStore(context,if(namespace=="device-login-v1")"installation-trust-v1" else "$namespace-trust",testTrustAnchor)
     private data class InvitePreview(val id:String,val raw:String,val until:Long,var result:JSONObject?=null)
