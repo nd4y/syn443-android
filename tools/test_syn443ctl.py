@@ -18,6 +18,7 @@ class AdbControlTest(unittest.TestCase):
         private = dict(public, pairCode="sensitive fixture", owner="sensitive fixture")
         for local, replies, expected in [
             (False, [private], 0), (True, [current, public], 0),
+            (True, [dict(current, optionalOperations=["auth-status", "policy-activation-status"]), public], 0),
             (True, [base], 4), (True, [current, private], 5),
             (True, [current, dict(public, schemaVersion=True)], 5),
         ]:
@@ -43,6 +44,64 @@ class AdbControlTest(unittest.TestCase):
             self.assertEqual("unknown", closed({"phase":"BROWSER","reason":bad}, False)["reason"])
         self.assertEqual({"schemaVersion":1, "phase":"BROWSER","reason":"","busy":True},
                          closed({"phase":"BROWSER","reason":"ACCESS_DENIED","busy":True,"canReauthenticate":1}, False))
+
+    def test_consented_policy_activation_is_negotiated_without_a_legacy_fallback(self):
+        operation = "policy-activation-status"
+        older = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE)}
+        current = dict(older, optionalOperations=[operation])
+        valid = {"schemaVersion": 1, "availability": "current", "phase": "applying",
+                 "activationState": "applying_current", "timeoutMs": 30_000, "remainingMs": 1}
+        private = dict(valid, candidate="synthetic-private-value")
+        for caps, snapshot, expected in [(older, valid, 4), (current, valid, 0), (current, private, 5)]:
+            with self.subTest(expected=expected):
+                replies = [caps, snapshot]
+                calls = []
+
+                def reply(command, **kwargs):
+                    self.assertEqual(command[command.index("--uri") + 1], syn443ctl.LOCAL_READ_URI)
+                    calls.append(command[command.index("--method") + 1])
+                    raw = ("Result: Bundle[{ok=true, json=" + json.dumps(replies.pop(0)) + "}]").encode()
+                    return subprocess.CompletedProcess(command, 0, raw, b"")
+
+                with patch("syn443ctl.subprocess.run", side_effect=reply), contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = syn443ctl.main(["--serial", "synthetic", "--local-read", operation])
+                self.assertEqual(expected, code)
+                self.assertEqual(["capabilities"] if expected == 4 else ["capabilities", operation], calls)
+                self.assertNotIn("synthetic-private-value", out.getvalue())
+                if expected == 0:
+                    self.assertEqual(snapshot, json.loads(out.getvalue())["result"])
+
+        with patch("syn443ctl.subprocess.run") as subprocess_run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(4, syn443ctl.main(["--serial", "synthetic", operation]))
+        subprocess_run.assert_not_called()
+
+    def test_policy_activation_rejects_ambiguous_states_and_unbounded_fields(self):
+        available = {"schemaVersion": 1, "availability": "current"}
+        prepared = dict(available, phase="prepared", activationState="prepared_candidate", timeoutMs=30_000)
+        applying = dict(available, phase="applying", activationState="applying_current", timeoutMs=120_000,
+                        remainingMs=120_000)
+        expired = dict(applying, activationState="applying_expired", remainingMs=0)
+        other_boot = dict(available, phase="applying", activationState="applying_other_boot", timeoutMs=30_000)
+        no_pending = dict(available, phase="rolled_back", activationState="no_pending_activation")
+        unknown = dict(available, phase="applying", activationState="unknown")
+        unavailable = {"schemaVersion": 1, "availability": "unavailable"}
+        for value in [prepared, applying, expired, other_boot, no_pending, unknown, unavailable]:
+            with self.subTest(value=value):
+                self.assertEqual(value, syn443ctl.local_policy_activation(value))
+        invalid = [
+            dict(unavailable, phase="applying"), dict(unavailable, schemaVersion=True),
+            dict(prepared, phase="applying"), dict(prepared, remainingMs=1), dict(prepared, timeoutMs=30_001),
+            dict(prepared, timeoutMs=29_000), dict(applying, timeoutMs=121_000), dict(applying, remainingMs=True),
+            dict(applying, remainingMs=0), dict(applying, remainingMs=120_001), dict(applying, remainingMs=1.0),
+            dict(applying, remainingMs=-1), dict(applying, activationState=[]),
+            {key: value for key, value in applying.items() if key != "remainingMs"},
+            dict(expired, remainingMs=1), dict(other_boot, remainingMs=0), dict(no_pending, phase="prepared"),
+            dict(unknown, phase="released"), dict(unknown, timeoutMs=30_000),
+        ]
+        for value in invalid:
+            with self.subTest(value=value), self.assertRaises(syn443ctl.ControlError) as error:
+                syn443ctl.local_policy_activation(value)
+            self.assertEqual(("invalid_reply", 5), (error.exception.code, error.exception.exit_status))
 
     def test_consented_overlay_negotiates_on_the_read_endpoint_before_asking_for_health(self):
         legacy = {"schemaVersion": 1, "operations": ["capabilities","status","logs"]}

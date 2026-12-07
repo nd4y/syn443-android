@@ -21,7 +21,7 @@ URI = "content://io.syn443.control"
 LOCAL_READ_URI = "content://io.syn443.operator.read"
 LOCAL_READ_BASE = ("capabilities", "status", "logs")
 LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status", "config-render",
-                                         "routes-cooldown-status")
+                                         "routes-cooldown-status", "policy-activation-status")
 METHODS = {
     "auth-status": "auth-status", "status": "status", "logs": "logs", "routes-status": "routes-status",
     "routes-check": "routes-check", "routes-cancel": "routes-cancel",
@@ -39,7 +39,7 @@ OPERATIONS = ("capabilities", "status", "auth-status", "logs", "diagnostic-bundl
               "routes-check", "routes-cancel", "overlay-status", "netbird-status", "netbird-diagnose", "netbird-view", "netbird-cancel",
               "vpn-start", "vpn-stop", "vpn-resume", "config-plan", "config-apply", "mode-get", "mode-set",
               "support-bundle", "support-bundle-collect", "support-bundle-status",
-              "support-bundle-cancel", "support-bundle-export", "config-render")
+              "support-bundle-cancel", "support-bundle-export", "config-render", "policy-activation-status")
 OVERLAY_PROVIDERS = ("netbird", "tailscale", "zerotier")
 CONFIG = {"config-plan", "config-apply"}
 MAX_CONFIG = 262_144
@@ -190,6 +190,52 @@ def login_read_status(data, local_read):
         if result.get("busy") is True:
             result["reason"] = ""
     return result
+
+
+POLICY_ACTIVATION_PHASES = {"idle", "prepared", "applying", "committed", "degraded",
+                            "released", "rolled_back", "rejected"}
+PENDING_ACTIVATION_PHASES = {"prepared", "applying"}
+POLICY_ACTIVATION_TIMED_STATES = {
+    "prepared_candidate": "prepared",
+    "applying_current": "applying",
+    "applying_expired": "applying",
+    "applying_other_boot": "applying",
+}
+
+
+def local_policy_activation(data):
+    if type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
+        raise ControlError("invalid_reply", 5)
+    basic = {"schemaVersion", "availability"}
+    if data.get("availability") == "unavailable" and set(data) == basic:
+        return data
+    fields = basic | {"phase", "activationState"}
+    phase, state = data.get("phase"), data.get("activationState")
+    if (data.get("availability") != "current" or not isinstance(phase, str)
+            or phase not in POLICY_ACTIVATION_PHASES or not isinstance(state, str)):
+        raise ControlError("invalid_reply", 5)
+    if state in {"unknown", "no_pending_activation"}:
+        pending = phase in PENDING_ACTIVATION_PHASES
+        if pending != (state == "unknown") or set(data) != fields:
+            raise ControlError("invalid_reply", 5)
+        return data
+
+    if POLICY_ACTIVATION_TIMED_STATES.get(state) != phase:
+        raise ControlError("invalid_reply", 5)
+    fields.add("timeoutMs")
+    if state in {"applying_current", "applying_expired"}:
+        fields.add("remainingMs")
+    if set(data) != fields:
+        raise ControlError("invalid_reply", 5)
+    timeout = data["timeoutMs"]
+    if type(timeout) is not int or not 30_000 <= timeout <= 120_000 or timeout % 1_000:
+        raise ControlError("invalid_reply", 5)
+    if "remainingMs" in fields:
+        remaining = data["remainingMs"]
+        if (type(remaining) is not int or not 0 <= remaining <= timeout
+                or (remaining == 0) != (state == "applying_expired")):
+            raise ControlError("invalid_reply", 5)
+    return data
 
 
 def local_route_health(data):
@@ -934,7 +980,7 @@ def main(argv=None):
         elif any(value is not None for value in mode_fields):
             raise ControlError("invalid_arguments", 2)
         if (args.local_read and args.operation not in LOCAL_READ_OPERATIONS) or (
-                args.operation in ("config-render", "routes-cooldown-status") and not args.local_read):
+                args.operation in ("config-render", "routes-cooldown-status", "policy-activation-status") and not args.local_read):
             raise ControlError("unsupported_operation", 4)
         device = Device(args.serial, args.timeout, local_read=True) if args.local_read else Device(args.serial, args.timeout)
         if args.local_read and args.operation == "capabilities":
@@ -961,6 +1007,10 @@ def main(argv=None):
             if "routes-cooldown-status" not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)
             data = local_route_cooldown(device.call("routes-cooldown-status"))
+        elif args.operation == "policy-activation-status":
+            if "policy-activation-status" not in local_read_operations(device.call("capabilities")):
+                raise ControlError("unsupported_by_device", 4)
+            data = local_policy_activation(device.call("policy-activation-status"))
         elif args.operation == "config-render":
             if "config-render" not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)
@@ -973,7 +1023,8 @@ def main(argv=None):
             state = device.call("status")
             operations = [
                 op for op in OPERATIONS
-                if op != "config-render" and (op not in CONFIG or state.get("localConfigControl") is True)
+                if op not in {"config-render", "policy-activation-status"}
+                and (op not in CONFIG or state.get("localConfigControl") is True)
                 and (op not in {"mode-get", "mode-set"} or state.get("operatorNetworkMode") is True)
                 and (op != "overlay-status" or state.get("overlayProviderHealth") is True)
                 and (op != "netbird-cancel" or state.get("netbirdDiagnosticCancellation") is True)
