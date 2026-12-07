@@ -19,8 +19,12 @@ class PolicyChecks(synthetic: Boolean = false) {
     val failureStage get() = job.failureStage
     companion object {
         private val pool = ProbePool()
-        internal fun isHandoverRecoveryFailure(failure: Failure?, stage: Stage?): Boolean = when (failure) {
-            Failure.TIMEOUT -> stage == Stage.CONNECT || stage == Stage.TLS || stage == Stage.RESPONSE
+        internal fun isHandoverRecoveryFailure(failure: Failure?, stage: Stage?, validatedWifi: Boolean): Boolean = when (failure) {
+            Failure.TIMEOUT -> when (stage) {
+                Stage.RESOLVE -> validatedWifi
+                Stage.CONNECT, Stage.TLS, Stage.RESPONSE -> true
+                else -> false
+            }
             Failure.TLS -> stage == Stage.TLS
             else -> false
         }

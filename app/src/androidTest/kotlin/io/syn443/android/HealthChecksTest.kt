@@ -15,16 +15,19 @@ import java.util.concurrent.*
 class HealthChecksTest {
     @Test fun handoverRecoveryRepeatsEligibleHttpsFailures() {
         val retryableStages = setOf(Stage.CONNECT, Stage.TLS, Stage.RESPONSE)
-        for (stage in Stage.entries) {
-            assertEquals(stage in retryableStages, PolicyChecks.isHandoverRecoveryFailure(Failure.TIMEOUT, stage))
-            assertEquals(stage == Stage.TLS, PolicyChecks.isHandoverRecoveryFailure(Failure.TLS, stage))
-            for (failure in Failure.entries.filterNot { it == Failure.TIMEOUT || it == Failure.TLS }) {
-                assertFalse(PolicyChecks.isHandoverRecoveryFailure(failure, stage))
+        for (validatedWifi in listOf(false, true)) {
+            for (stage in Stage.entries) {
+                assertEquals(stage in retryableStages || (validatedWifi && stage == Stage.RESOLVE),
+                    PolicyChecks.isHandoverRecoveryFailure(Failure.TIMEOUT, stage, validatedWifi))
+                assertEquals(stage == Stage.TLS, PolicyChecks.isHandoverRecoveryFailure(Failure.TLS, stage, validatedWifi))
+                for (failure in Failure.entries.filterNot { it == Failure.TIMEOUT || it == Failure.TLS }) {
+                    assertFalse(PolicyChecks.isHandoverRecoveryFailure(failure, stage, validatedWifi))
+                }
             }
+            assertFalse(PolicyChecks.isHandoverRecoveryFailure(Failure.TIMEOUT, null, validatedWifi))
+            assertFalse(PolicyChecks.isHandoverRecoveryFailure(Failure.TLS, null, validatedWifi))
+            assertFalse(PolicyChecks.isHandoverRecoveryFailure(null, Stage.RESPONSE, validatedWifi))
         }
-        assertFalse(PolicyChecks.isHandoverRecoveryFailure(Failure.TIMEOUT, null))
-        assertFalse(PolicyChecks.isHandoverRecoveryFailure(Failure.TLS, null))
-        assertFalse(PolicyChecks.isHandoverRecoveryFailure(null, Stage.RESPONSE))
     }
 
     @Test fun slowAndroidSocketReadHasAnAbsoluteDeadline() {
