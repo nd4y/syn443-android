@@ -1139,15 +1139,30 @@ class LoginController private constructor(private val context:android.app.Applic
         }.getOrNull())
     }
 
-    fun status():JSONObject = runCatching {
+    private fun appProvisioningReason(login: LoginIntent): String = synchronized(commands) {
+        val failure = error
+        val observation = ProvisioningDiagnostic.currentFailure(login, pendingCommands.get() > 0, provisioningFailure)
+        if ((failure.isEmpty() || failure == "LOGIN_UNAVAILABLE") &&
+            observation != null && observation.stage == ProvisioningDiagnostic.Stage.ASSIGNMENT_ADMISSION &&
+            observation.check == Assignments.AdmissionCheck.QUARANTINED_SNAPSHOT && journal.isCurrent(login))
+            ProvisioningDiagnostic.POLICY_QUARANTINED
+        else failure
+    }
+
+    fun status(includePolicyCondition: Boolean = false):JSONObject = runCatching {
         val s=journal.snapshot()
         val stale=refreshReplayExpired(s)
         val linkCurrent=browserCurrent(s)
         val telemetry=telemetryFor(s)
         val telemetryScope=telemetry?.scope ?: cached?.takeIf {it.first.generation==s.generation &&
             it.first.sessionGeneration==s.sessionGeneration}?.second?.session?.let(::telemetryKey)
+        val reason = when {
+            stale -> AuthFailure.REFRESH_REPLAY_EXPIRED.name
+            includePolicyCondition -> appProvisioningReason(s)
+            else -> error
+        }
         JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation).put("configured",configured)
-            .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else error)
+            .put("busy",pendingCommands.get()>0).put("reason",reason)
             .put("intentRevision",s.revision).put("canReauthenticate",LoginRecovery.canReauthenticate(s) || stale && s.method=="oidc")
             .put("registrationMayExist",s.maybeRegistered)
             .put("browserReady",linkCurrent==true).put("browserExpired",linkCurrent==false)
