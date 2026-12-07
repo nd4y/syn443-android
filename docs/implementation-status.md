@@ -437,3 +437,32 @@ They cover the stable slower reserve, a single half-open trial, retained
 cooldown and resuming a 500-path search. The acceptance register records the
 remaining scope for each case.
 [Protected routing checks](https://github.com/nd4y/syn443-android/actions/runs/45070035378).
+
+## Physical Wi-Fi and LTE handover measurements
+
+On 7 December 2026, three separately measured series used independent HTTP 204
+responses through the current app-owned tunnel to check traffic after changing
+physical transport. The table reports the recovery p95 for each direction.
+
+| Tested source | Wi-Fi to LTE | LTE to Wi-Fi | LTE p95 | Wi-Fi p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Reference `85d258cd` | 50/50 | 50/50 | 10.704 s | 16.891 s |
+| PR #349 `2f741246` | 6/6 | 6/6 | 10.484 s | 9.297 s |
+| PR #351 `568c8ccb` | 50/50 | 50/50 | 10.734 s | 21.844 s |
+
+Both 50-cycle series exceeded the 15-second Wi-Fi p95 objective. Five Wi-Fi
+returns in the PR #351 series took longer than 15 seconds. The six-cycle
+series has its own timing sample. [Reference build](https://github.com/nd4y/syn443-android/actions/runs/47774236873) · [PR #349 build](https://github.com/nd4y/syn443-android/actions/runs/47829787803) · [PR #351 build](https://github.com/nd4y/syn443-android/actions/runs/47838210013)
+
+### Separate TLS observations and no-VPN control
+
+Paired HTTPS checks on the PR #351 build observed TLS failures after TCP
+connected. On one Wi-Fi return, the independent check had yet to receive
+HTTP 204 at the 67-second cutoff. A separate diagnostic cycle recorded
+`SSL_SYSCALL` after TCP connected and later recovered independent HTTPS.
+
+In a separate no-VPN control, both HTTPS targets returned HTTP 204 after
+each of six Wi-Fi returns, for 12/12 successful requests. The cause of the
+TLS failures and the Wi-Fi p95 objective remain open. Device diversity,
+restricted-cellular detection, natural Doze, unplugged energy and endurance
+also require separate evidence.
