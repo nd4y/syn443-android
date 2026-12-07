@@ -15,7 +15,7 @@ object DiagnosticProjection {
     private const val MAX_ROWS = 64
     private val phases = setOf("Off", "NeedsLogin", "NeedsPermission", "NeedsUnlock", "NeedsAction", "NoNetwork",
         "Portal", "Detecting", "Connecting", "Online", "Degraded", "Recovering", "BlockedByPolicy")
-    // Same closed lifecycle codes as the bounded syn443ctl diagnostic projection.
+    // Keep the shared archive projection compatible with deployed validation.
     private val eventCodes = setOf(
         "awaiting_identity_release", "captive_portal", "configuration_invalid", "configuration_or_capability_invalid",
         "controller_recreated", "dns_resolution_failed", "dns_timeout", "explicit_resume_required",
@@ -29,6 +29,7 @@ object DiagnosticProjection {
         "required_route_unverified_or_failed", "retry_scheduled", "start_failed", "tcp_timeout", "tls_failed",
         "tls_timeout", "transport_eof", "user_stop", "vpn_permission_required", "vpn_permission_revoked",
     )
+    private val localLogCodes = eventCodes + setOf("request_timeout", "response_timeout")
     private val version = Regex("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}(?:-[a-z][a-z0-9-]{0,63})?")
     private val routeStates = RouteState.entries.map { it.name.lowercase(Locale.ROOT) }.toSet()
     private val searchStates = AdaptiveSearchState.entries.map { it.name }.toSet()
@@ -135,16 +136,16 @@ object DiagnosticProjection {
     }
     internal fun logs(source: JSONObject): JSONObject = JSONObject().also { result ->
         numbers(source, result, "generation", "networkEpoch", "activationGeneration", "eventSequence")
-        result.put("events", logRows(source) ?: JSONArray())
+        result.put("events", logRows(source, localLogCodes) ?: JSONArray())
     }
 
-    private fun logRows(source: JSONObject): JSONArray? {
+    private fun logRows(source: JSONObject, codes: Set<String> = eventCodes): JSONArray? {
         val input = source.opt("events") as? JSONArray ?: return null
         val output = JSONArray()
         for (index in (input.length() - MAX_ROWS).coerceAtLeast(0) until input.length()) {
             val row = input.opt(index) as? JSONObject ?: continue
             val phase = known(row, "phase", phases) ?: continue
-            val safe = JSONObject().put("phase", phase).put("code", known(row, "code", eventCodes) ?: "redacted")
+            val safe = JSONObject().put("phase", phase).put("code", known(row, "code", codes) ?: "redacted")
             numbers(row, safe, "at", "elapsed", "sequence", "intentGeneration", "networkEpoch")
             output.put(safe)
         }

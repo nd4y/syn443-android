@@ -121,7 +121,7 @@
         },
         "responses": {
           "200": {
-            "description": "Scoped result, never a secret mask. Diagnostic window reads use DiagnosticWindowCounterResult. Advisory reset authorization uses RouteHealthAdvisoryResetAuthorization."
+            "description": "Scoped result, never a secret mask. Diagnostic window reads use DiagnosticWindowCounterResult. Advisory reset authorization uses RouteHealthAdvisoryResetAuthorization. Support status request, get and cancel return closed metadata. Only support.status.result.read can return the accepted coarse snapshot. The fixed support.route-diagnostic.request returns SupportRouteDiagnosticMetadata."
           },
           "400": {
             "description": "Closed or bounded request rejected"
@@ -154,6 +154,21 @@
       }
     },
     "schemas": {
+      "SupportRouteDiagnosticMetadata": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaVersion", "action", "targetDevice", "commandId", "state", "requestedAtMs", "expiresAtMs"],
+        "properties": {
+          "schemaVersion": {"const": 1},
+          "action": {"const": "runtime.diagnostics.route.v1"},
+          "targetDevice": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+          "commandId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"},
+          "state": {"enum": ["requested", "completed", "canceled"]},
+          "requestedAtMs": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "expiresAtMs": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+        },
+        "description": "Current-authority metadata only. The original requested TTL is 60..900 whole seconds. A private shorter original admission deadline can deny later reads; metadata never renews it and never authorizes device work. No operator identity, proof, permit, route target, private cutoff or result is exposed."
+      },
       "AdvisoryResetDigest": {
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
@@ -211,13 +226,17 @@
               1,
               2
             ]
+          },
+          "publicationComment": {
+            "const": true,
+            "description": "Returned only after the request explicitly opts in to publication-comment capability discovery."
           }
         },
         "required": [
           "version",
           "configurationRequestVersion"
         ],
-        "description": "Closed reply to version-one configuration.protocol.get with an empty object payload. Current control JWT, exact DPoP and the restricted runtime role remain required. This is nonsecret service eligibility, not object/tenant data, ACL, fresh MFA, a preview, publication or device activation authority. Omitted/zero/one owner configuration advertises one; only an explicit owner declaration after a coordinated schema and all-consumer upgrade advertises two. The declaration does not attest deployment. Existing signed five-field administrative metadata, bootstrap, device/key projection and sessions do not change. Original pending bytes/versions are never rewritten."
+        "description": "Closed reply to version-one configuration.protocol.get. An empty payload receives only version and configurationRequestVersion. The explicit includePublicationComment opt-in also receives publicationComment. Current control JWT, exact DPoP and the restricted runtime role remain required. This is nonsecret service eligibility, not object/tenant data, ACL, fresh MFA, a preview, publication or device activation authority. Omitted/zero/one owner configuration advertises one; only an explicit owner declaration after a coordinated schema and all-consumer upgrade advertises two. The declaration does not attest deployment. Existing signed five-field administrative metadata, bootstrap, device/key projection and sessions do not change. Original pending bytes/versions are never rewritten."
       },
       "ConfigurationOperationReconcile": {
         "type": "object",
@@ -924,6 +943,17 @@
           "approve"
         ]
       },
+      "SupportReconnectRequestPayload": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaVersion", "action", "targetDevice", "ttlSeconds"],
+        "properties": {
+          "schemaVersion": {"const": 1},
+          "action": {"const": "runtime.reconnect.suggest.v1"},
+          "targetDevice": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+          "ttlSeconds": {"type": "integer", "minimum": 60, "maximum": 900}
+        }
+      },
       "Action": {
         "oneOf": [
           {
@@ -1067,8 +1097,11 @@
               "payload": {
                 "type": "object",
                 "additionalProperties": false,
-                "properties": {},
-                "maxProperties": 0
+                "properties": {
+                  "includePublicationComment": {
+                    "const": true
+                  }
+                }
               }
             },
             "required": [
@@ -1077,7 +1110,7 @@
               "requestId",
               "payload"
             ],
-            "description": "Read-only service eligibility on the existing control action route; reply uses ConfigurationProtocol. Fresh MFA/object ACL are not required for this nonsecret read, but current control token, scope, exact one-use DPoP and runtime role are. The request envelope remains version one; version two is still restricted to the existing four mutations. A known unsupported old server may require conservative version-one creation of a NEW mutation. Authentication/MFA denial, quota, uncertainty or transport failure is not unsupported, and retained pending operations keep their original exact bytes and version."
+            "description": "Read-only service eligibility on the existing control action route; reply uses ConfigurationProtocol. An empty payload selects the original two-field response. An explicit includePublicationComment asks whether this service supports the optional publish comment and authorized comment history. Current control token, scope, exact one-use DPoP and runtime role are required. The request envelope remains version one; version two is still restricted to the existing four mutations. A known unsupported old server may require a legacy probe and conservative version-one creation of a NEW mutation. Authentication/MFA denial, quota, uncertainty or transport failure is not unsupported. Never substitute an uncommented publication or rewrite retained pending bytes or versions."
           },
           {
             "type": "object",
@@ -1098,6 +1131,117 @@
               }
             },
             "description": "Reads one retained aggregate. Requires fresh Keycloak MFA, the distinct exact-device ACL and the current key/account-grant binding. Returns DiagnosticWindowCounterResult for the specified uncanceled window before 24 hours from receipt. Wrong target or binding and missing authority return 403. When no result exists, the window is canceled or retention has elapsed, an authorized exact window returns the same generic 404. No body hash, raw logs, destinations, credentials or signing material."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "action", "requestId", "payload"],
+            "properties": {
+              "version": {"const": 1},
+              "action": {"const": "support.status.request"},
+              "requestId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24,128}$"},
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schemaVersion", "action", "targetDevice", "ttlSeconds"],
+                "properties": {
+                  "schemaVersion": {"const": 1},
+                  "action": {"const": "runtime.status.v1"},
+                  "targetDevice": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+                  "ttlSeconds": {"type": "integer", "minimum": 60, "maximum": 900}
+                }
+              }
+            },
+            "description": "At most 4096 UTF-8 bytes for the envelope and 1024 for its payload. Requires current exact-body admin DPoP, fresh MFA and the support.status.request grant for this exact approved device. Same actor/request ID retries preserve the original command. A request produces metadata and cannot authorize a result read."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "action", "requestId", "payload"],
+            "properties": {
+              "version": {"const": 1},
+              "action": {"const": "support.reconnect.suggest"},
+              "requestId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24,128}$"},
+              "payload": {"$ref": "#/components/schemas/SupportReconnectRequestPayload"}
+            },
+            "description": "Requests a fixed informational reconnect suggestion for one approved device. Requires current exact-body DPoP, fresh MFA and the named exact-device grant. Envelope limit 4096 bytes; payload limit 1024 bytes. Exact retries preserve the first command and TTL. The response contains command metadata."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "action", "requestId", "payload"],
+            "properties": {
+              "version": {"const": 1},
+              "action": {"const": "configuration.local-trial.v1"},
+              "requestId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24,128}$"},
+              "payload": {
+                "type": "object", "additionalProperties": false,
+                "required": ["schemaVersion", "trialId", "previewId", "previewHash", "witnessId"],
+                "properties": {
+                  "schemaVersion": {"const": 1},
+                  "trialId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+                  "previewId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24,128}$"},
+                  "previewHash": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+                  "witnessId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"}
+                }
+              }
+            },
+            "description": "Default-disabled admission only. Canonical envelope at most 2048 bytes, payload at most 1024. Current OIDC DPoP, fresh MFA and exact configuration.local-trial.v1/device ACL join an independently authenticated enrolled-device witness to this exact reviewed preview. One witness is consumed once; exact fresh-proof retries preserve original metadata. Reply has only schemaVersion, admissionId and expiresAtMs. It does not issue CONFIG/POLICY approval, deliver a candidate or execute a trial."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "action", "requestId", "payload"],
+            "properties": {
+              "version": {"const": 1},
+              "action": {"const": "support.route-diagnostic.request"},
+              "requestId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24,128}$"},
+              "payload": {"$ref": "https://syn443.example.invalid/contracts/v1/support-assigned-route-diagnostic.schema.json"}
+            },
+            "description": "Canonical UTF-8 envelope at most 4096 bytes and payload at most 1024. Requests one whole existing signed active route profile for this exact approved device. Requires current OIDC DPoP, fresh MFA and the exact support.route-diagnostic.request/device grant. No URL, network, probe or executable parameter can be supplied. Exact same-body retries with fresh proof retain the original command, route, ciphertext and deadlines. Returns SupportRouteDiagnosticMetadata; no signing or execution authority is returned."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "action", "requestId", "payload"],
+            "properties": {
+              "version": {"const": 1},
+              "action": {"const": "support.archive.request"},
+              "requestId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24,128}$"},
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schemaVersion", "action", "targetDevice", "ttlSeconds"],
+                "properties": {
+                  "schemaVersion": {"const": 1},
+                  "action": {"const": "diagnostic.archive.upload.v1"},
+                  "targetDevice": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+                  "ttlSeconds": {"type": "integer", "minimum": 60, "maximum": 900}
+                }
+              }
+            },
+            "description": "Requests one closed diagnostic archive for an approved device. Current exact-body DPoP, fresh MFA and the exact device grant are required. The response contains only pending command metadata. Device preparation and explicit submission use a separate verified permit."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "action", "requestId", "payload"],
+            "properties": {
+              "version": {"const": 1},
+              "action": {"enum": ["support.status.get", "support.status.cancel", "support.status.result.read"]},
+              "requestId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24,128}$"},
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schemaVersion", "targetDevice", "commandId"],
+                "properties": {
+                  "schemaVersion": {"const": 1},
+                  "targetDevice": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+                  "commandId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}
+                }
+              }
+            },
+            "description": "At most 4096 UTF-8 bytes for the envelope and 1024 for its payload. Requires exact-body admin DPoP, fresh MFA and the named, exact-device ACL. Metadata and cancellation never read the result. Only support.status.result.read returns the accepted coarse snapshot. Before fresh MFA the backend is not consulted, and the response does not distinguish command existence."
           },
           {
             "type": "object",
@@ -2028,6 +2172,12 @@
                     "type": "string",
                     "minLength": 128,
                     "maxLength": 90000
+                  },
+                  "comment": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Optional plain-text publication comment. The server requires 1–256 UTF-8 bytes with no edge whitespace, control, format, line/paragraph separator or replacement characters. It is recorded in the immutable publication and omitted when not supplied."
                   }
                 },
                 "required": [
@@ -2293,8 +2443,17 @@
                   },
                   "includePublication": {
                     "const": true,
-                    "description": "Optionally return publication with authorRef (an opaque audit reference) and publishedAtMs (UTC Unix milliseconds) from this immutable revision. The same fresh MFA and live device and layer authorization apply. Omit the option for the original response shape."
+                    "description": "Return publication with authorRef (an opaque audit reference) and publishedAtMs (UTC Unix milliseconds) from this immutable revision. The same fresh MFA and live device and layer authorization apply."
+                  },
+                  "includePublicationComment": {
+                    "const": true,
+                    "description": "Also return publication.comment when present. Requires includePublication and the same fresh MFA and live device and layer authorization."
                   }
+                },
+                "dependentRequired": {
+                  "includePublicationComment": [
+                    "includePublication"
+                  ]
                 }
               }
             },

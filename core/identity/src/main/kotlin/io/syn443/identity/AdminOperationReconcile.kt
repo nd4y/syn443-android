@@ -110,7 +110,7 @@ object AdminOperationReconcile {
                     "targetKind" to JsonPrimitive(text(payload.getValue("targetKind"))).toString(),"targetId" to JsonPrimitive(text(payload.getValue("targetId"))).toString())
             }
             AdminLayerAction.PREVIEW->{shape(payload,setOf("proposal"));encoded("proposal" to doc.raw(payload.getValue("proposal")))}
-            AdminLayerAction.PUBLISH->{shape(payload,setOf("previewId","ticket"));encoded("previewId" to JsonPrimitive(text(payload.getValue("previewId"))).toString(),"ticket" to JsonPrimitive(text(payload.getValue("ticket"))).toString())}
+            AdminLayerAction.PUBLISH->AdminLayerControl.publicationPayload(payload)
             else->error("reconciliation_mutation_only")
         }
         val witnessBody=encoded("version" to version.toString(),"requestId" to JsonPrimitive(original.requestId).toString(),

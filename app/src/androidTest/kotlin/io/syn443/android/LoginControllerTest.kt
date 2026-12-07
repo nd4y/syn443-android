@@ -19,6 +19,10 @@ import io.syn443.android.vpn.LoginJournal
 import io.syn443.android.vpn.LoginStorageException
 import io.syn443.android.vpn.ManagedOverlayStorage
 import io.syn443.android.vpn.OverlayVault
+import io.syn443.android.vpn.StateStore
+import io.syn443.android.vpn.TelemetryCapture
+import io.syn443.android.vpn.TechnicalTelemetryDisk
+import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.identity.*
 import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
@@ -27,6 +31,7 @@ import io.syn443.policy.Gate
 import io.syn443.policy.Check
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -145,6 +150,9 @@ class LoginControllerTest {
         @Volatile var policyLifetimeMs=3_600_000L
         @Volatile var activationStatus=204
         @Volatile var technicalTelemetry=false
+        @Volatile var telemetryHttp:TelemetryPriorityHttpFixture?=null
+        val telemetryBodies=java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        @Volatile var policyRefreshAfterMs=30_000L
         val activationReports=java.util.Collections.synchronizedList(mutableListOf<DeviceActivationReport>())
         @Volatile var engineTag="direct"
         @Volatile var assignedEngineOverride:String?=null
@@ -308,6 +316,16 @@ class LoginControllerTest {
                 check(method=="GET" && body==null && headers["Authorization"]=="DPoP "+session.accessToken)
                 return reply(panelStatus,"""{"schemaVersion":1,"untilMs":${if(panelGrant)now()+60_000 else 0}}""")
             }
+            if(url.endsWith("/device/policy/status"))return reply(404,"")
+            if(url.endsWith(TechnicalTelemetry.PATH)) {
+                check(method=="POST" && headers.getValue("Authorization")=="DPoP "+sessions.getValue(thumb).accessToken)
+                val copied=checkNotNull(body).copyOf();telemetryBodies.add(copied)
+                telemetryHttp?.let {return it.exchange(copied,scope)}
+                val events=Identity.objectJSON(copied.toString(Charsets.UTF_8)).getValue("events").jsonArray
+                return reply(text=Canonical.encode(buildJsonObject {
+                    put("schemaVersion",1);put("eventIds",JsonArray(events.map {it.jsonObject.getValue("id")}))
+                }))
+            }
             if(url.endsWith("/device/policy")) {
                 if(dropPolicyResponse)throw DeliveryException(DeliveryFailure.EOF)
                 policyDelay?.let { (entered, release) ->
@@ -333,7 +351,7 @@ class LoginControllerTest {
                     }
                     val algorithm = if (detectorEngine != null || xmuxEngine != null) Policy.ADAPTIVE_ALGORITHM else "m1-local-v1"
                     val issued=now()
-                    val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(30_000L,policyLifetimeMs),issued+policyLifetimeMs,
+                    val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(policyRefreshAfterMs,policyLifetimeMs),issued+policyLifetimeMs,
                         IdentityOperation.requiredCapabilities+extra,algorithm,Identity.encode(engine.toByteArray()),Policy.hash(engine),
                         Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),
                         keyThumbprint=if(foreignPolicyKey)Identity.random() else thumb)
@@ -946,6 +964,180 @@ class LoginControllerTest {
             assertNull(f.read())
         }
     }
+    private class TelemetryQueueSeed(val capture:TelemetryCapture,val consent:TelemetryCapture.Consent,
+        val disk:TechnicalTelemetryDisk,val key:String,val snapshot:TechnicalTelemetry.Snapshot)
+    private fun prepareTelemetryQueue(f:Fixture):TelemetryQueueSeed {
+        f.server.policyReady=true;f.server.technicalTelemetry=true
+        f.controller.callback(f.begin());f.idle()
+        val ticket=f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+        assertTrue(f.controller.chooseTechnicalTelemetry(f.journal.snapshot().generation,true));f.idle()
+        val capture=TelemetryCapture(context,f.namespace+"-consent")
+        val consent=checkNotNull(capture.activeConsent())
+        val key=Identity.hash(("syn443/telemetry-queue/"+consent.scope+"/"+consent.session).toByteArray(Charsets.US_ASCII))
+        val event=TechnicalTelemetry.Event(Identity.random(),System.currentTimeMillis()+f.server.clockAdvanceMs,
+            SystemClock.elapsedRealtime(),0,"vpn","online","wifi")
+        val snapshot=TechnicalTelemetry.Snapshot(1,key,listOf(TechnicalTelemetry.Queued(
+            TechnicalTelemetry.Key(consent.session,BuildConfig.VERSION_CODE,f.server.policyRevision,1),event)),
+            capturedThrough=consent.through)
+        val disk=TechnicalTelemetryDisk(context,f.namespace+"-telemetry");disk.write(key,snapshot)
+        return TelemetryQueueSeed(capture,consent,disk,key,snapshot)
+    }
+    private fun awaitRoutineUpload(f:Fixture,held:TelemetryPriorityHttpFixture):TelemetryPriorityHttpFixture.Observation {
+        val deadline=SystemClock.elapsedRealtime()+10_000
+        while(held.entered.count!=0L && SystemClock.elapsedRealtime()<deadline) {
+            // The admitted upload intentionally holds this actor. Never await idle
+            // after a short latch miss or keep submitting while it is already busy.
+            if(!f.controller.status().getBoolean("busy"))f.controller.refreshAssignment(false)
+            held.entered.await(50,TimeUnit.MILLISECONDS)
+        }
+        val request=if(held.entered.count==0L)held.server.takeRequest(5,TimeUnit.SECONDS) else null
+        return held.observe(request,f.controller.status().getBoolean("busy"))
+    }
+    @Test fun duePolicyRenewalWithdrawsOnlyRoutineTelemetryAndWaitsForActualOwnerExit() {
+        val advance=AtomicLong();val vpnOn=AtomicBoolean(true)
+        fixture(reportVpnOn=vpnOn::get,monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            f.server.policyLifetimeMs=300_000;f.server.policyRefreshAfterMs=290_000
+            val queue=prepareTelemetryQueue(f)
+            TelemetryPriorityHttpFixture().use {held->
+                f.server.telemetryHttp=held
+                try {
+                    val observed=awaitRoutineUpload(f,held)
+                    // Root-local closed branches keep sanitized failure source lines decisive.
+                    when(observed.proof) {
+                        TelemetryPriorityHttpFixture.Proof.NOT_ENTERED->fail("Telemetry fixture was not entered")
+                        TelemetryPriorityHttpFixture.Proof.BUSY_BEFORE_ENTRY->fail("Telemetry actor remained busy before fixture entry")
+                        TelemetryPriorityHttpFixture.Proof.ENTERED_NO_TCP->fail("Telemetry fixture entered without a completed TCP connection")
+                        TelemetryPriorityHttpFixture.Proof.TCP_NO_REQUEST->fail("Telemetry TCP connected without a recorded HTTP request")
+                        TelemetryPriorityHttpFixture.Proof.CAPACITY->fail("Telemetry fixture capacity failure")
+                        TelemetryPriorityHttpFixture.Proof.CANCELLED->fail("Telemetry fixture cancelled before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DEADLINE->fail("Telemetry fixture deadline before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DNS->fail("Telemetry fixture DNS failure")
+                        TelemetryPriorityHttpFixture.Proof.TLS->fail("Telemetry fixture TLS failure")
+                        TelemetryPriorityHttpFixture.Proof.EOF->fail("Telemetry fixture EOF before readiness")
+                        TelemetryPriorityHttpFixture.Proof.TRANSPORT->fail("Telemetry fixture transport failure")
+                        TelemetryPriorityHttpFixture.Proof.PROTOCOL->fail("Telemetry fixture protocol failure")
+                        TelemetryPriorityHttpFixture.Proof.REQUEST_RECEIVED->Unit
+                    }
+                    val received=checkNotNull(observed.request)
+                    val original=checkNotNull(queue.disk.read(queue.key).peek(queue.key)).body()
+                    assertArrayEquals(original,checkNotNull(received.body).toByteArray())
+                    val login=f.journal.snapshot();val beforePaths=f.server.paths.size
+                    val checkpoint=StateStore.get(context).checkpoint()
+                    val attempted=checkNotNull(queue.capture.activeConsent()).attemptedAt
+                    assertTrue(attempted>0)
+                    assertFalse(f.controller.refreshAssignment(false)) // Not due.
+                    advance.set(10_000);f.server.clockAdvanceMs=advance.get()
+                    assertFalse(f.controller.refreshAssignment(true)) // Manual admission cannot steal this owner.
+                    advance.set(245_000);f.server.clockAdvanceMs=advance.get()
+                    assertFalse(f.controller.refreshAssignment(false,login.generation-1))
+                    vpnOn.set(false);assertFalse(f.controller.refreshAssignment(false));vpnOn.set(true)
+                    assertFalse(checkNotNull(held.socket).isClosed)
+                    f.server.policyRevision=2
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        StateStore.get(context).serialized {
+                            assertFalse(f.controller.refreshAssignment(false))
+                            // Handler.post must not close even this raw socket in this turn/monitor.
+                            assertFalse(checkNotNull(held.socket).isClosed)
+                        }
+                    }
+                    assertTrue(held.cancelled.await(5,TimeUnit.SECONDS))
+                    assertEquals(DeliveryFailure.CANCELLED,held.failure)
+                    assertTrue(checkNotNull(held.socket).isClosed)
+                    assertTrue(f.controller.status().getBoolean("busy"))
+                    repeat(3) {assertFalse(f.controller.refreshAssignment(false))}
+                    assertTrue(f.server.paths.drop(beforePaths).none {it=="/v1/device/policy"})
+                    assertEquals(1,f.server.telemetryBodies.size)
+                    assertEquals(login,f.journal.snapshot())
+                    held.releaseOwner.countDown();f.idle()
+                    assertArrayEquals(original,checkNotNull(queue.disk.read(queue.key).peek(queue.key)).body())
+                    assertEquals(attempted,checkNotNull(queue.capture.activeConsent()).attemptedAt)
+                    assertTrue(queue.capture.routineDelay(queue.consent,attempted+245_000)!!>0)
+                    assertTrue(f.controller.refreshAssignment(false));f.idle()
+                    assertEquals(listOf("/v1/device/policy"),f.server.paths.drop(beforePaths))
+                    assertEquals(1,f.server.telemetryBodies.size)
+                    assertEquals(login.sessionGeneration,f.journal.snapshot().sessionGeneration)
+                    assertEquals(checkpoint,StateStore.get(context).checkpoint())
+                    assertArrayEquals(original,checkNotNull(queue.disk.read(queue.key).peek(queue.key)).body())
+                } finally {held.releaseOwner.countDown();f.server.telemetryHttp=null}
+            }
+        }
+    }
+    @Test fun changedVpnIntentCannotWithdrawAnOlderRoutineTelemetryOwner() {
+        val advance=AtomicLong()
+        fixture(reportVpnOn={true},monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            f.server.policyLifetimeMs=300_000;f.server.policyRefreshAfterMs=290_000
+            prepareTelemetryQueue(f)
+            TelemetryPriorityHttpFixture().use {held->
+                f.server.telemetryHttp=held
+                try {
+                    val observed=awaitRoutineUpload(f,held)
+                    when(observed.proof) {
+                        TelemetryPriorityHttpFixture.Proof.NOT_ENTERED->fail("Telemetry fixture was not entered")
+                        TelemetryPriorityHttpFixture.Proof.BUSY_BEFORE_ENTRY->fail("Telemetry actor remained busy before fixture entry")
+                        TelemetryPriorityHttpFixture.Proof.ENTERED_NO_TCP->fail("Telemetry fixture entered without a completed TCP connection")
+                        TelemetryPriorityHttpFixture.Proof.TCP_NO_REQUEST->fail("Telemetry TCP connected without a recorded HTTP request")
+                        TelemetryPriorityHttpFixture.Proof.CAPACITY->fail("Telemetry fixture capacity failure")
+                        TelemetryPriorityHttpFixture.Proof.CANCELLED->fail("Telemetry fixture cancelled before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DEADLINE->fail("Telemetry fixture deadline before readiness")
+                        TelemetryPriorityHttpFixture.Proof.DNS->fail("Telemetry fixture DNS failure")
+                        TelemetryPriorityHttpFixture.Proof.TLS->fail("Telemetry fixture TLS failure")
+                        TelemetryPriorityHttpFixture.Proof.EOF->fail("Telemetry fixture EOF before readiness")
+                        TelemetryPriorityHttpFixture.Proof.TRANSPORT->fail("Telemetry fixture transport failure")
+                        TelemetryPriorityHttpFixture.Proof.PROTOCOL->fail("Telemetry fixture protocol failure")
+                        TelemetryPriorityHttpFixture.Proof.REQUEST_RECEIVED->Unit
+                    }
+                    assertNotNull(observed.request)
+                    advance.set(245_000);f.server.clockAdvanceMs=advance.get()
+                    val store=StateStore.get(context);val before=store.checkpoint()
+                    val after=store.adjustCheckpoint {io.syn443.recovery.Recovery.command(it,false)}
+                    assertEquals(before.generation+1,after.generation)
+                    assertEquals(before.heavyWallMs,after.heavyWallMs)
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {assertFalse(f.controller.refreshAssignment(false))}
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {}
+                    assertFalse(checkNotNull(held.socket).isClosed)
+                    assertEquals(1,f.server.telemetryBodies.size)
+                } finally {held.releaseOwner.countDown();f.server.telemetryHttp=null}
+            }
+        }
+    }
+    @Test fun ordinaryPriorityNeverWithdrawsStoppedTelemetryCredentialOrPolicyWork() {
+        for(credentials in listOf(true,false)) {
+            val advance=AtomicLong();val vpnOn=AtomicBoolean(false)
+            fixture(reportVpnOn=vpnOn::get,monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+                val queue=prepareTelemetryQueue(f)
+                val before=f.journal.snapshot();val entered=CountDownLatch(1);val release=CountDownLatch(1)
+                if(credentials)f.server.refreshDelay=entered to release else f.server.policyDelay=entered to release
+                advance.set(if(credentials)600_000 else 35_000);f.server.clockAdvanceMs=advance.get()
+                f.server.policyRevision=2
+                val delivery=FutureTask {runBlocking {f.controller.deliverStoppedTelemetry(queue.consent.session)}}
+                val thread=Thread(delivery,"synthetic-stopped-telemetry").apply {start()}
+                try {
+                    assertTrue(entered.await(5,TimeUnit.SECONDS))
+                    // A stale active hint must not turn the stopped multi-request scope into optional upload.
+                    vpnOn.set(true)
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        assertFalse(f.controller.refreshAssignment(false))
+                    }
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {}
+                    assertTrue(f.controller.status().getBoolean("busy"))
+                    release.countDown()
+                    assertTrue(delivery.get(10,TimeUnit.SECONDS));f.idle()
+                    assertEquals(LoginPhase.POLICY_CACHED,f.journal.snapshot().phase)
+                    assertEquals(before.generation,f.journal.snapshot().generation)
+                    assertEquals(if(credentials)before.sessionGeneration+1 else before.sessionGeneration,
+                        f.journal.snapshot().sessionGeneration)
+                    assertEquals(1,f.server.telemetryBodies.size)
+                    assertFalse(queue.disk.read(queue.key).entries.any {it.event.id==queue.snapshot.entries.single().event.id})
+                } finally {
+                    release.countDown();vpnOn.set(false)
+                    if(!delivery.isDone)delivery.cancel(true)
+                    thread.join(5_000);assertFalse(thread.isAlive)
+                }
+            }
+        }
+    }
     @Test fun failedPolicyFetchPreservesCommittedBytesAndMakesNoAdditionalRequest()=fixture { f ->
         f.server.policyReady=true
         f.controller.callback(f.begin());f.idle()
@@ -1234,6 +1426,20 @@ class LoginControllerTest {
         assertEquals(previousEngine,f.controller.assignedRuntime.config(f.journal.snapshot()))
     }
 
+    @Test fun opaqueInjectedRefreshCannotClaimAnUndispatchedAbortOrReplaceItsOperation()=fixture {f->
+        f.server.policyReady=true;f.server.shortAccess=true
+        f.controller.callback(f.begin());f.idle()
+        val previous=f.journal.snapshot()
+        f.server.refuseRefreshTransport=true
+        f.controller.retry(previous.generation);f.idle()
+        val pending=f.journal.snapshot();val body=checkNotNull(pending.operation).body
+        assertEquals(LoginPhase.REFRESHING,pending.phase)
+        assertEquals(previous.sessionGeneration,pending.sessionGeneration)
+        f.controller.retry(previous.generation);f.idle()
+        assertEquals(pending,f.journal.snapshot())
+        assertEquals(listOf(body,body),f.server.refreshBodies)
+        assertEquals(0L,f.server.sessions.getValue(previous.thumbprint).generation)
+    }
     @Test fun interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment() {
         val advance=AtomicLong()
         fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->

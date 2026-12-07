@@ -867,6 +867,29 @@ class AuthProtocolTest {
         }
         assertTrue(f.requests.isEmpty())
     }
+    @Test fun preTransportOwnerChecksDoNotClaimTheFirstHeaderWrite() {
+        val f=Fixture();val gate=RefreshWriteGate();var writes=0
+        f.handler={_,_,_,_,_,_->throw DeliveryException(DeliveryFailure.DNS)}
+        error(AuthFailure.TRANSPORT) {
+            f.client.refresh(IdentityOperation.refresh(),f.current(),IdentityScope(),
+                beforeHeaderWrite={writes++;gate.claimBeforeHeaderWrite()})
+        }
+        assertEquals(0,writes);assertTrue(gate.abortBeforeHeaderWrite())
+    }
+    @Test fun nonceChallengeClaimSurvivesLaterAttemptsPreWriteTransportFailure() {
+        val f=Fixture();val gate=RefreshWriteGate();var attempts=0;var writes=0
+        f.handler={_,_,_,_,child,_->
+            if(++attempts==1) {
+                child.claimHeaderWrite()
+                json(401,"""{"code":"use_dpop_nonce"}""",mapOf("dpop-nonce" to Identity.random()))
+            } else throw DeliveryException(DeliveryFailure.DNS)
+        }
+        error(AuthFailure.TRANSPORT) {
+            f.client.refresh(IdentityOperation.refresh(),f.current(),IdentityScope(),
+                beforeHeaderWrite={writes++;gate.claimBeforeHeaderWrite()})
+        }
+        assertEquals(2,attempts);assertEquals(1,writes);assertFalse(gate.abortBeforeHeaderWrite())
+    }
     @Test fun localReplayExpiryBlocksRefreshNonceRetryAfterFirstDispatch() {
         val f=Fixture()
         val operation=IdentityOperation.refresh()

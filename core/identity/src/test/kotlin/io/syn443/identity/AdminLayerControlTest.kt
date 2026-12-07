@@ -57,6 +57,30 @@ class AdminLayerControlTest {
     private fun changed(raw:String,field:String,value:JsonElement)=JsonObject(AdminLayerJson.parse(raw,true).jsonObject+mapOf(field to value)).toString()
     private fun layers(p:AdminLayerProposal)=p.document.root.jsonObject.getValue("bundles").jsonArray.single().jsonObject.getValue("layers").jsonArray
 
+    @Test fun publicationCommentUsesTheOptionalClosedFieldAndExactUnicodeByteLimit() {
+        val f=Fixture()
+        val preview=checkNotNull(f.ready().preview)
+        val id=Identity.random()
+        fun publish(comment:String?=null,version:Int=1)=AdminLayerControl.publish(preview,f.actor,f.origin,id,f.time,version,comment)
+        fun payload(request:AdminLayerRequest)=AdminLayerJson.parse(request.wireJson()).jsonObject.getValue("payload").jsonObject
+        for(version in 1..2) {
+            val legacy=publish(version=version)
+            assertEquals(setOf("previewId","ticket"),payload(legacy).keys)
+            assertArrayEquals(legacy.bodyBytes(),AdminLayerControl.publish(preview,f.actor,f.origin,id,f.time,version).bodyBytes())
+            for(comment in listOf("Ready <sample>", "a\u00A0b", "x".repeat(256), "é".repeat(128), "🧪".repeat(64))) {
+                val request=publish(comment,version)
+                assertEquals(JsonObject(payload(legacy)+("comment" to JsonPrimitive(comment))),payload(request))
+                assertFalse(request.toString().contains(comment))
+            }
+        }
+        for(comment in listOf(""," leading","trailing\u00A0","a\r","a\u0000b","x\u0085y","x\u2028y","x\u2029y",
+            "x\uFFFDy","x\u200Dy","x\uD800y","x\uDC00y","x"+String(Character.toChars(0x13439))+"y",
+            "x".repeat(257),"é".repeat(128)+"x","🧪".repeat(64)+"x")) {
+            assertFalse(AdminLayerControl.validPublicationComment(comment))
+            invalid {publish(comment)}
+        }
+    }
+
     @Test fun existingActionsBuildOwnedStableBytesWithoutCredentialsAndKeepLostAckIdentity() {
         val f=Fixture();val p=f.proposal();val id=Identity.random()
         val saved=AdminLayerControl.parseReply(AdminLayerControl.saveDraft(0,p,id),f.draft(p),f.time) as AdminLayerDraft

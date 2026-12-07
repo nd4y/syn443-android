@@ -258,6 +258,82 @@ class LoginRecoveryTest {
         val reply=f.reply(1).let {it.copy(session=it.session.copy(deviceId=provisioning.deviceId))}
         assertEquals(LoginPhase.PROVISIONING,LoginRecovery.refreshed(rotating,f.generation,rotating.operation!!.body,reply,h()).phase)
     }
+    @Test fun newlyAbandonedRefreshPreservesBothReturnPhasesAndEveryCredentialLeaseBinding() {
+        for(provisioning in listOf(false,true)) {
+            val f=Flow();val previous=if(provisioning)f.registered() else f.cached()
+            val pending=LoginRecovery.beginRefresh(previous,f.generation,2,1000)
+            val done=LoginRecovery.abandonNewUndispatchedRefresh(previous,pending,f.generation,pending.operation!!.body)
+            assertEquals(previous.copy(revision=pending.revision+1),done)
+            assertNull(done.operation);assertEquals(-1,done.operationBoot);assertEquals(-1L,done.operationElapsedMs)
+            assertNull(done.refreshReturnPhase)
+            assertEquals(LoginResume.SESSION,f.resume(done))
+        }
+    }
+    @Test fun abandoningRefreshRejectsOldPendingForeignOperationAndChangedProtectedIdentity() {
+        val f=Flow();val previous=f.cached();val pending=LoginRecovery.beginRefresh(previous,f.generation,2,1000)
+        val body=pending.operation!!.body
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(pending,pending,f.generation,body)}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending,f.generation-1,body)}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending,f.generation,body+" ")}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending.copy(revision=pending.revision+1),f.generation,body)}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending.copy(protectedHash=h()),f.generation,body)}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending.copy(policyHash=h()),f.generation,body)}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending.copy(sessionGeneration=pending.sessionGeneration+1),f.generation,body)}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending.copy(deviceId=h()),f.generation,body)}
+        invalid {LoginRecovery.abandonNewUndispatchedRefresh(previous,pending.copy(thumbprint=h()),f.generation,body)}
+    }
+    @Test fun boundFreshAbortDecisionRestoresOnlyItsOwnUnchangedJournalState() {
+        for(provisioning in listOf(false,true)) {
+            val f=Flow();val previous=if(provisioning)f.registered() else f.cached()
+            val pending=LoginRecovery.beginRefresh(previous,f.generation,2,1000)
+            val attempt=checkNotNull(FreshRefreshAttempt.afterNewCommit(previous,pending,7))
+            val restored=attempt.abandonTransportFailure(AuthFailure.TRANSPORT,pending,7,7,-1,true,true)
+            assertEquals(previous.copy(revision=pending.revision+1),restored)
+            assertNull(attempt.abandonTransportFailure(AuthFailure.TRANSPORT,pending,7,7,-1,true,true))
+            assertEquals(DeliveryFailure.CANCELLED,assertThrows(DeliveryException::class.java) {
+                attempt.claimBeforeHeaderWrite()
+            }.reason)
+        }
+    }
+    @Test fun staleOrDeniedFreshAbortCannotRestoreIdentityButStillBlocksItsLateWorker() {
+        val f=Flow();val previous=f.cached();val pending=LoginRecovery.beginRefresh(previous,f.generation,2,1000)
+        val different=listOf(pending.copy(revision=pending.revision+1),pending.copy(generation=pending.generation+1),
+            pending.copy(deviceId=h()),pending.copy(thumbprint=h()),pending.copy(protectedHash=h()),
+            pending.copy(policyHash=h()),pending.copy(sessionGeneration=pending.sessionGeneration+1),
+            pending.copy(operationBoot=3),pending.copy(operationElapsedMs=1001))
+        for(current in different) {
+            val attempt=checkNotNull(FreshRefreshAttempt.afterNewCommit(previous,pending,7))
+            assertNull(attempt.abandonTransportFailure(AuthFailure.TRANSPORT,current,7,7,-1,true,true))
+            assertEquals(DeliveryFailure.CANCELLED,assertThrows(DeliveryException::class.java) {attempt.claimBeforeHeaderWrite()}.reason)
+        }
+        for(denied in 0..4) {
+            val attempt=checkNotNull(FreshRefreshAttempt.afterNewCommit(previous,pending,7))
+            assertNull(attempt.abandonTransportFailure(AuthFailure.TRANSPORT,pending,
+                if(denied==0)8 else 7,if(denied==1)8 else 7,
+                if(denied==2)pending.generation else -1,denied!=3,denied!=4))
+            assertEquals(DeliveryFailure.CANCELLED,assertThrows(DeliveryException::class.java) {attempt.claimBeforeHeaderWrite()}.reason)
+        }
+    }
+    @Test fun terminalAuthFailuresCannotObtainFreshTransportAbandonment() {
+        val f=Flow();val previous=f.cached();val pending=LoginRecovery.beginRefresh(previous,f.generation,2,1000)
+        for(reason in listOf(AuthFailure.REAUTHENTICATE,AuthFailure.ACCESS_DENIED,AuthFailure.SESSION_EXPIRED,
+            AuthFailure.REFRESH_REPLAY_EXPIRED,AuthFailure.CANCELLED,AuthFailure.INVALID_REPLY)) {
+            val attempt=checkNotNull(FreshRefreshAttempt.afterNewCommit(previous,pending,7))
+            assertNull(attempt.abandonTransportFailure(reason,pending,7,7,-1,true,true))
+        }
+    }
+    @Test fun claimedFreshAttemptKeepsOneDurableOperationAndOriginalReplayDeadline() {
+        val f=Flow();val previous=f.cached();val pending=LoginRecovery.beginRefresh(previous,f.generation,2,1000)
+        val attempt=checkNotNull(FreshRefreshAttempt.afterNewCommit(previous,pending,7))
+        repeat(2) {attempt.claimBeforeHeaderWrite()}
+        assertNull(attempt.abandonTransportFailure(AuthFailure.TRANSPORT,pending,7,7,-1,true,true))
+        assertEquals(pending,LoginRecovery.beginRefresh(pending,f.generation,3,999_000))
+        assertEquals(LoginResume.RETRY_REFRESH,f.resume(pending,elapsed=180_999))
+        assertEquals(LoginResume.REAUTHENTICATE,f.resume(pending,elapsed=181_000))
+        assertNull(FreshRefreshAttempt.afterNewCommit(pending,pending,7))
+        val recreated=LoginRecovery.decode(LoginRecovery.encode(pending))
+        assertNull(FreshRefreshAttempt.afterNewCommit(recreated,recreated,7))
+    }
     @Test fun uncertainRefreshNeverResetsItsIdempotencyClockOrImplicitlyRegistersAgain() {
         val f=Flow();val state=LoginRecovery.beginRefresh(f.cached(),f.generation,2,1000)
         assertEquals(LoginResume.RETRY_REFRESH,f.resume(state,elapsed=180_999))

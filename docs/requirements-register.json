@@ -2167,10 +2167,13 @@
       "evidence": [
         "docs/mobile-publication-provenance.md",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminPublicationTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPublicationUiTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationVersionTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminOperationReconcileTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt"
       ],
-      "implementationScope": "Source-pending native selected-review action reads only existing immutable author/time through exact scoped history with includePublication true. Decoder, actual synthetic authenticated controller and foreground tests are mandatory hosted outcomes; no execution or live acceptance is claimed.",
-      "remainingScope": "Initiating-device and comment metadata and server contracts, complete history navigation and exact authorized live/physical readback remain open. Desired, issued, last activation and current connection facts stay separate."
+      "implementationScope": "Native source reads immutable author/time through exact scoped history. In a fresh publication review an operator can explicitly request optional comment support, enter a bounded comment and confirm the exact text. The client checks support again before dispatch and retains original encrypted operation bytes for lookup and retry. The comment flow awaits hosted and authorized live acceptance.",
+      "remainingScope": "Initiating-device attribution, native comment readback, complete history navigation and exact authorized live/physical acceptance remain open. Desired, issued, last activation and current connection facts stay separate."
     },
     {
       "id": "EDIT-09",
@@ -3149,8 +3152,13 @@
     {
       "id": "AC05",
       "specRow": " Публикация полной политики | Клиент показывает desired/active, применяет ровно разрешённые поля, сохраняет локальное состояние |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
+      ],
+      "implementationScope": "The signed assignment survives controller recreation and commits after the durable prepare and apply transitions.",
+      "remainingScope": "Accept a complete server publication against the full editable-field and retained-client-state matrix."
     },
     {
       "id": "AC06",
@@ -3166,8 +3174,13 @@
     {
       "id": "AC07",
       "specRow": " Падение на этапах применения | После запуска целостный конфиг, ограниченный откат, нет повторной регистрации NetBird |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
+      ],
+      "implementationScope": "Interrupted or failed activation preserves the last working assignment and fences late results after recovery.",
+      "remainingScope": "Accept faults at all apply phases with the native runtime and verify that a single NetBird enrollment survives them."
     },
     {
       "id": "AC08",
@@ -3249,8 +3262,13 @@
     {
       "id": "AC17",
       "specRow": " Панель/IdP/телеметрия недоступны, очередь полна | Рабочий VPN в пределах lease сохранён, очередь ограничена, потери событий учтены |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
+      ],
+      "implementationScope": "A refresh family expiry can preserve an independently authorized signed policy within its lease.",
+      "remainingScope": "Prove real VPN continuity during combined service outages and full queue pressure, including event-loss accounting."
     },
     {
       "id": "AC18",
@@ -3261,8 +3279,13 @@
     {
       "id": "AC19",
       "specRow": " Секреты во вложенном JSON, URL paths, serviceName и crash text | Обычные логи/бандл не содержат тестовых секретов |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#android-assignment-and-diagnostic-evidence",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticProjectionTest.kt"
+      ],
+      "implementationScope": "Android archive components use closed projections that discard injected nested secrets, targets and arbitrary text.",
+      "remainingScope": "Exercise every named data source across ordinary logs, crash capture, bundle assembly and delivery."
     },
     {
       "id": "AC20",

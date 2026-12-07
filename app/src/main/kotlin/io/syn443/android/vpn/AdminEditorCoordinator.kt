@@ -12,9 +12,10 @@ import java.util.Collections
  * conservative: cancellation/unknown replies never make them safe to replace. */
 internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorStore,
     private val boot:()->Int,private val elapsed:()->Long) {
-    enum class Kind { OPEN, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
+    enum class Kind { OPEN, SAVE_LOCAL, SAVE_DRAFT, PREVIEW, CHECK_COMMENT_SUPPORT, PUBLISH, POLL, RETRY_EXACT, CHECK_OUTCOME, SEAL_PENDING, COMPARE, REBASE, CLOSE }
     class Command(val kind:Kind,val device:String="",val binding:String="",val localRevision:Long=0,
-        pages:List<String> = emptyList(),val reviewBinding:String="",val reviewDeadline:Long=0,val comparisonBinding:String="",val operationBinding:String="") {
+        pages:List<String> = emptyList(),val reviewBinding:String="",val reviewDeadline:Long=0,val comparisonBinding:String="",val operationBinding:String="",
+        val publicationComment:String?=null) {
         val pages:List<String> = Collections.unmodifiableList(ArrayList(pages))
         override fun toString()="AdminEditorCommand([redacted])"
     }
@@ -28,6 +29,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         fun ownership():AdminLayerOwnership
         fun action(request:AdminLayerRequest):AdminLayerReply
         fun configurationRequestVersion():Int=1
+        fun configurationPublicationCommentVersion():Int?=null
         fun reconcile(request:AdminOperationRequest):AdminOperationReceipt=throw AdminException(AdminFailure.TRANSPORT)
         fun reviewDeadline(preview:AdminLayerPreview):Long
         fun check()
@@ -56,6 +58,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private var reviewDeadline=0L
     private var reviewBoot=-1
     private var reviewDocument=""
+    private var reviewCommentSupported=false
     private var recipients=emptyList<String>()
     private var diffs=emptyList<String>()
     private var operationOutcome=""
@@ -71,7 +74,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             throw AdminEditorStorageException(AdminEditorStorageFailure.WRONG_THREAD)
     }
     private fun fail(code:String):Nothing=throw Failure(code)
-    private fun clearReview() {preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
+    private fun clearReview() {preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";reviewCommentSupported=false;recipients=emptyList();diffs=emptyList()}
     private fun clearComparison() {comparisonCache=null;preparedDiff=null}
     private fun clearOutcome() {operationOutcome="";sealBinding=""}
     private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;localValidation=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
@@ -102,6 +105,19 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         admitted(access);val version=access.configurationRequestVersion();admitted(access)
         if(version !in 1..2)fail("INVALID_REPLY")
         return version
+    }
+    private fun commentVersion(access:Access):Int? {
+        val version=try {access.configurationPublicationCommentVersion()}catch(e:AdminException) {
+            if(e.reason !in setOf(AdminFailure.TRANSPORT,AdminFailure.INVALID_REPLY,AdminFailure.LIMITED))throw e
+            null
+        }
+        return version?.takeIf {it in 1..2}
+    }
+    private fun requireReview(command:Command,checked:AdminLayerPreview) {
+        if(preview!==checked || phase!=AdminEditorPhase.REVIEW || command.reviewBinding!=reviewBinding || command.reviewDeadline!=reviewDeadline ||
+            reviewDocument!=documentBinding() || boot()!=reviewBoot)fail("REVIEW_EXPIRED")
+        val now=elapsed()
+        if(now>=reviewDeadline || now<lastElapsed)fail("REVIEW_EXPIRED")
     }
     private fun text():String {
         val bytes=record?.proposal ?:return ""
@@ -523,6 +539,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 }
                 if(command.kind !in setOf(Kind.POLL,Kind.RETRY_EXACT,Kind.CHECK_OUTCOME,Kind.SEAL_PENDING) && r.pending!=null)fail("PENDING")
                 if(command.kind !in setOf(Kind.CHECK_OUTCOME,Kind.SEAL_PENDING))clearOutcome()
+                require(command.publicationComment==null || command.kind==Kind.PUBLISH)
                 when(command.kind) {
                     Kind.OPEN->Unit
                     Kind.SAVE_LOCAL->{
@@ -540,14 +557,34 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                         val version=mutationVersion(access)
                         val request=AdminLayerControl.preview(candidate,ownedActor,ownedOrigin,Identity.random(),version);pending(request,access);result(remote(request,access),access)
                     }
+                    Kind.CHECK_COMMENT_SUPPORT->{
+                        val checked=preview ?:fail("REVIEW_EXPIRED")
+                        admitted(access);requireReview(command,checked)
+                        val version=commentVersion(access)
+                        admitted(access);requireReview(command,checked)
+                        reviewCommentSupported=version!=null
+                        if(!reviewCommentSupported)error="PUBLICATION_COMMENT_UNAVAILABLE"
+                    }
                     Kind.PUBLISH->{
                         val checked=preview ?:fail("REVIEW_EXPIRED");admitted(access)
-                        if(phase!=AdminEditorPhase.REVIEW || command.reviewBinding!=reviewBinding || command.reviewDeadline!=reviewDeadline || reviewDocument!=documentBinding() ||
-                            boot()!=reviewBoot || elapsed()>=reviewDeadline || elapsed()<lastElapsed)fail("REVIEW_EXPIRED")
-                        val version=mutationVersion(access);val owned=admitted(access)
-                        if(preview!==checked || phase!=AdminEditorPhase.REVIEW || command.reviewBinding!=reviewBinding || command.reviewDeadline!=reviewDeadline ||
-                            reviewDocument!=documentBinding() || boot()!=reviewBoot || elapsed()>=reviewDeadline || elapsed()<lastElapsed)fail("REVIEW_EXPIRED")
-                        val request=AdminLayerControl.publish(checked,owned.actor,owned.apiOrigin,Identity.random(),owned.time,version)
+                        requireReview(command,checked)
+                        val comment=command.publicationComment
+                        if(comment!=null && !AdminLayerControl.validPublicationComment(comment)) {
+                            error="INVALID_PUBLICATION_COMMENT"
+                            return model()
+                        }
+                        val version=when {
+                            comment==null->mutationVersion(access)
+                            reviewCommentSupported->commentVersion(access)
+                            else->null
+                        }
+                        val owned=admitted(access)
+                        requireReview(command,checked)
+                        if(version==null) {
+                            error="PUBLICATION_COMMENT_UNAVAILABLE"
+                            return model()
+                        }
+                        val request=AdminLayerControl.publish(checked,owned.actor,owned.apiOrigin,Identity.random(),owned.time,version,comment)
                         clearReview();pending(request,access);result(remote(request,access),access)
                     }
                     Kind.POLL->{val operation=restore(access);if(operation.action !in setOf(AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH))fail("NO_JOB");result(remote(AdminLayerControl.poll(operation,Identity.random()),access),access)}
@@ -614,6 +651,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             reviewBinding=reviewBinding,reviewDeadlineElapsed=reviewDeadline,recipients=recipients,diffSummaries=diffs,error=error,
             comparisonBinding=if(showBody)comparisonCache?.binding?:"" else "",
             operationBinding=if(showBody)operationBinding() else "",operationOutcome=if(showBody)operationOutcome else "",
-            canSeal=showBody && sealBinding.isNotEmpty() && sealBinding==operationBinding() && operationOutcome=="UNKNOWN" && phase==AdminEditorPhase.UNCERTAIN)
+            canSeal=showBody && sealBinding.isNotEmpty() && sealBinding==operationBinding() && operationOutcome=="UNKNOWN" && phase==AdminEditorPhase.UNCERTAIN,
+            reviewCommentSupported=showBody && reviewCommentSupported && phase==AdminEditorPhase.REVIEW)
     }
 }

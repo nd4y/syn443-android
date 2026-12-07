@@ -33,3 +33,44 @@ counts when setup reports unavailability or a scenario fails. The offline
 scenario still requires a verified committed baseline before disconnecting.
 Physical reproduction of a failed activation remains required; this feature
 does not itself prove a route or diagnose an earlier unsampled failure.
+
+## Optional local activation observation
+
+The existing local operator grant also permits the optional read-only
+`policy-activation-status` operation. Shell UID, unlocked-device and grant
+expiry checks are unchanged. It accepts no argument or extras. Existing
+`auth-status`, ordinary status, archived diagnostics, telemetry and remote
+schemas are unchanged; older operators may ignore the optional operation.
+
+The unavailable response contains exactly `schemaVersion: 1` and
+`availability: "unavailable"`. A current response adds only `phase` and
+`activationState`, and may include `timeoutMs` and `remainingMs`. `phase` is
+the actual worker-verified journal phase, never the authentication phase:
+`idle`, `prepared`, `applying`, `committed`, `degraded`, `released`,
+`rolled_back` or `rejected`.
+
+| activationState | Allowed phase | Relative timing fields |
+| --- | --- | --- |
+| `prepared_candidate` | `prepared` | `timeoutMs`; no remaining time |
+| `applying_current` | `applying` | `timeoutMs`; `remainingMs` from 1 through timeout |
+| `applying_expired` | `applying` | `timeoutMs`; `remainingMs` exactly 0 |
+| `applying_other_boot` | `applying` | `timeoutMs`; no remaining time |
+| `no_pending_activation` | Any non-pending phase | Neither field |
+| `unknown` | `prepared` or `applying` | Neither field |
+
+`timeoutMs` is an integer from 30,000 through 120,000 in 1,000ms steps,
+derived only from an already verified signed candidate. Remaining time is
+an integer bounded by that timeout. Exact expiry is expired. Unknown clocks,
+reversed time, inconsistent windows and missing metadata do not invent a
+deadline. Unknown phases or changed owners produce the unavailable response.
+Reads return fresh closed objects without revisions, hashes, identities,
+names, addresses, boot numbers or absolute clocks.
+
+`availability: "current"` means the exact current published owner was observed;
+it is not an execution permit or proof that activation checks passed. The
+same-boot window describes only the signed apply timer. In particular, an
+already expired `applying` transaction can retain `candidateValidated: true`
+while its runtime permit is unavailable. This observation distinguishes that
+state from a fresh prepared candidate without changing either flag, any
+admission, ACK, rollback, quarantine or authorization deadline. No read starts
+a probe, worker, policy refresh or native engine.

@@ -352,6 +352,12 @@ log belongs in source, fixtures, Issues, Actions artifacts or releases.
 
 The shared user and administrator composer keeps the IME composition range. A message or attachment can enter the outbox only after composition ends and the user activates Send. The outbox checks Unicode before encoding or changing an existing draft. Instrumentation covers the button, Enter during composition and SQL reopen after rejected malformed and oversized replacements.
 
+### Android assignment and diagnostic evidence
+
+API 29, 35 and 37 passed five tests for durable activation, interrupted activation isolation, failed replacement rollback, preservation of an authorized offline lease after refresh expiry, and nested secret redaction. The Android register cites these results under AC05, AC07, AC17 and AC19. [Android CI](https://github.com/nd4y/syn443-android/actions/runs/47774236873)
+
+Combined service outages, all fields of a published policy, native fault coverage across the entire apply sequence and the full log export pipeline remain open in these acceptance cases.
+
 ### Common probe failure and NetBird status
 
 A failed check at the same destination on both the active and reserve paths leaves both eligible for another attempt. The coordinator needs a fresh, independently verified and selected replacement before attributing a failure to the previous path. A cancelled or unavailable check has its own status. This covers the shared-target case in CHECK-07. Wider correlation across independently managed health services still needs acceptance.

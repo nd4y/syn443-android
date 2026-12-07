@@ -5,12 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.BeforeClass
 import org.junit.AfterClass
+import java.io.EOFException
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.nio.file.Files
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.PKIXReason
 import java.security.cert.X509Certificate
 import java.util.concurrent.*
 import javax.net.ssl.*
@@ -78,6 +84,41 @@ class TlsTest {
         val created=AtomicInteger()
         assertEquals(Outcome.FAIL,request(trusted=false,addresses=listOf(InetAddress.getByName("127.0.0.1"),InetAddress.getByName("127.0.0.2")),created=created))
         assertEquals(1,created.get())
+    }
+    @Test fun tlsFailureDetailUsesOnlyBoundedTypedCauses() {
+        fun handshake(cause: Throwable) = SSLHandshakeException("synthetic wrapper").apply { initCause(cause) }
+        val noAnchor = CertPathValidatorException(null, null, null, -1, PKIXReason.NO_TRUST_ANCHOR)
+        var longChain: Throwable = CertificateException()
+        repeat(8) { longChain = handshake(longChain) }
+        val examples = listOf(
+            Triple(handshake(CertificateException(noAnchor)), Failure.TLS, TlsFailureDetail.TRUST),
+            Triple(SocketException().apply { initCause(CertificateException(noAnchor)) },
+                Failure.TRANSPORT, TlsFailureDetail.TRUST),
+            Triple(handshake(CertificateException()), Failure.TLS, TlsFailureDetail.CERTIFICATE),
+            Triple(SSLPeerUnverifiedException("synthetic peer"), Failure.TLS, TlsFailureDetail.CERTIFICATE),
+            Triple(handshake(EOFException()), Failure.TLS, TlsFailureDetail.EOF),
+            Triple(handshake(SocketException()), Failure.TLS, TlsFailureDetail.TRANSPORT),
+            Triple(SSLHandshakeException("NO_TRUST_ANCHOR or EOF"), Failure.TLS, TlsFailureDetail.HANDSHAKE),
+            Triple(longChain, Failure.TLS, TlsFailureDetail.HANDSHAKE),
+            Triple(EOFException(), Failure.EOF, TlsFailureDetail.EOF),
+            Triple(SocketException(), Failure.TRANSPORT, TlsFailureDetail.TRANSPORT),
+            Triple(SocketTimeoutException(), Failure.TIMEOUT, null),
+        )
+        val target = Check("tls", "https_204", "https://fixture.example.invalid/generate_204")
+        ProbePool().use { pool ->
+            for ((error, failure, detail) in examples) {
+                val observed = CheckJob(pool, Probe { _, scope ->
+                    scope.enter(Stage.TLS)
+                    throw error
+                }).run(listOf(target)).observations.single()
+                assertEquals(CheckObservation(Outcome.FAIL, failure, Stage.TLS, tlsDetail = detail), observed)
+            }
+            val responseFailure = CheckJob(pool, Probe { _, scope ->
+                scope.enter(Stage.RESPONSE)
+                throw handshake(CertificateException(noAnchor))
+            }).run(listOf(target)).observations.single()
+            assertEquals(CheckObservation(Outcome.FAIL, Failure.TLS, Stage.RESPONSE), responseFailure)
+        }
     }
     @Test fun optionalPeerPinFollowsTrustAndPrecedesTheHttpRequest() {
         val requests = AtomicInteger()
