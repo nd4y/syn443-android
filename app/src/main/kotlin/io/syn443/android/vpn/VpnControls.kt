@@ -392,7 +392,7 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
     RouteControls(status, routeHeading, command)
     if (status.opt("desiredOn") == true) {
         PhysicalLinkDetails(status.optJSONObject("physicalLink"))
-        for (detail in internetDnsFailures(status.optJSONObject("internetChecks"))) Text(detail)
+        for (detail in internetCheckFailures(status.optJSONObject("internetChecks"))) Text(detail)
     }
     if (status.optBoolean("testHealth")) Text("ТЕСТОВЫЙ СТЕНД: синтетический HTTP, проверка TLS не выполняется")
     val reason = status.optString("reason")

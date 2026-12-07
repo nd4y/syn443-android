@@ -94,13 +94,13 @@ class HealthChecksTest {
                 snapshot.record(batch,1,2,3)
                 val view = snapshot.read(1,2,3,true)
                 assertEquals(expected.name,view.getJSONObject("lastBatch").getJSONArray("checks").getJSONObject(0).getString("dnsResult"))
-                assertEquals(1,io.syn443.android.vpn.internetDnsFailures(view).size)
+                assertEquals(1,io.syn443.android.vpn.internetCheckFailures(view).size)
                 assertFalse(view.toString().contains("example.org"))
-                assertTrue(io.syn443.android.vpn.internetDnsFailures(snapshot.read(1,3,3,true)).isEmpty())
-                assertTrue(io.syn443.android.vpn.internetDnsFailures(snapshot.read(1,2,4,true)).isEmpty())
+                assertTrue(io.syn443.android.vpn.internetCheckFailures(snapshot.read(1,3,3,true)).isEmpty())
+                assertTrue(io.syn443.android.vpn.internetCheckFailures(snapshot.read(1,2,4,true)).isEmpty())
             }
             clock.addAndGet(30_001)
-            assertTrue(io.syn443.android.vpn.internetDnsFailures(snapshot.read(1,2,3,true)).isEmpty())
+            assertTrue(io.syn443.android.vpn.internetCheckFailures(snapshot.read(1,2,3,true)).isEmpty())
         }
     }
     @Test fun androidDnsDeadlineCancelsQueryAndRejectsLateSuccess() {

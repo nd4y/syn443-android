@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.PolicyCheckSnapshot
+import io.syn443.android.vpn.internetCheckFailures
 import io.syn443.health.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -45,5 +46,36 @@ class PolicyCheckSnapshotTest {
         clock=31_001;assertFalse(state.read(1,2,3,true).getBoolean("current"))
         clock=999;assertFalse(state.read(1,2,3,true).getBoolean("current"));assertTrue(state.read(1,2,3,true).isNull("ageMs"))
         assertFalse(PolicyCheckSnapshot { clock }.read(1,2,3,true).getBoolean("current"))
+    }
+    @Test fun currentInternetDiagnosticsDistinguishDnsTcpTlsAndResponseFailures() {
+        var clock = 1_000L
+        val samples = listOf(
+            CheckObservation(Outcome.FAIL, Failure.DNS, Stage.RESOLVE, DnsResult.SERVFAIL),
+            CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.CONNECT),
+            CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS),
+            CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.TLS),
+            CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.REQUEST),
+            CheckObservation(Outcome.FAIL, null, Stage.RESPONSE),
+            CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.RESPONSE),
+            CheckObservation(Outcome.UNAVAILABLE, Failure.WORKER_REJECTED),
+        )
+        val state = PolicyCheckSnapshot { clock }
+        state.record(Batch(samples.map { it.outcome }, samples), 1, 2, 3)
+        val snapshot = state.read(1, 2, 3, true)
+        val rows = snapshot.getJSONObject("lastBatch").getJSONArray("checks")
+        rows.getJSONObject(0).put("url", "private-field")
+        val details = internetCheckFailures(snapshot)
+        assertEquals(listOf(
+            "DNS, проверка 1 - сбой DNS-сервера (SERVFAIL)",
+            "TCP, проверка 2 - истекло время установки соединения",
+            "TLS, проверка 3 - ошибка защищённого рукопожатия",
+            "TLS, проверка 4 - истекло время защищённого рукопожатия",
+            "HTTPS, проверка 5 - запрос не удалось отправить",
+            "HTTPS, проверка 6 - ответ не подтвердил доступность",
+            "HTTPS, проверка 7 - истекло время ожидания ответа",
+        ), details)
+        assertTrue(internetCheckFailures(state.read(1, 9, 3, true)).isEmpty())
+        clock = 31_001L
+        assertTrue(internetCheckFailures(state.read(1, 2, 3, true)).isEmpty())
     }
 }
