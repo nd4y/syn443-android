@@ -18,10 +18,14 @@ internal class TelemetryTLSWitness {
 /** Return the stock sockets unchanged. Never retain or inspect handshake event data. */
 internal class TelemetryTLSWitnessFactory(private val delegate: SSLSocketFactory,
                                          private val witness: TelemetryTLSWitness,
-                                         private val owns: (Socket?) -> Boolean) : SSLSocketFactory() {
+                                         private val owns: (Socket?) -> Boolean,
+                                         private val onOwnedSocketCreated: () -> Unit = {}) : SSLSocketFactory() {
     private fun observed(source: Socket?, result: Socket): Socket {
         if (result is SSLSocket) {
-            if (owns(source)) witness.socketCreated()
+            if (owns(source)) {
+                witness.socketCreated()
+                onOwnedSocketCreated()
+            }
             result.addHandshakeCompletedListener {
                 if (owns(source)) witness.handshakeCompleted()
             }
@@ -39,4 +43,25 @@ internal class TelemetryTLSWitnessFactory(private val delegate: SSLSocketFactory
     override fun createSocket(host: InetAddress, port: Int): Socket = observed(null, delegate.createSocket(host, port))
     override fun createSocket(host: InetAddress, port: Int, localHost: InetAddress, localPort: Int): Socket =
         observed(null, delegate.createSocket(host, port, localHost, localPort))
+}
+
+/** Pinned MockWebServer 5.5.1 HTTP/1 call sites, never accept-loop or listener threads. */
+internal class TelemetryHttpWitness {
+    enum class Phase { UNOBSERVED, WORKER_BOUND, HEADERS_PARSED, REQUEST_DISPATCHED }
+    private var worker: Thread? = null
+    private var phase = Phase.UNOBSERVED
+    private var closed = false
+    @Synchronized fun bind(thread: Thread) {
+        if (closed || worker != null) return
+        worker = thread; phase = Phase.WORKER_BOUND
+    }
+    @Synchronized fun headersParsed(thread: Thread) {
+        if (!closed && worker === thread && phase.ordinal < Phase.HEADERS_PARSED.ordinal)
+            phase = Phase.HEADERS_PARSED
+    }
+    @Synchronized fun requestDispatched(thread: Thread) {
+        if (!closed && worker === thread) phase = Phase.REQUEST_DISPATCHED
+    }
+    @Synchronized fun snapshot(): Phase = phase
+    @Synchronized fun invalidate() { closed = true; worker = null }
 }
