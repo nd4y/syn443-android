@@ -35,6 +35,160 @@ class AuthProtocolTest {
         }
     }
 
+    private fun trialWitness(
+        device: String, sourceAuthority: String = Identity.bootstrapAuthority(b), descriptorUntil: Long = now + 300_000,
+    ) =
+        LocalTrialWitnessRequest(
+            Identity.hash("trial".toByteArray()), device, Identity.hash("intent".toByteArray()), 11,
+            Identity.hash("baseline".toByteArray()), 4, InstalledBootstrapEvidence(
+                b.serviceId, 7, Identity.hash("descriptor".toByteArray()), Identity.hash("anchor".toByteArray()),
+                sourceAuthority, descriptorUntil,
+            )
+        )
+
+    private fun witnessReply(witnessId: String = Identity.hash("witness".toByteArray()), expires: Long = now + 90_000) =
+        Canonical.encode(buildJsonObject {
+            put("schemaVersion", 2)
+            put("witnessId", witnessId)
+            put("expiresAtMs", expires)
+        })
+
+    @Test fun localTrialWitnessSignsExactBodyOnOriginalSessionAndNonceRetry() {
+        val f = Fixture()
+        val current = f.current()
+        val request = trialWitness(current.session.deviceId)
+        val replacementNonce = "fixture-witness-nonce"
+        val proofIds = mutableSetOf<String>()
+        f.handler = { method, url, headers, bytes, scope, limit ->
+            scope.checkDispatch()
+            assertEquals("POST", method)
+            assertEquals(b.apiOrigin + "/v1/device/local-trial/witness", url)
+            assertEquals("DPoP " + current.session.accessToken, headers["Authorization"])
+            assertEquals("application/json", headers["Content-Type"])
+            assertEquals(1024, limit)
+            val body = requireNotNull(bytes)
+            assertArrayEquals(request.body(), body)
+            val parts = headers.getValue("DPoP").split('.')
+            val claims = Identity.objectJSON(Policy.utf8(Policy.decode64(parts[1])))
+            assertEquals(Identity.hash(body), claims.getValue("req_hash").jsonPrimitive.content)
+            assertEquals(Identity.hash(current.session.accessToken.toByteArray()), claims.getValue("ath").jsonPrimitive.content)
+            assertEquals(url, claims.getValue("htu").jsonPrimitive.content)
+            assertEquals(method, claims.getValue("htm").jsonPrimitive.content)
+            assertEquals(if (proofIds.isEmpty()) current.session.nonce else replacementNonce,
+                claims.getValue("nonce").jsonPrimitive.content)
+            assertTrue(proofIds.add(claims.getValue("jti").jsonPrimitive.content))
+            assertTrue(Signature.getInstance("SHA256withECDSAinP1363Format").run {
+                initVerify(pub)
+                update((parts[0] + "." + parts[1]).toByteArray(Charsets.US_ASCII))
+                verify(Policy.decode64(parts[2]))
+            })
+            if (proofIds.size == 1) json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to replacementNonce))
+            else json(text = witnessReply())
+        }
+        val receipt = f.client.localTrialWitness(request, current, IdentityScope()) { boot, elapsed ->
+            assertEquals(f.boot, boot)
+            assertEquals(f.elapsed, elapsed)
+        }
+        assertEquals(2, proofIds.size)
+        assertEquals(now + 90_000, receipt.expiresAtMs)
+    }
+
+    @Test fun localTrialWitnessRejectsForeignOrRetiredOwnersBeforeSendAndReadback() {
+        val f = Fixture()
+        val current = f.current()
+        val request = trialWitness(current.session.deviceId)
+        error(AuthFailure.INVALID_REPLY) {
+            f.client.localTrialWitness(trialWitness("other-enrolled-device-id"), current, IdentityScope()) { _, _ -> }
+        }
+        error(AuthFailure.INVALID_REPLY) {
+            val otherAuthority = Identity.hash("other-service".toByteArray())
+            f.client.localTrialWitness(trialWitness(current.session.deviceId, otherAuthority), current, IdentityScope()) { _, _ -> }
+        }
+        error(AuthFailure.SESSION_EXPIRED) {
+            val expired = current.copy(session = current.session.copy(accessUntilMs = now))
+            f.client.localTrialWitness(request, expired, IdentityScope()) { _, _ -> }
+        }
+        assertTrue(f.requests.isEmpty())
+        for (nonce in listOf(false, true)) {
+            var currentOwner = true
+            f.handler = { _, _, _, _, _, _ ->
+                currentOwner = false
+                if (nonce) json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "retry"))
+                else json(text = witnessReply())
+            }
+            val before = f.requests.size
+            error(AuthFailure.CANCELLED) {
+                f.client.localTrialWitness(request, current, IdentityScope()) { _, _ ->
+                    if (!currentOwner) throw AuthException(AuthFailure.CANCELLED)
+                }
+            }
+            assertEquals(before + 1, f.requests.size)
+        }
+    }
+
+    @Test fun localTrialWitnessRejectsLegacyMalformedAndExpiredReceiptsWithoutRetry() {
+        val f = Fixture()
+        val current = f.current()
+        val request = trialWitness(current.session.deviceId)
+        val good = witnessReply()
+        val invalid = listOf(
+            good.replace("\"schemaVersion\":2", "\"schemaVersion\":1"),
+            good.replace("\"schemaVersion\":2", "\"schemaVersion\":\"2\""),
+            good.replaceFirst("{", "{\"unknown\":0,"),
+            good.replaceFirst("{", "{\"schemaVersion\":2,"),
+            witnessReply(witnessId = "malformed"),
+            witnessReply(expires = now),
+            witnessReply(expires = now + 181_001),
+            good + " ".repeat(1024),
+        )
+        for (text in invalid) {
+            f.handler = { _, _, _, _, _, _ -> json(text = text) }
+            error(AuthFailure.INVALID_REPLY) { f.client.localTrialWitness(request, current, IdentityScope()) { _, _ -> } }
+        }
+        f.handler = { _, _, _, _, _, _ -> json(404) }
+        error(AuthFailure.UNAVAILABLE) { f.client.localTrialWitness(request, current, IdentityScope()) { _, _ -> } }
+        f.handler = { _, _, _, _, _, _ -> json(text = witnessReply()) }
+        val shortLease = current.copy(session = current.session.copy(accessUntilMs = now + 60_000))
+        error(AuthFailure.INVALID_REPLY) { f.client.localTrialWitness(request, shortLease, IdentityScope()) { _, _ -> } }
+        assertEquals(invalid.size + 2, f.requests.size)
+    }
+
+    @Test fun localTrialWitnessReceiptStopsAtExactDescriptorDeadline() {
+        val f = Fixture()
+        val current = f.current()
+        val deadline = now + 90_000
+        val request = trialWitness(current.session.deviceId, descriptorUntil = deadline)
+        f.handler = { _, _, _, _, _, _ -> json(text = witnessReply(expires = deadline)) }
+        val receipt = f.client.localTrialWitness(request, current, IdentityScope()) { _, _ -> }
+        assertEquals(deadline, receipt.expiresAtMs)
+        f.handler = { _, _, _, _, _, _ -> json(text = witnessReply(expires = deadline + 1)) }
+        error(AuthFailure.INVALID_REPLY) { f.client.localTrialWitness(request, current, IdentityScope()) { _, _ -> } }
+        assertEquals(2, f.requests.size)
+    }
+
+    @Test fun localTrialWitnessDropsReceiptThatExpiresDuringFinalOwnershipCheck() {
+        val f = Fixture()
+        val current = f.current()
+        val request = trialWitness(current.session.deviceId)
+        val deadline = current.time.window(f.boot, f.elapsed + 10_000).upperMs
+        var answered = false
+        var readbackChecks = 0
+        f.handler = { _, _, _, _, _, _ ->
+            answered = true
+            json(text = witnessReply(expires = deadline))
+        }
+        error(AuthFailure.INVALID_REPLY) {
+            f.client.localTrialWitness(request, current, IdentityScope()) { _, _ ->
+                if (answered && ++readbackChecks == 2) {
+                    f.elapsed += 10_000
+                    assertEquals(deadline, current.time.window(f.boot, f.elapsed).upperMs)
+                }
+            }
+        }
+        assertEquals(2, readbackChecks)
+        assertEquals(1, f.requests.size)
+    }
+
     @Test fun onlyTerminalEnrollmentRefreshRepliesProveHttpRefusal() {
         val operation = IdentityOperation.refresh()
         val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))

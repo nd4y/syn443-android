@@ -809,6 +809,25 @@ ADMIN_BOOTSTRAP_REQUIRED = {
 if mode in ADMIN_BOOTSTRAP_REQUIRED:
     assert set(ADMIN_BOOTSTRAP_REQUIRED[mode]) <= set(identities), "Missing signed administrative metadata trust outcomes"
 
+LOCAL_TRIAL_WITNESS_REQUIRED = {
+    "identity": [
+        ("io.syn443.identity.LocalTrialWitnessTest", "sharedV2VectorUsesExactCanonicalBodyAndClosedReceipt"),
+        ("io.syn443.identity.BootstrapTrustTest", "installedWitnessUsesExactSignedFloorAndFullCurrentAnchor"),
+        ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessSignsExactBodyOnOriginalSessionAndNonceRetry"),
+        ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessRejectsForeignOrRetiredOwnersBeforeSendAndReadback"),
+        ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessRejectsLegacyMalformedAndExpiredReceiptsWithoutRetry"),
+        ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessReceiptStopsAtExactDescriptorDeadline"),
+        ("io.syn443.identity.AuthProtocolTest", "localTrialWitnessDropsReceiptThatExpiresDuringFinalOwnershipCheck"),
+    ],
+    "emulator": [
+        ("io.syn443.android.BootstrapTrustStoreTest", "installedWitnessReadsCommittedProfileOrExactRetainedDescriptor"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "ordinaryInvitationRetainsSignedWitnessAcrossReopenWithoutAdminMetadata"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "failedOrdinaryDescriptorWriteRetainsEnrollmentAndRejectsStaleWitnessUntilReaccepted"),
+    ],
+}
+if mode in LOCAL_TRIAL_WITNESS_REQUIRED:
+    assert set(LOCAL_TRIAL_WITNESS_REQUIRED[mode]) <= set(identities), "Missing installed bootstrap witness outcomes"
+
 # The native administrative core has its own identity/key/session and no app UI exposure.
 ADMIN_AUTH_REQUIRED = {
     ("io.syn443.identity.AdminIdentityTest", name) for name in {

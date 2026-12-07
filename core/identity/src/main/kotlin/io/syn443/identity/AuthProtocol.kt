@@ -309,13 +309,14 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
-        foregroundSupportDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null,
+        ownedDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null,
         acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null,
         deferCapabilityRead: Boolean = false):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
-        check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
-            (foregroundSupportDispatch != null))
+        val witness = path == LocalTrialWitnessRequest.PATH
+        check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path) || witness) ==
+            (ownedDispatch != null))
         if (acceptCellularPolicyRefusal) check(path == "/v1/device/policy" && body == null &&
             !acceptDiagnosticWindow && cellularPolicyDispatch == null)
         if (recoveryDispatch != null) check(path in setOf("/v1/device/policy", "/v1/device/capabilities") && body == null)
@@ -328,6 +329,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 else if(path==DiagnosticCounterDelivery.PATH)DiagnosticCounterDelivery.MAX_BYTES
                 else if(SupportStatusDelivery.path(path))SupportStatusDelivery.MAX_DOCUMENT_BYTES
                 else if(SupportReconnectDelivery.path(path))SupportReconnectDelivery.MAX_DOCUMENT_BYTES
+                else if(witness)LocalTrialWitnessRequest.MAX_BYTES
                 else if(path=="/v1/chat/uploads/part")360_448 else if(path.startsWith("/v1/chat/"))32_768 else 8192
             val currentBoot = boot()
             val start = elapsed()
@@ -347,7 +349,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                         throw AuthException(AuthFailure.SESSION_EXPIRED)
                     beforeDispatch?.invoke(dispatchBoot, now)
                 }
-            } ?: foregroundSupportDispatch
+            } ?: ownedDispatch
             val dispatch: (() -> Unit)? = if(cellularPolicyDispatch==null && recoveryDispatch==null)checkDispatch else {
                 {
                     checkDispatch?.invoke()
@@ -355,6 +357,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                     cellularPolicyDispatch?.invoke()
                 }
             }
+            if (witness) checkNotNull(ownedDispatch).invoke()
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
@@ -401,6 +404,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             }
             if(path==RuntimeObservation.PATH && reply.status==404)throw RuntimeObservationUnavailable()
             if(path=="/v1/chat/self" && reply.status==404)throw AuthException(AuthFailure.UNAVAILABLE)
+            if(witness && reply.status==404)throw AuthException(AuthFailure.UNAVAILABLE)
             val refreshRefusal=enrollmentRefreshUntilMs!=null && (reply.status==403 ||
                 reply.status==401 && authorizationCode!=null && authorizationCode!="use_dpop_nonce")
             status(reply,if(path.endsWith("/revoke") || path=="/v1/device/policy/status" || path==RuntimeObservation.PATH || sourceLimit!=null ||
@@ -727,6 +731,40 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(result.reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
         Policy.utf8(result.reply.body).also {Canonical.parse(it)}
     }
+    /** Explicit ordinary-device operation. The owner fences session, trust and baseline at every I/O boundary. */
+    fun localTrialWitness(
+        request: LocalTrialWitnessRequest, current: SessionReply, scope: IdentityScope,
+        dispatchFence: (Int, Long) -> Unit,
+    ): LocalTrialWitnessReceipt = checked {
+        val installed = request.installedBootstrap
+        require(request.targetDevice == current.session.deviceId && installed.serviceAuthority == authority)
+        fun guard() = checked {
+            bound(current)
+            val currentBoot = boot()
+            val now = elapsed()
+            val time = current.time.window(currentBoot, now)
+            if (time.upperMs >= current.session.accessUntilMs) throw AuthException(AuthFailure.SESSION_EXPIRED)
+            require(time.upperMs < installed.descriptorExpiresAtMs)
+            dispatchFence(currentBoot, now)
+        }
+        guard()
+        val body = request.body()
+        val delivered = try {
+            apiBytes(LocalTrialWitnessRequest.PATH, body, current.session.accessToken, current.session.nonce,
+                current.time, scope, LocalTrialWitnessRequest.MAX_BYTES, ownedDispatch = ::guard)
+        } finally {
+            body.fill(0)
+        }
+        guard()
+        require(delivered.reply.body.size in 1..LocalTrialWitnessRequest.MAX_BYTES)
+        val upper = delivered.time.window(boot(), elapsed()).upperMs
+        require(upper < installed.descriptorExpiresAtMs)
+        val notAfter = minOf(current.session.accessUntilMs, installed.descriptorExpiresAtMs)
+        val receipt = LocalTrialWitnessReceipt.verify(json(delivered.reply), upper, notAfter)
+        guard()
+        require(delivered.time.window(boot(), elapsed()).upperMs < receipt.expiresAtMs)
+        receipt
+    }
     /** Explicit foreground one-shot only. The caller fence is checked at both real HTTP writes. */
     fun supportStatusOffer(current:SessionReply,scope:IdentityScope,dispatchFence:(Int,Long)->Unit):SupportStatusOffer?=checked {
         fun guard() = checked {
@@ -739,7 +777,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val body="{}".toByteArray(Charsets.US_ASCII)
         val response=try {
             apiBytes(SupportStatusDelivery.OFFER_PATH,body,current.session.accessToken,current.session.nonce,current.time,
-                scope,SupportStatusDelivery.MAX_OFFER_BYTES,foregroundSupportDispatch=::guard)
+                scope,SupportStatusDelivery.MAX_OFFER_BYTES,ownedDispatch=::guard)
         } finally {body.fill(0)}
         guard()
         require(response.reply.body.size<=SupportStatusDelivery.MAX_OFFER_BYTES)
@@ -771,7 +809,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val body=result.body()
         val response=try {
             apiBytes(SupportStatusDelivery.RESULT_PATH,body,current.session.accessToken,current.session.nonce,result.offer.time,
-                scope,SupportStatusDelivery.MAX_DOCUMENT_BYTES,foregroundSupportDispatch=::dispatch)
+                scope,SupportStatusDelivery.MAX_DOCUMENT_BYTES,ownedDispatch=::dispatch)
         } finally {body.fill(0)}
         guard()
         require(response.reply.body.size<=SupportStatusDelivery.MAX_DOCUMENT_BYTES)
@@ -798,7 +836,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val body = "{}".toByteArray(Charsets.US_ASCII)
         val delivered = try {
             apiBytes(SupportReconnectDelivery.OFFER_PATH, body, current.session.accessToken, current.session.nonce,
-                current.time, scope, SupportReconnectDelivery.MAX_OFFER_BYTES, foregroundSupportDispatch = { guard() })
+                current.time, scope, SupportReconnectDelivery.MAX_OFFER_BYTES, ownedDispatch = { guard() })
         } finally {
             body.fill(0)
         }
@@ -839,7 +877,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val delivered = try {
             apiBytes(SupportReconnectDelivery.RESULT_PATH, body, current.session.accessToken, current.session.nonce,
                 offer.time, scope, SupportReconnectDelivery.MAX_DOCUMENT_BYTES,
-                foregroundSupportDispatch = { guard(offer.time) })
+                ownedDispatch = { guard(offer.time) })
         } finally {
             body.fill(0)
         }
