@@ -15,10 +15,11 @@
         "docs/m1-vpn.md",
         "docs/managed-policy.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/implementation-status.md#physical-wi-fi-and-lte-handover-on-version-161",
         "docs/non-lte-acceptance-20261116.md"
       ],
-      "implementationScope": "The dated v82 checkpoint records exact source CI, Direct-policy USB/Wi-Fi preservation, two real six-second Wi-Fi cycles and owned native-process/TUN/HTTPS recovery. Coordinator cases on the phone remain virtual; the cleanup exception and later restored-runtime evidence are recorded separately.",
-      "remainingScope": "Physical activated managed chains, full protocol/mode/fault matrix, shared global admission/energy, LTE, natural Doze, unplugged battery and endurance remain open. This Direct-policy checkpoint does not close the vertical gate."
+      "implementationScope": "The dated v82 checkpoint covers Direct-policy USB/Wi-Fi and owned native-process/TUN/HTTPS recovery. Version 161 adds physical transitions and controlled native faults on LTE. A newer signed policy preserved the engine configuration and mandatory HTTPS check, and the separate 50-cycle series completed with independent HTTP 204 on 50/50 LTE and 50/50 Wi-Fi transitions on one installation.",
+      "remainingScope": "The 50-cycle series met the LTE p95 objective at 10.704 seconds and missed the Wi-Fi objective at 16.891 seconds. A separate six-cycle check observed two Wi-Fi returns with HTTPS available before Online. Restricted-cellular detection, device diversity, activated managed chains, the full protocol/mode/fault matrix, shared resource admission, natural Doze, unplugged energy and endurance remain open."
     },
     {
       "id": "ARC-03",
@@ -1145,13 +1146,14 @@
       "evidence": [
         "docs/m1-vpn.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/implementation-status.md#physical-wi-fi-and-lte-handover-on-version-161",
         "docs/non-lte-acceptance-20261115.md",
         "docs/chat-acceptance-20261115.md",
         "docs/durable-adaptive-budget.md"
       ],
       "text": "До реализации поставляются версия transition table и нормативный recovery-policy contract: типы transient/permanent/user-action ошибок, параметры bounded backoff/jitter, floor при network flapping, окно устойчивого успеха, общие rolling budgets, retry eligibility и минимальная recovery scope. Монотонные времена действуют внутри boot; после reboot/clock jump/повреждённого checkpoint применяется ограниченная консервативная реконструкция, не мгновенный массовый retry и не бесконечное откладывание. Неограниченный polling, постоянный wakelock и обход Doze не являются реализацией одной кнопки. Все команды/таймеры/эффекты fenced по intentGeneration и контексту ARC-03; перед эффектом актуальность проверяется вновь. Детерминированные simulator/model/trace fixtures с управляемыми clock/jitter/fault injection и воспроизводимые Android-тесты входят в GitHub Actions при реализации; AC82-AC90 обязательны в M1, реальные Wi-Fi/LTE/restricted LTE, Doze и поведение ОС отдельно подтверждаются на Pixel. Новая декларативная policy не может отключить локальные hard limits/Stop или добавить удалённый исполняемый код.",
-      "implementationScope": "Existing durable intent/backoff and the dated USB/Wi-Fi recovery checkpoints remain accepted only for their recorded scope. The new adaptive source uses closed boot/relative-age checkpoints, conservative reconstruction, durable reservation/clock seals, one storage actor and context/lease/host handoff fences.",
-      "remainingScope": "Full normative transition/reference-policy conformance, common scheduling, activated managed chains, LTE/restricted LTE, natural Doze, unplugged energy and endurance acceptance remain open."
+      "implementationScope": "The dated physical checkpoints cover Wi-Fi recovery, LTE transitions and native faults. The 50-cycle series is complete for the measured installation and signed policy, with independent HTTP 204 on all transitions. The adaptive source uses closed boot/relative-age checkpoints, conservative reconstruction, durable reservation/clock seals, one storage actor and context/lease/host handoff fences.",
+      "remainingScope": "Wi-Fi recovery p95 exceeded 15 seconds, and two Wi-Fi returns in a separate six-cycle check showed Online lagging independently verified HTTPS by 7.000 and 10.891 seconds. Restricted-cellular mode detection, normative transition/reference-policy conformance, common scheduling, activated managed chains, natural Doze, unplugged energy and endurance remain open."
     },
     {
       "id": "ALG-01",

@@ -437,3 +437,48 @@ They cover the stable slower reserve, a single half-open trial, retained
 cooldown and resuming a 500-path search. The acceptance register records the
 remaining scope for each case.
 [Protected routing checks](https://github.com/nd4y/syn443-android/actions/runs/45070035378).
+
+## Physical Wi-Fi and LTE handover on version 161
+
+On 7 December 2026, a test phone with an existing enrollment ran the Android
+package from source `85d258cd` and a device-scoped signed VLESS policy. Each
+successful handover required independent HTTPS through the current app-owned
+tunnel after the physical transport changed. The initial ten cycles passed in
+both directions. Recovery p95 was 19.094 seconds on entry to LTE and 12.985
+seconds on return to Wi-Fi. The LTE result exceeded the 15-second handover
+objective.
+
+In a separate 29-cycle series, LTE passed 28 times and Wi-Fi passed 29 times.
+The remaining LTE case reached the deadline without a successful HTTPS check.
+The same installation restored HTTPS on LTE 9.485 seconds after termination
+of the owned native process. A separate injected native hang recovered in
+42.094 seconds. The tests restored the original network settings and verified
+the existing device binding.
+
+### Later 50-cycle series
+
+A newly activated signed policy preserved the exact engine configuration and
+mandatory HTTPS check. Independent HTTPS through the current app-owned tunnel
+returned HTTP 204 on all 50 LTE transitions and all 50 returns to the saved
+Wi-Fi network.
+
+| Direction | Successful transitions | Recovery p95 | Transitions over 15 seconds |
+| --- | ---: | ---: | ---: |
+| Wi-Fi to LTE | 50/50 | 10.704 s | 1 |
+| LTE to Wi-Fi | 50/50 | 16.891 s | 10 |
+
+The nearest-rank p95 met the 15-second objective on LTE and exceeded it on
+Wi-Fi. These measurements complete the 50-cycle series for this installation
+and signed policy.
+
+### Separate six-cycle check of traffic and Online state
+
+The independent HTTPS request used the same target as the mandatory check. On
+two Wi-Fi returns, independent HTTPS returned HTTP 204 before the app reported
+Online. The observed gaps were 7.000 and 10.891 seconds. These measurements
+compare traffic and app state and are outside the 50-cycle timing series.
+
+ARC-02 and REC-06 remain partial. The Wi-Fi recovery p95 and the delayed Online
+state remain open, along with restricted-cellular mode detection, device
+diversity, natural Doze, unplugged energy and endurance.
+[Exact Android source build](https://github.com/nd4y/syn443-android/actions/runs/47774236873)
