@@ -1162,6 +1162,189 @@ class LoginControllerTest {
         }
     }
 
+    private fun Fixture.beginOfflineBrowser(advance: AtomicLong, expectSidecar: Boolean = true,
+        beforeBrowser: (File) -> Unit = {}): Pair<LoginIntent, Long> {
+        server.policyReady = true
+        server.shortAccess = true
+        controller.callback(begin()); idle()
+        val ticket = controller.assignmentTicket()
+        assertTrue(controller.beginAssignment(ticket, listOf(false))); idle()
+        assertTrue(controller.finishAssignment(ticket, listOf(true), true)); idle()
+        val committed = journal.snapshot()
+        val deadline = controller.assignedRuntime.read(committed).permit!!.deadlineElapsed
+        server.refuseRefreshTransport = true
+        controller.retry(committed.generation); idle()
+        val interrupted = journal.snapshot()
+        assertEquals(LoginPhase.REFRESHING, interrupted.phase)
+        advance.set(181_000)
+        server.clockAdvanceMs = advance.get()
+        restart()
+        assertTrue(controller.allowsConnect())
+        beforeBrowser(File(context.noBackupFilesDir,"login/$namespace/offline-reauth.bin"))
+        repeatLogin()
+        val browser = journal.snapshot()
+        assertEquals(LoginPhase.BROWSER, browser.phase)
+        assertFalse(controller.allowsConnect())
+        val sidecar = runCatching { journal.readOfflineReauth(browser) }.getOrNull()
+        assertEquals(expectSidecar,sidecar!=null)
+        return browser to deadline
+    }
+
+    @Test fun expiredBrowserRestoresOfflinePolicyAcrossBothJournalWriteBoundaries() {
+        val advance = AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->
+            val (browser, originalDeadline) = f.beginOfflineBrowser(advance)
+            val fixtureKey = DeviceKey.open(browser.keyAlias).publicKey.encoded
+            val expectedCallback = f.repeatCallback()
+            val paths = f.server.paths.toList()
+            val initialWire = f.journal.readProtected(browser)
+            val challenge = checkNotNull(LoginPayload.decode(initialWire,browser).pending)
+            val continuation = checkNotNull(f.journal.readOfflineReauth(browser))
+            val token = f.server.sessions.getValue(browser.thumbprint).accessToken
+            assertFalse(continuation.encode().contains(token))
+            assertFalse(continuation.encode().contains(challenge.verifier))
+            f.restart()
+            assertEquals(browser, f.journal.snapshot())
+            var explicitStarts = 0
+            assertThrows(IllegalStateException::class.java) {
+                f.controller.connectOrDefer(1, { false }) { explicitStarts++ }
+            }
+
+            advance.addAndGet(301_000)
+            val next = LoginRecovery.needsReauthentication(browser,browser.generation)
+            val eligible = continuation.afterBrowserExpiry(browser,challenge,next,challenge.bootCount,
+                SystemClock.elapsedRealtime()+advance.get())
+            // A process death can leave the new sidecar written before the login intent commits.
+            f.journal.stageOfflineReauth(browser,next,eligible)
+            f.restart()
+            assertEquals(next, f.journal.snapshot())
+            assertEquals("NEEDS_REAUTH", f.controller.status().getString("phase"))
+            assertTrue(f.controller.allowsConnect())
+            assertArrayEquals(fixtureKey,DeviceKey.open(next.keyAlias).publicKey.encoded)
+            assertEquals(browser.deviceId,next.deviceId)
+            assertEquals(browser.policyHash,next.policyHash)
+            val restored = checkNotNull(f.controller.assignedRuntime.read(next).permit)
+            assertTrue(restored.offlineOnly)
+            assertTrue(restored.deadlineElapsed <= originalDeadline)
+            assertNull(LoginPayload.decode(f.journal.readProtected(next),next).session)
+            assertEquals(0,explicitStarts)
+            assertNull(f.controller.connectOrDefer(1, { false }) { explicitStarts++ })
+            assertEquals(1,explicitStarts)
+            assertFalse(f.controller.refreshAssignment(true))
+            assertFalse(f.controller.pollProvisioning(next.generation))
+            assertThrows(IllegalArgumentException::class.java) { f.controller.callback(expectedCallback) }
+            f.restart()
+            assertEquals(next,f.journal.snapshot())
+            assertTrue(f.controller.allowsConnect())
+            assertEquals(paths,f.server.paths)
+            val elapsedBeforeExpiry = restored.deadlineElapsed - (SystemClock.elapsedRealtime()+advance.get())
+            advance.addAndGet(elapsedBeforeExpiry+1_000)
+            assertFalse(f.controller.allowsConnect())
+        }
+    }
+
+    @Test fun corruptedOfflineBrowserRecordCannotRestorePolicyOnRestart() {
+        val advance = AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->
+            val (browser) = f.beginOfflineBrowser(advance)
+            val paths = f.server.paths.toList()
+            val record = File(context.noBackupFilesDir,"login/${f.namespace}/offline-reauth.bin")
+            val wire = record.readBytes()
+            assertTrue(wire.size > 30)
+            wire[wire.lastIndex] = (wire.last().toInt() xor 1).toByte()
+            record.writeBytes(wire)
+            assertThrows(LoginStorageException::class.java) { f.journal.readOfflineReauth(browser) }
+            advance.addAndGet(301_000)
+            f.restart()
+            val after = f.journal.snapshot()
+            assertEquals(LoginPhase.NEEDS_REAUTH,after.phase)
+            assertEquals(browser.deviceId,after.deviceId)
+            assertEquals(browser.thumbprint,after.thumbprint)
+            assertFalse(f.controller.allowsConnect())
+            assertFalse(record.exists())
+            assertEquals(paths,f.server.paths)
+        }
+    }
+
+    @Test fun unwritableOfflineRecordLeavesNormalBrowserAndReauthenticationAvailable() {
+        fun blockStage(record: File) {
+            val staging = File(record.path+".new")
+            assertTrue(staging.mkdir())
+            File(staging,"nonempty").writeText("synthetic")
+        }
+        val beforeStart = AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeStart.get()}) { f ->
+            val (browser) = f.beginOfflineBrowser(beforeStart,expectSidecar=false,beforeBrowser=::blockStage)
+            assertEquals(LoginPhase.BROWSER,browser.phase)
+            assertTrue(f.controller.status().getBoolean("browserReady"))
+            assertFalse(f.controller.allowsConnect())
+        }
+
+        val beforeExpiry = AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+beforeExpiry.get()}) { f ->
+            val (browser) = f.beginOfflineBrowser(beforeExpiry)
+            val paths = f.server.paths.toList()
+            blockStage(File(context.noBackupFilesDir,"login/${f.namespace}/offline-reauth.bin"))
+            beforeExpiry.addAndGet(301_000)
+            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation,browser.revision)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginPhase.NEEDS_REAUTH,after.phase)
+            assertEquals(browser.deviceId,after.deviceId)
+            assertEquals(browser.thumbprint,after.thumbprint)
+            assertNotEquals(browser.protectedHash,after.protectedHash)
+            assertFalse(f.controller.allowsConnect())
+            assertEquals(paths,f.server.paths)
+        }
+    }
+
+    @Test fun restoredHistoricalOfflineRecordCannotAuthorizeANewerBrowserAttempt() {
+        val advance = AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->
+            val (browser) = f.beginOfflineBrowser(advance)
+            val paths = f.server.paths.toList()
+            val record = File(context.noBackupFilesDir,"login/${f.namespace}/offline-reauth.bin")
+            advance.addAndGet(301_000)
+            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation,browser.revision)); f.idle()
+            assertTrue(f.controller.allowsConnect())
+            val historicalWire = record.readBytes()
+
+            f.repeatLogin()
+            val newer = f.journal.snapshot()
+            assertEquals(LoginPhase.BROWSER,newer.phase)
+            assertTrue(newer.reauthRevision > browser.reauthRevision)
+            assertNotNull(f.journal.readOfflineReauth(newer))
+            record.writeBytes(historicalWire)
+            assertThrows(LoginStorageException::class.java) { f.journal.readOfflineReauth(newer) }
+            advance.addAndGet(301_000)
+            f.restart()
+            val after = f.journal.snapshot()
+            assertEquals(LoginPhase.NEEDS_REAUTH,after.phase)
+            assertEquals(browser.deviceId,after.deviceId)
+            assertFalse(f.controller.allowsConnect())
+            assertEquals(paths,f.server.paths)
+        }
+    }
+
+    @Test fun consumedBrowserRefusalCannotRestoreOfflinePolicyAfterDeadline() {
+        val advance = AtomicLong()
+        fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->
+            val (browser) = f.beginOfflineBrowser(advance)
+            val paths = f.server.paths.toList()
+            val state = checkNotNull(f.server.authorization.toUri().getQueryParameter("state"))
+            val refusal = Identity.callback+"?"+Identity.form(mapOf("state" to state,"iss" to f.server.bootstrap.issuer,
+                "error" to "access_denied"))
+            f.controller.callback(refusal); f.idle()
+            val denied = f.journal.snapshot()
+            assertEquals(LoginPhase.NEEDS_REAUTH,denied.phase)
+            assertEquals(browser.deviceId,denied.deviceId)
+            assertNull(f.journal.readOfflineReauth(denied))
+            advance.addAndGet(301_000)
+            f.restart()
+            assertFalse(f.controller.allowsConnect())
+            assertEquals(paths,f.server.paths)
+        }
+    }
+
     @Test fun interruptedRefreshServerDenialCannotRestoreALiveSignedLeaseAfterRestart() {
         for (statusCode in listOf(401,403)) {
             val advance=AtomicLong()

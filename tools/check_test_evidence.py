@@ -685,6 +685,23 @@ CELLULAR_DETECTION_REQUIRED = {
 if mode in CELLULAR_DETECTION_REQUIRED:
     assert set(CELLULAR_DETECTION_REQUIRED[mode]) <= set(identities), "Missing exact cellular detector outcomes"
 
+OFFLINE_REAUTH_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AssignmentsTest', 'expiredSameKeyBrowserRestoresOnlyTheOriginalCommittedOfflineLease'),
+        ('io.syn443.identity.AssignmentsTest', 'offlineReauthenticationRejectsEarlyForeignAndConsumedBrowserAttempts'),
+        ('io.syn443.identity.AssignmentsTest', 'offlineReauthenticationRejectsNewFloorsForeignKeyAndChangedJournal'),
+    ],
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'expiredBrowserRestoresOfflinePolicyAcrossBothJournalWriteBoundaries'),
+        ('io.syn443.android.LoginControllerTest', 'corruptedOfflineBrowserRecordCannotRestorePolicyOnRestart'),
+        ('io.syn443.android.LoginControllerTest', 'unwritableOfflineRecordLeavesNormalBrowserAndReauthenticationAvailable'),
+        ('io.syn443.android.LoginControllerTest', 'restoredHistoricalOfflineRecordCannotAuthorizeANewerBrowserAttempt'),
+        ('io.syn443.android.LoginControllerTest', 'consumedBrowserRefusalCannotRestoreOfflinePolicyAfterDeadline'),
+    ],
+}
+if mode in OFFLINE_REAUTH_REQUIRED:
+    assert set(OFFLINE_REAUTH_REQUIRED[mode]) <= set(identities), "Missing exact offline reauthentication outcomes"
+
 ADAPTIVE_REQUIRED = {'emulator': [('io.syn443.android.AdaptiveEngineConfigTest', 'managedCatalogueValidatesEveryProtocolAndRetainsNativeExtractionMetadata'), ('io.syn443.android.AdaptiveEngineConfigTest', 'managedMappingsChecksAndEnvelopeTypesFailClosed'), ('io.syn443.android.AdaptiveEngineConfigTest', 'unsafeNormalizedCredentialsTlsSshAndTransportsCannotEnterAdaptiveCatalogue'), ('io.syn443.android.AdaptiveEngineConfigTest', 'ordinaryDependenciesAndNetBirdKeepOwnedBoundedPaths'), ('io.syn443.android.AdaptiveEngineConfigTest', 'fiveHundredProfilesAndUtf8BoundsRemainExplicit'), ('io.syn443.android.AdaptiveEngineConfigTest', 'renderCopiesAndLegacyBehaviorRemainUnchanged'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'contextEpochAndNewEngineFenceRejectStaleReports'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'protectedWireBoundsPreserveOriginalSyntaxAndEscapedRootKeys'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'nativeBusyAndLostAcknowledgementsNeverReleaseAnUnknownOwner'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'freshBoundReceiptCommitsOnceAndRejectsWrongPaths'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'roundRobinAndMinuteBudgetRemainSharedAcrossGroups'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'hourBudgetSurvivesContextRebindAndForce'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'healthyMeteredModesConfirmCurrentWithoutExploration'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'latencySwitchRequiresThreeFreshSignificantComparableSamples'), ('io.syn443.android.ManagedAdaptiveRoutesTest', 'failedReserveCannotOverwriteHealthyRouteOrLeakEndpoints')], 'policy': [('io.syn443.policy.AdaptivePolicyTest', 'signedAdaptiveConfigurationRequiresExactKeyBoundCapabilityAndAlgorithm'), ('io.syn443.policy.AdaptivePolicyTest', 'adaptiveFieldPresenceNullAndLegacyFailoverCannotDowngradeAuthority'), ('io.syn443.policy.AdaptivePolicyTest', 'countryPredicatesKeepIndependentCapabilitiesOnAdaptivePolicies')], 'jvm': [('io.syn443.decision.AdaptiveRuntimeTest', 'closedWireOwnsCanonicalProfilesMappingsAndHash'), ('io.syn443.decision.AdaptiveRuntimeTest', 'strictShapeAndCanonicalBase64CannotBeCoerced'), ('io.syn443.decision.AdaptiveRuntimeTest', 'catalogueAndGroupGuardsRejectUnsafeOrUnboundInputs'), ('io.syn443.decision.AdaptiveRuntimeTest', 'goCanonicalStringsAndNumberLexemesArePreserved'), ('io.syn443.decision.AdaptiveRuntimeTest', 'fiveHundredProfilesFitWithoutTruncation'), ('io.syn443.decision.AdaptiveRuntimeTest', 'wholeWireAndPerProfileByteBoundariesRemainExact'), ('io.syn443.decision.AdaptiveRuntimeTest', 'dedicatedParserBoundsDepthArraysObjectsAndSharedTokens'), ('io.syn443.decision.AdaptiveRuntimeTest', 'publicGraphKeepsSeparateGroupMappingsAndNoObservedExitAuthority')]}
 if mode in ADAPTIVE_REQUIRED:
     if mode == 'policy':
