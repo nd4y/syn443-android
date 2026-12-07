@@ -37,11 +37,14 @@ class PolicyChecks(synthetic: Boolean = false) {
             batch: Batch, failure: Failure?, stage: Stage?, transport: PhysicalTransport, networkValidated: Boolean,
         ): Boolean {
             if (!batch.complete) return false
-            if (transport != PhysicalTransport.WIFI)
-                return isHandoverRecoveryTimeout(failure, stage, transport, networkValidated)
-            if (!networkValidated) return false
             val failed = batch.observations.filter { it.outcome == Outcome.FAIL }
-            // A later DNS/transport error cannot hide another failed mandatory check.
+            when (transport) {
+                PhysicalTransport.WIFI -> if (!networkValidated) return false
+                PhysicalTransport.CELLULAR -> if (failed.none { it.transientTlsTransport })
+                    return isHandoverRecoveryTimeout(failure, stage, transport, networkValidated)
+                else -> return false
+            }
+            // A typed transient failure cannot hide another failed mandatory check.
             return failed.isNotEmpty() && failed.all {
                 it.transientTlsTransport || isHandoverRecoveryTimeout(it.failure, it.stage, transport, networkValidated)
             }
