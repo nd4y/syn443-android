@@ -33,7 +33,9 @@ Existing or recreated pending operations, arbitrary injected exchanges, HTTP
 denials, expired grants and other failures keep their conservative behavior.
 A crash before the abort commit keeps the old uncertain record. Reanchor
 discovery failures also keep that record; this slice does not claim recovery
-without a current trusted grant clock. Controlled JVM TLS races and protocol
+without a current trusted grant clock. Discovery still precedes the refresh
+try/abort path: a failed reanchor cannot use an old-boot window to prove that
+the absolute grant remains valid. Controlled JVM TLS races and protocol
 tests cover the write boundary; the Android synthetic fixture is deliberately
 an unknown transport and covers retained replay instead. A positive real
 controller/device path and physical radio-cycle acceptance remain separate.

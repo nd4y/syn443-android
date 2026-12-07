@@ -246,7 +246,7 @@ object LoginRecovery {
     /** Caller must own an abort-winning RAM fence for this invocation's new operation.
      * Existing/recreated uncertain refreshes never obtain that authority.
      */
-    fun abandonNewUndispatchedRefresh(previous:LoginIntent,pending:LoginIntent,generation:Long,body:String):LoginIntent {
+    internal fun abandonNewUndispatchedRefresh(previous:LoginIntent,pending:LoginIntent,generation:Long,body:String):LoginIntent {
         current(previous,generation);current(pending,generation)
         require(previous.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.POLICY_CACHED) &&
             pending.phase==LoginPhase.REFRESHING && pending.refreshReturnPhase==previous.phase &&
