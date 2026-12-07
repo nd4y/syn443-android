@@ -40,6 +40,18 @@ class LoginPayloadTest {
         invalid {LoginPayload.decode(Canonical.encode(embedded),registered)}
         assertEquals(16,LoginPayload.decode(legacy.encode(),registered).advertisedCapabilities?.size)
     }
+
+    @Test fun detectorPolicyApprovalRequiresReaderSupportAndTheExactBoundInventory() {
+        val marker=CapabilityNegotiation.CELLULAR_DETECTION
+        val declared=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities.filterNot {it==marker})
+        val approved=CapabilityNegotiation.canonical(declared+marker)
+        val compatible=LoginPayload(bootstrap,session=session,advertisedCapabilities=approved)
+        val older=compatible.copy(advertisedCapabilities=declared)
+        val ready=CellularPolicyReadApproval.forCurrentSession(registered,compatible) {true}
+        assertEquals(marker in io.syn443.policy.Policy.capabilities,ready!=null)
+        assertNull(CellularPolicyReadApproval.forCurrentSession(registered,older) {true})
+        if(ready!=null)ready.check(session)
+    }
     private val key=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
     private val bootstrap=Bootstrap("test","https://id.example.invalid/realms/test","test","https://api.example.invalid",
         mapOf("root" to Base64.getEncoder().encodeToString(key.public.encoded)))

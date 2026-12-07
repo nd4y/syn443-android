@@ -83,6 +83,34 @@ data class DiagnosticWindowReply(val window:VerifiedDiagnosticWindow,val time:Tr
     override fun toString()="DiagnosticWindowReply([redacted])"
 }
 
+/** Approval is scoped to one protected device session and rechecked at dispatch. */
+class CellularPolicyReadApproval private constructor(
+    private val session:SessionReply,
+    private val stillApproved:()->Boolean,
+) {
+    override fun toString()="CellularPolicyReadApproval([redacted])"
+
+    internal fun check(current:SessionReply) {
+        if(current!=session || !stillApproved())throw AuthException(AuthFailure.CANCELLED)
+    }
+
+    companion object {
+        fun forCurrentSession(
+            login: LoginIntent, payload: LoginPayload, stillApproved: () -> Boolean,
+        ): CellularPolicyReadApproval? {
+            if(CapabilityNegotiation.CELLULAR_DETECTION !in Policy.capabilities)return null
+            payload.requireBound(login)
+            return fromConfirmedAvailability(payload.session,payload.advertisedCapabilities,stillApproved)
+        }
+
+        internal fun fromConfirmedAvailability(
+            session: SessionReply?, approved: List<String>?, stillApproved: () -> Boolean,
+        ): CellularPolicyReadApproval? =
+            if(session!=null && CapabilityNegotiation.hasDetectorAvailability(approved))
+                CellularPolicyReadApproval(session,stillApproved) else null
+    }
+}
+
 /** Immutable request must be persisted before dispatch; retries retain the exact body and ID. */
 @Serializable data class IdentityOperation(val path:String,val body:String) {
     override fun toString()="IdentityOperation([redacted])"
@@ -213,13 +241,14 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     private class RuntimeObservationUnavailable:Exception()
     private fun api(path:String,body:String?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false,
-        acceptDiagnosticWindow:Boolean=false, enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null):Delivered =
+        acceptDiagnosticWindow:Boolean=false, enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
+        cellularPolicyDispatch:(()->Unit)?=null):Delivered =
         apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,
-            acceptDiagnosticWindow,enrollmentRefreshUntilMs,beforeDispatch)
+            acceptDiagnosticWindow,enrollmentRefreshUntilMs,beforeDispatch,cellularPolicyDispatch=cellularPolicyDispatch)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
-        foregroundSupportDispatch: (() -> Unit)? = null):Delivered {
+        foregroundSupportDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
@@ -252,6 +281,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                     beforeDispatch?.invoke(dispatchBoot, now)
                 }
             } ?: foregroundSupportDispatch
+            val dispatch = if(cellularPolicyDispatch==null)checkDispatch else {
+                {
+                    checkDispatch?.invoke()
+                    cellularPolicyDispatch()
+                }
+            }
             val proof=Identity.proof(key.publicKey,key::sign,method,url,proofSecond,token,currentNonce,body,limit)
             val headers=linkedMapOf("Authorization" to "DPoP $token","DPoP" to proof)
             if(body!=null)headers["Content-Type"]=if(sourceLimit!=null)"application/octet-stream" else "application/json"
@@ -264,7 +299,11 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 check(path=="/v1/device/policy" && body==null && !acceptMeasurementScope)
                 headers["X-SYN443-Accept-Diagnostic-Window"]="1"
             }
-            val reply=request(scope,method,url,headers,body,maxReply,checkDispatch)
+            if(cellularPolicyDispatch!=null) {
+                check(path=="/v1/device/policy" && body==null)
+                headers["X-SYN443-Accept-Cellular-Detection"]="1"
+            }
+            val reply=request(scope,method,url,headers,body,maxReply,dispatch)
             val authorizationCode=if(reply.status!=401)null else if(attempt==0)json(reply)["code"]?.text()
                 else if(enrollmentRefreshUntilMs!=null)runCatching { json(reply)["code"]?.text() }.getOrNull() else null
             if(reply.status==401 && attempt==0 && authorizationCode=="use_dpop_nonce") {
@@ -362,15 +401,19 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             refresh(IdentityOperation.refresh(),current,scope) else current
         api(op.path,op.body,live.session.accessToken,live.session.nonce,live.time,scope).time
     }
-    fun policy(current:SessionReply,scope:IdentityScope,acceptMeasurementScope:Boolean=false):PolicyReply=checked {
+    fun policy(current:SessionReply,scope:IdentityScope,acceptMeasurementScope:Boolean=false,
+        cellularApproval:CellularPolicyReadApproval?=null):PolicyReply=checked {
         bound(current)
         require(current.time.window(boot(),elapsed()).upperMs<current.session.accessUntilMs)
         val result=api("/v1/device/policy",null,current.session.accessToken,current.session.nonce,current.time,scope,
-            acceptMeasurementScope=acceptMeasurementScope)
+            acceptMeasurementScope=acceptMeasurementScope,
+            cellularPolicyDispatch=cellularApproval?.let {approval->{approval.check(current)}})
         require(result.reply.single("content-type")=="application/jose")
         val envelope=Policy.utf8(result.reply.body)
         val upper=result.time.window(boot(),elapsed()).upperMs
         val policy=Policy.verifyBound(envelope,bootstrap.roots,current.session.deviceId,thumbprint,upper)
+        if(CapabilityNegotiation.CELLULAR_DETECTION in policy.payload.requiredCapabilities)
+            requireNotNull(cellularApproval).check(current)
         val fetch=runCatching {result.reply.single("x-syn443-device-source-fetch")=="1"}.getOrDefault(false)
         val validators=fetch && runCatching {result.reply.single("x-syn443-device-source-validators")=="1"}.getOrDefault(false)
         val telemetry=runCatching {result.reply.single("x-syn443-telemetry")=="1"}.getOrDefault(false)
@@ -380,19 +423,23 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         PolicyReply(envelope,result.time,fetch,validators,telemetry,measurementScope)
     }
     /** This pull never returns a policy for staging or changes the device session. */
-    fun diagnosticWindow(current:SessionReply,active:Verified,scope:IdentityScope):DiagnosticWindowReply?=checked {
+    fun diagnosticWindow(current:SessionReply,active:Verified,scope:IdentityScope,
+        cellularApproval:CellularPolicyReadApproval?=null):DiagnosticWindowReply?=checked {
         bound(current)
         val device=current.session.deviceId
         require(active.payload.targetDevice==device && active.payload.keyThumbprint==thumbprint)
         val authorizedUntil=minOf(current.session.accessUntilMs,active.payload.offlineUntilMs)
         require(current.time.window(boot(),elapsed()).upperMs<authorizedUntil)
         val response=api("/v1/device/policy",null,current.session.accessToken,current.session.nonce,current.time,scope,
-            acceptDiagnosticWindow=true)
+            acceptDiagnosticWindow=true,
+            cellularPolicyDispatch=cellularApproval?.let {approval->{approval.check(current)}})
         val raw=response.reply.single("x-syn443-diagnostic-window") ?: return@checked null
         require(response.reply.single("content-type")=="application/jose")
         val window=response.time.window(boot(),elapsed())
         require(window.upperMs<authorizedUntil)
         val delivered=Policy.verifyBound(Policy.utf8(response.reply.body),bootstrap.roots,device,thumbprint,window.upperMs)
+        if(CapabilityNegotiation.CELLULAR_DETECTION in delivered.payload.requiredCapabilities)
+            requireNotNull(cellularApproval).check(current)
         val diagnostic=VerifiedDiagnosticWindow.verify(raw,active,bootstrap.roots)
         require(diagnostic.matches(delivered))
         require(diagnostic.current(window.lowerMs,window.upperMs))

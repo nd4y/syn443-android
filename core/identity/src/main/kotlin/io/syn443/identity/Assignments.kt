@@ -38,7 +38,10 @@ object Assignments {
             require(it.payload.notBeforeMs<=window.lowerMs)
             // Enrollment currently advertises these implemented capabilities. Extra native
             // modules must acquire a managed credential namespace before being advertised.
-            require(IdentityOperation.supportedCapabilities.containsAll(it.payload.requiredCapabilities))
+            val detector=CapabilityNegotiation.CELLULAR_DETECTION
+            require(IdentityOperation.supportedCapabilities.containsAll(it.payload.requiredCapabilities.filterNot {name->name==detector}))
+            if(detector in it.payload.requiredCapabilities)
+                require(CapabilityNegotiation.hasDetectorAvailability(payload.advertisedCapabilities))
             if (Policy.ROUTE_XHTTP_XMUX in it.payload.requiredCapabilities)
                 require(Policy.ROUTE_XHTTP_XMUX in payload.advertisedCapabilities.orEmpty())
             require(it.payload.operation=="configure")
