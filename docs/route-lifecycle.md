@@ -252,6 +252,12 @@ path epoch, with at most one dispatch in thirty seconds. The existing native
 restart budget and policy authorization remain authoritative. The client still
 requires a successful HTTPS confirmation before marking this path Online.
 
+Required HTTPS confirmation uses a monotonic retry deadline scoped to the
+live path. Native faults use the durable engine checkpoint and its existing
+restart window. Successful checks still need to demonstrate sustained health
+before clearing an accumulated backoff. A newly selected path starts its
+own confirmation backoff at the normal initial interval.
+
 The controller rechecks the eligible physical network, Android VPN consent
 and the policy lease immediately before starting a bound native engine. If
 these conditions change during binding, the controller reports the applicable

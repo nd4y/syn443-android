@@ -40,7 +40,10 @@ object Recovery {
     }
 
     fun stable(state: Checkpoint, durationMs: Long, successfulChecks: Int): Checkpoint =
-        if (durationMs >= 30_000 && successfulChecks >= 3) state.copy(attempt = 0, nextWallMs = 0) else state
+        if (hasStableHealth(durationMs, successfulChecks)) state.copy(attempt = 0, nextWallMs = 0) else state
+
+    internal fun hasStableHealth(durationMs: Long, successfulChecks: Int): Boolean =
+        durationMs >= 30_000 && successfulChecks >= 3
 
     fun normalizeClock(state: Checkpoint, now: Long): Checkpoint {
         require(now >= 0)

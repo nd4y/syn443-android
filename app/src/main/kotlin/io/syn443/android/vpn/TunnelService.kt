@@ -33,6 +33,7 @@ import io.syn443.recovery.PhysicalNetworkSelection
 import io.syn443.recovery.PhysicalProbeContext
 import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.Recovery
+import io.syn443.recovery.RequiredHealthBackoff
 import io.syn443.host.HostFence
 import java.io.File
 import java.io.RandomAccessFile
@@ -89,6 +90,7 @@ class TunnelService : VpnService() {
     private var stableSince = 0L
     private var successes = 0
     private var healthJob: PolicyChecks? = null
+    private val requiredHealthBackoff = RequiredHealthBackoff()
     private val cellularRecoveryProbe = CellularRecoveryProbe()
     private var retryHeavy = false
     @Volatile private var retiring = false
@@ -739,6 +741,7 @@ class TunnelService : VpnService() {
             policyJob?.cancel()
             healthJob?.cancel(); healthJob = null
             handler.removeCallbacks(earlyCellularProbe)
+            if (pathChanged) requiredHealthBackoff.reset()
             cellularRecoveryProbe.pathChanged(
                 if (pathChanged && ready && !retiring && selectedLinkReport?.transport == PhysicalTransport.CELLULAR)
                     CellularRecoveryProbe.Scope(boundGeneration, epoch) else null
@@ -1070,6 +1073,7 @@ class TunnelService : VpnService() {
             appliedLeaseDeadline = pendingLeaseDeadline
             token = UUID.randomUUID().toString()
             stableSince = 0; successes = 0; lastProbe = 0
+            requiredHealthBackoff.reset()
             boundGeneration = cp.generation
             LoginController.get(this).overlayStarting(checkNotNull(token),runningConfigHash)
             adaptiveRoutes=ManagedAdaptiveRoutes.read(raw) {ControllerProbeBudget.get(this)}
@@ -1464,7 +1468,7 @@ class TunnelService : VpnService() {
         if (!Recovery.current(checkpoint, boundGeneration)) return
         val retryScope = CellularRecoveryProbe.Scope(boundGeneration, epoch)
         if (earlyCellular && !cellularRecoveryProbe.isPending(retryScope)) return
-        if (!earlyCellular && System.currentTimeMillis() < checkpoint.nextWallMs) return
+        if (!earlyCellular && !requiredHealthBackoff.ready(SystemClock.uptimeMillis())) return
         val remaining = healthProbeGap()
         if (lastProbe > 0 && remaining > 0) {
             val retry = if (earlyCellular) earlyCellularProbe else earlyProbe
@@ -1525,6 +1529,7 @@ class TunnelService : VpnService() {
                     val now = SystemClock.uptimeMillis()
                     if (stableSince == 0L) stableSince = now
                     successes++
+                    requiredHealthBackoff.stable(now - stableSince, successes)
                     if (!store.updateCurrent(generation) { store.put(it, Recovery.stable(store.checkpoint(it), now - stableSince, successes)) }) return@post
                     phase("Online", "required_https_ok", generation)
                     // Observe this exact renewed receipt only after a fresh owned request.
@@ -1539,7 +1544,8 @@ class TunnelService : VpnService() {
                 } else {
                     internetHealthy=false
                     stableSince = 0; successes = 0
-                    if (!store.updateCurrent(generation) { store.put(it, Recovery.failed(store.checkpoint(it), System.currentTimeMillis(), Math.random())) }) return@post
+                    if (!Recovery.current(store.checkpoint(), generation)) return@post
+                    requiredHealthBackoff.failed(SystemClock.uptimeMillis(), Math.random())
                     val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation)

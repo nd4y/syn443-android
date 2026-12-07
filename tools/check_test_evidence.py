@@ -121,6 +121,10 @@ if mode=="recovery":
         "repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds",
         "aReplacedOrAlreadyConfirmedPathCannotDispatchItsPendingProbe",
     }} <= set(identities), "Required cellular confirmation retry cases missing"
+    assert {("io.syn443.recovery.RequiredHealthBackoffTest", name) for name in {
+        "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
+        "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
+    }} <= set(identities), "Required separate health backoff cases missing"
 if mode=="jvm":
     assert {("io.syn443.decision.RouteGraphTest",name) for name in {
         "sharedGraphQueriesAndBoundsAgreeWithGo",
