@@ -281,6 +281,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     }
     private data class Delivered(val reply:Reply,val time:TrustedTime,val nonce:String)
     private class CapabilityApprovalRequired:Exception()
+    private class CapabilityApprovalUnreadable:Exception()
     private class ActivationReportingUnavailable:Exception()
     private class ControlPanelUnavailable:Exception()
     private class DeviceSubscriptionUnavailable:Exception()
@@ -309,7 +310,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
         foregroundSupportDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null,
-        acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null):Delivered {
+        acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null,
+        deferCapabilityRead: Boolean = false):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
@@ -317,6 +319,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         if (acceptCellularPolicyRefusal) check(path == "/v1/device/policy" && body == null &&
             !acceptDiagnosticWindow && cellularPolicyDispatch == null)
         if (recoveryDispatch != null) check(path in setOf("/v1/device/policy", "/v1/device/capabilities") && body == null)
+        if (deferCapabilityRead) check(body == null && path in setOf("/v1/devices/capabilities", "/v1/device/capabilities"))
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
@@ -378,6 +381,12 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 throw AuthException(AuthFailure.REAUTHENTICATE).also { it.observedRefreshRefusal=enrollmentRefreshUntilMs!=null }
             if (reply.status == 409 && acceptCellularPolicyRefusal && cellularRecoveryRefusal(reply))
                 return Delivered(reply, observed(reply, start, floor), currentNonce)
+            if (reply.status == 403 && deferCapabilityRead && runCatching {
+                json(reply) == JsonObject(mapOf("code" to JsonPrimitive("access_denied")))
+            }.getOrDefault(false)) {
+                observed(reply,start,floor)
+                throw CapabilityApprovalUnreadable()
+            }
             if(path=="/v1/devices/enroll" && reply.status==409 && json(reply)["code"]?.text()=="capabilities_update_required")
                 throw CapabilityApprovalRequired()
             if(path=="/v1/device/policy/status" && reply.status==404)throw ActivationReportingUnavailable()
@@ -431,17 +440,29 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     /** A new same-key login can repeat an already approved declaration for this OIDC owner. */
     fun existingEnrollmentDeclaration(user:UserCredential,scope:IdentityScope):List<String> = checked {
         require(user.keyThumbprint==thumbprint && user.authority==authority)
-        val observed=api("/v1/devices/capabilities",null,user.accessToken,"",user.time,scope,8192)
+        val observed=try {
+            apiBytes("/v1/devices/capabilities",null,user.accessToken,"",user.time,scope,8192,deferCapabilityRead=true)
+        } catch (_:CapabilityApprovalUnreadable) {
+            // Pending and denied devices share this approval-read response. Enroll adjudicates the binding.
+            return@checked IdentityOperation.legacyEnrollmentCapabilities
+        }
         val approved=CapabilityNegotiation.snapshot(Policy.utf8(observed.reply.body))
         val supported=IdentityOperation.supportedCapabilities
         if(CapabilityNegotiation.coversDeviceDeclaration(approved.capabilities,supported))supported
         else IdentityOperation.legacyEnrollmentCapabilities
     }
-    fun negotiateCapabilities(current:SessionReply,implemented:List<String>,scope:IdentityScope):List<String> = checked {
+    fun negotiateCapabilities(current:SessionReply,implemented:List<String>,scope:IdentityScope,
+        awaitingAssignment: Boolean = false):List<String>? = checked {
         bound(current)
         if(current.time.window(boot(),elapsed()).upperMs>=current.session.accessUntilMs)throw AuthException(AuthFailure.REAUTHENTICATE)
         val path="/v1/device/capabilities"
-        val observed=api(path,null,current.session.accessToken,current.session.nonce,current.time,scope,8192)
+        val observed=try {
+            apiBytes(path,null,current.session.accessToken,current.session.nonce,current.time,scope,8192,
+                deferCapabilityRead=awaitingAssignment)
+        } catch (_:CapabilityApprovalUnreadable) {
+            // Do not infer approval or change credentials. The ordinary policy read adjudicates pending access.
+            return@checked null
+        }
         val before=CapabilityNegotiation.snapshot(Policy.utf8(observed.reply.body))
         if(CapabilityNegotiation.coversDeviceDeclaration(before.capabilities,implemented))return@checked before.capabilities
         // A current capability list describes approvals, not the server's accepted proposal size.

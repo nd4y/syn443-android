@@ -68,6 +68,8 @@ class LoginControllerTest {
         @Volatile var dropCapabilityAck=false
         @Volatile var requireCapabilityApproval=false
         @Volatile var capabilityStatus=200
+        @Volatile var capabilityApprovalPending=false
+        @Volatile var denyRegisteredEnrollment=false
         var capabilitySchemaHints=listOf("18/15")
         var maximumCapabilityCount=17
         val capabilityBodies=mutableListOf<String>()
@@ -214,6 +216,7 @@ class LoginControllerTest {
             if(java.net.URI(url).path in setOf("/v1/device/capabilities","/v1/devices/capabilities")) {
                 if(url.endsWith("/device/capabilities"))check(headers.getValue("Authorization")=="DPoP "+sessions.getValue(thumb).accessToken)
                 if(capabilityStatus!=200)return reply(capabilityStatus)
+                if(capabilityApprovalPending && method=="GET")return reply(403,"""{"code":"access_denied"}""")
                 val before=capabilities.getValue(thumb)
                 if(method=="GET") {
                     val response = reply(text=Canonical.encode(buildJsonObject {
@@ -257,6 +260,7 @@ class LoginControllerTest {
             if(url.endsWith("/devices/enroll")) {
                 val text=checkNotNull(body).toString(Charsets.UTF_8);enrollBodies.add(text)
                 check(Identity.hash(Canonical.encode(Identity.objectJSON(text).getValue("key")).toByteArray())==thumb)
+                if(denyRegisteredEnrollment && thumb in sessions)return reply(403,"""{"code":"access_denied"}""")
                 val declared=Identity.objectJSON(text).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content}
                 if(declared.size>maximumCapabilityCount)return reply(401,"""{"code":"identity_invalid"}""")
                 if(requireCapabilityApproval && capabilities[thumb]?.toSet()?.let{it!=declared.toSet()}==true)
@@ -841,7 +845,7 @@ class LoginControllerTest {
         val cold=f.server.paths.drop(paths).filter {it in setOf("/v1/device/capabilities","/v1/device/policy")}
         assertEquals(listOf("/v1/device/capabilities","/v1/device/policy"),cold)
 
-        f.server.capabilityStatus=403
+        f.server.capabilityApprovalPending=true
         f.restart()
         val denied=f.journal.snapshot()
         assertEquals(LoginPhase.NEEDS_REAUTH,denied.phase)
@@ -849,6 +853,50 @@ class LoginControllerTest {
         assertEquals(before.deviceId,denied.deviceId)
         assertFalse(f.controller.assignedRuntime.status(denied).getBoolean("runtimeAuthorized"))
         assertTrue(f.server.capabilityBodies.isEmpty())
+    }
+    @Test fun legacyPendingApprovalStillLetsEnrollmentAndPolicyAdjudicateTheSameKey()=fixture { f ->
+        f.server.maximumCapabilityCount=16
+        f.server.capabilitySchemaHints=emptyList()
+        f.server.capabilityApprovalPending=true
+        f.controller.callback(f.begin());f.idle()
+        val initial=f.journal.snapshot()
+        assertEquals(LoginPhase.PROVISIONING,initial.phase)
+        assertEquals("PENDING",f.controller.status().getString("reason"))
+        assertFalse(f.controller.allowsConnect())
+        val key=DeviceKey.open(initial.keyAlias).publicKey.encoded
+
+        fun requireAnotherLogin() {
+            f.server.policyStatus=409
+            f.server.policyProblem="reauthentication_required"
+            f.controller.retry(initial.generation);f.idle()
+            assertEquals(LoginPhase.NEEDS_REAUTH,f.journal.snapshot().phase)
+        }
+        requireAnotherLogin()
+        val paths=f.server.paths.size
+        f.server.policyStatus=200
+        f.controller.callback(f.repeatLogin());f.idle()
+        val pending=f.journal.snapshot()
+        assertEquals(LoginPhase.PROVISIONING,pending.phase)
+        assertEquals("PENDING",f.controller.status().getString("reason"))
+        assertEquals(initial.deviceId,pending.deviceId)
+        assertEquals(initial.keyAlias,pending.keyAlias)
+        assertArrayEquals(key,DeviceKey.open(pending.keyAlias).publicKey.encoded)
+        val relevant=listOf("/v1/devices/capabilities","/v1/devices/enroll","/v1/device/capabilities","/v1/device/policy")
+        assertEquals(relevant,f.server.paths.drop(paths).filter(relevant::contains))
+        assertTrue(f.server.enrollBodies.all {IdentityOperation("/v1/devices/enroll",it).enrollmentCapabilities().size==16})
+        assertTrue(f.server.capabilityBodies.isEmpty())
+
+        requireAnotherLogin()
+        val deniedPaths=f.server.paths.size
+        f.server.denyRegisteredEnrollment=true
+        f.controller.callback(f.repeatLogin());f.idle()
+        val denied=f.journal.snapshot()
+        assertEquals(LoginPhase.NEEDS_REAUTH,denied.phase)
+        assertEquals("ACCESS_DENIED",f.controller.status().getString("reason"))
+        assertEquals(initial.deviceId,denied.deviceId)
+        assertEquals(initial.keyAlias,denied.keyAlias)
+        assertFalse(f.controller.allowsConnect())
+        assertEquals(relevant.take(2),f.server.paths.drop(deniedPaths).filter(relevant::contains))
     }
     @Test fun cachedPolicyRefreshUsesTheSignedDeadlineOrFiveMinuteLimit() {
         assertFalse(assignmentRefreshDue(150_000,150_000,false))

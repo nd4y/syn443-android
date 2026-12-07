@@ -2367,7 +2367,8 @@ class LoginController private constructor(private val context:android.app.Applic
         val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}
         val supported=IdentityOperation.supportedCapabilities
         if(declaredModules==CapabilityNegotiation.canonical(supported))return s to p
-        val declared=protocol.negotiateCapabilities(checkNotNull(p.session),supported,scope)
+        val declared=protocol.negotiateCapabilities(checkNotNull(p.session),supported,scope,
+            awaitingAssignment=s.phase==LoginPhase.PROVISIONING) ?: return s to p
         if(declared==p.advertisedCapabilities)return s to p
         val ready=protect(s,p.copy(advertisedCapabilities=declared)) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
         val payload=committedPayload(ready)

@@ -336,8 +336,13 @@ class AuthProtocolTest {
         assertEquals(legacy,f.client.existingEnrollmentDeclaration(f.user(),IdentityScope()))
         approved=supported
         assertEquals(supported,f.client.existingEnrollmentDeclaration(f.user(),IdentityScope()))
+        f.handler={_,_,_,_,_,_->json(403,"""{"code":"access_denied"}""")}
+        assertEquals(legacy,f.client.existingEnrollmentDeclaration(f.user(),IdentityScope()))
+        error(AuthFailure.ACCESS_DENIED){f.client.negotiateCapabilities(f.current(),supported,IdentityScope())}
+        assertNull(f.client.negotiateCapabilities(f.current(),supported,IdentityScope(),awaitingAssignment=true))
         f.handler={_,_,_,_,_,_->json(403)}
         error(AuthFailure.ACCESS_DENIED){f.client.existingEnrollmentDeclaration(f.user(),IdentityScope())}
+        error(AuthFailure.ACCESS_DENIED){f.client.negotiateCapabilities(f.current(),supported,IdentityScope(),awaitingAssignment=true)}
     }
 
     @Test fun authenticatedDeviceObservesOnlyTheExactDetectorExtensionWithoutPosting() {

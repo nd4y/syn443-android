@@ -481,6 +481,7 @@ if mode=="emulator":
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'legacyCapabilityApprovalSurvivesRestartWithoutChangingAssignedPolicyOrDeviceIdentity',
         'oldServerColdLoginKeepsTheSameSignedClassicAssignmentWithoutAnOversizeProposal',
+        'legacyPendingApprovalStillLetsEnrollmentAndPolicyAdjudicateTheSameKey',
         'corruptAdaptiveApprovalKeepsLegacyCredentialsAndColdStartReobservesServerApproval',
         'alreadyApprovedDetectorRestoresVersionOneWithoutChangingSealedCredentialWire',
         'lostCapabilityAckAndUnavailableEndpointKeepCurrentAssignmentAndStopStillWins',

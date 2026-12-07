@@ -30,6 +30,9 @@ The header describes the server schema. It gives no approval, changes no
 assignment and does not cause the client to declare cellular detection.
 Session-only refresh for chat, telemetry and overlay credentials leaves capability
 discovery to the normal policy refresh.
+While enrollment approval is pending, an exact approval-read denial can precede
+ordinary enrollment or policy processing. Only the result of that ordinary
+request can authorize the session or provide an assignment.
 
 The key-bound policy GET sends `X-SYN443-Accept-Adaptive-XMux: 1` on ordinary
 and diagnostic-window retrieval. An XMUX-capable APK declares support on each
