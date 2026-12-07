@@ -15,10 +15,11 @@
         "docs/m1-vpn.md",
         "docs/managed-policy.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/implementation-status.md#physical-wi-fi-and-lte-handover-measurements",
         "docs/non-lte-acceptance-20261116.md"
       ],
-      "implementationScope": "The dated v82 checkpoint records exact source CI, Direct-policy USB/Wi-Fi preservation, two real six-second Wi-Fi cycles and owned native-process/TUN/HTTPS recovery. Coordinator cases on the phone remain virtual; the cleanup exception and later restored-runtime evidence are recorded separately.",
-      "remainingScope": "Physical activated managed chains, full protocol/mode/fault matrix, shared global admission/energy, LTE, natural Doze, unplugged battery and endurance remain open. This Direct-policy checkpoint does not close the vertical gate."
+      "implementationScope": "The dated v82 checkpoint records exact source CI, Direct-policy USB/Wi-Fi preservation, two real six-second Wi-Fi cycles and owned native-process/TUN/HTTPS recovery. The later physical Wi-Fi/LTE measurements record separately scoped 50-cycle and six-cycle HTTPS series, a one-device rapid-switch cohort, and separate TLS and no-VPN observations.",
+      "remainingScope": "The Wi-Fi p95 objective and cause of the observed TLS failures remain open, along with physical activated managed chains, the full protocol/mode/fault matrix, shared global admission and energy, restricted-cellular detection, device diversity, natural Doze, unplugged battery and endurance."
     },
     {
       "id": "ARC-03",
@@ -1145,13 +1146,14 @@
       "evidence": [
         "docs/m1-vpn.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/implementation-status.md#physical-wi-fi-and-lte-handover-measurements",
         "docs/non-lte-acceptance-20261115.md",
         "docs/chat-acceptance-20261115.md",
         "docs/durable-adaptive-budget.md"
       ],
       "text": "До реализации поставляются версия transition table и нормативный recovery-policy contract: типы transient/permanent/user-action ошибок, параметры bounded backoff/jitter, floor при network flapping, окно устойчивого успеха, общие rolling budgets, retry eligibility и минимальная recovery scope. Монотонные времена действуют внутри boot; после reboot/clock jump/повреждённого checkpoint применяется ограниченная консервативная реконструкция, не мгновенный массовый retry и не бесконечное откладывание. Неограниченный polling, постоянный wakelock и обход Doze не являются реализацией одной кнопки. Все команды/таймеры/эффекты fenced по intentGeneration и контексту ARC-03; перед эффектом актуальность проверяется вновь. Детерминированные simulator/model/trace fixtures с управляемыми clock/jitter/fault injection и воспроизводимые Android-тесты входят в GitHub Actions при реализации; AC82-AC90 обязательны в M1, реальные Wi-Fi/LTE/restricted LTE, Doze и поведение ОС отдельно подтверждаются на Pixel. Новая декларативная policy не может отключить локальные hard limits/Stop или добавить удалённый исполняемый код.",
-      "implementationScope": "Existing durable intent/backoff and the dated USB/Wi-Fi recovery checkpoints remain accepted only for their recorded scope. The new adaptive source uses closed boot/relative-age checkpoints, conservative reconstruction, durable reservation/clock seals, one storage actor and context/lease/host handoff fences.",
-      "remainingScope": "Full normative transition/reference-policy conformance, common scheduling, activated managed chains, LTE/restricted LTE, natural Doze, unplugged energy and endurance acceptance remain open."
+      "implementationScope": "Existing durable intent/backoff and the dated USB/Wi-Fi recovery checkpoints remain accepted only for their recorded scope. The new adaptive source uses closed boot/relative-age checkpoints, conservative reconstruction, durable reservation/clock seals, one storage actor and context/lease/host handoff fences. The later physical series independently measured HTTPS recovery on Wi-Fi and LTE, with separate paired TLS observations and a no-VPN control.",
+      "remainingScope": "The reference and PR #351 50-cycle series missed the Wi-Fi p95 objective. The TLS cause, full normative transition/reference-policy conformance, common scheduling, activated managed chains, restricted-cellular detection, device diversity, natural Doze, unplugged energy and endurance acceptance remain open."
     },
     {
       "id": "ALG-01",
@@ -3200,8 +3202,12 @@
     {
       "id": "AC12",
       "specRow": " 50 полных Wi-Fi/LTE циклов и 20 быстрых переключений на двух физических устройствах | Нет crash/ANR/deadlock, восстановление измерено относительно целевых p95 |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#single-device-357-measurements-and-rapid-switches"
+      ],
+      "implementationScope": "PR #357 records 50 recoveries in each direction on one physical device and a separate 20-rapid-switch series on the same device. Both directional p95 values met the 15-second target for this cohort. The evidence links the measured APK's PR workflow and the protected main push workflow separately.",
+      "remainingScope": "Repeat the full cycle and rapid-switch campaign on a second physical device and verify the required crash, ANR and deadlock criteria across the two-device campaign."
     },
     {
       "id": "AC13",
