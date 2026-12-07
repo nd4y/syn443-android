@@ -12,6 +12,53 @@ from collect_public_emulator import CLASS, METHOD
 from instrumentation_timing import HostReceiptTiming, collect_instrumentation
 
 
+LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
+LIFECYCLE_SECONDS = 600
+
+
+def source_inventory(root):
+    """Closed current source shape; compiled outcomes must match every identity."""
+    identities = set()
+    for path in sorted((root / 'app/src/androidTest/kotlin').rglob('*.kt')):
+        text = path.read_text(encoding='utf-8')
+        methods = re.findall(r'@Test\s+fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(', text)
+        annotations = len(re.findall(r'@Test\b', text))
+        if not methods:
+            if annotations:
+                raise ValueError('Unsupported instrumented test source inventory')
+            continue
+        package = re.search(r'^package\s+([A-Za-z0-9_.]+)\s*$', text, re.MULTILINE)
+        if (not package or not re.search(r'\bclass\s+' + re.escape(path.stem) + r'\b', text)
+                or annotations != len(methods)):
+            raise ValueError('Unsupported instrumented test source inventory')
+        for method in methods:
+            identity = (package[1] + '.' + path.stem, method)
+            if identity in identities:
+                raise ValueError('Duplicate instrumented source identity')
+            identities.add(identity)
+    if not 22 < len(identities) <= 10000 or sum(c == LIFECYCLE_CLASS for c, _ in identities) != 22:
+        raise ValueError('Incomplete instrumented source inventory')
+    return frozenset(identities)
+
+
+def verify_phase(suite, expected):
+    identities = [(case.get('classname'), case.get('name')) for case in suite]
+    if len(identities) != len(set(identities)) or set(identities) != set(expected):
+        raise ValueError('Instrumentation phase identity inventory mismatch')
+
+
+def merge_phases(main_suite, lifecycle_suite, expected):
+    lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
+    verify_phase(main_suite, set(expected) - lifecycle)
+    verify_phase(lifecycle_suite, lifecycle)
+    suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(expected)))
+    for phase in (main_suite, lifecycle_suite):
+        if any(phase.find('.//' + tag) is not None for tag in ('failure', 'error', 'skipped')):
+            raise ValueError('Unsuccessful instrumentation phase cannot be merged')
+        suite.extend(phase)
+    return suite
+
+
 def verify_apks(root, manifest, source, run, attempt):
     if (manifest.get('schemaVersion') != 1 or manifest.get('sourceCommit') != source
             or manifest.get('actionsRun') != run or not 1 <= manifest.get('actionsAttempt', 0) <= attempt):
@@ -239,6 +286,39 @@ def deadline_failure(raw, *, timing=None):
     return interruption(None, 0, None, None)
 
 
+def run_phase(root, command, seconds, expected):
+    timing = HostReceiptTiming.from_source(root, seconds)
+    try:
+        result = collect_instrumentation(command, timeout=seconds, timing=timing)
+    except subprocess.TimeoutExpired as exc:
+        error = deadline_failure(exc.stdout, timing=timing)
+        timing.write_failure(root, 'deadline')
+        raise error from None
+    except subprocess.CalledProcessError:
+        timing.write_failure(root, 'runner_stopped')
+        raise
+    if len(result.stdout) > 8 * 1024 * 1024:
+        raise ValueError('Instrumentation result exceeded its output limit')
+    try:
+        suite = parse_run(result.stdout.decode('utf-8', errors='replace'), timing=timing)
+        verify_phase(suite, expected)
+    except InstrumentationInterrupted:
+        timing.write_failure(root, 'runner_stopped')
+        raise
+    except ValueError:
+        timing.write_failure(root, 'invalid_stream')
+        raise
+    if any(suite.find('.//' + tag) is not None for tag in ('failure', 'error', 'skipped')):
+        # Preserve a complete, source-matched failing phase without presenting
+        # it as the full aggregate. Deadline prefixes never become XML cases.
+        diagnostic = root / 'public-evidence/emulator/instrumentation-phase-failure.xml'
+        diagnostic.parent.mkdir(parents=True, exist_ok=True)
+        ET.ElementTree(suite).write(diagnostic, encoding='utf-8', xml_declaration=True)
+        timing.write_failure(root, 'case_failure')
+        raise SystemExit('Packaged instrumentation had unsuccessful tests')
+    return suite
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('step', choices=('verify', 'run'))
@@ -259,32 +339,19 @@ def main():
                'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
                '-e', 'syn443CiFixtureWifi', 'api29-open',
                'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
-    timing = HostReceiptTiming.from_source(root, args.timeout_seconds)
-    try:
-        result = collect_instrumentation(command, timeout=args.timeout_seconds, timing=timing)
-    except subprocess.TimeoutExpired as exc:
-        error = deadline_failure(exc.stdout, timing=timing)
-        timing.write_failure(root, 'deadline')
-        raise error from None
-    except subprocess.CalledProcessError:
-        timing.write_failure(root, 'runner_stopped')
-        raise
-    if len(result.stdout) > 8 * 1024 * 1024:
-        raise ValueError('Instrumentation result exceeded its output limit')
-    try:
-        suite = parse_run(result.stdout.decode('utf-8', errors='replace'), timing=timing)
-    except InstrumentationInterrupted:
-        timing.write_failure(root, 'runner_stopped')
-        raise
-    except ValueError:
-        timing.write_failure(root, 'invalid_stream')
-        raise
     path = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
+    # A failed/partial retry must never leave an earlier aggregate as evidence.
+    path.unlink(missing_ok=True)
+    (root / 'public-evidence/emulator/instrumentation-phase-failure.xml').unlink(missing_ok=True)
+    expected = source_inventory(root)
+    lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
+    main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', LIFECYCLE_CLASS] + command[-1:],
+                           args.timeout_seconds, expected - lifecycle)
+    lifecycle_suite = run_phase(root, command[:-1] + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:],
+                                LIFECYCLE_SECONDS, lifecycle)
+    suite = merge_phases(main_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
-    if any(suite.find('.//' + tag) is not None for tag in ('failure', 'error', 'skipped')):
-        timing.write_failure(root, 'case_failure')
-        raise SystemExit('Packaged instrumentation had unsuccessful tests')
 
 
 if __name__ == '__main__':

@@ -200,19 +200,24 @@ class InstrumentationTimingTest(unittest.TestCase):
                 (root / 'build-manifest.json').write_text('{}')
                 raw = (event(1) + ('' if fails else event(0) + 'INSTRUMENTATION_CODE: -1\n')).encode()
                 def collect(command, *, timeout, timing):
-                    self.assertEqual(1200, timeout)
+                    lifecycle = 'class' in command
+                    self.assertEqual(600 if lifecycle else 1200, timeout)
                     self.assertIn('api29-open', command)
+                    observed = raw if lifecycle else (event(1) + event(0) + 'INSTRUMENTATION_CODE: -1\n').replace(
+                        LIFECYCLE_CLASS, 'io.syn443.android.ExampleTest').replace(METHOD, 'firstCase').encode()
                     timing.begin(0)
-                    timing.feed(raw, 1000000)
+                    timing.feed(observed, 1000000)
                     timing.stopped(5000000)
-                    if fails:
-                        raise subprocess.TimeoutExpired(command, timeout, output=raw)
-                    return subprocess.CompletedProcess(command, 0, stdout=raw)
+                    if fails and lifecycle:
+                        raise subprocess.TimeoutExpired(command, timeout, output=observed)
+                    return subprocess.CompletedProcess(command, 0, stdout=observed)
                 with mock.patch.dict('os.environ', {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci',
                          'GITHUB_RUN_ID': '12', 'GITHUB_RUN_ATTEMPT': '1', 'RUNNER_TEMP': temp}, clear=True), \
                         mock.patch('sys.argv', ['run_packaged_instrumentation.py', 'run']), \
                         mock.patch('run_packaged_instrumentation.__file__', str(root / 'tools/run_packaged_instrumentation.py')), \
                         mock.patch('run_packaged_instrumentation.verify_apks'), \
+                        mock.patch('run_packaged_instrumentation.source_inventory', return_value=frozenset({
+                            (LIFECYCLE_CLASS, METHOD), ('io.syn443.android.ExampleTest', 'firstCase')})), \
                         mock.patch('run_packaged_instrumentation.subprocess.check_output', side_effect=['a' * 40, b'emulator-5554\n', b'syn443-ci\nOK\n']), \
                         mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=collect), \
                         redirect_stdout(io.StringIO()) as output:
