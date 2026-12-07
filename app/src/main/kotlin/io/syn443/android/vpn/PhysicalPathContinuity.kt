@@ -20,7 +20,7 @@ internal class PhysicalPathToken internal constructor() {
  * recognizes only the same observed OS path, never a verified route or peer. */
 internal class PhysicalPathContinuity {
     private var observed: PhysicalProbeContext? = null
-    var currentToken: PhysicalPathToken? = null
+    @Volatile var currentToken: PhysicalPathToken? = null
         private set
 
     fun observe(context: PhysicalProbeContext?): PhysicalPathToken? {

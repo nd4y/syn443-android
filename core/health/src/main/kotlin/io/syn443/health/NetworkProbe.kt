@@ -7,6 +7,8 @@ import java.net.URI
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -14,7 +16,8 @@ import javax.net.ssl.SSLSocketFactory
 class NetworkProbe(private val synthetic: Boolean = false,
     private val tls: SSLSocketFactory? = null,
     private val resolve: (String) -> List<InetAddress> = {InetAddress.getAllByName(it).toList()},
-    private val socketFactory: () -> Socket = {Socket()}) : Probe {
+    private val socketFactory: () -> Socket = {Socket()},
+    private val verifyPeer: ((String, X509Certificate) -> Boolean)? = null) : Probe {
     private fun connect(host:String,port:Int,scope:ProbeScope):Socket {
         scope.enter(Stage.RESOLVE)
         val answers=resolve(host).take(16).distinct()
@@ -71,6 +74,10 @@ class NetworkProbe(private val synthetic: Boolean = false,
                         soTimeout = 3_000
                         sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                         startHandshake()
+                        verifyPeer?.let { checkPeer ->
+                            val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
+                            if (leaf == null || !checkPeer(uri.host, leaf)) throw SSLPeerUnverifiedException("peer_pin_mismatch")
+                        }
                     }
                     scope.requireActive()
                     val path = (uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")

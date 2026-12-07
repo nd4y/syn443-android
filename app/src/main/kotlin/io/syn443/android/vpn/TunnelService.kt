@@ -112,12 +112,17 @@ class TunnelService : VpnService() {
     }
     private val homeWiFi = HomeWiFiMonitor(SystemClock::elapsedRealtime)
     private val homeWorker = lazy { HomeWiFiWorker { fn -> handler.post { fn() } } }
+    private val cellularMode = lazy {
+        CellularModeDetector(checks, ControllerProbeBudget.get(this), SystemClock::elapsedRealtime,
+            { task -> handler.post { task() } }, { socket -> protect(socket) })
+    }
     private var lastHomeDeadline = 0L
     private val modeChoices = ManagedNetworkMode()
     @Volatile private var modeReport: ManagedNetworkMode.View? = null
     private var appliedMode: NetworkMode? = null
     private var appliedManualExpiry = 0L
     private var manualNativeDeadline = 0L
+    private var appliedDetectorExpiry = 0L
     private data class HomeReport(val generation:Long,val epoch:Long,val engine:String,val until:Long)
     @Volatile private var homeReport:HomeReport? = null
 
@@ -129,16 +134,35 @@ class TunnelService : VpnService() {
         return HomeProofScope(path,link.handle,binding.revision,binding.semanticAuthority,binding.boot)
     }
 
-    private fun detectedMode(): NetworkMode? {
+    private fun cellularScope(policy: AdaptivePolicyBinding): CellularModeScope? {
+        val grant = policy.cellularDetection ?: return null
+        val path = routeScope() ?: return null
+        val selected = probeContext?.network ?: return null
+        val physical = physicalPathContinuity.currentToken ?: return null
+        if (destroyed || retiring || !ownsReadyEngine(path.intent) || pendingReadyNetwork != null ||
+            selected.captive || selected.transport != PhysicalTransport.CELLULAR || network?.networkHandle != selected.handle ||
+            !Recovery.current(store.checkpoint(), path.intent)) return null
+        val families = selectedLinkReport?.takeIf { it.epoch == path.network && it.transport == selected.transport }?.families ?: return null
+        if ((listOf(grant.control) + grant.comparisons).any {
+                if (it.addressBytes().size == 4) !families.ipv4Address || !families.ipv4Default
+                else !families.ipv6Address || !families.ipv6Default
+            }) return null
+        return CellularModeScope(path, physical, selected.handle, policy.revision, policy.semanticAuthority,
+            grant.contentHash, policy.boot, policy.leaseDeadlineElapsed)
+    }
+
+    private fun detectedMode(policy: AdaptivePolicyBinding): NetworkMode? {
         val transport = probeContext?.network?.transport ?: return null
-        if (transport == PhysicalTransport.WIFI && homeWiFi.deadline(homeScope(adaptivePolicy())) > 0)
+        if (transport == PhysicalTransport.WIFI && homeWiFi.deadline(homeScope(policy)) > 0)
             return NetworkMode.HOME_WIFI
+        if (transport == PhysicalTransport.CELLULAR && cellularMode.isInitialized())
+            cellularMode.value.proof(cellularScope(policy), SystemClock.elapsedRealtime())?.let { return it.mode }
         return transport.adaptiveNetworkMode()
     }
 
     private fun modeView(policy: AdaptivePolicyBinding, starting:Boolean=false): ManagedNetworkMode.View? {
         val path = routeScope() ?: return null
-        val detected = detectedMode() ?: return null
+        val detected = detectedMode(policy) ?: return null
         if ((!starting && !ownsReadyEngine(path.intent)) || destroyed || retiring || !Recovery.current(store.checkpoint(), path.intent)) return null
         val scope = ManagedNetworkMode.Scope(path.intent, path.network, path.engine, policy.contentHash, policy.semanticAuthority, policy.boot)
         return modeChoices.observe(scope, policy.modeSelection, detected, SystemClock.elapsedRealtime(), policy.leaseDeadlineElapsed)
@@ -154,6 +178,27 @@ class TunnelService : VpnService() {
     }
 
     private fun adaptiveMode() = adaptivePolicy()?.let { modeView(it)?.effective }
+
+    private fun clearCellularMode() {
+        if (cellularMode.isInitialized()) cellularMode.value.observe(null)
+    }
+
+    private fun updateCellularMode(policy: AdaptivePolicyBinding, view: ManagedNetworkMode.View, now: Long): Long {
+        val scope = if (view.source == "automatic") cellularScope(policy) else null
+        val selected = network
+        if (scope == null || selected == null || selected.networkHandle != scope.handle || !eligibleLiveUnderlay(selected)) {
+            clearCellularMode()
+            return 0L
+        }
+        val detector = cellularMode.value
+        detector.observe(scope)
+        detector.schedule(scope, requireNotNull(policy.cellularDetection), selected, current = {
+            runCatching {
+                adaptivePolicy()?.let(::cellularScope) == scope && network == selected
+            }.getOrDefault(false)
+        }, completed = { adaptiveTick() })
+        return detector.proof(scope, now)?.takeIf { it.mode == NetworkMode.CELLULAR_RESTRICTED }?.until ?: 0L
+    }
 
     private fun updateHomeProof(policy: AdaptivePolicyBinding): Long {
         val scope = homeScope(policy)
@@ -178,25 +223,33 @@ class TunnelService : VpnService() {
         val session=token ?: return
         val policy=adaptivePolicy() ?: run {
             homeWiFi.observe(null);homeReport=null;modeReport=null
+            clearCellularMode()
             if (mixedContext != null) {
                 mixedContext = null; mixedAdmission = null; mixedManual = null
                 RouteSnapshot.clearMixedChecks()
             }
             modeChoices.clear()
-            if(lastHomeDeadline>0 || appliedManualExpiry>0) {
-                lastHomeDeadline=0L;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
+            if(lastHomeDeadline>0 || appliedManualExpiry>0 || appliedDetectorExpiry>0) {
+                lastHomeDeadline=0L;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L;appliedDetectorExpiry=0L
                 if ((runCatching { host?.invalidateAdaptiveContext(session) }.getOrNull() ?: -1L) < 0) retire(true)
             }
             return
         }
         val deadline=updateHomeProof(policy)
-        val view=modeView(policy) ?: run { modeReport=null;return }
-        val mode=view.effective
+        val initialMode = modeView(policy) ?: run { modeReport = null; clearCellularMode(); return }
         val now=SystemClock.elapsedRealtime()
+        val detectorDeadline = updateCellularMode(policy, initialMode, now)
+        val view = if (initialMode.source == "automatic" && initialMode.effective == NetworkMode.CELLULAR_RESTRICTED && detectorDeadline <= now)
+            modeView(policy) ?: run { modeReport = null; return } else initialMode
+        val mode = view.effective
+        if (view.source == "automatic" && mode == NetworkMode.CELLULAR_RESTRICTED && detectorDeadline <= now) {
+            retire(true)
+            return
+        }
         val homeWasActive=lastHomeDeadline>0
         if (appliedMode!=null && (appliedMode!=mode || appliedManualExpiry!=view.until) ||
             homeWasActive != (mode == NetworkMode.HOME_WIFI) ||
-            homeWasActive && SystemClock.elapsedRealtime()>=lastHomeDeadline) {
+            homeWasActive && now>=lastHomeDeadline || appliedDetectorExpiry>0 && now>=appliedDetectorExpiry) {
             val epoch = runCatching { host?.invalidateAdaptiveContext(session) }.getOrNull() ?: -1L
             if (!routes.awaitInvalidatedOwner(epoch, SystemClock.elapsedRealtime())) { retire(true);return }
         }
@@ -205,9 +258,10 @@ class TunnelService : VpnService() {
         }
         appliedMode=mode;appliedManualExpiry=view.until
         lastHomeDeadline=if(mode==NetworkMode.HOME_WIFI)deadline else 0L
+        appliedDetectorExpiry = detectorDeadline.takeIf { mode == NetworkMode.CELLULAR_RESTRICTED } ?: 0L
         routes.homeProofUntil=if(mode==NetworkMode.HOME_WIFI && view.until>0) minOf(deadline,view.until) else deadline
-        routes.modeOverrideUntil=if(mode!=NetworkMode.HOME_WIFI)manualNativeDeadline else 0L
-        modeReport=view
+        routes.modeOverrideUntil=if(mode!=NetworkMode.HOME_WIFI)maxOf(manualNativeDeadline, minOf(appliedDetectorExpiry, now+180_000L)) else 0L
+        modeReport=view.withAutomaticCellularDeadline(appliedDetectorExpiry)
         routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
         if(force)routes.force()
         val power=getSystemService(android.os.PowerManager::class.java)
@@ -433,11 +487,12 @@ class TunnelService : VpnService() {
     @Volatile private var selectedLinkReport: PhysicalLinkReport? = null
     internal fun physicalLinkReport(generation: Long, networkEpoch: Long) =
         if (ownsReadyEngine(generation)) selectedLinkReport?.forStatus(networkEpoch)?.also { link ->
+            val now = SystemClock.elapsedRealtime()
             val proof=homeReport
             if (proof != null && proof.generation==generation && proof.epoch==networkEpoch && proof.engine==token)
-                link.put("homeProof",if(SystemClock.elapsedRealtime()<proof.until)"verified" else "unconfirmed")
+                link.put("homeProof",if(now<proof.until)"verified" else "unconfirmed")
             modeReport?.takeIf { it.scope.generation==generation && it.scope.epoch==networkEpoch && it.scope.engine==token &&
-                SystemClock.elapsedRealtime()<it.validUntil && (it.effective!=NetworkMode.HOME_WIFI || proof!=null && SystemClock.elapsedRealtime()<proof.until) }
+                it.validAt(now) && (it.effective!=NetworkMode.HOME_WIFI || proof!=null && now<proof.until) }
                 ?.let { link.put("modeSelection",it.json()) }
         } else null
 
@@ -660,6 +715,7 @@ class TunnelService : VpnService() {
         }
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
+        clearCellularMode();appliedDetectorExpiry=0L
         LoginController.get(this).cancelOptionalNetworkWork()
         // Use the same outer lock as the final enrolled activation commit. A queued
         // encrypted write cannot confirm proof after a newer network epoch publishes.
@@ -1308,6 +1364,7 @@ class TunnelService : VpnService() {
         deliveredReadyNetworkEpoch = -1L
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
+        clearCellularMode();appliedDetectorExpiry=0L
         startingConfig = null
         ReadyConfig.publish(null)
         PolicyChecks.invalidate()
@@ -1719,6 +1776,7 @@ class TunnelService : VpnService() {
     override fun onDestroy() {
         dispatchReceipt?.let(dispatchOwner::revoke)
         homeWiFi.observe(null); if(homeWorker.isInitialized())homeWorker.value.close()
+        clearCellularMode()
         startingConfig = null
         ReadyConfig.publish(null)
         LifecycleAccess.detach(this)

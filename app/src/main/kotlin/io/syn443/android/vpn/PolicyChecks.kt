@@ -2,6 +2,7 @@ package io.syn443.android.vpn
 
 import io.syn443.health.CheckJob
 import io.syn443.health.NetworkProbe
+import io.syn443.health.Probe
 import io.syn443.health.ProbePool
 import io.syn443.policy.Check
 import org.json.JSONArray
@@ -16,6 +17,8 @@ class PolicyChecks(synthetic: Boolean = false) {
     val failureStage get() = job.failureStage
     companion object {
         private val pool = ProbePool()
+        internal fun cellularJob(probe: Probe) = CheckJob(pool, probe, android.os.SystemClock::elapsedRealtime,
+            checkMillis = 2_500, batchMillis = 9_000)
         private val results = PolicyCheckSnapshot()
         private val internet = PolicyCheckSnapshot()
         internal fun recordInternet(batch: io.syn443.health.Batch, intent: Long, network: Long, activation: Long) =
