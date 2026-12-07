@@ -163,6 +163,9 @@ adb -e uninstall io.syn443.android
 adb -e install -r app/build/outputs/apk/debug/app-debug.apk
 adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
+if [ "$emulator_sdk" = 35 ]; then
+  python3 tools/run_ac27_conflict_fixture.py run || result=1
+fi
 # Fail early on the new OS scenarios. Missing old outcomes can never pass the
 # final evidence gate; successful runs still execute every previous scenario.
 if ! python3 tools/run_route_lifecycle.py; then
