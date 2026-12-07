@@ -37,7 +37,7 @@ internal class TelemetryPriorityHttpFixture : Closeable {
     fun exchange(body:ByteArray,scope:BoundedHttp.Scope):Reply {
         entered.countDown()
         try {
-            return http.exchange("POST",server.url(TechnicalTelemetry.PATH).toString(),
+            return http.exchange("POST","https://127.0.0.1:${server.port}${TechnicalTelemetry.PATH}",
                 mapOf("Content-Type" to "application/json"),body,scope,maxBody=2048,
                 factory=clientTLS.sslSocketFactory(),connect={raw,uri,remaining->
                     check(uri.host=="127.0.0.1" && uri.port==server.port)
