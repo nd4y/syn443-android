@@ -671,8 +671,13 @@
         "docs/capability-negotiation.md",
         "docs/TESTING.md#opening-the-app-after-a-policy-expires",
         "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginJournal.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/OfflineReauthContinuation.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AssignmentsTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt"
-      ]
+      ],
+      "implementationScope": "After the same-key sign-in page expires locally, Android can recover a still-valid committed offline policy through the sealed continuation on the same boot. The original policy and deadline remain binding. VPN start still requires an explicit Connect and online authentication still requires sign-in.",
+      "remainingScope": "Physical Xperia acceptance of this recovery, cold recovery of managed overlays and their credential lifetimes, and full offline dependency and Android lockdown acceptance remain open. Read exact CI and device evidence separately."
     },
     {
       "id": "PROV-07",

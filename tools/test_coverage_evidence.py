@@ -7,22 +7,18 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
-    def test_cellular_detector_gate_rejects_every_missing_or_foreign_outcome(self):
+    def assert_named_outcome_gate(self, name, groups, message):
         root = Path(__file__).resolve().parent.parent
         source = root / 'tools/check_test_evidence.py'
         tree = ast.parse(source.read_text(encoding='utf-8'))
-        name = 'CELLULAR_DETECTION_REQUIRED'
         declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
                         any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
         guard, = [node for node in tree.body if isinstance(node, ast.If) and
                   any(isinstance(child, ast.Name) and child.id == name for child in ast.walk(node))]
         required = ast.literal_eval(declaration.value)
-        self.assertEqual({'policy', 'identity', 'health', 'emulator'}, set(required))
+        self.assertEqual({mode for mode, _, _ in groups}, set(required))
         gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
-        for mode, count, folder in [('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
-                                    ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
-                                    ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
-                                    ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android')]:
+        for mode, count, folder in groups:
             cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
@@ -30,8 +26,22 @@ class CoverageEvidenceTest(unittest.TestCase):
             exec(gate, {'mode': mode, 'identities': cases})
             for case in cases:
                 for observed in (cases - {case}, cases - {case} | {('foreign.' + case[0], case[1])}):
-                    with self.assertRaisesRegex(AssertionError, 'Missing exact cellular detector'):
+                    with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {'mode': mode, 'identities': observed})
+
+    def test_cellular_detector_gate_rejects_every_missing_or_foreign_outcome(self):
+        self.assert_named_outcome_gate('CELLULAR_DETECTION_REQUIRED', [
+            ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
+            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact cellular detector')
+
+    def test_offline_reauthentication_gate_rejects_every_missing_or_foreign_outcome(self):
+        self.assert_named_outcome_gate('OFFLINE_REAUTH_REQUIRED', [
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing exact offline reauthentication')
 
     def test_publication_provenance_gate_requires_exact_source_outcomes_and_rejects_missing_or_foreign_roots(self):
         root = Path(__file__).resolve().parent.parent

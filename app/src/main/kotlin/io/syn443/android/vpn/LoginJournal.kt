@@ -11,6 +11,7 @@ import io.syn443.identity.LoginPhase
 import io.syn443.identity.LoginRecovery
 import io.syn443.identity.AssignmentState
 import io.syn443.identity.AssignmentIdentity
+import io.syn443.identity.OfflineReauthContinuation
 import io.syn443.policy.Policy
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.decodeFromStream
@@ -63,6 +64,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
     private val protected:AtomicFile
     private val previousProtected:AtomicFile
     private val assignment:AtomicFile
+    private val offlineReauth:AtomicFile
     private class CapabilityApproval(val file:AtomicFile,val purpose:String,val version:Byte)
     private val adaptiveXMux:CapabilityApproval
     private val cellularDetection:CapabilityApproval
@@ -72,6 +74,7 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         directory=File(context.noBackupFilesDir,"login/$namespace")
         intent=AtomicFile(File(directory,"intent.json"));protected=AtomicFile(File(directory,"protected.bin"))
         assignment=AtomicFile(File(directory,"assignment.bin"))
+        offlineReauth=AtomicFile(File(directory,"offline-reauth.bin"))
         previousProtected=AtomicFile(File(directory,"protected.previous.bin"))
         adaptiveXMux=CapabilityApproval(AtomicFile(File(directory,"adaptive-xmux.bin")),"SYN443-XMUX-CAPABILITY-1",1)
         cellularDetection=CapabilityApproval(AtomicFile(File(directory,"cellular-detection.bin")),"SYN443-CELLULAR-DETECTION-CAPABILITY-2",2)
@@ -264,6 +267,65 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
     internal fun hasAdaptiveXMux(expected:LoginIntent)=hasCapabilityApproval(adaptiveXMux,expected)
     internal fun retainCellularDetection(expected:LoginIntent)=retainCapabilityApproval(cellularDetection,expected)
     internal fun hasCellularDetection(expected:LoginIntent)=hasCapabilityApproval(cellularDetection,expected)
+
+    private fun offlineReauthAad(expected: LoginIntent) = ("SYN443-OFFLINE-REAUTH-1\n$namespace\n" +
+        "${expected.generation}\n${expected.authority}\n${expected.ownerTag}\n${expected.deviceId}\n${expected.thumbprint}\n" +
+        "${expected.reauthRevision}\n${expected.protectedHash}").toByteArray(Charsets.US_ASCII)
+
+    internal fun stageOfflineReauth(expected: LoginIntent, successor: LoginIntent, value: OfflineReauthContinuation) = guarded {
+        worker()
+        LoginRecovery.validate(successor)
+        require(successor.generation == expected.generation && successor.revision == expected.revision + 1 &&
+            successor.authority == expected.authority && successor.thumbprint == expected.thumbprint &&
+            successor.deviceId == expected.deviceId && successor.ownerTag == expected.ownerTag &&
+            successor.phase in setOf(LoginPhase.BROWSER, LoginPhase.NEEDS_REAUTH))
+        val plain = value.encode().toByteArray(Charsets.UTF_8)
+        val wire = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, key(false)); updateAAD(offlineReauthAad(successor))
+            }
+            byteArrayOf(1) + cipher.iv + cipher.doFinal(plain)
+        } finally { plain.fill(0) }
+        try {
+            synchronized(intentLock) {
+                requireCurrent(expected)
+                write(offlineReauth, wire)
+                val stored = read(offlineReauth, wire.size)
+                try { check(stored.contentEquals(wire)) } finally { stored.fill(0) }
+            }
+        } finally { wire.fill(0) }
+    }
+
+    internal fun readOfflineReauth(expected: LoginIntent): OfflineReauthContinuation? = guarded {
+        worker()
+        require(expected.phase in setOf(LoginPhase.BROWSER, LoginPhase.NEEDS_REAUTH))
+        val wire = synchronized(intentLock) {
+            requireCurrent(expected)
+            if (!exists(offlineReauth)) return@guarded null
+            read(offlineReauth, 4096 + 29)
+        }
+        val plain = try {
+            require(wire.size in 30..(4096 + 29) && wire[0] == 1.toByte())
+            Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, wire.copyOfRange(1, 13)))
+                updateAAD(offlineReauthAad(expected)); doFinal(wire, 13, wire.size - 13)
+            }
+        } catch (_: Exception) {
+            throw LoginStorageException(LoginStorageFailure.CORRUPT)
+        } finally { wire.fill(0) }
+        try {
+            val value = OfflineReauthContinuation.decode(Policy.utf8(plain))
+            synchronized(intentLock) { requireCurrent(expected) }
+            value
+        } finally { plain.fill(0) }
+    }
+
+    internal fun clearOfflineReauth(expected: LoginIntent) = guarded { synchronized(intentLock) {
+        requireCurrent(expected)
+        offlineReauth.delete()
+        check(!exists(offlineReauth))
+    } }
+
     class PreparedAssignment internal constructor(internal val identity:AssignmentIdentity,
         internal val namespace:String,internal val data:ByteArray):AutoCloseable {
         internal var closed=false
@@ -301,7 +363,17 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         }
     }}
     fun readAssignment(expected:LoginIntent):AssignmentState? = guarded {
-        worker();val identity=assignmentIdentity(expected)
+        readAssignment(expected, assignmentIdentity(expected))
+    }
+
+    internal fun readOfflineAssignment(expected: LoginIntent): AssignmentState? = guarded {
+        LoginRecovery.validate(expected)
+        require(expected.phase == LoginPhase.NEEDS_REAUTH)
+        readAssignment(expected, AssignmentIdentity(expected.authority, expected.generation, expected.deviceId, expected.thumbprint))
+    }
+
+    private fun readAssignment(expected: LoginIntent, identity: AssignmentIdentity): AssignmentState? = guarded {
+        worker()
         val bytes=synchronized(intentLock) {
             requireCurrent(expected)
             if(!exists(assignment)) {
@@ -328,7 +400,8 @@ class LoginJournal(context:Context,private val namespace:String="device-login-v1
         diagnosticFence=Any()
         protected.delete();previousProtected.delete();assignment.delete()
         adaptiveXMux.file.delete();cellularDetection.file.delete()
-        check(!exists(protected) && !exists(previousProtected) && !exists(assignment))
+        offlineReauth.delete()
+        check(!exists(protected) && !exists(previousProtected) && !exists(assignment) && !exists(offlineReauth))
     }
     /** Retry erasure after a persisted Cancel; retirement cannot be acknowledged until it succeeds. */
     fun eraseRetired(expected:LoginIntent):Boolean = guarded {synchronized(intentLock) {

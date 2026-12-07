@@ -376,6 +376,13 @@ class ControlProvider : ContentProvider() {
                     val admitted=LoginController.get(context).startReauthentication(parts[0].toLong(),parts[1].toLong())
                     return Bundle().apply {putBoolean("ok",admitted)}
                 }
+                "auth-local-browser-expiry" -> {
+                    require(caller==Process.myUid() && extras==null)
+                    val parts=requireNotNull(arg).split(':',limit=3)
+                    require(parts.size==2)
+                    val admitted=LoginController.get(context).finishLocalBrowserExpiry(parts[0].toLong(),parts[1].toLong())
+                    return Bundle().apply {putBoolean("admitted",admitted)}
+                }
                 "auth-policy-poll" -> {
                     require(caller==Process.myUid() && extras==null)
                     val generation=requireNotNull(arg?.toLongOrNull()).also { require(it>=0) }
