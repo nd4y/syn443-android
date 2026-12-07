@@ -1108,8 +1108,53 @@ index 02b3a5e..59fa8dc 100644
  	Interval                  badoption.Duration `json:"interval,omitempty"`
  	Tolerance                 uint16             `json:"tolerance,omitempty"`
  	IdleTimeout               badoption.Duration `json:"idle_timeout,omitempty"`
+diff --git a/protocol/group/selector.go b/protocol/group/selector.go
+index 1cb8b01..ba22ae5 100644
+--- a/protocol/group/selector.go
++++ b/protocol/group/selector.go
+@@ -145,7 +145,9 @@ func (s *Selector) SelectOutbound(tag string) bool {
+ }
+ 
+ func (s *Selector) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+-	conn, err := s.selected.Load().DialContext(ctx, network, destination)
++	selected := s.selected.Load()
++	observeTCPChoice(ctx, network, s, selected)
++	conn, err := selected.DialContext(ctx, network, destination)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/protocol/group/tcp_choice.go b/protocol/group/tcp_choice.go
+new file mode 100644
+index 0000000..8f2d0e6
+--- /dev/null
++++ b/protocol/group/tcp_choice.go
+@@ -0,0 +1,24 @@
++package group
++
++import (
++	"context"
++
++	"github.com/sagernet/sing-box/adapter"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type tcpChoiceObserverKey struct{}
++
++// WithTCPChoiceObserver reports selected members for calls made with this context.
++// A group reports just before it delegates the existing TCP dial.
++func WithTCPChoiceObserver(ctx context.Context, observe func(groupTag, memberTag string)) context.Context {
++	return context.WithValue(ctx, tcpChoiceObserverKey{}, observe)
++}
++
++func observeTCPChoice(ctx context.Context, network string, group, member adapter.Outbound) {
++	if N.NetworkName(network) == N.NetworkTCP {
++		if observe, ok := ctx.Value(tcpChoiceObserverKey{}).(func(string, string)); ok && observe != nil {
++			observe(group.Tag(), member.Tag())
++		}
++	}
++}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..60dd5ec 100644
+index 730040f..f49b658 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
 @@ -39,6 +39,7 @@ type URLTest struct {
@@ -1170,7 +1215,7 @@ index 730040f..60dd5ec 100644
  	}
  	return ""
  }
-@@ -115,47 +130,47 @@ func (s *URLTest) CheckOutbounds() {
+@@ -115,47 +130,48 @@ func (s *URLTest) CheckOutbounds() {
  	s.group.CheckOutbounds(true)
  }
  
@@ -1202,6 +1247,7 @@ index 730040f..60dd5ec 100644
 +	if err != nil {
 +		return nil, err
  	}
++	observeTCPChoice(ctx, network, s, outbound)
  	conn, err := outbound.DialContext(ctx, network, destination)
  	if err == nil {
 +		if N.NetworkName(network) == N.NetworkUDP {
@@ -1239,7 +1285,7 @@ index 730040f..60dd5ec 100644
  	return nil, err
  }
  
-@@ -171,12 +186,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
+@@ -171,12 +187,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
  
  func (s *URLTest) NewDirectRouteConnection(metadata adapter.InboundContext, routeContext tun.DirectRouteContext, timeout time.Duration) (tun.DirectRouteDestination, error) {
  	s.group.Touch()
@@ -1255,7 +1301,7 @@ index 730040f..60dd5ec 100644
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +204,23 @@ type URLTestGroup struct {
+@@ -192,14 +205,23 @@ type URLTestGroup struct {
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1279,7 +1325,7 @@ index 730040f..60dd5ec 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +250,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +251,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1289,7 +1335,7 @@ index 730040f..60dd5ec 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +261,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,11 +262,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1312,7 +1358,7 @@ index 730040f..60dd5ec 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +303,7 @@ func (g *URLTestGroup) Touch() {
+@@ -271,6 +304,7 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
@@ -1320,7 +1366,7 @@ index 730040f..60dd5ec 100644
  	g.access.Lock()
  	defer g.access.Unlock()
  	if g.ticker == nil {
-@@ -285,19 +318,26 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +319,26 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1349,7 +1395,7 @@ index 730040f..60dd5ec 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +347,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +348,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1358,7 +1404,7 @@ index 730040f..60dd5ec 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +403,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +404,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1397,7 +1443,7 @@ index 730040f..60dd5ec 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +439,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +440,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}

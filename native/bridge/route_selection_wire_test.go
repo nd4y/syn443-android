@@ -40,6 +40,59 @@ func TestNativeSelectionPlanRejectsWrongMemberIdentityAndMutablePath(t *testing.
 	}
 }
 
+type selectorWithStaleStatus struct {
+	adapter.Outbound
+	sampled string
+}
+
+func (s selectorWithStaleStatus) Now() string { return s.sampled }
+
+func TestRouteProbeUsesActualTCPSelectionInsteadOfStableStaleStatus(t *testing.T) {
+	target := listenWire(t, func(conn net.Conn) { _, _ = io.Copy(conn, conn) })
+	address := target.listener.Addr().String()
+	primary := httpWire(t, address, "", "")
+	reserve := httpWire(t, address, "", "")
+	box := wireBox(t, primary.node("http", "primary"), reserve.node("http", "reserve"),
+		map[string]any{"type": "selector", "tag": "group", "default": "reserve", "outbounds": []string{"primary", "reserve"}})
+	for _, tc := range []struct {
+		name, sampled, expectedCode string
+	}{
+		{name: "matched", sampled: "reserve", expectedCode: "ok"},
+		{name: "stale", sampled: "primary", expectedCode: "path_changed"},
+		{name: "unobserved", sampled: "reserve", expectedCode: "probe_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newRouteRunner(context.Background(), func(tag string) (adapter.Outbound, bool) {
+				node, ok := box.Outbound().Outbound(tag)
+				if ok && tag == "group" {
+					if tc.name == "unobserved" {
+						node = routeTestOutbound{dial: routeTestDial}
+					}
+					return selectorWithStaleStatus{Outbound: node, sampled: tc.sampled}, true
+				}
+				return node, ok
+			})
+			runner.nodes = map[string]routeNode{
+				"primary": {ID: "route-1", Kind: "http"},
+				"reserve": {ID: "route-2", Kind: "http"},
+				"group":   {ID: "route-3", Kind: "selector"},
+			}
+			result := runner.runPlan(context.Background(), routePlan{ID: "route-3", Outbound: "group",
+				Checks: []routeCheck{{Method: "tcp", Target: address}}})
+			if result.Code != tc.expectedCode {
+				t.Fatalf("unexpected diagnostic status: %s", result.Code)
+			}
+			if tc.expectedCode == "ok" {
+				if !result.OK || !result.Complete || len(result.Path) != 2 || result.Path[1] != "route-2" {
+					t.Fatal("probe lost its actual TCP member")
+				}
+			} else if result.OK || result.Complete || len(result.Path) != 0 {
+				t.Fatal("stale group status was used as path evidence")
+			}
+		})
+	}
+}
+
 func TestVerifiedSelectorSwitchKeepsExistingTrafficAndRejectsStaleProof(t *testing.T) {
 	target := listenWire(t, func(conn net.Conn) { _, _ = io.Copy(conn, conn) })
 	address := target.listener.Addr().String()
