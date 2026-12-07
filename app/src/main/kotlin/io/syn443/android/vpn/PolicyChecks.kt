@@ -19,8 +19,11 @@ class PolicyChecks(synthetic: Boolean = false) {
     val failureStage get() = job.failureStage
     companion object {
         private val pool = ProbePool()
-        internal fun isCellularRecoveryTimeout(failure: Failure?, stage: Stage?): Boolean =
-            failure == Failure.TIMEOUT && (stage == Stage.CONNECT || stage == Stage.TLS || stage == Stage.RESPONSE)
+        internal fun isHandoverRecoveryFailure(failure: Failure?, stage: Stage?): Boolean = when (failure) {
+            Failure.TIMEOUT -> stage == Stage.CONNECT || stage == Stage.TLS || stage == Stage.RESPONSE
+            Failure.TLS -> stage == Stage.TLS
+            else -> false
+        }
 
         internal fun cellularJob(probe: Probe) = CheckJob(pool, probe, android.os.SystemClock::elapsedRealtime,
             checkMillis = 2_500, batchMillis = 9_000)

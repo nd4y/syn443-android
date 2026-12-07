@@ -13,16 +13,18 @@ import java.util.concurrent.*
 
 /** Loopback only, safe on a configured physical phone; no VPN/configuration/OS changes. */
 class HealthChecksTest {
-    @Test fun cellularRecoveryMayRepeatAStalledHttpsResponse() {
+    @Test fun handoverRecoveryRepeatsEligibleHttpsFailures() {
         val retryableStages = setOf(Stage.CONNECT, Stage.TLS, Stage.RESPONSE)
         for (stage in Stage.entries) {
-            assertEquals(stage in retryableStages, PolicyChecks.isCellularRecoveryTimeout(Failure.TIMEOUT, stage))
-            for (failure in Failure.entries.filterNot { it == Failure.TIMEOUT }) {
-                assertFalse(PolicyChecks.isCellularRecoveryTimeout(failure, stage))
+            assertEquals(stage in retryableStages, PolicyChecks.isHandoverRecoveryFailure(Failure.TIMEOUT, stage))
+            assertEquals(stage == Stage.TLS, PolicyChecks.isHandoverRecoveryFailure(Failure.TLS, stage))
+            for (failure in Failure.entries.filterNot { it == Failure.TIMEOUT || it == Failure.TLS }) {
+                assertFalse(PolicyChecks.isHandoverRecoveryFailure(failure, stage))
             }
         }
-        assertFalse(PolicyChecks.isCellularRecoveryTimeout(Failure.TIMEOUT, null))
-        assertFalse(PolicyChecks.isCellularRecoveryTimeout(null, Stage.RESPONSE))
+        assertFalse(PolicyChecks.isHandoverRecoveryFailure(Failure.TIMEOUT, null))
+        assertFalse(PolicyChecks.isHandoverRecoveryFailure(Failure.TLS, null))
+        assertFalse(PolicyChecks.isHandoverRecoveryFailure(null, Stage.RESPONSE))
     }
 
     @Test fun slowAndroidSocketReadHasAnAbsoluteDeadline() {
