@@ -225,10 +225,11 @@ func (f *ac26Canonical) enrolled(ctx context.Context, response *httptest.Respons
 	if err := fixtureOwner.QueryRowContext(ctx, `SELECT approved,revision FROM identity_devices WHERE id=$1`, f.device).Scan(&approved, &revision); err != nil || !approved || revision != 0 {
 		return errors.Join(errors.New("initial admission must not issue a substitute policy"), err)
 	}
+	// UNION resolves parameter types before assignment to the bigint expiry column.
 	_, err := fixtureOwner.ExecContext(ctx, `INSERT INTO catalog_acl(actor,action,target_kind,target_id,expires)
- SELECT $1,a,'device',$2,$4 FROM unnest(ARRAY['configuration.preview','configuration.publish','configuration.assignments.write',
+ SELECT $1,a,'device',$2,$4::bigint FROM unnest(ARRAY['configuration.preview','configuration.publish','configuration.assignments.write',
  'configuration.layers.read','configuration.layers.create','configuration.requests.read','configuration.drafts.read']) AS a
- UNION ALL SELECT $1,a,'template',$3,$4 FROM unnest(ARRAY['configuration.layers.read','configuration.layers.create']) AS a`,
+ UNION ALL SELECT $1,a,'template',$3,$4::bigint FROM unnest(ARRAY['configuration.layers.read','configuration.layers.create']) AS a`,
 		f.adminActor, f.device, f.parentLayer.ID, time.Now().Add(time.Hour).Unix())
 	if err != nil {
 		return fmt.Errorf("install explicit disposable admin permissions: %w", err)
