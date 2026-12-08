@@ -22,7 +22,7 @@ internal class AdminEditorModel(
     val reviewBinding:String="",val reviewDeadlineElapsed:Long=0,
     recipients:List<String> = emptyList(),diffSummaries:List<String> = emptyList(),
     val error:String="",val comparisonBinding:String="",val operationBinding:String="",val operationOutcome:String="",val canSeal:Boolean=false,
-    val canPreparePromotion: Boolean = false
+    val canPreparePromotion: Boolean = false, val canCheckPromotionDraft:Boolean=false
 ) {
     val pages:List<String> = Collections.unmodifiableList(ArrayList(pages))
     val parents:List<AdminEditorParent> = Collections.unmodifiableList(ArrayList(parents))
@@ -42,6 +42,7 @@ internal class AdminEditorModel(
         require(!canSeal || operationBinding.isNotEmpty() && operationOutcome=="UNKNOWN" && phase==AdminEditorPhase.UNCERTAIN)
         require(!canPreparePromotion || phase == AdminEditorPhase.EDITING && localRevision > 0 &&
             !readOnly && parents.any { it.kind in setOf("group", "template") })
+        require(!canCheckPromotionDraft || localRevision>0 && documentBinding.isNotEmpty())
         require(reviewDeadlineElapsed>=0 && recipients.size<=64 && recipients.all {editorId.matches(it)} && recipients.toSet().size==recipients.size)
         require(diffSummaries.size<=64 && diffSummaries.all {it.length<=512 && editorUnicode(it)})
     }
@@ -62,7 +63,7 @@ internal sealed interface AdminPromotionView {
 
     class Prepared(
         val kind: AdminPromotionTargetKind, val target: String, val strategy: AdminDnsStrategy, val expiresElapsedMs: Long,
-        rows: List<Recipient>
+        rows: List<Recipient>, val saveBinding:String=""
     ) : AdminPromotionView {
         val recipients: List<Recipient> = Collections.unmodifiableList(ArrayList(rows))
 
@@ -71,6 +72,7 @@ internal sealed interface AdminPromotionView {
             require(expiresElapsedMs in 1..EDITOR_MAX_INTEGER)
             require(recipients.map { it.device }.toSet().size == recipients.size)
             require(recipients.all { it.before == it.after || it.after == strategy })
+            require(saveBinding.isEmpty() || editorDigest(saveBinding))
         }
 
         override fun toString() = "AdminPromotionView.Prepared([redacted])"
@@ -82,6 +84,8 @@ internal sealed interface AdminPromotionView {
     }
 }
 
+internal enum class AdminPromotionDraftStatus { SAVED, UNKNOWN, NO_EFFECT, RESULT_UNAVAILABLE, OTHER_PENDING, ABSENT }
+
 /** Callbacks are explicit user intentions only, never automatic network work. */
 internal class AdminEditorActions(
     val edited:()->Unit={},val saveLocal:(List<String>)->Unit={},val saveDraft:()->Unit={},
@@ -90,11 +94,13 @@ internal class AdminEditorActions(
     val comparison:()->Unit={},val rebase:()->Unit={},val web:()->Unit={},val back:()->Unit={},val close:()->Unit={},val viewComparison:()->Unit={},
     val checkOutcome:()->Unit={},val sealPending:(String)->Unit={},val revalidate:()->Unit={},
     val preparePromotion: (AdminPromotionTargetKind, String) -> Unit = { _, _ -> },
-    val clearPromotion: () -> Unit = {}
+    val clearPromotion: () -> Unit = {},
+    val savePromotionDraft:(String,Long)->Unit={_,_->},
+    val checkPromotionDraft:()->Unit={}
 )
 
 internal fun AdminEditorModel.withBusy(value:Boolean)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
-    phase,value,readOnly,unassigned,documentBinding,pages,parents,reviewBinding,reviewDeadlineElapsed,recipients,diffSummaries,error,comparisonBinding,operationBinding,operationOutcome,canSeal,canPreparePromotion)
+    phase,value,readOnly,unassigned,documentBinding,pages,parents,reviewBinding,reviewDeadlineElapsed,recipients,diffSummaries,error,comparisonBinding,operationBinding,operationOutcome,canSeal,canPreparePromotion,canCheckPromotionDraft)
 internal fun AdminEditorModel.withFailure(code:String)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,
     AdminEditorPhase.UNAVAILABLE,false,true,unassigned,documentBinding,pages,parents,error=code)
 

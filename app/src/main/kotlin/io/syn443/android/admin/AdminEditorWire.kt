@@ -120,6 +120,7 @@ internal object AdminEditorWire {
             field("operationOutcome") {out.text(value.operationOutcome)}
             field("canSeal") {out.raw(value.canSeal.toString())}
             if (value.canPreparePromotion) field("canPreparePromotion") { out.raw("true") }
+            if (value.canCheckPromotionDraft) field("canCheckPromotionDraft") { out.raw("true") }
             out.raw("}");out.body()
         }
     }
@@ -219,9 +220,9 @@ internal object AdminEditorWire {
             var phase=AdminEditorPhase.INVENTORY;var busy=false;var readOnly=false;var unassigned=false
             var document="";var pages:List<String> = emptyList();var parents:List<AdminEditorParent> = emptyList()
             var review="";var deadline=0L;var recipients:List<String> = emptyList();var differences:List<String> = emptyList();var error="";var comparison=""
-            var operation="";var outcome="";var canSeal=false;var canPreparePromotion=false
+            var operation="";var outcome="";var canSeal=false;var canPreparePromotion=false;var canCheckPromotionDraft=false
             do {
-                val name=text(32);require((name in fields || name=="canPreparePromotion") && seen.add(name));expect(':')
+                val name=text(32);require((name in fields || name in setOf("canPreparePromotion","canCheckPromotionDraft")) && seen.add(name));expect(':')
                 when(name) {
                     "schemaVersion"->require(integer()==1L)
                     "device"->device=text(64)
@@ -245,13 +246,15 @@ internal object AdminEditorWire {
                     "operationOutcome"->outcome=text(32)
                     "canSeal"->canSeal=boolean()
                     "canPreparePromotion"->{ require(boolean()); canPreparePromotion=true }
+                    "canCheckPromotionDraft"->{ require(boolean()); canCheckPromotionDraft=true }
                 }
             }while(take(','))
             expect('}');space();require(at==source.length && seen.containsAll(fields))
             return AdminEditorModel(device=device,privateDraftRevision=privateRevision,desiredHeadRevision=desiredRevision,
                 localRevision=localRevision,phase=phase,busy=busy,readOnly=readOnly,unassigned=unassigned,documentBinding=document,
                 pages=pages,parents=parents,reviewBinding=review,reviewDeadlineElapsed=deadline,recipients=recipients,diffSummaries=differences,error=error,comparisonBinding=comparison,
-                operationBinding=operation,operationOutcome=outcome,canSeal=canSeal,canPreparePromotion=canPreparePromotion)
+                operationBinding=operation,operationOutcome=outcome,canSeal=canSeal,canPreparePromotion=canPreparePromotion,
+                canCheckPromotionDraft=canCheckPromotionDraft)
         }
     }
 }

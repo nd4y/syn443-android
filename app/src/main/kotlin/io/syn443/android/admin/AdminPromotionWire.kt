@@ -6,7 +6,7 @@ import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.serialization.json.*
 
-/** Only the finite, read-only projection crosses the app's private mailbox. */
+/** Finite projections and opaque review handles for the app's private mailbox. */
 internal object AdminPromotionWire {
     const val MAX_BODY = 16_384
 
@@ -21,6 +21,7 @@ internal object AdminPromotionWire {
                     put("target", view.target)
                     put("strategy", view.strategy.wire)
                     put("expiresElapsedMs", view.expiresElapsedMs)
+                    if(view.saveBinding.isNotEmpty())put("saveBinding",view.saveBinding)
                     put("recipients", buildJsonArray {
                         view.recipients.forEach { row ->
                             add(buildJsonObject {
@@ -45,8 +46,8 @@ internal object AdminPromotionWire {
             require(root.keys == setOf("version", "supported"))
             AdminPromotionView.Unsupported
         } else {
-            require(root["supported"] == JsonPrimitive(true) &&
-                root.keys == setOf("version", "supported", "kind", "target", "strategy", "expiresElapsedMs", "recipients"))
+            val required=setOf("version", "supported", "kind", "target", "strategy", "expiresElapsedMs", "recipients")
+            require(root["supported"] == JsonPrimitive(true) && (root.keys==required || root.keys==required+"saveBinding"))
             val kind = AdminPromotionTargetKind.entries.single { root["kind"] == JsonPrimitive(it.wire) }
             val target = root.getValue("target").jsonPrimitive.also { require(it.isString) }.content
             val strategy = AdminDnsStrategy.entries.single { root["strategy"] == JsonPrimitive(it.wire) }
@@ -54,6 +55,7 @@ internal object AdminPromotionWire {
             require(!deadline.isString && deadline.content.matches(Regex("[1-9][0-9]*")))
             val rows = root.getValue("recipients").jsonArray
             require(rows.size in 1..64)
+            val saveBinding=root["saveBinding"]?.jsonPrimitive?.also {require(it.isString && editorDigest(it.content))}?.content.orEmpty()
             AdminPromotionView.Prepared(kind, target, strategy, deadline.long, rows.map { value ->
                 val row = value.jsonObject
                 require(row.keys == setOf("device", "before", "after"))
@@ -61,9 +63,16 @@ internal object AdminPromotionWire {
                 val before = AdminDnsStrategy.entries.single { row["before"] == JsonPrimitive(it.wire) }
                 val after = AdminDnsStrategy.entries.single { row["after"] == JsonPrimitive(it.wire) }
                 AdminPromotionView.Recipient(device, before, after)
-            })
+            },saveBinding)
         }
     } catch (_: Exception) {
         throw AdminUiFailure("INVALID_REPLY")
     }
+
+    fun encode(status:AdminPromotionDraftStatus):ByteArray=status.name.toByteArray(Charsets.US_ASCII)
+
+    fun decodeStatus(body:ByteArray):AdminPromotionDraftStatus = try {
+        require(body.size in 1..32)
+        AdminPromotionDraftStatus.valueOf(Policy.utf8(body))
+    } catch (_:Exception) { throw AdminUiFailure("INVALID_REPLY") }
 }

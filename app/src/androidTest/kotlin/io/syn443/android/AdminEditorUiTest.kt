@@ -64,6 +64,7 @@ class AdminEditorUiTest {
         compose.onNodeWithText("Предпочитать IPv4 → Только IPv6").assertExists()
         compose.onNodeWithText("Предпочитать IPv4 · без изменений").assertExists()
         compose.onNodeWithTag("editor-promotion-prepare").assertDoesNotExist()
+        compose.onNodeWithTag("editor-promotion-draft-save").assertDoesNotExist()
         compose.onNodeWithTag("editor-published").assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(0, writes)
@@ -89,9 +90,49 @@ class AdminEditorUiTest {
         }
         compose.onNodeWithTag("editor-promotion-expired").assertExists()
         compose.onNodeWithTag("editor-promotion-recipients").assertDoesNotExist()
+        compose.onNodeWithTag("editor-promotion-draft-save").assertDoesNotExist()
         compose.runOnIdle { output.value = AdminPromotionView.Unsupported }
         compose.onNodeWithTag("editor-promotion-unsupported").assertExists()
         compose.onNodeWithTag("editor-promotion-prepare").assertDoesNotExist()
+    }
+
+    @Test fun reviewedPromotionShowsExplicitDestinationSaveAndReportsItsIndependentOutcome() {
+        val editor=AdminEditorModel(device="device-a",privateDraftRevision=1,localRevision=2,
+            phase=AdminEditorPhase.EDITING,documentBinding="source-a",pages=listOf("{}"),
+            parents=listOf(AdminEditorParent("group","group-a",3)),canPreparePromotion=true,canCheckPromotionDraft=true)
+        val output=mutableStateOf<AdminPromotionView?>(null)
+        val status=mutableStateOf<AdminPromotionDraftStatus?>(null)
+        val opaque=io.syn443.identity.Identity.hash("synthetic-review".toByteArray())
+        val saves=mutableListOf<Pair<String,Long>>()
+        var sourceWrites=0
+        var checks=0
+        compose.setContent {MaterialTheme {
+            AdminEditorScreen(editor,AdminEditorActions(saveDraft={sourceWrites++},publish={_,_->sourceWrites++},
+                clearPromotion={output.value=null},savePromotionDraft={binding,deadline->
+                    saves+=binding to deadline
+                    status.value=AdminPromotionDraftStatus.UNKNOWN
+                },checkPromotionDraft={checks++;status.value=AdminPromotionDraftStatus.SAVED}),
+                elapsed={1000},promotion=output.value,promotionDraftStatus=status.value)
+        }}
+        scroll("editor-promotion")
+        compose.onNodeWithTag("editor-promotion").performClick()
+        compose.onNodeWithTag("editor-promotion-draft-save").assertDoesNotExist()
+        compose.runOnIdle {output.value=AdminPromotionView.Prepared(AdminPromotionTargetKind.GROUP,"group-a",
+            AdminDnsStrategy.IPV4_ONLY,100_000,listOf(AdminPromotionView.Recipient("device-a",
+                AdminDnsStrategy.IPV6_ONLY,AdminDnsStrategy.IPV4_ONLY)),opaque)}
+        compose.onNodeWithTag("editor-promotion-draft-save").performClick()
+        compose.onNodeWithTag("editor-promotion-draft-status").assertExists()
+        compose.onNodeWithTag("editor-promotion-close").performClick()
+        scroll("editor-promotion-draft-check")
+        compose.onNodeWithTag("editor-promotion-draft-check").performClick()
+        scroll("editor-promotion-draft-status")
+        compose.onNodeWithText("Черновик назначения сохранён.").assertExists()
+        compose.onNodeWithTag("editor-published").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(opaque to 100_000L),saves)
+            assertEquals(1,checks)
+            assertEquals(0,sourceWrites)
+        }
     }
 
     @Test fun smallEditorSeparatesLocalSaveServerDraftAndPreviewAndShowsParentProvenance() {
