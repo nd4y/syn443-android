@@ -21,6 +21,7 @@ import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
@@ -39,12 +40,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Synthetic server receipts prove coordinator handling, not live ACL/MFA,
  * actual server publication, browser authentication or VPN activation. */
 class AdminEditorCoordinatorTest {
-    private class Fixture(sharedStorage:Fixture?=null):Closeable {
+    private class Fixture(sharedStorage:Fixture?=null,private val guardedPromotion:Boolean=false):Closeable {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val namespace:String=sharedStorage?.namespace ?:"admin-editor-test-"+UUID.randomUUID().toString().replace("-","")
         val alias:String=sharedStorage?.alias ?:"syn443-admin-editor-test-"+Identity.random()
         private val ownsStorage=sharedStorage==null
         val directory=File(context.noBackupFilesDir,namespace)
+        private val promotionNamespace="admin-editor-test-"+UUID.randomUUID().toString().replace("-","")
+        private val promotionAlias="syn443-admin-editor-test-"+Identity.random()
         val executor=Executors.newSingleThreadExecutor()
         val busy=AtomicBoolean()
         var now=1000L
@@ -72,6 +75,8 @@ class AdminEditorCoordinatorTest {
         val originals=mutableMapOf<String,Pair<String,String>>()
         val terminals=mutableMapOf<String,String>()
         var saved:JSONObject?=null
+        private var savedDestination:JSONObject?=null
+        var promotionLookups=0
         private val offline=ec()
         private val online=ec()
         private val proof=ec()
@@ -101,7 +106,10 @@ class AdminEditorCoordinatorTest {
             override fun ownership()=protocol.layerOwnership(session)
             override fun reviewDeadline(preview:AdminLayerPreview)=protocol.layerReviewDeadline(preview,session)
             override fun promotionPrepareSupported() = protocol.promotionPrepareSupported(session, IdentityScope())
+            override fun promotionDraftCreateVersion()=protocol.promotionDraftCreateVersion(session,IdentityScope())
             override fun preparePromotion(request: AdminLayerRequest) = action(request) as AdminPromotionPrepared
+            override fun promotionDraftAction(request:AdminLayerRequest)=action(request)
+            override fun promotionDraftLookup(request:AdminOperationRequest)=protocol.operationReconcile(request,session,IdentityScope())
             override fun action(request:AdminLayerRequest):AdminLayerReply {
                 calls+=request.action
                 if(request.action==unavailableRead)throw AdminException(AdminFailure.TRANSPORT)
@@ -115,11 +123,11 @@ class AdminEditorCoordinatorTest {
                 protocol=AdminProtocol.fromDiscovery({if(enabled)BootstrapTrust.adminDiscovery(manifest,anchor,floor,projected,wall/1000) else null},key,
                     IdentityExchange {method,url,headers,body,_,_->
                         assertTrue(headers.keys.none {it.equals("Origin",true)})
-                        if(url==metadata.apiOrigin+"/v1/control/action") {
+                        if(url in setOf(metadata.apiOrigin+"/v1/control/action",metadata.apiOrigin+AdminOperationReconcile.PATH)) {
                             assertEquals("POST",method);assertTrue(headers.getValue("Authorization").startsWith("DPoP "))
                             val raw=checkNotNull(body);val claims=Canonical.parse(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1]))).jsonObject
                             assertEquals(Identity.hash(raw),claims.getValue("req_hash").jsonPrimitive.content)
-                            val result=control(Policy.utf8(raw))
+                            val result=if(url.endsWith(AdminOperationReconcile.PATH))promotionOutcome(Policy.utf8(raw)) else control(Policy.utf8(raw))
                             if(revokeNext){revokeNext=false;enabled=false}
                             if(loseNext){loseNext=false;throw AdminException(AdminFailure.TRANSPORT)}
                             reply(result)
@@ -141,8 +149,9 @@ class AdminEditorCoordinatorTest {
                 authenticate()
             }
         }
-        fun newCoordinator()=AdminEditorCoordinator({store()},{boot},{now})
+        fun newCoordinator()=AdminEditorCoordinator({store()},{boot},{now},if(guardedPromotion)({promotionStore()}) else null)
         fun store()=AdminEditorStore.isolatedForTest(context,namespace,alias)
+        private fun promotionStore()=AdminEditorStore.isolatedForTest(context,promotionNamespace,promotionAlias,promotion=true)
         fun <T> worker(action:()->T):T {
             check(busy.compareAndSet(false,true))
             return executor.submit<T> {try {action()}finally {busy.set(false)}}.get(30,TimeUnit.SECONDS)
@@ -161,6 +170,16 @@ class AdminEditorCoordinatorTest {
         fun promote(model: AdminEditorModel, target: String = "template-a") = worker {
             coordinator.promotion(AdminEditorCoordinator.PromotionCommand(model.device, model.documentBinding,
                 model.localRevision, AdminPromotionTargetKind.TEMPLATE, target), access)
+        }
+        fun promotionDraft(model:AdminEditorModel,review:AdminPromotionView.Prepared?=null)=worker {
+            coordinator.promotionDraft(AdminEditorCoordinator.PromotionDraftCommand(model.device,model.documentBinding,model.localRevision,
+                review?.saveBinding.orEmpty(),review?.expiresElapsedMs ?: 0),access)
+        }
+        fun savedSourceDns():AdminEditorModel {
+            val opened=run(AdminEditorCoordinator.Kind.OPEN)
+            val edited=opened.pages.joinToString("").replace("\"changes\":[],\"permissions\":[]",
+                "\"changes\":[{\"path\":\"/network/dnsStrategy\",\"operation\":\"set\",\"value\":\"ipv6_only\"}],\"permissions\":[]")
+            return run(AdminEditorCoordinator.Kind.SAVE_DRAFT,run(AdminEditorCoordinator.Kind.SAVE_LOCAL,opened,listOf(edited)))
         }
         private fun authenticate() {
             val issuer=protocol.discover(IdentityScope());loginGeneration++
@@ -211,9 +230,13 @@ class AdminEditorCoordinatorTest {
             val request=JSONObject(raw);val action=request.getString("action");val id=request.getString("requestId");val payload=request.getJSONObject("payload")
             if(action in setOf("configuration.inventory.get","configuration.history.get"))requestedDevices+=payload.getString("id")
             val mutation=action in setOf("configuration.layers.draft.put","configuration.layers.draft.discard","configuration.preview.request","configuration.publish")
+            val creatingPromotion=action=="configuration.layers.draft.put" && payload.has("promotion")
             if(mutation) {
-                val o=protocol.layerOwnership(session);val durable=checkNotNull(store().recoverOwned(o.serviceHash,o.actor)).pending
+                val o=protocol.layerOwnership(session)
+                val journal=if(creatingPromotion)promotionStore() else store()
+                val durable=checkNotNull(journal.recoverOwned(o.serviceHash,o.actor)).pending
                 assertNotNull("mutation escaped durable preparation",durable);assertEquals(id,durable!!.requestId);assertArrayEquals(raw.toByteArray(Charsets.UTF_8),durable.body)
+                if(creatingPromotion)assertNull("source journal changed",checkNotNull(store().recoverOwned(o.serviceHash,o.actor)).pending)
                 sent+=id to raw.toByteArray(Charsets.UTF_8)
                 originals[id]?.let {assertEquals(Identity.hash(raw.toByteArray()),it.first);return it.second}
             }
@@ -226,6 +249,9 @@ class AdminEditorCoordinatorTest {
                             .put("fields", JSONArray().put("/network/dnsStrategy"))
                             .put("targetKinds", JSONArray().put("group").put("template")))
                     }
+                    if(payload.optBoolean("includePromotionDraftCreate") && guardedPromotion)protocol
+                        .put("promotionDraftCreate",JSONObject().put("version",1).put("fields",JSONArray().put("/network/dnsStrategy"))
+                            .put("targetKinds",JSONArray().put("group").put("template")))
                     protocol.toString()
                 }
                 "configuration.promotion.prepare" -> promotionReply(payload)
@@ -233,9 +259,20 @@ class AdminEditorCoordinatorTest {
                 "configuration.history.get"->{val captured=checkNotNull(inventories[payload.getLong("revision")]);captured.dropLast(1)+",\"historical\":true}"}
                 "configuration.layers.drafts.list"->{if(failList)throw AdminException(AdminFailure.ACCESS_DENIED)
                     JSONObject().put("targetKind","device").put("targetId",device).put("drafts",JSONArray().also {rows->saved?.let {rows.put(JSONObject().put("id",it.getString("id")).put("revision",it.getLong("revision")).put("savedAtMs",it.getLong("savedAtMs")))}}).toString()}
-                "configuration.layers.draft.get"->checkNotNull(saved).toString()
-                "configuration.layers.draft.put"->{val d=payload.getJSONObject("draft");assertEquals(saved?.getLong("revision")?:0,d.getLong("revision"))
-                    saved=JSONObject(d.toString()).put("revision",d.getLong("revision")+1).put("savedAtMs",wall);checkNotNull(saved).toString()}
+                "configuration.layers.draft.get"->checkNotNull(listOfNotNull(saved,savedDestination).singleOrNull {it.getString("id")==payload.getString("id")}).toString()
+                "configuration.layers.draft.put"->{
+                    val d=payload.getJSONObject("draft")
+                    val revision=if(creatingPromotion)0L else saved?.getLong("revision") ?:0L
+                    assertEquals(revision,d.getLong("revision"))
+                    val result=JSONObject(d.toString()).put("revision",revision+1).put("savedAtMs",wall)
+                    if(creatingPromotion) {
+                        assertEquals(setOf("draft","promotion"),payload.keys().asSequence().toSet())
+                        assertEquals("template",d.getJSONObject("proposal").getString("targetKind"))
+                        assertEquals(checkNotNull(saved).getString("id"),payload.getJSONObject("promotion").getJSONObject("source").getString("draftId"))
+                        savedDestination=result
+                    } else saved=result
+                    result.toString()
+                }
                 "configuration.preview.request"->{val normal=ready(request);val v=JSONObject(normal);val job=v.getString("id")
                     val terminal=if(rejectPreview.isEmpty())normal else JSONObject().put("id",job).put("state","rejected").put("error",rejectPreview).toString();terminals[job]=terminal
                     if(queuePreview)JSONObject().put("id",job).put("state","queued").toString() else terminal}
@@ -247,6 +284,23 @@ class AdminEditorCoordinatorTest {
             }
             if(mutation)originals[id]=Identity.hash(raw.toByteArray()) to result
             return result
+        }
+        private fun promotionOutcome(raw:String):String {
+            val query=JSONObject(raw)
+            assertEquals("lookup",query.getString("intent"))
+            val original=Policy.decode64(query.getString("originalBody64"))
+            val operation=JSONObject(Policy.utf8(original))
+            val id=operation.getString("requestId")
+            val saved=checkNotNull(savedDestination)
+            assertArrayEquals(sent.single {it.first==id}.second,original)
+            assertEquals(originals.getValue(id).second,saved.toString())
+            promotionLookups++
+            val digest=MessageDigest.getInstance("SHA-256").digest(original).joinToString("") {"%02x".format(it.toInt() and 255)}
+            return JSONObject().put("version",1).put("actor",protocol.layerOwnership(session).actor)
+                .put("action","configuration.layers.draft.put").put("requestId",id).put("bodyHash",digest)
+                .put("targetKind","template").put("targetId","template-a").put("outcome","RECORDED")
+                .put("recordedAtMs",saved.getLong("savedAtMs")).put("effectKind","draft").put("effectId",saved.getString("id"))
+                .put("effectRevision",1).toString()
         }
         private fun promotionReply(payload: JSONObject): String {
             assertTrue(promotionSupported)
@@ -283,6 +337,12 @@ class AdminEditorCoordinatorTest {
                     KeyStore.getInstance("AndroidKeyStore").apply {load(null)}.deleteEntry(alias)
                     directory.listFiles()?.forEach {file->check(file.name in setOf("editor.bin","editor.bin.bak","editor.bin.new"));check(file.isFile && file.delete())}
                     check(!directory.exists() || directory.delete())
+                }
+                if(guardedPromotion) {
+                    KeyStore.getInstance("AndroidKeyStore").apply {load(null)}.deleteEntry(promotionAlias)
+                    val ownPromotion=File(context.noBackupFilesDir,promotionNamespace)
+                    ownPromotion.listFiles()?.forEach {file->check(file.name in setOf("editor.bin","editor.bin.bak","editor.bin.new"));check(file.isFile && file.delete())}
+                    check(!ownPromotion.exists() || ownPromotion.delete())
                 }
             }}finally {executor.shutdown();check(executor.awaitTermination(5,TimeUnit.SECONDS))}
         }
@@ -357,6 +417,59 @@ class AdminEditorCoordinatorTest {
             assertThrows(java.util.concurrent.ExecutionException::class.java) { f.promote(model) }
             assertEquals(2, f.promotionProbes)
             assertEquals(written, f.sent.size)
+        }
+    }
+    @Test fun promotionDraftLostAckReplaysOnlyExactPendingWithoutTouchingSourceOrPublishing() {
+        Fixture(guardedPromotion=true).use {f->
+            f.promotionSupported=true
+            val model=f.savedSourceDns()
+            val source=f.record()
+            val remoteSource=f.saved.toString()
+            val expired=f.promote(model) as AdminPromotionView.Prepared
+            f.now=expired.expiresElapsedMs
+            val writes=f.sent.size
+            assertThrows(java.util.concurrent.ExecutionException::class.java) {f.promotionDraft(model,expired)}
+            assertEquals(writes,f.sent.size)
+            val prepared=f.promote(model) as AdminPromotionView.Prepared
+            assertTrue(prepared.saveBinding.isNotEmpty())
+            f.loseNext=true
+            assertThrows(java.util.concurrent.ExecutionException::class.java) {f.promotionDraft(model,prepared)}
+            assertTrue(f.worker {f.coordinator.snapshot(f.access)}.canCheckPromotionDraft)
+            val exact=f.sent.last()
+            assertEquals(AdminPromotionDraftStatus.SAVED,f.promotionDraft(model,prepared))
+            assertEquals(exact.first,f.sent.last().first)
+            assertArrayEquals(exact.second,f.sent.last().second)
+            assertEquals(writes+2,f.sent.size)
+            assertEquals(source,f.record())
+            assertEquals(remoteSource,f.saved.toString())
+            assertEquals(AdminEditorPhase.EDITING,f.worker {f.coordinator.snapshot(f.access)}.phase)
+            assertFalse(f.calls.any {it in setOf(AdminLayerAction.PUBLISH,AdminLayerAction.PREVIEW)})
+        }
+    }
+    @Test fun promotionDraftColdRecoveryAfterSourceEditChecksRecordedGuardWithoutReplaying() {
+        Fixture(guardedPromotion=true).use {f->
+            f.promotionSupported=true
+            val model=f.savedSourceDns()
+            val prepared=f.promote(model) as AdminPromotionView.Prepared
+            f.loseNext=true
+            assertThrows(java.util.concurrent.ExecutionException::class.java) {f.promotionDraft(model,prepared)}
+            val writes=f.sent.size
+            val remoteSource=f.saved.toString()
+            val changed=model.pages.joinToString("").replace("ipv6_only","ipv4_only")
+            val edited=f.run(AdminEditorCoordinator.Kind.SAVE_LOCAL,model,listOf(changed))
+            assertThrows(java.util.concurrent.ExecutionException::class.java) {f.promotionDraft(edited,prepared)}
+            val source=f.record()
+            f.coordinator=f.newCoordinator()
+            val reopened=f.run(AdminEditorCoordinator.Kind.OPEN)
+            assertTrue(reopened.canCheckPromotionDraft)
+            assertEquals(0,f.promotionLookups)
+            assertThrows(java.util.concurrent.ExecutionException::class.java) {f.promotionDraft(reopened,prepared)}
+            assertEquals(AdminPromotionDraftStatus.SAVED,f.promotionDraft(reopened))
+            assertEquals(1,f.promotionLookups)
+            assertEquals(writes,f.sent.size)
+            assertEquals(source,f.record())
+            assertEquals(remoteSource,f.saved.toString())
+            assertFalse(f.calls.any {it in setOf(AdminLayerAction.PUBLISH,AdminLayerAction.PREVIEW)})
         }
     }
     @Test fun freshQueuedJobsNeedExplicitPollAndOriginalReviewBindingBeforePublication() {

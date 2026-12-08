@@ -142,6 +142,41 @@ class AdminLayerControlTest {
         ).forEach { invalid { AdminLayerControl.parseReply(request, it, f.time) } }
         invalid { AdminLayerControl.parseReply(request, good, TimeWindow(f.now, f.now + 180_000)) }
     }
+    @Test fun guardedPromotionDraftOwnsExactReviewedBodyAndReconcilesAcrossProtocolVersions() {
+        val f=Fixture()
+        val reply=f.promotionReply()
+        val prepared=AdminLayerControl.parseReply(f.promotionRequest(),reply,f.time) as AdminPromotionPrepared
+        val raw=AdminLayerJson.parse(reply).jsonObject
+        for(version in 1..2) {
+            val request=checkNotNull(AdminLayerControl.savePromotionDraft(prepared,f.actor,f.origin,Identity.random(),version))
+            val payload=AdminLayerJson.parse(request.wireJson()).jsonObject.getValue("payload").jsonObject
+            assertEquals(setOf("draft","promotion"),payload.keys)
+            assertEquals(raw.filterKeys {it !in setOf("observedAtMs","expiresAtMs","proposal")},payload.getValue("promotion").jsonObject)
+            val draft=payload.getValue("draft").jsonObject
+            assertEquals(JsonPrimitive(0),draft["revision"])
+            assertEquals(JsonPrimitive(0),draft["savedAtMs"])
+            assertEquals(raw["proposal"],draft["proposal"])
+            val replyDraft=f.draft(prepared.proposal)
+            assertTrue(AdminLayerControl.matchesPromotionDraft(request,AdminLayerControl.parseReply(request,replyDraft,f.time) as AdminLayerDraft))
+            val context=AdminLayerControl.replayContext(request,f.actor,f.origin)
+            val restored=AdminLayerControl.restoreRequest(request.bodyBytes(),context,prepared.proposal.wireJson(),f.actor,f.origin)
+            assertArrayEquals(request.bodyBytes(),restored.bodyBytes())
+            assertEquals(f.device,AdminLayerControl.promotionDraftSource(restored)?.device)
+            val reconcile=AdminOperationReconcile.request(restored,f.actor,f.origin,Identity.random(),AdminOperationIntent.LOOKUP)
+            val lookup=AdminLayerJson.parse(reconcile.wireJson()).jsonObject
+            assertEquals(version,reconcile.originalVersion)
+            assertArrayEquals(request.bodyBytes(),Policy.decode64(lookup.getValue("originalBody64").jsonPrimitive.content))
+            val changed=request.wireJson().replace("\"effectiveChanged\":false","\"effectiveChanged\":true")
+            assertNotEquals(request.wireJson(),changed)
+            invalid {AdminLayerControl.restoreRequest(changed.toByteArray(),context,prepared.proposal.wireJson(),f.actor,f.origin)}
+            invalid {AdminLayerControl.restoreRequest(request.bodyBytes(),context,prepared.proposal.wireJson(),Identity.random(),f.origin)}
+        }
+        val padding=" ".repeat(262_144-prepared.proposal.wireJson().toByteArray().size)
+        val largeReply=reply.replace("\"bundles\":[","\"bundles\":[$padding")
+        val large=AdminLayerControl.parseReply(f.promotionRequest(),largeReply,f.time) as AdminPromotionPrepared
+        assertEquals(prepared.recipients.map {it.device},large.recipients.map {it.device})
+        assertNull(AdminLayerControl.savePromotionDraft(large,f.actor,f.origin,Identity.random(),1))
+    }
     @Test fun inventoryHistoryAndDraftsRetainGoShapedProvenanceAndExactRawParents() {
         val f=Fixture();val inventory=f.readInventory();assertEquals(f.inventory(),inventory.wireJson())
         assertEquals(2L,inventory.revision);assertEquals(2L,inventory.currentRevision);assertFalse(inventory.historical)

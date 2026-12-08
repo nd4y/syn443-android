@@ -593,6 +593,10 @@ internal class AdminController private constructor(private val context:Applicati
         editorOperationStart(id, expectedGeneration, refreshAccess = false) { coordinator, access ->
             io.syn443.android.admin.AdminPromotionWire.encode(coordinator.promotion(command, access))
         }
+    fun promotionDraftStart(id:String,expectedGeneration:Long,command:AdminEditorCoordinator.PromotionDraftCommand):Boolean =
+        editorOperationStart(id,expectedGeneration,refreshAccess=false,reviewUntilElapsed=command.reviewDeadline.takeIf {command.save}) { coordinator,access ->
+            io.syn443.android.admin.AdminPromotionWire.encode(coordinator.promotionDraft(command,access))
+        }
     private fun editorOperationStart(id:String,expectedGeneration:Long,refreshAccess:Boolean,reviewUntilElapsed:Long?=null,
         work:(AdminEditorCoordinator,AdminEditorCoordinator.Access)->ByteArray):Boolean {
         if(!operationID.matches(id))return false
@@ -640,17 +644,24 @@ internal class AdminController private constructor(private val context:Applicati
                     override fun action(request:AdminLayerRequest)=owned.protocol.layerAction(request,checkedSession(true),scope)
                     override fun configurationRequestVersion()=owned.protocol.configurationRequestVersion(checkedSession(true),scope)
                     override fun promotionPrepareSupported() = owned.protocol.promotionPrepareSupported(checkedSession(false), scope)
+                    override fun promotionDraftCreateVersion()=owned.protocol.promotionDraftCreateVersion(checkedSession(false),scope)
                     override fun preparePromotion(request: AdminLayerRequest): AdminPromotionPrepared {
                         require(request.action == AdminLayerAction.PROMOTION_PREPARE)
                         return owned.protocol.layerAction(request, checkedSession(false), scope) as AdminPromotionPrepared
                     }
                     override fun reconcile(request:AdminOperationRequest)=owned.protocol.operationReconcile(request,checkedSession(true),scope)
+                    override fun promotionDraftAction(request:AdminLayerRequest):AdminLayerReply {
+                        require(request.action==AdminLayerAction.DRAFT_GET ||
+                            request.action==AdminLayerAction.DRAFT_PUT && AdminLayerControl.promotionDraftSource(request)!=null)
+                        return owned.protocol.layerAction(request,checkedSession(false),scope)
+                    }
+                    override fun promotionDraftLookup(request:AdminOperationRequest)=owned.protocol.operationReconcile(request,checkedSession(false),scope)
                     override fun reviewDeadline(preview:AdminLayerPreview)=owned.protocol.layerReviewDeadline(preview,checkedSession(false))
                 }
                 val coordinator=editorCoordinator ?:AdminEditorCoordinator({
                     if(test==null)AdminEditorStore(context)
                     else checkNotNull(test.editorStore) {"isolated_editor_store_required"}.invoke()
-                },::boot,::elapsed).also {editorCoordinator=it}
+                },::boot,::elapsed,if(test==null)({AdminEditorStore.promotion(context)}) else null).also {editorCoordinator=it}
                 val body=work(coordinator,access)
                 try {
                     require(body.size in 1..524_288);access.check()

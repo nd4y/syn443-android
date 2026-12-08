@@ -21,7 +21,8 @@ import java.util.Collections
 /** Presentation only. No RPC, JSON parsing, storage, OAuth or VPN action. */
 @Composable
 internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions,elapsed:()->Long={SystemClock.elapsedRealtime()},
-                               promotion: AdminPromotionView? = null, promotionError: String = "") {
+                               promotion: AdminPromotionView? = null, promotionError: String = "",
+                               promotionDraftStatus:AdminPromotionDraftStatus?=null) {
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
     val latestElapsed by rememberUpdatedState(elapsed)
@@ -155,6 +156,19 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("Проверить перенос стратегии DNS")
             }
         }
+        val checkDraft=(model.canCheckPromotionDraft && promotionDraftStatus !in setOf(AdminPromotionDraftStatus.SAVED,
+            AdminPromotionDraftStatus.NO_EFFECT,AdminPromotionDraftStatus.ABSENT)) ||
+            promotionDraftStatus in setOf(AdminPromotionDraftStatus.UNKNOWN,AdminPromotionDraftStatus.RESULT_UNAVAILABLE)
+        if(checkDraft)item {
+            OutlinedButton(onClick={if(!editorBusy(latestModel))latestActions.checkPromotionDraft()},enabled=!activeBusy,
+                modifier=Modifier.fillMaxWidth().testTag("editor-promotion-draft-check")) {Text("Проверить сохранение черновика переноса")}
+        }
+        if(!promotionOpen && promotionDraftStatus!=null)item {
+            Text(promotionDraftStatusText(promotionDraftStatus),Modifier.testTag("editor-promotion-draft-status"))
+        }
+        if(!promotionOpen && checkDraft && promotionError.isNotEmpty())item {
+            Text(promotionError,color=MaterialTheme.colorScheme.error)
+        }
         if(model.phase==AdminEditorPhase.LOCAL_OFFLINE)item {
             OutlinedButton(onClick={if(latestModel.phase==AdminEditorPhase.LOCAL_OFFLINE && !dirty && !editorBusy(latestModel))latestActions.revalidate()},
                 enabled=!dirty && !activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-revalidate")) {Text("Перепроверить на сервере")}
@@ -197,8 +211,9 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         }
     }
     if (promotionOpen && model.canPreparePromotion && !dirty) {
-        AdminPromotionDialog(model.parents, promotion, promotionError, activeBusy, elapsed,
+        AdminPromotionDialog(model.parents, promotion, promotionError, promotionDraftStatus, activeBusy, elapsed,
             onPrepare = { kind, target -> latestActions.preparePromotion(kind, target) },
+            onSave = { binding, deadline -> latestActions.savePromotionDraft(binding,deadline) },
             onClose = { promotionOpen = false; latestActions.clearPromotion() })
     }
     if (pageInputError.isNotEmpty() && editable) {
@@ -269,8 +284,9 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
 private class EditorConfirmation(val binding:String,val deadline:Long,val openedAt:Long)
 @Composable
 private fun AdminPromotionDialog(
-    parents: List<AdminEditorParent>, preview: AdminPromotionView?, error: String, busy: Boolean, elapsed: () -> Long,
-    onPrepare: (AdminPromotionTargetKind, String) -> Unit, onClose: () -> Unit
+    parents: List<AdminEditorParent>, preview: AdminPromotionView?, error: String, draftStatus:AdminPromotionDraftStatus?,
+    busy: Boolean, elapsed: () -> Long,onPrepare: (AdminPromotionTargetKind, String) -> Unit,
+    onSave:(String,Long)->Unit,onClose: () -> Unit
 ) {
     val targets = parents.filter { it.kind in setOf("group", "template") }
     var selected by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -303,6 +319,8 @@ private fun AdminPromotionDialog(
                                 else "${dnsStrategyLabel(row.before)} → ${dnsStrategyLabel(row.after)}")
                         }
                     }
+                    if(draftStatus!=null)Text(promotionDraftStatusText(draftStatus),Modifier.testTag("editor-promotion-draft-status"))
+                    if(error.isNotEmpty())Text(error,color=MaterialTheme.colorScheme.error)
                 }
                 null -> Column {
                     Text("Выберите слой, чтобы проверить изменения для его устройств.")
@@ -332,11 +350,29 @@ private fun AdminPromotionDialog(
                 },
                 enabled = eligible && !busy, modifier = Modifier.testTag("editor-promotion-prepare")
             ) { Text("Проверить получателей") }
+            if(preview is AdminPromotionView.Prepared && preview.saveBinding.isNotEmpty() && !expired &&
+                draftStatus !in setOf(AdminPromotionDraftStatus.SAVED,AdminPromotionDraftStatus.NO_EFFECT,
+                    AdminPromotionDraftStatus.RESULT_UNAVAILABLE,AdminPromotionDraftStatus.OTHER_PENDING)) TextButton(
+                onClick={
+                    if(!busy && elapsed() in 0 until preview.expiresElapsedMs)
+                        onSave(preview.saveBinding,preview.expiresElapsedMs)
+                },
+                enabled=!busy,modifier=Modifier.testTag("editor-promotion-draft-save")
+            ) {Text(if(draftStatus==AdminPromotionDraftStatus.UNKNOWN)"Повторить сохранение" else "Сохранить черновик назначения")}
         },
         dismissButton = {
             TextButton(onClick = onClose, enabled = !busy, modifier = Modifier.testTag("editor-promotion-close")) { Text("Закрыть") }
         }
     )
+}
+
+private fun promotionDraftStatusText(status:AdminPromotionDraftStatus)=when(status) {
+    AdminPromotionDraftStatus.SAVED->"Черновик назначения сохранён."
+    AdminPromotionDraftStatus.UNKNOWN->"Сохранение черновика пока не подтверждено."
+    AdminPromotionDraftStatus.NO_EFFECT->"Сервер подтвердил отсутствие сохранения."
+    AdminPromotionDraftStatus.RESULT_UNAVAILABLE->"Результат сохранения больше недоступен. Сверьте черновик в панели."
+    AdminPromotionDraftStatus.OTHER_PENDING->"Сначала проверьте предыдущее сохранение в исходном редакторе."
+    AdminPromotionDraftStatus.ABSENT->"Для этого устройства нет сохранённого запроса переноса."
 }
 
 private fun promotionTargetLabel(kind: String, id: String) =

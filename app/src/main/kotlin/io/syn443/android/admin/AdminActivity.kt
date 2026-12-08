@@ -50,7 +50,8 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val configuration:AdminDocument?=null,val runtime:AdminDocument?=null,
     val showConfiguration:Boolean=false,val showRuntime:Boolean=false,val message:String="",val editor:AdminEditorModel?=null,
     val comparison:AdminComparisonModel?=null,val searchText:String="",val activePrefix:String="",
-    val publication:AdminPublicationInfo?=null, val promotion: AdminPromotionView? = null, val promotionError: String = "") {
+    val publication:AdminPublicationInfo?=null,val promotion:AdminPromotionView?=null,val promotionError:String="",
+    val promotionDraftStatus:AdminPromotionDraftStatus?=null) {
     override fun toString()="AdminUiModel([redacted])"
 }
 internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={},val logout:()->Unit={},
@@ -156,7 +157,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             val next=bridge.editor(generation,command)
             if(current(ticket,generation) && model.editor?.documentBinding==captured.documentBinding)
                 model=model.copy(editor=if(kind==io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE && next.localRevision==0L)null else next,
-                    comparison=null, promotion=null, promotionError="")
+                    comparison=null,promotion=null,promotionError="",promotionDraftStatus=null)
         }
     }
     fun preparePromotion(kind: AdminPromotionTargetKind, target: String) {
@@ -165,7 +166,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         execute { ticket ->
             val command = io.syn443.android.vpn.AdminEditorCoordinator.PromotionCommand(
                 source.device, source.documentBinding, source.localRevision, kind, target)
-            model = model.copy(promotion = null, promotionError = "")
+            model = model.copy(promotion = null,promotionError="",promotionDraftStatus=null)
             try {
                 val preview = bridge.promotion(generation, command)
                 if (current(ticket, generation) && model.editor?.documentBinding == source.documentBinding &&
@@ -182,6 +183,32 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 if (current(ticket, generation) && model.editor?.documentBinding == source.documentBinding &&
                     model.editor?.localRevision == source.localRevision)
                     model = model.copy(promotionError = adminEditorErrorText(code))
+            }
+        }
+    }
+    fun promotionDraft(binding:String="",deadline:Long=0) {
+        val source=model.editor ?: return
+        val save=binding.isNotEmpty()
+        val review=model.promotion as? AdminPromotionView.Prepared
+        if(save && (!source.canPreparePromotion || review==null || review.saveBinding!=binding || review.expiresElapsedMs!=deadline ||
+                SystemClock.elapsedRealtime() !in 0 until deadline))return
+        val generation=model.status.generation
+        execute {ticket->
+            fun sameSource()=current(ticket,generation) && model.editor?.documentBinding==source.documentBinding &&
+                model.editor?.localRevision==source.localRevision
+            model=model.copy(promotionError="")
+            try {
+                val command=io.syn443.android.vpn.AdminEditorCoordinator.PromotionDraftCommand(
+                    source.device,source.documentBinding,source.localRevision,binding,deadline)
+                val result=bridge.promotionDraft(generation,command)
+                if(sameSource())model=model.copy(promotionDraftStatus=result)
+            } catch(error:CancellationException) {
+                throw error
+            } catch(error:Exception) {
+                val code=(error as? AdminUiFailure)?.code ?: "INVALID_REPLY"
+                if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"))throw error
+                if(sameSource())model=model.copy(promotionError=adminEditorErrorText(code),
+                    promotionDraftStatus=if(save)AdminPromotionDraftStatus.UNKNOWN else model.promotionDraftStatus)
             }
         }
     }
@@ -310,10 +337,11 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if(!bridge.login(observed.generation))throw AdminUiFailure("BUSY")
             refresh(ticket)
         }},
-        web=actions.web,back={model=model.copy(editor=null,comparison=null,promotion=null,promotionError="")},
+        web=actions.web,back={model=model.copy(editor=null,comparison=null,promotion=null,promotionError="",promotionDraftStatus=null)},
         close={editCommand(io.syn443.android.vpn.AdminEditorCoordinator.Kind.CLOSE)},
-        preparePromotion=::preparePromotion,clearPromotion={model=model.copy(promotion=null,promotionError="")}),
-        promotion = model.promotion, promotionError = model.promotionError)
+        preparePromotion=::preparePromotion,clearPromotion={model=model.copy(promotion=null,promotionError="")},
+        savePromotionDraft=::promotionDraft,checkPromotionDraft={promotionDraft()}),
+        promotion=model.promotion,promotionError=model.promotionError,promotionDraftStatus=model.promotionDraftStatus)
 }
 
 @Composable internal fun AdminScreen(model:AdminUiModel,actions:AdminUiActions,advisory:AdvisoryResetBridge?=null) {

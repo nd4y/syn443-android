@@ -28,7 +28,8 @@ class AdminLayerRequest internal constructor(val action:AdminLayerAction,val req
 internal class AdminLayerExpected(val id:String="",val revision:Long=0,val hash:String="",val kind:String="",val target:String="",
     val proposal:AdminLayerProposal?=null,val actor:String="",val origin:String="",val jobId:String="",
     val jobKind:AdminLayerAction?=null,val initialRequestId:String="",val preview:AdminLayerPreview?=null,
-    val replayOnly:Boolean=false,val publication:Boolean=false,val promotion:AdminPromotionRequestBinding?=null)
+    val replayOnly:Boolean=false,val publication:Boolean=false,val promotion:AdminPromotionRequestBinding?=null,
+    val promotionDraftSource:AdminPromotionSource?=null)
 
 class AdminLayerProposal internal constructor(internal val document:AdminLayerJson.Document) {
     private val root get()=document.root.jsonObject
@@ -72,7 +73,7 @@ class AdminPromotionRecipient internal constructor(
 
 class AdminPromotionPrepared internal constructor(
     wire: String, val observedAtMs: Long, val expiresAtMs: Long, val targetRevision: Long, val targetHash: String,
-    val proposal: AdminLayerProposal, recipients: List<AdminPromotionRecipient>
+    val proposal: AdminLayerProposal, recipients: List<AdminPromotionRecipient>, internal val guard: JsonObject
 ) : AdminLayerReply(wire) {
     val recipients: List<AdminPromotionRecipient> = Collections.unmodifiableList(ArrayList(recipients))
 }
@@ -139,11 +140,14 @@ object AdminLayerControl {
     // or permission path is independently capped at512 bytes by the server.
     internal fun effectiveFieldPath(value:String)=value.also {require(it.length in 2..1040 && path.matches(it))}
     private fun observed(value:Long,time:TimeWindow) {require(value in 1..MAX && value<=Math.addExact(time.upperMs,30_000))}
-    private fun request(action:AdminLayerAction,requestId:String,payload:String,expect:AdminLayerExpected,version:Int=1):AdminLayerRequest {
+    private fun requestBytes(action:AdminLayerAction,requestId:String,payload:String,version:Int):ByteArray {
         require(requestPattern.matches(requestId))
         require(version==1 || version==2 && action in setOf(AdminLayerAction.DRAFT_PUT,AdminLayerAction.DRAFT_DISCARD,AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH))
         val raw=objectBytes("version" to version.toString(),"action" to quote(action.wire),"requestId" to quote(requestId),"payload" to payload)
-        val bytes=raw.toByteArray(Charsets.UTF_8);require(bytes.size<=REQUEST_LIMIT)
+        return raw.toByteArray(Charsets.UTF_8)
+    }
+    private fun request(action:AdminLayerAction,requestId:String,payload:String,expect:AdminLayerExpected,version:Int=1):AdminLayerRequest {
+        val bytes=requestBytes(action,requestId,payload,version);require(bytes.size<=REQUEST_LIMIT)
         return AdminLayerRequest(action,requestId,bytes,expect)
     }
     fun inventory(device:String,requestId:String)=checked {request(AdminLayerAction.INVENTORY,requestId,objectBytes("id" to quote(identifier(device))),AdminLayerExpected(id=device))}
@@ -196,9 +200,42 @@ object AdminLayerControl {
             promotion = AdminPromotionRequestBinding(source, kind, targetId, targetDraftId)))
     }
     fun saveDraft(expectedRevision:Long,proposal:AdminLayerProposal,requestId:String,version:Int=1)=checked {
+        checkNotNull(draftPut(expectedRevision,proposal,requestId,version))
+    }
+
+    fun savePromotionDraft(prepared:AdminPromotionPrepared, actor:String, origin:String, requestId:String,
+                           version:Int):AdminLayerRequest?=checked {
+        draftPut(0,prepared.proposal,requestId,version,prepared.guard,actor,origin,allowReadOnly=true)
+    }
+
+    fun promotionDraftSource(request:AdminLayerRequest):AdminPromotionSource?=request.expected.promotionDraftSource
+
+    fun matchesPromotionDraft(request:AdminLayerRequest,draft:AdminLayerDraft):Boolean {
+        val expected=request.expected
+        return request.action==AdminLayerAction.DRAFT_PUT && expected.promotionDraftSource!=null &&
+            draft.id==expected.id && draft.revision==expected.revision &&
+            draft.proposal.document.root==expected.proposal?.document?.root
+    }
+
+    private fun draftPut(expectedRevision:Long,proposal:AdminLayerProposal,requestId:String,version:Int,
+                         promotion:JsonObject?=null,actor:String="",origin:String="",allowReadOnly:Boolean=false):AdminLayerRequest? {
         require(expectedRevision in 0 until MAX && proposal.draftRevision==expectedRevision+1)
+        val source=promotion?.let {
+            require(expectedRevision==0L)
+            digest(actor);Identity.controlOrigin(origin)
+            validatePromotionGuard(it,proposal).source
+        }
         val draft=objectBytes("id" to quote(proposal.draftId),"revision" to expectedRevision.toString(),"proposal" to proposal.wireJson(),"savedAtMs" to "0")
-        request(AdminLayerAction.DRAFT_PUT,requestId,objectBytes("draft" to draft),AdminLayerExpected(id=proposal.draftId,revision=expectedRevision+1,kind=proposal.targetKind,target=proposal.targetId,proposal=proposal),version)
+        val payload=if(promotion==null) objectBytes("draft" to draft)
+            else objectBytes("draft" to draft,"promotion" to Canonical.encode(promotion))
+        val action=AdminLayerAction.DRAFT_PUT
+        val body=requestBytes(action,requestId,payload,version)
+        return try {
+            if(allowReadOnly && body.size>REQUEST_LIMIT)return null
+            require(body.size<=REQUEST_LIMIT)
+            AdminLayerRequest(action,requestId,body,AdminLayerExpected(id=proposal.draftId,revision=expectedRevision+1,
+                kind=proposal.targetKind,target=proposal.targetId,proposal=proposal,actor=actor,origin=origin,promotionDraftSource=source))
+        } finally {body.fill(0)}
     }
     fun discardDraft(draft:AdminLayerDraft,requestId:String,version:Int=1)=checked {
         request(AdminLayerAction.DRAFT_DISCARD,requestId,objectBytes("id" to quote(draft.id),"revision" to draft.revision.toString(),
@@ -314,7 +351,12 @@ object AdminLayerControl {
             AdminLayerAction.HISTORY->history(idValue,revision,hashValue,requestId)
             AdminLayerAction.DRAFT_LIST->listDrafts(kind,targetValue,requestId)
             AdminLayerAction.DRAFT_GET->getDraft(idValue,kind,targetValue,requestId)
-            AdminLayerAction.DRAFT_PUT->saveDraft(revision-1,checkNotNull(proposal),requestId,version)
+            AdminLayerAction.DRAFT_PUT->{
+                shape(payload,setOf("draft"),setOf("promotion"))
+                val guard=payload["promotion"]?.jsonObject
+                if(guard==null)saveDraft(revision-1,checkNotNull(proposal),requestId,version)
+                else checkNotNull(draftPut(revision-1,checkNotNull(proposal),requestId,version,guard,actualActor,actualOrigin))
+            }
             AdminLayerAction.DRAFT_DISCARD->{identifier(idValue);target(kind,targetValue);require(revision in 1..MAX && proposal==null)
                 request(action,requestId,objectBytes("id" to quote(idValue),"revision" to revision.toString(),"targetKind" to quote(kind),"targetId" to quote(targetValue)),
                     AdminLayerExpected(id=idValue,revision=revision,kind=kind,target=targetValue),version)}
@@ -326,7 +368,11 @@ object AdminLayerControl {
         require(reconstructed.bodyBytes().contentEquals(exactBody))
         // Reject extraneous or changed context too; replayOnly is intentionally
         // not serialized, and never changes the exact operation bytes.
-        val restored=AdminLayerRequest(action,requestId,exactBody,expected)
+        val guardSource=reconstructed.expected.promotionDraftSource
+        val restoredExpected=if(guardSource==null)expected else AdminLayerExpected(id=idValue,revision=revision,
+            kind=kind,target=targetValue,proposal=proposal,actor=actualActor,origin=actualOrigin,replayOnly=true,
+            promotionDraftSource=guardSource)
+        val restored=AdminLayerRequest(action,requestId,exactBody,restoredExpected)
         require(replayContext(if(action in setOf(AdminLayerAction.PUBLISH,AdminLayerAction.REQUEST_GET))restored else reconstructed,actualActor,actualOrigin).contentEquals(context))
         restored
     }
@@ -475,36 +521,51 @@ object AdminLayerControl {
         val expires = number(root, "expiresAtMs", 1)
         observed(sampled, time)
         require(expires > sampled && expires - sampled <= 180_000 && time.upperMs < expires)
+        val proposal = proposal(doc.raw(root.getValue("proposal")))
+        val guard = JsonObject(root.filterKeys { it !in setOf("observedAtMs", "expiresAtMs", "proposal") })
+        val projection = validatePromotionGuard(guard, proposal)
         val source = expected.source
-        val actual = root.getValue("source").jsonObject
+        val actual = projection.source
+        require(actual.device == source.device && actual.baseRevision == source.baseRevision &&
+            actual.baseHash == source.baseHash && actual.draftId == source.draftId &&
+            actual.draftRevision == source.draftRevision && actual.strategy == source.strategy)
+        require(proposal.draftId == expected.targetDraftId && proposal.targetKind == expected.kind.wire &&
+            proposal.targetId == expected.targetId && proposal.approvalUntilMs >= expires)
+        return AdminPromotionPrepared(raw, sampled, expires, projection.targetRevision, projection.targetHash,
+            proposal, projection.recipients, guard)
+    }
+
+    private class PromotionGuard(val source:AdminPromotionSource,val targetRevision:Long,val targetHash:String,
+                                 val recipients:List<AdminPromotionRecipient>)
+
+    private fun validatePromotionGuard(guard:JsonObject,proposal:AdminLayerProposal):PromotionGuard {
+        shape(guard,setOf("version","source","target","field","value","recipients"))
+        number(guard,"version",1,1)
+        require(guard["field"] == JsonPrimitive(PROMOTION_FIELD))
+        val strategy=AdminDnsStrategy.entries.single { guard["value"]==JsonPrimitive(it.wire) }
+        val actual = guard.getValue("source").jsonObject
         shape(actual, setOf("device", "baseRevision", "baseHash", "draftId", "draftRevision"))
-        require(text(actual.getValue("device")) == source.device && number(actual, "baseRevision", 1) == source.baseRevision &&
-            text(actual.getValue("baseHash")) == source.baseHash && text(actual.getValue("draftId")) == source.draftId &&
-            number(actual, "draftRevision", 1) == source.draftRevision)
-        val target = root.getValue("target").jsonObject
+        val source=AdminPromotionSource(identifier(text(actual.getValue("device"))),number(actual,"baseRevision",1),
+            text(actual.getValue("baseHash")),identifier(text(actual.getValue("draftId"))),number(actual,"draftRevision",1),strategy)
+        require(hash.matches(source.baseHash) && source.draftId!=proposal.draftId && proposal.draftRevision==1L)
+        val target = guard.getValue("target").jsonObject
         shape(target, setOf("kind", "id", "revision", "hash"))
         val revision = number(target, "revision", 1, MAX - 1)
         val targetHash = text(target.getValue("hash"))
-        require(hash.matches(targetHash) && text(target.getValue("kind")) == expected.kind.wire &&
-            text(target.getValue("id")) == expected.targetId)
-        require(root["field"] == JsonPrimitive(PROMOTION_FIELD) && root["value"] == JsonPrimitive(source.strategy.wire))
-
-        val proposal = proposal(doc.raw(root.getValue("proposal")))
-        require(proposal.draftId == expected.targetDraftId && proposal.draftRevision == 1L &&
-            proposal.targetKind == expected.kind.wire && proposal.targetId == expected.targetId &&
-            number(proposal.document.root.jsonObject, "approvalUntilMs", 1) >= expires)
+        require(hash.matches(targetHash) && AdminPromotionTargetKind.entries.any { it.wire==proposal.targetKind } &&
+            text(target.getValue("kind")) == proposal.targetKind && text(target.getValue("id")) == proposal.targetId)
         val bundles = proposal.document.root.jsonObject.getValue("bundles").jsonArray
         val cohort = bundles.map { text(it.jsonObject.getValue("device")) }
         require(source.device in cohort)
         val targetLayers = bundles.map { bundle ->
             bundle.jsonObject.getValue("layers").jsonArray.map { it.jsonObject }.single {
-                text(it.getValue("kind")) == expected.kind.wire && text(it.getValue("id")) == expected.targetId
+                text(it.getValue("kind")) == proposal.targetKind && text(it.getValue("id")) == proposal.targetId
             }
         }
         val changedLayer = targetLayers.first()
         require(targetLayers.all { it == changedLayer } && number(changedLayer, "revision") == revision + 1 &&
             promotionStrategy(changedLayer) == source.strategy)
-        val rows = root.getValue("recipients").jsonArray
+        val rows = guard.getValue("recipients").jsonArray
         require(rows.size == cohort.size)
         val recipients = rows.mapIndexed { index, value ->
             val row = value.jsonObject
@@ -516,7 +577,7 @@ object AdminLayerControl {
             require(row["effectiveChanged"] == JsonPrimitive(before != after) && (before == after || after == source.strategy))
             AdminPromotionRecipient(device, before, after)
         }
-        return AdminPromotionPrepared(raw, sampled, expires, revision, targetHash, proposal, recipients)
+        return PromotionGuard(source,revision,targetHash,recipients)
     }
     internal fun historicalJob(original:AdminLayerRequest,raw:String,time:TimeWindow):AdminLayerJob=checked {
         require(original.action in setOf(AdminLayerAction.PREVIEW,AdminLayerAction.PUBLISH) && original.expected.replayOnly)
