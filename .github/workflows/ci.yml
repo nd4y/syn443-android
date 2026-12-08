@@ -440,6 +440,14 @@ jobs:
       - run: bash tools/prepare_android_tools.sh
       - name: Verify exact upgrade inputs before using the emulator
         run: python3 tools/verify_upgrade_fixture.py verify app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/upgrade-fixture/new-debug.apk" "$RUNNER_TEMP/build-manifest.json" "$RUNNER_TEMP/upgrade-fixture/upgrade.json"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: matrix.api == 35
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Prepare the pinned AC26 and AC27 server fixtures
+        if: matrix.api == 35
+        run: python3 tools/run_ac27_conflict_fixture.py prepare
       - name: Start ADB before emulator
         run: adb version && adb start-server
       - uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808

@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Synthetic server receipts prove coordinator handling, not live ACL/MFA,
  * actual server publication, browser authentication or VPN activation. */
 class AdminEditorCoordinatorTest {
-    private class Fixture(sharedStorage:Fixture?=null):Closeable {
+    private class Fixture(sharedStorage:Fixture?=null, private val hosted:Ac27ConflictFixture?=null):Closeable {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val namespace:String=sharedStorage?.namespace ?:"admin-editor-test-"+UUID.randomUUID().toString().replace("-","")
         val alias:String=sharedStorage?.alias ?:"syn443-admin-editor-test-"+Identity.random()
@@ -63,7 +63,7 @@ class AdminEditorCoordinatorTest {
         var remoteOwnValue:Int?=null
         var afterInventory:(()->Unit)?=null
         private val inventories=mutableMapOf<Long,String>()
-        var device="device-a"
+        var device=hosted?.device ?: "device-a"
         val owner=Identity.hash("synthetic-device-owner".toByteArray())
         val baseHash="a".repeat(64)
         val calls=mutableListOf<AdminLayerAction>()
@@ -75,14 +75,16 @@ class AdminEditorCoordinatorTest {
         private val offline=ec()
         private val online=ec()
         private val proof=ec()
-        private val metadata=AdminBootstrap("https://coordinator-id.example.invalid/realms/control",AdminBootstrap.CLIENT_ID,AdminBootstrap.AUDIENCE,
+        private val wallStart=if(hosted==null) WALL else System.currentTimeMillis()
+        private val elapsed:()->Long=hosted?.elapsed ?: {now}
+        private val metadata=hosted?.metadata ?: AdminBootstrap("https://coordinator-id.example.invalid/realms/control",AdminBootstrap.CLIENT_ID,AdminBootstrap.AUDIENCE,
             "https://coordinator-api.example.invalid",AdminBootstrap.ASSURANCE_ACR)
         private val anchor=TrustAnchor("coordinator-root",Base64.getEncoder().encodeToString(offline.public.encoded),1)
         private val descriptor=ServiceDescriptor(1,"syn443-client-bootstrap",1,1,"coordinator-service",
             "https://device-id.example.invalid/realms/device","syn443-android","https://device-api.example.invalid",
-            mapOf("online" to Base64.getEncoder().encodeToString(online.public.encoded)),WALL/1000,WALL/1000,WALL/1000+86_400,adminBootstrap=metadata)
+            mapOf("online" to Base64.getEncoder().encodeToString(online.public.encoded)),wallStart/1000,wallStart/1000,wallStart/1000+86_400,adminBootstrap=metadata)
         private val manifest=signManifest(descriptor,anchor,offline)
-        private val floor=BootstrapTrust.descriptor(manifest,anchor,ServiceFloor(),WALL/1000).second
+        private val floor=BootstrapTrust.descriptor(manifest,anchor,ServiceFloor(),wallStart/1000).second
         private val projected=Bootstrap(descriptor.serviceId,descriptor.issuer,descriptor.clientId,descriptor.apiOrigin,descriptor.roots)
         private lateinit var protocol:AdminProtocol
         private lateinit var session:AdminSession
@@ -90,7 +92,7 @@ class AdminEditorCoordinatorTest {
         private var subject="synthetic-admin"
         private var loginGeneration=0L
         var coordinator:AdminEditorCoordinator
-        val wall get()=WALL+now-1000
+        val wall get()=if(hosted==null) WALL+now-1000 else System.currentTimeMillis()
         fun originalSessionDeadline():Long=worker {session.sessionUntilElapsedMs}
         val key=object:ProofKey {
             override val publicKey=proof.public as ECPublicKey
@@ -112,8 +114,7 @@ class AdminEditorCoordinatorTest {
             assumeTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
             coordinator=newCoordinator()
             worker {
-                protocol=AdminProtocol.fromDiscovery({if(enabled)BootstrapTrust.adminDiscovery(manifest,anchor,floor,projected,wall/1000) else null},key,
-                    IdentityExchange {method,url,headers,body,_,_->
+                val transport=hosted?.exchange {pending.nonce} ?: IdentityExchange {method,url,headers,body,_,_->
                         assertTrue(headers.keys.none {it.equals("Origin",true)})
                         if(url==metadata.apiOrigin+"/v1/control/action") {
                             assertEquals("POST",method);assertTrue(headers.getValue("Authorization").startsWith("DPoP "))
@@ -137,11 +138,13 @@ class AdminEditorCoordinatorTest {
                             url.endsWith("/token")->tokens()
                             else->throw AssertionError("unexpected synthetic origin/path")
                         }
-                    },{boot},{now})
+                    }
+                protocol=AdminProtocol.fromDiscovery({if(enabled)BootstrapTrust.adminDiscovery(manifest,anchor,floor,projected,wall/1000) else null},
+                    key,transport,{boot},elapsed)
                 authenticate()
             }
         }
-        fun newCoordinator()=AdminEditorCoordinator({store()},{boot},{now})
+        fun newCoordinator()=AdminEditorCoordinator({store()},{boot},elapsed)
         fun store()=AdminEditorStore.isolatedForTest(context,namespace,alias)
         fun <T> worker(action:()->T):T {
             check(busy.compareAndSet(false,true))
@@ -165,7 +168,7 @@ class AdminEditorCoordinatorTest {
         private fun authenticate() {
             val issuer=protocol.discover(IdentityScope());loginGeneration++
             pending=protocol.newPending(loginGeneration);protocol.authorization(pending,loginGeneration)
-            session=protocol.exchangeCallback(AdminBootstrap.CALLBACK+"?"+Identity.form(linkedMapOf("code" to "synthetic-code","state" to pending.state,"iss" to metadata.issuer)),
+            session=protocol.exchangeCallback(AdminBootstrap.CALLBACK+"?"+Identity.form(linkedMapOf("code" to (hosted?.code ?: "synthetic-code"),"state" to pending.state,"iss" to metadata.issuer)),
                 pending,loginGeneration,issuer,IdentityScope())
         }
         fun loginAs(nextSubject:String,replaceCoordinator:Boolean=true)=worker {
@@ -297,6 +300,48 @@ class AdminEditorCoordinatorTest {
             val header=Canonical.encode(buildJsonObject {put("alg","ES256");put("kid",anchor.id);put("typ","syn443-bootstrap+jws")})
             val input=Identity.encode(header.toByteArray())+"."+Identity.encode(Canonical.encode(Canonical.parse(Canonical.json.encodeToString(value))).toByteArray())
             return input+"."+Identity.encode(Identity.derToRaw(Signature.getInstance("SHA256withECDSA").run {initSign(key.private);update(input.toByteArray(Charsets.US_ASCII));sign()}))
+        }
+
+        internal fun verifyHostedConflict(host: Ac27ConflictFixture) {
+            Fixture(hosted = host).use { fixture ->
+                val opened = fixture.run(AdminEditorCoordinator.Kind.OPEN)
+                check(opened.phase == AdminEditorPhase.EDITING && opened.desiredHeadRevision == 1L)
+                val proposal = JSONObject(opened.pages.joinToString(""))
+                val layers = proposal.getJSONArray("bundles").getJSONObject(0).getJSONArray("layers")
+                val own = (0 until layers.length()).map(layers::getJSONObject).single {
+                    it.getString("kind") == "device" && it.getString("id") == host.device
+                }
+                own.put("changes", JSONArray().put(JSONObject().put("path", "/network/dnsStrategy")
+                    .put("operation", "set").put("value", "ipv4_only")))
+                val local = fixture.run(AdminEditorCoordinator.Kind.SAVE_LOCAL, opened, listOf(proposal.toString()))
+                val saved = fixture.run(AdminEditorCoordinator.Kind.SAVE_DRAFT, local)
+                val queuedPreview = fixture.run(AdminEditorCoordinator.Kind.PREVIEW, saved)
+                check(queuedPreview.phase == AdminEditorPhase.UNCERTAIN)
+                val reviewed = fixture.run(AdminEditorCoordinator.Kind.POLL, queuedPreview)
+                check(reviewed.phase == AdminEditorPhase.REVIEW && reviewed.reviewBinding.isNotEmpty())
+                val captured = fixture.record()
+                val queuedPublish = fixture.run(AdminEditorCoordinator.Kind.PUBLISH, reviewed)
+                check(queuedPublish.phase == AdminEditorPhase.UNCERTAIN)
+                val conflict = fixture.run(AdminEditorCoordinator.Kind.POLL, queuedPublish)
+                check(conflict.phase == AdminEditorPhase.CONFLICT && conflict.error == "CONFIGURATION_CONFLICT")
+                val retained = fixture.record()
+                check(retained.pending == null && captured.proposal.contentEquals(retained.proposal))
+
+                val compared = fixture.compare(AdminEditorCoordinator.ComparisonKind.LOAD, conflict)
+                check(compared.error.isEmpty() && !compared.ready && compared.baseRevision == 1L && compared.currentRevision == 2L)
+                val overlap = compared.rows.single { it.code == "VALUE_CHANGED" && it.resolvable }
+                for ((side, value) in listOf(AdminComparisonSide.BASE to "prefer_ipv4", AdminComparisonSide.LOCAL_VALUE to "ipv4_only",
+                    AdminComparisonSide.CURRENT to "prefer_ipv6")) {
+                    val detail = fixture.compare(AdminEditorCoordinator.ComparisonKind.DETAIL, conflict, compared, row = overlap.id, side = side)
+                    check(detail.error.isEmpty() && checkNotNull(detail.detail).text.contains(value))
+                }
+                val chosen = fixture.compare(AdminEditorCoordinator.ComparisonKind.RESOLVE, conflict, compared, row = overlap.id, choice = "LOCAL")
+                check(chosen.ready && chosen.binding != compared.binding)
+                val rebased = fixture.run(AdminEditorCoordinator.Kind.REBASE, conflict, comparisonBinding = chosen.binding)
+                check(rebased.phase == AdminEditorPhase.LOCAL_DIRTY && rebased.desiredHeadRevision == 2L && fixture.record().pending == null)
+                check(fixture.calls.count { it == AdminLayerAction.PUBLISH } == 1 && AdminLayerAction.HISTORY in fixture.calls)
+                fixture.worker { host.finish(fixture.key) }
+            }
         }
     }
 
