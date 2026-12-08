@@ -31,13 +31,15 @@ class ControlUnavailable(RuntimeError):
     """An emulator observation may be unavailable while Android replaces a process."""
 
 
-def call(method, arg=None, *, timeout=30):
+def call(method, arg=None, *, timeout=30, rejection_kinds=()):
     args = ['shell', 'content', 'call', '--uri', URI, '--method', method]
     if arg is not None:
         args += ['--arg', arg]
     raw = adb(*args, timeout=timeout).decode()
     if 'ok=false' in raw:
-        raise AssertionError('Control command rejected: ' + method)
+        rejection = re.search(r'(?:[{,]\s*)error=([a-z_]{1,64})(?=[,}])', raw) if rejection_kinds else None
+        suffix = f' ({rejection[1]})' if rejection and rejection[1] in rejection_kinds else ''
+        raise AssertionError('Control command rejected: ' + method + suffix)
     result = re.search(r'json=(\{.*\})\}\]', raw)
     if 'ok=true' not in raw or result is None:
         raise ControlUnavailable('Control provider has not returned a response')

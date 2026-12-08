@@ -156,8 +156,19 @@ def enroll_and_activate(oidc, spki, proxy):
         stage = next((value for value in DRIVER_STAGES if prefix + value in result), b'driver_launch')
         print(f'AC26 Android enrollment stage {stage.decode("ascii")}', flush=True)
         raise RuntimeError('Actual Android enrollment did not cache the initial assigned policy')
+    adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+    rejection_kinds = ('needs_unlock', 'policy_refresh_requires_foreground', 'command_rejected')
+
+    def initial_policy_is_ready():
+        status = call('auth-status', timeout=5, rejection_kinds=rejection_kinds)
+        assignment = status.get('assignedPolicy', {})
+        return (status.get('phase') == 'POLICY_CACHED' and status.get('busy') is False and
+                assignment.get('revision') == 1 and assignment.get('candidateValidated') is True)
+
+    await_condition(initial_policy_is_ready, 20)
+    print('AC26 Android ready to connect with assigned revision 1', flush=True)
     original_traffic = proxy.progress
-    call('connect')
+    call('connect', rejection_kinds=rejection_kinds)
 
     def second_policy_is_active():
         status = call('status')
