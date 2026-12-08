@@ -268,6 +268,23 @@ class ControlProvider : ContentProvider() {
                     val command=AdminEditorCoordinator.ComparisonCommand(kind,device,document,revision,binding,section,offset,row,side,page,choice)
                     return Bundle().apply {putBoolean("ok",true);putBoolean("admitted",AdminController.get(context).comparisonStart(id,generation,command))}
                 }
+                "admin-promotion-start" -> {
+                    require(caller == Process.myUid())
+                    val id = requireNotNull(arg).also { require(it.matches(Regex("[a-f0-9]{32}"))) }
+                    val input = requireNotNull(extras)
+                    require(input.keySet() == setOf("generation", "device", "documentBinding", "localRevision", "kind", "target"))
+                    val generation = input.getLong("generation", -1).also { require(it >= 0) }
+                    val device = requireNotNull(input.getString("device")).also { require(it.length in 1..64) }
+                    val binding = requireNotNull(input.getString("documentBinding")).also { require(it.length == 43) }
+                    val revision = input.getLong("localRevision", -1).also { require(it > 0) }
+                    val kind = io.syn443.identity.AdminPromotionTargetKind.valueOf(requireNotNull(input.getString("kind")))
+                    val target = requireNotNull(input.getString("target")).also { require(it.length in 1..64) }
+                    val command = AdminEditorCoordinator.PromotionCommand(device, binding, revision, kind, target)
+                    return Bundle().apply {
+                        putBoolean("ok", true)
+                        putBoolean("admitted", AdminController.get(context).promotionStart(id, generation, command))
+                    }
+                }
                 "admin-read-start", "admin-read-result", "admin-read-cancel" -> {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}

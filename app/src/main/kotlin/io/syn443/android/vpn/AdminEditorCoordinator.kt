@@ -24,10 +24,16 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         val rowId:String="",val side:AdminComparisonSide=AdminComparisonSide.BASE,val page:Int=0,val choice:String="") {
         override fun toString()="AdminComparisonCommand([redacted])"
     }
+    class PromotionCommand(val device: String, val documentBinding: String, val localRevision: Long,
+                           val kind: AdminPromotionTargetKind, val target: String) {
+        override fun toString() = "AdminPromotionCommand([redacted])"
+    }
     interface Access {
         fun ownership():AdminLayerOwnership
         fun action(request:AdminLayerRequest):AdminLayerReply
         fun configurationRequestVersion():Int=1
+        fun promotionPrepareSupported(): Boolean = false
+        fun preparePromotion(request: AdminLayerRequest): AdminPromotionPrepared = throw AdminException(AdminFailure.ACCESS_DENIED)
         fun reconcile(request:AdminOperationRequest):AdminOperationReceipt=throw AdminException(AdminFailure.TRANSPORT)
         fun reviewDeadline(preview:AdminLayerPreview):Long
         fun check()
@@ -127,6 +133,61 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         if(bundles.length()!=1)fail("INVALID_PROPOSAL")
         return bundles.getJSONObject(0).also {if(it.getString("device")!=r.owner.deviceId)fail("INVALID_PROPOSAL")}
     }
+
+    fun promotion(command: PromotionCommand, access: Access): AdminPromotionView {
+        worker()
+        access.check()
+        val captured = record ?: throw AdminException(AdminFailure.CONFLICT)
+        val currentProposal = proposal()
+        val source = AdminLayerControl.promotionSource(currentProposal) ?: throw AdminException(AdminFailure.INVALID_CONFIGURATION)
+        val inventory = base ?: throw AdminException(AdminFailure.CONFLICT)
+        val currentHead = head ?: throw AdminException(AdminFailure.CONFLICT)
+        if (!canPreparePromotion(currentProposal) || command.device != source.device || command.device != captured.owner.deviceId ||
+            command.localRevision != captured.revision || command.documentBinding != documentBinding() ||
+            source.draftId != captured.owner.draftId || inventory.revision != source.baseRevision ||
+            currentHead.revision != source.baseRevision || inventory.hash != source.baseHash || currentHead.hash != source.baseHash)
+            throw AdminException(AdminFailure.CONFLICT)
+        scope(currentProposal, captured)
+        val layers = JSONObject(inventory.wireJson()).getJSONArray("layers")
+        if ((0 until layers.length()).none {
+            val row = layers.getJSONObject(it)
+            row.getString("kind") == command.kind.wire && row.getString("id") == command.target
+        }) throw AdminException(AdminFailure.ACCESS_DENIED)
+        fun currentOwner(): AdminLayerOwnership {
+            access.check()
+            val ownership = access.ownership()
+            val now = elapsed()
+            if (ownership.serviceHash != captured.owner.serviceHash || ownership.actor != captured.owner.actor ||
+                ownership.apiOrigin != ownedOrigin || ownership.bootCount != boot() ||
+                now < ownership.observedElapsedMs || now >= ownership.sessionUntilElapsedMs)
+                throw AdminException(AdminFailure.REAUTHENTICATE)
+            if (record != captured || store.load(captured.owner) != captured || command.documentBinding != documentBinding())
+                throw AdminException(AdminFailure.CONFLICT)
+            access.check()
+            return ownership
+        }
+        val owner = currentOwner()
+        val supported = access.promotionPrepareSupported()
+        if (!owner.sameLocalSession(currentOwner())) throw AdminException(AdminFailure.REAUTHENTICATE)
+        if (!supported) return AdminPromotionView.Unsupported
+        val request = AdminLayerControl.preparePromotion(source, command.kind, command.target,
+            Identity.random(), owner.actor, owner.apiOrigin, Identity.random())
+        val prepared = access.preparePromotion(request)
+        val latest = currentOwner()
+        if (!owner.sameLocalSession(latest)) throw AdminException(AdminFailure.REAUTHENTICATE)
+        if (latest.time.upperMs >= prepared.expiresAtMs || prepared.proposal.mode != inventory.mode ||
+            prepared.proposal.approvalUntilMs != inventory.approvalUntilMs)
+            throw AdminException(AdminFailure.INVALID_REPLY)
+        val remaining = prepared.expiresAtMs - latest.time.upperMs
+        val deadline = minOf(Math.addExact(latest.observedElapsedMs, remaining), latest.sessionUntilElapsedMs)
+        if (remaining > 180_000 || deadline <= elapsed()) throw AdminException(AdminFailure.INVALID_REPLY)
+        return AdminPromotionView.Prepared(command.kind, command.target, source.strategy, deadline,
+            prepared.recipients.map { AdminPromotionView.Recipient(it.device, it.before, it.after) })
+    }
+
+    private fun canPreparePromotion(proposal: AdminLayerProposal?): Boolean =
+        proposal != null && phase == AdminEditorPhase.EDITING && !dirty && record?.pending == null &&
+            savedRevision == proposal.draftRevision && AdminLayerControl.promotionSource(proposal) != null
     private fun capturedBase(proposal:AdminLayerProposal,access:Access):AdminLayerInventory {
         val r=checkNotNull(record);val bundle=scope(proposal,r)
         val revision=bundle.getLong("baseRevision");val hash=bundle.getString("baseHash")
@@ -602,7 +663,8 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun model(showBody:Boolean=true):AdminEditorModel {
         val current=record
         val body=if(showBody && current!=null)text() else ""
-        val privateRevision=if(body.isEmpty())0 else try {AdminLayerControl.proposal(body).draftRevision}catch(_:Exception){0}
+        val currentProposal = if (body.isEmpty()) null else runCatching { AdminLayerControl.proposal(body) }.getOrNull()
+        val privateRevision = currentProposal?.draftRevision ?: 0L
         val parents=if(showBody)base?.let {inventory->
             val rows=JSONObject(inventory.wireJson()).getJSONArray("layers")
             (0 until rows.length()).map {i->val row=rows.getJSONObject(i);AdminEditorParent(row.getString("kind"),row.getString("id"),row.getLong("revision"))}
@@ -614,6 +676,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             reviewBinding=reviewBinding,reviewDeadlineElapsed=reviewDeadline,recipients=recipients,diffSummaries=diffs,error=error,
             comparisonBinding=if(showBody)comparisonCache?.binding?:"" else "",
             operationBinding=if(showBody)operationBinding() else "",operationOutcome=if(showBody)operationOutcome else "",
-            canSeal=showBody && sealBinding.isNotEmpty() && sealBinding==operationBinding() && operationOutcome=="UNKNOWN" && phase==AdminEditorPhase.UNCERTAIN)
+            canSeal=showBody && sealBinding.isNotEmpty() && sealBinding==operationBinding() && operationOutcome=="UNKNOWN" && phase==AdminEditorPhase.UNCERTAIN,
+            canPreparePromotion = parents.any { it.kind in setOf("group", "template") } && canPreparePromotion(currentProposal))
     }
 }

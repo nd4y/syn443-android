@@ -67,7 +67,7 @@ class AdminOperationVersionTest {
         // Portable proposals retain the required template even for a device-only wire case.
         fun proposal()=AdminLayerControl.proposal("""{"draftId":"synthetic-draft","draftRevision":1,"targetKind":"device","targetId":"synthetic-device","mode":"wifi","approvalUntilMs":${oauth.wall+600_000},"bundles":[{"device":"synthetic-device","baseRevision":1,"baseHash":"${"a".repeat(64)}","layers":[{"id":"synthetic-template","kind":"template","priority":0,"revision":1,"changes":[],"permissions":[]},{"id":"synthetic-device","kind":"device","priority":0,"revision":1,"changes":[],"permissions":[]}]}]}""")
     }
-    private fun verify(f:Fixture,call:Fixture.Call,session:AdminSession) {
+    private fun verify(f:Fixture,call:Fixture.Call,session:AdminSession, promotion: Boolean = false) {
         assertEquals("POST",call.method);assertEquals(f.oauth.metadata.apiOrigin+AdminControl.PATH,call.url)
         assertEquals(setOf("Content-Type","Cache-Control","Authorization","DPoP"),call.headers.keys)
         assertEquals("application/json",call.headers["Content-Type"]);assertEquals("no-store",call.headers["Cache-Control"])
@@ -76,7 +76,8 @@ class AdminOperationVersionTest {
         val request=Identity.objectJSON(Policy.utf8(body))
         assertEquals(setOf("version","action","requestId","payload"),request.keys)
         assertEquals(JsonPrimitive(1),request["version"]);assertEquals(JsonPrimitive("configuration.protocol.get"),request["action"])
-        assertTrue(AdminIdentity.digest(request.getValue("requestId").jsonPrimitive.content));assertEquals(buildJsonObject {},request["payload"])
+        assertTrue(AdminIdentity.digest(request.getValue("requestId").jsonPrimitive.content))
+        assertEquals(buildJsonObject { if (promotion) put("includePromotionPrepare", true) }, request["payload"])
         assertEquals(Canonical.encode(request),Policy.utf8(body))
         val parts=call.headers.getValue("DPoP").split('.')
         val header=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[0])))
@@ -115,6 +116,42 @@ class AdminOperationVersionTest {
         f.handler={f.reply("""{"version":1,"configurationRequestVersion":1}""")}
         AdminAuthFixture.failure(AdminFailure.INVALID_REPLY){f.client.configurationRequestVersion(session,IdentityScope())}
         assertEquals(access,session.accessUntilElapsedMs);assertEquals(lease,session.sessionUntilElapsedMs)
+    }
+
+    @Test fun optionalPromotionFeatureIsExactAndDoesNotChangeDefaultNegotiation() {
+        val f = Fixture()
+        val session = f.login()
+        val original = """{"version":1,"configurationRequestVersion":2}"""
+        val supported = """{"version":1,"configurationRequestVersion":2,"promotionPrepare":{"version":1,"fields":["/network/dnsStrategy"],"targetKinds":["group","template"]}}"""
+        f.handler = { f.reply(supported) }
+        assertTrue(f.client.promotionPrepareSupported(session, IdentityScope()))
+        verify(f, f.calls.last(), session, promotion = true)
+        AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.configurationRequestVersion(session, IdentityScope()) }
+        verify(f, f.calls.last(), session)
+        f.handler = { f.reply(original) }
+        assertFalse(f.client.promotionPrepareSupported(session, IdentityScope()))
+        assertEquals(2, f.client.configurationRequestVersion(session, IdentityScope()))
+        listOf(
+            supported.replace("\"/network/dnsStrategy\"", "\"/network/dnsFinal\""),
+            supported.replace("\"group\",\"template\"", "\"template\",\"group\""),
+            supported.replace("\"fields\":", "\"unrelated\":[],\"fields\":"),
+            supported.replace("\"promotionPrepare\":{", "\"promotionPrepare\":{\"version\":1,")
+        ).forEach { broken ->
+            f.handler = { f.reply(broken) }
+            AdminAuthFixture.failure(AdminFailure.INVALID_REPLY) { f.client.promotionPrepareSupported(session, IdentityScope()) }
+        }
+    }
+
+    @Test fun oldPromotionProbeDeniedIsUnavailableButMfaAndOrdinaryDenialStayStrict() {
+        val f = Fixture()
+        val session = f.login()
+        f.handler = { f.reply("""{"code":"catalog_denied"}""", status = 403) }
+        assertFalse(f.client.promotionPrepareSupported(session, IdentityScope()))
+        verify(f, f.calls.last(), session, promotion = true)
+        AdminAuthFixture.failure(AdminFailure.ACCESS_DENIED) { f.client.configurationRequestVersion(session, IdentityScope()) }
+        f.handler = { f.reply("""{"code":"catalog_reauthentication_required"}""", status = 403) }
+        AdminAuthFixture.failure(AdminFailure.REAUTHENTICATE) { f.client.promotionPrepareSupported(session, IdentityScope()) }
+        assertTrue(f.calls.all { f.claims(it)["req_hash"] == JsonPrimitive(Identity.hash(checkNotNull(it.body))) })
     }
 
     @Test fun closedVersionReplyRejectsNumbersShapeUtf8AndHeadersWithoutPublishingRejectedClock() {

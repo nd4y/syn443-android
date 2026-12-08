@@ -431,12 +431,22 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
 
     /** Read-only eligibility for a NEW mutation only. No cached feature grant,
      * session/MFA renewal or reinterpretation of a retained operation. */
-    fun configurationRequestVersion(current:AdminSession,scope:IdentityScope):Int=checked {
+    fun configurationRequestVersion(current: AdminSession, scope: IdentityScope): Int =
+        configurationProtocol(current, scope, includePromotion = false).requestVersion
+
+    fun promotionPrepareSupported(current: AdminSession, scope: IdentityScope): Boolean =
+        configurationProtocol(current, scope, includePromotion = true).promotionPrepare
+
+    private class ConfigurationProtocol(val requestVersion: Int, val promotionPrepare: Boolean)
+
+    private fun configurationProtocol(current: AdminSession, scope: IdentityScope,
+                                      includePromotion: Boolean): ConfigurationProtocol = checked {
         controlAccess(current)
         val guard=checkNotNull(admission)
         val body=Canonical.encode(buildJsonObject {
             put("version",1);put("action","configuration.protocol.get")
-            put("requestId",Identity.random());put("payload",buildJsonObject {})
+            put("requestId",Identity.random())
+            put("payload",buildJsonObject { if (includePromotion) put("includePromotionPrepare", true) })
         }).toByteArray(Charsets.UTF_8)
         try {
             require(body.size in 1..8192)
@@ -457,9 +467,10 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                     .also {controlAccess(current)}
             }
             require(reply.body.size<=4096 && reply.headers.keys.none {it.equals("dpop-nonce",true)})
-            if(reply.status==404 || reply.status==405 || reply.status==400 && catalogCode(reply)=="catalog_invalid") {
+            val promotionUnavailable = includePromotion && reply.status == 403 && catalogCode(reply) == "catalog_denied"
+            if(promotionUnavailable || reply.status==404 || reply.status==405 || reply.status==400 && catalogCode(reply)=="catalog_invalid") {
                 // An unsupported read provides no trusted clock or new authority.
-                return@checked scope.request {controlAccess(current);1}
+                return@checked scope.request { controlAccess(current); ConfigurationProtocol(1, false) }
             }
             if(reply.status!=200) {
                 val code=catalogCode(reply)
@@ -473,19 +484,29 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                 })
             }
             val time=observed(reply,started,trusted)
-            val version=scope.request {
+            val protocol=scope.request {
                 require(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json" && reply.body.isNotEmpty())
                 controlAccess(current,time)
                 val value=Identity.objectJSON(Policy.utf8(reply.body))
-                require(value.keys==setOf("version","configurationRequestVersion"))
+                val baseFields = setOf("version", "configurationRequestVersion")
+                val promotion = includePromotion && "promotionPrepare" in value
+                require(value.keys == if (promotion) baseFields + "promotionPrepare" else baseFields)
                 val schema=value.getValue("version").jsonPrimitive
                 val selected=value.getValue("configurationRequestVersion").jsonPrimitive
                 require(!schema.isString && schema.content=="1" && !selected.isString && selected.content in setOf("1","2"))
-                selected.content.toInt().also {controlAccess(current,time)}
+                if (promotion) {
+                    val descriptor = value.getValue("promotionPrepare").jsonObject
+                    require(descriptor.keys == setOf("version", "fields", "targetKinds") &&
+                        descriptor["version"] == JsonPrimitive(1) &&
+                        descriptor["fields"] == JsonArray(listOf(JsonPrimitive(AdminLayerControl.PROMOTION_FIELD))) &&
+                        descriptor["targetKinds"] == JsonArray(AdminPromotionTargetKind.entries.map { JsonPrimitive(it.wire) }))
+                }
+                controlAccess(current,time)
+                ConfigurationProtocol(selected.content.toInt(), promotion)
             }
             val accepted=guard.record(time)
             controlAccess(current,accepted,admit=false)
-            version
+            protocol
         }finally {body.fill(0)}
     }
     /** An explicit lookup/seal of exact retained bytes. The result is a value
