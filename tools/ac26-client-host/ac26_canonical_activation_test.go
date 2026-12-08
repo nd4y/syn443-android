@@ -335,6 +335,9 @@ func (f *ac26Canonical) serve(w http.ResponseWriter, r *http.Request) {
 		f.api.ServeHTTP(response, ac26DeviceRequest(r, raw))
 		if r.URL.Path == "/v1/devices/enroll" && response.Code == http.StatusOK && f.device == "" {
 			err = f.enrolled(r.Context(), response)
+		} else if r.Method == http.MethodPost && r.URL.Path == "/v1/device/capabilities" && response.Code == http.StatusOK {
+			// Preserve the queued reply and the already signed policy revision.
+			err = f.policyWorker.ApproveCapabilitiesOnce(r.Context(), time.Now())
 		}
 	}
 	if err != nil {
