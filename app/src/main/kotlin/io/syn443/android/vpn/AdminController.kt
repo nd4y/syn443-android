@@ -589,6 +589,10 @@ internal class AdminController private constructor(private val context:Applicati
         editorOperationStart(id,expectedGeneration,command.kind==AdminEditorCoordinator.ComparisonKind.LOAD) {coordinator,access->
             io.syn443.android.admin.AdminComparisonWire.encode(coordinator.comparison(command,access))
         }
+    fun promotionStart(id: String, expectedGeneration: Long, command: AdminEditorCoordinator.PromotionCommand): Boolean =
+        editorOperationStart(id, expectedGeneration, refreshAccess = false) { coordinator, access ->
+            io.syn443.android.admin.AdminPromotionWire.encode(coordinator.promotion(command, access))
+        }
     private fun editorOperationStart(id:String,expectedGeneration:Long,refreshAccess:Boolean,reviewUntilElapsed:Long?=null,
         work:(AdminEditorCoordinator,AdminEditorCoordinator.Access)->ByteArray):Boolean {
         if(!operationID.matches(id))return false
@@ -635,6 +639,11 @@ internal class AdminController private constructor(private val context:Applicati
                     override fun check() {checkedSession(false)}
                     override fun action(request:AdminLayerRequest)=owned.protocol.layerAction(request,checkedSession(true),scope)
                     override fun configurationRequestVersion()=owned.protocol.configurationRequestVersion(checkedSession(true),scope)
+                    override fun promotionPrepareSupported() = owned.protocol.promotionPrepareSupported(checkedSession(false), scope)
+                    override fun preparePromotion(request: AdminLayerRequest): AdminPromotionPrepared {
+                        require(request.action == AdminLayerAction.PROMOTION_PREPARE)
+                        return owned.protocol.layerAction(request, checkedSession(false), scope) as AdminPromotionPrepared
+                    }
                     override fun reconcile(request:AdminOperationRequest)=owned.protocol.operationReconcile(request,checkedSession(true),scope)
                     override fun reviewDeadline(preview:AdminLayerPreview)=owned.protocol.layerReviewDeadline(preview,checkedSession(false))
                 }

@@ -13,12 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.syn443.identity.AdminDnsStrategy
+import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.delay
 import java.util.Collections
 
 /** Presentation only. No RPC, JSON parsing, storage, OAuth or VPN action. */
 @Composable
-internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions,elapsed:()->Long={SystemClock.elapsedRealtime()}) {
+internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions,elapsed:()->Long={SystemClock.elapsedRealtime()},
+                               promotion: AdminPromotionView? = null, promotionError: String = "") {
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
     val latestElapsed by rememberUpdatedState(elapsed)
@@ -41,6 +44,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     var closeConfirmation by remember(model.device,model.documentBinding) {mutableStateOf(false)}
     var sealConfirmation by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf<String?>(null)}
     var sealSubmitted by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf(false)}
+    var promotionOpen by remember(model.device,model.documentBinding,model.localRevision) { mutableStateOf(false) }
     LaunchedEffect(model.operationBinding,model.canSeal,model.busy) {if(model.canSeal && !model.busy)sealSubmitted=false}
     val activeBusy=editorBusy(model)
     val editable=editorEditable(model) && !activeBusy && pages.isNotEmpty()
@@ -141,6 +145,16 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 }
             }
         } else if(!model.unassigned)item {Text("Предложение ещё не загружено.",Modifier.testTag("editor-no-document"))}
+        if (model.canPreparePromotion) item {
+            OutlinedButton(onClick = {
+                if (latestModel.canPreparePromotion && !dirty && !editorBusy(latestModel)) {
+                    latestActions.clearPromotion()
+                    promotionOpen = true
+                }
+            }, enabled = !dirty && !activeBusy, modifier = Modifier.fillMaxWidth().testTag("editor-promotion")) {
+                Text("Проверить перенос стратегии DNS")
+            }
+        }
         if(model.phase==AdminEditorPhase.LOCAL_OFFLINE)item {
             OutlinedButton(onClick={if(latestModel.phase==AdminEditorPhase.LOCAL_OFFLINE && !dirty && !editorBusy(latestModel))latestActions.revalidate()},
                 enabled=!dirty && !activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-revalidate")) {Text("Перепроверить на сервере")}
@@ -181,6 +195,11 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         if(model.localRevision>0 && model.phase !in setOf(AdminEditorPhase.UNCERTAIN,AdminEditorPhase.NEEDS_REAUTH,AdminEditorPhase.LOCAL_OFFLINE))item {
             TextButton(onClick={closeConfirmation=true},enabled=!activeBusy,modifier=Modifier.testTag("editor-close")) {Text("Закрыть локальную копию")}
         }
+    }
+    if (promotionOpen && model.canPreparePromotion && !dirty) {
+        AdminPromotionDialog(model.parents, promotion, promotionError, activeBusy, elapsed,
+            onPrepare = { kind, target -> latestActions.preparePromotion(kind, target) },
+            onClose = { promotionOpen = false; latestActions.clearPromotion() })
     }
     if (pageInputError.isNotEmpty() && editable) {
         val index = page
@@ -248,6 +267,88 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
 }
 
 private class EditorConfirmation(val binding:String,val deadline:Long,val openedAt:Long)
+@Composable
+private fun AdminPromotionDialog(
+    parents: List<AdminEditorParent>, preview: AdminPromotionView?, error: String, busy: Boolean, elapsed: () -> Long,
+    onPrepare: (AdminPromotionTargetKind, String) -> Unit, onClose: () -> Unit
+) {
+    val targets = parents.filter { it.kind in setOf("group", "template") }
+    var selected by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val eligible = targets.any { selected == (it.kind to it.id) }
+    val deadline = (preview as? AdminPromotionView.Prepared)?.expiresElapsedMs
+    var expired by remember(preview) { mutableStateOf(deadline != null && elapsed() !in 0 until deadline) }
+    LaunchedEffect(preview) {
+        if (deadline != null) {
+            val now = elapsed()
+            if (now in 0 until deadline) delay(deadline - now)
+            expired = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        title = { Text("Перенос стратегии DNS") },
+        text = {
+            when (preview) {
+                AdminPromotionView.Unsupported ->
+                    Text("Просмотр переноса сейчас недоступен.", Modifier.testTag("editor-promotion-unsupported"))
+                is AdminPromotionView.Prepared -> if (expired) {
+                    Text("Срок проверки истёк. Запросите её заново.", Modifier.testTag("editor-promotion-expired"))
+                } else Column {
+                    Text(promotionTargetLabel(preview.kind.wire, preview.target))
+                    Text("Стратегия DNS: ${dnsStrategyLabel(preview.strategy)}")
+                    LazyColumn(Modifier.heightIn(max = 260.dp).testTag("editor-promotion-recipients")) {
+                        itemsIndexed(preview.recipients, key = { _, row -> row.device }) { _, row ->
+                            Text(row.device, style = MaterialTheme.typography.labelMedium)
+                            Text(if (row.before == row.after) "${dnsStrategyLabel(row.after)} · без изменений"
+                                else "${dnsStrategyLabel(row.before)} → ${dnsStrategyLabel(row.after)}")
+                        }
+                    }
+                }
+                null -> Column {
+                    Text("Выберите слой, чтобы проверить изменения для его устройств.")
+                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        itemsIndexed(targets, key = { _, parent -> parent.kind + "/" + parent.id }) { index, parent ->
+                            val active = selected == (parent.kind to parent.id)
+                            OutlinedButton(
+                                onClick = { selected = parent.kind to parent.id }, enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().testTag("editor-promotion-target-$index")
+                            ) {
+                                val label = promotionTargetLabel(parent.kind, parent.id)
+                                Text(if (active) "Выбрано: $label" else label)
+                            }
+                        }
+                    }
+                    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            if (preview == null) TextButton(
+                onClick = {
+                    val (kind, target) = selected ?: return@TextButton
+                    if (!busy && targets.any { it.kind == kind && it.id == target }) {
+                        onPrepare(AdminPromotionTargetKind.entries.single { it.wire == kind }, target)
+                    }
+                },
+                enabled = eligible && !busy, modifier = Modifier.testTag("editor-promotion-prepare")
+            ) { Text("Проверить получателей") }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose, enabled = !busy, modifier = Modifier.testTag("editor-promotion-close")) { Text("Закрыть") }
+        }
+    )
+}
+
+private fun promotionTargetLabel(kind: String, id: String) =
+    if (kind == "group") "Группа $id" else "Шаблон $id"
+
+private fun dnsStrategyLabel(strategy: AdminDnsStrategy): String = when (strategy) {
+    AdminDnsStrategy.PREFER_IPV4 -> "Предпочитать IPv4"
+    AdminDnsStrategy.PREFER_IPV6 -> "Предпочитать IPv6"
+    AdminDnsStrategy.IPV4_ONLY -> "Только IPv4"
+    AdminDnsStrategy.IPV6_ONLY -> "Только IPv6"
+}
+
 private fun editorBusy(model:AdminEditorModel)=model.busy || model.phase in setOf(AdminEditorPhase.SAVING,AdminEditorPhase.PREVIEWING,AdminEditorPhase.PUBLISHING)
 private fun editorEditable(model:AdminEditorModel)=!model.readOnly && !model.unassigned && model.phase in setOf(
     AdminEditorPhase.INVENTORY,AdminEditorPhase.EDITING,AdminEditorPhase.LOCAL_DIRTY,AdminEditorPhase.LOCAL_OFFLINE,AdminEditorPhase.REVIEW,AdminEditorPhase.PUBLISHED)

@@ -8,6 +8,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.AnnotatedString
 import io.syn443.android.admin.*
+import io.syn443.identity.AdminDnsStrategy
+import io.syn443.identity.AdminPromotionTargetKind
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -27,6 +29,70 @@ class AdminEditorUiTest {
     private fun scroll(tag:String)=compose.onNodeWithTag("editor-content").performScrollToNode(hasTestTag(tag))
     private fun input(value:String)=compose.onNodeWithTag("editor-page-input").assert(
         SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(value)))
+
+    @Test fun dnsPromotionRequiresAnExplicitParentAndShowsOnlyReadOnlyRecipientProjection() {
+        fun eligible(binding: String) = AdminEditorModel(device = "device-a", privateDraftRevision = 1, localRevision = 2,
+            desiredHeadRevision = 4, phase = AdminEditorPhase.EDITING, documentBinding = binding, pages = listOf("{}"),
+            parents = listOf(AdminEditorParent("template", "template-a", 2), AdminEditorParent("user", "account", 1)),
+            canPreparePromotion = true)
+        val editor = mutableStateOf(eligible("source-a"))
+        val output = mutableStateOf<AdminPromotionView?>(null)
+        val reads = mutableListOf<Pair<AdminPromotionTargetKind, String>>()
+        var writes = 0
+        compose.setContent { MaterialTheme {
+            AdminEditorScreen(editor.value, AdminEditorActions(
+                saveDraft = { writes++ }, publish = { _, _ -> writes++ },
+                preparePromotion = { kind, target -> reads += kind to target },
+                clearPromotion = { output.value = null }
+            ), elapsed = { 1000 }, promotion = output.value)
+        } }
+        scroll("editor-promotion")
+        compose.onNodeWithTag("editor-promotion").performClick()
+        compose.onNodeWithTag("editor-promotion-prepare").assertIsNotEnabled()
+        compose.onNodeWithTag("editor-promotion-target-1").assertDoesNotExist()
+        compose.onNodeWithTag("editor-promotion-target-0").performClick()
+        compose.onNodeWithTag("editor-promotion-prepare").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(AdminPromotionTargetKind.TEMPLATE to "template-a"), reads)
+            output.value = AdminPromotionView.Prepared(AdminPromotionTargetKind.TEMPLATE, "template-a",
+                AdminDnsStrategy.IPV6_ONLY, 120_000, listOf(
+                    AdminPromotionView.Recipient("device-a", AdminDnsStrategy.PREFER_IPV4, AdminDnsStrategy.IPV6_ONLY),
+                    AdminPromotionView.Recipient("device-b", AdminDnsStrategy.PREFER_IPV4, AdminDnsStrategy.PREFER_IPV4)
+                ))
+        }
+        compose.onNodeWithTag("editor-promotion-recipients").assertExists()
+        compose.onNodeWithText("Предпочитать IPv4 → Только IPv6").assertExists()
+        compose.onNodeWithText("Предпочитать IPv4 · без изменений").assertExists()
+        compose.onNodeWithTag("editor-promotion-prepare").assertDoesNotExist()
+        compose.onNodeWithTag("editor-published").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(0, writes)
+            editor.value = eligible("source-b")
+        }
+        compose.onNodeWithTag("editor-promotion-recipients").assertDoesNotExist()
+    }
+
+    @Test fun expiredOrUnsupportedPromotionShowsNoRecipientProjectionOrDestinationAction() {
+        val editor = AdminEditorModel(device = "device-a", privateDraftRevision = 1, localRevision = 2,
+            phase = AdminEditorPhase.EDITING, documentBinding = "source-a", pages = listOf("{}"),
+            parents = listOf(AdminEditorParent("group", "group-a", 3)), canPreparePromotion = true)
+        val output = mutableStateOf<AdminPromotionView?>(null)
+        compose.setContent { MaterialTheme {
+            AdminEditorScreen(editor, AdminEditorActions(clearPromotion = { output.value = null }),
+                elapsed = { 1000 }, promotion = output.value)
+        } }
+        scroll("editor-promotion")
+        compose.onNodeWithTag("editor-promotion").performClick()
+        compose.runOnIdle {
+            output.value = AdminPromotionView.Prepared(AdminPromotionTargetKind.GROUP, "group-a", AdminDnsStrategy.IPV4_ONLY,
+                1000, listOf(AdminPromotionView.Recipient("device-a", AdminDnsStrategy.IPV6_ONLY, AdminDnsStrategy.IPV4_ONLY)))
+        }
+        compose.onNodeWithTag("editor-promotion-expired").assertExists()
+        compose.onNodeWithTag("editor-promotion-recipients").assertDoesNotExist()
+        compose.runOnIdle { output.value = AdminPromotionView.Unsupported }
+        compose.onNodeWithTag("editor-promotion-unsupported").assertExists()
+        compose.onNodeWithTag("editor-promotion-prepare").assertDoesNotExist()
+    }
 
     @Test fun smallEditorSeparatesLocalSaveServerDraftAndPreviewAndShowsParentProvenance() {
         val commands=mutableListOf<String>();val snapshots=mutableListOf<List<String>>()

@@ -62,6 +62,8 @@ internal interface AdminUiBridge {
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun comparison(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.ComparisonCommand):AdminComparisonModel =
         throw AdminUiFailure("UNAVAILABLE")
+    suspend fun promotion(generation: Long, command: io.syn443.android.vpn.AdminEditorCoordinator.PromotionCommand): AdminPromotionView =
+        throw AdminUiFailure("UNAVAILABLE")
     suspend fun webPanel():String
 }
 
@@ -210,8 +212,23 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
         }
         AdminComparisonWire.decode(editorReply(generation,"admin-comparison-start",input,AdminComparisonWire.MAX_BODY))
     }
+    override suspend fun promotion(generation: Long, command: io.syn443.android.vpn.AdminEditorCoordinator.PromotionCommand) =
+        withContext(Dispatchers.IO) {
+            require(generation >= 0 && AdminWire.id.matches(command.device) && AdminWire.id.matches(command.target) &&
+                command.documentBinding.length == 43 && command.localRevision > 0)
+            val input = Bundle().apply {
+                putLong("generation", generation)
+                putString("device", command.device)
+                putString("documentBinding", command.documentBinding)
+                putLong("localRevision", command.localRevision)
+                putString("kind", command.kind.name)
+                putString("target", command.target)
+            }
+            val raw = editorReply(generation, "admin-promotion-start", input, AdminPromotionWire.MAX_BODY)
+            try { AdminPromotionWire.decode(raw) } finally { raw.fill(0) }
+        }
     private suspend fun editorReply(generation:Long,startMethod:String,input:Bundle,maxBody:Int):ByteArray=withContext(Dispatchers.IO) {
-        require(startMethod in setOf("admin-editor-start","admin-comparison-start") && maxBody in 1..524_288)
+        require(startMethod in setOf("admin-editor-start","admin-comparison-start","admin-promotion-start") && maxBody in 1..524_288)
         val id=UUID.randomUUID().toString().replace("-","")
         val resultInput=Bundle().apply {putLong("generation",generation)}
         if(!rpc(startMethod,id,input).getBoolean("admitted")) {

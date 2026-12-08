@@ -489,7 +489,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({'identity', 'emulator'}, set(editor))
         self.assertEqual({'identity', 'emulator'}, set(comparison))
         required = {}
-        for mode, old_count, new_count in [('identity', 44, 14), ('emulator', 50, 21)]:
+        for mode, old_count, new_count in [('identity', 47, 14), ('emulator', 53, 21)]:
             self.assertEqual(old_count, len(editor[mode]))
             self.assertEqual(new_count, len(comparison[mode]))
             self.assertFalse(set(editor[mode]) & set(comparison[mode]))
@@ -497,11 +497,11 @@ class CoverageEvidenceTest(unittest.TestCase):
         expected = {'identity': set(), 'emulator': set()}
         for mode, folder, classes in [
             ('identity', 'core/identity/src/test/kotlin/io/syn443/identity', {
-                'AdminLayerControlTest': 23, 'AdminLayerJsonTest': 4,
-                'AdminLayerProtocolTest': 7, 'AdminLayerOwnershipTest': 5, 'AdminLayerComparisonTest': 14}),
+                'AdminLayerControlTest': 25, 'AdminLayerJsonTest': 4,
+                'AdminLayerProtocolTest': 8, 'AdminLayerOwnershipTest': 5, 'AdminLayerComparisonTest': 14}),
             ('emulator', 'app/src/androidTest/kotlin/io/syn443/android', {
-                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 5, 'AdminEditorUiTest': 13,
-                'AdminEditorCoordinatorTest': 18, 'AdminEditorRouteTest': 4,
+                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 5, 'AdminEditorUiTest': 15,
+                'AdminEditorCoordinatorTest': 19, 'AdminEditorRouteTest': 4,
                 'AdminComparisonUiTest': 7, 'AdminComparisonWireTest': 5, 'AdminComparisonRouteTest': 4}),
         ]:
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
@@ -523,8 +523,8 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('io.syn443.android.AdminLoginBrowserTest', 'fixedMaximumAuthenticationAgeRejectsMissingChangedAndDuplicateBrowserParameters'),
         })
         for mode, count, floor, folder in [
-            ('identity', 58, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 71, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('identity', 61, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 74, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))
@@ -570,9 +570,9 @@ class CoverageEvidenceTest(unittest.TestCase):
         old_editor = declaration('ADMIN_LAYER_EDITOR_REQUIRED')
         old_comparison = declaration('ADMIN_LAYER_COMPARISON_REQUIRED')
         for mode, count, floor, folder, classes in [
-            ('identity', 49, 249, 'core/identity/src/test/kotlin/io/syn443/identity', {
+            ('identity', 51, 249, 'core/identity/src/test/kotlin/io/syn443/identity', {
                 'AdminOperationReconcileTest': 18, 'AdminOperationProtocolTest': 7, 'AdminOperationHttpTest': 3,
-                'AdminOperationVersionTest': 6, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
+                'AdminOperationVersionTest': 8, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
                 'BoundedHttpCancellationRaceTest': 3}),
             ('emulator', 30, 536, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminPublishDispatchDeadlineTest': 3, 'AdminOperationCoordinatorTest': 10, 'AdminOperationUiTest': 5,

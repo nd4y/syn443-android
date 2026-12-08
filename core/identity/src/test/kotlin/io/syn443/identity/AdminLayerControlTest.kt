@@ -30,6 +30,20 @@ class AdminLayerControlTest {
         }
         fun readInventory(raw:String=inventory())=AdminLayerControl.parseReply(AdminLayerControl.inventory(device,Identity.random()),raw,time) as AdminLayerInventory
         fun proposal()=AdminLayerControl.editDevice(readInventory(),"private-draft","device",device,"/activation/timeoutSeconds",AdminLayerEdit.SET,"45",now+3_600_000)
+        fun promotionSource() = checkNotNull(AdminLayerControl.promotionSource(AdminLayerControl.editDevice(
+            readInventory(), "source-draft", "device", device, "/network/dnsStrategy", AdminLayerEdit.SET,
+            "\"ipv6_only\"", now + 3_600_000
+        )))
+        fun promotionRequest(requestId: String = Identity.random()) = AdminLayerControl.preparePromotion(
+            promotionSource(), AdminPromotionTargetKind.GROUP, "group-a", "target-draft", actor, origin, requestId
+        )
+        fun promotionReply(): String {
+            val template = """{"id":"template","kind":"template","priority":0,"revision":7,"changes":[],"permissions":[]}"""
+            val group = """{"id":"group-a","kind":"group","priority":3,"revision":5,"changes":[{"path":"/network/dnsStrategy","operation":"set","value":"ipv6_only"}],"permissions":[]}"""
+            fun bundle(d: String) = """{"device":"$d","baseRevision":2,"baseHash":"$baseHash","layers":[$template,$group]}"""
+            val proposal = """{"draftId":"target-draft","draftRevision":1,"targetKind":"group","targetId":"group-a","mode":"wifi","approvalUntilMs":${now + 3_600_000},"bundles":[${bundle(device)},${bundle("other-device")}]}"""
+            return """{"version":1,"observedAtMs":$now,"expiresAtMs":${now + 180_000},"source":{"device":"$device","baseRevision":2,"baseHash":"$baseHash","draftId":"source-draft","draftRevision":1},"target":{"kind":"group","id":"group-a","revision":4,"hash":"$baseHash"},"field":"/network/dnsStrategy","value":"ipv6_only","recipients":[{"device":"$device","before":"prefer_ipv4","after":"ipv6_only","effectiveChanged":true},{"device":"other-device","before":"prefer_ipv6","after":"prefer_ipv6","effectiveChanged":false}],"proposal":$proposal}"""
+        }
         fun draft(p:AdminLayerProposal=proposal(),revision:Long=p.draftRevision)=
             """{"id":"${p.draftId}","revision":$revision,"proposal":${p.wireJson()},"savedAtMs":$now}"""
         fun originValues()= """{"owner":"$owner","device":"$device","thumbprint":"${Identity.hash("key".toByteArray())}","grantHash":"${Identity.hash("grant".toByteArray())}","baseRevision":2,"baseHash":"$baseHash","capabilitiesHash":"${"b".repeat(64)}"}"""
@@ -64,7 +78,8 @@ class AdminLayerControlTest {
         val requests=listOf(AdminLayerControl.inventory(f.device,id),AdminLayerControl.history(f.device,2,f.baseHash,id),
             AdminLayerControl.listDrafts("device",f.device,id),AdminLayerControl.getDraft(p.draftId,"device",f.device,id),
             AdminLayerControl.saveDraft(0,p,id),AdminLayerControl.discardDraft(saved,id),
-            AdminLayerControl.preview(p,f.actor,f.origin,id),AdminLayerControl.poll(ready,id),AdminLayerControl.publish(preview,f.actor,f.origin,id,f.time))
+            AdminLayerControl.preview(p,f.actor,f.origin,id),AdminLayerControl.poll(ready,id),AdminLayerControl.publish(preview,f.actor,f.origin,id,f.time),
+            f.promotionRequest(id))
         assertEquals(AdminLayerAction.entries.toSet(),requests.map {it.action}.toSet())
         for(request in requests) {
             val before=request.bodyBytes();val copy=request.bodyBytes();copy.fill(0)
@@ -85,6 +100,47 @@ class AdminLayerControlTest {
         invalid {AdminLayerControl.saveDraft(1,p,id)}
         assertFalse(AdminLayerAction.INVENTORY.requiresFreshMfa);assertFalse(AdminLayerAction.DRAFT_LIST.requiresFreshMfa)
         assertTrue(AdminLayerAction.entries.filter {it !in setOf(AdminLayerAction.INVENTORY,AdminLayerAction.DRAFT_LIST)}.all {it.requiresFreshMfa})
+    }
+    @Test fun promotionIsBoundToOneExplicitDnsEditAndTheCompleteOrderedProjection() {
+        val f = Fixture()
+        val request = f.promotionRequest()
+        val payload = AdminLayerJson.parse(request.wireJson()).jsonObject.getValue("payload").jsonObject
+        assertEquals(setOf("sourceDevice", "sourceBaseRevision", "sourceBaseHash", "sourceDraftId", "sourceDraftRevision",
+            "targetKind", "targetId", "targetDraftId", "field", "expectedValue"), payload.keys)
+        assertEquals(JsonPrimitive("/network/dnsStrategy"), payload["field"])
+        assertEquals(JsonPrimitive("ipv6_only"), payload["expectedValue"])
+        assertEquals(AdminLayerAction.PROMOTION_PREPARE, request.action)
+        val reply = AdminLayerControl.parseReply(request, f.promotionReply(), f.time) as AdminPromotionPrepared
+        assertEquals(listOf(f.device, "other-device"), reply.recipients.map { it.device })
+        assertEquals(listOf(true, false), reply.recipients.map { it.effectiveChanged })
+        assertEquals(AdminDnsStrategy.PREFER_IPV6, reply.recipients.last().after)
+        assertEquals("target-draft", reply.proposal.draftId)
+        assertTrue(reply.targetRevision == 4L && reply.expiresAtMs == f.now + 180_000)
+        assertNull(AdminLayerControl.promotionSource(f.proposal()))
+        invalid { AdminLayerControl.replayContext(request, f.actor, f.origin) }
+        invalid { AdminLayerControl.preparePromotion(f.promotionSource(), AdminPromotionTargetKind.GROUP,
+            "group-a", "source-draft", f.actor, f.origin, Identity.random()) }
+    }
+
+    @Test fun promotionRejectsWrongSourceScopeChangedCohortAndUnboundDestinationPayload() {
+        val f = Fixture()
+        val request = f.promotionRequest()
+        val good = f.promotionReply()
+        val recipients = AdminLayerJson.parse(good).jsonObject.getValue("recipients").jsonArray
+        listOf(
+            changed(good, "recipients", JsonArray(recipients.reversed())),
+            changed(good, "recipients", JsonArray(List(2) { recipients.first() })),
+            changed(good, "expiresAtMs", JsonPrimitive(f.now + 180_001)),
+            good.replace("\"source-draft\"", "\"stale-draft\""),
+            good.replace("\"target-draft\"", "\"different-draft\""),
+            good.replace("\"after\":\"ipv6_only\"", "\"after\":\"ipv4_only\""),
+            good.replace("\"effectiveChanged\":false", "\"effectiveChanged\":true"),
+            good.replace("\"revision\":5", "\"revision\":6"),
+            good.replace("\"operation\":\"set\"", "\"operation\":\"delete\""),
+            good.replace("\"version\":1", "\"version\":1,\"version\":1"),
+            changed(good, "published", JsonPrimitive(true))
+        ).forEach { invalid { AdminLayerControl.parseReply(request, it, f.time) } }
+        invalid { AdminLayerControl.parseReply(request, good, TimeWindow(f.now, f.now + 180_000)) }
     }
     @Test fun inventoryHistoryAndDraftsRetainGoShapedProvenanceAndExactRawParents() {
         val f=Fixture();val inventory=f.readInventory();assertEquals(f.inventory(),inventory.wireJson())

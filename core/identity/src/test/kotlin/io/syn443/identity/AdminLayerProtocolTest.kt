@@ -60,6 +60,26 @@ class AdminLayerProtocolTest {
         assertFalse(result.toString().contains(p.draftId));assertFalse(request.toString().contains(p.targetId))
     }
 
+    @Test fun promotionPrepareUsesCurrentAdminProofAndOnlyTheReadAction() {
+        val f = AdminControlFixture()
+        val session = f.login()
+        val source = AdminPromotionSource(f.device, 1, "a".repeat(64), "source-draft", 2, AdminDnsStrategy.PREFER_IPV6)
+        val request = AdminLayerControl.preparePromotion(source, AdminPromotionTargetKind.TEMPLATE, "template",
+            "target-draft", f.client.layerActor(session), f.oauth.metadata.apiOrigin, Identity.random())
+        val wall = f.oauth.wall
+        val target = """{"id":"template","kind":"template","priority":0,"revision":3,"changes":[{"path":"/network/dnsStrategy","operation":"set","value":"prefer_ipv6"}],"permissions":[]}"""
+        val proposal = """{"draftId":"target-draft","draftRevision":1,"targetKind":"template","targetId":"template","mode":"wifi","approvalUntilMs":${wall + 900_000},"bundles":[{"device":"${f.device}","baseRevision":1,"baseHash":"${source.baseHash}","layers":[$target]}]}"""
+        f.handler = {
+            f.reply("""{"version":1,"observedAtMs":$wall,"expiresAtMs":${wall + 180_000},"source":{"device":"${f.device}","baseRevision":1,"baseHash":"${source.baseHash}","draftId":"source-draft","draftRevision":2},"target":{"kind":"template","id":"template","revision":2,"hash":"${source.baseHash}"},"field":"/network/dnsStrategy","value":"prefer_ipv6","recipients":[{"device":"${f.device}","before":"ipv4_only","after":"prefer_ipv6","effectiveChanged":true}],"proposal":$proposal}""")
+        }
+        val result = f.client.layerAction(request, session, IdentityScope()) as AdminPromotionPrepared
+        assertEquals(AdminDnsStrategy.PREFER_IPV6, result.recipients.single().after)
+        verify(f, f.calls.single(), session, request)
+        val body = Policy.utf8(checkNotNull(f.calls.single().body))
+        assertEquals(JsonPrimitive("configuration.promotion.prepare"), Identity.objectJSON(body)["action"])
+        assertTrue(session.available())
+    }
+
     @Test fun lostMutationAcknowledgementRequiresExplicitSameBodyRetryAndNewProofWithoutTokenRotation() {
         val f=AdminControlFixture();val session=f.login();val oauth=f.oauth.calls.size
         val p=proposal(f);val request=AdminLayerControl.saveDraft(0,p,Identity.random())
