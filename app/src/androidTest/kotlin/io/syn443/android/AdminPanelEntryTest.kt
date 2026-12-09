@@ -18,6 +18,10 @@ import io.syn443.android.vpn.AdminPanelBrowser
 import io.syn443.android.vpn.AdminPanelEntry
 import io.syn443.identity.Identity
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -96,10 +100,21 @@ class AdminPanelEntryTest {
     @Test fun busyDuplicateDeniedAndUnavailableBrowserNeverRetryOrFallback() {
         val busy=mutableStateOf(true);var reply=CompletableDeferred<String?>()
         val calls=AtomicInteger();val failures=AtomicInteger();val native=AtomicInteger()
+        val cleanupEntered=CompletableDeferred<Unit>();val releaseCleanup=CompletableDeferred<Unit>()
+        val oldFinished=AtomicInteger()
         val attempts=CopyOnWriteArrayList<Intent>();val context=browser(attempts,missing=true)
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {Column {
             AdminPanelEntry(true,true,busy.value,7,true,
-                requestPanel={calls.incrementAndGet();reply.await()},
+                requestPanel={
+                    val call=calls.incrementAndGet()
+                    if(call==4)currentCoroutineContext()[Job]!!.invokeOnCompletion {oldFinished.incrementAndGet()}
+                    try {reply.await()}finally {
+                        if(call==4)withContext(NonCancellable) {
+                            cleanupEntered.complete(Unit)
+                            releaseCleanup.await()
+                        }
+                    }
+                },
                 openPanel={AdminPanelBrowser.open(context,it,0xff20242a.toInt(),0xff101419.toInt())},
                 onSeparateLogin={native.incrementAndGet()},onFailure={failures.incrementAndGet()})
         }}}
@@ -124,5 +139,26 @@ class AdminPanelEntryTest {
         compose.runOnIdle {assertEquals(1,native.get());reply.complete(target)}
         compose.waitForIdle()
         compose.runOnIdle {assertEquals(3,calls.get());assertEquals(1,attempts.size);assertEquals(2,failures.get())}
+        // Old cancellation cleanup is held while a new explicit request starts
+        // in the same authorization generation. Its completion cannot clear B.
+        try {
+            compose.runOnIdle {reply=CompletableDeferred()}
+            compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+            compose.waitUntil(5000) {calls.get()==4}
+            compose.runOnIdle {busy.value=true}
+            compose.waitUntil(5000) {cleanupEntered.isCompleted}
+            compose.runOnIdle {busy.value=false;reply=CompletableDeferred()}
+            compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
+            compose.waitUntil(5000) {calls.get()==5}
+            compose.runOnIdle {releaseCleanup.complete(Unit)}
+            compose.waitUntil(5000) {oldFinished.get()==1}
+            compose.onNodeWithTag("auth-admin-panel").assertIsNotEnabled()
+            compose.runOnIdle {assertEquals(5,calls.get());assertEquals(1,attempts.size);reply.complete(target)}
+            compose.waitUntil(5000) {failures.get()==3}
+            compose.runOnIdle {assertEquals(2,attempts.size);assertEquals(1,native.get());assertEquals(5,calls.get())}
+        } finally {
+            releaseCleanup.complete(Unit)
+            reply.cancel()
+        }
     }
 }
