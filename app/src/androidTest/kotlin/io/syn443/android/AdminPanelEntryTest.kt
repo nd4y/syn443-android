@@ -114,5 +114,15 @@ class AdminPanelEntryTest {
         compose.onNodeWithTag("auth-admin-panel").assertIsEnabled().performClick()
         compose.waitUntil(5000) {failures.get()==2}
         compose.runOnIdle {assertEquals(2,calls.get());assertEquals(1,attempts.size);assertEquals(0,native.get())}
+        // A different explicit navigation choice withdraws the pending browser
+        // continuation even before the native Activity produces lifecycle Pause.
+        compose.runOnIdle {reply=CompletableDeferred()}
+        compose.onNodeWithTag("auth-admin-panel").performClick()
+        compose.waitUntil(5000) {calls.get()==3}
+        compose.onNodeWithTag("auth-additional-options").performClick()
+        compose.onNodeWithTag("auth-separate-admin-login").performClick()
+        compose.runOnIdle {assertEquals(1,native.get());reply.complete(target)}
+        compose.waitForIdle()
+        compose.runOnIdle {assertEquals(3,calls.get());assertEquals(1,attempts.size);assertEquals(2,failures.get())}
     }
 }

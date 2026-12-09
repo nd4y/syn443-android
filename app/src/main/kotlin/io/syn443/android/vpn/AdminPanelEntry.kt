@@ -18,7 +18,7 @@ import kotlinx.coroutines.ensureActive
     val failed by rememberUpdatedState(onFailure)
     LaunchedEffect(requested,generation,foreground,mainAccess,busy) {
         val captured=requested ?: return@LaunchedEffect
-        fun current()=currentAllowed && currentGeneration==captured
+        fun current()=currentAllowed && currentGeneration==captured && requested==captured
         try {
             if(!current())return@LaunchedEffect
             val target=lookup(captured)
@@ -32,5 +32,5 @@ import kotlinx.coroutines.ensureActive
     }
     AdminEntryControls(provisioned,mainAccess,busy || requested!=null,
         onOpenPanel={if(currentAllowed && generation>=0 && requested==null)requested=generation},
-        onSeparateLogin=onSeparateLogin)
+        onSeparateLogin={requested=null;onSeparateLogin()})
 }
