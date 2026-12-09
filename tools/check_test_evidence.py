@@ -790,6 +790,12 @@ if mode in RECOVERY_RESERVE_REQUIRED:
 
 
 ADMIN_BROWSER_REQUIRED = [('io.syn443.android.AdminPanelBrowserTest', 'currentDeviceTargetBuildsDarkTitledCustomTabWithoutCredentialExtras'), ('io.syn443.android.AdminPanelBrowserTest', 'malformedOriginAndNoncanonicalDeviceCannotBecomeNavigationTarget'), ('io.syn443.android.AdminPanelBrowserTest', 'completeTargetRejectsInjectedPathQueryAuthorityAndFragment'), ('io.syn443.android.AdminPanelBrowserTest', 'unavailableBrowserFailsOneExactCustomTabLaunchWithoutAuthorityFallback'), ('io.syn443.android.LoginControllerTest', 'administrationEntryUsesTrustedMetadataAndCannotOutliveItsLoginGeneration'), ('io.syn443.android.LoginControllerTest', 'cancelledPrequeuePanelDiscoveryCannotExposeOldGenerationTarget')]
+ADMIN_BROWSER_REQUIRED += [
+    ('io.syn443.android.AdminPanelEntryTest', 'authorizedHomeActionOpensExactCustomTabAndSeparateLoginKeepsNativeRoute'),
+    ('io.syn443.android.AdminPanelEntryTest', 'ordinaryAccountAndLostGrantGenerationForegroundOrCompositionNeverLaunchLatePanel'),
+    ('io.syn443.android.AdminPanelEntryTest', 'busyDuplicateDeniedAndUnavailableBrowserNeverRetryOrFallback'),
+    ('io.syn443.android.LoginControllerTest', 'expiredAdministrativeGrantCannotLaunchOfflineOrSurviveExplicitDenial'),
+]
 if mode=="emulator":
     assert set(ADMIN_BROWSER_REQUIRED) <= set(identities), "Missing trusted current-device admin navigation outcomes"
 
