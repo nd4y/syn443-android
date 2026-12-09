@@ -1,5 +1,13 @@
 # Testing and release gates
 
+The [direct administrative home entry](mobile-admin-browser.md) requires three
+`AdminPanelEntryTest` Compose outcomes and one explicit cached-grant expiry case
+in `LoginControllerTest`, in addition to all six earlier trusted-browser roots.
+The API29/35/37 checker requires each exact method; Python verifies the additive
+inventory against the actual test sources. They cover one explicit browser
+launch, native separate-account entry, denied/stale/paused/disposed navigation
+and no duplicate or automatic fallback. They do not authenticate a real browser.
+
 The [signed cellular grant](cellular-detection.md) requires exact parser,
 identity and Android runtime outcomes. Hosted tests cover signed capability
 negotiation, classic clients, bound TLS probes and conditional mode

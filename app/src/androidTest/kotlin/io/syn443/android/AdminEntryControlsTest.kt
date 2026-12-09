@@ -16,7 +16,7 @@ class AdminEntryControlsTest {
     @Test fun separateAdminAccountDoesNotRequireWebGrantAndStaysCollapsedByDefault() {
         var opened=0
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {Column {
-            AdminEntryControls(provisioned=true,mainAccess=false,busy=false) {opened++}
+            AdminEntryControls(provisioned=true,mainAccess=false,busy=false,onOpenPanel={opened++},onSeparateLogin={opened++})
         }}}
         compose.onNodeWithTag("auth-admin-panel").assertDoesNotExist()
         compose.onNodeWithTag("auth-separate-admin-login").assertDoesNotExist()
@@ -29,7 +29,7 @@ class AdminEntryControlsTest {
     @Test fun currentWebGrantShowsHomeShortcutAndUnprovisionedAccountCannotOfferSeparateLogin() {
         var opened=0
         compose.setContent {MaterialTheme(colorScheme=darkColorScheme()) {Column {
-            AdminEntryControls(provisioned=false,mainAccess=true,busy=false) {opened++}
+            AdminEntryControls(provisioned=false,mainAccess=true,busy=false,onOpenPanel={opened++},onSeparateLogin={opened++})
         }}}
         compose.onNodeWithTag("auth-admin-panel").assertIsDisplayed().performClick()
         compose.onNodeWithTag("auth-additional-options").assertDoesNotExist()

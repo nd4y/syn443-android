@@ -5,6 +5,21 @@ in an AndroidX Custom Tab. The toolbar/navigation colors come from the app, the
 tab requests the dark scheme and visible title, and ordinary browser Back/Close
 returns to the app. AndroidX Browser is pinned to1.10.0.
 
+The home action `Администрирование` uses the ordinary device session's current
+server-proven discovery grant. A tap reads the existing same-UID navigation
+endpoint off the main thread and directly opens that Custom Tab. Ordinary
+accounts without a grant have no home action. Collapsed account settings retain
+the separate native administrator sign-in; it no longer shares the home callback.
+Neither action substitutes for the browser's own authorization.
+
+The home continuation belongs to the current resumed screen and login generation.
+Grant loss, generation change, pause or disposal cancels a pending lookup and
+suppresses its late result. Only one lookup is pending at a time; denial or a
+missing browser produces one error and requires another explicit tap. The final
+launch checks the actual Activity lifecycle again. The provider also checks the
+current owner, device, session and monotonic grant expiry; stale offline discovery
+cannot supply a target. Existing discovery polling and native login are unchanged.
+
 Navigation is derived from the trusted bootstrap control origin and current
 device under the same command lock as the generation, session, owner, device
 and discovery-expiry checks. The exact URL is `https://control.example.invalid/`
@@ -27,6 +42,14 @@ gate to 287 and adds separate trust outcomes. These browser tests
 inspect intents and scoped discovery; they do not establish actual browser
 rendering, Keycloak authentication or a live administrative card. Those remain
 physical acceptance steps.
+
+The direct home entry adds three `AdminPanelEntryTest` Compose outcomes and
+`LoginControllerTest.expiredAdministrativeGrantCannotLaunchOfflineOrSurviveExplicitDenial`
+to that mandatory API29/35/37 inventory. They cover the actual button-to-Custom-Tab
+intent and separate native callback, absent/revoked/foreign/paused/disposed scope,
+duplicate taps, denied targets, missing browsers and expired cached discovery.
+The fixtures intercept the browser intent; actual responsive panel rendering and
+the browser's independent Keycloak/BFF session remain separate acceptance steps.
 
 This implements the browser entry described by MOB-03. Native quick screens in
 MOB-02/04/05, full local configuration editing/publishing, one-hand workflow and

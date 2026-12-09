@@ -5,12 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -31,8 +33,12 @@ import org.json.JSONObject
     var launchAfterRevision by remember {mutableStateOf<Long?>(null)}
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
+    var panelForeground by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     DisposableEffect(lifecycle) {
-        val observer=LifecycleEventObserver {_,_->visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)}
+        val observer=LifecycleEventObserver {_,_->
+            visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            panelForeground=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
         lifecycle.addObserver(observer);onDispose {lifecycle.removeObserver(observer)}
     }
     suspend fun command(method:String,arg:String?=null)=withContext(Dispatchers.IO) {
@@ -153,12 +159,22 @@ import org.json.JSONObject
             }
         }
         if(status.optInt("cleanupPending")>0)Text("Очистка регистрации на сервере продолжится после нового входа в тот же аккаунт.")
-        AdminEntryControls(phase in setOf("POLICY_CACHED","REFRESHING"),status.optBoolean("controlPanelAvailable"),
-            status.optBoolean("busy")) {
-            if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))runCatching {
-                context.startActivity(Intent(context,io.syn443.android.admin.AdminActivity::class.java))
-            }.onFailure {message="Не удалось открыть администрирование."}
-        }
+        val panelToolbar=MaterialTheme.colorScheme.surface.toArgb()
+        val panelNavigation=MaterialTheme.colorScheme.background.toArgb()
+        AdminPanelEntry(phase in setOf("POLICY_CACHED","REFRESHING"),status.optBoolean("controlPanelAvailable"),
+            status.optBoolean("busy"),generation,panelForeground,
+            requestPanel={captured->command("auth-admin-panel",captured.toString())?.let {
+                if(it.getBoolean("ok"))it.getString("url") else null
+            }},
+            openPanel={target->
+                check(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                AdminPanelBrowser.open(context,target,panelToolbar,panelNavigation)
+            },
+            onSeparateLogin={
+                if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))runCatching {
+                    context.startActivity(Intent(context,io.syn443.android.admin.AdminActivity::class.java))
+                }.onFailure {message="Не удалось открыть администрирование."}
+            },onFailure={message="Не удалось открыть панель. Проверьте доступ и повторите попытку."})
         val telemetryEnabled=status.optBoolean("telemetryEnabled")
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
             Text("Техническая телеметрия помогает разбирать сбои VPN. Отправляются коды событий, состояние VPN, версия приложения и тип сети без истории сайтов, адресов и учётных данных. Сводка состояния доступна вашему администратору. Её можно отключить этой кнопкой.")

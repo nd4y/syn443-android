@@ -1914,6 +1914,25 @@ class LoginControllerTest {
         assertNull(f.controller.adminPanelUrl(generation));f.idle()
         assertFalse(f.controller.status().optBoolean("controlPanelAvailable"))
     }
+    @Test fun expiredAdministrativeGrantCannotLaunchOfflineOrSurviveExplicitDenial() {
+        val advance=AtomicLong()
+        fixture(controlPanelOrigin="https://control.example.invalid",
+            monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            f.server.policyReady=true;f.server.panelGrant=true;f.controller.callback(f.begin());f.idle()
+            val generation=f.journal.snapshot().generation
+            assertTrue(f.controller.pollAdminPanel(generation));f.idle()
+            assertNotNull(f.controller.adminPanelUrl(generation))
+            val requests=f.server.paths.toList()
+            advance.set(61_000)
+            assertNull(f.controller.adminPanelUrl(generation))
+            assertFalse(f.controller.status().getBoolean("controlPanelAvailable"))
+            assertEquals(requests,f.server.paths)
+            f.server.clockAdvanceMs=advance.get();f.server.panelGrant=false
+            assertTrue(f.controller.pollAdminPanel(generation));f.idle()
+            assertNull(f.controller.adminPanelUrl(generation))
+            assertFalse(f.controller.status().getBoolean("controlPanelAvailable"))
+        }
+    }
     @Test fun olderIdentityServerKeepsAdministrationHiddenWithoutChangingLogin()=fixture(controlPanelOrigin="https://control.example.invalid") {f->
         f.server.panelStatus=404;f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val login=f.journal.snapshot()

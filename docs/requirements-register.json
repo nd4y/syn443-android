@@ -2271,9 +2271,11 @@
         "docs/mobile-admin-native-ui.md",
         "docs/mobile-admin-controller.md",
         "docs/mobile-admin-control-api.md",
-        "docs/mobile-layered-editor-contract.md"
+        "docs/mobile-layered-editor-contract.md",
+        "docs/mobile-admin-browser.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt"
       ],
-      "implementationScope": "Current v86 source preserves the granted home shortcut and adds separate-account authentication inside initially collapsed account settings. This entry grants no role and never reuses the VPN device session. Source tests are pending Actions.",
+      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent.",
       "remainingScope": "Accepted native and physical login/capability visibility, full menu/user administration and live configured control-plane acceptance."
     },
     {
@@ -2303,9 +2305,11 @@
         "docs/non-lte-acceptance-20261116.md",
         "docs/mobile-admin-native-ui.md",
         "docs/mobile-admin-controller.md",
-        "docs/mobile-admin-control-api.md"
+        "docs/mobile-admin-control-api.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt"
       ],
-      "remainingScope": "Exact84 source/main CI and20 physical UI/intent/simulation cases are accepted. Real authenticated browser/Keycloak/MFA/device-card acceptance, full native quick administration, editing/push and one-hand UX remain separate gates."
+      "remainingScope": "Exact84 source/main CI and20 physical UI/intent/simulation cases are accepted. Real authenticated browser/Keycloak/MFA/device-card acceptance, full native quick administration, editing/push and one-hand UX remain separate gates.",
+      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent."
     },
     {
       "id": "MOB-04",
@@ -3340,8 +3344,13 @@
     {
       "id": "AC29",
       "specRow": " Кнопка администрирования и управление чужим клиентом | Быстрые API экраны и адаптивная панель доступны администратору; личный VPN не изменён; обычный user получает серверный отказ |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/mobile-admin-browser.md",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt"
+      ],
+      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent.",
+      "remainingScope": "Physical administrator-phone workflow with the paired Control Plane, a separate target, verified application, rollback and current role checks. Full native administration remains open."
     },
     {
       "id": "AC30",
