@@ -95,7 +95,7 @@ try:
 except Exception:
     raise SystemExit('operation_conformance_source_unavailable')
 PY
-if [[ "$(go env GOVERSION)" != go1.27.4 ]]; then
+if [[ "$(go env GOVERSION)" != go1.27.5 ]]; then
   echo 'operation_conformance_go_version_mismatch' >&2
   exit 1
 fi
