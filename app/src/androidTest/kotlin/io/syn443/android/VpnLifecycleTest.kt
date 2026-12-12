@@ -875,11 +875,21 @@ class VpnLifecycleTest {
     }
 
     @Test fun stopDuringForegroundServiceStartupNeverCrashesController() {
-        repeat(3) { call("connect"); call("disconnect") }
+        fun controllerPid() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
+            ?.firstOrNull { it.processName == context.packageName + ":controller" }?.pid
+        val initialController = checkNotNull(controllerPid())
+        // Separate source lines identify the failed command in sanitized CI reports.
+        call("connect")
+        call("disconnect")
+        call("connect")
+        call("disconnect")
+        call("connect")
+        call("disconnect")
         await { !status().optBoolean("desiredOn") && pid() == null }
         Thread.sleep(8_000)
         assertFalse(status().getBoolean("desiredOn"))
         assertNull(pid())
+        assertTrue("VPN controller restarted", initialController == controllerPid())
     }
     @Test fun notificationStopRetiresAFullyFrozenNativeHost() {
         connect()
