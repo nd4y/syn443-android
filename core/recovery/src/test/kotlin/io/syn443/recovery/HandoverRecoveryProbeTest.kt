@@ -5,6 +5,53 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HandoverRecoveryProbeTest {
+    @Test fun oneClosedWifiHandshakeCanBeConfirmedAfterTheFirstSuccessOnly() {
+        val wifi = HandoverRecoveryProbe.Scope(3, 9, PhysicalTransport.WIFI)
+        val retry = HandoverRecoveryProbe()
+        retry.pathChanged(wifi)
+        retry.succeeded(wifi, true, 1_000)
+        assertFalse(retry.request(wifi.copy(generation = 4), 9_000, true))
+        assertFalse(retry.request(wifi.copy(epoch = 8), 9_000, true))
+        assertTrue(retry.request(wifi, 10_606, true))
+        assertTrue(retry.dispatched(wifi, 11_000))
+        assertFalse(retry.request(wifi, 12_000, true))
+        val next = wifi.copy(epoch = 10)
+        retry.pathChanged(next)
+        retry.succeeded(next, true, 14_000)
+        assertFalse(retry.request(next, 23_000, true)) // same 30 s dispatch budget
+    }
+
+    @Test fun postSuccessConfirmationExpiresOnTimeReplacementOrAnyOtherResult() {
+        val wifi = HandoverRecoveryProbe.Scope(5, 2, PhysicalTransport.WIFI)
+        fun first(scope: HandoverRecoveryProbe.Scope = wifi, validated: Boolean = true) =
+            HandoverRecoveryProbe().also { it.pathChanged(scope); it.succeeded(scope, validated, 1_000) }
+        val lte = wifi.copy(transport = PhysicalTransport.CELLULAR)
+        assertFalse(first(lte).request(lte, 2_000, true))
+        assertFalse(first(validated = false).request(wifi, 2_000, true))
+        assertFalse(first().request(wifi, 16_001, true))
+        assertFalse(first().request(wifi, 999, true))
+        val edge = first()
+        assertTrue(edge.request(wifi, 11_000, true))
+        assertTrue(edge.dispatched(wifi, 16_000, elapsedMs = 16_000))
+        val delayed = first()
+        assertTrue(delayed.request(wifi, 10_000, true))
+        assertFalse(delayed.dispatched(wifi, 10_001, elapsedMs = 16_001))
+        assertFalse(delayed.isPending(wifi))
+        val different = first()
+        assertFalse(different.request(wifi, 11_000))
+        assertFalse(different.request(wifi, 12_000, true))
+        val incomplete = first()
+        incomplete.discardAfterSuccess()
+        assertFalse(incomplete.request(wifi, 11_000, true))
+        val twice = first()
+        twice.succeeded(wifi, true, 10_000)
+        assertFalse(twice.request(wifi, 11_000, true))
+        val moved = first()
+        val replacement = wifi.copy(epoch = 3)
+        moved.advanceEpoch(replacement)
+        assertFalse(moved.request(replacement, 11_000, true))
+    }
+
     @Test fun oneEarlyConfirmationIsBoundToTheCurrentGenerationAndPath() {
         val retry = HandoverRecoveryProbe()
         val current = HandoverRecoveryProbe.Scope(7, 21, PhysicalTransport.CELLULAR)

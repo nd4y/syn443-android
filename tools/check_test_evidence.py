@@ -97,6 +97,7 @@ DIAGNOSTIC_WINDOW_REQUIRED = {
     "identity": [
         ("io.syn443.identity.AuthProtocolTest", "diagnosticWindowPullIsExplicitAndRequiresTheAuthenticatedCurrentPolicy"),
         ("io.syn443.identity.BoundedHttpTest", "diagnosticUploadChecksConsentAgainBeforeItWritesAnyCounterBytes"),
+        ("io.syn443.identity.ControlPlaneAdmissionTest", "cancelledOverlayFreesTheQueueForPolicyWhileTelemetryAndDiagnosticDnsRetire"),
     ],
     "emulator": [
         ("io.syn443.android.DiagnosticWindowPanelTest", "diagnosticWindowReviewRequiresExplicitCheckConsentAndRevocation"),
@@ -117,6 +118,8 @@ if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
+        "oneClosedWifiHandshakeCanBeConfirmedAfterTheFirstSuccessOnly",
+        "postSuccessConfirmationExpiresOnTimeReplacementOrAnyOtherResult",
         "oneEarlyConfirmationIsBoundToTheCurrentGenerationAndPath",
         "repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds",
         "aReplacedOrAlreadyConfirmedPathCannotDispatchItsPendingProbe",
@@ -481,6 +484,7 @@ if mode=="emulator":
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession',
         'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android expired-session retirement cases missing'
+    assert ("io.syn443.android.HealthChecksTest", "validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck") in identities, "Missing validated Wi-Fi handover proof"
     assert ('io.syn443.android.HealthChecksTest','platformDnsResponsesReachOnlyCurrentInternetDiagnostics') in identities, 'Missing DNS health outcome'
     assert ('io.syn443.android.HealthChecksTest','androidDnsRetainsBoundedDistinctAddressesForFallbackAndStillCancelsQuery') in {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android DNS fallback case missing'
     assert {('io.syn443.android.LoginControllerTest',name) for name in {

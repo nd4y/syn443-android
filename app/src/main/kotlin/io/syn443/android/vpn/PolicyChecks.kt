@@ -33,6 +33,12 @@ class PolicyChecks(synthetic: Boolean = false) {
             }
         }
 
+        internal fun onlyClosedHandshakes(batch: Batch): Boolean {
+            if (!batch.complete) return false
+            val failed = batch.observations.filter { it.outcome == Outcome.FAIL }
+            return failed.isNotEmpty() && failed.all { it.stage == Stage.TLS && it.transientTlsTransport }
+        }
+
         internal fun isHandoverRecoveryEligible(
             batch: Batch, failure: Failure?, stage: Stage?, transport: PhysicalTransport, networkValidated: Boolean,
         ): Boolean {

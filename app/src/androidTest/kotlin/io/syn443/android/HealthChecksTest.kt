@@ -41,6 +41,15 @@ class HealthChecksTest {
         val ambiguousTls = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT)
         val responseTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.RESPONSE)
         val tlsTimeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.TLS)
+        fun closed(vararg rows: CheckObservation) = PolicyChecks.onlyClosedHandshakes(
+            Batch(rows.map { it.outcome }, rows.toList()))
+        assertTrue(closed(pass, closedTransport))
+        assertFalse(closed(pass))
+        for (other in listOf(tlsTrust, ambiguousTls, tlsTimeout, dnsTimeout, responseTimeout,
+                CheckObservation(Outcome.DEADLINE), CheckObservation(Outcome.CANCELLED))) {
+            assertFalse(closed(other, closedTransport))
+            assertFalse(closed(closedTransport, other))
+        }
         assertTrue(eligible(pass, closedTransport))
         assertTrue(eligible(dnsTimeout, closedTransport))
         assertTrue(eligible(closedTransport, dnsTimeout))

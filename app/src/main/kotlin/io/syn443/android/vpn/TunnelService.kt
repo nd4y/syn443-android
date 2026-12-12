@@ -1567,7 +1567,7 @@ class TunnelService : VpnService() {
         handler.removeCallbacks(earlyHandoverProbe)
         val startedAt = SystemClock.uptimeMillis()
         if (earlyHandover) {
-            if (!handoverRecoveryProbe.dispatched(checkNotNull(retryScope), startedAt)) return
+            if (!handoverRecoveryProbe.dispatched(checkNotNull(retryScope), startedAt, SystemClock.elapsedRealtime())) return
         } else handoverRecoveryProbe.clearPending()
         val job = PolicyChecks(synthetic); healthJob = job
         lastProbe = startedAt
@@ -1599,9 +1599,14 @@ class TunnelService : VpnService() {
                     return@post
                 }
                 PolicyChecks.recordInternet(result,generation,currentEpoch,activation)
-                if (!result.complete) { internetHealthy=false;phase("Recovering", "health_check_" + checkNotNull(result.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), generation); return@post }
+                if (!result.complete) {
+                    handoverRecoveryProbe.discardAfterSuccess()
+                    internetHealthy=false
+                    phase("Recovering", "health_check_" + checkNotNull(result.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), generation)
+                    return@post
+                }
                 if (ok) {
-                    handoverRecoveryProbe.pathChanged(null)
+                    handoverRecoveryProbe.succeeded(retryScope, probeContext?.network?.validated == true, SystemClock.elapsedRealtime())
                     internetHealthy=true
                     val now = SystemClock.uptimeMillis()
                     if (stableSince == 0L) stableSince = now
@@ -1628,10 +1633,11 @@ class TunnelService : VpnService() {
                     phase(if(partial)"Degraded" else "Recovering", code, generation)
                     if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result, job.failure, job.failureStage,
                             retryScope.transport, probeContext?.network?.validated == true) &&
-                        handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis())) {
+                        handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis(),
+                            PolicyChecks.onlyClosedHandshakes(result), SystemClock.elapsedRealtime())) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.
                         handler.postDelayed(earlyHandoverProbe, healthProbeGap().coerceAtLeast(0L))
-                    }
+                    } else handoverRecoveryProbe.discardAfterSuccess()
                     // A target/network failure is not evidence that the native process must restart.
                 }
             }

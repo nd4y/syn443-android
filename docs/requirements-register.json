@@ -3989,6 +3989,7 @@
       "specRow": " Глубокая диагностика/peer job/поиск/telemetry одновременно с handover | Единый admission не превышает общие budgets, recovery не голодает, UI cancel подтверждён<=2секунд |",
       "status": "planned",
       "evidence": [
+        "core/identity/src/test/kotlin/io/syn443/identity/ControlPlaneAdmissionTest.kt#cancelledOverlayFreesTheQueueForPolicyWhileTelemetryAndDiagnosticDnsRetire",
         "core/decision/src/main/kotlin/io/syn443/decision/AdaptiveProbeBudget.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
         "app/src/main/kotlin/io/syn443/android/support/DiagnosticBundleControls.kt",
@@ -3998,7 +3999,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticBundleUiTest.kt#routeCancellationRemainsResponsiveWhilePollingAndRejectsLateReadyReply",
         "native/engine-netbird/diagnostic_cache_test.go#TestDiagnosticCancellationBeforeRosterReturnsCannotStartLateProbes"
       ],
-      "implementationScope": "Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Shared admission across diagnostics, peer jobs, search, telemetry and handover, including the two-second UI acknowledgement target, remains unverified."
+      "implementationScope": "The control HTTP queue admits a policy DNS request after cancellation of a queued overlay fetch with both DNS workers retiring. Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Shared admission across diagnostics, peer jobs, search, telemetry and handover, including the two-second UI acknowledgement target, remains unverified."
     },
     {
       "id": "AC77",
