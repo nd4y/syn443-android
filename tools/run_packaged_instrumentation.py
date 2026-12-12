@@ -92,6 +92,7 @@ def interruption(reporter_line, completed, total, active):
 
 
 VPN_LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
+AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
 VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recovering', 'Degraded',
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
@@ -147,6 +148,17 @@ def vpn_lifecycle_snapshot(stack_head):
             wifi, fixture[1] if fixture is not None else None)
 
 
+def ac21_checkpoint(stack_head):
+    # Admit only the synthetic outcome, never the per-probe challenge, shell reply or exception text.
+    match = re.fullmatch(
+        r'java\.lang\.AssertionError: SYN443_AC21_V1 phase=(baseline|no_reader|restored) '
+        r'step=(window_before|provider|window_after|receipts) '
+        r'result=(none|uid|before|dns_a|dns_aaaa|ipv6|after|unknown|(?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout)) '
+        r'receipts=([01]{3})', stack_head,
+    )
+    return match.groups() if match else None
+
+
 def resource_ui_checkpoint(stack_line):
     match = re.fullmatch(
         r'\s*Suppressed: java\.lang\.AssertionError: SYN443_RESOURCE_UI_V1 '
@@ -165,6 +177,7 @@ def parse_run(output, *, timed_out=False, timing=None):
     source_lines = {}
     failure_categories = {}
     vpn_snapshots = {}
+    ac21_checkpoints = {}
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
     reading_stack = False
@@ -193,6 +206,9 @@ def parse_run(output, *, timed_out=False, timing=None):
                 }.get(exception)
                 if category:
                     failure_categories[active] = category
+                if active == AC21_IDENTITY:
+                    # Multiple stack headers are ambiguous even if only one of them matches.
+                    ac21_checkpoints[active] = ac21_checkpoint(value) if active not in ac21_checkpoints else None
                 if active[0] == VPN_LIFECYCLE_CLASS:
                     snapshot = vpn_lifecycle_snapshot(value)
                     if snapshot is not None:
@@ -240,6 +256,8 @@ def parse_run(output, *, timed_out=False, timing=None):
                 owner = re.escape(classname)
                 method = re.escape(test)
                 callable_name = rf"(?:\.{method}(?:\x24lambda[-\x24][0-9]+)*|\x24{method}(?:\x24[0-9]+)+\.invoke)"
+                if active == AC21_IDENTITY:
+                    callable_name = rf"(?:{callable_name}|\.{method}\x24(?:sample|assertWindow))"
                 frame = re.fullmatch(rf"\s*at {owner}{callable_name}\({re.escape(simple_class)}\.kt:([1-9][0-9]{{0,3}})\)\s*", line)
                 if frame:
                     source_lines[active] = int(frame[1])
@@ -261,6 +279,9 @@ def parse_run(output, *, timed_out=False, timing=None):
             if resource_ui_checkpoints.get((classname, method)) is not None:
                 button, result, error, lifecycle = resource_ui_checkpoints[classname, method]
                 print(f'Resource UI checkpoint: button={button}, result={result}, error={error}, lifecycle={lifecycle}')
+            if code in (-1, -2) and ac21_checkpoints.get((classname, method)) is not None:
+                phase, step, result, receipts = ac21_checkpoints[classname, method]
+                print(f'AC21 checkpoint: phase={phase}, step={step}, result={result}, receipts={receipts}')
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')

@@ -13,6 +13,7 @@ from build_manifest import APKS, apk_record
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
+    AC21_IDENTITY, ac21_checkpoint,
     deadline_failure, parse_run, verify_apks,
     main,
 )
@@ -31,6 +32,71 @@ END = 'INSTRUMENTATION_CODE: -1\n'
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def _ac21_report(self, stack, identity=AC21_IDENTITY, code=-2):
+        owner, method = identity
+        def record(status):
+            return event(method, 2, status).replace('io.syn443.android.ExampleTest', owner)
+        log = io.StringIO()
+        with redirect_stdout(log):
+            suite = parse_run(START + PASS + record(1) + 'INSTRUMENTATION_STATUS: stack=' +
+                              stack + '\n' + record(code) + END)
+        if code:
+            self.assertEqual(f'AndroidJUnitRunner status {code}', suite[1][0].get('message'))
+        return log.getvalue().splitlines()
+
+    def test_ac21_exact_outcomes_and_local_frames(self):
+        owner, method = AC21_IDENTITY
+        self.assertEqual(('io.syn443.android.VpnLifecycleTest',
+                          'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid'), AC21_IDENTITY)
+        results = ['none', 'uid', 'before', 'dns_a', 'dns_aaaa', 'ipv6', 'after', 'unknown']
+        results.extend('_'.join(row) for row in product(('ok', 'timeout'), repeat=3))
+        for phase, step, result in product(('baseline', 'no_reader', 'restored'),
+                                           ('window_before', 'provider', 'window_after', 'receipts'), results):
+            head = f'java.lang.AssertionError: SYN443_AC21_V1 phase={phase} step={step} result={result} receipts=101'
+            self.assertEqual((phase, step, result, '101'), ac21_checkpoint(head))
+        for helper, result in (('$sample', 'dns_aaaa'), ('$assertWindow', 'none'), ('$sample', 'timeout_ok_timeout')):
+            head = f'java.lang.AssertionError: SYN443_AC21_V1 phase=baseline step=window_before result={result} receipts=000'
+            stack = (f'{head}\n    at {owner}.{method}{helper}(VpnLifecycleTest.kt:461)\n'
+                     f'    at {owner}.{method}(VpnLifecycleTest.kt:479)\n    at private.owner.secret(Private.kt:11)')
+            self.assertEqual(self._ac21_report(stack), [
+                f'failure: {owner}.{method}', 'Test failure category: assertion', 'Test source line: 461',
+                f'AC21 checkpoint: phase=baseline, step=window_before, result={result}, receipts=000',
+            ])
+
+    def test_ac21_rejects_injected_duplicate_foreign_and_nonfailure_evidence(self):
+        owner, method = AC21_IDENTITY
+        head = 'java.lang.AssertionError: SYN443_AC21_V1 phase=restored step=provider result=ok_ok_ok receipts=111'
+        for invalid in (head + ' private-token', 'private-token ' + head, head + ' ', head + '\n',
+                        head.replace('restored', 'private-token'), head.replace('provider', 'private-token'),
+                        head.replace('ok_ok_ok', 'dns_aaaaa'), head.replace('ok_ok_ok', 'ok_error_timeout'),
+                        head.replace('ok_ok_ok', 'private-token_ok_ok_ok'), head[:-1], head + '0',
+                        head[:-1] + '2', head.replace('AssertionError', 'RuntimeException')):
+            self.assertIsNone(ac21_checkpoint(invalid))
+        for stack, identity, code in (
+            (head + ' private-token', AC21_IDENTITY, -2),
+            ('private-token\n    Suppressed: ' + head, AC21_IDENTITY, -2),
+            (head + '\nINSTRUMENTATION_STATUS: stack=' + head, AC21_IDENTITY, -2),
+            (head, (owner, 'secondCase'), -2), (head, ('io.syn443.android.ExampleTest', method), -2),
+            (head, AC21_IDENTITY, 0), (head, AC21_IDENTITY, -3), (head, AC21_IDENTITY, -4),
+        ):
+            lines = self._ac21_report(stack, identity, code)
+            self.assertFalse(any('AC21' in line or 'private-token' in line for line in lines))
+
+    def test_ac21_local_frames_must_match_owner_method_helper_filename_and_line(self):
+        owner, method = AC21_IDENTITY
+        for identity in (AC21_IDENTITY, (owner, 'secondCase'), ('io.syn443.android.ExampleTest', method)):
+            classname, test = identity
+            filename = classname.rsplit('.', 1)[1]
+            frame = f'    at {classname}.{test}$sample({filename}.kt:83)'
+            candidates = [frame.replace('$sample', replacement)
+                          for replacement in ('$sampleMore', '$sample$1', '$assertWindow$lambda-1', '$private')]
+            candidates += [frame.replace('.kt:', 'Other.kt:'), frame.replace(':83', ':10000'),
+                           frame.replace(':83', ':0'), frame + ' private-token']
+            if identity != AC21_IDENTITY:
+                candidates += [frame, frame.replace('$sample', '$assertWindow')]
+            lines = self._ac21_report('private-token\n' + '\n'.join(candidates), identity)
+            self.assertEqual([f'failure: {classname}.{test}'], lines)
+
     def test_resource_checkpoint_keeps_original_timeout_and_prints_only_closed_owned_fields(self):
         for fields in (
             'button=disabled result=absent error=absent lifecycle=RESUMED',

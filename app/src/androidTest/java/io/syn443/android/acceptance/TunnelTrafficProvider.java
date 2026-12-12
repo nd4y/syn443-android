@@ -41,7 +41,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
 
     @SuppressWarnings("deprecation")
     @Override public Bundle call(String method, String arg, Bundle extras) {
-        if (Binder.getCallingUid() != 2000 || !"sample".equals(method) || (extras != null && !extras.isEmpty())
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method)) || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches("[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
             throw new SecurityException();
@@ -61,6 +61,11 @@ public final class TunnelTrafficProvider extends ContentProvider {
             ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
             stage = "before";
             Network vpn = requireTunnel(connectivity);
+            if ("ready".equals(method)) {
+                // Observe only this UID's link. Never send a warm-up packet or retry a sample.
+                result.putString("result", arg + "_ready");
+                return result;
+            }
             stage = "dns_a";
             String a = dns(arg, 1);
             stage = "dns_aaaa";

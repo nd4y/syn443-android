@@ -391,6 +391,13 @@ UDP A and AAAA questions to the VPN DNS address and requests HTTP over IPv6.
 The controlled DNS server and CONNECT proxy must each see the current
 challenge. Each phase uses a new challenge and the DNS answers have zero TTL.
 
+Before either positive sample the fixture waits for a current health check
+and for the second UID to observe the VPN links. This readiness check sends
+no traffic. The stopped phase has no readiness wait. Each phase gets one
+sample with the same 1,250 ms socket timeout. A failed assertion can report
+only the phase, checkpoint, fixed outcome and three receipt bits (A, AAAA,
+IPv6). The challenge, shell output and response contents stay out of CI.
+
 The debug owner termination command stops the application-owned native
 process. The existing missing-interface fixture delays its replacement while
 the controller keeps the same TUN and user intent. The test requires the

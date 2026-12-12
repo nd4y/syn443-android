@@ -460,23 +460,48 @@ class VpnLifecycleTest {
                     assertEquals("NoNetwork", current.getString("phase"))
                 } else assertEquals("Online", current.getString("phase"))
             }
-            fun sample(expectedPid: Int?) {
-                assertWindow(expectedPid)
+            fun sample(phase: String, expectedPid: Int?) {
                 val expected = expectedPid != null
                 val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
-                challenge.set(token)
-                val reply = shell("content call --uri content://io.syn443.android.test.traffic --method sample --arg $token")
-                    .toString(Charsets.UTF_8)
-                val outcomes = if (expected) "ok_ok_ok" else "timeout_timeout_timeout"
-                val stage = Regex("result=invalid_(uid|before|dns_a|dns_aaaa|ipv6|after)").find(reply)
-                    ?.groupValues?.get(1) ?: "outcome"
-                assertTrue("AC21 probe failed at $stage", "result=${token}_$outcomes" in reply)
-                assertWindow(expectedPid)
-                assertEquals(expected, "$token-1" in dnsReceipts)
-                assertEquals(expected, "$token-28" in dnsReceipts)
-                assertEquals(expected, token in ipv6Receipts)
+                val command = "content call --uri content://io.syn443.android.test.traffic --method"
+                if (expected) {
+                    // The owner and the test UID can observe different default networks during
+                    // VPN startup. Wait for both, without issuing any DNS or application traffic.
+                    await {
+                        val current = status()
+                        current.getLong("generation") == generation && current.getBoolean("desiredOn") &&
+                            current.getString("phase") == "Online" && current.opt("engineActive") == true &&
+                            current.getJSONObject("internetChecks").opt("current") == true &&
+                            pid() == expectedPid && connectivity.activeNetwork == tunnel &&
+                            wifiPresent(requireValidated = true) &&
+                            "result=${token}_ready" in shell("$command ready --arg $token").toString(Charsets.UTF_8)
+                    }
+                }
+                var step = "window_before"
+                var result = "none"
+                try {
+                    assertWindow(expectedPid)
+                    step = "provider"
+                    challenge.set(token)
+                    val reply = shell("$command sample --arg $token").toString(Charsets.UTF_8)
+                    val invalid = Regex("""result=invalid_(uid|before|dns_aaaa|dns_a|ipv6|after)\b""")
+                    val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
+                    result = invalid.find(reply)?.groupValues?.get(1)
+                        ?: outcomes.find(reply)?.groupValues?.get(1) ?: "unknown"
+                    assertEquals(if (expected) "ok_ok_ok" else "timeout_timeout_timeout", result)
+                    step = "window_after"
+                    assertWindow(expectedPid)
+                    step = "receipts"
+                    assertEquals(expected, "$token-1" in dnsReceipts)
+                    assertEquals(expected, "$token-28" in dnsReceipts)
+                    assertEquals(expected, token in ipv6Receipts)
+                } catch (failure: AssertionError) {
+                    val receipts = listOf("$token-1" in dnsReceipts, "$token-28" in dnsReceipts, token in ipv6Receipts)
+                        .joinToString("") { if (it) "1" else "0" }
+                    throw AssertionError("SYN443_AC21_V1 phase=$phase step=$step result=$result receipts=$receipts", failure)
+                }
             }
-            sample(original)
+            sample("baseline", original)
             // Hold only the next native interface lookup. The real Wi-Fi and controller-owned
             // TUN remain available throughout the test, including the no-reader interval.
             call("test-native-start", "missing-underlay")
@@ -489,12 +514,12 @@ class VpnLifecycleTest {
                     pid() == null && current.opt("engineActive") == false &&
                         current.optBoolean("testMissingNativeUnderlayObserved") && current.optString("phase") == "NoNetwork"
                 }
-                sample(null)
+                sample("no_reader", null)
             } finally {
                 call("test-native-start", "release")
             }
             await { pid()?.let { it != original } == true && status().optString("phase") == "Online" }
-            sample(checkNotNull(pid()))
+            sample("restored", checkNotNull(pid()))
         } finally {
             resolver.close()
             worker.get(2, TimeUnit.SECONDS)
