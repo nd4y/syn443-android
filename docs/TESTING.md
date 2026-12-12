@@ -1,5 +1,16 @@
 # Testing and release gates
 
+The emulator gate requires seven additional recovery cases on each API.
+Two cover foreground expiry of registered browser attempts without a usable
+offline permit. Five cover cellular deferral, preemption, late receipts,
+repeated health deadlines and denied starts. The checker matches source
+method names and rejects missing or foreign outcomes.
+
+Native diagnostics require twelve results in both normal and race runs.
+Five cover admission while the owner is busy, a new physical network or
+owner before dispatch, and lease loss before or during the SDK roster read.
+A queued request cannot transfer to the replacement owner.
+
 The [direct administrative home entry](mobile-admin-browser.md) requires three
 `AdminPanelEntryTest` Compose outcomes and one explicit cached-grant expiry case
 in `LoginControllerTest`, in addition to all six earlier trusted-browser roots.

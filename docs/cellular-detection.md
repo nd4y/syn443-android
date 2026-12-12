@@ -50,6 +50,15 @@ apart. Once settled, check at most once every two minutes. Repeated inconclusive
 rounds use a bounded backoff. Evidence expires within three minutes and by the
 signed lease deadline. Manual and assigned modes retain precedence.
 
+The controller schedules optional cellular rounds only after checking policy
+activation and required health work on a heartbeat. A pending recovery check
+takes priority. It cancels a queued receipt wait or an active cellular round
+without refunding a debit. An admission refusal or an expired receipt
+cannot count as a failed measurement. After preemption the next interval
+starts at the first interruption. This avoids starting each retry just
+before the same periodic health check. Repeated cancellation of that attempt
+does not move its deadline again.
+
 The named GitHub Actions cases cover parser bounds, normal policy binding,
 seventeen-capability assignment rejection, TLS pin order, denied probe admission,
 classification, expiry and pacing. Physical acceptance requires a coordinated

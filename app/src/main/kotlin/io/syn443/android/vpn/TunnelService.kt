@@ -119,7 +119,7 @@ class TunnelService : VpnService() {
     private val homeWorker = lazy { HomeWiFiWorker { fn -> handler.post { fn() } } }
     private val cellularMode = lazy {
         CellularModeDetector(checks, ControllerProbeBudget.get(this), SystemClock::elapsedRealtime,
-            { task -> handler.post { task() } }, { socket -> protect(socket) })
+            { task -> handler.post { task() } }, ::requiredProbePending)
     }
     private var lastHomeDeadline = 0L
     private val modeChoices = ManagedNetworkMode()
@@ -184,11 +184,16 @@ class TunnelService : VpnService() {
 
     private fun adaptiveMode() = adaptivePolicy()?.let { modeView(it)?.effective }
 
+    private fun requiredProbePending(): Boolean =
+        healthJob != null || policyJob != null ||
+            handler.hasCallbacks(earlyProbe) || handler.hasCallbacks(earlyHandoverProbe)
+
     private fun clearCellularMode() {
         if (cellularMode.isInitialized()) cellularMode.value.observe(null)
     }
 
-    private fun updateCellularMode(policy: AdaptivePolicyBinding, view: ManagedNetworkMode.View, now: Long): Long {
+    private fun updateCellularMode(policy: AdaptivePolicyBinding, view: ManagedNetworkMode.View, now: Long,
+        detectorTick: Boolean): Long {
         val scope = if (view.source == "automatic") cellularScope(policy) else null
         val selected = network
         if (scope == null || selected == null || selected.networkHandle != scope.handle || !eligibleLiveUnderlay(selected)) {
@@ -197,7 +202,12 @@ class TunnelService : VpnService() {
         }
         val detector = cellularMode.value
         detector.observe(scope)
-        detector.schedule(scope, requireNotNull(policy.cellularDetection), selected, current = {
+        // Observe changes immediately, but only start optional work on the
+        // heartbeat after policyTick and probe. On ready/handover checkRoutes
+        // runs before probe and must not queue a detector ahead of recovery.
+        if (detectorTick) detector.schedule(scope, requireNotNull(policy.cellularDetection), bindPhysical = { socket ->
+            if (!protect(socket)) false else { selected.bindSocket(socket); true }
+        }, current = {
             runCatching {
                 adaptivePolicy()?.let(::cellularScope) == scope && network == selected
             }.getOrDefault(false)
@@ -222,7 +232,7 @@ class TunnelService : VpnService() {
         homeReport=HomeReport(scope.path.intent,scope.path.network,scope.path.engine,until)
         return until
     }
-    private fun adaptiveTick(force:Boolean=false) {
+    private fun adaptiveTick(force:Boolean=false, detectorTick:Boolean=false) {
         val routes=adaptiveRoutes ?: return
         val scope=routeScope() ?: return
         val session=token ?: return
@@ -243,7 +253,7 @@ class TunnelService : VpnService() {
         val deadline=updateHomeProof(policy)
         val initialMode = modeView(policy) ?: run { modeReport = null; clearCellularMode(); return }
         val now=SystemClock.elapsedRealtime()
-        val detectorDeadline = updateCellularMode(policy, initialMode, now)
+        val detectorDeadline = updateCellularMode(policy, initialMode, now, detectorTick)
         val view = if (initialMode.source == "automatic" && initialMode.effective == NetworkMode.CELLULAR_RESTRICTED && detectorDeadline <= now)
             modeView(policy) ?: run { modeReport = null; return } else initialMode
         val mode = view.effective
@@ -346,7 +356,8 @@ class TunnelService : VpnService() {
             it.payload.contentHash==runningConfigHash && "route.failover.v1" in it.payload.requiredCapabilities
         }
     }
-    private fun checkRoutes(force:Boolean=false,only:String?=null,activation:Boolean=false,manual:Boolean=false,stamp:String?=null) {
+    private fun checkRoutes(force:Boolean=false,only:String?=null,activation:Boolean=false,manual:Boolean=false,stamp:String?=null,
+        detectorTick:Boolean=false) {
         if(!ready || network==null || pendingReadyNetwork!=null || retiring || !Recovery.current(store.checkpoint(),boundGeneration))return
         val policyState=policies.read()
         val scope=routeScope(policyState) ?: return
@@ -360,7 +371,7 @@ class TunnelService : VpnService() {
                 return
             }
         }
-        if(adaptiveRoutes!=null) {adaptiveTick(force);return}
+        if(adaptiveRoutes!=null) {adaptiveTick(force, detectorTick);return}
         val confirmation=RouteSnapshot.confirmingFailover(scope) && failoverWifi()
         val awaitingValidated=only==null && !activation && RouteSnapshot.awaitingValidatedBatch(scope)
         val validatedPolicy=if(awaitingValidated)managedFailoverPolicy(policyState) else null
@@ -818,7 +829,7 @@ class TunnelService : VpnService() {
                 if ((!ready && now - startAt > 15_000) || (ready && now - lastPulse > 35_000)) failed("native_progress_timeout")
                 else if (now - lastPulse > 8_000) runCatching { host?.pulse(checkNotNull(token)) }.onFailure { failed("native_ipc_failed") }
                 if (ready && network != null && now - lastProbe >= 10_000) probe()
-                if(ready && network!=null)checkRoutes()
+                if(ready && network!=null)checkRoutes(detectorTick=true)
             } else reconcile()
             if (host == null && (network == null || underlayWaiting(store.checkpoint().generation) ||
                 store.read().optString("phase") in setOf("NeedsAction", "NeedsPermission"))) return
@@ -1546,6 +1557,9 @@ class TunnelService : VpnService() {
         val retryScope = handoverRecoveryScope()
         if (earlyHandover && (retryScope == null || !handoverRecoveryProbe.isPending(retryScope))) return
         if (!earlyHandover && !requiredHealthBackoff.ready(SystemClock.uptimeMillis())) return
+        // The detector and live checks share the serial coordinator. Cancel
+        // its receipt wait or active sockets even if this check needs a gap.
+        if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         val remaining = healthProbeGap()
         if (lastProbe > 0 && remaining > 0) {
             val retry = if (earlyHandover) earlyHandoverProbe else earlyProbe
@@ -1805,6 +1819,8 @@ class TunnelService : VpnService() {
         }
         if (android.os.SystemClock.elapsedRealtime() - lastPolicyCheck < 10_000) return
         lastPolicyCheck = android.os.SystemClock.elapsedRealtime()
+        // Activation uses the same bounded process-wide probe pool.
+        if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         if (internetHealthy) { healthJob?.cancel(); healthJob = null }
         val job = PolicyChecks(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")); policyJob = job
         val generation = store.checkpoint().generation; val activation = d.journal.activationGeneration

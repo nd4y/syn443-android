@@ -26,14 +26,40 @@ var diagnosticAdmission atomic.Bool
 // One optional worker; a blocked SDK snapshot never blocks host control or
 // creates an unbounded queue of jobs from repeated UI taps.
 func RequestDiagnostics() bool {
-	if DiagnosticsAllowed != nil && !DiagnosticsAllowed() {
+	start := reserveDiagnosticStart()
+	if start == nil {
 		return false
 	}
-	if !diagnosticAdmission.CompareAndSwap(false, true) {
-		return false
-	}
-	go func() { defer diagnosticAdmission.Store(false); StartDiagnostics() }()
+	go start()
 	return true
+}
+
+const (
+	diagnosticLimit     = 2 * time.Minute
+	diagnosticPeerLimit = 12 * time.Second
+)
+
+// Capture the target before crossing the scheduling boundary. The host must
+// never wait for a retiring owner, a report reader or an SDK call. Only the
+// returned worker can release the single reservation, including a stale one.
+func reserveDiagnosticStart() func() {
+	if (DiagnosticsAllowed != nil && !DiagnosticsAllowed()) || !runtimePeer.TryRLock() {
+		return nil
+	}
+	defer runtimePeer.RUnlock()
+	o := runtimePeer.outbound
+	if o == nil || !o.diagMu.TryLock() {
+		return nil
+	}
+	defer o.diagMu.Unlock()
+	if o.diagBusy || !diagnosticAdmission.CompareAndSwap(false, true) {
+		return nil
+	}
+	epoch := o.diagEpoch
+	return func() {
+		defer diagnosticAdmission.Store(false)
+		o.startDiagnosticJob(&epoch, nil, diagnosticLimit, diagnosticPeerLimit)
+	}
 }
 
 var runtimePeer struct {
@@ -157,7 +183,7 @@ func StartDiagnostics() string {
 // The nil production path has no callback. Tests can order a physical epoch
 // change precisely after watcher retirement, without a scheduling sleep.
 func startDiagnostics(afterSnapshot func(bool)) string {
-	return startDiagnosticJob(afterSnapshot, 2*time.Minute, 12*time.Second)
+	return startDiagnosticJob(afterSnapshot, diagnosticLimit, diagnosticPeerLimit)
 }
 
 func startDiagnosticJob(afterSnapshot func(bool), totalLimit, peerLimit time.Duration) string {
@@ -165,16 +191,24 @@ func startDiagnosticJob(afterSnapshot func(bool), totalLimit, peerLimit time.Dur
 	if o == nil {
 		return unavailableDiagnosticReport(nil, "unavailable")
 	}
-	client, err := o.getClient()
-	if err != nil {
-		return unavailableDiagnosticReport(o, "unavailable")
-	}
-	p, ok := client.(observablePeer)
-	if !ok {
-		return unavailableDiagnosticReport(o, "unavailable")
-	}
+	return o.startDiagnosticJob(nil, afterSnapshot, totalLimit, peerLimit)
+}
+
+// Caller holds diagMu. A replacement owner must neither receive the old
+// request nor provide a result for it. The lease guard reads atomic state.
+func (o *Outbound) diagnosticCurrentLocked(epoch uint64) bool {
+	return o.diagEpoch == epoch && activeOutbound() == o && (DiagnosticsAllowed == nil || DiagnosticsAllowed())
+}
+
+func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(bool), totalLimit, peerLimit time.Duration) string {
 	o.diagMu.Lock()
-	if _, err := o.getClient(); err != nil {
+	epoch := o.diagEpoch
+	if reservedEpoch != nil {
+		epoch = *reservedEpoch
+	}
+	client, err := o.getClient()
+	p, ok := client.(observablePeer)
+	if err != nil || !ok || !o.diagnosticCurrentLocked(epoch) {
 		o.diagMu.Unlock()
 		return unavailableDiagnosticReport(o, "unavailable")
 	}
@@ -183,7 +217,6 @@ func startDiagnosticJob(afterSnapshot func(bool), totalLimit, peerLimit time.Dur
 		o.diagMu.Unlock()
 		return result
 	}
-	epoch := o.diagEpoch
 	o.diagBusy = true
 	handedOff := false
 	defer func() {
@@ -231,7 +264,7 @@ func startDiagnosticJob(afterSnapshot func(bool), totalLimit, peerLimit time.Dur
 	snapshotError := snapshotContext.Err()
 	late := !time.Now().Before(snapshotDeadline)
 	snapshotCancel()
-	if epoch != o.diagEpoch {
+	if !o.diagnosticCurrentLocked(epoch) {
 		// The watcher may already have been stopped when InterfaceUpdated cancels
 		// the snapshot. Retire only this captured preparing record; otherwise it
 		// would block every later request after the actual worker exits.
@@ -272,7 +305,7 @@ func startDiagnosticJob(afterSnapshot func(bool), totalLimit, peerLimit time.Dur
 		now := time.Now()
 		o.job = DiagnosticJob{State: "no_peers", Started: now, Finished: now, Results: []ProbeResult{}}
 		o.diagMu.Unlock()
-		return RuntimeDiagnostics()
+		return o.diagnosticsSnapshot()
 	}
 	if len(snapshot.Peers) > reportMaximumTotal {
 		o.job = DiagnosticJob{State: "unavailable", Started: started, Finished: time.Now(), Results: []ProbeResult{}, unknown: true}
@@ -382,7 +415,7 @@ func startDiagnosticJob(afterSnapshot func(bool), totalLimit, peerLimit time.Dur
 		o.diagBusy = false
 		o.diagMu.Unlock()
 	}()
-	return RuntimeDiagnostics()
+	return o.diagnosticsSnapshot()
 }
 
 // Caller holds diagMu. Preserve completed observations and the original finish

@@ -761,6 +761,11 @@ CELLULAR_DETECTION_REQUIRED = {
         ('io.syn443.android.CellularModeEvidenceTest', 'missingStartDeadlineAndProtectionFailureCannotSendFurtherChecks'),
         ('io.syn443.android.CellularModeEvidenceTest', 'passiveModeStatusExpiresAtTheDetectorDeadlineBeforeTheNextTick'),
         ('io.syn443.android.CellularModeEvidenceTest', 'settledModeUsesFewerChecksAndANewObservationCanRestoreFastConfirmation'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'requiredChecksDeferDetectionAndFenceQueuedAttempts'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'lateCellularAdmissionCannotOutliveRecoveryPreemption'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'preemptedDetectorResumesAfterRequiredWindowWithoutPeriodicCollision'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'deniedOrLateStartCannotCountAsAnInconclusiveCellularRound'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'requiredCheckCancelsActiveCellularRoundWithoutRefund'),
     ],
 }
 if mode in CELLULAR_DETECTION_REQUIRED:
@@ -778,6 +783,8 @@ OFFLINE_REAUTH_REQUIRED = {
         ('io.syn443.android.LoginControllerTest', 'unwritableOfflineRecordLeavesNormalBrowserAndReauthenticationAvailable'),
         ('io.syn443.android.LoginControllerTest', 'restoredHistoricalOfflineRecordCannotAuthorizeANewerBrowserAttempt'),
         ('io.syn443.android.LoginControllerTest', 'consumedBrowserRefusalCannotRestoreOfflinePolicyAfterDeadline'),
+        ('io.syn443.android.LoginControllerTest', 'foregroundBrowserExpiryWithoutOfflinePolicyPreservesRegisteredIdentity'),
+        ('io.syn443.android.LoginControllerTest', 'foregroundBrowserExpiryAtOfflineDeadlineCannotRestorePermit'),
     ],
 }
 if mode in OFFLINE_REAUTH_REQUIRED:

@@ -1,5 +1,19 @@
 # Implementation and acceptance snapshot
 
+## Expired sign-in and recovery priority
+
+A registered device can finish a timed-out browser attempt in the foreground
+even when it has no valid offline policy. The app keeps the device binding and
+requests another sign-in. The five-minute browser deadline and the original
+offline expiry still apply. A fresh sign-in explicitly requests login from
+the identity provider.
+
+Required VPN recovery takes priority over [optional cellular checks](cellular-detection.md).
+Native peer diagnostics bind a queued request to the original outbound and
+network epoch. Both changes cover part of AC76. A simultaneous workload across
+telemetry, route search, peer checks and diagnostics still needs verification
+against the combined budgets and the cancellation deadline.
+
 ## Managed support status
 
 The Diagnostics screen can fetch an assigned, signed status request while its

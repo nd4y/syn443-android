@@ -2506,10 +2506,18 @@ class LoginController private constructor(private val context:android.app.Applic
         val expected = journal.snapshot()
         return submitIfIdle(admit={
             expected.generation == generation && expected.revision == revision && expected.phase == LoginPhase.BROWSER &&
-                journal.isCurrent(expected) && browserCurrent(expected) == false
+                LoginRecovery.canReauthenticate(expected) && journal.isCurrent(expected) && browserCurrent(expected) == false
         }) {
             current(expected)
-            expireOfflineBrowser(expected, payload(expected))
+            // An offline continuation is optional. Resolve the expired attempt even
+            // without a usable lease, just as recovery after a process restart does.
+            if (!expireOfflineBrowser(expected, payload(expected))) {
+                state().serialized { synchronized(commands) {
+                    current(expected)
+                    noVpn()
+                    reauthenticate(expected)
+                } }
+            }
         }
     }
 

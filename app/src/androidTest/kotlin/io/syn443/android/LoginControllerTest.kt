@@ -2834,6 +2834,8 @@ class LoginControllerTest {
             at.set(pending.startedElapsedMs+300_000)
             assertFalse(f.controller.status().getBoolean("browserReady"))
             assertTrue(f.controller.status().getBoolean("browserExpired"))
+            assertFalse(f.controller.finishLocalBrowserExpiry(first.generation, first.revision))
+            assertEquals(first, f.journal.snapshot())
             assertThrows(IllegalArgumentException::class.java) {f.controller.browserUrl(first.generation)}
             assertTrue(f.controller.startReauthentication(first.generation,first.revision));f.idle()
             val next=f.journal.snapshot()
@@ -2849,6 +2851,73 @@ class LoginControllerTest {
             assertEquals(fresh,f.controller.browserUrl(next.generation))
             assertTrue(f.server.enrollBodies.isEmpty())
             at.set(-1)
+        }
+    }
+
+    @Test fun foregroundBrowserExpiryWithoutOfflinePolicyPreservesRegisteredIdentity() {
+        val at = AtomicLong(-1)
+        fixture(monotonicMillis = { at.get().takeIf { it >= 0 } ?: SystemClock.elapsedRealtime() }) { f ->
+            f.server.policyReady = true
+            f.controller.callback(f.begin()); f.idle()
+            val enrolled = f.journal.snapshot()
+            val key = DeviceKey.open(enrolled.keyAlias).publicKey.encoded
+            f.server.policyStatus = 409
+            f.server.policyProblem = "reauthentication_required"
+            f.controller.retry(enrolled.generation); f.idle()
+            val obsolete = f.repeatLogin()
+            val browser = f.journal.snapshot()
+            val pending = checkNotNull(LoginPayload.decode(f.journal.readProtected(browser), browser).pending)
+            val paths = f.server.paths.toList()
+            assertNull(f.journal.readOfflineReauth(browser))
+            at.set(pending.startedElapsedMs + 299_999)
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision))
+            at.incrementAndGet()
+            assertTrue(f.controller.status().getBoolean("browserExpired"))
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation + 1, browser.revision))
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision - 1))
+            assertEquals(browser, f.journal.snapshot())
+
+            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginRecovery.needsReauthentication(browser, browser.generation), after)
+            val status = f.controller.status()
+            assertTrue(status.getBoolean("canReauthenticate"))
+            assertFalse(status.getBoolean("browserReady"))
+            assertFalse(status.getBoolean("browserExpired"))
+            assertFalse(f.controller.allowsConnect())
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision))
+            assertThrows(IllegalArgumentException::class.java) { f.controller.callback(obsolete) }
+            assertArrayEquals(key, DeviceKey.open(after.keyAlias).publicKey.encoded)
+
+            f.repeatLogin()
+            val newer = f.journal.snapshot()
+            assertEquals(enrolled.deviceId, newer.deviceId)
+            assertEquals(enrolled.keyAlias, newer.keyAlias)
+            assertEquals(enrolled.thumbprint, newer.thumbprint)
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision))
+            assertEquals(newer, f.journal.snapshot())
+            assertEquals(paths, f.server.paths)
+        }
+    }
+
+    @Test fun foregroundBrowserExpiryAtOfflineDeadlineCannotRestorePermit() {
+        val advance = AtomicLong()
+        val at = AtomicLong(-1)
+        fixture(monotonicMillis = { at.get().takeIf { it >= 0 } ?: (SystemClock.elapsedRealtime() + advance.get()) }) { f ->
+            val (browser) = f.beginOfflineBrowser(advance)
+            val paths = f.server.paths.toList()
+            at.set(checkNotNull(f.journal.readOfflineReauth(browser)).deadlineElapsed)
+            assertTrue(f.controller.status().getBoolean("browserExpired"))
+            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginRecovery.needsReauthentication(browser, browser.generation), after)
+            assertNull(f.journal.readOfflineReauth(after))
+            assertFalse(f.controller.allowsConnect())
+            f.restart()
+            assertEquals(LoginPhase.NEEDS_REAUTH, f.journal.snapshot().phase)
+            assertEquals(browser.deviceId, f.journal.snapshot().deviceId)
+            assertFalse(f.controller.allowsConnect())
+            assertEquals(paths, f.server.paths)
         }
     }
 

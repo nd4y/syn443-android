@@ -57,13 +57,13 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
             ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
             ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
-            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing exact cellular detector')
 
     def test_offline_reauthentication_gate_rejects_every_missing_or_foreign_outcome(self):
         self.assert_named_outcome_gate('OFFLINE_REAUTH_REQUIRED', [
             ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing exact offline reauthentication')
 
     def test_publication_provenance_gate_requires_exact_source_outcomes_and_rejects_missing_or_foreign_roots(self):

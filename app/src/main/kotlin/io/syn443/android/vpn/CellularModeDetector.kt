@@ -1,6 +1,5 @@
 package io.syn443.android.vpn
 
-import android.net.Network
 import io.syn443.decision.NetworkMode
 import io.syn443.policy.CellularDetectionPolicy
 import io.syn443.recovery.RouteScope
@@ -78,7 +77,7 @@ internal class CellularModeDetector(
     private val admission: AdaptiveStartAdmission,
     private val clock: () -> Long,
     private val post: (() -> Unit) -> Unit,
-    private val protect: (Socket) -> Boolean,
+    private val requiredPending: () -> Boolean,
 ) {
     private class Attempt(val scope: CellularModeScope) {
         val cancelled = AtomicBoolean()
@@ -106,9 +105,25 @@ internal class CellularModeDetector(
         evidence.observe(scope)
     }
 
-    fun schedule(scope: CellularModeScope, grant: CellularDetectionPolicy, network: Network,
+    /** Handler only. Measure the next interval from the first interruption.
+     * The detector intervals are multiples of the health interval. Reusing
+     * the old start would repeatedly launch late in the same health window.
+     * Repeated cancellation must neither postpone the next attempt nor refund it. */
+    fun yieldToRequired() {
+        val attempt = running ?: return
+        if (!attempt.cancelled.get()) {
+            lastStart = maxOf(lastStart, clock())
+            attempt.cancel()
+        }
+    }
+
+    fun schedule(scope: CellularModeScope, grant: CellularDetectionPolicy, bindPhysical: (Socket) -> Boolean,
         current: () -> Boolean, completed: () -> Unit) {
         observe(scope)
+        if (requiredPending()) {
+            yieldToRequired()
+            return
+        }
         val now = clock()
         if (running != null || now >= scope.lease || now - lastStart < evidence.interval(scope, now) ||
             !admission.canStart(now, true)) return
@@ -121,9 +136,7 @@ internal class CellularModeDetector(
             if (!admission.request(clock(), true) { attempt.receipt.complete(it) }) return null
             val receipt = attempt.receipt.get(1_500L, TimeUnit.MILLISECONDS)
             if (!receipt.allowed || !stillCurrent() || clock() !in receipt.observedAtMs..receipt.latestStartMs) return null
-            val round = CellularProbeRound(grant, { socket ->
-                if (!protect(socket)) false else { network.bindSocket(socket); true }
-            }, stillCurrent, clock, receipt)
+            val round = CellularProbeRound(grant, bindPhysical, stillCurrent, clock, receipt)
             attempt.round.set(round)
             if (!stillCurrent()) round.cancel()
             return round.run()
@@ -142,7 +155,9 @@ internal class CellularModeDetector(
                 post {
                     if (running === attempt) {
                         running = null
-                        if (observed == attempt.scope && stillCurrent()) {
+                        // A refused or expired admission provides no evidence.
+                        // Preserve the last vote and the inconclusive-round count.
+                        if (attempt.round.get() != null && observed == attempt.scope && stillCurrent()) {
                             evidence.complete(scope, result, clock())
                             completed()
                         }
