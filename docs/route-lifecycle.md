@@ -406,3 +406,25 @@ physical IPv6 path or rule out packets reaching other destinations. A direct
 underlay observation with positive controls, the platform system resolver,
 lockdown on, loss of the controller itself and physical devices require
 separate checks. The existing lockdown and Stop test concerns user intent.
+
+## Closed TLS handshakes during live health checks
+
+Only the running tunnel's mandatory internet checks can retry an interrupted
+TLS handshake. The probe closes the failed raw socket, keeps its original
+DNS result and opens one fresh connection. It uses the next address if one
+is available. The two handshakes share the existing worker, deadline, host
+identity, trust configuration and maximum of four socket attempts.
+
+A retry requires an EOF or socket closure from the handshake, either directly
+or through a bounded chain of known TLS exceptions. Trust, hostname and pin
+errors, ambiguous cause chains, timeouts, TLS setup failures and errors during
+HTTP exchange end the attempt. There is no replay of sent HTTP bytes. A retry
+needs a complete, valid HTTPS response to pass. Failed checks still enter
+recovery. The separate early handover confirmation remains rate limited.
+
+A current, owner-matched internet check that used this path exposes
+`handshakeRetried: true` for at most 30 seconds. The flag stays out of passive
+exports and ordinary policy checks. The probe does not intercept or replay
+application traffic. Independently measure traffic through the tunnel and
+record both the first successful HTTPS response and the time to confirm its
+active policy, including any renewal.

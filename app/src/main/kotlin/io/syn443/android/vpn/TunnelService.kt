@@ -1569,7 +1569,10 @@ class TunnelService : VpnService() {
         if (earlyHandover) {
             if (!handoverRecoveryProbe.dispatched(checkNotNull(retryScope), startedAt, SystemClock.elapsedRealtime())) return
         } else handoverRecoveryProbe.clearPending()
-        val job = PolicyChecks(synthetic); healthJob = job
+        // Limited to the live tunnel. Activation, enrollment and detector
+        // checks retain their original single-handshake behavior.
+        val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
+        healthJob = job
         lastProbe = startedAt
         checks.execute {
             val result = job.run(targets)

@@ -78,6 +78,51 @@ class PolicyCheckSnapshotTest {
         clock = 31_001L
         assertTrue(internetCheckFailures(state.read(1, 2, 3, true)).isEmpty())
     }
+    @Test fun handshakeRetryIsVisibleOnlyInCurrentInternetChecks() {
+        var clock = 1_000L
+        val internet = PolicyCheckSnapshot(includeHandshakeRetry = true) { clock }
+        val ordinary = PolicyCheckSnapshot { clock }
+        val checks = listOf(
+            CheckObservation(Outcome.PASS, stage = Stage.RESPONSE, handshakeRetried = true),
+            CheckObservation(Outcome.PASS, stage = Stage.RESPONSE),
+            CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS,
+                tlsDetail = TlsFailureDetail.CERTIFICATE, handshakeRetried = true),
+        )
+        val retried = Batch(checks.map { it.outcome }, checks)
+        fun rows(view: org.json.JSONObject) = view.getJSONObject("lastBatch").getJSONArray("checks")
+        fun absent(view: org.json.JSONObject) {
+            val values = rows(view)
+            for (i in 0 until values.length()) assertFalse(values.getJSONObject(i).has("handshakeRetried"))
+        }
+
+        internet.record(retried, 1, 2, 3)
+        ordinary.record(retried, 1, 2, 3)
+        val current = rows(internet.read(1, 2, 3, true))
+        assertEquals("PASS", current.getJSONObject(0).getString("outcome"))
+        assertTrue(current.getJSONObject(0).opt("handshakeRetried") == true)
+        assertFalse(current.getJSONObject(1).has("handshakeRetried"))
+        assertTrue(current.getJSONObject(2).opt("handshakeRetried") == true)
+        assertEquals("CERTIFICATE", current.getJSONObject(2).getString("tlsDetail"))
+        current.getJSONObject(0).remove("handshakeRetried")
+        assertTrue(rows(internet.read(1, 2, 3, true)).getJSONObject(0).opt("handshakeRetried") == true)
+        absent(ordinary.read(1, 2, 3, true))
+        absent(internet.passiveSnapshot())
+        absent(internet.read(2, 2, 3, true))
+        absent(internet.read(1, 3, 3, true))
+        absent(internet.read(1, 2, 4, true))
+        absent(internet.read(1, 2, 3, false))
+        clock = 31_000L
+        assertTrue(rows(internet.read(1, 2, 3, true)).getJSONObject(0).opt("handshakeRetried") == true)
+        clock++
+        absent(internet.read(1, 2, 3, true))
+
+        internet.record(retried, 1, 3, 4)
+        internet.invalidate()
+        absent(internet.read(1, 3, 4, true))
+        internet.record(retried, 1, 3, 4)
+        internet.record(batch, 1, 3, 4)
+        absent(internet.read(1, 3, 4, true))
+    }
     @Test fun tlsFailureDetailsRemainLocalToCurrentOwnedSnapshot() {
         var clock = 1_000L
         val state = PolicyCheckSnapshot { clock }

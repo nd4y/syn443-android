@@ -49,7 +49,8 @@ class TlsTest {
     private fun request(host: String = "localhost", trusted: Boolean = true,
         response: String = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
         addresses: List<InetAddress>? = null, created: AtomicInteger? = null,
-        verifyPeer: ((String, X509Certificate) -> Boolean)? = null, requests: AtomicInteger? = null): Outcome {
+        verifyPeer: ((String, X509Certificate) -> Boolean)? = null, requests: AtomicInteger? = null,
+        retryClosedHandshake: Boolean = false, observe: (CheckObservation) -> Unit = {}): Outcome {
         val server = serverContext.serverSocketFactory.createServerSocket(0, 4, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
         val serving = worker.submit { runCatching {
@@ -66,8 +67,8 @@ class TlsTest {
             ProbePool().use { pool ->
                 val probe = NetworkProbe(tls=if(trusted)trustedFactory else null,
                     resolve={addresses ?: InetAddress.getAllByName(it).toList()},socketFactory={created?.incrementAndGet();Socket()},
-                    verifyPeer = verifyPeer)
-                CheckJob(pool, probe).run(listOf(Check("tls", "https_204", "https://$host:${server.localPort}/?check=1"))).outcomes.single()
+                    verifyPeer = verifyPeer, retryClosedHandshake = retryClosedHandshake)
+                CheckJob(pool, probe).run(listOf(Check("tls", "https_204", "https://$host:${server.localPort}/?check=1"))).observations.single().also(observe).outcome
             }
         } finally {
             server.close(); serving.get(4, TimeUnit.SECONDS); worker.shutdownNow()
@@ -85,6 +86,146 @@ class TlsTest {
         assertEquals(Outcome.FAIL,request(trusted=false,addresses=listOf(InetAddress.getByName("127.0.0.1"),InetAddress.getByName("127.0.0.2")),created=created))
         assertEquals(1,created.get())
     }
+
+    // Read a real ClientHello before sending FIN. Keep the read half open
+    // for the client's fatal alert so JSSE sees EOF, not a reset or a
+    // suppressed broken pipe caused by closing with unread data.
+    private fun closeDuringHello(peer: Socket) {
+        peer.soTimeout = 2_000
+        val input = java.io.DataInputStream(peer.getInputStream())
+        assertEquals(22, input.readUnsignedByte()) // handshake record
+        input.readUnsignedShort() // legacy record version
+        val size = input.readUnsignedShort()
+        assertTrue(size in 4..16_384)
+        val hello = ByteArray(size)
+        input.readFully(hello)
+        assertEquals(1, hello.first().toInt()) // ClientHello
+        peer.shutdownOutput()
+        val tail = input.readNBytes(1_024)
+        assertTrue(tail.isEmpty() || (tail.first().toInt() == 21 && tail.size < 1_024))
+    }
+
+    private fun exerciseClosure(
+        answerCount: Int, expectedAttempts: List<Int>, closedPeers: Int, success: Boolean,
+        tcpFailures: Int = 0, useDefault: Boolean = false,
+    ) {
+        val answers = (1..answerCount).map { InetAddress.getByAddress(byteArrayOf(127, 0, 0, it.toByte())) }
+        val loopback = answers.first()
+        val server = java.net.ServerSocket(0, 4, loopback).apply { soTimeout = 3_000 }
+        val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
+        val http = AtomicInteger()
+        val serving = worker.submit<Unit> {
+            repeat(closedPeers) { server.accept().use { closeDuringHello(it) } }
+            if (success) server.accept().use { peer ->
+                val tls = serverContext.socketFactory.createSocket(peer, "localhost", peer.port, false) as SSLSocket
+                tls.use {
+                    tls.useClientMode = false
+                    tls.soTimeout = 2_000
+                    tls.startHandshake()
+                    val input = tls.inputStream.bufferedReader(Charsets.US_ASCII)
+                    assertEquals("GET /?check=1 HTTP/1.1", input.readLine())
+                    http.incrementAndGet()
+                    assertEquals("Host: localhost:${server.localPort}", input.readLine())
+                    assertEquals("Connection: close", input.readLine())
+                    assertEquals("", input.readLine())
+                    tls.outputStream.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    tls.outputStream.flush()
+                }
+            }
+        }
+        val resolutions = AtomicInteger()
+        val pins = AtomicInteger()
+        val attempts = mutableListOf<InetAddress>()
+        val sockets = mutableListOf<Socket>()
+        val resolve: (String) -> List<InetAddress> = { host ->
+            assertEquals("localhost", host)
+            resolutions.incrementAndGet()
+            answers
+        }
+        val makeSocket: () -> Socket = {
+            check(sockets.all { it.isClosed })
+            object : Socket() {
+                override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {
+                    val target = endpoint as java.net.InetSocketAddress
+                    attempts.add(target.address)
+                    if (attempts.size <= tcpFailures) throw java.net.ConnectException()
+                    // Record the chosen address but keep traffic on one loopback listener.
+                    super.connect(java.net.InetSocketAddress(loopback, target.port), timeout)
+                }
+            }.also { sockets.add(it) }
+        }
+        val pin: (String, X509Certificate) -> Boolean = { host, leaf ->
+            pins.incrementAndGet()
+            host == "localhost" && MessageDigest.isEqual(publicKeyDigest,
+                MessageDigest.getInstance("SHA-256").digest(leaf.publicKey.encoded))
+        }
+        val probe = if (useDefault) NetworkProbe(tls = trustedFactory, resolve = resolve,
+            socketFactory = makeSocket, verifyPeer = pin)
+        else NetworkProbe(tls = trustedFactory, resolve = resolve, socketFactory = makeSocket,
+            verifyPeer = pin, retryClosedHandshake = true)
+        val result = try {
+            val target = Check("tls", "https_204", "https://localhost:${server.localPort}/?check=1")
+            ProbePool().use { CheckJob(it, probe).run(listOf(target)).observations.single() }
+        } finally {
+            server.close()
+            try { serving.get(4, TimeUnit.SECONDS) } finally { worker.shutdownNow() }
+        }
+        assertEquals(1, resolutions.get())
+        assertEquals(expectedAttempts.map { answers[it - 1] }, attempts)
+        assertEquals(expectedAttempts.size, sockets.size)
+        assertTrue(sockets.all { it.isClosed })
+        assertEquals(if (success) 1 else 0, pins.get())
+        assertEquals(if (success) 1 else 0, http.get())
+        assertEquals(if (success) Outcome.PASS else Outcome.FAIL, result.outcome)
+        assertEquals(expectedAttempts.size > tcpFailures + 1, result.handshakeRetried)
+        if (!success) {
+            assertEquals(Stage.TLS, result.stage)
+            assertTrue(result.transientTlsTransport)
+        }
+    }
+
+    @Test fun closedHandshakeRetriesOnceOnTheSameAddressBeforeOneHttpRequest() {
+        exerciseClosure(1, listOf(1, 1), closedPeers = 1, success = true)
+    }
+
+    @Test fun closedHandshakeUsesTheNextAddressFromOneLookupAndHonorsTheSocketLimit() {
+        exerciseClosure(3, listOf(1, 2), closedPeers = 1, success = true)
+        exerciseClosure(5, listOf(1, 2, 3, 4), closedPeers = 1, success = false, tcpFailures = 3)
+    }
+
+    @Test fun repeatedOrDisabledHandshakeClosureCannotOpenAnotherSocket() {
+        exerciseClosure(3, listOf(1, 2), closedPeers = 2, success = false)
+        exerciseClosure(2, listOf(1), closedPeers = 1, success = false, useDefault = true)
+    }
+
+    @Test fun optInNeverRetriesTrustHostnamePinOrResponseFailures() {
+        val answers = listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("127.0.0.2"))
+        fun denied(trust: Boolean = true, host: String = "localhost", responseEof: Boolean = false,
+                   pin: (String, X509Certificate) -> Boolean = { _, _ -> true }) {
+            val sockets = AtomicInteger()
+            val requests = AtomicInteger()
+            val pins = AtomicInteger()
+            assertEquals(Outcome.FAIL, request(host = host, trusted = trust, addresses = answers, created = sockets,
+                requests = requests, response = "", retryClosedHandshake = true, verifyPeer = { name, leaf ->
+                    pins.incrementAndGet()
+                    pin(name, leaf)
+                }, observe = {
+                    assertFalse(it.handshakeRetried)
+                    assertEquals(if (responseEof) Stage.RESPONSE else Stage.TLS, it.stage)
+                    if (responseEof) assertEquals(Failure.EOF, it.failure)
+                }))
+            assertEquals(1, sockets.get())
+            assertEquals(if (trust && host == "localhost") 1 else 0, pins.get())
+            assertEquals(if (responseEof) 1 else 0, requests.get())
+        }
+        denied(trust = false)
+        denied(host = "127.0.0.1")
+        denied { _, _ -> false }
+        // A typed closure in the pin callback happens after the TLS handshake.
+        denied { _, _ -> throw SSLHandshakeException("pin callback").apply { initCause(EOFException()) } }
+        denied(responseEof = true)
+    }
+
     @Test fun tlsFailureDetailUsesOnlyBoundedTypedCauses() {
         fun handshake(cause: Throwable) = SSLHandshakeException("synthetic wrapper").apply { initCause(cause) }
         val noAnchor = CertPathValidatorException(null, null, null, -1, PKIXReason.NO_TRUST_ANCHOR)

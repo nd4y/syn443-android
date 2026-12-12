@@ -6,10 +6,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Last fenced batch in RAM. Reading does not run probes or make stale evidence current. */
-internal class PolicyCheckSnapshot(private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
+internal class PolicyCheckSnapshot(
+    private val includeHandshakeRetry: Boolean,
+    private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+) {
+    constructor() : this(false)
+    constructor(clock: () -> Long) : this(false, clock)
+
     private var sample: String? = null
     // Kept outside the serialized sample used by passive support exports.
-    private var tlsDetails: List<TlsFailureDetail?> = emptyList()
+    private class CurrentTls(val failure: TlsFailureDetail?, val retried: Boolean)
+    private var tlsDetails: List<CurrentTls> = emptyList()
     private var ownerCurrent = false
     @Synchronized fun record(batch: Batch, intent: Long, network: Long, activation: Long) {
         require(intent >= 0 && network >= 0 && activation >= 0)
@@ -22,7 +29,7 @@ internal class PolicyCheckSnapshot(private val clock: () -> Long = { android.os.
                     .put("failure", value.failure?.name ?: JSONObject.NULL)
                     .also { row -> value.dnsResult?.let { row.put("dnsResult",it.name) } }
             })).toString()
-        tlsDetails = batch.observations.map { it.tlsDetail }
+        tlsDetails = batch.observations.map { CurrentTls(it.tlsDetail, includeHandshakeRetry && it.handshakeRetried) }
         ownerCurrent = true
     }
     @Synchronized fun invalidate() {
@@ -45,7 +52,9 @@ internal class PolicyCheckSnapshot(private val clock: () -> Long = { android.os.
         if (current && value != null) {
             val checks = value.getJSONArray("checks")
             tlsDetails.forEachIndexed { index, detail ->
-                if (detail != null) checks.getJSONObject(index).put("tlsDetail", detail.name)
+                val row = checks.getJSONObject(index)
+                detail.failure?.let { row.put("tlsDetail", it.name) }
+                if (detail.retried) row.put("handshakeRetried", true)
             }
         }
         return JSONObject().put("schemaVersion", 1).put("current", current).put("ageMs", age?.takeIf { it >= 0 } ?: JSONObject.NULL)

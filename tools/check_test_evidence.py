@@ -341,6 +341,12 @@ if mode=="health":
         'releasingAnOldOrForeignSocketCannotDetachTheCurrentAttempt',
         'unexpectedConnectionFailureClosesOnlyItsSocketAndNeverStartsAnAlternative'}}
     required.add(('io.syn443.health.TlsTest','certificateFailureDoesNotTryAnotherAddressOrWeakenTrust'))
+    required.update(('io.syn443.health.TlsTest', name) for name in {
+        'closedHandshakeRetriesOnceOnTheSameAddressBeforeOneHttpRequest',
+        'closedHandshakeUsesTheNextAddressFromOneLookupAndHonorsTheSocketLimit',
+        'repeatedOrDisabledHandshakeClosureCannotOpenAnotherSocket',
+        'optInNeverRetriesTrustHostnamePinOrResponseFailures',
+    })
     assert required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required bounded address fallback cases missing'
     informational = {('io.syn443.health.ChecksTest', name) for name in {
         'informationalResponsesRequireCompleteFinal204',
@@ -486,6 +492,7 @@ if mode=="emulator":
     assert ('io.syn443.android.LoginControllerTest','activationDeliveryUsesDurableDecisionAndCannotChangeLoginOnFailure') in {
         (c.get('classname'),c.get('name')) for c in cases}, 'Required Android activation reporting case missing'
     assert {('io.syn443.android.PolicyCheckSnapshotTest',name) for name in {
+        'handshakeRetryIsVisibleOnlyInCurrentInternetChecks',
         'diagnosticsArePositionalBoundedAndReturnedAsIndependentCopies',
         'changedOwnerIntentNetworkActivationOrStoppedVpnCannotRelabelEvidenceAsCurrent',
         'staleOrBackwardClockKeepsHistoryWithoutClaimingCurrentHealth',

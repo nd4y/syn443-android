@@ -17,8 +17,11 @@ class NetworkProbe(private val synthetic: Boolean = false,
     private val tls: SSLSocketFactory? = null,
     private val resolve: (String) -> List<InetAddress> = {InetAddress.getAllByName(it).toList()},
     private val socketFactory: () -> Socket = {Socket()},
-    private val verifyPeer: ((String, X509Certificate) -> Boolean)? = null) : Probe {
-    private fun connect(host:String,port:Int,scope:ProbeScope):Socket {
+    private val verifyPeer: ((String, X509Certificate) -> Boolean)? = null,
+    private val retryClosedHandshake: Boolean = false) : Probe {
+    private class Connection(val raw: Socket, val transport: Socket = raw)
+
+    private fun connect(host: String, port: Int, scope: ProbeScope, secure: Boolean = false): Connection {
         scope.enter(Stage.RESOLVE)
         val answers=resolve(host).take(16).distinct()
         if(answers.isEmpty())throw UnknownHostException()
@@ -26,17 +29,49 @@ class NetworkProbe(private val synthetic: Boolean = false,
         // Give the other family a chance before spending the bounded budget on
         // several addresses from the unavailable family. No extra worker/thread.
         val addresses=(listOfNotNull(first,answers.firstOrNull {it.address.size!=first.address.size})+answers).distinct().take(4)
-        for((index,address) in addresses.withIndex()) {
+        var index = 0
+        while (index < 4) {
             scope.requireActive()
-            val socket=socketFactory()
-            try {scope.attach(socket)} catch(error:Throwable) {runCatching {socket.close()};throw error}
+            val address = addresses[minOf(index, addresses.lastIndex)]
+            val socket = socketFactory()
+            try { scope.attach(socket) } catch (error: Throwable) { runCatching { socket.close() }; throw error }
             try {
-                socket.soTimeout=3_000;scope.enter(Stage.CONNECT)
-                socket.connect(InetSocketAddress(address,port),if(index==addresses.lastIndex)3_000 else 500)
-                scope.requireActive();return socket
-            } catch(error:Throwable) {
+                socket.soTimeout = 3_000
+                scope.enter(Stage.CONNECT)
+                val last = index >= addresses.lastIndex || scope.handshakeRetried
+                socket.connect(InetSocketAddress(address, port), if (last) 3_000 else 500)
+                scope.requireActive()
+                if (!secure) return Connection(socket)
+                scope.enter(Stage.TLS)
+                val factory = tls ?: SSLSocketFactory.getDefault() as SSLSocketFactory
+                val sessionSocket = factory.createSocket(socket, host, port, true) as SSLSocket
+                sessionSocket.soTimeout = 3_000
+                sessionSocket.sslParameters = sessionSocket.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                scope.requireActive()
+                try {
+                    sessionSocket.startHandshake()
+                } catch (error: java.io.IOException) {
+                    // A transport-only closure before request bytes. Never retry factory,
+                    // certificate, pin, request or response errors. Preserve the same
+                    // deadline, DNS snapshot, worker and total four-connection budget.
+                    if (!retryClosedHandshake || scope.handshakeRetried || index >= 3 ||
+                        !provesTransientTlsTransport(error)) throw error
+                    scope.release(socket)
+                    scope.beforeHandshakeRetry()
+                    index++
+                    continue
+                }
+                scope.requireActive()
+                verifyPeer?.let { checkPeer ->
+                    val leaf = sessionSocket.session.peerCertificates.firstOrNull() as? X509Certificate
+                    if (leaf == null || !checkPeer(host, leaf)) throw SSLPeerUnverifiedException("peer_pin_mismatch")
+                }
+                return Connection(socket, sessionSocket)
+            } catch (error: Throwable) {
                 scope.release(socket)
-                if(error !is java.io.IOException || index==addresses.lastIndex)throw error
+                if (scope.stage != Stage.CONNECT || error !is java.io.IOException ||
+                    scope.handshakeRetried || index >= addresses.lastIndex) throw error
+                index++
             }
         }
         throw SocketTimeoutException()
@@ -47,7 +82,7 @@ class NetworkProbe(private val synthetic: Boolean = false,
             scope.requireActive()
             return when (check.type) {
                 "tcp_banner" -> {
-                    val transport=connect(check.target,check.port,scope);socket=transport
+                    val transport=connect(check.target,check.port,scope).raw;socket=transport
                     scope.requireActive()
                     val expected = check.expected.toByteArray(Charsets.US_ASCII)
                     val received = ByteArray(expected.size)
@@ -66,19 +101,9 @@ class NetworkProbe(private val synthetic: Boolean = false,
                     val uri = URI(if (fake) "http://203.0.113.10/generate_204" else check.target)
                     require(uri.scheme == "https" || fake)
                     val port = if (uri.port > 0) uri.port else if (fake) 80 else 443
-                    val connected=connect(uri.host,port,scope);socket=connected
-                    scope.requireActive()
-                    scope.enter(Stage.TLS)
-                    val transport = if (fake) connected else ((tls ?: SSLSocketFactory.getDefault() as SSLSocketFactory)
-                        .createSocket(connected, uri.host, port, true) as SSLSocket).apply {
-                        soTimeout = 3_000
-                        sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
-                        startHandshake()
-                        verifyPeer?.let { checkPeer ->
-                            val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
-                            if (leaf == null || !checkPeer(uri.host, leaf)) throw SSLPeerUnverifiedException("peer_pin_mismatch")
-                        }
-                    }
+                    val connected = connect(uri.host, port, scope, secure = !fake)
+                    socket = connected.raw
+                    val transport = connected.transport
                     scope.requireActive()
                     val path = (uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
                     val host = uri.host + if (uri.port > 0) ":${uri.port}" else ""
