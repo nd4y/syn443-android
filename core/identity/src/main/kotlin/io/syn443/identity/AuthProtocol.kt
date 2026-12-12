@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 enum class AuthFailure { CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED,
-    REFRESH_REPLAY_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE }
+    REFRESH_REPLAY_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE, CHAT_UPLOAD_INCOMPLETE }
 class AuthException(val reason:AuthFailure, val retryAfterSeconds: Int? = null):Exception(reason.name) {
     /** Local diagnostics only. Authorization still uses the existing reason. */
     var observedRefreshRefusal: Boolean = false
@@ -376,6 +376,14 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 else if(enrollmentRefreshUntilMs!=null)runCatching { json(reply)["code"]?.text() }.getOrNull() else null
             if(reply.status==401 && attempt==0 && authorizationCode=="use_dpop_nonce") {
                 currentNonce=challenge(reply);continue
+            }
+            // Only this exact Go http.Error response proves that send found no
+            // prior receipt and rejected the attachment set before publication.
+            // All other conflicts keep their original handling and replay IDs.
+            if (method == "POST" && path == "/v1/chat/send" && reply.status == 409 &&
+                reply.headers["content-type"] == listOf("text/plain; charset=utf-8") &&
+                reply.body.contentEquals("chat_upload_incomplete\n".toByteArray(Charsets.US_ASCII))) {
+                throw AuthException(AuthFailure.CHAT_UPLOAD_INCOMPLETE)
             }
             if(reply.status==409 && json(reply)["code"]?.text()=="reauthentication_required")
                 throw AuthException(AuthFailure.REAUTHENTICATE).also { it.observedRefreshRefusal=enrollmentRefreshUntilMs!=null }

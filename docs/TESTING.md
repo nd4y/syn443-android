@@ -130,10 +130,11 @@ fix or proof that the original API29 failure was a transient runner problem.
 to each existing ordinary/race JSON stream: two roots, eight positive transport
 leaves and20 XHTTP authority-failure leaves, plus one independent hard-deadline
 fixture case. All31 ordered outcomes (30 protocol +1 fixture) and one bridge
-package completion are required. Eight validator roots are discovered by the
-existing documents job. The53-path-root, Android/JVM/coverage and privacy gates
-are retained. This source-stage matrix requires exact-head Actions; no local
-execution or physical protocol acceptance is claimed.
+package completion are required. A separate [nested gRPC close check](xhttp-wire-matrix.md#nested-grpc-close)
+uses the existing patched dependency race results. The documents job discovers
+eight bridge validator cases and three for nested gRPC. Android, JVM, coverage
+and privacy checks remain in place. CI must run the matrix on the commit under
+review. Physical protocol acceptance requires separate evidence.
 
 [Managed route search status](route-search-status.md) source adds ten exact
 Android outcomes (six coordinator and four snapshot/presentation cases). The

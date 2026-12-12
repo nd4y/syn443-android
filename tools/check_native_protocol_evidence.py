@@ -5,6 +5,8 @@ import re
 import sys
 
 BRIDGE = 'io.syn443/bridge'
+XHTTP = 'github.com/sagernet/sing-box/transport/v2rayxhttp'
+NESTED_GRPC = 'TestNestedGRPCOuterFailureDoesNotBlockClose'
 POSITIVE_ROOT = 'TestRegisteredVLESSTLSTransportsActualPayloadAndDetour'
 NEGATIVE_ROOT = 'TestRegisteredXHTTPAuthorityFailuresCannotReachTargetDirectly'
 FIXTURE_ROOT = 'TestPayloadWireClosesDeadlineIgnoringConnOnContextExpiry'
@@ -142,9 +144,8 @@ def _invalid_constant(_value):
     raise AssertionError('Nonfinite native protocol JSON')
 
 
-def verify(lines, source, helper_source):
-    required = source_bindings(source, helper_source)
-    states, completed, started, size = {}, False, False, 0
+def _events(lines):
+    size = 0
     for line in lines:
         assert isinstance(line, str), 'Invalid native protocol event input'
         size += len(line.encode('utf-8'))
@@ -161,6 +162,38 @@ def verify(lines, source, helper_source):
         for key in ('Package', 'ImportPath', 'Test'):
             assert key not in row or isinstance(row[key], str) and row[key], 'Invalid native protocol metadata'
         assert package is not None or imported is not None, 'Missing native protocol package'
+        yield row, action, package, imported, test
+
+
+def verify_nested_grpc(lines):
+    # This serial test runs in the patched dependency alongside other packages.
+    expected = (('start', None), ('run', NESTED_GRPC), ('pass', NESTED_GRPC), ('pass', None))
+    step = 0
+    for row, action, package, imported, test in _events(lines):
+        if test and test.split('/')[0] == NESTED_GRPC:
+            assert test == NESTED_GRPC and package == XHTTP, 'Foreign or nested gRPC outcome'
+        if XHTTP not in (package, imported):
+            continue
+        assert package in (None, XHTTP) and imported in (None, XHTTP), 'Ambiguous XHTTP package'
+        assert step < len(expected) and row.get('Error') in (None, ''), 'Late or failed XHTTP event'
+        if action == 'build-output':
+            assert step == 0 and test is None, 'Late or test-bound XHTTP build metadata'
+            continue
+        assert package == XHTTP and action not in {'fail', 'error', 'build-fail'}, 'Invalid XHTTP lifecycle'
+        if test not in (None, NESTED_GRPC):
+            continue
+        if action == 'output':
+            assert step > 0 and (test is None or step == 2), 'Output outside gRPC test lifetime'
+            continue
+        assert (action, test) == expected[step], 'Invalid gRPC close outcome order'
+        step += 1
+    assert step == len(expected), 'Missing gRPC close outcome or XHTTP package completion'
+
+
+def verify(lines, source, helper_source):
+    required = source_bindings(source, helper_source)
+    states, completed, started = {}, False, False
+    for row, action, package, imported, test in _events(lines):
         target = test is not None and any(test == root or test.startswith(root + '/') for root in ROOTS)
         if target:
             assert test in required and package == BRIDGE and imported in (None, BRIDGE), 'Foreign or unbound protocol outcome'
@@ -206,9 +239,15 @@ def verify(lines, source, helper_source):
 
 
 def main():
-    assert len(sys.argv) == 2, 'Expected one actual native JSON stream'
+    if not __debug__ or len(sys.argv) < 2 or sys.argv[2:] not in ([], ['--nested-grpc']):
+        raise SystemExit('Expected one actual native JSON stream with assertions enabled')
     path = Path(sys.argv[1])
     assert path.is_file() and 0 < path.stat().st_size <= MAX_BYTES, 'Missing or unbounded native protocol evidence'
+    if sys.argv[2:]:
+        with path.open(encoding='utf-8') as stream:
+            verify_nested_grpc(stream)
+        print('Nested gRPC close regression and XHTTP package passed')
+        return
     source = Path(__file__).resolve().parent.parent / 'native/bridge/vless_ssh_wire_test.go'
     assert source.is_file() and 0 < source.stat().st_size <= 262144, 'Missing protocol source'
     helper_source = source.with_name('proxy_wire_test.go')

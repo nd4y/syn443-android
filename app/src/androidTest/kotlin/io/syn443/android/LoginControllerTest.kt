@@ -15,6 +15,7 @@ import io.syn443.android.vpn.RuntimePolicies
 import io.syn443.android.vpn.admitDeferredFirstTunnel
 import io.syn443.android.vpn.assignmentRefreshDue
 import io.syn443.android.vpn.needsForegroundRenewal
+import io.syn443.android.vpn.pollUsablePolicy
 import io.syn443.android.vpn.LoginJournal
 import io.syn443.android.vpn.LoginStorageException
 import io.syn443.android.vpn.ManagedOverlayStorage
@@ -143,6 +144,7 @@ class LoginControllerTest {
         }
         @Volatile var policyRevision=1L
         @Volatile var policyLifetimeMs=3_600_000L
+        @Volatile var policyRefreshAfterMs=30_000L
         @Volatile var activationStatus=204
         @Volatile var technicalTelemetry=false
         val activationReports=java.util.Collections.synchronizedList(mutableListOf<DeviceActivationReport>())
@@ -333,7 +335,7 @@ class LoginControllerTest {
                     }
                     val algorithm = if (detectorEngine != null || xmuxEngine != null) Policy.ADAPTIVE_ALGORITHM else "m1-local-v1"
                     val issued=now()
-                    val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(30_000L,policyLifetimeMs),issued+policyLifetimeMs,
+                    val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(policyRefreshAfterMs,policyLifetimeMs),issued+policyLifetimeMs,
                         IdentityOperation.requiredCapabilities+extra,algorithm,Identity.encode(engine.toByteArray()),Policy.hash(engine),
                         Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),
                         keyThumbprint=if(foreignPolicyKey)Identity.random() else thumb)
@@ -1232,6 +1234,66 @@ class LoginControllerTest {
         assertTrue(accepted.getBoolean("candidateValidated"))
         assertTrue(accepted.getBoolean("runtimeAuthorized"))
         assertEquals(previousEngine,f.controller.assignedRuntime.config(f.journal.snapshot()))
+    }
+
+    @Test fun foregroundRetriesLostRefreshWithALivePolicyBeforeTheReplayWindowCloses() =
+        recoverCachedRefresh(vpnOn = false)
+
+    @Test fun runningTunnelRetriesLostRefreshWithoutWaitingForPolicyExpiry() =
+        recoverCachedRefresh(vpnOn = true)
+
+    private fun recoverCachedRefresh(vpnOn: Boolean) {
+        val advance = AtomicLong()
+        fixture(reportVpnOn = { vpnOn }, monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
+            fun advanceTime(ms: Long) { f.server.clockAdvanceMs = advance.addAndGet(ms) }
+            f.server.policyReady = true
+            f.server.shortAccess = true
+            f.server.policyLifetimeMs = 600_000
+            f.server.policyRefreshAfterMs = 240_000
+            f.controller.callback(f.begin()); f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            val before = f.journal.snapshot()
+            val enrolled = f.server.enrollBodies.size
+            val refreshes = f.server.refreshBodies.size
+            advanceTime(12_000)
+            f.server.dropRefresh = true
+            assertTrue(f.controller.refreshAssignment(true)); f.idle()
+            val interrupted = f.journal.snapshot()
+            val status = f.controller.status()
+            val policy = status.getJSONObject("assignedPolicy")
+            assertEquals(LoginPhase.REFRESHING, interrupted.phase)
+            assertEquals("TRANSPORT", status.getString("reason"))
+            assertTrue(pollUsablePolicy(status.getString("phase"), status.getString("reason"), policy))
+            assertFalse(needsForegroundRenewal("REFRESHING", "TRANSPORT", policy))
+            for (reason in listOf("THROTTLED", "ACCESS_DENIED", "SESSION_EXPIRED", "REFRESH_REPLAY_EXPIRED"))
+                assertFalse(pollUsablePolicy("REFRESHING", reason, policy))
+            assertFalse(pollUsablePolicy("PROVISIONING", "TRANSPORT", policy))
+            for (phase in listOf("degraded", "rolled_back"))
+                assertTrue(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("phase", phase)))
+            for (phase in listOf("prepared", "applying", "unavailable"))
+                assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("phase", phase)))
+            assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("candidateValidated", true)))
+            assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("runtimeAuthorized", false)))
+            val visible = if (vpnOn) null else before.generation
+            assertFalse(f.controller.refreshAssignment(false, visible))
+            advanceTime(31_000)
+            assertFalse(f.controller.refreshAssignment(false, before.generation + 1))
+            if (vpnOn) assertFalse(f.controller.refreshAssignment(false, before.generation))
+            assertTrue(f.controller.refreshAssignment(false, visible)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginPhase.POLICY_CACHED, after.phase)
+            assertTrue(f.controller.hasRenewedConnectPermit())
+            assertEquals(before.generation, after.generation)
+            assertEquals(before.deviceId, after.deviceId)
+            assertEquals(before.keyAlias, after.keyAlias)
+            assertEquals(before.thumbprint, after.thumbprint)
+            assertEquals(before.sessionGeneration + 1, after.sessionGeneration)
+            assertEquals(enrolled, f.server.enrollBodies.size)
+            val body = checkNotNull(interrupted.operation).body
+            assertEquals(listOf(body,body), f.server.refreshBodies.drop(refreshes))
+        }
     }
 
     @Test fun interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment() {

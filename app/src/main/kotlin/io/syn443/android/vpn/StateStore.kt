@@ -36,6 +36,14 @@ class StateStore private constructor(private val application: Application) {
             return event
         }
 
+        // An OS marker lookup can span Stop and a replacement Connect on Binder.
+        // A denial belongs only to the intent that started the lookup.
+        internal fun markResumeRequired(value: JSONObject, generation: Long): Boolean {
+            if (!value.optBoolean("desiredOn") || value.optLong("generation") != generation) return false
+            value.put("resumeRequired", true)
+            return true
+        }
+
         internal fun appendLoginDenial(value: JSONObject): JSONObject? {
             val phase = value.optString("phase", if (value.optBoolean("desiredOn")) "" else "Off")
             if (io.syn443.observability.EventPhase.fromWire(phase) == null) return null
@@ -78,6 +86,12 @@ class StateStore private constructor(private val application: Application) {
         val after = block(before)
         if (after != before) update { put(it, after) }
         return after
+    }
+    @Synchronized fun requireResumeIfCurrent(generation: Long): Boolean {
+        val value = read()
+        if (!markResumeRequired(value, generation)) return false
+        write(value)
+        return true
     }
     @Synchronized fun updateCurrent(generation: Long, block: (JSONObject) -> Unit): Boolean {
         if (!io.syn443.recovery.Recovery.current(checkpoint(), generation)) return false

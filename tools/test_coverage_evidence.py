@@ -29,6 +29,16 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {'mode': mode, 'identities': observed})
 
+    def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):
+        self.assert_named_outcome_gate('SLOW_ENGINE_STOP_REQUIRED', [
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing slow engine stop outcomes')
+
+    def test_retained_tun_gate_rejects_missing_or_foreign_traffic_outcome(self):
+        self.assert_named_outcome_gate('RETAINED_TUN_REQUIRED', [
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing retained TUN DNS and IPv6 outcome')
+
     def test_mode_gate_requires_every_exact_controller_and_dialog_outcome(self):
         folder = 'app/src/androidTest/kotlin/io/syn443/android'
         name = 'MANAGED_NETWORK_MODE_REQUIRED'
@@ -306,6 +316,12 @@ class CoverageEvidenceTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     exec(code, {'identities': list(identities)})
 
+    def test_chat_pause_requires_every_named_storage_and_ui_outcome(self):
+        self.assert_named_outcome_gate('CHAT_PAUSE_REQUIRED', [
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat pause and resume outcomes')
+
     def test_chat_operation_owner_gate_rejects_missing_foreign_and_changed_source_roots(self):
         root = Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
@@ -319,6 +335,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             'cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete',
             'immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy',
             'disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope',
+            'committedDraftConsumesComposerButDoesNotSendAfterLifecycleCancellation',
         }
         expected = {(owner, method) for method in names}
         scope = {'identities': list(expected), 'root': root, 're': re}

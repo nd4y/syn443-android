@@ -808,6 +808,12 @@ class ControlProvider : ContentProvider() {
                 val os=LifecycleAccess.policy(context)
                 val overlay = OverlaySnapshot.forStatus(result.optLong("generation", -1), result.optLong("networkEpoch", -1), result.opt("desiredOn") == true, result.opt("engineActive") == true)
                 val ownStatus = caller == Process.myUid()
+                result.remove("slowEngineStop")
+                if (ownStatus && extras?.getBoolean("includeSlowEngineStop") == true) {
+                    val unlocked = context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+                    SlowEngineStop.forDetails(ownStatus, unlocked, android.os.SystemClock.elapsedRealtime())
+                        ?.let { result.put("slowEngineStop", it) }
+                }
                 val showHistory = ownStatus && extras?.getBoolean("includeRouteFailureHistory") == true
                 val policy = RuntimePolicies(context).status(includeRollbackPreflight = ownStatus, includeHistory = showHistory,
                     retryHistory = showHistory && extras?.getBoolean("retryRouteFailureHistory") == true)

@@ -97,6 +97,7 @@ DIAGNOSTIC_WINDOW_REQUIRED = {
     "identity": [
         ("io.syn443.identity.AuthProtocolTest", "diagnosticWindowPullIsExplicitAndRequiresTheAuthenticatedCurrentPolicy"),
         ("io.syn443.identity.BoundedHttpTest", "diagnosticUploadChecksConsentAgainBeforeItWritesAnyCounterBytes"),
+        ("io.syn443.identity.ControlPlaneAdmissionTest", "cancelledOverlayFreesTheQueueForPolicyWhileTelemetryAndDiagnosticDnsRetire"),
     ],
     "emulator": [
         ("io.syn443.android.DiagnosticWindowPanelTest", "diagnosticWindowReviewRequiresExplicitCheckConsentAndRevocation"),
@@ -114,9 +115,20 @@ DIAGNOSTIC_WINDOW_REQUIRED = {
 if mode in DIAGNOSTIC_WINDOW_REQUIRED:
     assert set(DIAGNOSTIC_WINDOW_REQUIRED[mode]) <= set(identities), "Missing signed diagnostic window review outcomes"
 if mode=="recovery":
+    assert {("io.syn443.recovery.LocalTrialRestoreCheckTest", name) for name in {
+        "revokedNativeDispatchCannotAcknowledgeAHealthyBaseline",
+        "freshCompleteBaselineCheckSucceedsOnceWithoutAPanelReply",
+        "foreignAndCancelledBatchesCannotReplaceTheCurrentObservation",
+        "ordinaryAuthorityBootNetworkAndElapsedClockMustStillMatch",
+        "missingReadyAndSilentChecksExpireAtTheOriginalExclusiveCutoff",
+        "aPartialMissingExtraOrFailedObservationCannotBeRetriedIntoSuccess",
+        "observationLimitsRejectInvalidClockAndEmptyOrOversizedBatches",
+    }} <= set(identities), "Missing restoration ownership, freshness or timeout checks"
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
+        "oneClosedWifiHandshakeCanBeConfirmedAfterTheFirstSuccessOnly",
+        "postSuccessConfirmationExpiresOnTimeReplacementOrAnyOtherResult",
         "oneEarlyConfirmationIsBoundToTheCurrentGenerationAndPath",
         "repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds",
         "aReplacedOrAlreadyConfirmedPathCannotDispatchItsPendingProbe",
@@ -329,6 +341,12 @@ if mode=="health":
         'releasingAnOldOrForeignSocketCannotDetachTheCurrentAttempt',
         'unexpectedConnectionFailureClosesOnlyItsSocketAndNeverStartsAnAlternative'}}
     required.add(('io.syn443.health.TlsTest','certificateFailureDoesNotTryAnotherAddressOrWeakenTrust'))
+    required.update(('io.syn443.health.TlsTest', name) for name in {
+        'closedHandshakeRetriesOnceOnTheSameAddressBeforeOneHttpRequest',
+        'closedHandshakeUsesTheNextAddressFromOneLookupAndHonorsTheSocketLimit',
+        'repeatedOrDisabledHandshakeClosureCannotOpenAnotherSocket',
+        'optInNeverRetriesTrustHostnamePinOrResponseFailures',
+    })
     assert required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required bounded address fallback cases missing'
     informational = {('io.syn443.health.ChecksTest', name) for name in {
         'informationalResponsesRequireCompleteFinal204',
@@ -376,6 +394,8 @@ if mode=="identity":
         ("io.syn443.identity.TelemetryTest","refusedCaptureIsCountedOnceAndAcknowledgmentPreservesItsLocalMetadata"),
         ("io.syn443.identity.TelemetryTest","captureExpiresBeforeEvictionAndKeepsTheSevenDayAndClockBoundaries"),
     } <= {(c.get("classname"),c.get("name")) for c in cases}, "Required telemetry queue or wire cases missing"
+    assert ("io.syn443.identity.BootstrapTrustTest", "enrollmentCannotSupplyAnEngineLocationOrExecutableModule") in {
+        (c.get('classname'),c.get('name')) for c in cases}, 'Executable enrollment fields must be rejected'
     assert ('io.syn443.identity.BootstrapTrustTest','appLinkUnwrapsOnlyAnExactHttpsCarrierAndRetainsInstallationTrust') in {
         (c.get('classname'),c.get('name')) for c in cases}, 'Required HTTPS enrollment carrier case missing'
     assert ('io.syn443.identity.BootstrapTrustTest','installationProfileIsBoundedAndHasNoImportedRotationHistory') in {
@@ -472,6 +492,7 @@ if mode=="emulator":
     assert ('io.syn443.android.LoginControllerTest','activationDeliveryUsesDurableDecisionAndCannotChangeLoginOnFailure') in {
         (c.get('classname'),c.get('name')) for c in cases}, 'Required Android activation reporting case missing'
     assert {('io.syn443.android.PolicyCheckSnapshotTest',name) for name in {
+        'handshakeRetryIsVisibleOnlyInCurrentInternetChecks',
         'diagnosticsArePositionalBoundedAndReturnedAsIndependentCopies',
         'changedOwnerIntentNetworkActivationOrStoppedVpnCannotRelabelEvidenceAsCurrent',
         'staleOrBackwardClockKeepsHistoryWithoutClaimingCurrentHealth',
@@ -479,6 +500,7 @@ if mode=="emulator":
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession',
         'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android expired-session retirement cases missing'
+    assert ("io.syn443.android.HealthChecksTest", "validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck") in identities, "Missing validated Wi-Fi handover proof"
     assert ('io.syn443.android.HealthChecksTest','platformDnsResponsesReachOnlyCurrentInternetDiagnostics') in identities, 'Missing DNS health outcome'
     assert ('io.syn443.android.HealthChecksTest','androidDnsRetainsBoundedDistinctAddressesForFallbackAndStillCancelsQuery') in {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android DNS fallback case missing'
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
@@ -670,6 +692,25 @@ print(f"{mode}: {len(cases)} SYN443 test cases passed, zero skipped/failures/err
 
 
 # Closed managed runtime outcomes are mandatory even if the aggregate count is green.
+SLOW_ENGINE_STOP_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.SlowEngineStopTest', 'onlyOneOwnedStopFrameInsideTheCaptureWindowCanReachTheSnapshot'),
+        ('io.syn443.android.SlowEngineStopTest', 'lateOrUnavailableStopSampleCannotNameAComponentOrExposeText'),
+        ('io.syn443.android.SlowEngineStopTest', 'onlyOpenedDiagnosticsRenderTheBoundedStageAndNeverDispatchActions'),
+        ('io.syn443.android.VpnLifecycleTest', 'notificationStopRetiresAFullyFrozenNativeHost'),
+    ],
+}
+if mode in SLOW_ENGINE_STOP_REQUIRED:
+    assert set(SLOW_ENGINE_STOP_REQUIRED[mode]) <= set(identities), "Missing slow engine stop outcomes"
+
+RETAINED_TUN_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.VpnLifecycleTest', 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid'),
+    ],
+}
+if mode in RETAINED_TUN_REQUIRED:
+    assert set(RETAINED_TUN_REQUIRED[mode]) <= set(identities), "Missing retained TUN DNS and IPv6 outcome"
+
 MANAGED_NETWORK_MODE_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ManagedNetworkModeTest', 'userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary'),
@@ -876,6 +917,7 @@ if mode in ADMIN_DISCOVERY_REQUIRED:
 if mode == "identity":
     assert {("io.syn443.identity.ReleaseAdmissionTest", name) for name in (
         "authenticatesDeviceSignerChannelAndEntireTrustedTimeWindow",
+        "signedReleaseCannotSilentlySubstituteANewerTunnelApi",
         "migrationAbiAndActivePolicyMustAllBeCompatible",
         "acceptedFloorSurvivesRetriesAndRejectsConflictsOrBackwardsSteps",
         "streamedPackageMustMatchSizeAndDigestBeforeItCanBeHandedOff",
@@ -1549,12 +1591,15 @@ if mode == "emulator":
         ("io.syn443.android.LoginControllerTest", "cachedSessionRefreshRetriesItsOriginalRequestWithoutRevivingACancelledTap"),
         ("io.syn443.android.LoginControllerTest", "refreshingInitialProvisioningCannotBorrowAnExplicitConnectOrCachedRetry"),
         ("io.syn443.android.LoginControllerTest", "cachedSessionRefreshDenialInvalidatesTheWaitingConnect"),
+        ("io.syn443.android.LoginControllerTest", "foregroundRetriesLostRefreshWithALivePolicyBeforeTheReplayWindowCloses"),
+        ("io.syn443.android.LoginControllerTest", "runningTunnelRetriesLostRefreshWithoutWaitingForPolicyExpiry"),
         ("io.syn443.android.LoginControllerTest", "interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment"),
         ("io.syn443.android.LoginControllerTest", "interruptedRefreshServerDenialCannotRestoreALiveSignedLeaseAfterRestart"),
         ("io.syn443.android.LoginControllerTest", "waitingConnectRejectsExpiredReceiptsNewVpnGenerationsAndPolicyDenial"),
         ("io.syn443.android.LoginControllerTest", "waitingConnectCannotStartOnAValidatedCandidateBeforeAnActivePermitExists"),
         ("io.syn443.android.VpnPrimaryActionTest", "waitingPolicyConnectShowsCancelInTheAppAndTileWhileVpnRemainsOff"),
         ("io.syn443.android.VpnPrimaryActionTest", "staleConsentResultCannotLaunchAfterStopOrReplacementIntent"),
+        ("io.syn443.android.VpnPrimaryActionTest", "lateMarkerDenialCannotFenceStopOrItsReplacementConnect"),
         ("io.syn443.android.VpnPrimaryActionTest", "foregroundStartDenialOnlyRequestsActionForItsCurrentGeneration"),
         ("io.syn443.android.LoginControllerTest", "firstServiceTunnelRechecksTheAcceptedPermitAndPreservesSystemIsolation"),
     } <= set(identities), "Missing explicit connection renewal outcomes"
@@ -1636,11 +1681,31 @@ if mode == "emulator":
     route_history.add(("io.syn443.android.VpnPrimaryActionTest", "diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical"))
     assert route_history <= set(identities), "Missing bounded historical route failure evidence"
 
+CHAT_PAUSE_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AuthProtocolTest', 'onlyExactChatSendRefusalCanInvalidateSealedUploadIds'),
+    ],
+    'emulator': [
+        ('io.syn443.android.ChatPauseTest', 'explicitRetryAfterUnpublishedSendReusesClientIdsAndReacquiresOnlyExpiredBytes'),
+        ('io.syn443.android.ChatPauseTest', 'ambiguousSendRepliesNeverReopenSealedUploadsOrChangeTheBody'),
+        ('io.syn443.android.ChatPauseTest', 'explicitPauseSurvivesReopenSkipsPollingAndContinuesOnlyMissingParts'),
+        ('io.syn443.android.ChatPauseTest', 'lifecycleCancellationKeepsAutomaticRetryDistinctFromUserPause'),
+        ('io.syn443.android.ChatPauseTest', 'sendDispatchWinsLatePauseAndLostResponseReplaysTheExactBodyWithoutBegin'),
+        ('io.syn443.android.ChatPauseTest', 'expiredRemoteUploadStopsAutomaticRetriesUntilExplicitReacquisition'),
+        ('io.syn443.android.ChatPauseTest', 'stalePauseResumeAndReceiptCannotOwnAReplacementAttempt'),
+        ('io.syn443.android.ChatPauseTest', 'discardRollsBackDraftAndChunksAndRejectsAnotherDialogOrGeneration'),
+        ('io.syn443.android.ChatPauseUiTest', 'onlyLiveUploadsOfferPauseAndOnlyPausedDraftsOfferContinue'),
+    ],
+}
+if mode in CHAT_PAUSE_REQUIRED:
+    assert set(CHAT_PAUSE_REQUIRED[mode]) <= set(identities), "Missing chat pause and resume outcomes"
+
 if mode == "emulator":
     chat_operation_required = {
         "cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete",
         "immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy",
         "disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope",
+        "committedDraftConsumesComposerButDoesNotSendAfterLifecycleCancellation",
     }
     chat_operation_class = "io.syn443.android.ChatOperationOwnerTest"
     assert {(chat_operation_class, method) for method in chat_operation_required} <= set(identities), "Missing owned chat operation completion outcomes"

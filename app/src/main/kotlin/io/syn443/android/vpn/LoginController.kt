@@ -1841,7 +1841,16 @@ class LoginController private constructor(private val context:android.app.Applic
             policy.payload.refreshAfterMs-checkNotNull(view.state.time).window(boot(),elapsed()).upperMs
         }.getOrNull()
         val previous=lastAssignmentFetch
-        if(!assignmentRefreshDue(elapsed()-previous,remaining,force))return !force && visibleGeneration==null &&
+        val now=elapsed()
+        // A session refresh has its own shorter replay window. Waiting for the
+        // policy interval can lose the only safe chance to replay a lost reply.
+        // Never accelerate a rejected, throttled or initial enrollment request.
+        val interrupted = !force && s.phase==LoginPhase.REFRESHING && s.hasCachedPolicyPhase() &&
+            error==AuthFailure.TRANSPORT.name && s.generation!=cancelledGeneration &&
+            s.operationBoot>=0 && s.operationBoot==boot() && s.operationElapsedMs>=0 &&
+            s.operationElapsedMs<=now && pollUsablePolicy(s.phase.name,error,assignedRuntime.status(s))
+        if(interrupted && (now-s.operationElapsedMs<30_000L || now-previous<30_000L))return false
+        if(!interrupted && !assignmentRefreshDue(now-previous,remaining,force))return !force && visibleGeneration==null &&
             (refreshOverlayCredential() || reportActivation() || syncDeviceSubscription() || syncTechnicalTelemetry() || syncRuntimeObservation())
         if(runCatching {assignedRuntime.read(s).state.journal.phase=="applying"}.getOrDefault(false))return false
         return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous},

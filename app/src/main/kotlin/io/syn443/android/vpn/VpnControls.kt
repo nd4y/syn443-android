@@ -100,6 +100,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
     fun readStatus(includeHistory: Boolean = false, retryHistory: Boolean = false): JSONObject? = runCatching {
         val extras = if (includeHistory) Bundle().apply {
             putBoolean("includeRouteFailureHistory", true)
+            putBoolean("includeSlowEngineStop", true)
             putBoolean("retryRouteFailureHistory", retryHistory)
         } else null
         context.contentResolver.call(controlUri, "status", null, extras)?.vpnStatusObject()
@@ -384,6 +385,9 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
         return
     }
     RouteControls(status, routeHeading, command)
+    if (showRouteHistory) SlowEngineStop.label(status.optJSONObject("slowEngineStop"))?.let {
+        Text(it, Modifier.testTag("slow-engine-stop"))
+    }
     if (status.opt("desiredOn") == true) {
         PhysicalLinkDetails(status.optJSONObject("physicalLink"))
         for (detail in internetCheckFailures(status.optJSONObject("internetChecks"))) Text(detail)

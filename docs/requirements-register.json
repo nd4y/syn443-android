@@ -2477,7 +2477,13 @@
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
         "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "Отправка использует постоянный clientMessageId и идемпотентную фиксацию. Повтор после потери ответа возвращает то же сообщение; тот же ID с другим содержимым отклоняется. Порядок задаёт серверная последовательность внутри диалога, а не часы телефона. Состояния UI: подготовка, очередь, отправляется, отправлено, прочитано, ошибка; получение сервером не обозначается как прочтение."
     },
@@ -2488,7 +2494,14 @@
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "Загрузка возобновляема частями до256KiB, с контрольными суммами, ограничением параллелизма и сроком жизни незавершённого upload. Сообщение с вложениями публикуется атомарно только после проверки всех файлов. Отмена, обрыв Wi-Fi и смерть процесса не оставляют видимого неполного сообщения и не смешивают байты разных отправителей. Общая квота на незавершённые uploads ограничивает расход SQL."
     },
@@ -2535,7 +2548,14 @@
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "Открытый экран получает новые сообщения и отметки прочтения с ограниченной задержкой; при отсутствии push допустим bounded polling только при видимом экране. В фоне нет частого опроса/постоянного wakelock. Отправка повторяется с backoff и теми же IDs. Без сети видна локальная очередь; при недоступности control plane нельзя обещать доставку. Сбой чата не меняет намерение/профиль VPN."
     },
@@ -2569,7 +2589,14 @@
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "app/src/androidTest/kotlin/io/syn443/android/ChatComposerTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/ChatComposerTest.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "В Android администратора и веб-панели есть список диалогов, непрочитанное, история с пагинацией, поле ответа, выбор/отмена файла и download. На телефоне пользователя есть свой диалог, состояние связи и ошибки повторной отправки. Нельзя отправить сообщение нажатием Enter во время ввода составного текста; действие отправки явно подтверждается кнопкой."
     },
@@ -2890,8 +2917,32 @@
     {
       "id": "NFR-03",
       "text": "Подготовка сетевого кандидата по возможности идёт до переключения. Перезапуск движка допускается с ограниченным окном; обещание полностью атомарной смены всех TCP-сессий отсутствует. Завершение ядра имеет deadline, собирает стек и не ждёт бесконечно чужой gRPC reader.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "native/bridge/private_adaptive_hub.go",
+        "native/bridge/private_path_selection.go",
+        "native/bridge/private_path_selection_test.go",
+        "native/bridge/route_checks.go",
+        "native/bridge/route_selection_wire_test.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/EngineHostService.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
+        "native/bridge/engine.go",
+        "native/patches/sing-box.patch",
+        "native/build_engine.sh",
+        "tools/check_native_protocol_evidence.py",
+        "tools/test_native_protocol_evidence.py",
+        "docs/xhttp-wire-matrix.md#nested-grpc-close",
+        "native/bridge/retirement_stack.go",
+        "native/bridge/retirement_stack_test.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/SlowEngineStop.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/SlowEngineStopTest.kt",
+        "docs/xhttp-wire-matrix.md#slow-engine-retirement"
+      ],
+      "implementationScope": "Adaptive paths and fixed selector replacements require fresh candidate checks before switching. Android escalates engine retirement after three seconds of uptime and fences replacement until release. The patched XHTTP race suite requires successful gRPC close after an outer HTTP/2 failure. A single local observation measures slow owner release and classifies a bounded Go stack sample when available.",
+      "remainingScope": "Verify a slow third-party close on Android and measure the complete restart window and physical handovers separately. A frozen process cannot sample itself. Android can replace the underlying network before probing the new path."
     },
     {
       "id": "NFR-04",
@@ -3268,7 +3319,17 @@
       "id": "AC13",
       "specRow": " 24 часа смешанной работы и 8 часов idle/Doze | Нет неконтролируемого роста памяти, повторных crash/restart; budgets соблюдены |",
       "status": "planned",
-      "evidence": []
+      "evidence": [
+        "tools/check_endurance_receipt.py",
+        "tools/test_endurance_receipt.py#test_ac13_durations_and_resource_deltas_are_never_physical_acceptance",
+        "core/decision/src/main/kotlin/io/syn443/decision/AdaptiveProbeBudget.kt",
+        "app/src/main/kotlin/io/syn443/android/observability/LocalDiagnosticJournal.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ResourceDiagnostics.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveRecoveryAdmissionTest.kt#sixteenGroupsSustainTwoHoursOfPacedMaintenanceWithRecoveryCapacity",
+        "app/src/androidTest/kotlin/io/syn443/android/JournalWriterTest.kt#blockedWriterBoundsQueueAndRetainsActualOwnershipUntilExit",
+        "app/src/androidTest/kotlin/io/syn443/android/ResourceDiagnosticsTest.kt#resourceRequestsAreBoundedRedactedAndDoNotChangeIntent"
+      ],
+      "implementationScope": "An offline checker validates a pinned series of scheduled process samples. It cannot establish physical acceptance. A simulated two-hour maintenance run for sixteen groups checks minute and hourly limits and recovery capacity. Separate tests bound a stalled journal queue and check on-demand resource reports. A continuous 24-hour workload, eight hours of idle or Doze, memory trends and physical restart counts remain unmeasured."
     },
     {
       "id": "AC14",
@@ -3347,14 +3408,30 @@
     {
       "id": "AC21",
       "specRow": " DNS/IPv6 leak и остановка native процесса | Поведение соответствует выбранной fail policy и состоянию Android lockdown |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/route-lifecycle.md#dns-and-ipv6-during-native-owner-loss",
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "tools/check_test_evidence.py",
+        "tools/test_coverage_evidence.py"
+      ],
+      "implementationScope": "A mandatory emulator scenario checks traffic from a separate application UID before, during and after termination of the native engine. With lockdown off, the controller keeps its dual-stack TUN while the fixture delays the next native interface lookup. Synthetic UDP DNS A and AAAA queries and IPv6 TCP requests require matching server observations before and after recovery. The held window requires timeouts and no matching server observations.",
+      "remainingScope": "Hosted and physical acceptance, lockdown on, other failure policies and independent packet observation on a confirmed dual-stack underlay remain open. The test does not establish physical IPv6 connectivity, absence of all direct leaks, platform resolver behavior or protection after the controller itself dies."
     },
     {
       "id": "AC22",
       "specRow": " Отзыв устройства и источника | Control plane доступ закрыт; состояние отзыва реальных proxy/peer показано отдельно |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "core/policy/src/main/kotlin/io/syn443/policy/Policy.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#interruptedRefreshServerDenialCannotRestoreALiveSignedLeaseAfterRestart",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#actualControllerRegistersOnceAcrossRestartAndRevokesBeforeDeletingItsKey",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#revokedAccessClosesBeforeBudgetWaitWithoutStartingCandidateDeadline"
+      ],
+      "implementationScope": "The client blocks Connect after an interrupted refresh returns an access denial, including after restart. Cancelling enrollment verifies server revocation and key deletion, and policy preparation can revoke the current owner before waiting for budget. Source revocation, server enforcement and independent proxy and peer revocation status remain open."
     },
     {
       "id": "AC23",
@@ -3389,14 +3466,35 @@
     {
       "id": "AC26",
       "specRow": " Свой конфиг: скачать, изменить на телефоне, проверить, опубликовать | Сервер получает scoped patch и новую ревизию; телефон подтверждает каноническую активацию; локальный тест не меняет других |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AssignedPolicyRuntime.kt",
+        "tools/run_emulator_tests.sh",
+        "app/src/androidTest/kotlin/io/syn443/android/EnrollmentDriver.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt#actualEncryptedEditorCompletesExplicitSavePreviewPublishWithFourRevisionDomainsSeparate",
+        "tools/run_ac26_canonical_activation_fixture.py#enroll_and_activate",
+        "tools/run_ac26_canonical_activation_fixture.py#run_client",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#assignedActivationPersistsBeforeUseAndCommitsAcrossControllerRestart"
+      ],
+      "implementationScope": "The encrypted Android editor exercises explicit local save, draft save, preview and publication against a test transport. A separate API 35 fixture checks assigned revision 1, committed revision 2, proxy traffic and server acknowledgement. A single phone-originated edit through isolated local trial, scoped publication and canonical activation still needs verification."
     },
     {
       "id": "AC27",
       "specRow": " Параллельная правка web/телефон и обновление подписки | Конфликт выявлен, тройное сравнение корректно, чужие/новые поля не перезаписаны старой копией |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerComparison.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/Ac27ConflictFixture.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/EnrollmentDriver.kt",
+        "tools/run_emulator_tests.sh",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt#verifyHostedConflict",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerComparisonTest.kt#disjointThreeWayMergePreservesCurrentParentsPermissionsAndIndependentRevisionDomains",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerComparisonTest.kt#boundExplicitChoicesResolveSamePathConflictsWithoutExposingAnUnresolvedProposal",
+        "tools/run_ac27_conflict_fixture.py#run_client"
+      ],
+      "implementationScope": "A hosted API 35 fixture checks an editor publication conflict against a newer server revision, a three-way comparison and an explicit local rebase without republishing. Independent tests cover disjoint changes and conflicting choices. Concurrent web edits and a subscription refresh during a real phone edit remain open."
     },
     {
       "id": "AC28",
@@ -3430,7 +3528,17 @@
       "id": "AC31",
       "specRow": " Локальный эксперимент отрезает доступ к панели | Ограниченное восстановление возвращает рабочий разрешённый конфиг; нет ложного статуса опубликовано |",
       "status": "planned",
-      "evidence": []
+      "evidence": [
+        "core/recovery/src/main/kotlin/io/syn443/recovery/LocalTrialRestoreCheck.kt",
+        "core/recovery/src/test/kotlin/io/syn443/recovery/LocalTrialRestoreCheckTest.kt#revokedNativeDispatchCannotAcknowledgeAHealthyBaseline",
+        "core/recovery/src/test/kotlin/io/syn443/recovery/LocalTrialRestoreCheckTest.kt#freshCompleteBaselineCheckSucceedsOnceWithoutAPanelReply",
+        "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/AssignedPolicyRuntime.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt#existingDraftAllowsOnlyLocalSaveOfflineAndReconnectChecksChangedHead",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial"
+      ],
+      "implementationScope": "A fresh restoration batch is bound to one dispatch, network, boot and original deadline. Revoking the native receipt also invalidates a successful late result. Offline editing of an existing draft permits only local saves and detects a changed server head on reconnect. Managed rollback preflight checks the exact active lease and rejects one shorter than the trial. The tests do not authorize a local VPN experiment, cut its management path or demonstrate automatic restoration from that experiment."
     },
     {
       "id": "AC32",
@@ -3454,8 +3562,17 @@
     {
       "id": "AC34",
       "specRow": " Неподдерживаемая URI-схема, чужой origin, истёкшее/повторное приглашение, поддельная роль | Привязка отклонена без выдачи VPN/admin секретов и изменения действующего аккаунта |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/identity/src/main/kotlin/io/syn443/identity/BootstrapTrust.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/InvitationProtocol.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/BootstrapTrustTest.kt#invitationParserRejectsSubstitutionDuplicatesAndInvalidUtf8",
+        "core/identity/src/test/kotlin/io/syn443/identity/BootstrapTrustTest.kt#appLinkUnwrapsOnlyAnExactHttpsCarrierAndRetainsInstallationTrust",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt#expiredManualApprovalRequiresActionInsteadOfPollingForever",
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt#cancelledClaimCannotCompleteOrResurrectItsRetiredKey"
+      ],
+      "implementationScope": "Bootstrap tests reject malformed enrollment links, duplicate codes and untrusted HTTPS origins. The Android controller stops polling after manual approval expires and fences a late claim after cancellation. Reuse of a consumed invitation, forged roles and end-to-end preservation of an existing account and its secrets remain open."
     },
     {
       "id": "AC35",
@@ -3478,14 +3595,35 @@
     {
       "id": "AC38",
       "specRow": " Обновление одного engine-модуля и чистая сборка APK | Изменённый модуль имеет версию/manifest; UI/schema не переписаны; matrix/handovers/NetBird VLESS и 16KiB прошли |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/support/EmbeddedEngineBuilds.kt",
+        "native/engine-lock.json",
+        "native/build_engine.sh",
+        "tools/check_native.py",
+        "tools/check_apk.py",
+        ".github/workflows/ci.yml",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticProjectionTest.kt#knownSnapshotsProjectOnlyFixedPublicFields",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedProxyChainTest.kt#packagedHttpEntryCarriesVlessToBannerTarget",
+        "app/src/androidTest/kotlin/io/syn443/android/PackagedProxyChainTest.kt#packagedXhttpStreamOneCarriesVlessOverTlsHttp2AndRejectsWrongName"
+      ],
+      "implementationScope": "Android reads the packaged sing-box and NetBird revisions. The build checks embedded Go metadata, both primary ABIs and ELF alignment. Packaged tests exercise HTTP entry with VLESS and XHTTP over TLS. An isolated single-module upgrade, stable UI and schema compatibility, full handovers and NetBird through VLESS still need joint acceptance."
     },
     {
       "id": "AC39",
       "specRow": " Несовместимый engine-api или попытка загрузить код provisioning-ссылкой | Несовместимая сборка/политика отклонена, исполняемый модуль с произвольного URL не загружается |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/identity/src/main/kotlin/io/syn443/identity/ReleaseAdmission.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/BootstrapTrust.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AuthProtocol.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/ReleaseAdmissionTest.kt#migrationAbiAndActivePolicyMustAllBeCompatible",
+        "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt#capabilityErrorsUnknownModulesCancellationAndMalformedApprovalDoNotGrantAccess",
+        "core/identity/src/test/kotlin/io/syn443/identity/BootstrapTrustTest.kt#invitationParserRejectsSubstitutionDuplicatesAndInvalidUtf8",
+        "core/identity/src/test/kotlin/io/syn443/identity/BootstrapTrustTest.kt#enrollmentCannotSupplyAnEngineLocationOrExecutableModule",
+        "core/identity/src/test/kotlin/io/syn443/identity/ReleaseAdmissionTest.kt#signedReleaseCannotSilentlySubstituteANewerTunnelApi"
+      ],
+      "implementationScope": "The client checks a signed release against the required tunnel API version and rejects module and executable locations in direct invitations and HTTPS carriers. Separate negative cases exercise unrecognized modules, ABI mismatches and malformed capabilities. Packaged engine replacement and physical upgrade remain separate checks."
     },
     {
       "id": "AC40",
@@ -3523,14 +3661,32 @@
     {
       "id": "AC44",
       "specRow": " Restricted LTE, доступный RU ingress и раздельные RU/NON_RU exit | Выбраны корректные конечные выходы и проверенные полные цепочки; неверная география/неподдержанный переход отвергнуты |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/decision/src/main/kotlin/io/syn443/decision/RouteFrontier.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/CellularModeDetector.kt",
+        "native/bridge/private_path_selection.go",
+        "native/bridge/route_exit_country.go",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteFrontierTest.kt#boundedCursorCoversSparseGraphWithoutDuplicateOrWrongExitPaths",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteFrontierTest.kt#allHopsAndEdgesSatisfyModeAndFullPathCapabilityRequirements",
+        "app/src/androidTest/kotlin/io/syn443/android/CellularModeEvidenceTest.kt#restrictedEvidenceNeedsIndependentFailuresAndAControl",
+        "native/bridge/private_selection_exit_test.go#TestPrivateSelectionHardExitMismatchWithdrawsOnlyItsGroup"
+      ],
+      "implementationScope": "A restricted-cellular graph distinguishes a Russian entry and exit from two-hop and three-hop non-Russian paths and excludes unsupported edges. Separate tests cover cellular evidence and withdrawal of a group after a verified country mismatch. Live restricted LTE with simultaneous confirmed RU and NON_RU exits remains open."
     },
     {
       "id": "AC45",
       "specRow": " Профиль отказал на LTE, затем работает на Wi-Fi; credentials/spec changed | Негативный cache контекстен, корректно инвалидируется/перепроверяется; постоянного глобального исключения нет |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/decision/src/main/kotlin/io/syn443/decision/RouteHealthMemory.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#pathFailuresQuarantineThenDemandFreshEvidence",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#authorizationFailureWaitsForContextAndRejectsLateCompletion",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#otherPhysicalTransportStartsIndependentAdaptiveSearchAndRetiresWifiProof",
+        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#downgradeScopeModeAndBootCannotBorrowStableExecutionOrReviveOwner"
+      ],
+      "implementationScope": "Route memory tests exercise timed quarantine, one controlled retry, fresh proof and reset of a configuration failure after a revision change. Transport and owner changes invalidate old measurements. A failed cellular profile succeeding on Wi-Fi and a real credential rotation on the same device remain open."
     },
     {
       "id": "AC46",
@@ -3548,8 +3704,17 @@
     {
       "id": "AC47",
       "specRow": " Сбой общего entry, DNS или единственного check endpoint | Причина локализована; независимые exit/профили не дисквалифицированы без evidence |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedFailoverPlan.kt",
+        "core/decision/src/main/kotlin/io/syn443/decision/RouteHealthMemory.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#rootRefusalDefersSharedIngressWithoutPenalizingItsExitsOrCurrentFlows",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#sharedRootFailureRecoversAnotherSelectedGroupDespiteForcedCurrentPreference",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt#sharedHttpTargetFailureNeverQuarantinesPathsWithoutAVerifiedComparator",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#commonFailuresAndAnotherTrafficClassCannotPoisonPath"
+      ],
+      "implementationScope": "Shared ingress refusal defers dependent paths without penalizing independent exits. A shared HTTP target failure needs a verified comparator before switching. Common failures and cancellations cannot poison unrelated traffic classes. End-to-end attribution of shared DNS failures across simultaneously active classes remains open."
     },
     {
       "id": "AC48",
@@ -3563,8 +3728,15 @@
     {
       "id": "AC49",
       "specRow": " Равностабильные пути при idle, metered и низком заряде | Более дешёвый план выбран до оптимизации скорости; точность повышается только в обоснованном бюджете |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/decision/src/main/kotlin/io/syn443/decision/Decision.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/DecisionTest.kt#candidateLimitsAndWorstEnergy",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#healthyMeteredModesConfirmCurrentWithoutExploration"
+      ],
+      "implementationScope": "For otherwise equal candidates, the decision tests prefer lower handshake and backup costs over lower latency. Android rejects a faster extra hop for a healthy shared exit and limits exploration on metered cellular modes. Idle, low battery and physical energy consumption across these choices remain unverified."
     },
     {
       "id": "AC50",
@@ -3575,14 +3747,33 @@
     {
       "id": "AC51",
       "specRow": " Поддельный/несовместимый DSL bundle, бесконечная ветка, запрещённое действие | Policy отклонена до активации, hard invariants сохранены; исполняемый код не загружается |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/policy/src/main/kotlin/io/syn443/policy/Policy.kt",
+        "core/policy/src/main/kotlin/io/syn443/policy/VerifiedFailoverProgram.kt",
+        "core/policy/src/main/kotlin/io/syn443/policy/RouteCheckProfile.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#decisionRevisionMustMatchKeyBoundFailoverCapability",
+        "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#sevenNodeDepthFourProgramAndExactIntegerEndpointsStayBounded",
+        "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#duplicateDefinitionsReferencesAndUnknownOrUnusedLeavesCannotInflateQuorum"
+      ],
+      "implementationScope": "Tests reject altered or wrongly bound signed decision bundles, unsupported algorithm revisions and incompatible capabilities. Separate check-profile tests bound expression depth and reject duplicate or unknown references. Arbitrary looping programs, all prohibited actions and executable provisioning attempts remain outside these tests."
     },
     {
       "id": "AC52",
       "specRow": " Деградация после algorithm rollout, control plane недоступен | Gates останавливают rollout при доступном сервере; локальный watchdog возвращает разрешённую стабильную совместимую пару |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/policy/src/main/kotlin/io/syn443/policy/Policy.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedPolicyStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#decisionRevisionMustMatchKeyBoundFailoverCapability",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#commitAndSingleRollbackNeverPromoteFailure",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
+        "tools/run_policy_activation.py#main"
+      ],
+      "implementationScope": "Decision tests distinguish a rejected program from a changed revision. Assignment tests restore the previous configuration after a failed replacement. Emulator cases controllerDeathDuringApplyRollsBackOffline and baselineOutageCanCommitDegraded cover offline rollback and retention of the last good pair separately. Algorithm-induced failure during a rollout and server rollout suspension remain open."
     },
     {
       "id": "AC53",
@@ -3598,8 +3789,18 @@
     {
       "id": "AC54",
       "specRow": " Сценарная матрица ошибок и комбинации fault injection | Все классы имеют bounded action/diagnostic; unknown/cancel/stale/resource exhaustion не вызывают зависание или бесконечный restart |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/recovery/src/main/kotlin/io/syn443/recovery/Recovery.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/BoundedHttp.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#nativeCrashRecoversButNewerStopWins",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#fullyFrozenNativeProcessIsKilledOutsideItsControlLoop",
+        "core/recovery/src/test/kotlin/io/syn443/recovery/RecoveryTest.kt#rollbackOverflowAndStopAdmissionAreBounded",
+        "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpCancellationRaceTest.kt#cancelledButUnretiredSocketWorkersRetainBothPermitsAndQueuedCapacity",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#commonFailuresAndAnotherTrafficClassCannotPoisonPath"
+      ],
+      "implementationScope": "Android exercises native crash recovery, a frozen engine and a newer Stop command. Separate tests bound heavy restart admission, retain permits for cancelled socket workers until exit and exclude unknown or cancelled observations from route penalties. Combined failures and a diagnostic response for every failure class still need coverage."
     },
     {
       "id": "AC55",
@@ -3615,8 +3816,16 @@
     {
       "id": "AC56",
       "specRow": " Смена networkEpoch при параллельных пробах RU/NON_RU и overlay | Старые результаты не переключают новый путь, потоки закреплены по правилам, исправные классы сохраняются |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/decision/src/main/kotlin/io/syn443/decision/Coordinator.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
+        "native/bridge/route_checks.go",
+        "core/decision/src/test/kotlin/io/syn443/decision/CoordinatorTest.kt#allContextFieldsParticipate",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#contextEpochAndNewEngineFenceRejectStaleReports",
+        "native/bridge/route_selection_wire_test.go#TestVerifiedSelectorSwitchKeepsExistingTrafficAndRejectsStaleProof"
+      ],
+      "implementationScope": "Network and engine changes invalidate old completions. The native selector test rejects stale evidence, keeps established TCP traffic on its old path and sends new traffic through a verified replacement. Simultaneous RU, NON_RU and overlay probes across one network change remain open."
     },
     {
       "id": "AC57",
@@ -3706,14 +3915,33 @@
     {
       "id": "AC68",
       "specRow": " Одновременные secret rotation/apply/mode switch/probes и native hang | Activation context/CAS соблюдены, late jobs не меняют active; UI/supervisor живы, один identity owner, bounded restart |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/decision/src/main/kotlin/io/syn443/decision/Coordinator.kt",
+        "core/host-lifecycle/src/main/kotlin/io/syn443/host/NativeDispatchOwner.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/CoordinatorTest.kt#stopWinsConcurrentCompletions",
+        "core/decision/src/test/kotlin/io/syn443/decision/CoordinatorTest.kt#allContextFieldsParticipate",
+        "core/host-lifecycle/src/test/kotlin/io/syn443/host/NativeDispatchOwnerTest.kt#concurrentReservationsAndTerminalProofsHaveSingleWinner",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerLogoutFencesALateCredentialAndKeepsNoRuntimeMaterial",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#fullyFrozenNativeProcessIsKilledOutsideItsControlLoop"
+      ],
+      "implementationScope": "Concurrent completion tests enforce Stop and every activation context field. Competing native dispatches have a single owner. Separate Android tests fence late managed credentials after logout and recover a frozen native process. Simultaneous secret rotation, apply, mode switch, probes and a native hang remain unverified."
     },
     {
       "id": "AC69",
       "specRow": " Evil twin home Wi-Fi и plain credentials в недоверенном первом hop | SSID/BSSID не повышают доверие; прямые/нешифрованные запрещённые пути не активируются; crypto home proof проверен |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/HomeWiFiHandshake.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/HomeWiFiMonitor.kt",
+        "core/policy/src/main/kotlin/io/syn443/policy/HomeWiFiProof.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt#actualTLSRequiresBoundSocketTrustedHostnameAndMatchingLeafPin",
+        "app/src/androidTest/kotlin/io/syn443/android/HomeWiFiProofTest.kt#staleHomeProofCannotCrossLinkAuthorityTimeOrRetryBudget",
+        "core/policy/src/test/kotlin/io/syn443/policy/AdaptivePolicyTest.kt#signedHomeProofRequiresExactCapabilityPrivateAddressAndCanonicalLeafPin"
+      ],
+      "implementationScope": "The home proof uses a bound TLS socket with a trusted hostname and matching leaf key pin. Tests reject wrong names, wrong pins, unbound sockets and stale link observations. A real cloned SSID or BSSID and rejection of plaintext credentials on every untrusted first hop still need verification."
     },
     {
       "id": "AC70",
@@ -3724,8 +3952,18 @@
     {
       "id": "AC71",
       "specRow": " Повтор старого config/policy, reboot/clock rollback, expiry dependencies | Lease не продлевается, revocation floor сохранён, отозванные секреты не возвращаются; bounded management recovery без общего direct |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/policy/src/main/kotlin/io/syn443/policy/Policy.kt",
+        "core/policy/src/main/kotlin/io/syn443/policy/PolicyLeaseSemantics.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#replayAndFloorsSurviveSerialization",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#trustedTimeCannotRewindOrSurviveBootWithoutFreshTime",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#interruptedRefreshServerDenialCannotRestoreALiveSignedLeaseAfterRestart",
+        "tools/run_policy_activation.py#main"
+      ],
+      "implementationScope": "The policy journal rejects replay and lower security or revocation floors. Trusted time rejects a rewind or a new boot without fresh time. Interrupted refresh and access denial cannot revive an expired assignment, and the emulator case expiredLeaseBlocksWithoutDirectFallback checks that the engine stops at expiry while delivery is unavailable. Full dependency expiry, rotated secrets and bounded management recovery together remain open."
     },
     {
       "id": "AC72",
@@ -3755,19 +3993,45 @@
       "id": "AC76",
       "specRow": " Глубокая диагностика/peer job/поиск/telemetry одновременно с handover | Единый admission не превышает общие budgets, recovery не голодает, UI cancel подтверждён<=2секунд |",
       "status": "planned",
-      "evidence": []
+      "evidence": [
+        "core/identity/src/test/kotlin/io/syn443/identity/ControlPlaneAdmissionTest.kt#cancelledOverlayFreesTheQueueForPolicyWhileTelemetryAndDiagnosticDnsRetire",
+        "core/decision/src/main/kotlin/io/syn443/decision/AdaptiveProbeBudget.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
+        "app/src/main/kotlin/io/syn443/android/support/DiagnosticBundleControls.kt",
+        "native/engine-netbird/diagnostics.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveAdmissionCoordinatorTest.kt#manualCancellationRevokesOnlyItsDelayedAdmissionWithoutRefundingIt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveRecoveryAdmissionTest.kt#sixteenGroupsSustainTwoHoursOfPacedMaintenanceWithRecoveryCapacity",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticBundleUiTest.kt#routeCancellationRemainsResponsiveWhilePollingAndRejectsLateReadyReply",
+        "native/engine-netbird/diagnostic_cache_test.go#TestDiagnosticCancellationBeforeRosterReturnsCannotStartLateProbes"
+      ],
+      "implementationScope": "The control HTTP queue admits a policy DNS request after cancellation of a queued overlay fetch with both DNS workers retiring. Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Shared admission across diagnostics, peer jobs, search, telemetry and handover, including the two-second UI acknowledgement target, remains unverified."
     },
     {
       "id": "AC77",
       "specRow": " NAS был offline до нового конфига, новая версия исправила NON_RU | Degraded activation по intent gate без apply/rollback loop; доказанная новая regression обязательного пути вызывает один rollback |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/policy/src/main/kotlin/io/syn443/policy/Policy.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedPolicyStore.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#baselineOutageCanDegradeButNeverHideRegression",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#commitAndSingleRollbackNeverPromoteFailure",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
+        "tools/run_policy_activation.py#main"
+      ],
+      "implementationScope": "The policy evaluator distinguishes a pre-existing outage from a new required-path regression. Emulator cases baselineOutageCanCommitDegraded and requiredRegressionRollsBack keep the previous good pair after degraded activation and restore the previous revision after a regression. A combined offline NAS and improved NON_RU path with intent-specific gates and repeated observations remains open."
     },
     {
       "id": "AC78",
       "specRow": " Общий CDN IP, IP literal, app encryptedDNS и конфликт rules | UNKNOWN/priority/destination classification воспроизводимы, нет молчаливого RU/direct или утечки внутренних назначений |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "native/bridge/engine.go",
+        "native/build_engine.sh",
+        "native/bridge/split_dns_wire_test.go#TestSplitDNSInternalApplicationAndNoPublicFallback",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt#unavailableOptionalOverlayDoesNotBlockVpnOrLeakPrivateRoute"
+      ],
+      "implementationScope": "Native split DNS tests exercise an internal application request and prevent public resolver fallback on NXDOMAIN, SERVFAIL and silence. A separate Android scenario keeps an unavailable optional overlay from exposing IPv4 and IPv6 overlay targets. Shared CDN addresses, literals, app-encrypted DNS and conflicting classification rules still need coverage."
     },
     {
       "id": "AC79",
@@ -3778,8 +4042,17 @@
     {
       "id": "AC80",
       "specRow": " Перегрузка общей telemetry DB/очереди и выпуск групповой правки с admin/home зависимостями | Provisioning SLO соблюдён за счёт quotas/backpressure, typed errors/ack корректны; private recipients/step-up и scope не обходятся |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/TelemetryCapture.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AuthProtocol.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerControl.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt#telemetryRetryAdviceAcceptsOnlyOneBoundedDeltaOnPressureResponses",
+        "app/src/androidTest/kotlin/io/syn443/android/TechnicalTelemetryDiskTest.kt#serverQuotaSurvivesRecreationAndCannotDelayAnotherConsentSession",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerControlTest.kt#promotionRejectsWrongSourceScopeChangedCohortAndUnboundDestinationPayload",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerProtocolTest.kt#layerErrorCodesKeepConflictValidationQuotaAndFreshAuthenticationDistinctWithoutNonceRetry"
+      ],
+      "implementationScope": "Android bounds telemetry retry advice and persists backpressure for the affected consent session. Separate tests reject substituted promotion recipients and distinguish quota, conflict, denial and fresh authentication errors. Provisioning latency under shared database overload and grouped publication with private admin or home dependencies remain open."
     },
     {
       "id": "AC81",

@@ -380,3 +380,51 @@ over the planned denominator. An unobserved rank has a null value. One run with
 two samples measures this proxy restoration fixture only. Physical handovers,
 cold route search, external service outages and battery tests need their own
 declared campaigns.
+
+## DNS and IPv6 during native owner loss
+
+The AC21 emulator fixture requires an established VPN, validated Wi-Fi and
+Android lockdown off. A shell request to the test APK starts ordinary sockets
+from an application UID distinct from the VPN owner. It verifies the VPN
+address, both default routes and the configured DNS server. The client sends
+UDP A and AAAA questions to the VPN DNS address and requests HTTP over IPv6.
+The controlled DNS server and CONNECT proxy must each see the current
+challenge. Each phase uses a new challenge and the DNS answers have zero TTL.
+
+The debug owner termination command stops the application-owned native
+process. The existing missing-interface fixture delays its replacement while
+the controller keeps the same TUN and user intent. The test requires the
+absence of the native process, known inactive engine state and a working
+Wi-Fi observation on both sides of the sample. Both DNS receives and the
+IPv6 TCP connect must time out. An invalid reply, a missing route or an
+unexpected socket error fails the case. Releasing the fixture must restore
+both application responses with a replacement process.
+
+The test records no packets. It measures delivery to the two controlled
+destinations during a bounded interval. It does not establish a working
+physical IPv6 path or rule out packets reaching other destinations. A direct
+underlay observation with positive controls, the platform system resolver,
+lockdown on, loss of the controller itself and physical devices require
+separate checks. The existing lockdown and Stop test concerns user intent.
+
+## Closed TLS handshakes during live health checks
+
+Only the running tunnel's mandatory internet checks can retry an interrupted
+TLS handshake. The probe closes the failed raw socket, keeps its original
+DNS result and opens one fresh connection. It uses the next address if one
+is available. The two handshakes share the existing worker, deadline, host
+identity, trust configuration and maximum of four socket attempts.
+
+A retry requires an EOF or socket closure from the handshake, either directly
+or through a bounded chain of known TLS exceptions. Trust, hostname and pin
+errors, ambiguous cause chains, timeouts, TLS setup failures and errors during
+HTTP exchange end the attempt. There is no replay of sent HTTP bytes. A retry
+needs a complete, valid HTTPS response to pass. Failed checks still enter
+recovery. The separate early handover confirmation remains rate limited.
+
+A current, owner-matched internet check that used this path exposes
+`handshakeRetried: true` for at most 30 seconds. The flag stays out of passive
+exports and ordinary policy checks. The probe does not intercept or replay
+application traffic. Independently measure traffic through the tunnel and
+record both the first successful HTTPS response and the time to confirm its
+active policy, including any renewal.

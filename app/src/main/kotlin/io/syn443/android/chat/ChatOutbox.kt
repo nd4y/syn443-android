@@ -81,12 +81,22 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
     }
     fun saveDraft(id:String,body:JSONObject) {
         val message = body.opt("text") as? String
-        require(wireId.matches(id) && message != null && ChatLimits.text(message))
+        require(wireId.matches(id) && message != null && ChatLimits.text(message) && !body.has(LOCAL))
         val encoded = body.toString().toByteArray(Charsets.UTF_8)
         require(encoded.size <= 32768)
-        val count=db.rawQuery("SELECT count(*) FROM drafts",null).use {it.moveToFirst();it.getInt(0)}
-        require(count<8 || draft(id)!=null)
-        db.insertWithOnConflict("drafts",null,ContentValues().apply {put("id",id);put("generation",generation);put("body",crypt("draft/$id",encoded))},SQLiteDatabase.CONFLICT_REPLACE).also {check(it!=-1L)}
+        db.transaction {
+            val saved = draft(id)
+            if (saved != null) {
+                require(!saved.has(LOCAL))
+                replace(id, body)
+            } else {
+                val count = db.rawQuery("SELECT count(*) FROM drafts", null).use { it.moveToFirst(); it.getInt(0) }
+                require(count < 8)
+                db.insertOrThrow("drafts", null, ContentValues().apply {
+                    put("id", id); put("generation", generation); put("body", crypt("draft/$id", encoded))
+                })
+            }
+        }
     }
     internal fun queueIncident(incident: SupportIncident) = db.transaction {
         val saved = draft(incident.clientId)
@@ -115,9 +125,133 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
     fun drafts():List<Pair<String,JSONObject>> = db.rawQuery("SELECT id,body FROM drafts WHERE generation=? ORDER BY rowid",arrayOf(generation.toString())).use {c->
         buildList {while(c.moveToNext()) {val id=c.getString(0);add(id to JSONObject(crypt("draft/$id",c.getBlob(1),true).toString(Charsets.UTF_8)))}}
     }
+    private fun replace(id: String, body: JSONObject) {
+        val bytes = body.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 32_768 + 512) // bounded private state for at most four IDs
+        val values = ContentValues().apply { put("body", crypt("draft/$id", bytes)) }
+        check(db.update("drafts", values, "id=? AND generation=?", arrayOf(id, generation.toString())) == 1)
+    }
+
+    private fun selected(key: DraftSelection): JSONObject {
+        if (key.generation != generation) throw ChatFailure("ACCOUNT_CHANGED")
+        return draft(key.id)?.takeIf(key::matches) ?: throw ChatFailure("CONFLICT")
+    }
+
+    internal fun acquire(key: DraftSelection, manual: Boolean): ChatAttempt = db.transaction {
+        val body = selected(key)
+        val previous = delivery(body)
+        if (previous.manual && !manual) throw ChatFailure("CONFLICT")
+        require(body.getJSONArray("files").length() in 0..4)
+        val nonce = ChatLimits.id()
+        val local = body.optJSONObject(LOCAL) ?: JSONObject().put("uploads", org.json.JSONArray())
+        local.put("nonce", nonce).put("state", if (previous.dispatched) Delivery.DISPATCHED.name else Delivery.QUEUED.name)
+        body.put(LOCAL, local)
+        replace(key.id, body)
+        ChatAttempt(key, nonce, body)
+    }
+
+    private fun owned(attempt: ChatAttempt): JSONObject {
+        val key = attempt.key
+        if (key.generation != generation) throw ChatFailure("ACCOUNT_CHANGED")
+        return draft(key.id)?.takeIf {
+            it.opt("conversation") == key.conversation && it.optJSONObject(LOCAL)?.opt("nonce") == attempt.nonce
+        } ?: throw ChatFailure("CONFLICT")
+    }
+
+    internal fun recordUpload(attempt: ChatAttempt, index: Int, remote: String) = db.transaction {
+        val body = owned(attempt)
+        require(delivery(body) == Delivery.QUEUED && wireId.matches(remote))
+        val uploads = body.getJSONObject(LOCAL).getJSONArray("uploads")
+        require(index in 0 until body.getJSONArray("files").length() && index <= uploads.length())
+        require(uploads.optString(index).isEmpty() && (0 until uploads.length()).none { uploads.opt(it) == remote })
+        uploads.put(index, remote)
+        replace(attempt.key.id, body)
+    }
+
+    internal fun pause(attempt: ChatAttempt) = db.transaction {
+        val body = owned(attempt)
+        require(delivery(body) == Delivery.QUEUED && body.getJSONArray("files").length() > 0)
+        body.getJSONObject(LOCAL).put("state", Delivery.PAUSED.name)
+        replace(attempt.key.id, body)
+    }
+
+    internal fun requireReview(attempt: ChatAttempt, failedUpload: Int?) = db.transaction {
+        val body = owned(attempt)
+        val phase = delivery(body)
+        require(!phase.manual)
+        val local = body.getJSONObject(LOCAL)
+        local.put("state", if (phase.dispatched) Delivery.CHECK_RECEIPT.name else Delivery.RETRY.name)
+        if (!phase.dispatched && failedUpload != null) {
+            val uploads = local.getJSONArray("uploads")
+            if (failedUpload in 0 until uploads.length()) uploads.put(failedUpload, "")
+        }
+        replace(attempt.key.id, body)
+    }
+
+    // The authenticated send endpoint has explicitly rejected this exact set
+    // before publication. A manual retry calls begin with the same per-file
+    // client IDs, so the server can return surviving parts or new reservations.
+    internal fun retryUnpublished(attempt: ChatAttempt, rejected: List<String>) = db.transaction {
+        val body = owned(attempt)
+        require(delivery(body) == Delivery.DISPATCHED && rejected.isNotEmpty())
+        val local = body.getJSONObject(LOCAL)
+        val uploads = local.getJSONArray("uploads")
+        require(rejected == List(uploads.length()) { uploads.getString(it) })
+        require(rejected.size == body.getJSONArray("files").length())
+        local.put("state", Delivery.RETRY.name).put("uploads", org.json.JSONArray())
+        replace(attempt.key.id, body)
+    }
+
+    // Persist the send boundary before requesting delivery, including empty-text attachments.
+    internal fun seal(attempt: ChatAttempt): List<String> = db.transaction {
+        val body = owned(attempt)
+        require(!delivery(body).manual)
+        val local = body.getJSONObject(LOCAL)
+        val uploads = local.getJSONArray("uploads")
+        val ids = List(uploads.length()) { uploads.getString(it) }
+        require(ids.size == body.getJSONArray("files").length() && ids.all(wireId::matches) && ids.distinct().size == ids.size)
+        if (!delivery(body).dispatched) {
+            local.put("state", Delivery.DISPATCHED.name)
+            replace(attempt.key.id, body)
+        }
+        ids
+    }
+
+    internal fun confirm(attempt: ChatAttempt, uploaded: List<String>, receipt: JSONObject) = db.transaction {
+        val body = owned(attempt)
+        require(delivery(body) == Delivery.DISPATCHED)
+        val ids = body.getJSONObject(LOCAL).getJSONArray("uploads")
+        require(uploaded == List(ids.length()) { ids.getString(it) })
+        verifyAndDelete(attempt.key.id, uploaded, receipt, body)
+    }
+
+    internal fun discard(key: DraftSelection) = db.transaction {
+        deleteSaved(key.id, selected(key))
+    }
+
+    private fun deleteSaved(id: String, body: JSONObject) {
+        val files = body.getJSONArray("files")
+        val ids = List(files.length()) { files.getJSONObject(it).getString("localId") }
+        require(ids.distinct().size == ids.size)
+        check(db.delete("drafts", "id=? AND generation=?", arrayOf(id, generation.toString())) == 1)
+        val retained = if (ids.isEmpty()) emptySet() else drafts().flatMap { (_, other) ->
+            val references = other.getJSONArray("files")
+            List(references.length()) { references.getJSONObject(it).getString("localId") }
+        }.toSet()
+        for (file in ids) {
+            if (file in retained) continue
+            check(db.delete("files", "id=? AND generation=?", arrayOf(file, generation.toString())) == 1)
+        }
+    }
+
     /** The server returns attachments ordered by its IDs, independently of the draft order. */
     fun acknowledgeSent(id:String, uploaded:List<String>, receipt:JSONObject) = db.transaction {
         val saved=draft(id) ?: throw ChatFailure("INVALID_REPLY")
+        require(!saved.has(LOCAL))
+        verifyAndDelete(id, uploaded, receipt, saved)
+    }
+
+    private fun verifyAndDelete(id: String, uploaded: List<String>, receipt: JSONObject, saved: JSONObject) {
         val local=saved.getJSONArray("files")
         val remote=receipt.optJSONArray("attachments") ?: throw ChatFailure("INVALID_REPLY")
         val messageId=receipt.opt("id") as? String
@@ -135,10 +269,13 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
                 listOf("sha256","name","mime","kind").any { field -> file.opt(field)!=expected.getString(field) })
                 throw ChatFailure("INVALID_REPLY")
         }
-        removeDraft(id)
-        for(i in 0 until local.length()) removeFile(local.getJSONObject(i).getString("localId"))
+        deleteSaved(id, saved)
     }
-    fun removeDraft(id:String) {db.delete("drafts","id=? AND generation=?",arrayOf(id,generation.toString()))}
+    internal fun removeDraft(id: String) = db.transaction {
+        val saved = requireNotNull(draft(id))
+        require(!saved.has(LOCAL) && saved.getJSONArray("files").length() == 0)
+        deleteSaved(id, saved)
+    }
     fun importFile(file:File,name:String,mime:String,kind:String,checkActive:()->Unit={}):JSONObject {
         checkActive()
         require(file.length() in 1..ChatLimits.file.toLong())

@@ -22,11 +22,9 @@ it adds no outcome and is rejected after start/completion or when test-bound.
 Wrong packages, unknown intermediate groups, missing/duplicate/late outcomes,
 invalid JSON and source drift fail closed.
 
-The gate uses the same JSON files immediately after the existing53-path-root
-gate. It adds no build/test command, job, timeout, tag, dependency or pin. The
-documents job's existing `test_*.py` discovery includes eight validator cases;
-there is no duplicate focused unit invocation. Existing native diagnostics,
-coverage, secret/privacy scanning and artifact guards remain unchanged.
+The bridge gate uses the same JSON files immediately after the path candidate
+checks. The documents job discovers eight bridge validator cases and three
+cases for the [nested gRPC close check](#nested-grpc-close) in `test_*.py`.
 
 The wire fixtures use owned loopback endpoints and synthetic test identities.
 Positive cases require actual payload delivery; the h2 case also uses the
@@ -45,3 +43,49 @@ test helper's hard bound independently of XHTTP's no-op connection deadlines.
 Its signature alone proves no behavior: the actual Go case must pass in both
 existing streams. This fixture-only correction does not change the production
 route probe implementation or its existing close-on-cancellation behavior.
+
+## Nested gRPC close
+
+The pinned sing-box patch wraps an outer HTTP/2 stream error in `net.OpError`.
+This tells the nested gRPC reader that its underlying XHTTP connection failed.
+The fixture waits for the outer failure and gives `grpc.ClientConn.Close` one
+second to return successfully.
+
+The native race job already exercises the patched XHTTP package. Its
+`native-patched-race-tests.jsonl` stream must show the package start, a single
+ordered run and pass of `TestNestedGRPCOuterFailureDoesNotBlockClose` in
+`github.com/sagernet/sing-box/transport/v2rayxhttp` and the package pass.
+The `--nested-grpc` check rejects missing, foreign, skipped, failed or repeated
+outcomes. Test output alone supplies no result.
+
+This fixture covers a specific reader failure. Android separately asks the
+engine to stop and polls ownership every 250 ms. After three seconds of
+uptime in retirement the controller attempts to terminate its verified owner.
+A replacement still waits for evidence of release. The deadline governs
+escalation. It does not bound the entire restart.
+
+### Slow engine retirement
+
+When a stop request remains active for one second, the engine starts one
+independent sampling thread. Go collects up to 256 stack records of program
+counters. It classifies only frames on a single cancellation or close stack.
+An unrelated gRPC reader cannot supply this evidence. The binding returns one
+of eight numeric codes. No raw traces, PC values, symbols or arguments cross
+the binding. Sampling never extends the controller deadline.
+
+The controller accepts one matching session callback before the three-second
+deadline. It measures uptime from retirement request to confirmed release,
+capped at 60 seconds. This includes controller scheduling and ownership checks.
+A frozen host, missing or ambiguous frame and late response all give unknown
+attribution. A frame identifies the phase observed, not the cause of the delay.
+
+The latest slow release is available only in unlocked, same-UID details for
+ten minutes. The controller holds a single record in memory and schedules
+removal independently of the service. Reads also check elapsed time across
+sleep. Shell status, logs, support bundles and telemetry receive no sample.
+
+The ordinary and race jobs require a real blocked cancellation and frame
+classification. Android checks include a frozen process stopped from the
+notification, freshness, malformed samples and visibility. A reader stalled
+inside the packaged third-party library still needs a separate Android
+reproduction. Physical handover and complete restart timings remain open.

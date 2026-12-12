@@ -58,7 +58,7 @@ import org.json.JSONObject
     }
     val phase=status.optString("phase");val generation=status.optLong("generation",-1)
     val revision=status.optLong("intentRevision",-1)
-    val cachedPermit=phase=="POLICY_CACHED" && status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true
+    val cachedPermit=pollUsablePolicy(phase,status.optString("reason"),status.optJSONObject("assignedPolicy"))
     LaunchedEffect(visible,vpnStopped,generation,cachedPermit) {
         if(visible && vpnStopped && cachedPermit)while(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             command("auth-policy-poll",generation.toString())
@@ -107,7 +107,7 @@ import org.json.JSONObject
             "PROVISIONING"->"Устройство зарегистрировано. Ожидается конфигурация от сервера."
             "POLICY_CACHED"->if(status.optJSONObject("assignedPolicy")?.let {it.optBoolean("candidateValidated") || it.optBoolean("runtimeAuthorized")}==true)
                 "Конфигурация получена и проверена." else "Ожидаем действующую конфигурацию."
-            "REFRESHING"->"Обновление защищённой сессии"
+            "REFRESHING"->if(cachedPermit) "Сохранённая политика VPN ещё действует." else "Обновление защищённой сессии"
             "NEEDS_REAUTH"->when {
                 status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true ->
                     "Можно включить VPN по действующей офлайн-политике. Для обновления войдите снова через Keycloak."
@@ -122,6 +122,8 @@ import org.json.JSONObject
             "PENDING"->"Сервер ещё готовит конфигурацию."
             "TRANSPORT"->if(phase=="INVITING")
                 "Сервер привязки недоступен. Подключитесь к сети с доступом к SYN443 и нажмите «Повторить». Приглашение сохранено."
+                else if(phase=="REFRESHING" && cachedPermit)
+                    "Связь с сервером управления прервалась. Повторим запрос автоматически."
                 else "Сервер управления недоступен. Проверьте сеть и повторите попытку."
             "ACCESS_DENIED"->"Доступ ограничен. Обратитесь к администратору."
             "SESSION_EXPIRED"->"Сессия истекла. Действующая офлайн-политика сохраняется до своего срока. Для обновления нужен вход."
