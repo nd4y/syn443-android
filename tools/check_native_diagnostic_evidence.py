@@ -4,6 +4,11 @@ from pathlib import Path
 import sys
 
 REQUIRED = {
+    'TestQueuedDiagnosticRejectsChangedNetworkBeforeRoster',
+    'TestQueuedDiagnosticCannotBorrowReplacementOwner',
+    'TestQueuedDiagnosticRejectsExpiredLeaseBeforeRoster',
+    'TestQueuedDiagnosticRechecksLeaseAfterRoster',
+    'TestQueuedDiagnosticAdmissionCannotBlockHost',
     'TestLocalDiagnosticCacheProgressDoesNotWaitForBlockedSdkRoster',
     'TestDiagnosticCacheCannotBorrowTheGlobalReplacementOutbound',
     'TestDiagnosticCacheCannotPublishAfterStopWhileLocalReadIsPending',

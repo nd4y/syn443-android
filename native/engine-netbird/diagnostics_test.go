@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,4 +202,123 @@ func TestDiagnosticsAreAsynchronousBoundedAndCancellable(t *testing.T) {
 			t.Fatal(result)
 		}
 	}
+}
+
+// Reserve exactly as RequestDiagnostics does, then control the worker boundary
+// without a timer or mutable scheduling hook in the production coordinator.
+func queuedDiagnostic(t *testing.T) func() {
+	t.Helper()
+	start := reserveDiagnosticStart()
+	if start == nil || !diagnosticAdmission.Load() || RequestDiagnostics() {
+		t.Fatal("expected exactly one reserved roster worker")
+	}
+	return start
+}
+
+func requireUntouchedDiagnostic(t *testing.T, o *Outbound, p *reportTestPeer) {
+	t.Helper()
+	o.diagMu.Lock()
+	defer o.diagMu.Unlock()
+	if diagnosticAdmission.Load() || o.diagBusy || !o.job.Started.IsZero() || p.snapshotCalls.Load() != 0 || p.probeCalls.Load() != 0 {
+		t.Fatal("stale request reserved work, changed a job or contacted the SDK")
+	}
+}
+
+func requireNewDiagnostic(t *testing.T, o *Outbound, p *reportTestPeer, snapshots int32) {
+	t.Helper()
+	if !RequestDiagnostics() {
+		t.Fatal("new request was not admitted")
+	}
+	reportWait(t, func() bool {
+		o.diagMu.Lock()
+		defer o.diagMu.Unlock()
+		return !diagnosticAdmission.Load() && !o.diagBusy
+	})
+	report := reportRead(t, o)
+	if report.Stale || report.State != "completed" || report.Coverage.Checked != 1 || p.snapshotCalls.Load() != snapshots || p.probeCalls.Load() != 1 {
+		t.Fatal("current owner did not complete exactly one fresh check")
+	}
+}
+
+func TestQueuedDiagnosticRejectsChangedNetworkBeforeRoster(t *testing.T) {
+	p := &reportTestPeer{snapshot: reportRoster(1)}
+	o := reportOwner(t, p)
+	start := queuedDiagnostic(t)
+	o.InterfaceUpdated()
+	start()
+	requireUntouchedDiagnostic(t, o, p)
+	requireNewDiagnostic(t, o, p, 1)
+}
+
+func TestQueuedDiagnosticCannotBorrowReplacementOwner(t *testing.T) {
+	first := &reportTestPeer{snapshot: reportRoster(1)}
+	old := reportOwner(t, first)
+	start := queuedDiagnostic(t)
+	second := &reportTestPeer{snapshot: reportRoster(1)}
+	replacement := reportOwner(t, second)
+	start()
+	requireUntouchedDiagnostic(t, old, first)
+	requireUntouchedDiagnostic(t, replacement, second)
+	requireNewDiagnostic(t, replacement, second, 1)
+}
+
+func TestQueuedDiagnosticRejectsExpiredLeaseBeforeRoster(t *testing.T) {
+	var granted atomic.Bool
+	granted.Store(true)
+	previous := DiagnosticsAllowed
+	DiagnosticsAllowed = granted.Load
+	t.Cleanup(func() { DiagnosticsAllowed = previous })
+	p := &reportTestPeer{snapshot: reportRoster(1)}
+	o := reportOwner(t, p)
+	start := queuedDiagnostic(t)
+	granted.Store(false)
+	start()
+	requireUntouchedDiagnostic(t, o, p)
+	granted.Store(true)
+	requireNewDiagnostic(t, o, p, 1)
+}
+
+func TestQueuedDiagnosticRechecksLeaseAfterRoster(t *testing.T) {
+	var granted atomic.Bool
+	granted.Store(true)
+	previous := DiagnosticsAllowed
+	DiagnosticsAllowed = granted.Load
+	t.Cleanup(func() { DiagnosticsAllowed = previous })
+	p := &reportTestPeer{snapshotFn: func() embed.ConnectionSnapshot {
+		granted.Store(false)
+		return reportRoster(1)
+	}}
+	o := reportOwner(t, p)
+	start := queuedDiagnostic(t)
+	start()
+	report := reportRead(t, o)
+	if !report.Stale || report.State != "cancelled" || diagnosticAdmission.Load() || p.snapshotCalls.Load() != 1 || p.probeCalls.Load() != 0 {
+		t.Fatal("a revoked roster was treated as usable")
+	}
+	p.snapshotFn = nil
+	p.snapshot = reportRoster(1)
+	granted.Store(true)
+	requireNewDiagnostic(t, o, p, 2)
+}
+
+func TestQueuedDiagnosticAdmissionCannotBlockHost(t *testing.T) {
+	p := &reportTestPeer{snapshot: reportRoster(1)}
+	o := reportOwner(t, p)
+	for _, lock := range []sync.Locker{&runtimePeer, &o.diagMu} {
+		lock.Lock()
+		done := make(chan bool, 1)
+		go func() { done <- RequestDiagnostics() }()
+		select {
+		case admitted := <-done:
+			lock.Unlock()
+			if admitted {
+				t.Fatal("busy owner admitted a request")
+			}
+		case <-time.After(2 * time.Second):
+			lock.Unlock()
+			t.Fatal("diagnostic request waited on an owner lock")
+		}
+	}
+	requireUntouchedDiagnostic(t, o, p)
+	requireNewDiagnostic(t, o, p, 1)
 }

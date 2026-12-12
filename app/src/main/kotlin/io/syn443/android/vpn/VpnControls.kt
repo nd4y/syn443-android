@@ -427,7 +427,8 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
             onClick = { command("policy-refresh", null) }) { Text("Проверить обновление политики") }
     }
     val cancel = NetBirdCancellation.shared(LocalContext.current).action(status)
-    status.optJSONObject("netbird")?.let { NetBirdControls(it, cancel, command) }
+    val start = NetBirdStart.shared(LocalContext.current).action(status)
+    status.optJSONObject("netbird")?.let { NetBirdControls(it, cancel, start, command) }
 }
 
 @Composable

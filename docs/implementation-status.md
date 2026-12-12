@@ -1,5 +1,67 @@
 # Implementation and acceptance snapshot
 
+## Local trials and recovery
+
+The [trial session](local-trial-recovery.md) verifies a scoped permit,
+consumes each handoff once in an encrypted journal and requires fresh
+baseline health checks before reporting restoration. It is exercised
+through a controller adapter. No production entry point starts a local
+trial. AC31 remains open pending policy delivery, native dispatch and
+physical acceptance under loss of the management path.
+
+## Required checks and optional uploads
+
+The controller defers telemetry and runtime reports when a mandatory check
+is waiting or running. It cancels active report requests and rejects their
+late replies. Assignment refresh stays available. A simultaneous periodic
+check takes precedence without advancing an unsent report's timer. This
+covers the Android admission boundary. A simultaneous physical workload
+is still required for AC76.
+
+## Peer checks and optional uploads during handover
+
+A tap captures the VPN generation and network epoch on screen. The shell
+uses the current snapshot. A single pending start must obtain a routine
+slot from the durable probe budget before the engine can claim it once.
+The controller accepts the claim for less than two seconds and checks
+the original owner, configuration, network and lease again. A queued
+response does not certify that the SDK started a job.
+
+Starting a check runs off the UI thread. An unanswered call retains its
+slot. After queue acknowledgement, the original 18-second wait survives
+closing and reopening details for the same owner. Cancellation stays independent. A newer terminal report dismisses the
+waiting message even if a short job finished between polls. Telemetry and
+runtime reports also remember the owner before queueing, so cancellation
+on network change invalidates work before it can open a new transport.
+
+These checks cover start admission and cancellation boundaries. AC76 still
+needs combined measurements for the traffic, CPU and concurrency budgets
+and end-to-end cancellation evidence during a physical handover.
+
+## Lost session replies
+
+Chat and background reporting share the same login journal. A transport
+failure after a refresh write is tracked independently from the result of
+the command that started it. While a cached policy is usable, the next poll
+can retry after 30 seconds without waiting for the ordinary refresh interval.
+The device reuses the original operation within the original 180-second
+window. A cancelled owner or a refusal cannot grant a new transport retry.
+An outage beyond that window still requires sign-in.
+
+## Expired sign-in and recovery priority
+
+A registered device can finish a timed-out browser attempt in the foreground
+even when it has no valid offline policy. The app keeps the device binding and
+requests another sign-in. The five-minute browser deadline and the original
+offline expiry still apply. A fresh sign-in explicitly requests login from
+the identity provider.
+
+Required VPN recovery takes priority over [optional cellular checks](cellular-detection.md).
+Native peer diagnostics bind a queued request to the original outbound and
+network epoch. Both changes cover part of AC76. A simultaneous workload across
+telemetry, route search, peer checks and diagnostics still needs verification
+against the combined budgets and the cancellation deadline.
+
 ## Managed support status
 
 The Diagnostics screen can fetch an assigned, signed status request while its

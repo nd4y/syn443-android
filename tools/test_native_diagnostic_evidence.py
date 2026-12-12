@@ -10,7 +10,23 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         return [json.dumps({'Action': action, 'Package': package, 'Test': name}) for name in sorted(names) for action in ('run', terminal)]
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(7, verify(self.rows()))
+        self.assertEqual(12, verify(self.rows()))
+
+    def test_queued_diagnostics_require_exact_outcomes_in_both_native_streams(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'native/engine-netbird/diagnostics_test.go').read_text(encoding='utf-8')
+        names = re.findall(r'^func (TestQueuedDiagnostic\w+)\(', source, re.MULTILINE)
+        self.assertEqual(5, len(names))
+        self.assertEqual(set(names), {name for name in REQUIRED if name.startswith('TestQueuedDiagnostic')})
+        for name in names:
+            for extra in ([], self.rows({name}, package='io.syn443/bridge'), self.rows({name}, terminal='skip'),
+                          self.rows({name}, terminal='fail')):
+                with self.assertRaises(AssertionError):
+                    verify(self.rows(REQUIRED - {name}) + extra)
+        build = (root / 'native/build_engine.sh').read_text(encoding='utf-8')
+        for stream in ('native-tests.jsonl', 'native-race-tests.jsonl'):
+            gate = 'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/' + stream + '"'
+            self.assertEqual(1, sum(line.strip() == gate for line in build.splitlines()))
 
     def test_private_candidates_require_their_own_package_and_every_real_outcome(self):
         self.assertEqual(59, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))

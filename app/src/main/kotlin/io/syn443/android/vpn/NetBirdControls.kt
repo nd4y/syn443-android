@@ -28,6 +28,7 @@ private data class NetBirdViewRequest(val id: String, val page: Int) {
 internal fun NetBirdControls(
     overlay: JSONObject,
     cancel: NetBirdCancellation.Action? = null,
+    start: NetBirdStart.Action? = null,
     command: (String, String?) -> Unit,
 ) {
     if (overlay.opt("configuredInRunningProfile") == false && overlay.opt("active") != true) {
@@ -88,9 +89,16 @@ internal fun NetBirdControls(
             } + if (row.truncated) " (имя сокращено)" else "", Modifier.testTag("netbird-peer-$index"),
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        Button(onClick = { command("netbird-diagnose", null) },
-            enabled = model.canDiagnose && model.cancellableJob == null,
+        val canRequest = model.canDiagnose && model.cancellableJob == null
+        Button(onClick = { if (canRequest) start?.submit?.invoke() },
+            enabled = canRequest && start?.enabled == true,
             modifier = Modifier.testTag("netbird-diagnose")) { Text("Проверить пиры NetBird") }
+        if (canRequest) {
+            val notice = if (start == null) NetBirdStart.Notice.NO_OWNER else start.notice
+            notice?.let {
+                Text(it.text, Modifier.testTag("netbird-start-status").semantics { liveRegion = LiveRegionMode.Polite })
+            }
+        }
         cancel?.takeIf { it.job == model.cancellableJob }?.let { action ->
             TextButton(onClick = action.submit, enabled = action.enabled, modifier = Modifier.testTag("netbird-cancel")) {
                 Text("Отменить проверку пиров")
