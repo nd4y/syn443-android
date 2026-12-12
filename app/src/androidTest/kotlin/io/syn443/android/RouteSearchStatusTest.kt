@@ -17,6 +17,10 @@ import io.syn443.android.vpn.AdaptiveSearchState
 import io.syn443.android.vpn.IngressDependencyCooldown
 import io.syn443.android.vpn.RouteControls
 import io.syn443.android.vpn.RouteSnapshot
+import io.syn443.decision.ExitClass
+import io.syn443.decision.PathHealthKey
+import io.syn443.decision.PathStabilityHistory
+import io.syn443.decision.ProbeVerdict
 import io.syn443.policy.Policy
 import io.syn443.recovery.RouteActivation
 import io.syn443.recovery.RouteScope
@@ -40,6 +44,51 @@ class RouteSearchStatusTest {
     private fun row(scope:RouteScope,now:Long=SystemClock.elapsedRealtime(),ready:Boolean=true)=
         RouteSnapshot.readAt(true,ready,scope,now).getJSONArray("routes").getJSONObject(0)
     private fun search(value:JSONObject)=value.getJSONObject("search").getString("state")
+
+    @Test fun onlyFreshSelectedRoutesShowPassiveStabilityForTheirCurrentOwner() {
+        val scope = configure()
+        val key = PathHealthKey("synthetic-path", ExitClass.valueOf("INTERNAL"), "group-00")
+        val history = PathStabilityHistory()
+        val verified = mapOf("managed-00" to AdaptiveSearchState.VERIFIED)
+        fun select(at: Long, snapshot: PathStabilityHistory.Snapshot?) {
+            RouteSnapshot.adaptive(scope, "managed-00", true, "ok", 12, listOf("synthetic-hop"),
+                measuredAt = at, history = snapshot)
+            RouteSnapshot.adaptiveSearch(scope, verified)
+        }
+        fun read(now: Long = 1_000, owner: RouteScope = scope, on: Boolean = true,
+                 ready: Boolean = true, sameConfig: Boolean = true) =
+            RouteSnapshot.readAt(on, ready, owner, now, sameConfig, includeStability = true)
+        fun display(now: Long = 1_000) = JSONObject().put("routeHealth", read(now))
+        select(1_000, null)
+        val screen = mutableStateOf(display())
+        compose.setContent { MaterialTheme { RouteControls(screen.value) { _, _ -> error("passive view") } } }
+        val label = compose.onNodeWithTag("route-1-stability")
+        label.assertTextEquals("Недостаточно данных для оценки стабильности")
+
+        for (at in 997L..999L)
+            assertTrue(history.observe(key, at, at, at, ProbeVerdict.CONFIRMED_PATH_FAILURE))
+        assertTrue(history.observe(key, 1_000, 1_000, 1_000, ProbeVerdict.VERIFIED))
+        select(1_000, history.selectedSnapshot(key, 1_000, 1_000))
+        compose.runOnIdle { screen.value = display() }
+        label.assertTextEquals("Маршрут работает нестабильно · за 10 мин учтены 4 проверки")
+        assertTrue(read().getBoolean("requiredReady"))
+        assertTrue(read(121_000).toString().contains("stability"))
+        for (report in listOf(RouteSnapshot.readAt(true, true, scope, 1_000), read(999), read(121_001),
+            read(on = false), read(ready = false), read(sameConfig = false), read(owner = scope.copy(network = 9)),
+            read(owner = scope.copy(engine = "replaced")))) assertFalse(report.toString().contains("stability"))
+
+        RouteSnapshot.adaptiveSearch(scope, mapOf("managed-00" to AdaptiveSearchState.SEARCHING))
+        compose.runOnIdle { screen.value = display() }
+        label.assertDoesNotExist()
+        for (at in 1_001L..1_002L) assertTrue(history.observe(key, at, at, at, ProbeVerdict.VERIFIED))
+        select(1_002, history.selectedSnapshot(key, 1_002, 1_002))
+        compose.runOnIdle { screen.value = display(1_002) }
+        label.assertTextEquals("Три последние проверки успешны · за 10 мин учтено 5 проверок")
+        compose.runOnIdle { screen.value = display(121_003) }
+        label.assertDoesNotExist()
+        RouteSnapshot.adaptiveOwnerChanged(scope, setOf("managed-00"))
+        assertFalse(read(1_002).toString().contains("stability"))
+    }
 
     @Test fun ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock() {
         val scope=configure()

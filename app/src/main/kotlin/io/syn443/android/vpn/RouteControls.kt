@@ -72,6 +72,9 @@ import org.json.JSONObject
                     else->"Поиск ещё не завершён"
                 },Modifier.testTag("route-${i+1}-search"))
             }
+            RouteStabilityProjection.label(row)?.let {
+                Text(it, Modifier.testTag("route-${i+1}-stability"))
+            }
             IngressDependencyProjection.label(row.optJSONObject("ingressDependency"))?.let {
                 Text(it, Modifier.testTag("route-${i+1}-ingress-dependency"))
             }

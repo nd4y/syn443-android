@@ -1168,6 +1168,8 @@ if mode == 'jvm':
     assert ('io.syn443.decision.PathStabilityHistoryTest',
             'threeAttributedFailuresAmongFiveRequireThreeFreshSuccessesForRecovery') in identities, "Missing route stability recovery evidence"
     assert ('io.syn443.decision.PathStabilityHistoryTest',
+            'selectedAssessmentRequiresItsExactSuccessAndAgesWithoutChangingLiveEvidence') in identities, "Missing selected route stability snapshot evidence"
+    assert ('io.syn443.decision.PathStabilityHistoryTest',
             'advisoryResetKeepsOtherPathsAndRejectsLateOrReplayedEvidence') in identities, "Missing exact path stability reset evidence"
 
 if mode == 'identity':
@@ -1192,6 +1194,7 @@ ADAPTIVE_SEARCH_REQUIRED = [
     ('io.syn443.android.IngressDependencyProjectionTest', 'localProjectionRejectsUnknownFieldsReasonsAndCoercedNumbersWithoutWalkingThem'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'genericMalformedOrExpiredFailureCannotPublishAnIngressDependency'),
+    ('io.syn443.android.RouteSearchStatusTest', 'onlyFreshSelectedRoutesShowPassiveStabilityForTheirCurrentOwner'),
     ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock'),
     ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyScreenIsPassiveAndDropsUnknownOrExpiredDetails'),
     ('io.syn443.android.ManagedAdaptiveRoutesFairnessTest', 'signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts'),
@@ -1603,6 +1606,7 @@ if mode == "emulator":
         "shellCanReadOnlyDuringAnExplicitLocalDiagnosticsGrant",
         "monotonicReadWindowEndsAtItsDeadlineAndRejectsAnImpossibleClock",
         "routeHealthProjectionPreservesOrdinalFreshnessAndDropsPrivateFields",
+        "stabilityProjectionRequiresExplicitOptInFreshEvidenceAndClosedFields",
         "grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed",
     )}
     assert operator_read <= set(identities), "Missing ordinary operator read consent or deadline evidence"

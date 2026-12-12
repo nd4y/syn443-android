@@ -34,6 +34,16 @@ An empty list means the current process has no route rows to report.
 Reading the snapshot does not schedule probes. Device and proxy addresses,
 route names and policy contents stay on the phone.
 
+To include the stability of each fresh, verified adaptive path, run
+`python3 tools/syn443ctl.py --serial <adb-serial> --local-read routes-stability-status`.
+The command requires a current local diagnostics grant. It checks the optional
+capability before reading the device. A compatible device can add `stability`
+with `quality` (`DEGRADED`, `STEADY` or `INSUFFICIENT`) and `samples` (0 to 5).
+The count covers at most ten minutes. Zero means no usable history.
+A degraded route can still be working. The field disappears when the
+selection or check is no longer current. The command never starts a probe.
+See [route stability](route-search-status.md#stability-of-a-usable-route).
+
 Use `python3 tools/syn443ctl.py --serial <adb-serial> --local-read config-render`
 to inspect the running configuration. The command returns protocol counts,
 whether adaptive routing is active, and available DNS and route-rule counts

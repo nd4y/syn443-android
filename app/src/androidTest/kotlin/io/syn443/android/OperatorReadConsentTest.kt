@@ -38,6 +38,7 @@ class OperatorReadConsentTest {
         try {
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
+            assertTrue(shell("routes-stability-status").contains("local_consent_required"))
             assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
             assertTrue(shell("network-apply-status").contains("local_consent_required"))
             assertTrue(shell("operator-read-access", privateUri, "grant").contains("ok=false"))
@@ -56,6 +57,10 @@ class OperatorReadConsentTest {
             assertTrue(shell("capabilities").contains("routes-status"))
             assertTrue(shell("routes-status").contains("\"routes\""))
             assertTrue(shell("routes-status", argument = "unexpected").contains("ok=false"))
+            assertTrue(shell("capabilities").contains("routes-stability-status"))
+            assertTrue(shell("routes-stability-status").contains("\"routes\""))
+            assertTrue(shell("routes-stability-status", argument = "unexpected").contains("ok=false"))
+            assertTrue(shell("routes-stability-status", privateUri).contains("ok=false"))
             assertTrue(shell("capabilities").contains("routes-cooldown-status"))
             val cooldown = shell("routes-cooldown-status")
             assertTrue(cooldown.contains("ok=true") && cooldown.contains("\"availability\""))
@@ -81,6 +86,7 @@ class OperatorReadConsentTest {
             ui.waitUntil(10000) { ui.onAllNodesWithText("Разрешить на 15 минут").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(shell("status").contains("local_consent_required"))
             assertTrue(shell("routes-status").contains("local_consent_required"))
+            assertTrue(shell("routes-stability-status").contains("local_consent_required"))
             assertTrue(shell("routes-cooldown-status").contains("local_consent_required"))
             assertTrue(shell("network-apply-status").contains("local_consent_required"))
         } finally { local("revoke") }
@@ -141,6 +147,38 @@ class OperatorReadConsentTest {
         assertEquals("failed", safe.getJSONObject(3).getString("state"))
         assertEquals(0L, safe.getJSONObject(3).getLong("ageMs"))
         assertFalse(result.toString().contains("private-test"))
+    }
+
+    @Test fun stabilityProjectionRequiresExplicitOptInFreshEvidenceAndClosedFields() {
+        fun assessment(quality: Any = "DEGRADED", samples: Any = 4) =
+            JSONObject().put("quality", quality).put("samples", samples)
+        fun snapshot(value: JSONObject, age: Long = 0, search: String = "VERIFIED", state: String = "working") =
+            JSONObject().put("routes", JSONArray().put(JSONObject().put("id", "route-1").put("required", true)
+                .put("label", "private-test-name").put("state", state).put("ageMs", age)
+                .put("search", JSONObject().put("state", search)).put("stability", value)))
+        val value = assessment()
+        val current = snapshot(value)
+        val result = DiagnosticProjection.operatorRoutes(current, includeStability = true)
+        val projected = result.getJSONArray("routes").getJSONObject(0).getJSONObject("stability")
+        assertEquals(setOf("quality", "samples"), projected.keys().asSequence().toSet())
+        assertEquals("DEGRADED", projected.getString("quality"))
+        assertFalse(result.toString().contains("private-test"))
+        value.put("samples", 5)
+        assertEquals(4, projected.getInt("samples"))
+        assertFalse(DiagnosticProjection.operatorRoutes(current).toString().contains("stability"))
+        val invalid = listOf(snapshot(assessment(), age = 120_001), snapshot(assessment(), state = "failed"),
+            snapshot(assessment(), search = "SEARCHING"), snapshot(assessment("STEADY", 2)),
+            snapshot(assessment(samples = 1)), snapshot(assessment(samples = 6)), snapshot(assessment(samples = "4")),
+            snapshot(assessment(samples = true)), snapshot(assessment(samples = 4.0)), snapshot(assessment("unknown")),
+            snapshot(assessment().put("target", "private-test-target")))
+        for (bad in invalid) {
+            val filtered = DiagnosticProjection.operatorRoutes(bad, includeStability = true)
+            assertFalse(filtered.toString().contains("stability"))
+            assertFalse(filtered.toString().contains("private-test"))
+        }
+        val archive = DiagnosticProjection.project(JSONObject().put("routeHealth", current), null, null, null, "1.0.0", 1, 35)
+            .mapNotNull { it.bytes?.toString(Charsets.UTF_8) }.joinToString("\n")
+        assertFalse(archive.contains("stability") || archive.contains("private-test"))
     }
 
     @Test fun grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed() {

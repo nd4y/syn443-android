@@ -93,6 +93,48 @@ class AdbControlTest(unittest.TestCase):
                 if code == 0:
                     self.assertEqual(json.loads(out.getvalue())["result"], snapshot)
 
+    def test_stability_is_optional_closed_and_limited_to_granted_verified_routes(self):
+        operation = "routes-stability-status"
+        old = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE),
+               "optionalOperations": ["routes-status"]}
+        current = dict(old, optionalOperations=["routes-status", operation])
+        row = {"position": 1, "state": "working", "required": True, "ageMs": 120000, "search": "VERIFIED"}
+        steady = dict(row, stability={"quality": "STEADY", "samples": 3})
+        cases = [(operation, old, steady, 4), ("routes-status", current, steady, 5),
+                 (operation, current, steady, 0), (operation, current, row, 0),
+                 (operation, current, dict(steady, search="SEARCHING"), 5),
+                 (operation, current, dict(steady, state="failed"), 5),
+                 (operation, current, dict(steady, ageMs=120001), 5)]
+        for quality, samples in (("INSUFFICIENT", 0), ("INSUFFICIENT", 1), ("DEGRADED", 5)):
+            cases.append((operation, current, dict(row, stability={"quality": quality, "samples": samples}), 0))
+        for value in [None, [], {}, dict(steady["stability"], id="private-test"),
+                      {"quality": "DEGRADED", "samples": 0}, {"quality": "DEGRADED", "samples": 1},
+                      {"quality": "INSUFFICIENT", "samples": -1},
+                      {"quality": [], "samples": 3}, {"quality": "private-test", "samples": 3},
+                      *[{"quality": "STEADY", "samples": n} for n in (2, 6, True, "3", 3.0)]]:
+            cases.append((operation, current, dict(row, stability=value), 5))
+        for method, caps, entry, expected in cases:
+            with self.subTest(method=method, entry=entry, expected=expected):
+                snapshot = {"schemaVersion": 1, "routes": [entry]}
+                replies = [("capabilities", caps), (method, snapshot)]
+
+                def reply(command, **kwargs):
+                    name, data = replies.pop(0)
+                    self.assertEqual(syn443ctl.LOCAL_READ_URI, command[command.index("--uri") + 1])
+                    self.assertEqual(name, command[command.index("--method") + 1])
+                    raw = ("Result: Bundle[{ok=true, json=" + json.dumps(data) + "}]").encode()
+                    return subprocess.CompletedProcess(command, 0, raw, b"")
+
+                with patch("syn443ctl.subprocess.run", side_effect=reply), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(expected, syn443ctl.main(["--serial", "synthetic", "--local-read", method]))
+                self.assertEqual(len(replies), int(expected == 4))
+                self.assertNotIn("private-test", out.getvalue())
+                if expected == 0:
+                    self.assertEqual(snapshot, json.loads(out.getvalue())["result"])
+        with patch("syn443ctl.subprocess.run") as adb, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(4, syn443ctl.main(["--serial", "synthetic", operation]))
+            adb.assert_not_called()
+
     def test_consented_ingress_dependency_is_optional_closed_and_never_echoes_unknown_details(self):
         caps = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE),
                 "optionalOperations": ["routes-status"]}

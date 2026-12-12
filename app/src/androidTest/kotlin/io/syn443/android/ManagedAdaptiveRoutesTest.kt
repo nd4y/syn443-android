@@ -386,7 +386,9 @@ class ManagedAdaptiveRoutesTest {
             assertFalse(h.controller.resetAdvisory(preview.copy(nativeEpoch = preview.nativeEpoch + 1), 1_001, authorize))
             assertFalse(h.controller.resetAdvisory(preview.copy(scope = h.scope.copy(network = 7)), 1_001, authorize))
             assertEquals(0, consumed)
+            h.expectStability("INSUFFICIENT", 1)
             assertTrue(h.controller.resetAdvisory(preview, 1_001, authorize))
+            h.expectStability("INSUFFICIENT", 0)
             assertFalse(h.controller.resetAdvisory(preview, 1_001, authorize))
             assertEquals(preview, h.controller.advisoryCandidates(h.scope, 4, 1_001).single())
             assertTrue(h.controller.advisoryCandidates(h.scope, 4, 150_000).isEmpty())
@@ -496,8 +498,19 @@ class ManagedAdaptiveRoutesTest {
             report(result(probe, "selected", latency, selected = true), now)
         }
         fun starts(): List<JSONObject> = commands.filter { it.getString("command") == "start" }
-        fun view(includeIngressDependencies:Boolean=false): JSONObject = RouteSnapshot.readAt(true, true, scope, displayTime,
-            includeIngressDependencies=includeIngressDependencies)
+        fun view(includeIngressDependencies:Boolean=false, includeStability:Boolean=false): JSONObject =
+            RouteSnapshot.readAt(true, true, scope, displayTime, includeIngressDependencies=includeIngressDependencies,
+                includeStability=includeStability)
+        fun expectStability(quality: String, samples: Int) {
+            assertFalse(view().toString().contains("stability"))
+            val snapshot = view(includeStability = true)
+            assertTrue(snapshot.getBoolean("requiredReady"))
+            val row = snapshot.getJSONArray("routes").getJSONObject(0)
+            assertEquals("working", row.getString("state"))
+            assertEquals("VERIFIED", row.getJSONObject("search").getString("state"))
+            assertEquals(quality, row.getJSONObject("stability").getString("quality"))
+            assertEquals(samples, row.getJSONObject("stability").getInt("samples"))
+        }
         fun manualStatus(own:Boolean=true):JSONObject? = RouteSnapshot.view(
             JSONObject().put("desiredOn",true).put("engineActive",true).put("generation",scope.intent)
                 .put("networkEpoch",scope.network).put("configRevision",scope.config),includeManual=own,
@@ -950,6 +963,7 @@ class ManagedAdaptiveRoutesTest {
             }
             assertEquals(3, failures)
             assertTrue("primary needs a fresh recovery sample before exploration", recoveredAt in 181000L..291000L)
+            h.expectStability("DEGRADED", 5)
             val exploreAt = maxOf(301000L, recoveredAt + 60000L)
             for (i in 0..2) {
                 val now = exploreAt + i * 5000L
@@ -965,6 +979,7 @@ class ManagedAdaptiveRoutesTest {
             val selected = h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals(400, selected.getInt("latencyMs"))
             assertNotEquals(primary, selected.getJSONArray("measuredPath").toString())
+            h.expectStability("STEADY", 3)
         }
     }
 

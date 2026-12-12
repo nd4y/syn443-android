@@ -1,6 +1,7 @@
 package io.syn443.android.support
 
 import io.syn443.android.vpn.AdaptiveSearchState
+import io.syn443.android.vpn.RouteStabilityProjection
 import io.syn443.recovery.RouteEvidence
 import io.syn443.health.Outcome
 import io.syn443.recovery.RouteState
@@ -84,7 +85,7 @@ object DiagnosticProjection {
         booleans(source, value, "desiredOn", "engineActive", "resumeRequired")
     }
 
-    internal fun operatorRoutes(snapshot: JSONObject): JSONObject {
+    internal fun operatorRoutes(snapshot: JSONObject, includeStability: Boolean = false): JSONObject {
         val rows = snapshot.getJSONArray("routes")
         require(rows.length() <= MAX_ROWS)
         val projected = JSONArray()
@@ -106,6 +107,9 @@ object DiagnosticProjection {
             }
             io.syn443.android.vpn.IngressDependencyProjection.copy(row.optJSONObject("ingressDependency"))?.let {
                 result.put("ingressDependency", it)
+            }
+            if (includeStability && visible == "working" && result.opt("search") == "VERIFIED") {
+                RouteStabilityProjection.read(row)?.let { result.put("stability", RouteStabilityProjection.json(it)) }
             }
             projected.put(result)
         }
