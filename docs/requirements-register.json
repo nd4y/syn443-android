@@ -3223,8 +3223,19 @@
     {
       "id": "AC09",
       "specRow": " Домашний и обычный Wi-Fi, cellular, restricted cellular | Выбор режима и маршрутов объясним, ручной override работает |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#assigned-and-temporary-network-mode",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedNetworkMode.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetworkModeControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedNetworkModeTest.kt",
+        "tools/check_test_evidence.py",
+        "tools/test_coverage_evidence.py",
+        "tools/run_enrolled_vpn.py"
+      ],
+      "implementationScope": "The Android dialog shows whether the current mode is automatic, assigned or manual. Duration-only edits preserve the current permitted mode. If the current mode cannot be selected, confirmation requires an explicit allowed choice. A change of network or effective mode retires the previous command. Eight required controller and Compose cases cover synthetic observations across all four modes. The enrolled emulator fixture exercises a signed ordinary Wi-Fi selection with application traffic.",
+      "remainingScope": "Resulting-main CI and physical acceptance remain separate. Real home proof and cellular classification, full route-choice explanations and application traffic before and after manual changes in all four modes remain open."
     },
     {
       "id": "AC10",

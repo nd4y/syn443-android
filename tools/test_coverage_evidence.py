@@ -29,6 +29,19 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {'mode': mode, 'identities': observed})
 
+    def test_mode_gate_requires_every_exact_controller_and_dialog_outcome(self):
+        folder = 'app/src/androidTest/kotlin/io/syn443/android'
+        name = 'MANAGED_NETWORK_MODE_REQUIRED'
+        self.assert_named_outcome_gate(name, [('emulator', 8, folder)], 'Missing managed network mode outcomes')
+        root = Path(__file__).resolve().parent.parent
+        source = (root / folder / 'ManagedNetworkModeTest.kt').read_text(encoding='utf-8')
+        methods = re.findall(r'@Test\s+fun\s+(\w+)', source)
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        required = ast.literal_eval(declaration.value)['emulator']
+        self.assertCountEqual([('io.syn443.android.ManagedNetworkModeTest', method) for method in methods], required)
+
     def test_cellular_detector_gate_rejects_every_missing_or_foreign_outcome(self):
         self.assert_named_outcome_gate('CELLULAR_DETECTION_REQUIRED', [
             ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),

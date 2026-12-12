@@ -242,11 +242,6 @@ if mode=="emulator":
         ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundRequiresExplicitLookupAndSendsOneDisposition"),
         ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundBackCancelsWithoutSubmittingOrReopening"),
     } <= set(identities), "Missing foreground support status outcomes"
-    assert {("io.syn443.android.ManagedNetworkModeTest", name) for name in (
-        "userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary",
-        "changedPhysicalNetworkAuthorityOrExpiredLeaseRetireTheChoiceAndItsCommands",
-        "screenShowsAssignedSourceAndAcceptsOnlyThePermittedDurationAndMode",
-    )} <= set(identities), "Missing managed network mode outcomes"
     required_storage_outcomes = {
         ("io.syn443.android.AttachmentStorageFailureTest", "failedWritePreservesSourceAndReleasesScratchBeforeRetry"),
         ("io.syn443.android.AttachmentStorageFailureTest", "boundedOutboxFullRollsBackPartialFileAndAllowsRetry"),
@@ -675,6 +670,21 @@ print(f"{mode}: {len(cases)} SYN443 test cases passed, zero skipped/failures/err
 
 
 # Closed managed runtime outcomes are mandatory even if the aggregate count is green.
+MANAGED_NETWORK_MODE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ManagedNetworkModeTest', 'userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'changedPhysicalNetworkAuthorityOrExpiredLeaseRetireTheChoiceAndItsCommands'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'screenShowsAssignedSourceAndAcceptsOnlyThePermittedDurationAndMode'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'operatorModeReceiptRequiresCurrentAllowedChoiceAndFreshObservation'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'durationOnlyEditsPreserveAssignedHomeAndAutomaticRestrictedCellularModes'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'unavailableCurrentChoiceRequiresExplicitSelectionAndCancelDropsTheDraft'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'detectorChangeAndNetworkReplacementDismissStaleDialogsAndRejectLateCommands'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'clearingManualCellularChoiceIgnoresInvalidDraftAndRestoresDetection'),
+    ],
+}
+if mode in MANAGED_NETWORK_MODE_REQUIRED:
+    assert set(MANAGED_NETWORK_MODE_REQUIRED[mode]) <= set(identities), "Missing managed network mode outcomes"
+
 CELLULAR_DETECTION_REQUIRED = {
     'policy': [
         ('io.syn443.policy.CellularDetectionPolicyTest', 'goGrantPreservesIndependentTargetsAndDefensiveMetadata'),
