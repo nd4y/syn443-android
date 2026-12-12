@@ -54,6 +54,34 @@ class PathStabilityHistoryTest {
         assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, history.quality(path, 600_011))
     }
 
+    @Test fun selectedAssessmentRequiresItsExactSuccessAndAgesWithoutChangingLiveEvidence() {
+        val history = PathStabilityHistory()
+        for (at in 100L..102L) assertTrue(history.observe(path, at, at, at, fail))
+        assertNull(history.selectedSnapshot(path, 102, 102))
+        assertTrue(history.observe(path, 103, 103, 103, pass))
+        assertNull(history.selectedSnapshot(path, 102, 103))
+        assertNull(history.selectedSnapshot(path, 103, 102))
+        assertNull(history.selectedSnapshot(path.copy(metricGroup = "other"), 103, 103))
+        val snapshot = checkNotNull(history.selectedSnapshot(path, 103, 103))
+        assertNull(snapshot.at(102))
+        assertNull(snapshot.at(Long.MAX_VALUE))
+        fun expect(now: Long, quality: PathStabilityHistory.Quality, samples: Int) {
+            assertEquals(PathStabilityHistory.Assessment(quality, samples), snapshot.at(now))
+        }
+        expect(103, PathStabilityHistory.Quality.DEGRADED, 4)
+        expect(600_101, PathStabilityHistory.Quality.DEGRADED, 2)
+        expect(600_102, PathStabilityHistory.Quality.INSUFFICIENT, 1)
+        expect(600_103, PathStabilityHistory.Quality.INSUFFICIENT, 0)
+        // A read at a later clock must not advance or expire the live decision history.
+        for (at in 104L..105L) assertTrue(history.observe(path, at, at, at, pass))
+        val steady = checkNotNull(history.selectedSnapshot(path, 105, 105))
+        history.clear()
+        expect(105, PathStabilityHistory.Quality.DEGRADED, 4)
+        assertEquals(PathStabilityHistory.Quality.STEADY, steady.at(600_102)?.quality)
+        assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, steady.at(600_103)?.quality)
+        assertNull(history.selectedSnapshot(path, 105, 105))
+    }
+
     @Test fun advisoryResetKeepsOtherPathsAndRejectsLateOrReplayedEvidence() {
         val history = PathStabilityHistory()
         val other = path.copy(metricGroup = "other")

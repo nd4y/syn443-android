@@ -242,11 +242,6 @@ if mode=="emulator":
         ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundRequiresExplicitLookupAndSendsOneDisposition"),
         ("io.syn443.android.SupportStatusPanelTest", "reconnectForegroundBackCancelsWithoutSubmittingOrReopening"),
     } <= set(identities), "Missing foreground support status outcomes"
-    assert {("io.syn443.android.ManagedNetworkModeTest", name) for name in (
-        "userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary",
-        "changedPhysicalNetworkAuthorityOrExpiredLeaseRetireTheChoiceAndItsCommands",
-        "screenShowsAssignedSourceAndAcceptsOnlyThePermittedDurationAndMode",
-    )} <= set(identities), "Missing managed network mode outcomes"
     required_storage_outcomes = {
         ("io.syn443.android.AttachmentStorageFailureTest", "failedWritePreservesSourceAndReleasesScratchBeforeRetry"),
         ("io.syn443.android.AttachmentStorageFailureTest", "boundedOutboxFullRollsBackPartialFileAndAllowsRetry"),
@@ -352,6 +347,9 @@ if mode=="identity":
         "actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects",
         "capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies",
         "absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket",
+        "stalledHandshakeFallsBackBeforeWritingOneAuthenticatedPost",
+        "invalidTlsIdentityNeverTriesAnotherAddress",
+        "timeoutAfterHttpDispatchNeverReplaysOnAnotherAddress",
     }}
     assert control_family <= set(identities), "Required captured control-route address family outcomes missing"
     chat_recovery={("io.syn443.identity.ChatRefreshGateTest",name) for name in {'cancellationAndBusyDoNotInventAPathOrAccumulateFailureBackoff', 'healthyPollingAndManualActionsHaveIndependentBoundedIntervals', 'authorityFailureNeedsAnExplicitRetryAndANewAccountStartsFresh', 'serverThrottlingCannotBeBypassedByTheRetryButton', 'repeatedOfflineFailuresBackOffWithoutPollingOrDroppingTheTail', 'concurrentRefreshRequestsAdmitExactlyOneOwnedAttempt', 'staleCompletionsAndInvalidClocksCannotReleaseANewerWorker'}}
@@ -672,6 +670,21 @@ print(f"{mode}: {len(cases)} SYN443 test cases passed, zero skipped/failures/err
 
 
 # Closed managed runtime outcomes are mandatory even if the aggregate count is green.
+MANAGED_NETWORK_MODE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ManagedNetworkModeTest', 'userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'changedPhysicalNetworkAuthorityOrExpiredLeaseRetireTheChoiceAndItsCommands'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'screenShowsAssignedSourceAndAcceptsOnlyThePermittedDurationAndMode'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'operatorModeReceiptRequiresCurrentAllowedChoiceAndFreshObservation'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'durationOnlyEditsPreserveAssignedHomeAndAutomaticRestrictedCellularModes'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'unavailableCurrentChoiceRequiresExplicitSelectionAndCancelDropsTheDraft'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'detectorChangeAndNetworkReplacementDismissStaleDialogsAndRejectLateCommands'),
+        ('io.syn443.android.ManagedNetworkModeTest', 'clearingManualCellularChoiceIgnoresInvalidDraftAndRestoresDetection'),
+    ],
+}
+if mode in MANAGED_NETWORK_MODE_REQUIRED:
+    assert set(MANAGED_NETWORK_MODE_REQUIRED[mode]) <= set(identities), "Missing managed network mode outcomes"
+
 CELLULAR_DETECTION_REQUIRED = {
     'policy': [
         ('io.syn443.policy.CellularDetectionPolicyTest', 'goGrantPreservesIndependentTargetsAndDefensiveMetadata'),
@@ -1168,6 +1181,8 @@ if mode == 'jvm':
     assert ('io.syn443.decision.PathStabilityHistoryTest',
             'threeAttributedFailuresAmongFiveRequireThreeFreshSuccessesForRecovery') in identities, "Missing route stability recovery evidence"
     assert ('io.syn443.decision.PathStabilityHistoryTest',
+            'selectedAssessmentRequiresItsExactSuccessAndAgesWithoutChangingLiveEvidence') in identities, "Missing selected route stability snapshot evidence"
+    assert ('io.syn443.decision.PathStabilityHistoryTest',
             'advisoryResetKeepsOtherPathsAndRejectsLateOrReplayedEvidence') in identities, "Missing exact path stability reset evidence"
 
 if mode == 'identity':
@@ -1192,6 +1207,7 @@ ADAPTIVE_SEARCH_REQUIRED = [
     ('io.syn443.android.IngressDependencyProjectionTest', 'localProjectionRejectsUnknownFieldsReasonsAndCoercedNumbersWithoutWalkingThem'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'genericMalformedOrExpiredFailureCannotPublishAnIngressDependency'),
+    ('io.syn443.android.RouteSearchStatusTest', 'onlyFreshSelectedRoutesShowPassiveStabilityForTheirCurrentOwner'),
     ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock'),
     ('io.syn443.android.RouteSearchStatusTest', 'ingressDependencyScreenIsPassiveAndDropsUnknownOrExpiredDetails'),
     ('io.syn443.android.ManagedAdaptiveRoutesFairnessTest', 'signedMandatoryIncumbentPrecedesAnotherGroupsOptionalTurnWithoutExtraStarts'),
@@ -1603,6 +1619,7 @@ if mode == "emulator":
         "shellCanReadOnlyDuringAnExplicitLocalDiagnosticsGrant",
         "monotonicReadWindowEndsAtItsDeadlineAndRejectsAnImpossibleClock",
         "routeHealthProjectionPreservesOrdinalFreshnessAndDropsPrivateFields",
+        "stabilityProjectionRequiresExplicitOptInFreshEvidenceAndClosedFields",
         "grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed",
     )}
     assert operator_read <= set(identities), "Missing ordinary operator read consent or deadline evidence"

@@ -4,7 +4,23 @@ package io.syn443.decision
 class PathStabilityHistory {
     enum class Quality { INSUFFICIENT, STEADY, DEGRADED }
 
-    private data class Sample(val at: Long, val success: Boolean)
+    internal data class Sample(val at: Long, val success: Boolean)
+    data class Assessment(val quality: Quality, val samples: Int)
+
+    /** Frozen at the selected acknowledgement. Reading it cannot advance the live history clock. */
+    class Snapshot internal constructor(
+        private val capturedAt: Long,
+        private val samples: List<Sample>,
+        private val degradedAt: Long?,
+    ) {
+        fun at(now: Long): Assessment? {
+            if (now !in capturedAt..Decision.MAX_TIME) return null
+            val current = samples.filter { now - it.at < WINDOW_MS }
+            val degraded = degradedAt != null && now - degradedAt < WINDOW_MS
+            return Assessment(classify(current, degraded), current.size)
+        }
+    }
+
     private class Window {
         val samples = ArrayDeque<Sample>(5)
         var lastAttempt = 0L
@@ -16,11 +32,7 @@ class PathStabilityHistory {
             if (degradedAt?.let { now - it >= WINDOW_MS } == true) degradedAt = null
         }
 
-        fun quality(): Quality = when {
-            degradedAt != null -> Quality.DEGRADED
-            samples.takeLast(3).let { it.size == 3 && it.all(Sample::success) } -> Quality.STEADY
-            else -> Quality.INSUFFICIENT
-        }
+        fun quality(): Quality = classify(samples, degradedAt != null)
     }
 
     private val windows = LinkedHashMap<PathHealthKey, Window>()
@@ -76,6 +88,14 @@ class PathStabilityHistory {
         return true
     }
 
+    /** A rejected, late or unrelated sample must not inherit another attempt's confidence. */
+    fun selectedSnapshot(key: PathHealthKey, attempt: Long, now: Long): Snapshot? {
+        if (now !in clock..Decision.MAX_TIME) return null
+        val window = windows[key] ?: return null
+        if (window.lastAttempt != attempt || window.samples.lastOrNull()?.success != true) return null
+        return Snapshot(now, window.samples.toList(), window.degradedAt)
+    }
+
     fun quality(key: PathHealthKey, now: Long): Quality {
         if (now !in clock..Decision.MAX_TIME) return Quality.INSUFFICIENT
         clock = now
@@ -85,6 +105,12 @@ class PathStabilityHistory {
     }
 
     private companion object {
+        fun classify(samples: List<Sample>, degraded: Boolean): Quality = when {
+            degraded -> Quality.DEGRADED
+            samples.takeLast(3).let { it.size == 3 && it.all(Sample::success) } -> Quality.STEADY
+            else -> Quality.INSUFFICIENT
+        }
+
         const val WINDOW_MS = 600_000L
         const val MAX_SAMPLE_AGE_MS = 30_000L
     }

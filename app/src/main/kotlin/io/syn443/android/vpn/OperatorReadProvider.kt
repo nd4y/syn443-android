@@ -71,7 +71,7 @@ class OperatorReadProvider : ContentProvider() {
         if (Binder.getCallingUid() != 2000) return rejected("unauthorized")
         val validMethod = when (method) {
             "capabilities", "status", "logs", "routes-status", "routes-cooldown-status", "auth-status", "config-render",
-            "network-apply-status" -> arg == null
+            "network-apply-status", "routes-stability-status" -> arg == null
             "overlay-status" -> OverlayProviderHealth.supports(arg)
             else -> false
         }
@@ -86,7 +86,7 @@ class OperatorReadProvider : ContentProvider() {
                     "capabilities" -> JSONObject().put("schemaVersion", 1).put("operations",
                         JSONArray(listOf("capabilities", "status", "logs")))
                         .put("optionalOperations", JSONArray(listOf("overlay-status", "routes-status", "auth-status",
-                            "config-render", "routes-cooldown-status")))
+                            "config-render", "routes-cooldown-status", "routes-stability-status")))
                     "auth-status" -> LoginController.operatorLoginStatus()
                     "network-apply-status" -> {
                         val timing = OperatorReadGrant.activeTimingScope()?.let(LifecycleAccess::nativeNetworkApplyTiming)
@@ -104,9 +104,11 @@ class OperatorReadProvider : ContentProvider() {
                         )
                     }
                     "overlay-status" -> OverlayProviderHealth.live(app, requireNotNull(arg))
-                    "routes-status" -> {
+                    "routes-status", "routes-stability-status" -> {
                         val status = LifecycleAccess.engineStatus(app, StateStore.get(app).read())
-                        DiagnosticProjection.operatorRoutes(RouteSnapshot.view(status, includeIngressDependencies = true))
+                        val showStability = method == "routes-stability-status"
+                        val snapshot = RouteSnapshot.view(status, includeIngressDependencies = true, includeStability = showStability)
+                        DiagnosticProjection.operatorRoutes(snapshot, includeStability = showStability)
                     }
                     "routes-cooldown-status" -> {
                         val status = StateStore.get(app).read()

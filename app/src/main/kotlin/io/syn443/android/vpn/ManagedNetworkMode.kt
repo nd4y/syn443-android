@@ -27,13 +27,19 @@ internal class ManagedNetworkMode {
     private var selected: NetworkMode? = null
     private var expires = 0L
     private var stamp = UUID.randomUUID().toString()
-    private var previousOptions = emptyList<NetworkMode>()
+    private data class Offer(
+        val effective: NetworkMode,
+        val source: String,
+        val allowed: List<NetworkMode>,
+        val maxMinutes: Int,
+    )
+    private var previousOffer: Offer? = null
 
     fun clear() {
         scope = null
         selected = null
         expires = 0
-        previousOptions = emptyList()
+        previousOffer = null
         stamp = UUID.randomUUID().toString()
     }
 
@@ -47,16 +53,22 @@ internal class ManagedNetworkMode {
             NetworkMode.UNKNOWN -> emptyList()
         }
         val allowed = usable.filter { it.name in policy?.userModes.orEmpty() }
-        if (previousOptions != allowed || selected != null && (now >= expires || selected !in allowed)) {
-            if (now >= expires || selected !in allowed) { selected = null; expires = 0 }
-            previousOptions = allowed
-            stamp = UUID.randomUUID().toString()
+        if (selected != null && (now >= expires || selected !in allowed)) {
+            selected = null
+            expires = 0
         }
         val preferred = usable.find { it.name == policy?.preferredMode }
         val source = if (selected != null) "manual" else if (preferred != null) "assigned" else "automatic"
+        // The cellular detector can change the effective mode without changing either the
+        // physical network or the options. Reject confirmations made against the old view.
+        val offer = Offer(selected ?: preferred ?: detected, source, allowed, policy?.maxOverrideMinutes ?: 0)
+        if (offer != previousOffer) {
+            previousOffer = offer
+            stamp = UUID.randomUUID().toString()
+        }
         val until = if (selected == null) 0L else minOf(lease, expires)
-        return View(current, selected ?: preferred ?: detected, source, allowed, policy?.maxOverrideMinutes ?: 0,
-                    until, if (until > 0) until else lease, stamp)
+        return View(current, offer.effective, source, allowed, offer.maxMinutes, until,
+            if (until > 0) until else lease, stamp)
     }
 
     fun choose(view: View, expectedStamp: String, name: String, minutes: Int, now: Long): Boolean {

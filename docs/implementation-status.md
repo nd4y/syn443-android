@@ -378,7 +378,27 @@ When permitted, choose a mode and duration in minutes. The same dialog can
 cancel the temporary choice. Network replacement, policy withdrawal and time
 expiry retire a previous choice. A home mode requires a fresh TLS proof on
 the current Wi-Fi even when explicitly selected. A mode selection grants no
-additional direct egress. Physical deployment and acceptance are separate.
+additional direct egress.
+
+Opening the dialog selects the current mode if the policy allows the user
+to choose it. Changing the duration alone keeps home Wi-Fi or restricted
+cellular selected. For an existing manual choice the initial duration is the
+remaining time rounded up to minutes and capped by the policy. Confirming
+starts a new interval, still bounded by the policy lease. If the current
+mode is outside the available choices, select an allowed alternative before
+confirming. Cancel discards the draft. Clearing a manual choice restores
+the assigned or detected mode, even if the draft duration is invalid.
+
+A new detector result can change the cellular mode while the physical network
+and both available choices stay the same. The controller replaces the command
+stamp when the effective mode, source, available choices or maximum duration
+change. An unchanged observation preserves an open draft. A replacement
+closes it and rejects a late confirmation from the previous observation.
+
+The eight required controller and Compose tests use synthetic observations.
+The enrolled emulator also exercises traffic before and after a temporary
+ordinary Wi-Fi choice. AC09 remains partial pending physical verification,
+route-choice explanations and traffic checks across all four modes.
 
 
 ## Management outage on Wi-Fi
@@ -511,3 +531,18 @@ independent check saw `SSL_SYSCALL` twice and then returned HTTP 204 by
 The intermittent delays and the cause of the TLS failures remain unresolved.
 The Wi-Fi p95 objective across devices, restricted-cellular detection,
 natural Doze, unplugged energy and endurance still require evidence.
+
+## Bidirectional TCP and UDP switches
+
+The native test suite exercises a primary exit, its reserve and the return to
+the primary. The TCP test requires fresh evidence before each selector change.
+Existing streams exchange distinct payloads after both changes. A new stream
+uses the current exit. Counts at both HTTP proxies and the echo target include
+the route checks themselves. Network invalidation also restores the default.
+
+The UDP case keeps SOCKS associations open and checks both existing and
+reopened associations. It compares the datagram counts at both proxies with
+the target after each echo. Both protocols have a final negative check with
+the selected listener closed. Unexpected delivery or use of another exit
+fails the test. These bounded loopback cases run in normal and race builds.
+Physical TUN handover and sustained load remain separate AC20 checks.

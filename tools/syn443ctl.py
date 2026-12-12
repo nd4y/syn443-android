@@ -21,7 +21,7 @@ URI = "content://io.syn443.control"
 LOCAL_READ_URI = "content://io.syn443.operator.read"
 LOCAL_READ_BASE = ("capabilities", "status", "logs")
 LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status", "config-render",
-                                         "routes-cooldown-status")
+                                         "routes-cooldown-status", "routes-stability-status")
 METHODS = {
     "auth-status": "auth-status", "status": "status", "logs": "logs", "routes-status": "routes-status",
     "routes-check": "routes-check", "routes-cancel": "routes-cancel",
@@ -39,7 +39,7 @@ OPERATIONS = ("capabilities", "status", "auth-status", "logs", "diagnostic-bundl
               "routes-check", "routes-cancel", "overlay-status", "netbird-status", "netbird-diagnose", "netbird-view", "netbird-cancel",
               "vpn-start", "vpn-stop", "vpn-resume", "config-plan", "config-apply", "mode-get", "mode-set",
               "support-bundle", "support-bundle-collect", "support-bundle-status",
-              "support-bundle-cancel", "support-bundle-export", "config-render")
+              "support-bundle-cancel", "support-bundle-export", "config-render", "routes-stability-status")
 OVERLAY_PROVIDERS = ("netbird", "tailscale", "zerotier")
 CONFIG = {"config-plan", "config-apply"}
 MAX_CONFIG = 262_144
@@ -192,13 +192,13 @@ def login_read_status(data, local_read):
     return result
 
 
-def local_route_health(data):
+def local_route_health(data, *, include_stability=False):
     if (set(data) != {"schemaVersion", "routes"} or type(data["schemaVersion"]) is not int
             or data["schemaVersion"] != 1 or not isinstance(data["routes"], list) or len(data["routes"]) > 64):
         raise ControlError("invalid_reply", 5)
     for position, row in enumerate(data["routes"], 1):
         if (not isinstance(row, dict) or not {"position", "required", "state"} <= row.keys()
-                or row.keys() - {"position", "required", "state", "ageMs", "search", "ingressDependency"}
+                or row.keys() - {"position", "required", "state", "ageMs", "search", "ingressDependency", "stability"}
                 or type(row["position"]) is not int or row["position"] != position
                 or type(row["required"]) is not bool or not isinstance(row["state"], str) or row["state"] not in ROUTE_STATES):
             raise ControlError("invalid_reply", 5)
@@ -208,6 +208,14 @@ def local_route_health(data):
         if "search" in row and (row["search"] not in ("WAITING_CONTEXT", "SEARCHING", "BUDGET_WAIT", "SEARCH_INCOMPLETE", "VERIFIED")
                                 or row["search"] == "VERIFIED" and row["state"] != "working"):
             raise ControlError("invalid_reply", 5)
+        if "stability" in row:
+            value = row["stability"]
+            minimum = {"INSUFFICIENT": 0, "DEGRADED": 2, "STEADY": 3}
+            if (not include_stability or row.get("search") != "VERIFIED"
+                    or not isinstance(value, dict) or set(value) != {"quality", "samples"}
+                    or not isinstance(value["quality"], str) or value["quality"] not in minimum
+                    or type(value["samples"]) is not int or not minimum[value["quality"]] <= value["samples"] <= 5):
+                raise ControlError("invalid_reply", 5)
         if "ingressDependency" in row:
             dependency = row["ingressDependency"]
             if (not isinstance(dependency, dict) or set(dependency) != {"reason", "retryInMs"}
@@ -934,7 +942,7 @@ def main(argv=None):
         elif any(value is not None for value in mode_fields):
             raise ControlError("invalid_arguments", 2)
         if (args.local_read and args.operation not in LOCAL_READ_OPERATIONS) or (
-                args.operation in ("config-render", "routes-cooldown-status") and not args.local_read):
+                args.operation in ("config-render", "routes-cooldown-status", "routes-stability-status") and not args.local_read):
             raise ControlError("unsupported_operation", 4)
         device = Device(args.serial, args.timeout, local_read=True) if args.local_read else Device(args.serial, args.timeout)
         if args.local_read and args.operation == "capabilities":
@@ -953,10 +961,10 @@ def main(argv=None):
             for key in ("desiredOn", "engineActive", "resumeRequired"):
                 if type(value.get(key)) is bool:
                     data[key] = value[key]
-        elif args.local_read and args.operation == "routes-status":
-            if "routes-status" not in local_read_operations(device.call("capabilities")):
+        elif args.local_read and args.operation in ("routes-status", "routes-stability-status"):
+            if args.operation not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)
-            data = local_route_health(device.call("routes-status"))
+            data = local_route_health(device.call(args.operation), include_stability=args.operation == "routes-stability-status")
         elif args.operation == "routes-cooldown-status":
             if "routes-cooldown-status" not in local_read_operations(device.call("capabilities")):
                 raise ControlError("unsupported_by_device", 4)
@@ -973,7 +981,7 @@ def main(argv=None):
             state = device.call("status")
             operations = [
                 op for op in OPERATIONS
-                if op != "config-render" and (op not in CONFIG or state.get("localConfigControl") is True)
+                if op not in {"config-render", "routes-stability-status"} and (op not in CONFIG or state.get("localConfigControl") is True)
                 and (op not in {"mode-get", "mode-set"} or state.get("operatorNetworkMode") is True)
                 and (op != "overlay-status" or state.get("overlayProviderHealth") is True)
                 and (op != "netbird-cancel" or state.get("netbirdDiagnosticCancellation") is True)

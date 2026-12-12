@@ -1,5 +1,7 @@
 package io.syn443.android
 
+import android.os.SystemClock
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import io.syn443.android.vpn.ManagedNetworkMode
@@ -17,6 +19,108 @@ class ManagedNetworkModeTest {
     private val scope=ManagedNetworkMode.Scope(7,5,"native","config","authority",1)
     private val rule=NetworkModePolicy.parse(Policy.json.parseToJsonElement(
         """{"preferredMode":"HOME_WIFI","userModes":["WIFI","HOME_WIFI"],"maxOverrideMinutes":30}"""),true)
+
+    private val cellular = NetworkModePolicy.parse(Policy.json.parseToJsonElement(
+        """{"preferredMode":"AUTO","userModes":["CELLULAR","CELLULAR_RESTRICTED"],"maxOverrideMinutes":30}"""), false)
+
+    @Test fun durationOnlyEditsPreserveAssignedHomeAndAutomaticRestrictedCellularModes() {
+        val state = ManagedNetworkMode()
+        val home = checkNotNull(state.observe(scope, rule, NetworkMode.HOME_WIFI, 1, 100_000))
+        val restricted = checkNotNull(state.observe(scope.copy(epoch = 6), cellular,
+            NetworkMode.CELLULAR_RESTRICTED, 2, 100_000))
+        val report = mutableStateOf(home.json())
+        val requests = mutableListOf<Triple<String, String, Int>>()
+        ui.setContent { NetworkModeControls(report.value) { stamp, mode, minutes ->
+            requests += Triple(stamp, mode, minutes)
+        } }
+        for ((view, origin) in listOf(home to "Назначено администратором", restricted to "Определено автоматически")) {
+            ui.runOnIdle { report.value = view.json() }
+            ui.onNodeWithTag("effective-network-mode").assertTextContains(origin, substring = true)
+            ui.onNodeWithTag("choose-network-mode").performClick()
+            ui.onNodeWithTag("mode-choice-${view.effective.name}").assertIsSelected()
+            ui.onNodeWithTag("mode-choice-${view.allowed.first().name}").assertIsNotSelected()
+            ui.onNodeWithTag("mode-duration").performTextReplacement("7")
+            ui.onNodeWithTag("mode-confirm").performClick()
+        }
+        ui.runOnIdle { assertEquals(listOf(Triple(home.stamp, "HOME_WIFI", 7),
+            Triple(restricted.stamp, "CELLULAR_RESTRICTED", 7)), requests) }
+    }
+
+    @Test fun unavailableCurrentChoiceRequiresExplicitSelectionAndCancelDropsTheDraft() {
+        val policy = NetworkModePolicy.parse(Policy.json.parseToJsonElement(
+            """{"preferredMode":"CELLULAR_RESTRICTED","userModes":["CELLULAR"],"maxOverrideMinutes":10}"""), false)
+        val view = checkNotNull(ManagedNetworkMode().observe(scope, policy, NetworkMode.CELLULAR, 1, 100_000))
+        val requests = mutableListOf<Triple<String, String, Int>>()
+        ui.setContent { NetworkModeControls(view.json()) { stamp, mode, minutes ->
+            requests += Triple(stamp, mode, minutes)
+        } }
+        repeat(2) { attempt ->
+            ui.onNodeWithTag("choose-network-mode").performClick()
+            ui.onNodeWithTag("mode-choice-CELLULAR_RESTRICTED").assertDoesNotExist()
+            ui.onNodeWithTag("mode-choice-CELLULAR").assertIsNotSelected()
+            ui.onNodeWithTag("mode-confirm").assertIsNotEnabled()
+            ui.onNodeWithTag("mode-choice-CELLULAR").performClick()
+            ui.onNodeWithTag("mode-choice-CELLULAR").assertIsSelected()
+            if (attempt == 0) {
+                ui.onNodeWithTag("mode-duration").performTextReplacement("3")
+                ui.onNodeWithTag("mode-cancel").performClick()
+                ui.runOnIdle { assertTrue(requests.isEmpty()) }
+            } else ui.onNodeWithTag("mode-confirm").performClick()
+        }
+        ui.runOnIdle { assertEquals(listOf(Triple(view.stamp, "CELLULAR", 10)), requests) }
+    }
+
+    @Test fun detectorChangeAndNetworkReplacementDismissStaleDialogsAndRejectLateCommands() {
+        val state = ManagedNetworkMode()
+        fun observe(mode: NetworkMode, epoch: Long, time: Long) =
+            checkNotNull(state.observe(scope.copy(epoch = epoch), cellular, mode, time, 100_000))
+        val first = observe(NetworkMode.CELLULAR, 5, 1)
+        val report = mutableStateOf(first.json())
+        ui.setContent { NetworkModeControls(report.value) { _, _, _ -> error("stale command") } }
+        ui.onNodeWithTag("choose-network-mode").performClick()
+        ui.onNodeWithTag("mode-choice-CELLULAR_RESTRICTED").performClick()
+        val poll = observe(NetworkMode.CELLULAR, 5, 2)
+        assertEquals(first.stamp, poll.stamp)
+        ui.runOnIdle { report.value = poll.json() }
+        ui.onNodeWithTag("mode-choice-CELLULAR_RESTRICTED").assertIsSelected()
+        val restricted = observe(NetworkMode.CELLULAR_RESTRICTED, 5, 3)
+        assertEquals(first.allowed, restricted.allowed)
+        assertNotEquals(first.stamp, restricted.stamp)
+        assertFalse(state.choose(restricted, first.stamp, "CELLULAR", 2, 3))
+        ui.runOnIdle { report.value = restricted.json() }
+        ui.onNodeWithTag("mode-confirm").assertDoesNotExist()
+        ui.onNodeWithTag("choose-network-mode").performClick()
+        ui.onNodeWithTag("mode-choice-CELLULAR_RESTRICTED").assertIsSelected()
+        val replacement = observe(NetworkMode.CELLULAR_RESTRICTED, 6, 4)
+        assertFalse(state.choose(replacement, restricted.stamp, "CELLULAR", 2, 4))
+        ui.runOnIdle { report.value = replacement.json() }
+        ui.onNodeWithTag("mode-confirm").assertDoesNotExist()
+    }
+
+    @Test fun clearingManualCellularChoiceIgnoresInvalidDraftAndRestoresDetection() {
+        val state = ManagedNetworkMode()
+        val now = SystemClock.elapsedRealtime()
+        fun read() = checkNotNull(state.observe(scope, cellular, NetworkMode.CELLULAR,
+            SystemClock.elapsedRealtime(), now + 900_000))
+        val automatic = read()
+        assertTrue(state.choose(automatic, automatic.stamp, "CELLULAR_RESTRICTED", 10, SystemClock.elapsedRealtime()))
+        val manual = read()
+        val report = mutableStateOf(manual.json())
+        val requests = mutableListOf<Triple<String, String, Int>>()
+        ui.setContent { NetworkModeControls(report.value) { stamp, mode, minutes ->
+            requests += Triple(stamp, mode, minutes)
+            assertTrue(state.choose(manual, stamp, mode, minutes, SystemClock.elapsedRealtime()))
+            report.value = read().json()
+        } }
+        ui.onNodeWithTag("effective-network-mode").assertTextContains("Выбрано вручную", substring = true)
+        ui.onNodeWithTag("choose-network-mode").performClick()
+        ui.onNodeWithTag("mode-choice-CELLULAR_RESTRICTED").assertIsSelected()
+        ui.onNodeWithTag("mode-duration").performTextReplacement("0")
+        ui.onNodeWithTag("mode-confirm").assertIsNotEnabled()
+        ui.onNodeWithTag("mode-clear").performScrollTo().performClick()
+        ui.onNodeWithTag("effective-network-mode").assertTextEquals("Мобильная сеть · Определено автоматически")
+        ui.runOnIdle { assertEquals(listOf(Triple(manual.stamp, "AUTO", 0)), requests) }
+    }
 
     @Test fun operatorModeReceiptRequiresCurrentAllowedChoiceAndFreshObservation() {
         val state = ManagedNetworkMode()

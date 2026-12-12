@@ -6,6 +6,7 @@ import io.syn443.decision.Context
 import io.syn443.decision.FailoverAdmission
 import io.syn443.decision.FailoverAlgorithm
 import io.syn443.decision.PathReadiness
+import io.syn443.decision.PathStabilityHistory
 import io.syn443.decision.ProbeVerdict
 import io.syn443.decision.VerifiedPathSample
 import io.syn443.policy.AssignedRouteReference
@@ -56,6 +57,7 @@ object RouteSnapshot {
     private var observations = emptyMap<String,RouteObservation>()
     private var searchScope:RouteScope?=null
     private var searches=emptyMap<String,AdaptiveSearchState>()
+    private var selectedHistory = emptyMap<String, PathStabilityHistory.Snapshot>()
     private var ingressDependencies=emptyMap<String,IngressDependencyCooldown>()
     private var codes = emptyMap<String,String>()
     private var timings = emptyMap<String,Long>()
@@ -244,7 +246,7 @@ object RouteSnapshot {
         }
     }
 
-    @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
+    @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();selectedHistory=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
         completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
         require(intervalMs in 10_000..60_000)
@@ -270,8 +272,15 @@ object RouteSnapshot {
         ingressDependencies=ingressDependencies.filterKeys { id -> rows.none { it.id==id && it.tag in tags } }
         val ids=rows.filter {it.type=="syn443-adaptive" && it.tag in tags}.map {it.id}.toSet()
         if(adaptiveManual?.id?.let { it in ids }==true)adaptiveManual=null
+        selectedHistory = selectedHistory - ids
         observations=observations-ids;codes=codes-ids;timings=timings-ids;receipts=receipts-ids
         measuredPaths=measuredPaths-ids;checkPlans=checkPlans-ids;durations=durations-ids
+    }
+
+    @Synchronized internal fun clearStability(scope: RouteScope, tag: String) {
+        if (scope != live) return
+        val row = rows.singleOrNull { it.type == "syn443-adaptive" && it.tag == tag } ?: return
+        selectedHistory = selectedHistory - row.id
     }
 
     /** Called only after the bound native adaptive owner reports a real result. */
@@ -280,9 +289,12 @@ object RouteSnapshot {
         val profile=rows.singleOrNull {it.tag==tag && it.type=="syn443-adaptive"}?.profile ?: return null
         return RouteCheckPlans.projection(value,profile,expected)
     }
-    @Synchronized internal fun adaptive(scope:RouteScope,tag:String,ok:Boolean,code:String,latency:Long?,hops:List<String>,checkPlan:JSONObject?=null,receipt:String?=null,measuredAt:Long=SystemClock.elapsedRealtime()) {
+    @Synchronized internal fun adaptive(scope:RouteScope,tag:String,ok:Boolean,code:String,latency:Long?,hops:List<String>,checkPlan:JSONObject?=null,receipt:String?=null,
+        measuredAt:Long=SystemClock.elapsedRealtime(),history:PathStabilityHistory.Snapshot?=null) {
         if(scope!=live || code !in setOf("ok","probe_unavailable","exit_mismatch","check_failed"))return
         val row=rows.singleOrNull {it.tag==tag && it.type=="syn443-adaptive"} ?: return
+        selectedHistory = if (ok && code == "ok" && history != null) selectedHistory + (row.id to history)
+            else selectedHistory - row.id
         observations=observations+(row.id to RouteObservation(scope,measuredAt,ok || code=="exit_mismatch" || code=="check_failed",ok))
         codes=codes+(row.id to code)
         timings = if (latency != null && latency in 0..30_000) timings + (row.id to latency) else timings - row.id
@@ -348,12 +360,12 @@ object RouteSnapshot {
     }
     @Synchronized internal fun canCancelAdaptiveManual(generation:Long,ticket:String):Boolean =
         adaptiveManual?.let {it.scope==live && it.scope.intent==generation && it.ticket==ticket && !it.cancelling}==true
-    @Synchronized fun view(status:JSONObject,includeManual:Boolean=false,includeIngressDependencies:Boolean=false):JSONObject {
+    @Synchronized fun view(status:JSONObject,includeManual:Boolean=false,includeIngressDependencies:Boolean=false,includeStability:Boolean=false):JSONObject {
         val scope = live?.copy(intent=status.optLong("generation"),network=status.optLong("networkEpoch"))
         val on = status.optBoolean("desiredOn")
         val ready = status.optBoolean("engineActive") && live != null
         val sameConfig = live?.config == revision && status.optString("configRevision") == revision
-        return readAt(on,ready,scope,SystemClock.elapsedRealtime(),sameConfig,includeIngressDependencies).also { report ->
+        return readAt(on,ready,scope,SystemClock.elapsedRealtime(),sameConfig,includeIngressDependencies,includeStability).also { report ->
             if (on && ready && scope != null && scope == live && scope.config == revision &&
                  revision == status.optString("configRevision")) {
                 report.put("measurementRevision", revision)
@@ -611,7 +623,7 @@ object RouteSnapshot {
 
     /** Internal deterministic test seam. Production callers cannot supply a clock. */
     @Synchronized internal fun readAt(on:Boolean,ready:Boolean,scope:RouteScope?,now:Long,sameConfig:Boolean=true,
-        includeIngressDependencies:Boolean=false):JSONObject {
+        includeIngressDependencies:Boolean=false,includeStability:Boolean=false):JSONObject {
         require(now>=0)
         val sameOwner = sameConfig && scope != null && scope == live
         val activeOwner = on && ready && sameOwner
@@ -660,6 +672,10 @@ object RouteSnapshot {
                         val visible=if(search==AdaptiveSearchState.VERIFIED && state!=RouteState.WORKING)
                             AdaptiveSearchState.SEARCH_INCOMPLETE else search
                         value.put("search",JSONObject().put("state",visible.name))
+                        if (includeStability && currentSnapshot && visible == AdaptiveSearchState.VERIFIED) {
+                            val assessment = selectedHistory[row.id]?.at(now)
+                            value.put("stability", RouteStabilityProjection.json(assessment))
+                        }
                         if (includeIngressDependencies && currentSnapshot && searchScope==scope)
                             ingressDependencies[row.id]?.at(now)?.let { value.put("ingressDependency", it) }
                     }
