@@ -18,6 +18,12 @@ for case in data["cases"]:
 print(f'Contract {lock["version"]}: hashes, {len(data["cases"])} valid and {len(data["invalidCases"])} invalid fixtures verified')
 
 
+assert {"local-trial.schema.json","local-trial-vectors.json"} <= lock["files"].keys()
+local_trial = json.loads((root / "contracts/v1/local-trial-vectors.json").read_text())
+assert local_trial["schemaVersion"] == 1
+assert len({case["name"] for case in local_trial["cases"]}) == len(local_trial["cases"]) == 36
+print("Local trial: shared schema and 36 distinct permit cases locked")
+
 route_graph=json.loads((root/"contracts/v1/route-graph-vectors.json").read_text())
 assert route_graph["schemaVersion"]==1
 route_names=[c["name"] for c in route_graph["validCases"]+route_graph["invalidCases"]]

@@ -12,6 +12,9 @@ import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.android.vpn.LoginController
 import io.syn443.android.vpn.AssignedPolicyRuntime
 import io.syn443.android.vpn.RuntimePolicies
+import io.syn443.android.vpn.RuntimeObservationDisk
+import io.syn443.android.vpn.TechnicalTelemetryDisk
+import io.syn443.android.vpn.TelemetryCapture
 import io.syn443.android.vpn.admitDeferredFirstTunnel
 import io.syn443.android.vpn.assignmentRefreshDue
 import io.syn443.android.vpn.needsForegroundRenewal
@@ -683,6 +686,79 @@ class LoginControllerTest {
             assertFalse(current.toString().contains(current.binding))
         }
     }
+    @Test fun cancelledPrequeueTelemetryCannotBorrowTheNextNetwork() = cancelledPrequeueReport(runtime = false)
+
+    @Test fun cancelledPrequeueRuntimeObservationCannotBorrowTheNextNetwork() = cancelledPrequeueReport(runtime = true)
+
+    private fun cancelledPrequeueReport(runtime: Boolean) {
+        val prequeue = AtomicReference<(() -> Unit)?>(null)
+        val afterAdmission = AtomicBoolean()
+        val workerChecks = AtomicInteger()
+        val advance = AtomicLong()
+        fixture(beforeQueue = { prequeue.getAndSet(null)?.invoke() },
+            monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() },
+            reportVpnOn = {
+                // The fixture has no live VPN. A valid ticket must re-read intent
+                // on the worker and stop here. A cancelled ticket must not even
+                // consult the next network's state.
+                if (afterAdmission.get()) { workerChecks.incrementAndGet(); false } else true
+            }) { f ->
+            f.server.policyReady = true
+            f.server.technicalTelemetry = true
+            f.controller.callback(f.begin())
+            f.idle()
+            val login = f.journal.snapshot()
+            assertTrue(f.controller.chooseTechnicalTelemetry(login.generation, true))
+            val capture = TelemetryCapture(context, f.namespace + "-consent")
+            val consent = checkNotNull(capture.activeConsent())
+            val requests = f.server.paths.toList()
+            val unchanged: () -> Unit
+            if (runtime) {
+                val session = checkNotNull(LoginPayload.decode(f.journal.readProtected(login), login).session)
+                val key = Identity.hash(("syn443/runtime/" + login.authority + "/" + session.session.deviceId + "/" +
+                    session.keyThumbprint).toByteArray(Charsets.US_ASCII))
+                val disk = RuntimeObservationDisk(context, f.namespace + "-runtime")
+                val queued = RuntimeObservation.empty(key).offer(key,
+                    RuntimeObservation.Report(1, 1, 75, "online", 4, true, true, "wifi", 1_800_000_000_000))
+                disk.write(key, queued)
+                unchanged = { assertEquals(queued, disk.read(key)) }
+            } else {
+                val key = Identity.hash(("syn443/telemetry-queue/" + consent.scope + "/" + consent.session)
+                    .toByteArray(Charsets.US_ASCII))
+                val disk = TechnicalTelemetryDisk(context, f.namespace + "-telemetry")
+                val entry = TechnicalTelemetry.Queued(TechnicalTelemetry.Key(consent.session, 52, 1, 1),
+                    TechnicalTelemetry.Event(Identity.random(), 1_800_000_000_000, 1, 1, "probe", "dns_timeout", "wifi"))
+                val queued = TechnicalTelemetry.Snapshot(1, key, listOf(entry))
+                disk.write(key, queued)
+                unchanged = { assertEquals(queued, disk.read(key)) }
+            }
+            fun submit() = if (runtime) f.controller.syncRuntimeObservation() else f.controller.syncTechnicalTelemetry()
+            fun exercise(cancel: Boolean) {
+                prequeue.set {
+                    assertTrue(f.controller.status().getBoolean("busy"))
+                    if (cancel) {
+                        f.controller.cancelOptionalNetworkWork()
+                        f.controller.cancelOptionalNetworkWork() // consecutive network changes
+                    }
+                    afterAdmission.set(true)
+                }
+                assertTrue(submit())
+                f.idle()
+                assertTrue(afterAdmission.getAndSet(false))
+                assertNull(prequeue.get())
+                assertEquals(if (cancel) 0 else 1, workerChecks.get())
+                assertFalse(submit()) // preserve the original supervisor cadence
+                assertEquals(login, f.journal.snapshot())
+                assertEquals(consent, capture.activeConsent())
+                assertEquals(requests, f.server.paths.toList())
+                unchanged()
+            }
+            exercise(cancel = true)
+            advance.addAndGet(TelemetryCapture.ROUTINE_MS)
+            exercise(cancel = false)
+        }
+    }
+
     @Test fun runtimeUploadNeedsExplicitConsentAndCannotBorrowAnArtificialVpnOnHint() {
         fixture(reportVpnOn={true}) {f->
             f.server.policyReady=true;f.server.technicalTelemetry=true

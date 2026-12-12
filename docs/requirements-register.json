@@ -68,10 +68,16 @@
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/netbird-report-views.md",
         "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt#mixedChecksRequireIndependentCurrentReceiptsAndDropOldModeWork"
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt#mixedChecksRequireIndependentCurrentReceiptsAndDropOldModeWork",
+        "app/src/main/kotlin/io/syn443/android/vpn/PeerStartGate.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/EngineHostService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/PeerStartGateTest.kt#startHasAnAbsoluteTwoSecondLimitAndCannotSpendRecoveryCapacity",
+        "app/src/androidTest/kotlin/io/syn443/android/HandoverContentionTest.kt#cancelledPeerAndRouteStartsKeepTheirDebtAndLeaveRecoveryCapacity"
       ],
-      "implementationScope": "The accepted controller RAM start ledger and the current durable-adaptive source candidate retain fixed start ceilings and a recovery reserve. The new source adds owned relative-age checkpoints, asynchronous sync/readback before handoff and current controller/host deadline fences; its new Actions and physical gates are separate. The bounded NetBird report source projects16 rows and retains1024 owned diagnostic results/targets before serialization; read-only page selection uses one actual pending host dispatch. This is not shared resource admission. Manual checks of static routes in a mixed policy use routine capacity. Due required routes with missing or stale results keep their recovery reserve. A delayed start must match both the chosen route and the budget class.",
-      "remainingScope": "The common socket/byte/CPU/queue governor across ordinary health, activation, diagnostics, telemetry and SDK work is not implemented. Actual energy and physical managed-chain acceptance remain open. The SDK complete connection-snapshot allocation is outside this report wrapper; Actions/main/physical report acceptance remain separate."
+      "implementationScope": "Peer diagnostics share routine starts with route checks. Cancelled prepaid work retains its cost across handover. The controller gates delivery by owner and deadline and keeps a reserve for recovery.",
+      "remainingScope": "Aggregate sockets, bytes, CPU and queue accounting across all workloads, combined deep diagnostics with telemetry and handover, and physical cancellation acknowledgement within two seconds remain open."
     },
     {
       "id": "ARC-07",
@@ -2225,16 +2231,24 @@
     {
       "id": "EDIT-11",
       "text": "Неудачный локальный тест имеет deadline, сохраняет диагностику и возвращает последнюю рабочую разрешённую конфигурацию. Применение проверяется до критических сетевых изменений; путь доступа к серверу управления и возможность возврата показываются заранее. Автоматический restart не маскирует ошибку.",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
         "docs/enrolled-vpn.md#rollback-permission-in-diagnostics",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnPrimaryActionTest.kt",
         "docs/native-dispatch-owner.md",
-        "core/host-lifecycle/src/test/kotlin/io/syn443/host/NativeDispatchOwnerTest.kt"
+        "core/host-lifecycle/src/test/kotlin/io/syn443/host/NativeDispatchOwnerTest.kt",
+        "docs/local-trial-recovery.md",
+        "core/policy/src/main/kotlin/io/syn443/policy/VerifiedLocalTrialPermit.kt",
+        "core/recovery/src/main/kotlin/io/syn443/recovery/LocalTrialLifecycle.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalTrialSession.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalTrialJournal.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialSessionTest.kt#managementLossRequiresFreshAuthorizedRollbackProof",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialSessionTest.kt#interruptedClaimRestoresOnceWithoutReplayingCandidate"
       ],
-      "implementationScope": "Same-app diagnostics can check the signed fallback lease before a managed policy starts activation and show a reported rollback separately from VPN status. The preflight reads current authority only. Source-pending ordinary dispatch retains an in-process receipt before budget admission through bind/start and explicit dispatcher-abort plus owned-exit proof. Twelve exact host-lifecycle roots, one actual-host handshake retirement case and four Python gates are mandatory. This independent owner integration includes no trial admission, reservation, baseline probe, executor or restoration.",
-      "remainingScope": "Local experiment authorization, path verification through the proposed configuration and end-to-end AC31 acceptance remain open. The source regression cases require GitHub Actions evidence."
+      "implementationScope": "A worker adapter checks the scoped permit and exact candidate, records each handoff once with Android Keystore and requires a fresh health batch after restoration. The hosted scenarios use synthetic signatures, controlled clocks and isolated journals.",
+      "remainingScope": "Production delivery, explicit foreground review, candidate-specific management preflight, native handoff and watchdog, retained diagnostics and physical loss of panel access with automatic restoration remain open."
     },
     {
       "id": "EDIT-12",
@@ -3532,7 +3546,7 @@
     {
       "id": "AC31",
       "specRow": " Локальный эксперимент отрезает доступ к панели | Ограниченное восстановление возвращает рабочий разрешённый конфиг; нет ложного статуса опубликовано |",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
         "core/recovery/src/main/kotlin/io/syn443/recovery/LocalTrialRestoreCheck.kt",
         "core/recovery/src/test/kotlin/io/syn443/recovery/LocalTrialRestoreCheckTest.kt#revokedNativeDispatchCannotAcknowledgeAHealthyBaseline",
@@ -3541,9 +3555,18 @@
         "app/src/main/kotlin/io/syn443/android/vpn/AssignedPolicyRuntime.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt#existingDraftAllowsOnlyLocalSaveOfflineAndReconnectChecksChangedHead",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly",
-        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial"
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial",
+        "docs/local-trial-recovery.md",
+        "core/policy/src/main/kotlin/io/syn443/policy/VerifiedLocalTrialPermit.kt",
+        "core/recovery/src/main/kotlin/io/syn443/recovery/LocalTrialLifecycle.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalTrialSession.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LocalTrialJournal.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialJournalTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialSessionTest.kt#managementLossRequiresFreshAuthorizedRollbackProof",
+        "app/src/androidTest/kotlin/io/syn443/android/LocalTrialSessionTest.kt#interruptedClaimRestoresOnceWithoutReplayingCandidate"
       ],
-      "implementationScope": "A fresh restoration batch is bound to one dispatch, network, boot and original deadline. Revoking the native receipt also invalidates a successful late result. Offline editing of an existing draft permits only local saves and detects a changed server head on reconnect. Managed rollback preflight checks the exact active lease and rejects one shorter than the trial. The tests do not authorize a local VPN experiment, cut its management path or demonstrate automatic restoration from that experiment."
+      "implementationScope": "A worker adapter checks the scoped permit and exact candidate, records each handoff once with Android Keystore and requires a fresh health batch after restoration. The hosted scenarios use synthetic signatures, controlled clocks and isolated journals.",
+      "remainingScope": "Production delivery, explicit foreground review, candidate-specific management preflight, native handoff and watchdog, retained diagnostics and physical loss of panel access with automatic restoration remain open."
     },
     {
       "id": "AC32",
@@ -3997,7 +4020,7 @@
     {
       "id": "AC76",
       "specRow": " Глубокая диагностика/peer job/поиск/telemetry одновременно с handover | Единый admission не превышает общие budgets, recovery не голодает, UI cancel подтверждён<=2секунд |",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
         "core/identity/src/test/kotlin/io/syn443/identity/ControlPlaneAdmissionTest.kt#cancelledOverlayFreesTheQueueForPolicyWhileTelemetryAndDiagnosticDnsRetire",
         "core/decision/src/main/kotlin/io/syn443/decision/AdaptiveProbeBudget.kt",
@@ -4012,9 +4035,16 @@
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt#peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests",
         "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
         "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt#mixedChecksRequireIndependentCurrentReceiptsAndDropOldModeWork",
-        "docs/durable-adaptive-budget.md"
+        "docs/durable-adaptive-budget.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/PeerStartGate.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/EngineHostService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/PeerStartGateTest.kt#startHasAnAbsoluteTwoSecondLimitAndCannotSpendRecoveryCapacity",
+        "app/src/androidTest/kotlin/io/syn443/android/HandoverContentionTest.kt#cancelledPeerAndRouteStartsKeepTheirDebtAndLeaveRecoveryCapacity"
       ],
-      "implementationScope": "The control HTTP queue admits a policy DNS request after cancellation of a queued overlay fetch with both DNS workers retiring. Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Peer cancellation reports the request state separately from the final job state. The UI stops waiting for acknowledgement at two seconds. Concurrent diagnostics, peer checks, search, telemetry and handover under one budget still require an end-to-end test, including the cancellation deadline under real contention. Manual checks of static routes in a mixed policy use routine capacity. Due required routes with missing or stale results keep their recovery reserve. A delayed start must match both the chosen route and the budget class."
+      "implementationScope": "Peer diagnostics share routine starts with route checks. Cancelled prepaid work retains its cost across handover. The controller gates delivery by owner and deadline and keeps a reserve for recovery.",
+      "remainingScope": "Aggregate sockets, bytes, CPU and queue accounting across all workloads, combined deep diagnostics with telemetry and handover, and physical cancellation acknowledgement within two seconds remain open."
     },
     {
       "id": "AC77",
@@ -4281,8 +4311,8 @@
   "evidenceSnapshot": {
     "date": "2026-12-12",
     "inventory": "docs/implementation-status.md",
-    "androidSource": "30216c41460ba0994eb07143656126ce340eefe0",
-    "controlPlaneSource": "52ecf39667001e39667f90a7a3ef9f3be5798082",
-    "scope": "Android Actions 48768778888 and Control Plane Actions 48748950383 each passed eight jobs on protected main. Mobile operator pilot results refer to an earlier paired release. Changes above these baselines still need separate qualification."
+    "androidSource": "32ff10e855021d77b8e400dac2446f8902b6ae66",
+    "controlPlaneSource": "8fc801443331811520a99348f467b8bb226929c5",
+    "scope": "Previous protected baselines passed all eight jobs in Android 48995714213 and Control Plane 49022292867. New partial entries describe source and mandatory cases. They do not establish live trial activation, simultaneous load or physical recovery."
   }
 }

@@ -29,6 +29,13 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {'mode': mode, 'identities': observed})
 
+    def test_local_trial_requires_real_verifier_recovery_and_journal_evidence(self):
+        self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [
+            ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('recovery', 13, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing verified trial lifecycle outcomes')
+
     def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):
         self.assert_named_outcome_gate('SLOW_ENGINE_STOP_REQUIRED', [
             ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -59,6 +66,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
             ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing exact cellular detector')
+
+    def test_report_prequeue_cancellation_requires_both_channel_outcomes(self):
+        self.assert_named_outcome_gate('REPORT_PREQUEUE_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing report queue cancellation outcomes')
 
     def test_offline_reauthentication_gate_rejects_every_missing_or_foreign_outcome(self):
         self.assert_named_outcome_gate('OFFLINE_REAUTH_REQUIRED', [
@@ -1152,8 +1164,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(8, len(expected))
-        self.assertEqual({'io.syn443.android.NetBirdReportTest': 5, 'io.syn443.android.NetBirdPagingUiTest': 2,
+        self.assertEqual(19, len(expected))
+        self.assertEqual({'io.syn443.android.NetBirdReportTest': 5, 'io.syn443.android.NetBirdPagingUiTest': 5,
+                          'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 1}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and
                   any(isinstance(child, ast.Name) and child.id == 'OVERLAY_REPORT_REQUIRED' for child in ast.walk(node))]

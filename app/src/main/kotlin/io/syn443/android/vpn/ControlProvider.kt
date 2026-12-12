@@ -85,6 +85,7 @@ class ControlProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
+        val requestedAt = if (method == "netbird-diagnose") android.os.SystemClock.elapsedRealtime() else 0L
         require(caller == Process.myUid() || (io.syn443.android.BuildConfig.DEBUG && caller == 2000)) { "unauthorized caller" }
         if(!LifecycleAccess.unlocked(context))return Bundle().apply {
             putBoolean("ok",method=="status")
@@ -570,6 +571,7 @@ class ControlProvider : ContentProvider() {
                         val current = store.checkpoint()
                         fun writeIntent() {
                             val accepted = Recovery.command(current, on)
+                            LifecycleAccess.invalidatePeerStarts()
                             store.update {
                                 store.put(it, accepted)
                                 OsIntentGate.command(context, it, on)
@@ -649,8 +651,16 @@ class ControlProvider : ContentProvider() {
                     context.startService(Intent(context, TunnelService::class.java).setAction(method))
                 }
                 "netbird-diagnose" -> {
-                    require(store.checkpoint().desiredOn)
-                    context.startService(Intent(context, TunnelService::class.java).setAction(method))
+                    require(extras == null || extras.isEmpty)
+                    val state = store.read()
+                    val intent = store.checkpoint(state)
+                    val epoch = state.optLong("networkEpoch", -1)
+                    require(intent.desiredOn && PeerStartGate.acceptsOwner(arg, caller == 2000, intent.generation, epoch))
+                    require(LifecycleAccess.requestPeerStart(intent.generation, epoch, requestedAt))
+                    return Bundle().apply {
+                        putBoolean("ok", true)
+                        putString("json", org.json.JSONObject().put("pending", true).toString())
+                    }
                 }
                 "netbird-cancel" -> {
                     val jobId = requireNotNull(arg)

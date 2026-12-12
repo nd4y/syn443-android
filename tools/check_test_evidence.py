@@ -21,6 +21,7 @@ elif mode=="policy":
     paths=list((root/"core/policy/build/test-results/test").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/measurementScopeInteropTest").glob("TEST-*.xml"))
     paths.extend((root/"core/policy/build/test-results/supportStatusInteropTest").glob("TEST-*.xml"))
+    paths.extend((root/"core/policy/build/test-results/localTrialInteropTest").glob("TEST-*.xml"))
     minimum=31
 elif mode=="observability":
     paths=list((root/"core/observability/build/test-results/test").glob("TEST-*.xml"))
@@ -92,6 +93,54 @@ if mode=="policy":
     assert ("io.syn443.policy.SupportStatusGoInteropTest",
             "verifiesExactGoIssuedPermitAndRejectsOtherDomainAndExpiredWindow") in identities, \
         "Required Go-issued support status case missing"
+    assert ("io.syn443.policy.LocalTrialGoInteropTest",
+            "verifiesExactGoIssuedLocalTrialAndRejectsForeignAuthorityAndExpiredWindow") in identities, \
+        "Required Go-issued local trial case missing"
+LOCAL_TRIAL_REQUIRED = {
+    "policy": [
+        ("io.syn443.policy.LocalTrialPermitTest", "sharedTrialVectorsMatchClosedPolicyModel"),
+        ("io.syn443.policy.LocalTrialPermitTest", "signedTrialRequiresDistinctPurposeAndTrustedRoots"),
+        ("io.syn443.policy.LocalTrialPermitTest", "trialRejectsIncompleteOrNoncanonicalSignedDocuments"),
+        ("io.syn443.policy.LocalTrialPermitTest", "trialRequiresExactIndependentCurrentBinding"),
+        ("io.syn443.policy.LocalTrialPermitTest", "trialEnforcesOriginalClockAndRestoreCeilings"),
+        ("io.syn443.policy.LocalTrialPermitTest", "trialRejectsInvalidSignedDomainEvenWithMatchingExpected"),
+        ("io.syn443.policy.LocalTrialPermitTest", "trialMatchesOnlyBoundedExactUtf8Candidate"),
+    ],
+    "recovery": [
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "consentAndPreflightBelongToOneCurrentTrial"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "onlyOneDurableClaimCanRetireTheOriginal"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "handoffRequiresTheExactOwnerAndAllReleaseProofs"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "managementLossRestoresOnlyAfterAFreshBaselineBatch"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "candidateSuccessAndTimeoutBothRequireRollback"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "cancelRestoresButStopNeverDoes"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "rebootAndProcessDeathNeverReplayTheCandidate"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "interruptedRestoreCannotBeDispatchedTwice"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "independentAuthorityAndOriginalCutoffsWin"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "networkChangesAndOwnerLossInvalidateTheRightPhase"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "failedIncompleteAndStaleBatchesCannotClaimSuccess"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "windowsAreBoundedWithoutOverflow"),
+        ("io.syn443.recovery.LocalTrialLifecycleTest", "restorationFailurePreservesBothCauseAndExit"),
+    ],
+    "emulator": [
+        ("io.syn443.android.LocalTrialJournalTest", "durableClaimsSurviveRestartWithoutReplayingEitherEffect"),
+        ("io.syn443.android.LocalTrialJournalTest", "stopConsumesTheWindowAndFencesOldRequests"),
+        ("io.syn443.android.LocalTrialJournalTest", "freshBootNeverReopensAPreviousClaim"),
+        ("io.syn443.android.LocalTrialJournalTest", "elapsedCutoffsAndExactBindingsAreEnforced"),
+        ("io.syn443.android.LocalTrialJournalTest", "corruptPartialAndMissingFilesNeverBecomePristine"),
+        ("io.syn443.android.LocalTrialJournalTest", "staleFramesAndAmbiguousKeyRotationFailClosed"),
+        ("io.syn443.android.LocalTrialJournalTest", "authenticatedMalformedRecordsCannotAuthorizeWork"),
+        ("io.syn443.android.LocalTrialJournalTest", "concurrentConsumersCanWinEachClaimOnlyOnce"),
+        ("io.syn443.android.LocalTrialJournalTest", "namespaceAndWorkerGuardsProtectLiveKeys"),
+        ("io.syn443.android.LocalTrialSessionTest", "conservativeUpperBoundFixesBothExclusiveDeadlines"),
+        ("io.syn443.android.LocalTrialSessionTest", "managementLossRequiresFreshAuthorizedRollbackProof"),
+        ("io.syn443.android.LocalTrialSessionTest", "interruptedClaimRestoresOnceWithoutReplayingCandidate"),
+        ("io.syn443.android.LocalTrialSessionTest", "staleConsentOrCandidateCannotCrossTheDispatchBoundary"),
+        ("io.syn443.android.LocalTrialSessionTest", "changedIntentAndRegressedTimePreventRecovery"),
+        ("io.syn443.android.LocalTrialSessionTest", "stopConsumesThePermitAndBlocksLaterCallbacks"),
+    ],
+}
+if mode in LOCAL_TRIAL_REQUIRED:
+    assert set(LOCAL_TRIAL_REQUIRED[mode]) <= set(identities), "Missing verified trial lifecycle outcomes"
 DIAGNOSTIC_WINDOW_REQUIRED = {
     "policy": [("io.syn443.policy.PolicyTest", "signedDiagnosticWindowRequiresExactPolicySignerSubjectAndWholeClock")],
     "identity": [
@@ -770,6 +819,15 @@ CELLULAR_DETECTION_REQUIRED = {
 }
 if mode in CELLULAR_DETECTION_REQUIRED:
     assert set(CELLULAR_DETECTION_REQUIRED[mode]) <= set(identities), "Missing exact cellular detector outcomes"
+
+REPORT_PREQUEUE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'cancelledPrequeueTelemetryCannotBorrowTheNextNetwork'),
+        ('io.syn443.android.LoginControllerTest', 'cancelledPrequeueRuntimeObservationCannotBorrowTheNextNetwork'),
+    ],
+}
+if mode in REPORT_PREQUEUE_REQUIRED:
+    assert set(REPORT_PREQUEUE_REQUIRED[mode]) <= set(identities), "Missing report queue cancellation outcomes"
 
 OFFLINE_REAUTH_REQUIRED = {
     'identity': [
@@ -1561,6 +1619,9 @@ if mode == "emulator":
 
 
 OVERLAY_REPORT_REQUIRED = {
+    'io.syn443.android.HandoverContentionTest': {
+        'cancelledPeerAndRouteStartsKeepTheirDebtAndLeaveRecoveryCapacity',
+    },
     'io.syn443.android.NetBirdReportTest': {
         'unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless',
         'knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels',
@@ -1571,6 +1632,18 @@ OVERLAY_REPORT_REQUIRED = {
     'io.syn443.android.NetBirdPagingUiTest': {
         'onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands',
         'peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests',
+        'peerStartRequiresStrictDisplayedNetworkOwner',
+        'slowPeerStartHasOneSlotAndNeverBlocksCancellation',
+        'fastPeerCompletionRetiresPendingStartAndLateAcknowledgement',
+    },
+    'io.syn443.android.PeerStartGateTest': {
+        'acceptsOnlyTheDisplayedOwnerOrCurrentShellSnapshot',
+        'handlerBacklogCannotGrowAndFailedDispatchReleasesItsSlot',
+        'peerSnapshotMustBeActiveForThisNetworkAndHaveNoRunningDiagnostic',
+        'rechecksPendingOwnerAtHandlerReceiptAndHostClaim',
+        'requiredWorkCancelsQueuedStartWithoutRestoringItsCharge',
+        'hostCanClaimOnlyOneTimelyGrantAndLateWorkCannotDisplaceItsSuccessor',
+        'startHasAnAbsoluteTwoSecondLimitAndCannotSpendRecoveryCapacity',
     },
     'io.syn443.android.NetBirdViewBridgeTest': {
         'nativeViewBridgeExistsAndInactiveQueryStartsNoEngineOrProbe',
@@ -1578,7 +1651,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 8 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 19 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)

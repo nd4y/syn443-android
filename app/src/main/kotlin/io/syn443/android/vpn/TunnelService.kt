@@ -388,6 +388,39 @@ class TunnelService : VpnService() {
             validatedManagedWifi=validatedPolicy!=null,meteredMaintenance=meteredMaintenance,measurement=measurement)
             ?.let {request->runCatching {host?.checkRoutes(checkNotNull(token),request)}}
     }
+    // Handler only. A worker can claim a dispatched start just before a
+    // network change. Fence even a capability-only change before epoch++.
+    private var peerStartDispatched = false
+    internal fun invalidatePeerStarts() {
+        if (peerStarts.isInitialized()) peerStarts.value.invalidate()
+    }
+    private val peerStarts = lazy {
+        PeerStartGate(ControllerProbeBudget.get(this), SystemClock::elapsedRealtime, handler::post)
+    }
+
+    internal fun requestPeerStart(generation: Long, expectedEpoch: Long, requestedAt: Long,
+                                  attached: () -> Boolean): Boolean {
+        val runtime = host ?: return false
+        val session = token ?: return false
+        val physical = network ?: return false
+        val config = runningConfigHash
+        val lease = appliedLeaseDeadline
+        // The host calls current() over Binder. Keep this part free of disk
+        // access and Binder calls. Recheck the durable intent on the handler.
+        fun current() = attached() && ownsReadyEngine(generation) && token == session &&
+            runtime === host && epoch == expectedEpoch && physical == network &&
+            pendingReadyNetwork == null && config == runningConfigHash &&
+            lease == appliedLeaseDeadline && PeerStartGate.liveLease(lease, SystemClock.elapsedRealtime())
+        if (!current()) return false
+        return peerStarts.value.request(requestedAt, ::current, ready = {
+            !requiredProbePending() && Recovery.current(store.checkpoint(), generation) &&
+                OverlaySnapshot.acceptsPeerStart(generation, expectedEpoch)
+        }) { latest ->
+            peerStartDispatched = true
+            runtime.diagnoseNetBird(session, latest)
+        }
+    }
+
     internal fun cancelNetBirdDiagnostic(generation: Long, jobId: String): Boolean {
         if (!ownsReadyEngine(generation)) return false
         val session = token ?: return false
@@ -652,6 +685,7 @@ class TunnelService : VpnService() {
         val startIntent = store.checkpoint()
         if (!startIntent.desiredOn) {
             clearUnderlayWait()
+            invalidatePeerStarts()
             LoginController.get(this).cancelOptionalNetworkWork()
             retire(false)
             return START_NOT_STICKY
@@ -669,7 +703,6 @@ class TunnelService : VpnService() {
         if (intent?.action == "fault-crash" && io.syn443.android.BuildConfig.DEBUG) terminateOwned()
         if (intent?.action == "fault-owner" && io.syn443.android.BuildConfig.DEBUG) retire(true)
         if (intent?.action == "fault-hang" && io.syn443.android.BuildConfig.DEBUG && verifiedPid()) Process.sendSignal(hostPid, 19)
-        if (intent?.action == "netbird-diagnose" && ready) token?.let { host?.diagnoseNetBird(it) }
         if (intent?.action == "netbird-view" && ready) {
             val request = intent.getStringExtra("viewRequest")
             if (OverlayViewRequest.parse(request) != null) token?.let { session ->
@@ -755,6 +788,12 @@ class TunnelService : VpnService() {
         val pathChanged = PhysicalProbeContext.pathChanged(probeContext, context)
         val updateReadyNetwork = pathChanged || pendingReadyNetwork != null
         clearReadyNetworkUpdate()
+        invalidatePeerStarts()
+        if (peerStartDispatched) {
+            peerStartDispatched = false
+            val session = token
+            if (session != null && runCatching { host?.fencePeerStarts(session) }.getOrNull() != true) retire(true)
+        }
         // Includes NoNetwork/captive/validation-only changes. A synchronous
         // bounded control call revokes old native receipts before Java exposes
         // the new epoch; the SDK worker is never entered by this call.
@@ -1180,6 +1219,10 @@ class TunnelService : VpnService() {
     private var pendingLeaseDeadline = 0L
     @Volatile private var appliedLeaseDeadline = -1L
     private val platform = object : IPlatform.Stub() {
+        override fun claimPeerStart(session: String, latestStartMs: Long): Boolean =
+            Binder.getCallingUid() == Process.myUid() && session == token && peerStarts.isInitialized() &&
+                peerStarts.value.claim(latestStartMs)
+
         override fun physicalInterfaces(session: String): String {
             check(session == token && Recovery.current(store.checkpoint(), boundGeneration))
             val selected = checkNotNull(network)
@@ -1198,7 +1241,12 @@ class TunnelService : VpnService() {
             handler.post {
                 if (observedEpoch == epoch && session == token && !retiring &&
                     Recovery.current(store.checkpoint(), boundGeneration))
-                    runCatching { OverlaySnapshot.update(raw, boundGeneration, observedEpoch) }
+                    runCatching {
+                        OverlaySnapshot.update(raw, boundGeneration, observedEpoch)
+                        if (!peerStarts.isInitialized() && OverlaySnapshot.acceptsPeerStart(boundGeneration, observedEpoch)) {
+                            peerStarts.value // Warm the durable budget before the first user request.
+                        }
+                    }
             }
         }
         override fun overlayIdentity(session:String,raw:String) {
@@ -1452,6 +1500,8 @@ class TunnelService : VpnService() {
         }
     }.getOrDefault(false)
     private fun retire(heavy: Boolean) {
+        invalidatePeerStarts()
+        peerStartDispatched = false
         dispatchReceipt?.let(dispatchOwner::revoke)
         clearReadyNetworkUpdate()
         networkApplyTiming.clear()
@@ -1557,6 +1607,7 @@ class TunnelService : VpnService() {
         val retryScope = handoverRecoveryScope()
         if (earlyHandover && (retryScope == null || !handoverRecoveryProbe.isPending(retryScope))) return
         if (!earlyHandover && !requiredHealthBackoff.ready(SystemClock.uptimeMillis())) return
+        invalidatePeerStarts()
         // The detector and live checks share the serial coordinator. Cancel
         // its receipt wait or active sockets even if this check needs a gap.
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
@@ -1819,6 +1870,7 @@ class TunnelService : VpnService() {
         }
         if (android.os.SystemClock.elapsedRealtime() - lastPolicyCheck < 10_000) return
         lastPolicyCheck = android.os.SystemClock.elapsedRealtime()
+        invalidatePeerStarts()
         // Activation uses the same bounded process-wide probe pool.
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         if (internetHealthy) { healthJob?.cancel(); healthJob = null }
@@ -1903,6 +1955,7 @@ class TunnelService : VpnService() {
             // A replacement already owned by that newer intent must be preserved.
             if (destroyed || boundGeneration > generation) return@post
             clearUnderlayWait()
+            invalidatePeerStarts()
             LoginController.get(this).cancelOptionalNetworkWork()
             // The default onRevoke calls stopSelf and cancels this drain in
             // onDestroy. completeRetirement stops only after the owner exits.
@@ -1916,6 +1969,7 @@ class TunnelService : VpnService() {
         startingConfig = null
         ReadyConfig.publish(null)
         LifecycleAccess.detach(this)
+        invalidatePeerStarts()
         LoginController.get(this).cancelOptionalNetworkWork()
         destroyed = true; token = null; ready = false
         stopPolicyObservation?.invoke();stopPolicyObservation=null

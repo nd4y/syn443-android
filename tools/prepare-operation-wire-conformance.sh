@@ -17,16 +17,21 @@ case " $* " in
   *' :core:policy:supportStatusInteropTest '*) ;;
   *) echo 'support_status_interop_command_required' >&2; exit 1 ;;
 esac
+case " $* " in
+  *' :core:policy:localTrialInteropTest '*) ;;
+  *) echo 'local_trial_interop_command_required' >&2; exit 1 ;;
+esac
 umask 077
-SYN443_OPERATION_SOURCE_SHA=70d64d9fa91885af776a829f18c6826bc4f59f43
+SYN443_OPERATION_SOURCE_SHA=e8d0a0c5da3d854da4b20e3f45d504896184360b
 SYN443_OPERATION_OWNED="$(mktemp -d "${RUNNER_TEMP}/syn443-operation-wire.XXXXXXXX")"
 SYN443_OPERATION_FIXTURE="$SYN443_OPERATION_OWNED/operations.json"
 SYN443_MEASUREMENT_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/measurement-scope.json"
 SYN443_SUPPORT_STATUS_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/support-status.json"
+SYN443_LOCAL_TRIAL_INTEROP_OUTPUT="$SYN443_OPERATION_OWNED/local-trial.json"
 export SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
-export SYN443_SUPPORT_STATUS_INTEROP_OUTPUT
+export SYN443_SUPPORT_STATUS_INTEROP_OUTPUT SYN443_LOCAL_TRIAL_INTEROP_OUTPUT
 readonly SYN443_OPERATION_SOURCE_SHA SYN443_OPERATION_OWNED SYN443_OPERATION_FIXTURE SYN443_MEASUREMENT_INTEROP_OUTPUT
-readonly SYN443_SUPPORT_STATUS_INTEROP_OUTPUT
+readonly SYN443_SUPPORT_STATUS_INTEROP_OUTPUT SYN443_LOCAL_TRIAL_INTEROP_OUTPUT
 cleanup_operation_conformance() {
   local status=$?
   trap - EXIT
@@ -47,7 +52,7 @@ import tarfile
 import urllib.request
 
 source = os.environ['SYN443_OPERATION_SOURCE_SHA']
-assert source == '70d64d9fa91885af776a829f18c6826bc4f59f43'
+assert source == 'e8d0a0c5da3d854da4b20e3f45d504896184360b'
 owned = Path(os.environ['SYN443_OPERATION_OWNED'])
 runner = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
 assert owned.is_dir() and not owned.is_symlink() and owned.parent.resolve(strict=True) == runner
@@ -91,6 +96,12 @@ try:
                 output.write(value)
     assert (destination / 'cmd/layer-fixture/operations.go').is_file()
     assert (destination / 'internal/policy/support_status_interop_test.go').is_file()
+    if not (destination / 'internal/policy/local_trial_interop_test.go').is_file():
+        raise ValueError('missing local trial signer fixture')
+    for name in ('local-trial.schema.json', 'local-trial-vectors.json'):
+        contract = Path('contracts/v1') / name
+        if (destination / contract).read_bytes() != contract.read_bytes():
+            raise ValueError('local trial contract drift')
     assert (destination / 'go.mod').read_text(encoding='utf-8').splitlines()[0] == 'module github.com/nd4y/syn443-control-plane'
 except Exception:
     raise SystemExit('operation_conformance_source_unavailable')
@@ -104,6 +115,7 @@ fi
   GOTOOLCHAIN=local GOWORK=off go run -mod=readonly ./cmd/layer-fixture --operations > "$SYN443_OPERATION_FIXTURE"
   GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly bash tools/test_enrollment.sh --measurement-scope
   GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestSupportStatusGoInteropSpecimen$' ./internal/policy
+  GOTOOLCHAIN=local GOWORK=off go test -mod=readonly -count=1 -run '^TestLocalTrialGoInteropSpecimen$' ./internal/policy
 )
 python3 - <<'PY'
 import os
@@ -114,6 +126,12 @@ scope = Path(os.environ['SYN443_MEASUREMENT_INTEROP_OUTPUT'])
 assert scope.parent == path.parent and scope.is_file() and not scope.is_symlink() and 0 < scope.stat().st_size <= 65536, 'measurement_scope_fixture_missing_or_unbounded'
 status = Path(os.environ['SYN443_SUPPORT_STATUS_INTEROP_OUTPUT'])
 assert status.parent == path.parent and status.is_file() and not status.is_symlink() and 0 < status.stat().st_size <= 8192, 'support_status_fixture_missing_or_unbounded'
+trial = Path(os.environ['SYN443_LOCAL_TRIAL_INTEROP_OUTPUT'])
+if trial != path.parent / 'local-trial.json' or trial.is_symlink() or not trial.is_file():
+    raise SystemExit('local_trial_fixture_missing_or_foreign')
+info = trial.lstat()
+if not 0 < info.st_size <= 8192 or info.st_nlink != 1 or (info.st_mode & 0o777) != 0o600:
+    raise SystemExit('local_trial_fixture_invalid')
 PY
 # Preserve the original Gradle command/status. Do not exec: EXIT owns cleanup.
 set +e

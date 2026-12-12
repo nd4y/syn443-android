@@ -1,6 +1,7 @@
 package io.syn443.android.vpn;
 import android.os.ParcelFileDescriptor;
 interface IPlatform {
+    boolean claimPeerStart(String token, long latestStartMs);
     boolean protect(in ParcelFileDescriptor fd, String token);
     byte[] exchangeDNS(in byte[] query, String token);
     String physicalInterfaces(String token);

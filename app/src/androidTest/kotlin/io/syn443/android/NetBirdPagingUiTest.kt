@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import io.syn443.android.vpn.NetBirdCancellation
 import io.syn443.android.vpn.NetBirdControls
+import io.syn443.android.vpn.NetBirdStart
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -29,6 +31,11 @@ import org.junit.Test
 /** Synthetic callbacks only. No real provider, Binder, SDK or diagnostic work. */
 class NetBirdPagingUiTest {
     @get:Rule val compose = createComposeRule()
+
+    private fun status(overlay: JSONObject, generation: Long = 2L, epoch: Long = 3L) =
+        JSONObject().put("netbird", overlay).put("generation", generation)
+            .put("networkEpoch", epoch).put("netbirdDiagnosticCancellation", true)
+            .put("desiredOn", true).put("engineActive", true).put("engineStateKnown", true)
 
     private fun withRestoredClock(block: () -> Unit) {
         val original = compose.mainClock.autoAdvance
@@ -73,8 +80,13 @@ class NetBirdPagingUiTest {
         val value = mutableStateOf(NetBirdReportFixture.overlay())
         val commands = mutableListOf<Pair<String, String?>>()
         compose.setContent { MaterialTheme(colorScheme = darkColorScheme()) {
-            Column(Modifier.verticalScroll(rememberScrollState())) { NetBirdControls(value.value) { method, arg -> commands += method to arg } }
+            val scope = rememberCoroutineScope()
+            val start = remember(scope) { NetBirdStart(scope) { _, _ -> error("unexpected start") } }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(value.value, start = start.action(status(value.value))) { method, arg -> commands += method to arg }
+            }
         } }
+        compose.onNodeWithTag("netbird-diagnose").assertIsEnabled()
         compose.onNodeWithTag("netbird-peers-next").scrollWithAdvancingClock().performClick()
         compose.onNodeWithTag("netbird-peers-next").assertIsNotEnabled()
         lateinit var request: String
@@ -175,9 +187,267 @@ class NetBirdPagingUiTest {
         compose.onNode(matcher).assertExists()
     }
 
+    @Test fun peerStartRequiresStrictDisplayedNetworkOwner() = withRestoredClock {
+        val overlay = NetBirdReportFixture.overlay(total = 1)
+        val value = mutableStateOf(status(overlay))
+        val calls = CopyOnWriteArrayList<Pair<String, String>>()
+        val transport = AtomicReference<CancelCall?>()
+        val visible = mutableStateOf(true)
+        val displayed = AtomicReference<NetBirdStart.Action?>()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val gate = remember(scope) {
+                NetBirdStart(scope, clock = { 0L }) { method, arg ->
+                    calls.add(method to arg)
+                    checkNotNull(transport.get()).dispatch(arg)
+                }
+            }
+            if (visible.value) Column(Modifier.verticalScroll(rememberScrollState())) {
+                val action = gate.action(value.value)
+                SideEffect { displayed.set(action) }
+                NetBirdControls(overlay, start = action) { _, _ -> error("unexpected command") }
+            }
+        }
+        val button = compose.onNodeWithTag("netbird-diagnose")
+        val notice = compose.onNodeWithTag("netbird-start-status")
+        button.scrollWithAdvancingClock().assertIsEnabled()
+        compose.mainClock.autoAdvance = false
+        val originalTap = checkNotNull(displayed.get()).submit
+        fun display(next: JSONObject) {
+            compose.runOnIdle { value.value = next }
+            advanceRendering()
+        }
+        for (key in listOf("generation", "networkEpoch")) {
+            for (invalid in listOf(null, "1", -1L, 1.5, true, JSONObject.NULL)) {
+                display(status(overlay).also { if (invalid == null) it.remove(key) else it.put(key, invalid) })
+                button.assertIsNotEnabled()
+                notice.assertTextEquals(NetBirdStart.Notice.NO_OWNER.text)
+            }
+        }
+        for (key in listOf("desiredOn", "engineActive", "engineStateKnown")) {
+            display(status(overlay).put(key, "true"))
+            button.assertIsNotEnabled()
+        }
+        display(status(overlay))
+        compose.runOnIdle { originalTap() }
+        advanceRendering()
+        assertTrue(calls.isEmpty())
+
+        fun tap(pending: Boolean) {
+            val call = CancelCall(pending)
+            call.release.countDown()
+            transport.set(call)
+            button.assertIsEnabled().performClick()
+            advanceRendering()
+            assertTrue(call.entered.await(5, TimeUnit.SECONDS))
+            assertFalse(call.onMain)
+        }
+        display(status(overlay, Long.MAX_VALUE, 0L))
+        tap(false)
+        settleCancellation(hasTestTag("netbird-start-status") and hasText(NetBirdStart.Notice.REJECTED.text))
+        button.assertIsEnabled()
+        display(status(overlay).put("generation", 0).put("networkEpoch", 7))
+        tap(true)
+        settleCancellation(hasTestTag("netbird-start-status") and hasText(NetBirdStart.Notice.QUEUED.text))
+        button.assertIsNotEnabled()
+        val queuedAt = compose.mainClock.currentTime
+        compose.mainClock.advanceTimeBy(6_000)
+        compose.runOnIdle { visible.value = false }
+        advanceRendering()
+        button.assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(3_000)
+        compose.runOnIdle { visible.value = true }
+        advanceRendering()
+        notice.assertTextEquals(NetBirdStart.Notice.QUEUED.text)
+        button.assertIsNotEnabled()
+        compose.mainClock.advanceTimeBy(queuedAt + 10_100 - compose.mainClock.currentTime, ignoreFrameDuration = true)
+        advanceRendering()
+        notice.assertTextEquals(NetBirdStart.Notice.QUEUED.text)
+        button.assertIsNotEnabled()
+        // Include a few frames of slack around the effect's first render.
+        compose.mainClock.advanceTimeBy(queuedAt + 17_750 - compose.mainClock.currentTime, ignoreFrameDuration = true)
+        advanceRendering()
+        notice.assertTextEquals(NetBirdStart.Notice.QUEUED.text)
+        button.assertIsNotEnabled()
+        compose.mainClock.advanceTimeBy(queuedAt + 18_100 - compose.mainClock.currentTime, ignoreFrameDuration = true)
+        advanceRendering()
+        notice.assertTextEquals(NetBirdStart.Notice.UNCONFIRMED.text)
+        button.assertIsEnabled()
+        assertEquals(listOf("netbird-diagnose" to "${Long.MAX_VALUE}:0", "netbird-diagnose" to "0:7"), calls)
+    }
+
+    @Test fun fastPeerCompletionRetiresPendingStartAndLateAcknowledgement() = withRestoredClock {
+        // No running report and no job_id: two completed jobs can even share
+        // the same millisecond. Polls, stale data and paging are not receipts.
+        fun completed(finished: String, stale: Boolean = false) =
+            NetBirdReportFixture.overlay(total = 1).also {
+                it.getJSONObject("diagnostics").put("started", "2026-01-01T00:00:00Z")
+                    .put("finished", finished).put("stale", stale)
+            }
+        val first = "2026-01-01T00:00:01.000000001Z"
+        val second = "2026-01-01T00:00:01.000000002Z"
+        val third = "2026-01-01T00:00:01.000000003Z"
+        val overlay = mutableStateOf(completed(first))
+        val quick = CancelCall(true).also { it.release.countDown() }
+        val slow = CancelCall(true)
+        val transport = AtomicReference(quick)
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val gate = remember(scope) {
+                NetBirdStart(scope, clock = { 0L }) { method, arg ->
+                    check(method == "netbird-diagnose")
+                    transport.get().dispatch(arg)
+                }
+            }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(overlay.value, start = gate.action(status(overlay.value))) { _, _ ->
+                    error("unexpected command")
+                }
+            }
+        }
+        val button = compose.onNodeWithTag("netbird-diagnose")
+        val notice = compose.onNodeWithTag("netbird-start-status")
+        fun display(report: JSONObject) {
+            compose.runOnIdle { overlay.value = report }
+            advanceRendering()
+        }
+        try {
+            button.scrollWithAdvancingClock().assertIsEnabled()
+            compose.mainClock.autoAdvance = false
+            button.performClick()
+            advanceRendering()
+            assertTrue(quick.entered.await(5, TimeUnit.SECONDS))
+            settleCancellation(hasTestTag("netbird-start-status") and hasText(NetBirdStart.Notice.QUEUED.text))
+            for (unchanged in listOf(completed(first).also {
+                it.getJSONObject("diagnostics").getJSONObject("view").put("request", "page-echo")
+            }, completed(second, stale = true), completed("malformed"), completed("2026-01-01T00:00:00Z"))) {
+                display(unchanged)
+                notice.assertTextEquals(NetBirdStart.Notice.QUEUED.text)
+                button.assertIsNotEnabled()
+            }
+            // The preceding host pulse missed the fresh terminal snapshot.
+            compose.mainClock.advanceTimeBy(12_000)
+            advanceRendering()
+            notice.assertTextEquals(NetBirdStart.Notice.QUEUED.text)
+            button.assertIsNotEnabled()
+            display(completed(second))
+            notice.assertDoesNotExist()
+            button.assertIsEnabled()
+
+            transport.set(slow)
+            button.performClick()
+            advanceRendering()
+            assertTrue(slow.entered.await(5, TimeUnit.SECONDS))
+            display(completed(third))
+            button.assertIsNotEnabled()
+            notice.assertTextEquals(NetBirdStart.Notice.BUSY.text)
+            slow.release.countDown()
+            settleCancellation(hasTestTag("netbird-diagnose") and isEnabled())
+            notice.assertDoesNotExist()
+            compose.mainClock.advanceTimeBy(18_100)
+            advanceRendering()
+            notice.assertDoesNotExist()
+            button.assertIsEnabled()
+            assertEquals(listOf("2:3"), quick.jobs)
+            assertEquals(listOf("2:3"), slow.jobs)
+        } finally {
+            slow.release.countDown()
+        }
+    }
+
+    @Test fun slowPeerStartHasOneSlotAndNeverBlocksCancellation() = withRestoredClock {
+        val overlay = mutableStateOf(NetBirdReportFixture.overlay(total = 1))
+        val epoch = mutableStateOf(3L)
+        val visible = mutableStateOf(true)
+        val slow = CancelCall(true)
+        val cancel = CancelCall(true)
+        val transport = AtomicReference(slow)
+        val replacement = CancelCall(true)
+        val job = "ef".repeat(16)
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val starters = remember(scope) {
+                NetBirdStart(scope, clock = { 0L }) { method, arg ->
+                    check(method == "netbird-diagnose")
+                    transport.get().dispatch(arg)
+                }
+            }
+            val cancels = remember(scope) {
+                NetBirdCancellation(scope, clock = { 0L }, send = cancel::dispatch)
+            }
+            if (visible.value) {
+                val snapshot = status(overlay.value, epoch = epoch.value)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    NetBirdControls(overlay.value, cancels.action(snapshot), starters.action(snapshot)) { _, _ ->
+                        error("unexpected command")
+                    }
+                }
+            }
+        }
+        val start = compose.onNodeWithTag("netbird-diagnose")
+        val notice = compose.onNodeWithTag("netbird-start-status")
+        val enabled = hasTestTag("netbird-diagnose") and isEnabled()
+        try {
+            start.scrollWithAdvancingClock().assertIsEnabled()
+            compose.mainClock.autoAdvance = false
+            val sent = compose.mainClock.currentTime
+            start.performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
+            advanceRendering()
+            assertTrue(slow.entered.await(5, TimeUnit.SECONDS))
+            assertFalse(slow.onMain)
+            start.assertIsNotEnabled()
+            compose.mainClock.advanceTimeBy(sent + 1_999 - compose.mainClock.currentTime, ignoreFrameDuration = true)
+            notice.assertTextEquals(NetBirdStart.Notice.SENDING.text)
+            compose.mainClock.advanceTimeBy(1, ignoreFrameDuration = true)
+            advanceRendering()
+            notice.assertTextEquals(NetBirdStart.Notice.UNCONFIRMED.text)
+            start.assertIsNotEnabled()
+            slow.release.countDown()
+            settleCancellation(enabled)
+            notice.assertTextEquals(NetBirdStart.Notice.UNCONFIRMED.text)
+            assertEquals(listOf("2:3"), slow.jobs)
+
+            transport.set(replacement)
+            start.performClick()
+            advanceRendering()
+            assertTrue(replacement.entered.await(5, TimeUnit.SECONDS))
+            compose.runOnIdle { visible.value = false }
+            advanceRendering()
+            compose.runOnIdle { epoch.value = 4L; visible.value = true }
+            advanceRendering()
+            start.assertIsNotEnabled()
+            notice.assertTextEquals(NetBirdStart.Notice.BUSY.text)
+            compose.runOnIdle {
+                overlay.value = NetBirdReportFixture.overlay(total = 1).also {
+                    it.getJSONObject("diagnostics").put("state", "running").put("stale", false).put("job_id", job)
+                }
+            }
+            advanceRendering()
+            cancel.release.countDown()
+            compose.onNodeWithTag("netbird-cancel").scrollWithAdvancingClock().assertIsEnabled().performClick()
+            advanceRendering()
+            assertTrue(cancel.entered.await(5, TimeUnit.SECONDS))
+            assertFalse(cancel.onMain)
+            assertEquals(listOf(job), cancel.jobs)
+            settleCancellation(hasTestTag("netbird-cancel-status") and hasText(NetBirdCancellation.Notice.QUEUED.text))
+            compose.runOnIdle { overlay.value = NetBirdReportFixture.overlay(total = 1) }
+            advanceRendering()
+            start.assertIsNotEnabled()
+            replacement.release.countDown()
+            settleCancellation(enabled)
+            notice.assertDoesNotExist()
+            assertEquals(listOf("2:3"), replacement.jobs)
+        } finally {
+            slow.release.countDown()
+            replacement.release.countDown()
+            cancel.release.countDown()
+        }
+    }
+
     @Test fun peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests() = withRestoredClock {
         val value = mutableStateOf(NetBirdReportFixture.overlay(total = 1024))
-        val commands = mutableListOf<Pair<String, String?>>()
+        val commands = CopyOnWriteArrayList<Pair<String, String?>>()
+        val requested = CountDownLatch(1)
         val visible = mutableStateOf(true)
         val generation = mutableStateOf(2L)
         val epoch = mutableStateOf(3L)
@@ -187,12 +457,17 @@ class NetBirdPagingUiTest {
             val gate = remember(scope) {
                 NetBirdCancellation(scope, clock = { 0L }) { job -> checkNotNull(transport.get()).dispatch(job) }
             }
+            val start = remember(scope) {
+                NetBirdStart(scope, clock = { 0L }) { method, arg ->
+                    commands.add(method to arg)
+                    requested.countDown()
+                    Bundle().apply { putBoolean("ok", true); putString("json", """{"pending":true}""") }
+                }
+            }
             if (visible.value) {
-                val status = JSONObject().put("netbird", value.value).put("generation", generation.value)
-                    .put("networkEpoch", epoch.value).put("netbirdDiagnosticCancellation", true)
-                    .put("desiredOn", true).put("engineActive", true).put("engineStateKnown", true)
+                val status = status(value.value, generation.value, epoch.value)
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    NetBirdControls(value.value, gate.action(status)) { method, arg -> commands += method to arg }
+                    NetBirdControls(value.value, gate.action(status), start.action(status)) { method, arg -> commands.add(method to arg) }
                 }
             }
         } }
@@ -235,10 +510,12 @@ class NetBirdPagingUiTest {
         compose.onNodeWithTag("netbird-result-0").assertTextContains("synthetic-1008.example.invalid", substring = true)
         compose.onNodeWithTag("netbird-diagnose").scrollWithAdvancingClock().performClick()
         advanceRendering()
+        assertTrue(requested.await(5, TimeUnit.SECONDS))
         compose.onNodeWithTag("netbird-refresh").scrollWithAdvancingClock().performClick()
         advanceRendering()
         compose.runOnIdle {
             assertEquals(listOf("netbird-view", "netbird-view", "netbird-diagnose", "status"), commands.map { it.first })
+            assertEquals("2:3", commands[2].second)
             value.value = JSONObject().put("active", "true").put("peer_state", JSONObject().put("active", "true"))
         }
         advanceRendering()

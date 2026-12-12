@@ -1,5 +1,23 @@
 # Testing and release gates
 
+## Local trial authorization and recovery
+
+The hosted suite requires 7 policy methods, the independent Go-to-Kotlin
+permit test, 13 lifecycle methods, 9 emulator journal tests and 6 emulator
+session tests. All run alongside the existing 7 baseline observation tests.
+The Go fixture uses ephemeral signing keys and the same locked corpus of 36
+trial cases. Test keys and journals have a separate emulator-only namespace.
+A simulator cannot establish production delivery, physical network behavior
+or a power-loss guarantee. See [recovery scope](local-trial-recovery.md).
+
+The peer diagnostics inventory requires 19 distinct emulator results per API.
+Seven test the shared start gate and five exercise paging, start, cancellation
+and fast completion in Compose. Six cover reports and native view access.
+One combines peer and route starts under a single checkpoint budget. It
+cancels delayed work across network changes and checks that the original
+charges persist while recovery retains priority. Two more mandatory controller cases cancel queued telemetry and
+runtime observations before network selection. All older requirements remain.
+
 The emulator gate requires seven additional recovery cases on each API.
 Two cover foreground expiry of registered browser attempts without a usable
 offline permit. Five cover cellular deferral, preemption, late receipts,

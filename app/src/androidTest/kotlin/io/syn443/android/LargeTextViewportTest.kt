@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import android.content.res.Configuration
+import android.os.Bundle
 import android.view.ContextThemeWrapper
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,6 +10,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
@@ -29,8 +32,10 @@ import io.syn443.android.chat.ChatComposer
 import io.syn443.android.support.DiagnosticArchive
 import io.syn443.android.support.DiagnosticBundleControls
 import io.syn443.android.vpn.NetBirdControls
+import io.syn443.android.vpn.NetBirdStart
 import io.syn443.android.vpn.VpnPrimaryAction
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -296,9 +301,20 @@ class LargeTextViewportTest {
     }
 
     @Test fun netbirdAtLargeTextKeepsDiagnosticsAndPagingReachable() {
-        val calls = mutableListOf<Pair<String, String?>>()
+        val calls = CopyOnWriteArrayList<Pair<String, String?>>()
         val overlay = NetBirdReportFixture.overlay(total = 17, retained = 17)
-        content(scroll = true) { NetBirdControls(overlay) { name, payload -> calls += name to payload } }
+        val status = JSONObject().put("netbird", overlay).put("generation", 4).put("networkEpoch", 6)
+            .put("desiredOn", true).put("engineActive", true).put("engineStateKnown", true)
+        content(scroll = true) {
+            val scope = rememberCoroutineScope()
+            val gate = remember(scope) {
+                NetBirdStart(scope, clock = { 0L }) { name, payload ->
+                    calls.add(name to payload)
+                    Bundle().apply { putBoolean("ok", true); putString("json", """{"pending":true}""") }
+                }
+            }
+            NetBirdControls(overlay, start = gate.action(status)) { name, payload -> calls.add(name to payload) }
+        }
         growsAtLargeText({ compose.onNodeWithTag("netbird-status", useUnmergedTree = true) },
             { compose.onNodeWithTag("netbird-status").performScrollTo() })
         compose.runOnIdle { assertTrue(calls.isEmpty()) }
@@ -306,13 +322,14 @@ class LargeTextViewportTest {
         action("netbird-peers-next", "Далее").performClick()
         compose.onNodeWithTag("netbird-diagnose").performScrollTo()
         action("netbird-diagnose", "Проверить пиры NetBird").performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { calls.size >= 2 }
         compose.runOnIdle {
             assertEquals(listOf("netbird-view", "netbird-diagnose"), calls.map { it.first })
             val request = JSONObject(requireNotNull(calls[0].second))
             assertEquals("peers", request.getString("section"))
             assertEquals(1, request.getInt("page"))
             assertTrue(request.getString("request").isNotEmpty())
-            assertNull(calls[1].second)
+            assertEquals("4:6", calls[1].second)
         }
     }
 

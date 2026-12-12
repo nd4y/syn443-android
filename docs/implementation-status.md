@@ -1,5 +1,34 @@
 # Implementation and acceptance snapshot
 
+## Local trials and recovery
+
+The [trial session](local-trial-recovery.md) verifies a scoped permit,
+consumes each handoff once in an encrypted journal and requires fresh
+baseline health checks before reporting restoration. It is exercised
+through a controller adapter. No production entry point starts a local
+trial. AC31 remains open pending policy delivery, native dispatch and
+physical acceptance under loss of the management path.
+
+## Peer checks and optional uploads during handover
+
+A tap captures the VPN generation and network epoch on screen. The shell
+uses the current snapshot. A single pending start must obtain a routine
+slot from the durable probe budget before the engine can claim it once.
+The controller accepts the claim for less than two seconds and checks
+the original owner, configuration, network and lease again. A queued
+response does not certify that the SDK started a job.
+
+Starting a check runs off the UI thread. An unanswered call retains its
+slot. After queue acknowledgement, the original 18-second wait survives
+closing and reopening details for the same owner. Cancellation stays independent. A newer terminal report dismisses the
+waiting message even if a short job finished between polls. Telemetry and
+runtime reports also remember the owner before queueing, so cancellation
+on network change invalidates work before it can open a new transport.
+
+These checks cover start admission and cancellation boundaries. AC76 still
+needs combined measurements for the traffic, CPU and concurrency budgets
+and end-to-end cancellation evidence during a physical handover.
+
 ## Expired sign-in and recovery priority
 
 A registered device can finish a timed-out browser attempt in the foreground
