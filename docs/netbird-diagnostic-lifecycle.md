@@ -52,3 +52,20 @@ no positive reachability or RTT. At the overall deadline the UI receives a
 partial report with the completed results and the remaining peers unprobed.
 The report stays unchanged if a blocked SDK call returns later. Another batch
 can start after all original workers have exited.
+
+## UI cancellation deadline
+
+The peer screen sends the cancellation on an IO worker and shows the request
+state beside the button. A positive pending receipt means dispatch succeeded.
+Only the current diagnostic snapshot can report that the check was cancelled.
+
+An independent timer shows an unconfirmed state after two seconds. It does
+not start another call. One process-wide slot stays occupied until the actual
+provider transaction returns, even when the screen is reopened. Concurrent taps
+cannot dispatch the same call again. Late receipts do not override a timeout.
+A different job, VPN generation or network epoch invalidates the old receipt.
+
+The Compose test holds an artificial provider call across the two-second
+boundary, replaces the job and network, and checks rejection, queued and
+cancelled states. It does not establish a device latency bound under concurrent
+diagnostics, telemetry, search and handover.
