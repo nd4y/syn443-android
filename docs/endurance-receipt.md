@@ -6,6 +6,35 @@ or eight hours of idle. Its only positive result is `resourceSeries=consistent`
 with `physicalAcceptance=not_evaluated`. The same result is possible for a
 synthetic fixture. It never grants a release or marks a requirement verified.
 
+## USB collection for a running debug VPN
+
+Use the read-only collector with a single connected USB phone, its exact
+serial and the SHA-256 of the installed, signed base APK. Choose a new
+absolute path in a private directory outside the repository. Use a fresh
+session nonce per run and keep the planned schedule and returned digest
+separately. Do not pass a login token or a device ID as the nonce.
+
+```sh
+python3 tools/collect_endurance_receipt.py --collect-usb \
+  --serial "$USB_SERIAL" --apk-sha256 "$INSTALLED_SHA256" \
+  --session "$NONCE" --scenario trial --interval-ms 60000 --late-ms 10000 \
+  --output "$PRIVATE_TRIAL_PATH"
+```
+
+The trial has three points. The full checker rejects a trial as endurance
+evidence. A separate run with `--scenario mixed`, a new nonce and a new
+output path schedules a 24-hour series. A five-minute interval gives 289
+points including both ends. Provide the workload independently.
+
+The collector checks transport, boot, APK path, both process identities,
+VPN and login generations before and after each sample. It hashes the APK
+at the beginning and end. A session needing reauthentication, an inactive
+engine, a late sample or a cached response stops collection. Do not run a
+second resource sampler. Only the validated fields below enter the file.
+
+An attached USB run cannot establish natural Doze or unplugged battery
+usage. This tool never changes VPN, power, screen or network settings.
+
 ## Input and collection
 
 Use a separate private receipt for each run. Before collection, record the

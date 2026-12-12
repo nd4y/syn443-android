@@ -85,13 +85,13 @@ object RouteSnapshot {
     @Synchronized internal fun isMixedRoute(scope: RouteScope, id: String) =
         live == scope && scope.config == revision && mixedRows.any { it.id == id }
 
-    /** One concrete route per admission. Missing required observations precede routine
-     * maintenance. Within each class the least recently checked route gets a turn. */
+    /** Only a due required route without current evidence may spend recovery capacity.
+     * A manual check takes priority over routine maintenance within the routine budget. */
     @Synchronized internal fun nextMixedCheck(scope: RouteScope, manual: String?, now: Long): MixedCandidate? {
         if (mixedRows.isEmpty() || live != scope || scope.config != revision || now < 0) return null
         if (pending.isNotEmpty() && now - startedAt < 35_000) return null
         val candidates = mixedRows
-        if (manual != null) return candidates.firstOrNull { it.id == manual }?.let { MixedCandidate(it.id, false) }
+        if (manual != null && candidates.none { it.id == manual }) return null
         val due = candidates.filter { row ->
             val last = mixedStarts[row.id]
             val interval = if (row.required) 60_000L else 300_000L
@@ -100,12 +100,14 @@ object RouteSnapshot {
         fun urgent(row: Row) = row.required && observations[row.id]?.let {
             it.scope == scope && it.complete && now - it.elapsedMs in 0..RouteEvidence.DEFAULT_TTL_MS
         } != true
-        val row = due.minWithOrNull(compareBy<Row> { !urgent(it) }.thenBy { mixedStarts[it.id] ?: -1L }) ?: return null
-        return MixedCandidate(row.id, !urgent(row))
+        val row = due.minWithOrNull(compareBy<Row> { !urgent(it) }.thenBy { mixedStarts[it.id] ?: -1L })
+        if (row != null && urgent(row)) return MixedCandidate(row.id, false)
+        return MixedCandidate(manual ?: row?.id ?: return null, true)
     }
 
     @Synchronized internal fun startMixedCheck(scope: RouteScope, candidate: MixedCandidate, now: Long): String? {
-        if (nextMixedCheck(scope, candidate.id, now) == null) return null
+        // The asynchronous reservation is for this exact route and budget class.
+        if (nextMixedCheck(scope, candidate.id, now) != candidate) return null
         val command = request(scope, candidate.id, force = true) ?: return null
         mixedStarts = mixedStarts + (candidate.id to now)
         return command
