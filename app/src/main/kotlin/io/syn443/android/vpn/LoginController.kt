@@ -47,7 +47,8 @@ class LoginController private constructor(private val context:android.app.Applic
     private val testBeforeQueue:(()->Unit)?=null,private val testTrustAnchor:TrustAnchor?=null,
     private val testReportVpnOn:(()->Boolean)?=null,private val testVpnStopped:(()->Boolean)?=null,
     testBeforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,
-    private val monotonicMillis:()->Long=SystemClock::elapsedRealtime) {
+    private val monotonicMillis:()->Long=SystemClock::elapsedRealtime,
+    private val testBeforeRefreshWrite:(()->Unit)?=null) {
     companion object {
         @Volatile private var instance:LoginController?=null
         @Synchronized fun get(context:Context):LoginController = instance ?: LoginController(context.applicationContext as android.app.Application).also {instance=it}
@@ -56,10 +57,12 @@ class LoginController private constructor(private val context:android.app.Applic
 
         internal fun isolatedForTest(context:Context,namespace:String,exchange:IdentityExchange,beforeQueue:(()->Unit)?=null,
             anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
-            beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null):LoginController {
+            beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,
+            beforeRefreshWrite:(()->Unit)?=null):LoginController {
             require(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish") && namespace.matches(Regex("test-[a-z0-9-]{1,40}")))
             return LoginController(context.applicationContext as android.app.Application,namespace,exchange,beforeQueue,anchor,reportVpnOn,
-                monotonicMillis=monotonicMillis,testBeforeOfflineReauthWrite=beforeOfflineReauthWrite,testVpnStopped={
+                monotonicMillis=monotonicMillis,testBeforeRefreshWrite=beforeRefreshWrite,
+                testBeforeOfflineReauthWrite=beforeOfflineReauthWrite,testVpnStopped={
                     val status=context.contentResolver.call("content://io.syn443.control".toUri(),"status",null,null)
                         ?.getString("json")?.let(::JSONObject)
                     status!=null && status.optString("phase")=="Off" && !status.optBoolean("desiredOn") &&
@@ -1434,7 +1437,15 @@ class LoginController private constructor(private val context:android.app.Applic
         }
         // Established account requests use a physical Network even while its TUN is running.
         admitted()
-        if(testExchange!=null)return@IdentityExchange testExchange.request(method,url,headers,body,child,maxBody)
+        if(testExchange!=null) {
+            // The injected transport takes ownership of a refresh as soon as
+            // request() is called. Its own exceptions can represent a lost reply.
+            if(method=="POST" && uri.path=="/v1/device/session/refresh") {
+                testBeforeRefreshWrite?.invoke()
+                child.admitRequestWrite()
+            }
+            return@IdentityExchange testExchange.request(method,url,headers,body,child,maxBody)
+        }
         val physical=fixedPhysical?:PhysicalIdentityRoute.capture(context)
         val route=object:HttpRoute {
             override fun resolve(host:String)=physical.resolve(host)
@@ -2318,6 +2329,55 @@ class LoginController private constructor(private val context:android.app.Applic
         observeRegisteredRefresh(login, outcome, failure.reason)
     }
 
+    /** Only a transport that can write a refresh may start the replay clock.
+     * The preflight and all subsequent dispatch checks are in-memory. The
+     * first write admission persists one operation, under the same lock as
+     * retirement. A timed-out worker cannot start it after close(). */
+    private inner class RefreshWriteOwner(initial: LoginIntent) {
+        private val epoch = workerEpoch
+        private val rejected = AtomicReference<AuthFailure?>()
+        @Volatile private var live = true
+        @Volatile private var fence = journal.captureDiagnosticFence(initial)
+        @Volatile private var login = initial
+        val operation = if (initial.phase == LoginPhase.REFRESHING) checkNotNull(initial.operation)
+            else IdentityOperation.refresh()
+
+        fun checkOwner(dispatchBoot: Int, dispatchElapsed: Long) {
+            val s = login
+            try {
+                if (s.phase == LoginPhase.REFRESHING) requireRefreshReplay(s, dispatchBoot, dispatchElapsed)
+                if (!live || epoch != commandEpoch || epoch != workerEpoch || cancelledGeneration == s.generation ||
+                    !journal.ownsDiagnosticFence(fence)) throw AuthException(AuthFailure.CANCELLED)
+            } catch (e: AuthException) {
+                rejected.set(e.reason)
+                throw e
+            }
+        }
+
+        fun admit() = synchronized(commands) {
+            val s = login
+            val nowBoot = boot()
+            val nowElapsed = elapsed()
+            checkOwner(nowBoot, nowElapsed)
+            if (s.phase != LoginPhase.REFRESHING) {
+                val next = LoginRecovery.beginRefreshWrite(s, s.generation, nowBoot, nowElapsed, operation)
+                val saved = commit(s, next)
+                login = saved
+                fence = journal.captureDiagnosticFence(saved)
+            }
+        }
+
+        fun close() = synchronized(commands) { live = false }
+
+        fun failure(error: AuthException) {
+            observeRefreshFailure(login, error, local = rejected.get() == error.reason)
+        }
+
+        fun committed(): LoginIntent = login.also {
+            check(it.phase == LoginPhase.REFRESHING && it.operation == operation)
+        }
+    }
+
     private fun resumeSession(initial:LoginIntent,original:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,fetch:Boolean=true) {
         var s=initial;var p=original;var session=checkNotNull(p.session)
         if(s.phase==LoginPhase.REFRESHING)try { requireRefreshReplay(s) } catch (e: AuthException) {
@@ -2338,35 +2398,25 @@ class LoginController private constructor(private val context:android.app.Applic
         val refresh=s.phase==LoginPhase.REFRESHING || trustedUpper==null ||
             Math.addExact(trustedUpper,30_000)>=session.session.accessUntilMs
         if(refresh) {
-            val next=LoginRecovery.beginRefresh(s,s.generation,boot(),elapsed())
-            if(next!=s)s=commit(s,next)
-            // A newly pinned issuer HTTPS Date is only a proof/expiry anchor. The device API
-            // must still verify the old refresh credential and return a rotated session.
+            // Discovery, DNS, connect and TLS can fail before any refresh
+            // bytes are eligible to leave. Keep an existing attempt intact.
             if(reanchor)session=session.copy(time=protocol.discover(scope).time)
-            val operation=checkNotNull(s.operation)
-            val refreshing=s
-            val refreshEpoch=workerEpoch
-            val refreshFence=journal.captureDiagnosticFence(refreshing)
-            val rejectedDispatch = AtomicReference<AuthFailure?>()
-            val reply=try {
-                protocol.refresh(operation,session,scope) { dispatchBoot,dispatchElapsed ->
-                    try {
-                        requireRefreshReplay(refreshing,dispatchBoot,dispatchElapsed)
-                        if(refreshEpoch!=commandEpoch || refreshEpoch!=workerEpoch || cancelledGeneration==refreshing.generation ||
-                            !journal.ownsDiagnosticFence(refreshFence))throw AuthException(AuthFailure.CANCELLED)
-                    } catch (e: AuthException) {
-                        rejectedDispatch.set(e.reason)
-                        throw e
-                    }
+            val writer = RefreshWriteOwner(s)
+            val operation = writer.operation
+            val reply = try {
+                try {
+                    protocol.refreshAtWrite(operation, session, scope, writer::admit, writer::checkOwner)
+                } finally {
+                    writer.close()
                 }
             } catch(e:AuthException) {
-                observeRefreshFailure(refreshing, e, local = rejectedDispatch.get() == e.reason)
+                writer.failure(e)
                 // Optional consumers can swallow failures, but a known server denial must retire the shared permit.
                 if(e.reason in setOf(AuthFailure.REAUTHENTICATE,AuthFailure.ACCESS_DENIED))handleSessionFailure(e.reason)
                 throw e
             }
             val refreshed=p.copy(session=reply)
-            val previous=s
+            val previous=writer.committed()
             s=protect(previous,refreshed) {hash->LoginRecovery.refreshed(previous,previous.generation,operation.body,reply,hash)}
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=committedPayload(s)

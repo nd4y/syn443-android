@@ -419,8 +419,10 @@ class VpnLifecycleTest {
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
         val challenge = AtomicReference<String>()
         val dnsReceipts = ConcurrentHashMap.newKeySet<String>()
+        val listening = java.util.concurrent.CountDownLatch(1)
         val worker = workers.submit {
             try {
+                listening.countDown()
                 while (!resolver.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     resolver.receive(packet)
@@ -436,6 +438,8 @@ class VpnLifecycleTest {
             }
         }
         try {
+            assertTrue(listening.await(2, TimeUnit.SECONDS))
+            call("operator-read-access", "grant")
             importProxyPolicy(blockIpv6 = false, dnsPort = resolver.localPort)
             connect()
             awaitOwnedDefaultRoutes()
@@ -443,7 +447,7 @@ class VpnLifecycleTest {
             val tunnel = checkNotNull(connectivity.activeNetwork)
             val generation = status().getLong("generation")
             val original = checkNotNull(pid())
-            fun assertWindow(expectedPid: Int?) {
+            fun assertWindow(expectedPid: Int?): Long {
                 val current = status()
                 assertEquals(generation, current.getLong("generation"))
                 assertTrue(current.getBoolean("desiredOn"))
@@ -458,25 +462,75 @@ class VpnLifecycleTest {
                 if (expectedPid == null) {
                     assertTrue(current.getBoolean("testMissingNativeUnderlayObserved"))
                     assertEquals("NoNetwork", current.getString("phase"))
-                } else assertEquals("Online", current.getString("phase"))
+                } else {
+                    assertEquals("Online", current.getString("phase"))
+                    assertTrue(current.getJSONObject("internetChecks").getBoolean("current"))
+                }
+                return current.getLong("networkEpoch")
             }
-            fun sample(expectedPid: Int?) {
-                assertWindow(expectedPid)
+            fun sample(phase: String, expectedPid: Int?) {
                 val expected = expectedPid != null
                 val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
-                challenge.set(token)
-                val reply = shell("content call --uri content://io.syn443.android.test.traffic --method sample --arg $token")
-                    .toString(Charsets.UTF_8)
-                val outcomes = if (expected) "ok_ok_ok" else "timeout_timeout_timeout"
-                val stage = Regex("result=invalid_(uid|before|dns_a|dns_aaaa|ipv6|after)").find(reply)
-                    ?.groupValues?.get(1) ?: "outcome"
-                assertTrue("AC21 probe failed at $stage", "result=${token}_$outcomes" in reply)
-                assertWindow(expectedPid)
-                assertEquals(expected, "$token-1" in dnsReceipts)
-                assertEquals(expected, "$token-28" in dnsReceipts)
-                assertEquals(expected, token in ipv6Receipts)
+                val command = "content call --uri content://io.syn443.android.test.traffic --method"
+                var readyEpoch = -1L
+                if (expected) {
+                    // The first Online can precede an asynchronous native interface reset.
+                    // Require two ordinary health batches in one epoch. No extra DNS traffic.
+                    var firstHealth = -1L
+                    await {
+                        val current = status()
+                        val health = current.getJSONObject("internetChecks")
+                        val epoch = current.getLong("networkEpoch")
+                        if (current.getLong("generation") != generation || !current.getBoolean("desiredOn") ||
+                            current.getString("phase") != "Online" || current.opt("engineActive") != true ||
+                            health.opt("current") != true || pid() != expectedPid || connectivity.activeNetwork != tunnel ||
+                            !wifiPresent(requireValidated = true)) {
+                            readyEpoch = -1L
+                            return@await false
+                        }
+                        val sampled = health.getJSONObject("lastBatch").getLong("sampledElapsedMs")
+                        if (readyEpoch != epoch) {
+                            readyEpoch = epoch
+                            firstHealth = sampled
+                            return@await false
+                        }
+                        if (sampled <= firstHealth) return@await false
+                        val timing = networkApplyTiming()
+                        if (timing.optString("availability") == "current") {
+                            val applied = timing.optLong("appliedElapsedMs", -1)
+                            if (timing.optLong("generation", -1) != generation ||
+                                timing.optLong("networkEpoch", -1) != epoch || applied !in 0L..sampled) return@await false
+                        }
+                        "result=${token}_ready" in shell("$command ready --arg $token").toString(Charsets.UTF_8)
+                    }
+                }
+                var step = "window_before"
+                var result = "none"
+                try {
+                    val epoch = assertWindow(expectedPid)
+                    if (expected) assertEquals(readyEpoch, epoch)
+                    step = "provider"
+                    challenge.set(token)
+                    val reply = shell("$command sample --arg $token").toString(Charsets.UTF_8)
+                    val invalid = Regex("""result=invalid_(uid|before|dns_aaaa|dns_a|ipv6|after)\b""")
+                    val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
+                    result = invalid.find(reply)?.groupValues?.get(1)
+                        ?: outcomes.find(reply)?.groupValues?.get(1) ?: "unknown"
+                    step = "window_after"
+                    assertEquals(epoch, assertWindow(expectedPid))
+                    step = "provider"
+                    assertEquals(if (expected) "ok_ok_ok" else "timeout_timeout_timeout", result)
+                    step = "receipts"
+                    assertEquals(expected, "$token-1" in dnsReceipts)
+                    assertEquals(expected, "$token-28" in dnsReceipts)
+                    assertEquals(expected, token in ipv6Receipts)
+                } catch (failure: AssertionError) {
+                    val receipts = listOf("$token-1" in dnsReceipts, "$token-28" in dnsReceipts, token in ipv6Receipts)
+                        .joinToString("") { if (it) "1" else "0" }
+                    throw AssertionError("SYN443_AC21_V1 phase=$phase step=$step result=$result receipts=$receipts", failure)
+                }
             }
-            sample(original)
+            sample("baseline", original)
             // Hold only the next native interface lookup. The real Wi-Fi and controller-owned
             // TUN remain available throughout the test, including the no-reader interval.
             call("test-native-start", "missing-underlay")
@@ -489,15 +543,16 @@ class VpnLifecycleTest {
                     pid() == null && current.opt("engineActive") == false &&
                         current.optBoolean("testMissingNativeUnderlayObserved") && current.optString("phase") == "NoNetwork"
                 }
-                sample(null)
+                sample("no_reader", null)
             } finally {
                 call("test-native-start", "release")
             }
             await { pid()?.let { it != original } == true && status().optString("phase") == "Online" }
-            sample(checkNotNull(pid()))
+            sample("restored", checkNotNull(pid()))
         } finally {
             resolver.close()
-            worker.get(2, TimeUnit.SECONDS)
+            try { worker.get(2, TimeUnit.SECONDS) }
+            finally { call("operator-read-access", "revoke") }
         }
     }
 

@@ -980,6 +980,77 @@ class AuthProtocolTest {
         assertNotEquals(first.getValue("jti"), second.getValue("jti"))
         assertTrue(second.getValue("iat").jsonPrimitive.long > first.getValue("iat").jsonPrimitive.long)
     }
+    @Test fun refreshAtWriteRequiresAdmissionAndCommitsOnceAcrossNonce() {
+        val f = Fixture()
+        val previous = f.current()
+        val op = IdentityOperation.refresh()
+        val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
+        val next = session(1)
+        var commits = 0
+        val hook = { commits += 1 }
+        // Neither entering the transport nor an unadmitted synthetic reply can start a retry.
+        f.handler = { _, _, _, _, _, _ -> nonce }
+        error(AuthFailure.TRANSPORT) {
+            f.client.refreshAtWrite(op, previous, IdentityScope(), hook) { _, _ -> }
+        }
+        assertEquals(1, f.requests.size)
+        assertEquals(0, commits)
+        var sends = 0
+        f.handler = { method, url, headers, raw, child, _ ->
+            assertEquals("POST", method)
+            assertEquals(b.apiOrigin + op.path, url)
+            assertArrayEquals(op.body.toByteArray(), raw)
+            assertEquals("DPoP " + previous.session.refreshToken, headers["Authorization"])
+            val claims = proofClaims(headers)
+            assertEquals(if (sends == 0) previous.session.nonce else "fixture-new-nonce", claims.getValue("nonce").jsonPrimitive.content)
+            assertEquals(sends, commits)
+            child.admitRequestWrite()
+            child.admitRequestWrite()
+            assertEquals(1, commits)
+            if (++sends == 1) nonce else json(text = sessionWire(next))
+        }
+        val refreshed = f.client.refreshAtWrite(op, previous, IdentityScope(), hook) { _, _ -> }
+        assertEquals(next, refreshed.session)
+        assertEquals(2, sends)
+        assertEquals(1, commits)
+    }
+
+    @Test fun refreshAtWriteRechecksProofAndCancellationAfterCommit() {
+        for (mode in listOf("expired-proof", "stop", "revoked", "failed-commit")) {
+            val f = Fixture()
+            val scope = IdentityScope()
+            var committed = false
+            var admitted = false
+            var checks = 0
+            f.handler = { _, _, _, _, child, _ ->
+                assertEquals(1, checks) // Pre-transport check runs before the journal hook.
+                assertFalse(committed)
+                child.admitRequestWrite()
+                admitted = true
+                json(text = sessionWire(session(1)))
+            }
+            val failure = if (mode == "expired-proof") AuthFailure.TRANSPORT else AuthFailure.CANCELLED
+            error(failure) {
+                f.client.refreshAtWrite(IdentityOperation.refresh(), f.current(), scope, onFirstWrite = {
+                    assertEquals(2, checks)
+                    committed = true
+                    when (mode) {
+                        "expired-proof" -> f.elapsed += 20_000
+                        "stop" -> scope.cancel()
+                        "failed-commit" -> throw AuthException(AuthFailure.CANCELLED)
+                        else -> Unit
+                    }
+                }) { _, _ ->
+                    checks++
+                    if (mode == "revoked" && committed) throw AuthException(AuthFailure.CANCELLED)
+                }
+            }
+            assertTrue(committed)
+            assertFalse(admitted)
+            assertEquals(if (mode == "revoked") 3 else 2, checks)
+        }
+    }
+
     @Test fun enrollmentRefreshDoesNotDispatchAfterSlowSigningOrRetryAfterExpiry() {
         val f = Fixture()
         val previous = f.current()

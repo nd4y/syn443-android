@@ -391,6 +391,16 @@ UDP A and AAAA questions to the VPN DNS address and requests HTTP over IPv6.
 The controlled DNS server and CONNECT proxy must each see the current
 challenge. Each phase uses a new challenge and the DNS answers have zero TTL.
 
+Before either positive sample the fixture waits for two normal health
+batches in one network epoch and for the second UID to observe the VPN.
+If an interface change was dispatched in that epoch, its native receipt
+must precede the latest batch. The fixture requests no warm-up DNS query
+or additional health check. It checks the epoch again after each sample,
+even on a DNS timeout. The stopped phase has no readiness wait. Each phase
+gets one sample with a 1,250 ms socket timeout. A failed assertion can report
+only the phase, checkpoint, fixed outcome and three receipt bits (A, AAAA,
+IPv6). The challenge, shell output and response contents stay out of CI.
+
 The debug owner termination command stops the application-owned native
 process. The existing missing-interface fixture delays its replacement while
 the controller keeps the same TUN and user intent. The test requires the
@@ -428,3 +438,25 @@ exports and ordinary policy checks. The probe does not intercept or replay
 application traffic. Independently measure traffic through the tunnel and
 record both the first successful HTTPS response and the time to confirm its
 active policy, including any renewal.
+
+## Refresh attempts when control connectivity is intermittent
+
+A valid local policy and a renewable login have separate deadlines. The
+registered device prepares a new refresh operation in memory. A DNS failure,
+a refused TCP connection or a failed TLS handshake cannot submit an HTTP
+refresh. None of these starts the replay clock for a new operation.
+
+After TLS verification, before writing headers, the controller rechecks the
+owner and durably records the exact operation and original monotonic start.
+After this write it rechecks the route, deadline, proof, owner and cancellation.
+If a request could have been sent, the attempt stays recorded even on failure.
+A nonce challenge reuses the operation and signs a fresh proof. No retry,
+process restart or late reply can extend the 180-second window. Existing
+recorded operations keep their original deadlines after an upgrade.
+An expired operation requires a new login. It never extends a policy lease.
+
+The identity suite covers pre-write failures, an admission race, cancellation
+and nonce negotiation. The Android test compares a failure before submission
+with a lost reply after the server rotates credentials. After 181 seconds,
+only the former can start a new refresh. Physical acceptance must distinguish
+a control connection failure from a failure of an application stream.

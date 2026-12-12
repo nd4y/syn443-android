@@ -41,8 +41,12 @@ class BoundedHttp:AutoCloseable {
         .apply {allowCoreThreadTimeOut(true)}
     internal val waitingRequests:Int get()=workers.queue.size
     private class DispatchAuthFailure(val failure: AuthException) : Exception()
-    class Scope internal constructor(private val dispatchCheck: (() -> Unit)?) {
-        constructor():this(null)
+    class Scope internal constructor(private val dispatchCheck: (() -> Unit)?, private val onFirstWrite: (() -> Unit)?) {
+        constructor():this(null, null)
+        internal constructor(dispatchCheck: (() -> Unit)?):this(dispatchCheck, null)
+        private val writeStarted = onFirstWrite?.let { AtomicBoolean() }
+        @Volatile internal var writeAdmitted = false
+            private set
         private val socket=AtomicReference<Socket?>()
         private val stopped=AtomicBoolean()
         private val future=AtomicReference<Future<*>?>()
@@ -53,6 +57,20 @@ class BoundedHttp:AutoCloseable {
             active()
             dispatchCheck?.invoke()
             active()
+        }
+        /** Call only at the first HTTP write, after successful TLS. A failed or
+         * still-running journal commit never grants a competing writer access. */
+        fun admitRequestWrite() = admitRequestWrite {}
+        internal fun admitRequestWrite(afterCommit: () -> Unit) {
+            checkDispatch()
+            val commit = onFirstWrite ?: return
+            if (writeAdmitted) return
+            if (!checkNotNull(writeStarted).compareAndSet(false, true)) throw DeliveryException(DeliveryFailure.PROTOCOL)
+            commit()
+            active()
+            afterCommit()
+            checkDispatch()
+            writeAdmitted = true
         }
         internal fun finish() {socket.getAndSet(null)?.let {runCatching {it.close()}}}
         fun cancel() {stopped.set(true);finish();future.get()?.cancel(true)}
@@ -112,9 +130,11 @@ class BoundedHttp:AutoCloseable {
             future=workers.submit<Reply> {
                 scope.active()
                 fun remaining():Int {scope.active();val ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());if(ms<=0)throw DeliveryException(DeliveryFailure.DEADLINE);return ms.coerceAtMost(timeoutMs).toInt()}
-                fun checkWriteAdmission() {
-                    try { scope.checkDispatch() }
-                    catch (failure: AuthException) { throw DispatchAuthFailure(failure) }
+                fun checkWriteAdmission(first: Boolean = false) {
+                    try {
+                        if (first) scope.admitRequestWrite { remaining(); route?.check() }
+                        else scope.checkDispatch()
+                    } catch (failure: AuthException) { throw DispatchAuthFailure(failure) }
                 }
                 try {
                     val tls = establishTls(uri, factory, route, scope, ::remaining, connect)
@@ -129,7 +149,8 @@ class BoundedHttp:AutoCloseable {
                     }.toByteArray(Charsets.US_ASCII)
                     tls.soTimeout=remaining()
                     val output=tls.outputStream
-                    checkWriteAdmission()
+                    checkWriteAdmission(first = true)
+                    if (scope.writeAdmitted) remaining()
                     output.write(request)
                     if(safeBody!=null) {
                         if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}
