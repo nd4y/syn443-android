@@ -1,0 +1,187 @@
+package io.syn443.android.acceptance;
+
+import android.Manifest;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.InetAddresses;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Process;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+/** Test APK only. A shell request starts fixed, unbound sockets from a different app UID. */
+public final class TunnelTrafficProvider extends ContentProvider {
+    private static final int TIMEOUT_MS = 1250;
+    private static final String VPN_DNS = "192.0.2.2";
+
+    @Override public boolean onCreate() { return true; }
+
+    @SuppressWarnings("deprecation")
+    @Override public Bundle call(String method, String arg, Bundle extras) {
+        if (Binder.getCallingUid() != 2000 || !"sample".equals(method) || (extras != null && !extras.isEmpty())
+                || arg == null || !arg.matches("[a-f0-9]{16}")
+                || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
+            throw new SecurityException();
+        }
+        long caller = Binder.clearCallingIdentity();
+        Bundle result = new Bundle();
+        String stage = "uid";
+        try {
+            Context context = getContext();
+            ApplicationInfo target = context.getPackageManager().getApplicationInfo("io.syn443.android", 0);
+            if (!"io.syn443.android.test".equals(context.getPackageName()) || Process.myUid() == target.uid
+                    || Process.myUid() < Process.FIRST_APPLICATION_UID
+                    || (target.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0
+                    || context.checkSelfPermission(Manifest.permission.DUMP) != PackageManager.PERMISSION_DENIED) {
+                throw new SecurityException();
+            }
+            ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+            stage = "before";
+            Network vpn = requireTunnel(connectivity);
+            stage = "dns_a";
+            String a = dns(arg, 1);
+            stage = "dns_aaaa";
+            String aaaa = dns(arg, 28);
+            stage = "ipv6";
+            String outcomes = a + "_" + aaaa + "_" + ipv6(arg);
+            stage = "after";
+            if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+            result.putString("result", arg + "_" + outcomes);
+        } catch (Exception failure) {
+            // A setup, route, I/O or parsing failure cannot stand in for a timed-out probe.
+            result.putString("result", "invalid_" + stage);
+        } finally {
+            Binder.restoreCallingIdentity(caller);
+        }
+        return result;
+    }
+
+    private static Network requireTunnel(ConnectivityManager connectivity) throws IOException {
+        Network active = connectivity.getActiveNetwork();
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(active);
+        LinkProperties link = connectivity.getLinkProperties(active);
+        if (active == null || caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || link == null
+                || !link.getDnsServers().contains(InetAddresses.parseNumericAddress(VPN_DNS))
+                || !link.getLinkAddresses().stream().anyMatch(a ->
+                    a.getAddress().equals(InetAddresses.parseNumericAddress("fd00:443::1")))
+                || !link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet4Address)
+                || !link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet6Address)) {
+            throw new IOException();
+        }
+        return active;
+    }
+
+    private static String ipv6(String token) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.setSoTimeout(TIMEOUT_MS);
+            try {
+                socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress("2001:db8::443"), 80), TIMEOUT_MS);
+            } catch (SocketTimeoutException expected) {
+                return "timeout";
+            }
+            String get = "GET /ac21/" + token + " HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(get.getBytes(StandardCharsets.US_ASCII));
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            if (!"HTTP/1.1 204 No Content".equals(reader.readLine())) throw new IOException();
+            return "ok";
+        }
+    }
+
+    private static byte[] question(String token, int type) {
+        ByteBuffer wire = ByteBuffer.allocate(64);
+        wire.putShort((short) type).putShort((short) 0x0100).putShort((short) 1).position(12);
+        for (String label : new String[]{token, "example", "invalid"}) {
+            wire.put((byte) label.length()).put(label.getBytes(StandardCharsets.US_ASCII));
+        }
+        wire.put((byte) 0).putShort((short) type).putShort((short) 1);
+        return Arrays.copyOf(wire.array(), wire.position());
+    }
+
+    private static byte[] address(int type) {
+        return InetAddresses.parseNumericAddress(type == 1 ? "192.0.2.19" : "2001:db8::19").getAddress();
+    }
+
+    /** Answer only the two fixture questions for this phase. Unknown requests stay unanswered. */
+    public static int prepareReply(DatagramPacket packet, String token) {
+        byte[] request = packet.getData();
+        for (int type : new int[]{1, 28}) {
+            byte[] query = question(token, type);
+            if (packet.getLength() < query.length || request[4] != 0 || request[5] != 1
+                    || !Arrays.equals(Arrays.copyOfRange(query, 12, query.length), Arrays.copyOfRange(request, 12, query.length))) continue;
+            byte[] ip = address(type);
+            ByteBuffer answer = ByteBuffer.allocate(query.length + 12 + ip.length);
+            answer.put(query).putShort(0, ByteBuffer.wrap(request).getShort());
+            answer.putShort(2, (short) 0x8180).putShort(6, (short) 1);
+            answer.putShort((short) 0xc00c).putShort((short) type).putShort((short) 1)
+                    .putInt(0).putShort((short) ip.length).put(ip);
+            packet.setData(answer.array());
+            return type;
+        }
+        return 0;
+    }
+
+    private static String dns(String token, int type) throws IOException {
+        byte[] query = question(token, type);
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.connect(InetAddresses.parseNumericAddress(VPN_DNS), 53);
+            socket.setSoTimeout(TIMEOUT_MS);
+            socket.send(new DatagramPacket(query, query.length));
+            byte[] bytes = new byte[512];
+            DatagramPacket reply = new DatagramPacket(bytes, bytes.length);
+            try {
+                socket.receive(reply);
+            } catch (SocketTimeoutException expected) {
+                return "timeout";
+            }
+            ByteBuffer wire = ByteBuffer.wrap(bytes, 0, reply.getLength());
+            if (wire.getShort(0) != type || (wire.getShort(2) & 0x820f) != 0x8000
+                    || wire.getShort(4) != 1 || wire.getShort(6) != 1
+                    || !Arrays.equals(Arrays.copyOfRange(query, 12, query.length), Arrays.copyOfRange(bytes, 12, query.length))) throw new IOException();
+            // The embedded router may re-encode the answer owner with or without compression.
+            wire.position(query.length);
+            if (wire.getShort(query.length) == (short) 0xc00c) wire.getShort();
+            else {
+                byte[] name = new byte[query.length - 16];
+                wire.get(name);
+                if (!Arrays.equals(name, Arrays.copyOfRange(query, 12, query.length - 4))) throw new IOException();
+            }
+            if (wire.getShort() != type || wire.getShort() != 1) throw new IOException();
+            wire.getInt();
+            byte[] ip = address(type);
+            if (wire.getShort() != ip.length) throw new IOException();
+            byte[] received = new byte[ip.length];
+            wire.get(received);
+            if (!Arrays.equals(ip, received)) throw new IOException();
+            return "ok";
+        }
+    }
+
+    @Override public String getType(Uri uri) { return null; }
+    @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) { return null; }
+    @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException(); }
+    @Override public int delete(Uri uri, String selection, String[] args) { throw new UnsupportedOperationException(); }
+    @Override public int update(Uri uri, ContentValues values, String selection, String[] args) { throw new UnsupportedOperationException(); }
+}

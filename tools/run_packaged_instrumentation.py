@@ -36,7 +36,7 @@ def source_inventory(root):
             if identity in identities:
                 raise ValueError('Duplicate instrumented source identity')
             identities.add(identity)
-    if not 22 < len(identities) <= 10000 or sum(c == LIFECYCLE_CLASS for c, _ in identities) != 22:
+    if not 23 < len(identities) <= 10000 or sum(c == LIFECYCLE_CLASS for c, _ in identities) != 23:
         raise ValueError('Incomplete instrumented source inventory')
     return frozenset(identities)
 

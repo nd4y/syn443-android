@@ -3347,8 +3347,17 @@
     {
       "id": "AC21",
       "specRow": " DNS/IPv6 leak и остановка native процесса | Поведение соответствует выбранной fail policy и состоянию Android lockdown |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/route-lifecycle.md#dns-and-ipv6-during-native-owner-loss",
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "tools/check_test_evidence.py",
+        "tools/test_coverage_evidence.py"
+      ],
+      "implementationScope": "A mandatory emulator scenario checks traffic from a separate application UID before, during and after termination of the native engine. With lockdown off, the controller keeps its dual-stack TUN while the fixture delays the next native interface lookup. Synthetic UDP DNS A and AAAA queries and IPv6 TCP requests require matching server observations before and after recovery. The held window requires timeouts and no matching server observations.",
+      "remainingScope": "Hosted and physical acceptance, lockdown on, other failure policies and independent packet observation on a confirmed dual-stack underlay remain open. The test does not establish physical IPv6 connectivity, absence of all direct leaks, platform resolver behavior or protection after the controller itself dies."
     },
     {
       "id": "AC22",

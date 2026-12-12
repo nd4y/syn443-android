@@ -670,6 +670,14 @@ print(f"{mode}: {len(cases)} SYN443 test cases passed, zero skipped/failures/err
 
 
 # Closed managed runtime outcomes are mandatory even if the aggregate count is green.
+RETAINED_TUN_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.VpnLifecycleTest', 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid'),
+    ],
+}
+if mode in RETAINED_TUN_REQUIRED:
+    assert set(RETAINED_TUN_REQUIRED[mode]) <= set(identities), "Missing retained TUN DNS and IPv6 outcome"
+
 MANAGED_NETWORK_MODE_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ManagedNetworkModeTest', 'userChoicePrecedesAssignmentAndExpiresAtTheExactMonotonicBoundary'),

@@ -29,6 +29,11 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {'mode': mode, 'identities': observed})
 
+    def test_retained_tun_gate_rejects_missing_or_foreign_traffic_outcome(self):
+        self.assert_named_outcome_gate('RETAINED_TUN_REQUIRED', [
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing retained TUN DNS and IPv6 outcome')
+
     def test_mode_gate_requires_every_exact_controller_and_dialog_outcome(self):
         folder = 'app/src/androidTest/kotlin/io/syn443/android'
         name = 'MANAGED_NETWORK_MODE_REQUIRED'

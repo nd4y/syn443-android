@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <queries><package android:name="io.syn443.android" /></queries>
@@ -8,6 +9,9 @@
         <!-- The competing VPN also starts outside the target process. The test
              APK cannot use startup classes supplied only by the target APK. -->
         <provider android:name="androidx.startup.InitializationProvider" tools:node="remove" />
+        <provider android:name="io.syn443.android.acceptance.TunnelTrafficProvider"
+            android:authorities="io.syn443.android.test.traffic" android:exported="true"
+            android:process=":traffic" android:permission="android.permission.DUMP" />
         <activity android:name="io.syn443.android.acceptance.CompetingVpnActivity" android:exported="true" />
         <activity android:name="io.syn443.android.acceptance.ForeignOperatorActivity"
             android:exported="true" android:permission="android.permission.DUMP" />
