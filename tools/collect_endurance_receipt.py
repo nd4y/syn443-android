@@ -20,6 +20,11 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 
 def adb(*args):
     result = subprocess.run(["adb", *args], capture_output=True, timeout=20, check=False, stdin=subprocess.DEVNULL)
+    # Android pidof uses status 1 and empty output for an absent process.
+    if (result.returncode == 1 and not result.stdout.strip() and not result.stderr and
+            len(args) == 5 and args[0] == "-t" and args[2:4] == ("shell", "pidof") and
+            args[4] in {PACKAGE + ":" + role for role in ROLES}):
+        raise InvalidReceipt("process")
     require(result.returncode == 0 and not result.stderr and len(result.stdout) <= 262_144, "adb")
     return result.stdout.decode("utf-8").strip()
 

@@ -168,6 +168,18 @@ class CollectEnduranceTest(unittest.TestCase):
                 self.assertFalse(self.path.exists())
                 self.assertLessEqual(fake.index, 3 if name == "sha256sum " + APK else 2)
 
+    def test_no_running_engine_is_distinct_from_a_transport_error(self):
+        for command, out, error, reason in (
+            ("pidof", b"", b"", "process"),
+            ("pidof", b"", b"error", "adb"),
+            ("pidof", b"100", b"", "adb"),
+            ("cat", b"", b"", "adb"),
+        ):
+            result = subprocess.CompletedProcess([], 1, out, error)
+            with patch.object(collector.subprocess, "run", return_value=result), self.assertRaisesRegex(
+                    InvalidReceipt, "^" + reason + "$"):
+                collector.adb("-t", "42", "shell", command, "io.syn443.android:engine")
+
     def test_cached_late_or_extended_reports_fail_closed(self):
         for change in (dict(cached=True), dict(sampleAgeMs=1), dict(extra=PRIVATE)):
             fake = FakeUSB()
