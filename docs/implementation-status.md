@@ -38,6 +38,16 @@ These checks cover start admission and cancellation boundaries. AC76 still
 needs combined measurements for the traffic, CPU and concurrency budgets
 and end-to-end cancellation evidence during a physical handover.
 
+## Lost session replies
+
+Chat and background reporting share the same login journal. A transport
+failure after a refresh write is tracked independently from the result of
+the command that started it. While a cached policy is usable, the next poll
+can retry after 30 seconds without waiting for the ordinary refresh interval.
+The device reuses the original operation within the original 180-second
+window. A cancelled owner or a refusal cannot grant a new transport retry.
+An outage beyond that window still requires sign-in.
+
 ## Expired sign-in and recovery priority
 
 A registered device can finish a timed-out browser attempt in the foreground

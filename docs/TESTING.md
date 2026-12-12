@@ -799,3 +799,16 @@ Six additional tests exercise trial admission, signed service verification,
 identity changes, exclusive deadlines and the time and restart budget
 for rolling back. Replacing a named test with an unrelated success fails
 the hosted evidence checks, even when totals match.
+
+## Lost session reply during chat
+
+The emulator drops a refresh response after the synthetic server rotates the
+session. With a valid assigned policy, a worker must retry the original body
+and operation ID inside the original replay window. The other three required
+outcomes exercise expiry without a second request, throttling and cancellation
+during a delayed refresh. These tests use the real login journal and controller.
+They do not test issuer availability or schedule a physical background job.
+
+The handover contention test also starts a report before two mandatory check
+dispatches. It follows cancelled peer work and a late upload completion across
+network epochs. Virtual time and explicit queues make the ordering repeatable.

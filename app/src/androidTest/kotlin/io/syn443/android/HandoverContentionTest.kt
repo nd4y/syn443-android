@@ -2,9 +2,11 @@ package io.syn443.android
 
 import io.syn443.android.vpn.AdaptiveHandoff
 import io.syn443.android.vpn.AdaptiveStartAdmission
+import io.syn443.android.vpn.ControllerAdmission
 import io.syn443.android.vpn.ManagedAdaptiveRoutes
 import io.syn443.android.vpn.OverlaySnapshot
 import io.syn443.android.vpn.PeerStartGate
+import io.syn443.android.vpn.RequiredProbeDispatch
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.decision.AdaptiveProbeBudget
 import io.syn443.decision.NetworkMode
@@ -14,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.Executor
 
 /** Virtual time and synthetic host reports. No controller singleton, live
  * device storage, native worker, SDK, network or radio is used. */
@@ -62,6 +65,9 @@ class HandoverContentionTest {
         val routes = checkNotNull(ManagedAdaptiveRoutes.read(raw) { journal })
         var owner = RouteScope(1, 2, 3, "synthetic-handover", Policy.hash(raw))
         val handler = ArrayDeque<Runnable>()
+        val admission = ControllerAdmission()
+        val required = ArrayDeque<Runnable>()
+        val worker = Executor { required.addLast(it) }
         val peers = PeerStartGate(journal, journal::currentTimeMs) { handler.addLast(it); true }
         val tickets = mutableListOf<Long>()
         val starts = mutableListOf<JSONObject>()
@@ -83,6 +89,7 @@ class HandoverContentionTest {
             assertFalse(ready())
         }
         fun changeNetwork() {
+            admission.cancelReports()
             peers.invalidate()
             OverlaySnapshot.clear()
             owner = owner.copy(network = owner.network + 1)
@@ -168,12 +175,37 @@ class HandoverContentionTest {
                 assertFalse(peers.claim(tickets.last()))
             }
             journal.now = 37_000L
+            val report = checkNotNull(admission.reportTicket())
+            var cancellations = 0
+            assertTrue(admission.startReport(report) { cancellations++ })
             queuePeer()
             handler.removeFirst().run()
             assertTrue(journal.waiting)
+            val charged = journal.saved
+            // A required check preempts the active upload on submission, even
+            // before handover cancellation and before its worker gets a turn.
+            assertTrue(RequiredProbeDispatch.submit(admission, worker) {
+                assertNull(admission.reportTicket())
+                assertFalse(admission.current(report))
+                journal.deliver() // old peer receipt arrives during the retiring check
+            })
+            assertEquals(1, cancellations)
+            assertFalse(admission.current(report))
             journal.now += 100
             changeNetwork()
-            journal.deliver()
+            assertEquals(1, cancellations)
+            admission.finishReport(report)
+            assertNull(admission.reportTicket())
+            // No actual health I/O. Deliver synthetic route callbacks while a
+            // replacement health check still owns the reporting fence.
+            assertTrue(RequiredProbeDispatch.submit(admission, worker) {
+                assertNull(admission.reportTicket())
+                completeSearch()
+                assertNull(admission.reportTicket())
+            })
+            required.removeFirst().run()
+            assertSame(charged, journal.saved)
+            assertNull(admission.reportTicket())
             assertEquals(4, tickets.size)
             assertFalse(peers.claim(38_000L))
             assertEquals(6, journal.saved.entries.count { it.routine })
@@ -187,14 +219,27 @@ class HandoverContentionTest {
             handler.removeFirst().run()
             assertFalse(journal.waiting)
             search()
-            completeSearch()
+            assertTrue(journal.waiting)
+            required.removeFirst().run()
+            assertTrue(required.isEmpty())
             assertEquals(8, journal.saved.entries.size)
             assertEquals(2, journal.saved.entries.count { !it.routine })
+            val replacement = checkNotNull(admission.reportTicket())
+            assertTrue(admission.startReport(replacement) { cancellations++ })
+            admission.finishReport(report) // a late duplicate completion cannot release the successor
+            assertFalse(admission.current(report))
+            assertTrue(admission.current(replacement))
+            assertNull(admission.reportTicket())
 
             // Even recovery must wait for the first prepaid start to age out.
             // Rebind again during its valid storage receipt, before handoff.
             journal.now = 49_000L
             changeNetwork()
+            assertEquals(2, cancellations)
+            assertFalse(admission.current(replacement))
+            assertNull(admission.reportTicket())
+            admission.finishReport(replacement)
+            assertNotNull(admission.reportTicket())
             journal.now = 61_999L
             search()
             assertFalse(journal.waiting)

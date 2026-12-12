@@ -1454,6 +1454,115 @@ class LoginControllerTest {
         }
     }
 
+    /** The session is due for refresh but neither policy clock is due. No
+     * chat retries or VPN service run in the background in this fixture. */
+    private fun chatRefreshFixture(block: (Fixture, LoginIntent, (Long) -> Unit) -> Unit) {
+        val offset = AtomicLong()
+        fixture(reportVpnOn = { false }, monotonicMillis = { SystemClock.elapsedRealtime() + offset.get() }) { f ->
+            f.server.policyReady = true
+            f.server.shortAccess = true
+            f.server.policyLifetimeMs = 600_000
+            f.server.policyRefreshAfterMs = 300_000
+            f.controller.callback(f.begin()); f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            assertTrue(f.server.refreshBodies.isEmpty())
+            f.server.dropRefresh = true
+            block(f, f.journal.snapshot()) { ms -> f.server.clockAdvanceMs = offset.addAndGet(ms) }
+        }
+    }
+
+    private fun Fixture.loseChatRefresh(before: LoginIntent): LoginIntent {
+        val id = "a".repeat(32)
+        assertTrue(controller.chatStart(id, before.generation, "self", "{}")); idle()
+        val failed = controller.chatResult(id, before.generation)
+        assertEquals("failed", failed.getString("state"))
+        assertEquals("TRANSPORT", failed.getString("reason"))
+        val interrupted = journal.snapshot()
+        assertEquals(LoginPhase.REFRESHING, interrupted.phase)
+        assertEquals(LoginPhase.POLICY_CACHED, interrupted.refreshReturnPhase)
+        assertEquals(listOf(checkNotNull(interrupted.operation).body), server.refreshBodies)
+        assertEquals(before.sessionGeneration + 1, server.sessions.getValue(before.thumbprint).generation)
+        val status = controller.status()
+        assertEquals("TRANSPORT", status.getString("reason"))
+        assertEquals("TRANSPORT", controller.loginReadStatus().getString("reason"))
+        assertTrue(pollUsablePolicy(status.getString("phase"), status.getString("reason"), status.getJSONObject("assignedPolicy")))
+        assertFalse(controller.refreshAssignment(false, before.generation))
+        return interrupted
+    }
+
+    @Test fun chatLostRefreshReplaysOriginalRequestWhilePolicyIsStillCurrent() = chatRefreshFixture { f, before, advance ->
+        val lost = f.loseChatRefresh(before)
+        val body = checkNotNull(lost.operation).body
+        advance(31_000)
+        assertFalse(f.controller.refreshAssignment(false, before.generation + 1))
+        assertTrue(f.controller.refreshAssignment(false, before.generation)); f.idle()
+        val after = f.journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED, after.phase)
+        assertNull(after.operation)
+        assertEquals(before.deviceId, after.deviceId)
+        assertEquals(before.keyAlias, after.keyAlias)
+        assertEquals(before.sessionGeneration + 1, after.sessionGeneration)
+        assertEquals(listOf(body, body), f.server.refreshBodies)
+        assertEquals(1, f.server.enrollBodies.size)
+        assertFalse(f.server.paths.any { it.startsWith("/v1/chat/") })
+        assertTrue(f.controller.hasRenewedConnectPermit())
+        assertEquals("", f.controller.status().getString("reason"))
+    }
+
+    @Test fun chatLostRefreshExpiresWithoutReplayingOrChangingIdentity() = chatRefreshFixture { f, before, advance ->
+        val lost = f.loseChatRefresh(before)
+        val paths = f.server.paths.toList()
+        advance(180_000)
+        val status = f.controller.status()
+        assertEquals("NEEDS_REAUTH", status.getString("phase"))
+        assertEquals("REFRESH_REPLAY_EXPIRED", status.getString("reason"))
+        assertEquals("REFRESH_REPLAY_EXPIRED", f.controller.loginReadStatus().getString("reason"))
+        assertTrue(status.getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+        assertFalse(f.controller.refreshAssignment(false, before.generation))
+        assertFalse(f.controller.refreshAssignment(true))
+        assertFalse(f.controller.chatStart("b".repeat(32), before.generation, "self", "{}"))
+        assertEquals(paths, f.server.paths)
+        assertEquals(lost, f.journal.snapshot())
+    }
+
+    @Test fun throttledChatRetryClearsEarlierTransportAdmission() = chatRefreshFixture { f, before, advance ->
+        val lost = f.loseChatRefresh(before)
+        f.server.refreshStatus = 429
+        val id = "c".repeat(32)
+        assertTrue(f.controller.chatStart(id, before.generation, "self", "{}")); f.idle()
+        assertEquals("THROTTLED", f.controller.chatResult(id, before.generation).getString("reason"))
+        advance(31_000)
+        assertFalse(f.controller.refreshAssignment(false, before.generation))
+        assertEquals(lost, f.journal.snapshot())
+        assertEquals(List(2) { checkNotNull(lost.operation).body }, f.server.refreshBodies)
+        assertNotEquals("TRANSPORT", f.controller.status().getString("reason"))
+    }
+
+    @Test fun cancelledChatCannotScheduleALateRefreshFailure() = chatRefreshFixture { f, before, advance ->
+        val id = "d".repeat(32)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        f.server.refreshDelay = entered to release
+        try {
+            assertTrue(f.controller.chatStart(id, before.generation, "self", "{}"))
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            f.controller.chatCancel(id)
+        } finally {
+            f.server.refreshDelay = null
+            release.countDown()
+        }
+        f.idle()
+        assertEquals("gone", f.controller.chatResult(id, before.generation).getString("state"))
+        assertEquals(LoginPhase.REFRESHING, f.journal.snapshot().phase)
+        assertEquals(before.sessionGeneration + 1, f.server.sessions.getValue(before.thumbprint).generation)
+        advance(31_000)
+        assertFalse(f.controller.refreshAssignment(false, before.generation))
+        assertNotEquals("TRANSPORT", f.controller.status().getString("reason"))
+        assertEquals(1, f.server.refreshBodies.size)
+    }
+
     private fun refreshFirstWriteBoundary(beforeWrite: Boolean) {
         val advance = AtomicLong()
         val attempts = AtomicInteger()

@@ -77,6 +77,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
+    def test_shared_refresh_required_rejects_substitution(self):
+        self.assert_named_outcome_gate('SHARED_REFRESH_REQUIRED', [
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing interrupted shared refresh outcomes')
+
     def test_report_prequeue_cancellation_requires_both_channel_outcomes(self):
         self.assert_named_outcome_gate('REPORT_PREQUEUE_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),

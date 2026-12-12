@@ -850,6 +850,17 @@ TRIAL_PREFLIGHT_REQUIRED = {
 if mode in TRIAL_PREFLIGHT_REQUIRED:
     assert set(TRIAL_PREFLIGHT_REQUIRED[mode]) <= set(identities), "Missing trial preflight outcomes"
 
+SHARED_REFRESH_REQUIRED = {
+    "emulator": [
+        ("io.syn443.android.LoginControllerTest", "chatLostRefreshReplaysOriginalRequestWhilePolicyIsStillCurrent"),
+        ("io.syn443.android.LoginControllerTest", "chatLostRefreshExpiresWithoutReplayingOrChangingIdentity"),
+        ("io.syn443.android.LoginControllerTest", "throttledChatRetryClearsEarlierTransportAdmission"),
+        ("io.syn443.android.LoginControllerTest", "cancelledChatCannotScheduleALateRefreshFailure"),
+    ],
+}
+if mode in SHARED_REFRESH_REQUIRED:
+    assert set(SHARED_REFRESH_REQUIRED[mode]) <= set(identities), "Missing interrupted shared refresh outcomes"
+
 REPORT_PREQUEUE_REQUIRED = {
     'emulator': [
         ('io.syn443.android.LoginControllerTest', 'cancelledPrequeueTelemetryCannotBorrowTheNextNetwork'),

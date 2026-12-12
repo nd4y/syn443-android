@@ -95,6 +95,15 @@ class LoginController private constructor(private val context:android.app.Applic
     private var observedStaleRefresh:Pair<Long,Long>?=null // Login worker only.
     @Volatile private var configured=false
     @Volatile private var error=""
+    // Chat and background telemetry handle their own errors. Their refresh is
+    // still shared, so its retry must not depend on the last command's result.
+    private class InterruptedRefresh(val login: LoginIntent, val epoch: Long, val fence: Any, val startedMs: Long)
+    @Volatile private var interruptedRefresh: InterruptedRefresh? = null
+    private fun interruptedRefreshFor(s: LoginIntent) = interruptedRefresh?.takeIf {
+        it.login == s && it.epoch == commandEpoch && cancelledGeneration != s.generation && journal.ownsDiagnosticFence(it.fence)
+    }
+    private fun loginFailure(s: LoginIntent): String =
+        if (interruptedRefreshFor(s) != null) AuthFailure.TRANSPORT.name else error
     @Volatile private var browser:Pair<Long,String>?=null
     @Volatile private var cached:Pair<LoginIntent,LoginPayload>?=null
     private data class OverlayAuthority(val epoch:Long,val generation:Long,val time:TrustedTime,
@@ -730,8 +739,10 @@ class LoginController private constructor(private val context:android.app.Applic
                     reauthenticate(initial);throw AuthException(AuthFailure.REAUTHENTICATE)
                 }
                 withProtocol(initial,original.bootstrap) {protocol,scope->
-                    synchronized(commands) {require(chatTicket?.let {it.id==id && it.state=="pending"}==true)}
-                    resumeSession(initial,original,protocol,scope,false)
+                    val ticket = synchronized(commands) {
+                        checkNotNull(chatTicket?.takeIf { it.id == id && it.state == "pending" })
+                    }
+                    resumeSession(initial,original,protocol,scope,false) { chatTicket === ticket && ticket.state == "pending" }
                     val now=journal.snapshot();current(now);require(now.generation==generation)
                     val session=checkNotNull(payload(now).session)
                     result=protocol.chat(action,body,session,scope)
@@ -1089,7 +1100,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val login = journal.snapshot()
             val busy = pendingCommands.get() > 0
             val stale = refreshReplayExpired(login)
-            val failure = error
+            val failure = loginFailure(login)
             val reason = when {
                 stale -> AuthFailure.REFRESH_REPLAY_EXPIRED.name
                 busy || failure.isEmpty() -> ""
@@ -1112,7 +1123,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val telemetryScope=telemetry?.scope ?: cached?.takeIf {it.first.generation==s.generation &&
             it.first.sessionGeneration==s.sessionGeneration}?.second?.session?.let(::telemetryKey)
         JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation).put("configured",configured)
-            .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else error)
+            .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else loginFailure(s))
             .put("intentRevision",s.revision).put("canReauthenticate",LoginRecovery.canReauthenticate(s) || stale && s.method=="oidc")
             .put("registrationMayExist",s.maybeRegistered)
             .put("browserReady",linkCurrent==true).put("browserExpired",linkCurrent==false)
@@ -1856,15 +1867,16 @@ class LoginController private constructor(private val context:android.app.Applic
         // A session refresh has its own shorter replay window. Waiting for the
         // policy interval can lose the only safe chance to replay a lost reply.
         // Never accelerate a rejected, throttled or initial enrollment request.
-        val interrupted = !force && s.phase==LoginPhase.REFRESHING && s.hasCachedPolicyPhase() &&
-            error==AuthFailure.TRANSPORT.name && s.generation!=cancelledGeneration &&
-            s.operationBoot>=0 && s.operationBoot==boot() && s.operationElapsedMs>=0 &&
-            s.operationElapsedMs<=now && pollUsablePolicy(s.phase.name,error,assignedRuntime.status(s))
-        if(interrupted && (now-s.operationElapsedMs<30_000L || now-previous<30_000L))return false
-        if(!interrupted && !assignmentRefreshDue(now-previous,remaining,force))return !force && visibleGeneration==null &&
+        val interrupted = interruptedRefreshFor(s)?.takeIf {
+            !force && s.operationBoot>=0 && s.operationBoot==boot() && s.operationElapsedMs>=0 &&
+                s.operationElapsedMs<=now && pollUsablePolicy(s.phase.name,AuthFailure.TRANSPORT.name,assignedRuntime.status(s))
+        }
+        if (interrupted != null && now - maxOf(s.operationElapsedMs, interrupted.startedMs, previous) < 30_000L) return false
+        if(interrupted==null && !assignmentRefreshDue(now-previous,remaining,force))return !force && visibleGeneration==null &&
             (refreshOverlayCredential() || reportActivation() || syncDeviceSubscription() || syncTechnicalTelemetry() || syncRuntimeObservation())
         if(runCatching {assignedRuntime.read(s).state.journal.phase=="applying"}.getOrDefault(false))return false
-        return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous},
+        return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous &&
+            (interrupted==null || interruptedRefreshFor(s)===interrupted && !refreshReplayExpired(s))},
             onAdmission={lastAssignmentFetch=elapsed()}) {
             current(s);resumeWorker(s)
         }
@@ -2101,7 +2113,9 @@ class LoginController private constructor(private val context:android.app.Applic
             try {
                 check(stoppedTelemetryTransport.compareAndSet(null, scope))
                 route.check()
-                resumeSession(initial, original, protocol, scope, fetch=false)
+                resumeSession(initial, original, protocol, scope, fetch=false) {
+                    active() && stoppedTelemetryTransport.get() === scope && owned.get() === scope
+                }
                 val current = journal.snapshot()
                 check(current.phase == LoginPhase.POLICY_CACHED)
                 val p = payload(current)
@@ -2355,6 +2369,7 @@ class LoginController private constructor(private val context:android.app.Applic
      * retirement. A timed-out worker cannot start it after close(). */
     private inner class RefreshWriteOwner(initial: LoginIntent) {
         private val epoch = workerEpoch
+        private val startedMs = elapsed() // Retry spacing only. The replay clock still begins in admit().
         private val rejected = AtomicReference<AuthFailure?>()
         @Volatile private var live = true
         @Volatile private var fence = journal.captureDiagnosticFence(initial)
@@ -2389,7 +2404,15 @@ class LoginController private constructor(private val context:android.app.Applic
 
         fun close() = synchronized(commands) { live = false }
 
-        fun failure(error: AuthException) {
+        fun failure(error: AuthException, ownsRequest: () -> Boolean) {
+            if (error.reason == AuthFailure.TRANSPORT && !error.observedRefreshRefusal && rejected.get() == null) {
+                synchronized(commands) {
+                    val s = login
+                    if (s.phase == LoginPhase.REFRESHING && s.hasCachedPolicyPhase() && epoch == commandEpoch &&
+                        epoch == workerEpoch && cancelledGeneration != s.generation && journal.ownsDiagnosticFence(fence) &&
+                        ownsRequest()) interruptedRefresh = InterruptedRefresh(s, epoch, fence, startedMs)
+                }
+            }
             observeRefreshFailure(login, error, local = rejected.get() == error.reason)
         }
 
@@ -2398,8 +2421,12 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    private fun resumeSession(initial:LoginIntent,original:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,fetch:Boolean=true) {
+    private fun resumeSession(initial:LoginIntent,original:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,
+                              fetch:Boolean=true, ownsRequest:()->Boolean={true}) {
         var s=initial;var p=original;var session=checkNotNull(p.session)
+        // Consume before the next attempt. A refusal, cancellation or a bad
+        // response to the same request ID cannot inherit its earlier retry.
+        synchronized(commands) { if (workerEpoch == commandEpoch) interruptedRefresh = null }
         if(s.phase==LoginPhase.REFRESHING)try { requireRefreshReplay(s) } catch (e: AuthException) {
             observeRefreshFailure(s, e, local = true)
             throw e
@@ -2430,7 +2457,7 @@ class LoginController private constructor(private val context:android.app.Applic
                     writer.close()
                 }
             } catch(e:AuthException) {
-                writer.failure(e)
+                writer.failure(e, ownsRequest)
                 // Optional consumers can swallow failures, but a known server denial must retire the shared permit.
                 if(e.reason in setOf(AuthFailure.REAUTHENTICATE,AuthFailure.ACCESS_DENIED))handleSessionFailure(e.reason)
                 throw e
@@ -2605,6 +2632,7 @@ class LoginController private constructor(private val context:android.app.Applic
 
     /** Caller serializes this with VPN Stop. No network/Keystore wait is on this path. */
     fun cancel():LoginIntent = synchronized(commands) {
+        interruptedRefresh = null
         diagnosticRequest?.let(::closeDiagnosticRequest)
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
