@@ -115,6 +115,15 @@ DIAGNOSTIC_WINDOW_REQUIRED = {
 if mode in DIAGNOSTIC_WINDOW_REQUIRED:
     assert set(DIAGNOSTIC_WINDOW_REQUIRED[mode]) <= set(identities), "Missing signed diagnostic window review outcomes"
 if mode=="recovery":
+    assert {("io.syn443.recovery.LocalTrialRestoreCheckTest", name) for name in {
+        "revokedNativeDispatchCannotAcknowledgeAHealthyBaseline",
+        "freshCompleteBaselineCheckSucceedsOnceWithoutAPanelReply",
+        "foreignAndCancelledBatchesCannotReplaceTheCurrentObservation",
+        "ordinaryAuthorityBootNetworkAndElapsedClockMustStillMatch",
+        "missingReadyAndSilentChecksExpireAtTheOriginalExclusiveCutoff",
+        "aPartialMissingExtraOrFailedObservationCannotBeRetriedIntoSuccess",
+        "observationLimitsRejectInvalidClockAndEmptyOrOversizedBatches",
+    }} <= set(identities), "Missing restoration ownership, freshness or timeout checks"
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {

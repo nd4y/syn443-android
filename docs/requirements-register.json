@@ -3320,6 +3320,8 @@
       "specRow": " 24 часа смешанной работы и 8 часов idle/Doze | Нет неконтролируемого роста памяти, повторных crash/restart; budgets соблюдены |",
       "status": "planned",
       "evidence": [
+        "tools/check_endurance_receipt.py",
+        "tools/test_endurance_receipt.py#test_ac13_durations_and_resource_deltas_are_never_physical_acceptance",
         "core/decision/src/main/kotlin/io/syn443/decision/AdaptiveProbeBudget.kt",
         "app/src/main/kotlin/io/syn443/android/observability/LocalDiagnosticJournal.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ResourceDiagnostics.kt",
@@ -3327,7 +3329,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/JournalWriterTest.kt#blockedWriterBoundsQueueAndRetainsActualOwnershipUntilExit",
         "app/src/androidTest/kotlin/io/syn443/android/ResourceDiagnosticsTest.kt#resourceRequestsAreBoundedRedactedAndDoNotChangeIntent"
       ],
-      "implementationScope": "A simulated two-hour maintenance run for sixteen groups checks minute and hourly limits and recovery capacity. Separate tests bound a stalled journal queue and check on-demand resource reports. A continuous 24-hour workload, eight hours of idle or Doze, memory trends and physical restart counts remain unmeasured."
+      "implementationScope": "An offline checker validates a pinned series of scheduled process samples. It cannot establish physical acceptance. A simulated two-hour maintenance run for sixteen groups checks minute and hourly limits and recovery capacity. Separate tests bound a stalled journal queue and check on-demand resource reports. A continuous 24-hour workload, eight hours of idle or Doze, memory trends and physical restart counts remain unmeasured."
     },
     {
       "id": "AC14",
@@ -3527,13 +3529,16 @@
       "specRow": " Локальный эксперимент отрезает доступ к панели | Ограниченное восстановление возвращает рабочий разрешённый конфиг; нет ложного статуса опубликовано |",
       "status": "planned",
       "evidence": [
+        "core/recovery/src/main/kotlin/io/syn443/recovery/LocalTrialRestoreCheck.kt",
+        "core/recovery/src/test/kotlin/io/syn443/recovery/LocalTrialRestoreCheckTest.kt#revokedNativeDispatchCannotAcknowledgeAHealthyBaseline",
+        "core/recovery/src/test/kotlin/io/syn443/recovery/LocalTrialRestoreCheckTest.kt#freshCompleteBaselineCheckSucceedsOnceWithoutAPanelReply",
         "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/AssignedPolicyRuntime.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt#existingDraftAllowsOnlyLocalSaveOfflineAndReconnectChecksChangedHead",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial"
       ],
-      "implementationScope": "Offline editing of an existing draft permits only local saves and detects a changed server head on reconnect. Managed rollback preflight checks the exact active lease and rejects one shorter than the trial. The tests do not authorize a local VPN experiment, cut its management path or demonstrate automatic restoration from that experiment."
+      "implementationScope": "A fresh restoration batch is bound to one dispatch, network, boot and original deadline. Revoking the native receipt also invalidates a successful late result. Offline editing of an existing draft permits only local saves and detects a changed server head on reconnect. Managed rollback preflight checks the exact active lease and rejects one shorter than the trial. The tests do not authorize a local VPN experiment, cut its management path or demonstrate automatic restoration from that experiment."
     },
     {
       "id": "AC32",
