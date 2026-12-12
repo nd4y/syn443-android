@@ -51,6 +51,17 @@ class ReleaseAdmissionTest {
         assertThrows(Exception::class.java) { verify(signed(JsonObject(body + ("revision" to JsonPrimitive("8"))))) }
         assertThrows(Exception::class.java) { verify(signed(JsonObject(body - "revocationFloor"))) }
     }
+    @Test fun signedReleaseCannotSilentlySubstituteANewerTunnelApi() {
+        val compatibility = body.getValue("compatibility").jsonObject
+        val next = JsonObject(compatibility + ("engineCapabilities" to buildJsonArray { add("tun.v2") }))
+        val wire = signed(JsonObject(body + ("compatibility" to next)))
+        assertThrows(Exception::class.java) { verify(wire) }
+        val compatible = platform.copy(requiredEngineCapabilities = listOf("tun.v2"))
+        assertEquals(20L, verify(wire, device = compatible).apk.versionCode)
+        assertThrows(Exception::class.java) { verify(wire, device = platform.copy(
+            requiredEngineCapabilities = listOf("tun.v1", "tun.v2"))) }
+    }
+
     @Test fun migrationAbiAndActivePolicyMustAllBeCompatible() {
         val wire = signed()
         for (bad in listOf(platform.copy(versionCode=16), platform.copy(versionCode=20), platform.copy(sdk=28),

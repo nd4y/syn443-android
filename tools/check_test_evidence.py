@@ -376,6 +376,8 @@ if mode=="identity":
         ("io.syn443.identity.TelemetryTest","refusedCaptureIsCountedOnceAndAcknowledgmentPreservesItsLocalMetadata"),
         ("io.syn443.identity.TelemetryTest","captureExpiresBeforeEvictionAndKeepsTheSevenDayAndClockBoundaries"),
     } <= {(c.get("classname"),c.get("name")) for c in cases}, "Required telemetry queue or wire cases missing"
+    assert ("io.syn443.identity.BootstrapTrustTest", "enrollmentCannotSupplyAnEngineLocationOrExecutableModule") in {
+        (c.get('classname'),c.get('name')) for c in cases}, 'Executable enrollment fields must be rejected'
     assert ('io.syn443.identity.BootstrapTrustTest','appLinkUnwrapsOnlyAnExactHttpsCarrierAndRetainsInstallationTrust') in {
         (c.get('classname'),c.get('name')) for c in cases}, 'Required HTTPS enrollment carrier case missing'
     assert ('io.syn443.identity.BootstrapTrustTest','installationProfileIsBoundedAndHasNoImportedRotationHistory') in {
@@ -895,6 +897,7 @@ if mode in ADMIN_DISCOVERY_REQUIRED:
 if mode == "identity":
     assert {("io.syn443.identity.ReleaseAdmissionTest", name) for name in (
         "authenticatesDeviceSignerChannelAndEntireTrustedTimeWindow",
+        "signedReleaseCannotSilentlySubstituteANewerTunnelApi",
         "migrationAbiAndActivePolicyMustAllBeCompatible",
         "acceptedFloorSurvivesRetriesAndRejectsConflictsOrBackwardsSteps",
         "streamedPackageMustMatchSizeAndDigestBeforeItCanBeHandedOff",
