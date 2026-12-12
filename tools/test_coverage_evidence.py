@@ -318,7 +318,8 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_chat_pause_requires_every_named_storage_and_ui_outcome(self):
         self.assert_named_outcome_gate('CHAT_PAUSE_REQUIRED', [
-            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing chat pause and resume outcomes')
 
     def test_chat_operation_owner_gate_rejects_missing_foreign_and_changed_source_roots(self):

@@ -62,7 +62,15 @@ internal class ChatSend(
                 progress("Отправка сообщения")
                 val body = JSONObject().put("conversation", key.conversation).put("clientId", key.id)
                     .put("text", draft.getString("text")).put("attachments", JSONArray(ids))
-                val result = request("send", body) as? JSONObject ?: throw ChatFailure("INVALID_REPLY")
+                val result = try {
+                    request("send", body) as? JSONObject ?: throw ChatFailure("INVALID_REPLY")
+                } catch (failure: ChatFailure) {
+                    if (failure.code == "CHAT_UPLOAD_INCOMPLETE") {
+                        if (ids.isEmpty()) throw ChatFailure("INVALID_REPLY")
+                        withContext(NonCancellable + Dispatchers.IO) { store.retryUnpublished(attempt, ids) }
+                    }
+                    throw failure
+                }
                 withContext(NonCancellable + Dispatchers.IO) { store.confirm(attempt, ids, result) }
                 result
             }

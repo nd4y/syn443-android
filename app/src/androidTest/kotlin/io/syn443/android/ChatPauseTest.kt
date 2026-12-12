@@ -19,7 +19,8 @@ class ChatPauseTest {
     private val conversation = "a".repeat(32)
     private val other = "b".repeat(32)
     private val remote = "e".repeat(32)
-    private val bytes = ByteArray(ChatLimits.chunk + 3) { (it % 251).toByte() }
+    // The real text/plain validator rejects NUL in every chunk.
+    private val bytes = ByteArray(ChatLimits.chunk + 3) { ('a'.code + it % 26).toByte() }
 
     private inner class Scenario(val namespace: String) {
         val id = ChatLimits.id()
@@ -44,11 +45,24 @@ class ChatPauseTest {
         }
 
         fun begin() = JSONObject(file.toString()).apply { remove("localId"); put("conversation", conversation) }
-        fun attachment() = JSONObject(file.toString()).apply { remove("localId"); remove("clientId"); put("id", remote) }
-        fun status(complete: Boolean = false, parts: JSONArray = JSONArray()) =
-            JSONObject().put("attachment", attachment()).put("complete", complete).put("parts", parts)
-        fun receipt() = JSONObject().put("clientId", id).put("conversation", conversation).put("text", "synthetic")
-            .put("sequence", 1).put("id", "f".repeat(32)).put("attachments", JSONArray().put(attachment()))
+        fun attachment(upload: String = remote, source: JSONObject = file) = JSONObject(source.toString()).apply {
+            remove("localId"); remove("clientId"); put("id", upload)
+        }
+        fun status(complete: Boolean = false, parts: JSONArray = if (complete) JSONArray().put(0).put(1) else JSONArray(),
+                   upload: String = remote, source: JSONObject = file) =
+            JSONObject().put("attachment", attachment(upload, source)).put("complete", complete).put("parts", parts)
+        fun receipt(attachments: JSONArray = JSONArray().put(attachment())) = JSONObject()
+            .put("clientId", id).put("conversation", conversation).put("text", "synthetic")
+            .put("sequence", 1).put("id", "f".repeat(32)).put("attachments", attachments)
+
+        fun acceptPart(request: JSONObject, upload: String, index: Int): JSONObject {
+            assertEquals(upload, request.getString("upload"))
+            assertEquals(index, request.get("part"))
+            val expected = bytes.copyOfRange(index * ChatLimits.chunk, minOf(bytes.size, (index + 1) * ChatLimits.chunk))
+            assertArrayEquals(expected, Base64.decode(request.getString("data"), Base64.NO_WRAP))
+            assertEquals(ChatLimits.hash(expected), request.getString("sha256"))
+            return JSONObject().put("ok", true)
+        }
 
         suspend fun pauseFirstPart(db: ChatOutbox) {
             lateinit var sender: ChatSend
@@ -58,10 +72,10 @@ class ChatPauseTest {
                 when (action) {
                     "uploads/begin" -> { assertEquals(begin().toString(), request.toString()); status() }
                     "uploads/part" -> {
-                        assertEquals(0, request.getInt("part"))
+                        val reply = acceptPart(request, remote, 0)
                         assertTrue(sender.pause())
                         assertFalse(sender.pause())
-                        JSONObject() // Simulate a late successful response despite cancellation.
+                        reply // Simulate a late successful response despite cancellation.
                     }
                     else -> error("unexpected request after pause")
                 }
@@ -101,11 +115,7 @@ class ChatPauseTest {
                         assertEquals(JSONObject().put("upload", remote).toString(), request.toString())
                         status(parts = JSONArray().put(0))
                     }
-                    "uploads/part" -> {
-                        assertEquals(1, request.getInt("part"))
-                        assertArrayEquals(bytes.copyOfRange(ChatLimits.chunk, bytes.size), Base64.decode(request.getString("data"), Base64.NO_WRAP))
-                        JSONObject()
-                    }
+                    "uploads/part" -> acceptPart(request, remote, 1)
                     "uploads/complete" -> status(true)
                     "send" -> {
                         assertEquals(id, request.getString("clientId"))
@@ -196,20 +206,137 @@ class ChatPauseTest {
             assertNull(nextAutomatic(db.drafts(), conversation, conversation))
             assertThrows(ChatFailure::class.java) { db.acquire(key(db), false) }
             val calls = mutableListOf<String>()
+            val fresh = "c".repeat(32)
+            var part = 0
             val retry = ChatSend(key(db), db) { action, request ->
                 calls += action
                 when (action) {
                     "uploads/begin" -> {
                         assertEquals(begin().toString(), request.toString())
                         assertFalse(request.toString().contains(remote))
-                        status(true)
+                        status(upload = fresh)
                     }
-                    "send" -> receipt()
+                    "uploads/part" -> acceptPart(request, fresh, part++)
+                    "uploads/complete" -> {
+                        assertEquals(fresh, request.getString("upload"))
+                        assertEquals(2, part)
+                        status(true, upload = fresh)
+                    }
+                    "send" -> {
+                        assertEquals(id, request.getString("clientId"))
+                        assertEquals(fresh, request.getJSONArray("attachments").getString(0))
+                        receipt(JSONArray().put(attachment(fresh)))
+                    }
                     else -> error("unexpected call")
                 }
             }
             assertNotNull(retry.send(true) {})
-            assertEquals(listOf("uploads/begin", "send"), calls)
+            assertEquals(listOf("uploads/begin", "uploads/part", "uploads/part", "uploads/complete", "send"), calls)
+            assertNull(db.draft(id))
+        }
+    }
+
+    @Test fun explicitRetryAfterUnpublishedSendReusesClientIdsAndReacquiresOnlyExpiredBytes() = fixture {
+        val surviving = "d".repeat(32)
+        val fresh = "f".repeat(31) + "0"
+        val second = open().use { db ->
+            val source = File.createTempFile("chat-retry-", ".txt", context.cacheDir)
+            val preserved = try {
+                source.writeBytes(bytes)
+                db.importFile(source, "later.txt", "text/plain", "file")
+            } finally { source.delete() }
+            db.saveDraft(id, body(conversation, JSONArray().put(file).put(preserved)))
+            val old = db.acquire(key(db), false)
+            db.recordUpload(old, 0, remote)
+            db.recordUpload(old, 1, surviving)
+            assertEquals(listOf(remote, surviving), db.seal(old))
+            preserved // Process ends after sealing, before any publication.
+        }
+        val oldIds = JSONArray().put(remote).put(surviving).toString()
+        open().use { db ->
+            val replay = ChatSend(key(db), db) { action, request ->
+                assertEquals("send", action)
+                assertEquals(id, request.getString("clientId"))
+                assertEquals(oldIds, request.getJSONArray("attachments").toString())
+                throw ChatFailure("CHAT_UPLOAD_INCOMPLETE")
+            }
+            try { replay.send(false) {}; fail("unpublished message accepted") }
+            catch (e: ChatFailure) { assertEquals("CHAT_UPLOAD_INCOMPLETE", e.code) }
+        }
+        open().use { db ->
+            val saved = checkNotNull(db.draft(id))
+            assertEquals(Delivery.RETRY, delivery(saved))
+            assertNull(nextAutomatic(db.drafts(), conversation, conversation))
+            assertThrows(ChatFailure::class.java) { db.acquire(key(db), false) }
+            assertEquals(0, saved.getJSONObject(LOCAL).getJSONArray("uploads").length())
+            assertEquals(JSONArray().put(file).put(second).toString(), saved.getJSONArray("files").toString())
+            var begins = 0
+            var part = 0
+            val actions = mutableListOf<String>()
+            val retry = ChatSend(key(db), db) { action, request ->
+                actions += action
+                when (action) {
+                    "uploads/begin" -> {
+                        val source = listOf(file, second)[begins++]
+                        assertEquals(source.getString("clientId"), request.getString("clientId"))
+                        assertEquals(conversation, request.getString("conversation"))
+                        assertTrue(request.get("size") is Number)
+                        assertEquals(source.getLong("size"), request.getLong("size"))
+                        if (begins == 1) status(upload = fresh)
+                        else status(true, upload = surviving, source = second)
+                    }
+                    "uploads/part" -> acceptPart(request, fresh, part++)
+                    "uploads/complete" -> {
+                        assertEquals(fresh, request.getString("upload"))
+                        assertEquals(2, part)
+                        status(true, upload = fresh)
+                    }
+                    "send" -> {
+                        assertEquals(id, request.getString("clientId"))
+                        assertEquals("synthetic", request.getString("text"))
+                        assertEquals(JSONArray().put(fresh).put(surviving).toString(), request.getJSONArray("attachments").toString())
+                        // Receipt order is by server attachment ID, independent of draft order.
+                        receipt(JSONArray().put(attachment(surviving, second)).put(attachment(fresh)))
+                    }
+                    else -> error("unexpected action")
+                }
+            }
+            assertNotNull(retry.send(true) {})
+            assertEquals(listOf("uploads/begin", "uploads/part", "uploads/part", "uploads/complete", "uploads/begin", "send"), actions)
+            assertNull(db.draft(id))
+        }
+    }
+
+    @Test fun ambiguousSendRepliesNeverReopenSealedUploadsOrChangeTheBody() = fixture {
+        var sentBody = ""
+        open().use { db ->
+            val attempt = db.acquire(key(db), false)
+            db.recordUpload(attempt, 0, remote)
+            assertEquals(listOf(remote), db.seal(attempt))
+            assertThrows(IllegalArgumentException::class.java) { db.retryUnpublished(attempt, listOf(other)) }
+        }
+        for (failure in listOf("CONFLICT", "INVALID_REPLY", "ACCESS_DENIED")) {
+            open().use { db ->
+                val sender = ChatSend(key(db), db) { action, request ->
+                    assertEquals("send", action)
+                    if (sentBody.isEmpty()) sentBody = request.toString()
+                    assertEquals(sentBody, request.toString())
+                    throw ChatFailure(failure)
+                }
+                try { sender.send(true) {}; fail("unexpected confirmation") }
+                catch (e: ChatFailure) { assertEquals(failure, e.code) }
+                assertEquals(Delivery.CHECK_RECEIPT, delivery(checkNotNull(db.draft(id))))
+                assertNull(nextAutomatic(db.drafts(), conversation, conversation))
+            }
+        }
+        open().use { db ->
+            val replay = ChatSend(key(db), db) { action, request ->
+                assertEquals("send", action)
+                assertEquals(sentBody, request.toString())
+                receipt()
+            }
+            assertNotNull(replay.send(true) {})
+            assertNull(db.draft(id))
         }
     }
 
@@ -226,6 +353,7 @@ class ChatPauseTest {
             db.requireReview(replacement, null)
             assertNull(nextAutomatic(db.drafts(), conversation, conversation))
             val retry = db.acquire(key(db), true)
+            assertThrows(ChatFailure::class.java) { db.retryUnpublished(replacement, listOf(remote)) }
             assertEquals(listOf(remote), db.seal(retry))
             assertThrows(ChatFailure::class.java) { db.confirm(replacement, listOf(remote), receipt()) }
             db.confirm(retry, listOf(remote), receipt())

@@ -188,6 +188,20 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
         replace(attempt.key.id, body)
     }
 
+    // The authenticated send endpoint has explicitly rejected this exact set
+    // before publication. A manual retry calls begin with the same per-file
+    // client IDs, so the server can return surviving parts or new reservations.
+    internal fun retryUnpublished(attempt: ChatAttempt, rejected: List<String>) = db.transaction {
+        val body = owned(attempt)
+        require(delivery(body) == Delivery.DISPATCHED && rejected.isNotEmpty())
+        val local = body.getJSONObject(LOCAL)
+        val uploads = local.getJSONArray("uploads")
+        require(rejected == List(uploads.length()) { uploads.getString(it) })
+        require(rejected.size == body.getJSONArray("files").length())
+        local.put("state", Delivery.RETRY.name).put("uploads", org.json.JSONArray())
+        replace(attempt.key.id, body)
+    }
+
     // Persist the send boundary before requesting delivery, including empty-text attachments.
     internal fun seal(attempt: ChatAttempt): List<String> = db.transaction {
         val body = owned(attempt)

@@ -65,3 +65,11 @@ The emulator suite exercises encrypted reopen, a missing chunk, cancellation,
 a late receipt, expired uploads, blocked cleanup and the Compose controls.
 The wire fixture uses synthetic replies. Real transport interruption and
 server retention remain separate acceptance checks.
+
+A client may persist dispatch just before losing its connection. If an
+unlinked reservation expires before the server sees the draft, the precise
+incomplete-upload response from the send endpoint requires a manual retry.
+The encrypted queue retains the author, conversation, message ID, file IDs
+and bytes. The server rechecks access and returns any still-valid handles.
+A timeout or other conflict cannot prove that publication failed, so the
+original dispatch stays sealed until the client can reconcile the receipt.

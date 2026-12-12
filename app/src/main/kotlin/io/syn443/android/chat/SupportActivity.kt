@@ -73,11 +73,12 @@ class SupportActivity:ComponentActivity() {
 private fun JSONArray.objects()=(0 until length()).map {getJSONObject(it)}
 private fun chatCode(e:Exception):String = (e as? ChatFailure)?.code?.takeIf {it in setOf(
     "ACCOUNT_CHANGED","REAUTHENTICATE","SESSION_EXPIRED","ACCESS_DENIED","THROTTLED","BUSY",
-    "MEDIA_UNSUPPORTED","MEDIA_TIMEOUT","TRANSPORT","INVALID_REPLY","UNAVAILABLE","CANCELLED","CONFLICT","PENDING",
+    "MEDIA_UNSUPPORTED","MEDIA_TIMEOUT","TRANSPORT","INVALID_REPLY","UNAVAILABLE","CANCELLED","CONFLICT","PENDING","CHAT_UPLOAD_INCOMPLETE",
 )} ?: "UNAVAILABLE"
 private fun chatError(e:Exception,queued:Boolean)=when(chatCode(e)) {
     "ACCOUNT_CHANGED","REAUTHENTICATE","SESSION_EXPIRED"->"Сессия завершена. Войдите снова."
     "ACCESS_DENIED"->"Нет доступа к этому диалогу."
+    "CHAT_UPLOAD_INCOMPLETE"->"Сервер не получил все вложения. Нажмите «Повторить», чтобы загрузить их снова."
     "THROTTLED"->"Сервер занят. Повторим подключение позже."
     "BUSY"->"Клиент выполняет другую операцию. Повторим позже."
     "MEDIA_UNSUPPORTED"->AttachmentProblem.UNSUPPORTED_MEDIA.message

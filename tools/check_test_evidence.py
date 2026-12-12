@@ -1661,7 +1661,12 @@ if mode == "emulator":
     assert route_history <= set(identities), "Missing bounded historical route failure evidence"
 
 CHAT_PAUSE_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AuthProtocolTest', 'onlyExactChatSendRefusalCanInvalidateSealedUploadIds'),
+    ],
     'emulator': [
+        ('io.syn443.android.ChatPauseTest', 'explicitRetryAfterUnpublishedSendReusesClientIdsAndReacquiresOnlyExpiredBytes'),
+        ('io.syn443.android.ChatPauseTest', 'ambiguousSendRepliesNeverReopenSealedUploadsOrChangeTheBody'),
         ('io.syn443.android.ChatPauseTest', 'explicitPauseSurvivesReopenSkipsPollingAndContinuesOnlyMissingParts'),
         ('io.syn443.android.ChatPauseTest', 'lifecycleCancellationKeepsAutomaticRetryDistinctFromUserPause'),
         ('io.syn443.android.ChatPauseTest', 'sendDispatchWinsLatePauseAndLostResponseReplaysTheExactBodyWithoutBegin'),
