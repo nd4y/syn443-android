@@ -638,13 +638,20 @@ class TunnelService : VpnService() {
             android.os.Build.HARDWARE in setOf("ranchu", "goldfish")) {
             checks.execute { onRevoke() }; return START_NOT_STICKY
         }
-        if (!store.checkpoint().desiredOn) {
+        val startIntent = store.checkpoint()
+        if (!startIntent.desiredOn) {
             clearUnderlayWait()
             LoginController.get(this).cancelOptionalNetworkWork()
             retire(false)
             return START_NOT_STICKY
         }
-        if (!OsIntentGate.allowed(this, store)) { store.update { it.put("resumeRequired", true) }; phase("NeedsAction", "explicit_resume_required"); retire(false); return START_NOT_STICKY }
+        if (!OsIntentGate.allowed(this, store)) {
+            if (store.requireResumeIfCurrent(startIntent.generation)) {
+                phase("NeedsAction", "explicit_resume_required", startIntent.generation)
+                retire(false)
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action in setOf("fault-java", "fault-native") && io.syn443.android.BuildConfig.DEBUG && ready && verifiedPid()) {
             token?.let { host?.debugFatal(it, if (intent?.action == "fault-native") "native" else "java") }
         }
@@ -1048,8 +1055,16 @@ class TunnelService : VpnService() {
         val now = System.currentTimeMillis()
         val cp = store.adjustCheckpoint { Recovery.normalizeClock(it, now) }
         if (!cp.desiredOn) return
-        if (!OsIntentGate.allowed(this, store)) { store.update { it.put("resumeRequired", true) }; phase("NeedsAction", "explicit_resume_required"); return }
-        if (store.read().optBoolean("resumeRequired")) { phase("NeedsAction", "explicit_resume_required"); return }
+        if (!OsIntentGate.allowed(this, store)) {
+            if (store.requireResumeIfCurrent(cp.generation)) {
+                phase("NeedsAction", "explicit_resume_required", cp.generation)
+            }
+            return
+        }
+        if (store.read().optBoolean("resumeRequired")) {
+            phase("NeedsAction", "explicit_resume_required", cp.generation)
+            return
+        }
         if (!store.serialized { allowsDeferredFirstTunnel(cp.generation) }) return
         if (host != null && boundGeneration != cp.generation) { retire(false); return }
         if (host != null || binding || retiring) return

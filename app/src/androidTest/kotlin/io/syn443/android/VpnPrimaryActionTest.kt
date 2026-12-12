@@ -37,6 +37,20 @@ import org.junit.Test
 class VpnPrimaryActionTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun lateMarkerDenialCannotFenceStopOrItsReplacementConnect() {
+        val state = JSONObject().put("generation", 11L).put("desiredOn", true).put("resumeRequired", false)
+        val observed = state.getLong("generation")
+        state.put("generation", 12L).put("desiredOn", false)
+        assertFalse(io.syn443.android.vpn.StateStore.markResumeRequired(state, observed))
+        assertFalse(io.syn443.android.vpn.StateStore.markResumeRequired(state, 12L))
+        assertFalse(state.getBoolean("resumeRequired"))
+        state.put("generation", 13L).put("desiredOn", true)
+        assertFalse(io.syn443.android.vpn.StateStore.markResumeRequired(state, observed))
+        assertFalse(state.getBoolean("resumeRequired"))
+        assertTrue(io.syn443.android.vpn.StateStore.markResumeRequired(state, 13L))
+        assertTrue(state.getBoolean("resumeRequired"))
+    }
+
     @Test fun staleConsentResultCannotLaunchAfterStopOrReplacementIntent() {
         fun intent(generation: Long, phase: String, on: Boolean) =
             JSONObject().put("generation", generation).put("phase", phase).put("desiredOn", on)
