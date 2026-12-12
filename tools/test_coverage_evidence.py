@@ -67,6 +67,16 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing exact cellular detector')
 
+    def test_recovery_report_required_rejects_substitution(self):
+        self.assert_named_outcome_gate('RECOVERY_REPORT_REQUIRED', [
+            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing recovery priority report outcomes')
+
+    def test_trial_preflight_required_rejects_substitution(self):
+        self.assert_named_outcome_gate('TRIAL_PREFLIGHT_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing trial preflight outcomes')
+
     def test_report_prequeue_cancellation_requires_both_channel_outcomes(self):
         self.assert_named_outcome_gate('REPORT_PREQUEUE_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),

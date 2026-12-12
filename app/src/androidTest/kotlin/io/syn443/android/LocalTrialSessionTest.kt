@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.vpn.LocalTrialJournal
+import io.syn443.android.vpn.LocalTrialPreflight
 import io.syn443.android.vpn.LocalTrialSession
 import io.syn443.android.vpn.LocalTrialSession.Baseline
 import io.syn443.android.vpn.LocalTrialSession.Frame
@@ -23,18 +24,17 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.Closeable
 import java.io.File
-import java.security.KeyPairGenerator
+import java.security.KeyPair
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
-import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 
 /** A synthetic signed trial plus the real isolated journal. No network or engine. */
 class LocalTrialSessionTest {
-    private data class Owner(val generation: Long = 7)
+    internal data class Owner(val generation: Long = 7)
 
     companion object {
         private const val CREATED = 1_700_000_000_000L
@@ -42,12 +42,12 @@ class LocalTrialSessionTest {
         private const val UPPER = CREATED + 2_500L
         private const val ELAPSED = 10_000L
         private const val TRIAL_END = 37_500L
-        private const val RESTORE_END = 57_500L
+        private const val RESTORE_END = 97_500L
 
         private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
 
-        private fun signedPermit(binding: LocalTrialBinding): VerifiedLocalTrialPermit {
+        private fun signedPermit(binding: LocalTrialBinding, key: KeyPair, reserve: Long): VerifiedLocalTrialPermit {
             val trial = buildJsonObject {
                 put("schemaVersion", 1)
                 put("action", "configuration.local-trial.v1")
@@ -65,7 +65,7 @@ class LocalTrialSessionTest {
                 put("proposalHash", binding.proposalHash)
                 put("createdAtMs", CREATED)
                 put("trialUntilMs", CREATED + 30_000)
-                put("restoreUntilMs", CREATED + 50_000)
+                put("restoreUntilMs", CREATED + 30_000 + reserve)
                 put("completion", "restore_baseline")
             }
             val expected = Canonical.encode(trial)
@@ -77,9 +77,6 @@ class LocalTrialSessionTest {
                 put("issuedAtMs", CREATED + 1_000)
                 put("trial", trial)
             }
-            val key = KeyPairGenerator.getInstance("EC").apply {
-                initialize(ECGenParameterSpec("secp256r1"))
-            }.generateKeyPair()
             val header = """{"alg":"ES256","kid":"fixture","typ":"syn443-local-trial+jws"}"""
             val input = Identity.encode(header.toByteArray()) + "." + Identity.encode(Canonical.encode(claims).toByteArray())
             val der = Signature.getInstance("SHA256withECDSA").run {
@@ -93,26 +90,33 @@ class LocalTrialSessionTest {
         }
     }
 
-    private class Fixture : Closeable {
+    internal class Fixture(
+        reserve: Long = 60_000, adminOrigin: String = TrialService.API, panelOrigin: String = TrialService.API,
+    ) : Closeable {
         init { assumeTrue(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish")) }
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val namespace = "local-trial-test-" + UUID.randomUUID().toString().replace("-", "")
-        val candidate = """{"path":"synthetic-trial"}""".toByteArray()
+        val service = TrialService(CREATED, adminOrigin, panelOrigin)
+        val candidate = ("""{"dns":{"final":"syn443_dns_system","rules":[],"servers":[{"tag":"syn443_dns_system","type":"local"}],""" +
+            """"strategy":"prefer_ipv4"},"outbounds":[{"type":"direct","tag":"direct"},""" +
+            """{"server":"proxy.example.invalid","server_port":443,"tag":"proxy","type":"http"}],""" +
+            """"route":{"final":"proxy","rules":[{"action":"reject","method":"drop","network":["udp"]}]}}""").toByteArray()
         val original = Owner()
         val testing = Owner()
         val restored = Owner()
         val evidence = LocalTrialBinding(
-            Identity.random(), "fixture-device", Identity.random(), Identity.random(), Identity.random(),
-            3, 1, 7, Identity.random(), sha256("synthetic baseline".toByteArray()), sha256(candidate),
-            Identity.random(), CREATED - 1_000, CREATED + 60_000, CREATED - 1_000, CREATED + 60_000, CREATED + 60_000,
+            Identity.random(), "fixture-device", service.thumbprint, Identity.bootstrapAuthority(service.bootstrap), Identity.random(),
+            3, 1, 7, Identity.hash(service.envelope.toByteArray()), sha256(service.engine.toByteArray()), sha256(candidate),
+            Identity.random(), CREATED - 1_000, CREATED + 120_000, CREATED - 1_000, CREATED + 120_000, CREATED + 120_000,
         )
-        val permit = signedPermit(evidence)
+        val permit = signedPermit(evidence, service.signer, reserve)
         val intent = Identity.random()
         var baseline: Baseline? = ordinary()
         var binding: LocalTrialBinding? = evidence
         var owner: Owner? = original
         var boot = 3
+        var epoch = 4L
         var elapsed = ELAPSED
         var desired = true
         var clockOffset = 0L
@@ -120,16 +124,21 @@ class LocalTrialSessionTest {
         fun ordinary(intentHash: String = intent) = Baseline(evidence.baselineEnvelopeHash,
             evidence.baselineContentHash, evidence.baselinePolicyRevision, 2, intentHash)
 
-        fun fresh() = Frame(boot, 4, elapsed, desired, owner, baseline, binding,
-            LOWER + (elapsed - ELAPSED) + clockOffset, UPPER + (elapsed - ELAPSED) + clockOffset)
+        fun fresh() = Frame(boot, epoch, elapsed, desired, owner, baseline, binding,
+            LOWER + (elapsed - ELAPSED) + clockOffset, UPPER + (elapsed - ELAPSED) + clockOffset, service.snapshot())
 
         fun journal() = LocalTrialJournal.isolatedForTest(context, namespace)
         fun review(bytes: ByteArray = candidate) = LocalTrialSession.review(journal(), permit, bytes, ::fresh)
         fun resume() = LocalTrialSession.interrupted(journal(), ::fresh)
 
+        fun proof(session: LocalTrialSession<Owner>): LocalTrialPreflight.Proof {
+            val request = checkNotNull(session.beginPreflight())
+            return checkNotNull(session.verifyPreflight(LocalTrialPreflight.Response.isolatedForTest(request, service.reply())))
+        }
+
         fun arm(): LocalTrialSession<Owner> {
             val session = checkNotNull(review())
-            assertTrue(session.confirm(true, true))
+            assertTrue(session.confirm(true, proof(session)))
             assertEquals(Phase.RETIRING, session.phase)
             owner = null
             assertTrue(session.released(original, true, true, true))
@@ -179,7 +188,7 @@ class LocalTrialSessionTest {
         Fixture().use { f ->
             val session = checkNotNull(f.review())
             f.elapsed += 1_000 // Time in review does not buy extra runtime.
-            assertTrue(session.confirm(true, true))
+            assertTrue(session.confirm(true, f.proof(session)))
             val saved = checkNotNull(f.journal().read()).binding
             assertEquals(f.permit.trialHash, saved.trialHash)
             assertEquals(f.permit.permitHash, saved.permitHash)
@@ -251,7 +260,7 @@ class LocalTrialSessionTest {
             val resumed = checkNotNull(f.resume())
             val stale = checkNotNull(f.resume())
             assertEquals(End.INTERRUPTED, resumed.end)
-            assertFalse(resumed.confirm(true, true))
+            assertFalse(resumed.confirm(true, null))
             assertFalse(resumed.dispatchCandidate(f.testing, f.candidate))
             assertFalse(resumed.released(f.testing, true, true, true))
             assertTrue(resumed.released(null, true, true, true))
@@ -272,17 +281,20 @@ class LocalTrialSessionTest {
     @Test fun staleConsentOrCandidateCannotCrossTheDispatchBoundary() {
         Fixture().use { f ->
             assertNull(f.review(f.candidate + byteArrayOf(32)))
-            assertFalse(checkNotNull(f.review()).confirm(false, true))
-            assertFalse(checkNotNull(f.review()).confirm(true, false))
+            val declined = checkNotNull(f.review())
+            assertFalse(declined.confirm(false, f.proof(declined)))
+            assertFalse(checkNotNull(f.review()).confirm(true, null))
             val stale = checkNotNull(f.review())
+            val proof = f.proof(stale)
             f.binding = f.evidence.copy(authorizationBinding = Identity.random())
-            assertFalse(stale.confirm(true, true))
+            assertFalse(stale.confirm(true, proof))
             assertNull(f.journal().read())
         }
         Fixture().use { f ->
             val stale = checkNotNull(f.review())
+            val proof = f.proof(stale)
             f.owner = f.original.copy()
-            assertFalse(stale.confirm(true, true))
+            assertFalse(stale.confirm(true, proof))
             assertNull(f.journal().read())
         }
         Fixture().use { f ->
@@ -296,7 +308,7 @@ class LocalTrialSessionTest {
         }
         Fixture().use { f ->
             val session = checkNotNull(f.review())
-            assertTrue(session.confirm(true, true))
+            assertTrue(session.confirm(true, f.proof(session)))
             f.owner = null
             f.baseline = f.ordinary(Identity.random())
             assertFalse(session.released(f.original, true, true, true))
@@ -315,7 +327,7 @@ class LocalTrialSessionTest {
         Fixture().use { f ->
             val session = checkNotNull(f.review())
             f.elapsed += 500
-            assertTrue(session.confirm(true, true))
+            assertTrue(session.confirm(true, f.proof(session)))
             f.owner = null
             f.binding = null
             f.elapsed-- // Still above review time, but below the durable claim.
@@ -367,14 +379,14 @@ class LocalTrialSessionTest {
             assertTrue(session.stop())
             assertEquals(Phase.STOPPED, session.phase)
             assertEquals(Record.CLOSED, f.journal().read()?.record)
-            assertFalse(session.confirm(true, true))
+            assertFalse(session.confirm(true, null))
             assertFalse(session.report(f.testing, Report.MANAGEMENT_REACHABLE))
             f.owner = null
             assertFalse(session.released(f.testing, true, true, true))
             assertFalse(session.claimRestore())
             assertNull(f.resume())
             f.owner = f.original
-            assertFalse(f.review()?.confirm(true, true) == true)
+            assertFalse(f.review()?.let { next -> next.confirm(true, f.proof(next)) } == true)
             assertEquals(Record.CLOSED, f.journal().read()?.record)
         }
         Fixture().use { f ->

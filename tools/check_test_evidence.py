@@ -820,6 +820,36 @@ CELLULAR_DETECTION_REQUIRED = {
 if mode in CELLULAR_DETECTION_REQUIRED:
     assert set(CELLULAR_DETECTION_REQUIRED[mode]) <= set(identities), "Missing exact cellular detector outcomes"
 
+RECOVERY_REPORT_REQUIRED = {
+    "emulator": [
+        ("io.syn443.android.ControllerAdmissionTest", "overlappingRecoveriesInvalidateQueuedTicketsUntilTheLastClose"),
+        ("io.syn443.android.ControllerAdmissionTest", "recoveryCancelsOnlyTheCurrentTransportAndRejectsItsLateReply"),
+        ("io.syn443.android.ControllerAdmissionTest", "cancellationDoesNotHoldTheAdmissionLock"),
+        ("io.syn443.android.ControllerAdmissionTest", "periodicProbeDefersOnlyNewReportsForOneTick"),
+        ("io.syn443.android.LoginControllerTest", "recoveryDefersTechnicalTelemetryWithoutAttemptOrAck"),
+        ("io.syn443.android.LoginControllerTest", "recoveryDefersRuntimeObservationWithoutAttemptOrAck"),
+        ("io.syn443.android.LoginControllerTest", "recoveryStillAllowsTrustedPolicyRefresh"),
+        ("io.syn443.android.LoginControllerTest", "periodicProbeDeferralLeavesBothReportDeadlinesDue"),
+        ("io.syn443.android.RequiredProbeDispatchTest", "queuedAndRunningChecksHoldBackBothChannelsUntilTheLastExit"),
+        ("io.syn443.android.RequiredProbeDispatchTest", "rejectionWorkerFailureAndServiceShutdownNeverStrandTheNextReport"),
+    ],
+}
+if mode in RECOVERY_REPORT_REQUIRED:
+    assert set(RECOVERY_REPORT_REQUIRED[mode]) <= set(identities), "Missing recovery priority report outcomes"
+
+TRIAL_PREFLIGHT_REQUIRED = {
+    "emulator": [
+        ("io.syn443.android.LocalTrialPreflightTest", "exactAnonymousGetRequiresTheCurrentSignedService"),
+        ("io.syn443.android.LocalTrialPreflightTest", "foreignOwnersEpochsAndAttemptsCannotExchangeProofs"),
+        ("io.syn443.android.LocalTrialPreflightTest", "requestAndTrialDeadlinesRemainExclusive"),
+        ("io.syn443.android.LocalTrialPreflightTest", "rollbackNeedsCommittedLastGoodLeaseAndBothRestartSlots"),
+        ("io.syn443.android.LocalTrialPreflightTest", "shortRestoreReserveAndExactBudgetBoundaryAreRejected"),
+        ("io.syn443.android.LocalTrialPreflightTest", "workerBoundaryRejectsMainAndBinder"),
+    ],
+}
+if mode in TRIAL_PREFLIGHT_REQUIRED:
+    assert set(TRIAL_PREFLIGHT_REQUIRED[mode]) <= set(identities), "Missing trial preflight outcomes"
+
 REPORT_PREQUEUE_REQUIRED = {
     'emulator': [
         ('io.syn443.android.LoginControllerTest', 'cancelledPrequeueTelemetryCannotBorrowTheNextNetwork'),

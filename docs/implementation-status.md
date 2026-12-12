@@ -9,6 +9,15 @@ through a controller adapter. No production entry point starts a local
 trial. AC31 remains open pending policy delivery, native dispatch and
 physical acceptance under loss of the management path.
 
+## Required checks and optional uploads
+
+The controller defers telemetry and runtime reports when a mandatory check
+is waiting or running. It cancels active report requests and rejects their
+late replies. Assignment refresh stays available. A simultaneous periodic
+check takes precedence without advancing an unsent report's timer. This
+covers the Android admission boundary. A simultaneous physical workload
+is still required for AC76.
+
 ## Peer checks and optional uploads during handover
 
 A tap captures the VPN generation and network epoch on screen. The shell

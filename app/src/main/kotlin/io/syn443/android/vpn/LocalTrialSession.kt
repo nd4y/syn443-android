@@ -28,6 +28,7 @@ internal class LocalTrialSession<O : Any> private constructor(
     private val trial: TrialBinding?,
     private val baseline: BaselineBinding,
     private val life: LocalTrialLifecycle<O>,
+    private val preflight: LocalTrialPreflight?,
     private var held: Record?,
     private var lower: Long,
     private var upper: Long,
@@ -41,6 +42,7 @@ internal class LocalTrialSession<O : Any> private constructor(
         val boot: Int, val networkEpoch: Long, val elapsedMs: Long, val desiredOn: Boolean,
         val owner: O?, val baseline: Baseline?, val binding: LocalTrialBinding?,
         val lowerMs: Long, val upperMs: Long,
+        val evidence: LocalTrialPreflight.Evidence? = null,
     )
 
     val phase get() = life.phase
@@ -60,6 +62,7 @@ internal class LocalTrialSession<O : Any> private constructor(
             journal: LocalTrialJournal, permit: VerifiedLocalTrialPermit, candidate: ByteArray,
             fresh: () -> Frame<O>,
         ): LocalTrialSession<O>? {
+            LocalTrialPreflight.worker()
             if (!permit.matchesCandidate(candidate)) return null
             val f = fresh()
             val base = f.baseline ?: return null
@@ -80,7 +83,8 @@ internal class LocalTrialSession<O : Any> private constructor(
             val trial = TrialBinding()
             val baseline = BaselineBinding()
             val life = LocalTrialLifecycle.review(window, baseline, trial, owner)
-            return LocalTrialSession(journal, saved, fresh, permit, trial, baseline, life, null, f.lowerMs, f.upperMs)
+            return LocalTrialSession(journal, saved, fresh, permit, trial, baseline, life,
+                LocalTrialPreflight(owner, permit, saved), null, f.lowerMs, f.upperMs)
         }
 
         /** A durable candidate record only permits a guarded rollback. */
@@ -95,13 +99,17 @@ internal class LocalTrialSession<O : Any> private constructor(
             val baseline = BaselineBinding()
             val life = LocalTrialLifecycle.interrupted(w, baseline, entry.record,
                 Current(f.boot, f.networkEpoch, f.elapsedMs, true, baseline, null, f.owner))
-            return LocalTrialSession(journal, saved, fresh, null, null, baseline, life, entry.record,
+            return LocalTrialSession(journal, saved, fresh, null, null, baseline, life, null, entry.record,
                 f.lowerMs, f.upperMs)
         }
     }
 
-    private fun current(): Current<O> {
-        val f = fresh()
+    private fun sample(): Frame<O> {
+        LocalTrialPreflight.worker()
+        return fresh()
+    }
+
+    private fun current(f: Frame<O> = sample()): Current<O> {
         val live = f.hasBaseline(saved) && lower <= f.lowerMs && upper <= f.upperMs
         val active = live && permit != null && f.binding != null &&
             permit.current(f.binding, f.lowerMs, f.upperMs)
@@ -125,7 +133,13 @@ internal class LocalTrialSession<O : Any> private constructor(
         if (ok) held = claim.record
         // A failed CAS gives no ownership of the other consumer's record.
         else held = null
-        return life.recorded(claim, current(), ok)
+        val frame = sample()
+        val after = current(frame)
+        if (ok && claim.record == Record.CANDIDATE_CLAIMED && preflight?.current(frame) != true) {
+            life.cancel(after)
+            return false
+        }
+        return life.recorded(claim, after, ok)
     }
 
     private fun owned(): Boolean {
@@ -154,9 +168,26 @@ internal class LocalTrialSession<O : Any> private constructor(
         retireIfTerminal()
     }
 
-    fun confirm(consent: Boolean, preflightPassed: Boolean): Boolean = transition {
-        val now = current()
-        val claim = life.confirm(now, consent, preflightPassed) ?: return@transition false
+    fun beginPreflight(): LocalTrialPreflight.Request? = transition {
+        if (phase != Phase.REVIEW) return@transition null
+        val frame = sample()
+        if (life.tick(current(frame)) != Phase.REVIEW) return@transition null
+        preflight?.begin(frame)
+    }
+
+    fun verifyPreflight(response: LocalTrialPreflight.Response): LocalTrialPreflight.Proof? = transition {
+        if (phase != Phase.REVIEW) return@transition null
+        val frame = sample()
+        if (life.tick(current(frame)) != Phase.REVIEW) return@transition null
+        preflight?.verify(response, frame)
+    }
+
+    fun confirm(consent: Boolean, proof: LocalTrialPreflight.Proof?): Boolean = transition {
+        if (phase != Phase.REVIEW) return@transition false
+        val frame = sample()
+        val now = current(frame)
+        val confirmed = consent && preflight?.consume(proof, frame) == true
+        val claim = life.confirm(now, consent, confirmed) ?: return@transition false
         commit(claim, now)
     }
 
@@ -167,11 +198,13 @@ internal class LocalTrialSession<O : Any> private constructor(
      * immediately after admission. The trial can never replace primary policy. */
     fun dispatchCandidate(receipt: O, candidate: ByteArray): Boolean = transition {
         if (phase != Phase.CANDIDATE_ARMED || permit == null || !owned()) return@transition false
-        if (!permit.matchesCandidate(candidate)) {
-            life.cancel(current())
+        val frame = sample()
+        val now = current(frame)
+        if (preflight?.withinAttempt(frame) != true || !permit.matchesCandidate(candidate)) {
+            life.cancel(now)
             return@transition false
         }
-        life.dispatchCandidate(receipt, current())
+        life.dispatchCandidate(receipt, now)
     }
 
     fun report(receipt: O, result: LocalTrialLifecycle.Report) =

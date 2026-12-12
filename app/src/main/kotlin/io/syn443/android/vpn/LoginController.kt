@@ -128,12 +128,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private val telemetryDisk by lazy {
         if(namespace=="device-login-v1")TechnicalTelemetryDisk(context) else TechnicalTelemetryDisk(context,"$namespace-telemetry")
     }
-    // The single login worker serializes both active-VPN report channels.
-    // Capture the owner before admission, even when no socket exists yet.
-    private class ActiveReportOwner {
-        val transport = AtomicReference<IdentityScope?>()
-    }
-    private val activeReports = AtomicReference(ActiveReportOwner())
+    internal val admission = ControllerAdmission()
     private val stoppedTelemetryTransport = AtomicReference<IdentityScope?>()
     private val runtimeDisk by lazy {RuntimeObservationDisk(context,
         if(namespace=="device-login-v1")"runtime-observation-v1" else "$namespace-runtime")}
@@ -1878,18 +1873,15 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun reportVpnOn():Boolean = testReportVpnOn?.invoke() ?: state().checkpoint().desiredOn
     internal fun cancelDeviceSubscription() {deviceSourceScope.getAndSet(null)?.cancel()}
     internal fun cancelTechnicalTelemetry() {
-        activeReports.getAndSet(ActiveReportOwner()).transport.getAndSet(null)?.cancel()
+        admission.cancelReports()
         stoppedTelemetryTransport.getAndSet(null)?.cancel()
     }
-    private inline fun withActiveReport(owner: ActiveReportOwner, scope: IdentityScope, block: () -> Unit) {
-        check(activeReports.get() === owner && owner.transport.compareAndSet(null, scope))
+    private inline fun withActiveReport(owner: ControllerAdmission.Ticket, scope: IdentityScope, block: () -> Unit) {
+        if (!admission.startReport(owner, scope::cancel)) return
         try {
-            // Cancellation can win between the read and registration. Never
-            // publish into or clear the successor's transport slot.
-            check(activeReports.get() === owner)
-            block()
+            if (admission.current(owner)) block()
         } finally {
-            owner.transport.compareAndSet(scope, null)
+            admission.finishReport(owner)
         }
     }
     internal fun cancelOptionalNetworkWork() {cancelDeviceSubscription();cancelTechnicalTelemetry();cancelSupportStatusOnIntentChange()}
@@ -1938,7 +1930,7 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }.also { changed -> if (changed && enabled) reconcileTelemetrySchedule(true) }
     internal fun syncTechnicalTelemetry():Boolean {
-        val owner = activeReports.get()
+        val owner = admission.reportTicket() ?: return false
         val snapshot = state().read()
         if (!(testReportVpnOn?.invoke() ?: snapshot.optBoolean("desiredOn"))) return false
         lateinit var expected:LoginIntent
@@ -1948,7 +1940,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val state=journal.snapshot()
             val active=telemetryFor(state)
             val preference=active?.let {runCatching {telemetryCapture.consent(it.scope)}.getOrNull()}
-            if (activeReports.get() !== owner || active == null || preference == null) return@submitIfIdle false
+            if (!admission.current(owner) || active == null || preference == null) return@submitIfIdle false
             val now = elapsed()
             if (now < nextTelemetryElapsed) {
                 if (now < nextTelemetryPressureElapsed) return@submitIfIdle false
@@ -1961,9 +1953,9 @@ class LoginController private constructor(private val context:android.app.Applic
             if (now >= nextTelemetryElapsed) nextTelemetryElapsed = now + TelemetryCapture.ROUTINE_MS
             nextTelemetryPressureElapsed = now + TelemetryCapture.URGENT_MS
         }) {
-            if (activeReports.get() !== owner || !reportVpnOn()) return@submitIfIdle
+            if (!admission.current(owner) || !reportVpnOn()) return@submitIfIdle
             fun currentConsent() {
-                check(activeReports.get() === owner)
+                check(admission.current(owner))
                 current(expected)
                 require(telemetryFor(expected)==authority && telemetryCapture.consent(authority.scope)?.session==consent.session)
             }
@@ -1993,28 +1985,30 @@ class LoginController private constructor(private val context:android.app.Applic
                 synchronized(commands) { nextTelemetryElapsed = elapsed() + minOf(wait, TelemetryCapture.ROUTINE_MS) }
                 return@submitIfIdle
             }
-            if (activeReports.get() !== owner) return@submitIfIdle
+            if (!admission.current(owner)) return@submitIfIdle
             val physical=PhysicalIdentityRoute.capture(context,wifiOnly=true,unmeteredOnly=true)
             physical.check()
-            if (activeReports.get() !== owner) return@submitIfIdle
-            val admitted = telemetryCapture.attempted(consent, now, batch, urgent, window.lowerMs)
-            synchronized(commands) {
-                currentConsent()
-                nextTelemetryElapsed = elapsed() + (telemetryCapture.routineDelay(consent, now, window.lowerMs) ?: return@submitIfIdle)
-            }
-            if (!admitted) return@submitIfIdle
-            if (urgent && !telemetryCapture.recorded(consent, through)) return@submitIfIdle
-            pendingTelemetrySession = null
+            if (!admission.current(owner)) return@submitIfIdle
             val route=object:HttpRoute {
                 override fun resolve(host:String)=physical.resolve(host)
                 override fun bind(socket:java.net.Socket)=physical.bind(socket)
                 override fun check() {
                     currentConsent();require(state().checkpoint().let {it.desiredOn && it.generation==vpnGeneration})
                     physical.check()
+                    check(admission.current(owner))
                 }
             }
             withProtocol(expected,p.bootstrap,route) {protocol,scope->
                 withActiveReport(owner, scope) {
+                    route.check()
+                    val admitted = telemetryCapture.attempted(consent, now, batch, urgent, window.lowerMs)
+                    synchronized(commands) {
+                        currentConsent()
+                        nextTelemetryElapsed = elapsed() + (telemetryCapture.routineDelay(consent, now, window.lowerMs) ?: return@withActiveReport)
+                    }
+                    if (!admitted) return@withActiveReport
+                    if (urgent && !telemetryCapture.recorded(consent, through)) return@withActiveReport
+                    pendingTelemetrySession = null
                     route.check()
                     if(uploadTelemetryBatch(protocol,batch,session,scope,consent,now,route)) {
                         route.check()
@@ -2140,7 +2134,7 @@ class LoginController private constructor(private val context:android.app.Applic
 
     /** Reuse the supervisor's worker and consent; no new timer, wake lock or probe. */
     internal fun syncRuntimeObservation():Boolean {
-        val owner = activeReports.get()
+        val owner = admission.reportTicket() ?: return false
         if(!reportVpnOn())return false
         lateinit var expected:LoginIntent
         lateinit var authority:TelemetryAuthority
@@ -2148,17 +2142,17 @@ class LoginController private constructor(private val context:android.app.Applic
         return submitIfIdle(quiet=true,admit={
             val s=journal.snapshot();val a=telemetryFor(s)
             val c=a?.let {runCatching {telemetryCapture.consent(it.scope)}.getOrNull()}
-            if(activeReports.get() !== owner || a==null || c==null || elapsed()<nextRuntimeElapsed)false
+            if(!admission.current(owner) || a==null || c==null || elapsed()<nextRuntimeElapsed)false
             else {expected=s;authority=a;consent=c;true}
         },onAdmission={nextRuntimeElapsed=elapsed()+60_000}) {
-            if (activeReports.get() !== owner || !reportVpnOn()) return@submitIfIdle
+            if (!admission.current(owner) || !reportVpnOn()) return@submitIfIdle
             fun currentConsent() {
-                check(activeReports.get() === owner)
+                check(admission.current(owner))
                 current(expected)
                 require(telemetryFor(expected)==authority && telemetryCapture.consent(authority.scope)?.session==consent.session)
             }
             currentConsent();val p=payload(expected);val session=checkNotNull(p.session)
-            if (activeReports.get() !== owner) return@submitIfIdle
+            if (!admission.current(owner)) return@submitIfIdle
             val physical=PhysicalIdentityRoute.capture(context)
             // Metered networks use a five-minute budget. They can truthfully age
             // to stale in the console rather than causing extra radio wakeups.
@@ -2184,18 +2178,20 @@ class LoginController private constructor(private val context:android.app.Applic
                 return@submitIfIdle
             }
             val report=checkNotNull(prepared.pending)
-            val queue=prepared.attempted(queueKey,report,time,interval)
             val route=object:HttpRoute {
                 override fun resolve(host:String)=physical.resolve(host)
                 override fun bind(socket:java.net.Socket)=physical.bind(socket)
                 override fun check() {
                     currentConsent();require(state().checkpoint().let {it.desiredOn && it.generation==checkpoint.generation})
                     physical.check()
+                    check(admission.current(owner))
                 }
             }
-            route.check();runtimeDisk.write(queueKey,queue)
             withProtocol(expected,p.bootstrap,route) {protocol,scope->
                 withActiveReport(owner, scope) {
+                    route.check()
+                    val queue=prepared.attempted(queueKey,report,time,interval)
+                    runtimeDisk.write(queueKey,queue)
                     route.check()
                     val result=protocol.reportRuntime(report,session,scope)
                     route.check()

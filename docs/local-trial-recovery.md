@@ -89,6 +89,21 @@ or policy activation. It cannot grant permission to start an engine or replace
 the signed policy. The component accepts no token, configuration, credential,
 endpoint or wall clock. The session owns its lifecycle and persistence.
 
+## Management-path verification before a trial
+
+The controller requires a fresh, one-use observation of a signed service
+descriptor before it may confirm a trial. The dispatch and reply must refer
+to the same owner, attempt, candidate and network. The request is an anonymous
+GET with a fixed origin, no redirects, no cookies and no request body.
+The verifier checks the signed active assignment, matching last good state,
+restart capacity and time left for restoration. It repeats these checks when
+ownership changes. Saving the journal consumes part of the available time.
+
+Only the isolated emulator can construct a transport reply today. The signed
+descriptor identifies the service. A production transport still needs to
+prove it contacted that service over the candidate path and closed the
+test resources. Until then this protocol cannot authorize a live trial.
+
 ## Verification still required
 
 `LocalTrialRestoreCheckTest` covers stale and replayed callbacks, owner identity,

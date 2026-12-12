@@ -690,7 +690,73 @@ class LoginControllerTest {
 
     @Test fun cancelledPrequeueRuntimeObservationCannotBorrowTheNextNetwork() = cancelledPrequeueReport(runtime = true)
 
-    private fun cancelledPrequeueReport(runtime: Boolean) {
+    @Test fun recoveryDefersTechnicalTelemetryWithoutAttemptOrAck() =
+        cancelledPrequeueReport(runtime = false, recovery = true)
+
+    @Test fun recoveryDefersRuntimeObservationWithoutAttemptOrAck() =
+        cancelledPrequeueReport(runtime = true, recovery = true)
+
+    @Test fun periodicProbeDeferralLeavesBothReportDeadlinesDue() {
+        val caller = Thread.currentThread()
+        val advance = AtomicLong()
+        // The worker sees VPN off so a successful admission never opens a socket.
+        fixture(reportVpnOn = { Thread.currentThread() === caller },
+            monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
+            f.server.policyReady = true
+            f.server.technicalTelemetry = true
+            f.controller.callback(f.begin())
+            f.idle()
+            assertTrue(f.controller.chooseTechnicalTelemetry(f.journal.snapshot().generation, true))
+            val paths = f.server.paths.size
+            f.server.clockAdvanceMs = advance.addAndGet(12_000)
+            val admission = f.controller.admission
+            admission.beforePeriodicProbe(10_000) {
+                assertFalse(f.controller.syncTechnicalTelemetry())
+                assertFalse(f.controller.syncRuntimeObservation())
+                assertTrue(f.controller.refreshAssignment(true))
+            }
+            f.idle()
+            assertTrue(f.server.paths.drop(paths).contains("/v1/device/policy"))
+            val requests = f.server.paths.toList()
+            admission.beginRecovery().close()
+            // No advance to either channel's ordinary 60/300 s deadline.
+            assertTrue(f.controller.syncTechnicalTelemetry())
+            f.idle()
+            assertTrue(f.controller.syncRuntimeObservation())
+            f.idle()
+            assertEquals(requests, f.server.paths.toList())
+        }
+    }
+
+    @Test fun recoveryStillAllowsTrustedPolicyRefresh() {
+        val advance = AtomicLong()
+        fixture(reportVpnOn = { true }, monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
+            f.server.policyReady = true
+            f.server.technicalTelemetry = true
+            f.controller.callback(f.begin())
+            f.idle()
+            val login = f.journal.snapshot()
+            assertTrue(f.controller.chooseTechnicalTelemetry(login.generation, true))
+            val paths = f.server.paths.size
+            f.server.clockAdvanceMs = advance.addAndGet(12_000)
+            val recovery = f.controller.admission.beginRecovery()
+            try {
+                assertFalse(f.controller.syncTechnicalTelemetry())
+                assertFalse(f.controller.syncRuntimeObservation())
+                assertTrue(f.controller.refreshAssignment(true))
+                f.idle()
+                assertTrue(f.server.paths.drop(paths).contains("/v1/device/policy"))
+                assertEquals(LoginPhase.POLICY_CACHED, f.journal.snapshot().phase)
+                assertEquals(login.deviceId, f.journal.snapshot().deviceId)
+                assertNull(f.controller.admission.reportTicket())
+            } finally {
+                recovery.close()
+            }
+            assertNotNull(f.controller.admission.reportTicket())
+        }
+    }
+
+    private fun cancelledPrequeueReport(runtime: Boolean, recovery: Boolean = false) {
         val prequeue = AtomicReference<(() -> Unit)?>(null)
         val afterAdmission = AtomicBoolean()
         val workerChecks = AtomicInteger()
@@ -733,10 +799,24 @@ class LoginControllerTest {
                 unchanged = { assertEquals(queued, disk.read(key)) }
             }
             fun submit() = if (runtime) f.controller.syncRuntimeObservation() else f.controller.syncTechnicalTelemetry()
+            if (recovery) {
+                val active = f.controller.admission.beginRecovery()
+                try {
+                    assertFalse(submit())
+                    assertFalse(f.controller.status().getBoolean("busy"))
+                    assertEquals(consent, capture.activeConsent())
+                    unchanged()
+                } finally {
+                    active.close()
+                }
+            }
             fun exercise(cancel: Boolean) {
                 prequeue.set {
                     assertTrue(f.controller.status().getBoolean("busy"))
-                    if (cancel) {
+                    if (cancel && recovery) {
+                        // Even a complete recovery before enqueue must fence the old ticket.
+                        f.controller.admission.beginRecovery().close()
+                    } else if (cancel) {
                         f.controller.cancelOptionalNetworkWork()
                         f.controller.cancelOptionalNetworkWork() // consecutive network changes
                     }

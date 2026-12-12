@@ -788,3 +788,14 @@ reserve while a destination outside the selector rule still receives HTTP 503
 through the original primary. The case checks the existing engine process,
 policy activation and enrollment throughout. These observations cover the
 assigned internal route on Wi-Fi.
+
+## Recovery priority and trial admission
+
+On each emulator, require ten named tests for report admission, queued
+and running mandatory checks, simultaneous timer deadlines, late replies,
+worker failure and service shutdown. A blocked upload must remain pending
+without an attempt or acknowledgement. Policy refresh must stay available.
+Six additional tests exercise trial admission, signed service verification,
+identity changes, exclusive deadlines and the time and restart budget
+for rolling back. Replacing a named test with an unrelated success fails
+the hosted evidence checks, even when totals match.

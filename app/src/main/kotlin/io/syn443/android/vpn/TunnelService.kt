@@ -851,6 +851,8 @@ class TunnelService : VpnService() {
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
+    private fun periodicProbeDue(now: Long) = ready && network != null && now - lastProbe >= 10_000
+
     private val tick = object : Runnable {
         override fun run() {
             if (!store.adjustCheckpoint { Recovery.normalizeClock(it, System.currentTimeMillis()) }.desiredOn) {
@@ -867,7 +869,7 @@ class TunnelService : VpnService() {
             if (host != null) {
                 if ((!ready && now - startAt > 15_000) || (ready && now - lastPulse > 35_000)) failed("native_progress_timeout")
                 else if (now - lastPulse > 8_000) runCatching { host?.pulse(checkNotNull(token)) }.onFailure { failed("native_ipc_failed") }
-                if (ready && network != null && now - lastProbe >= 10_000) probe()
+                if (periodicProbeDue(now)) probe()
                 if(ready && network!=null)checkRoutes(detectorTick=true)
             } else reconcile()
             if (host == null && (network == null || underlayWaiting(store.checkpoint().generation) ||
@@ -1639,7 +1641,7 @@ class TunnelService : VpnService() {
         val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
         healthJob = job
         lastProbe = startedAt
-        checks.execute {
+        val accepted = RequiredProbeDispatch.submit(LoginController.get(this).admission, checks) {
             val result = job.run(targets)
             val ok = result.complete && result.values().all {it}
             val code = when (job.failure) {
@@ -1710,6 +1712,10 @@ class TunnelService : VpnService() {
                 }
             }
         }
+        if (!accepted && healthJob === job) {
+            healthJob = null
+            job.cancel()
+        }
     }
     private fun healthProbeGap(): Long = 5_000L - (SystemClock.uptimeMillis() - lastProbe)
     private val earlyProbe = Runnable { probe() }
@@ -1771,7 +1777,16 @@ class TunnelService : VpnService() {
         }
         if(!d.managed)return
         val physical = network?.takeUnless { underlayWaiting(current.generation) }
-        if(d.enrolled && physical!=null && policies.refreshAssigned(forcePolicyFetch))forcePolicyFetch=false
+        if (d.enrolled && physical != null) {
+            val now = SystemClock.uptimeMillis()
+            val upcoming = host != null && !retiring && periodicProbeDue(now) && pendingReadyNetwork == null &&
+                healthJob == null && (policyJob == null || !internetHealthy) &&
+                requiredHealthBackoff.ready(now) && Recovery.current(current, boundGeneration)
+            val refreshed = LoginController.get(this).admission.beforePeriodicProbe(lastProbe.takeIf { upcoming }) {
+                policies.refreshAssigned(forcePolicyFetch)
+            }
+            if (refreshed) forcePolicyFetch = false
+        }
         if (!d.enrolled && physical != null && !policyFetchRunning && policies.admitFetch(forcePolicyFetch)) {
             val delivery = checkNotNull(d.binding)
             policyFetchRunning = true; forcePolicyFetch = false
@@ -1877,7 +1892,7 @@ class TunnelService : VpnService() {
         val job = PolicyChecks(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")); policyJob = job
         val generation = store.checkpoint().generation; val activation = d.journal.activationGeneration
         val currentEpoch = epoch; val session = token
-        policyWorker.execute {
+        val accepted = RequiredProbeDispatch.submit(LoginController.get(this).admission, policyWorker) {
             val batch = job.run(candidate.payload.activation.checks)
             handler.post {
                 if (policyJob === job) policyJob = null
@@ -1937,6 +1952,10 @@ class TunnelService : VpnService() {
                 }
             }
         }
+        if (!accepted && policyJob === job) {
+            policyJob = null
+            job.cancel()
+        }
     }
     override fun onRevoke() {
         // Framework callbacks may arrive on a Binder thread. Persist the revoked
@@ -1978,8 +1997,9 @@ class TunnelService : VpnService() {
         terminateOwned()
         if (binding) connection?.let { runCatching { unbindService(it) } }
         tun?.close(); tun = null
-        checks.shutdownNow()
-        policyJob?.cancel(); policyWorker.shutdownNow()
+        RequiredProbeDispatch.releaseUnstarted(checks.shutdownNow())
+        policyJob?.cancel()
+        RequiredProbeDispatch.releaseUnstarted(policyWorker.shutdownNow())
         healthJob?.cancel(); healthJob = null
         dnsCallbacks.shutdownNow()
         super.onDestroy()
