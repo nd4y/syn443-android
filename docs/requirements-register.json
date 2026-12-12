@@ -4002,9 +4002,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/AdaptiveAdmissionCoordinatorTest.kt#manualCancellationRevokesOnlyItsDelayedAdmissionWithoutRefundingIt",
         "app/src/androidTest/kotlin/io/syn443/android/AdaptiveRecoveryAdmissionTest.kt#sixteenGroupsSustainTwoHoursOfPacedMaintenanceWithRecoveryCapacity",
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticBundleUiTest.kt#routeCancellationRemainsResponsiveWhilePollingAndRejectsLateReadyReply",
-        "native/engine-netbird/diagnostic_cache_test.go#TestDiagnosticCancellationBeforeRosterReturnsCannotStartLateProbes"
+        "native/engine-netbird/diagnostic_cache_test.go#TestDiagnosticCancellationBeforeRosterReturnsCannotStartLateProbes",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt#peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests"
       ],
-      "implementationScope": "The control HTTP queue admits a policy DNS request after cancellation of a queued overlay fetch with both DNS workers retiring. Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Shared admission across diagnostics, peer jobs, search, telemetry and handover, including the two-second UI acknowledgement target, remains unverified."
+      "implementationScope": "The control HTTP queue admits a policy DNS request after cancellation of a queued overlay fetch with both DNS workers retiring. Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Peer cancellation reports the request state separately from the final job state. The UI stops waiting for acknowledgement at two seconds. Concurrent diagnostics, peer checks, search, telemetry and handover under one budget still require an end-to-end test, including the cancellation deadline under real contention."
     },
     {
       "id": "AC77",

@@ -1,22 +1,32 @@
 package io.syn443.android
 
+import android.os.Bundle
+import android.os.Looper
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import io.syn443.android.vpn.NetBirdCancellation
 import io.syn443.android.vpn.NetBirdControls
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/** Pure presentation callbacks; no provider, Binder, SDK or diagnostic work. */
+/** Synthetic callbacks only. No real provider, Binder, SDK or diagnostic work. */
 class NetBirdPagingUiTest {
     @get:Rule val compose = createComposeRule()
 
@@ -136,11 +146,55 @@ class NetBirdPagingUiTest {
         compose.runOnIdle { assertEquals(3, commands.size) }
     }
 
+    /** Bound the fake Binder independently of the Compose clock. */
+    private class CancelCall(private val pending: Boolean) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val jobs = CopyOnWriteArrayList<String>()
+        @Volatile var onMain = false
+
+        fun dispatch(job: String): Bundle {
+            jobs.add(job)
+            onMain = Looper.myLooper() == Looper.getMainLooper()
+            entered.countDown()
+            check(!onMain && release.await(20, TimeUnit.SECONDS))
+            return Bundle().apply {
+                putBoolean("ok", true)
+                putString("json", JSONObject().put("pending", pending).toString())
+            }
+        }
+    }
+
+    private fun settleCancellation(matcher: SemanticsMatcher) {
+        // IO completion returns to the paused composition independently of the
+        // semantics tree. Bound the frames well below the two-second deadline.
+        repeat(32) {
+            compose.mainClock.advanceTimeByFrame()
+            if (compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()) return
+        }
+        compose.onNode(matcher).assertExists()
+    }
+
     @Test fun peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests() = withRestoredClock {
         val value = mutableStateOf(NetBirdReportFixture.overlay(total = 1024))
         val commands = mutableListOf<Pair<String, String?>>()
+        val visible = mutableStateOf(true)
+        val generation = mutableStateOf(2L)
+        val epoch = mutableStateOf(3L)
+        val transport = AtomicReference<CancelCall?>()
         compose.setContent { MaterialTheme(colorScheme = darkColorScheme()) {
-            Column(Modifier.verticalScroll(rememberScrollState())) { NetBirdControls(value.value) { method, arg -> commands += method to arg } }
+            val scope = rememberCoroutineScope()
+            val gate = remember(scope) {
+                NetBirdCancellation(scope, clock = { 0L }) { job -> checkNotNull(transport.get()).dispatch(job) }
+            }
+            if (visible.value) {
+                val status = JSONObject().put("netbird", value.value).put("generation", generation.value)
+                    .put("networkEpoch", epoch.value).put("netbirdDiagnosticCancellation", true)
+                    .put("desiredOn", true).put("engineActive", true).put("engineStateKnown", true)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    NetBirdControls(value.value, gate.action(status)) { method, arg -> commands += method to arg }
+                }
+            }
         } }
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
@@ -192,7 +246,7 @@ class NetBirdPagingUiTest {
         compose.onNodeWithTag("netbird-connection").assertTextEquals("Cloud: н/д; signal: н/д")
         compose.onNodeWithTag("netbird-transport").assertTextEquals("Способ подключения: неизвестно")
         compose.onNodeWithTag("netbird-cancel").assertDoesNotExist()
-        val job = "ab".repeat(16)
+        var job = "ab".repeat(16)
         fun showJob(state: String, stale: Boolean) {
             compose.runOnIdle {
                 value.value = NetBirdReportFixture.overlay(total = 1).also {
@@ -201,12 +255,89 @@ class NetBirdPagingUiTest {
             }
             advanceRendering()
         }
-        showJob("preparing", false)
-        compose.onNodeWithTag("netbird-cancel").scrollWithAdvancingClock().performClick()
-        compose.runOnIdle { assertEquals("netbird-cancel" to job, commands.last()) }
-        showJob("running", true)
-        compose.onNodeWithTag("netbird-cancel").assertDoesNotExist()
-        showJob("cancelled", false)
-        compose.onNodeWithTag("netbird-cancel").assertDoesNotExist()
+        val button = compose.onNodeWithTag("netbird-cancel")
+        val notice = compose.onNodeWithTag("netbird-cancel-status")
+        val enabled = hasTestTag("netbird-cancel") and isEnabled()
+        val sending = NetBirdCancellation.Notice.SENDING.text
+        fun tap(pending: Boolean = true, twice: Boolean = false): CancelCall {
+            val call = CancelCall(pending)
+            transport.set(call)
+            if (!twice) button.scrollWithAdvancingClock()
+            button.assertIsEnabled()
+            if (twice) button.performSemanticsAction(SemanticsActions.OnClick) { click -> click(); click() }
+            else button.performClick()
+            advanceRendering()
+            assertTrue(call.entered.await(5, TimeUnit.SECONDS))
+            assertFalse(call.onMain)
+            assertEquals(listOf(job), call.jobs)
+            button.assertIsNotEnabled()
+            notice.assertTextEquals(sending)
+            return call
+        }
+        fun reopen() {
+            compose.runOnIdle { visible.value = false }
+            advanceRendering()
+            button.assertDoesNotExist()
+            compose.runOnIdle { visible.value = true }
+            advanceRendering()
+        }
+        try {
+            showJob("preparing", false)
+            button.scrollWithAdvancingClock()
+            val start = compose.mainClock.currentTime
+            val slow = tap(twice = true)
+            reopen()
+            button.assertIsNotEnabled()
+            compose.mainClock.advanceTimeBy(start + 1_999 - compose.mainClock.currentTime, ignoreFrameDuration = true)
+            notice.assertTextEquals(sending)
+            compose.mainClock.advanceTimeBy(1, ignoreFrameDuration = true)
+            advanceRendering()
+            val timeout = NetBirdCancellation.Notice.UNCONFIRMED.text
+            notice.assertTextEquals(timeout)
+            button.assertIsNotEnabled()
+            slow.release.countDown()
+            settleCancellation(enabled)
+            notice.assertTextEquals(timeout)
+            assertEquals(listOf(job), slow.jobs)
+
+            // Returning to the same job on a different network or VPN intent
+            // must never publish the previous command's acknowledgement.
+            for (change in 0..2) {
+                val previous = tap()
+                when (change) {
+                    0 -> {
+                        job = "cd".repeat(16)
+                        showJob("running", false)
+                    }
+                    1 -> compose.runOnIdle { epoch.value++ }
+                    else -> compose.runOnIdle { generation.value++ }
+                }
+                advanceRendering()
+                button.assertIsNotEnabled()
+                notice.assertTextEquals(NetBirdCancellation.Notice.BUSY.text)
+                previous.release.countDown()
+                settleCancellation(enabled)
+                notice.assertDoesNotExist()
+            }
+            tap(pending = false).release.countDown()
+            settleCancellation(enabled)
+            notice.assertTextEquals(NetBirdCancellation.Notice.REJECTED.text)
+            tap().release.countDown()
+            val queued = NetBirdCancellation.Notice.QUEUED.text
+            settleCancellation(hasTestTag("netbird-cancel-status") and hasText(queued))
+            reopen()
+            notice.assertTextEquals(queued)
+            button.assertIsNotEnabled()
+            compose.onNodeWithTag("netbird-diagnostic-state").assertTextEquals("Проверка пиров: Выполняется")
+            showJob("running", true)
+            button.assertDoesNotExist()
+            notice.assertDoesNotExist()
+            showJob("cancelled", false)
+            button.assertDoesNotExist()
+            compose.onNodeWithTag("netbird-diagnostic-state").assertTextEquals("Проверка пиров: Отменена")
+            compose.runOnIdle { assertFalse(commands.any { it.first == "netbird-cancel" }) }
+        } finally {
+            transport.get()?.release?.countDown()
+        }
     }
 }

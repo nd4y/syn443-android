@@ -9,6 +9,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
@@ -22,7 +25,11 @@ private data class NetBirdViewRequest(val id: String, val page: Int) {
 /** Cached status and explicit bounded view commands only. Paging never starts
  * diagnostics or reads the provider SDK from the UI. */
 @Composable
-internal fun NetBirdControls(overlay: JSONObject, command: (String, String?) -> Unit) {
+internal fun NetBirdControls(
+    overlay: JSONObject,
+    cancel: NetBirdCancellation.Action? = null,
+    command: (String, String?) -> Unit,
+) {
     if (overlay.opt("configuredInRunningProfile") == false && overlay.opt("active") != true) {
         Text("В текущей конфигурации VPN нет NetBird", Modifier.testTag("netbird-profile-absent"))
         return
@@ -81,11 +88,15 @@ internal fun NetBirdControls(overlay: JSONObject, command: (String, String?) -> 
             } + if (row.truncated) " (имя сокращено)" else "", Modifier.testTag("netbird-peer-$index"),
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        Button(onClick = { command("netbird-diagnose", null) }, enabled = model.canDiagnose,
+        Button(onClick = { command("netbird-diagnose", null) },
+            enabled = model.canDiagnose && model.cancellableJob == null,
             modifier = Modifier.testTag("netbird-diagnose")) { Text("Проверить пиры NetBird") }
-        model.cancellableJob?.let { jobId ->
-            TextButton(onClick = { command("netbird-cancel", jobId) }, modifier = Modifier.testTag("netbird-cancel")) {
+        cancel?.takeIf { it.job == model.cancellableJob }?.let { action ->
+            TextButton(onClick = action.submit, enabled = action.enabled, modifier = Modifier.testTag("netbird-cancel")) {
                 Text("Отменить проверку пиров")
+            }
+            action.notice?.let {
+                Text(it.text, Modifier.testTag("netbird-cancel-status").semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
         Text("Проверка пиров: ${model.diagnosticLabel}", Modifier.testTag("netbird-diagnostic-state"))
