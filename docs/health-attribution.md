@@ -8,18 +8,29 @@ Three additional JVM methods exercise every stalled stage with late completion, 
 
 Android v23 also cancels the underlying platform DNS query on interruption/deadline and bypasses DNS for numeric addresses. Four Android regressions include three cancelled queries followed by successful work in the same bounded pool. Incomplete observations distinguish cancelled, unavailable and deadline outcomes; they never prove connectivity or become a false baseline. Generic injected noninterruptible resolvers remain covered by the existing pool-cap tests.
 
-## Bounded address fallback (new source, acceptance pending)
+## Connection attempts within a health check
 
-The resolver retains at most16 distinct candidates from the first16 DNS answers.
-A probe attempts at most four distinct addresses, placing the first alternative
-address family second. Failed TCP attempts release their raw socket before the
-next attempt; nonfinal connects wait at most500ms. The same existing CheckJob
-three-second total deadline covers DNS, all connects, TLS and response. The
-process pool remains two workers with one waiting slot; fallback adds no threads.
+A probe keeps up to 16 distinct addresses from the first 16 DNS answers.
+It tries the other address family second when available. At most four raw
+sockets can be opened under the original three-second deadline. Each failed
+connection releases its raw socket before the next attempt. Nonfinal TCP
+connects have a 500 ms timeout. The pool has two workers and one waiting slot.
 
-Only TCP connection failures try another address. TLS certificate/hostname errors,
-HTTP rejection, unexpected errors and cancellation do not retry through another
-endpoint. Existing platform trust, SNI/hostname verification and no-redirect rules
-remain. Required JVM/Android cases exercise family ordering, bounds, attribution,
-socket ownership, cancellation and certificate failure. Actual Wi-Fi family
-availability and final device checks remain separate acceptance evidence.
+Only the live Internet health check may retry a typed transport closure during
+the TLS handshake, once, before the first HTTP byte. It uses the original
+DNS result and socket budget. It tries the next address if available, otherwise
+the last address again. Cancellation, certificate, hostname, pin, request and
+response errors are terminal. A retried handshake is visible in the current
+in-memory Internet snapshot. It cannot establish which proxy, network or
+remote service closed the connection.
+
+## Independent transactions through the default VLESS route
+
+The loopback test exercises a real URLTest group selected by route.final,
+a TLS-authenticated VLESS member and an independent HTTPS origin. The origin
+accepts one POST, closes the next connection after reading ClientHello, then
+accepts a different POST over a new connection. The test counts outer dials,
+the separate group check, the selected member and every received application
+byte. Ordinary and race test runs must each record exactly one run and pass.
+This isolates native forwarding from Android TUN, physical handover and the
+health check retry. It does not permit automatic replay of user traffic.

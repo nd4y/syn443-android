@@ -58,6 +58,9 @@ check_selector_sessions() {
                       or . == "TestUDPSelectorKeepsOpenAssociationUntilCloseAndUsesCurrentExitOnReopen")]
         | sort == ["TestUDPSelectorKeepsOpenAssociationUntilCloseAndUsesCurrentExitOnReopen",
                    "TestVerifiedSelectorSwitchKeepsExistingTrafficAndRejectsStaleProof"]' "$1"
+    jq -es '[.[] | select(.Package == "io.syn443/bridge" and
+        .Test == "TestDefaultURLTestVLESSRecoversAfterInnerTLSClosure" and
+        .Action != "output") | .Action] == ["run","pass"]' "$1"
 }
 go test -json -tags=with_gvisor,with_utls,with_quic ./... io.syn443/engine-netbird | tee "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl"
