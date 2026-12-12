@@ -66,9 +66,11 @@
       "evidence": [
         "docs/durable-adaptive-budget.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "docs/netbird-report-views.md"
+        "docs/netbird-report-views.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt#mixedChecksRequireIndependentCurrentReceiptsAndDropOldModeWork"
       ],
-      "implementationScope": "The accepted controller RAM start ledger and the current durable-adaptive source candidate retain fixed start ceilings and a recovery reserve. The new source adds owned relative-age checkpoints, asynchronous sync/readback before handoff and current controller/host deadline fences; its new Actions and physical gates are separate. The bounded NetBird report source projects16 rows and retains1024 owned diagnostic results/targets before serialization; read-only page selection uses one actual pending host dispatch. This is not shared resource admission.",
+      "implementationScope": "The accepted controller RAM start ledger and the current durable-adaptive source candidate retain fixed start ceilings and a recovery reserve. The new source adds owned relative-age checkpoints, asynchronous sync/readback before handoff and current controller/host deadline fences; its new Actions and physical gates are separate. The bounded NetBird report source projects16 rows and retains1024 owned diagnostic results/targets before serialization; read-only page selection uses one actual pending host dispatch. This is not shared resource admission. Manual checks of static routes in a mixed policy use routine capacity. Due required routes with missing or stale results keep their recovery reserve. A delayed start must match both the chosen route and the budget class.",
       "remainingScope": "The common socket/byte/CPU/queue governor across ordinary health, activation, diagnostics, telemetry and SDK work is not implemented. Actual energy and physical managed-chain acceptance remain open. The SDK complete connection-snapshot allocation is outside this report wrapper; Actions/main/physical report acceptance remain separate."
     },
     {
@@ -3327,9 +3329,12 @@
         "app/src/main/kotlin/io/syn443/android/vpn/ResourceDiagnostics.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdaptiveRecoveryAdmissionTest.kt#sixteenGroupsSustainTwoHoursOfPacedMaintenanceWithRecoveryCapacity",
         "app/src/androidTest/kotlin/io/syn443/android/JournalWriterTest.kt#blockedWriterBoundsQueueAndRetainsActualOwnershipUntilExit",
-        "app/src/androidTest/kotlin/io/syn443/android/ResourceDiagnosticsTest.kt#resourceRequestsAreBoundedRedactedAndDoNotChangeIntent"
+        "app/src/androidTest/kotlin/io/syn443/android/ResourceDiagnosticsTest.kt#resourceRequestsAreBoundedRedactedAndDoNotChangeIntent",
+        "tools/collect_endurance_receipt.py",
+        "tools/test_collect_endurance_receipt.py#test_trial_pins_usb_before_and_after_and_is_not_an_acceptance_receipt",
+        "docs/endurance-receipt.md"
       ],
-      "implementationScope": "An offline checker validates a pinned series of scheduled process samples. It cannot establish physical acceptance. A simulated two-hour maintenance run for sixteen groups checks minute and hourly limits and recovery capacity. Separate tests bound a stalled journal queue and check on-demand resource reports. A continuous 24-hour workload, eight hours of idle or Doze, memory trends and physical restart counts remain unmeasured."
+      "implementationScope": "An offline checker validates a pinned series of scheduled process samples. It cannot establish physical acceptance. A simulated two-hour maintenance run for sixteen groups checks minute and hourly limits and recovery capacity. Separate tests bound a stalled journal queue and check on-demand resource reports. A continuous 24-hour workload, eight hours of idle or Doze, memory trends and physical restart counts remain unmeasured. The USB collector can sample an already active debug VPN. Its three-sample trial is separate from a mixed-use receipt. Hosted mocks exercise transport, APK, process, session and time guards."
     },
     {
       "id": "AC14",
@@ -4004,9 +4009,12 @@
         "app/src/androidTest/kotlin/io/syn443/android/DiagnosticBundleUiTest.kt#routeCancellationRemainsResponsiveWhilePollingAndRejectsLateReadyReply",
         "native/engine-netbird/diagnostic_cache_test.go#TestDiagnosticCancellationBeforeRosterReturnsCannotStartLateProbes",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt#peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests"
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt#peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests",
+        "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteSearchStatusTest.kt#mixedChecksRequireIndependentCurrentReceiptsAndDropOldModeWork",
+        "docs/durable-adaptive-budget.md"
       ],
-      "implementationScope": "The control HTTP queue admits a policy DNS request after cancellation of a queued overlay fetch with both DNS workers retiring. Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Peer cancellation reports the request state separately from the final job state. The UI stops waiting for acknowledgement at two seconds. Concurrent diagnostics, peer checks, search, telemetry and handover under one budget still require an end-to-end test, including the cancellation deadline under real contention."
+      "implementationScope": "The control HTTP queue admits a policy DNS request after cancellation of a queued overlay fetch with both DNS workers retiring. Manual cancellation invalidates a delayed route admission without refunding budget. Separate tests protect adaptive recovery capacity, reject a late diagnostic bundle and prevent late peer probes after cancellation. Peer cancellation reports the request state separately from the final job state. The UI stops waiting for acknowledgement at two seconds. Concurrent diagnostics, peer checks, search, telemetry and handover under one budget still require an end-to-end test, including the cancellation deadline under real contention. Manual checks of static routes in a mixed policy use routine capacity. Due required routes with missing or stale results keep their recovery reserve. A delayed start must match both the chosen route and the budget class."
     },
     {
       "id": "AC77",
