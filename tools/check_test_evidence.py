@@ -1679,6 +1679,7 @@ if mode == "emulator":
         "cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete",
         "immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy",
         "disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope",
+        "committedDraftConsumesComposerButDoesNotSendAfterLifecycleCancellation",
     }
     chat_operation_class = "io.syn443.android.ChatOperationOwnerTest"
     assert {(chat_operation_class, method) for method in chat_operation_required} <= set(identities), "Missing owned chat operation completion outcomes"

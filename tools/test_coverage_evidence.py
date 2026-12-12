@@ -334,6 +334,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             'cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete',
             'immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy',
             'disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope',
+            'committedDraftConsumesComposerButDoesNotSendAfterLifecycleCancellation',
         }
         expected = {(owner, method) for method in names}
         scope = {'identities': list(expected), 'root': root, 're': re}

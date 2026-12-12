@@ -53,13 +53,19 @@ class ReleaseAdmissionTest {
     }
     @Test fun signedReleaseCannotSilentlySubstituteANewerTunnelApi() {
         val compatibility = body.getValue("compatibility").jsonObject
-        val next = JsonObject(compatibility + ("engineCapabilities" to buildJsonArray { add("tun.v2") }))
+        val original = IdentityOperation.requiredCapabilities
+        assertTrue("tun.lease.v1" in original)
+        val updated = original.map { if (it == "tun.lease.v1") "tun.lease.v2" else it }.sorted()
+        val next = JsonObject(compatibility + ("engineCapabilities" to buildJsonArray {
+            updated.forEach { add(it) }
+        }))
         val wire = signed(JsonObject(body + ("compatibility" to next)))
-        assertThrows(Exception::class.java) { verify(wire) }
-        val compatible = platform.copy(requiredEngineCapabilities = listOf("tun.v2"))
+        val current = platform.copy(requiredEngineCapabilities = original.sorted())
+        assertThrows(Exception::class.java) { verify(wire, device = current) }
+        val compatible = platform.copy(requiredEngineCapabilities = updated)
         assertEquals(20L, verify(wire, device = compatible).apk.versionCode)
         assertThrows(Exception::class.java) { verify(wire, device = platform.copy(
-            requiredEngineCapabilities = listOf("tun.v1", "tun.v2"))) }
+            requiredEngineCapabilities = (updated + "tun.lease.v1").sorted())) }
     }
 
     @Test fun migrationAbiAndActivePolicyMustAllBeCompatible() {

@@ -92,6 +92,17 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
     else->ChatRefreshGate.Result.TRANSIENT_FAILURE
 }
 
+/** A successful queue write consumes the composer even if lifecycle cancellation
+ * arrived during SQLite I/O. The network request still belongs to the caller. */
+internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> Unit) {
+    currentCoroutineContext().ensureActive()
+    withContext(NonCancellable) {
+        withContext(Dispatchers.IO) { save() }
+        consume()
+    }
+    currentCoroutineContext().ensureActive()
+}
+
 @Composable private fun SupportChat(incidentRequested: Boolean, closeIncident: () -> Unit) {
     val context=LocalContext.current;val scope=rememberCoroutineScope();val mutex=chatQueue
     val lifecycle=(context as LifecycleOwner).lifecycle
@@ -446,9 +457,14 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
                         if (!ownerStillCurrent(key)) return@run
                         savingDraft = true
                         try {
-                            withContext(NonCancellable + Dispatchers.IO) { requireNotNull(store).saveDraft(id,draft) }
-                            text = TextFieldValue(); files = emptyList()
-                            pending = currentDrafts(withContext(Dispatchers.IO) { requireNotNull(store).drafts() })
+                            val db = requireNotNull(store)
+                            persistChatDraft({ db.saveDraft(id, draft) }) {
+                                if (generation == owner && conversation == selected && db === store) {
+                                    text = TextFieldValue()
+                                    files = emptyList()
+                                    pending = currentDrafts(withContext(Dispatchers.IO) { db.drafts() })
+                                }
+                            }
                         } finally { savingDraft = false }
                         sendPending(key)
                     }
