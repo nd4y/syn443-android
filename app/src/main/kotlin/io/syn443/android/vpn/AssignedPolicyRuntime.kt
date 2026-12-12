@@ -18,6 +18,14 @@ internal fun assignmentRefreshDue(sinceLastMs:Long,untilSignedDeadlineMs:Long?,f
     return sinceLastMs>=240_000 || sinceLastMs>=30_000 && (untilSignedDeadlineMs==null || untilSignedDeadlineMs<=0)
 }
 
+/** The visible, stopped screen already polls a usable policy. Keep that same
+ * schedule if a cached-session refresh lost its response on another network. */
+internal fun pollUsablePolicy(phase: String, reason: String, assignment: JSONObject?): Boolean {
+    if (assignment == null || assignment.opt("runtimeAuthorized") != true) return false
+    return phase == "POLICY_CACHED" || (phase == "REFRESHING" && reason == "TRANSPORT" &&
+        assignment.opt("phase") == "committed" && assignment.opt("candidateValidated") == false)
+}
+
 /** An already accepted policy can lose its permit while the VPN is off. */
 internal fun needsForegroundRenewal(phase:String,reason:String,assignment:JSONObject?):Boolean =
     (phase=="POLICY_CACHED" || phase=="REFRESHING") && policyRenewalRetryable(reason) &&
