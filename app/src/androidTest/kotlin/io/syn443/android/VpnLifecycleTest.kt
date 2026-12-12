@@ -419,8 +419,10 @@ class VpnLifecycleTest {
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
         val challenge = AtomicReference<String>()
         val dnsReceipts = ConcurrentHashMap.newKeySet<String>()
+        val listening = java.util.concurrent.CountDownLatch(1)
         val worker = workers.submit {
             try {
+                listening.countDown()
                 while (!resolver.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     resolver.receive(packet)
@@ -436,6 +438,8 @@ class VpnLifecycleTest {
             }
         }
         try {
+            assertTrue(listening.await(2, TimeUnit.SECONDS))
+            call("operator-read-access", "grant")
             importProxyPolicy(blockIpv6 = false, dnsPort = resolver.localPort)
             connect()
             awaitOwnedDefaultRoutes()
@@ -443,7 +447,7 @@ class VpnLifecycleTest {
             val tunnel = checkNotNull(connectivity.activeNetwork)
             val generation = status().getLong("generation")
             val original = checkNotNull(pid())
-            fun assertWindow(expectedPid: Int?) {
+            fun assertWindow(expectedPid: Int?): Long {
                 val current = status()
                 assertEquals(generation, current.getLong("generation"))
                 assertTrue(current.getBoolean("desiredOn"))
@@ -458,29 +462,53 @@ class VpnLifecycleTest {
                 if (expectedPid == null) {
                     assertTrue(current.getBoolean("testMissingNativeUnderlayObserved"))
                     assertEquals("NoNetwork", current.getString("phase"))
-                } else assertEquals("Online", current.getString("phase"))
+                } else {
+                    assertEquals("Online", current.getString("phase"))
+                    assertTrue(current.getJSONObject("internetChecks").getBoolean("current"))
+                }
+                return current.getLong("networkEpoch")
             }
             fun sample(phase: String, expectedPid: Int?) {
                 val expected = expectedPid != null
                 val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
                 val command = "content call --uri content://io.syn443.android.test.traffic --method"
+                var readyEpoch = -1L
                 if (expected) {
-                    // The owner and the test UID can observe different default networks during
-                    // VPN startup. Wait for both, without issuing any DNS or application traffic.
+                    // The first Online can precede an asynchronous native interface reset.
+                    // Require two ordinary health batches in one epoch. No extra DNS traffic.
+                    var firstHealth = -1L
                     await {
                         val current = status()
-                        current.getLong("generation") == generation && current.getBoolean("desiredOn") &&
-                            current.getString("phase") == "Online" && current.opt("engineActive") == true &&
-                            current.getJSONObject("internetChecks").opt("current") == true &&
-                            pid() == expectedPid && connectivity.activeNetwork == tunnel &&
-                            wifiPresent(requireValidated = true) &&
-                            "result=${token}_ready" in shell("$command ready --arg $token").toString(Charsets.UTF_8)
+                        val health = current.getJSONObject("internetChecks")
+                        val epoch = current.getLong("networkEpoch")
+                        if (current.getLong("generation") != generation || !current.getBoolean("desiredOn") ||
+                            current.getString("phase") != "Online" || current.opt("engineActive") != true ||
+                            health.opt("current") != true || pid() != expectedPid || connectivity.activeNetwork != tunnel ||
+                            !wifiPresent(requireValidated = true)) {
+                            readyEpoch = -1L
+                            return@await false
+                        }
+                        val sampled = health.getJSONObject("lastBatch").getLong("sampledElapsedMs")
+                        if (readyEpoch != epoch) {
+                            readyEpoch = epoch
+                            firstHealth = sampled
+                            return@await false
+                        }
+                        if (sampled <= firstHealth) return@await false
+                        val timing = networkApplyTiming()
+                        if (timing.optString("availability") == "current") {
+                            val applied = timing.optLong("appliedElapsedMs", -1)
+                            if (timing.optLong("generation", -1) != generation ||
+                                timing.optLong("networkEpoch", -1) != epoch || applied !in 0L..sampled) return@await false
+                        }
+                        "result=${token}_ready" in shell("$command ready --arg $token").toString(Charsets.UTF_8)
                     }
                 }
                 var step = "window_before"
                 var result = "none"
                 try {
-                    assertWindow(expectedPid)
+                    val epoch = assertWindow(expectedPid)
+                    if (expected) assertEquals(readyEpoch, epoch)
                     step = "provider"
                     challenge.set(token)
                     val reply = shell("$command sample --arg $token").toString(Charsets.UTF_8)
@@ -488,9 +516,10 @@ class VpnLifecycleTest {
                     val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
                     result = invalid.find(reply)?.groupValues?.get(1)
                         ?: outcomes.find(reply)?.groupValues?.get(1) ?: "unknown"
-                    assertEquals(if (expected) "ok_ok_ok" else "timeout_timeout_timeout", result)
                     step = "window_after"
-                    assertWindow(expectedPid)
+                    assertEquals(epoch, assertWindow(expectedPid))
+                    step = "provider"
+                    assertEquals(if (expected) "ok_ok_ok" else "timeout_timeout_timeout", result)
                     step = "receipts"
                     assertEquals(expected, "$token-1" in dnsReceipts)
                     assertEquals(expected, "$token-28" in dnsReceipts)
@@ -522,7 +551,8 @@ class VpnLifecycleTest {
             sample("restored", checkNotNull(pid()))
         } finally {
             resolver.close()
-            worker.get(2, TimeUnit.SECONDS)
+            try { worker.get(2, TimeUnit.SECONDS) }
+            finally { call("operator-read-access", "revoke") }
         }
     }
 
