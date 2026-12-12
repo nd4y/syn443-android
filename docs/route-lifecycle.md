@@ -428,3 +428,25 @@ exports and ordinary policy checks. The probe does not intercept or replay
 application traffic. Independently measure traffic through the tunnel and
 record both the first successful HTTPS response and the time to confirm its
 active policy, including any renewal.
+
+## Refresh attempts when control connectivity is intermittent
+
+A valid local policy and a renewable login have separate deadlines. The
+registered device prepares a new refresh operation in memory. A DNS failure,
+a refused TCP connection or a failed TLS handshake cannot submit an HTTP
+refresh. None of these starts the replay clock for a new operation.
+
+After TLS verification, before writing headers, the controller rechecks the
+owner and durably records the exact operation and original monotonic start.
+After this write it rechecks the route, deadline, proof, owner and cancellation.
+If a request could have been sent, the attempt stays recorded even on failure.
+A nonce challenge reuses the operation and signs a fresh proof. No retry,
+process restart or late reply can extend the 180-second window. Existing
+recorded operations keep their original deadlines after an upgrade.
+An expired operation requires a new login. It never extends a policy lease.
+
+The identity suite covers pre-write failures, an admission race, cancellation
+and nonce negotiation. The Android test compares a failure before submission
+with a lost reply after the server rotates credentials. After 181 seconds,
+only the former can start a new refresh. Physical acceptance must distinguish
+a control connection failure from a failure of an application stream.

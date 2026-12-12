@@ -433,6 +433,13 @@ if mode=="identity":
         'enrollmentRefreshDispatchDeadlineStopsBeforeAuthorizationHeadersReachTlsPeer'))
     enrollment_refresh_required.add(('io.syn443.identity.BoundedHttpTest',
         'dispatchScopeRechecksCancellationAfterTheAdmissionCallback'))
+    enrollment_refresh_required.update({
+        ('io.syn443.identity.AuthProtocolTest', 'refreshAtWriteRequiresAdmissionAndCommitsOnceAcrossNonce'),
+        ('io.syn443.identity.AuthProtocolTest', 'refreshAtWriteRechecksProofAndCancellationAfterCommit'),
+        ('io.syn443.identity.BoundedHttpTest', 'refreshWriteCannotStartDuringDnsTcpOrFailedTls'),
+        ('io.syn443.identity.BoundedHttpTest', 'refreshWriteCommitsBetweenTlsAndHeadersAndFencesTheBody'),
+        ('io.syn443.identity.LoginRecoveryTest', 'firstRefreshWritePreservesThePreparedOperationAndNeverRestartsReplay'),
+    })
     assert enrollment_refresh_required <= set(identities), 'Required enrollment refresh proof cases missing'
     renewal_required={('io.syn443.identity.AssignmentsTest',name) for name in {
         'identicalExecutionRenewsDurablyWithoutCandidateActivationOrLossOfFailureHistory',

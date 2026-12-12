@@ -32,9 +32,10 @@ class IdentityScope {
     private val cancelled=AtomicBoolean()
     private val current=AtomicReference<BoundedHttp.Scope?>()
     fun cancel() {cancelled.set(true);current.get()?.cancel()}
-    internal fun <T> request(checkDispatch: (() -> Unit)? = null, block:(BoundedHttp.Scope)->T):T {
+    internal fun <T> request(checkDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null,
+        block:(BoundedHttp.Scope)->T):T {
         fun active() {if(cancelled.get())throw DeliveryException(DeliveryFailure.CANCELLED)}
-        active();val child=BoundedHttp.Scope(checkDispatch);check(current.compareAndSet(null,child))
+        active();val child=BoundedHttp.Scope(checkDispatch, onFirstWrite);check(current.compareAndSet(null,child))
         try {active();return block(child).also {active()}}
         finally {child.cancel();current.compareAndSet(child,null)}
     }
@@ -217,10 +218,14 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     val thumbprint:String get()=Identity.thumbprint(key.publicKey)
     internal val authority:String=Identity.bootstrapAuthority(this.bootstrap)
     private fun request(scope:IdentityScope,method:String,url:String,headers:Map<String,String>,body:ByteArray?,maxBody:Int,
-        checkDispatch: (() -> Unit)? = null):Reply = scope.request(checkDispatch) { child ->
-        child.checkDispatch()
-        exchange.request(method,url,headers,body,child,maxBody)
-    }
+        checkDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null):Reply =
+        scope.request(checkDispatch, onFirstWrite) { child ->
+            child.checkDispatch()
+            exchange.request(method,url,headers,body,child,maxBody).also {
+                // An alternate exchange must cross the same boundary before even a nonce reply.
+                if (onFirstWrite != null && !child.writeAdmitted) throw DeliveryException(DeliveryFailure.PROTOCOL)
+            }
+        }
     private val oidcBase=bootstrap.issuer+"/protocol/openid-connect"
     private fun json(reply:Reply):JsonObject {
         require(reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
@@ -302,18 +307,19 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         maxReply:Int=if(body==null)524_288 else 65_536, acceptMeasurementScope:Boolean=false,
         acceptDiagnosticWindow:Boolean=false, enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
         cellularPolicyDispatch:(()->Unit)?=null, acceptCellularPolicyRefusal:Boolean=false,
-        recoveryDispatch:(()->Unit)?=null):Delivered =
+        recoveryDispatch:(()->Unit)?=null, onFirstWrite:(()->Unit)?=null):Delivered =
         apiBytes(path,body?.toByteArray(Charsets.UTF_8),token,nonce,floor,scope,maxReply,acceptMeasurementScope,
             acceptDiagnosticWindow,enrollmentRefreshUntilMs,beforeDispatch,cellularPolicyDispatch=cellularPolicyDispatch,
-            acceptCellularPolicyRefusal=acceptCellularPolicyRefusal,recoveryDispatch=recoveryDispatch)
+            acceptCellularPolicyRefusal=acceptCellularPolicyRefusal,recoveryDispatch=recoveryDispatch,onFirstWrite=onFirstWrite)
     private fun apiBytes(path:String,body:ByteArray?,token:String,nonce:String,floor:TrustedTime,scope:IdentityScope,
         maxReply:Int, acceptMeasurementScope:Boolean=false, acceptDiagnosticWindow:Boolean=false,
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
         foregroundSupportDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null,
         acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null,
-        deferCapabilityRead: Boolean = false):Delivered {
+        deferCapabilityRead: Boolean = false, onFirstWrite: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
+        if (onFirstWrite != null) check(enrollmentRefreshUntilMs != null && body != null)
         check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
             (foregroundSupportDispatch != null))
         if (acceptCellularPolicyRefusal) check(path == "/v1/device/policy" && body == null &&
@@ -371,7 +377,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 check(path=="/v1/device/policy" && body==null)
                 headers["X-SYN443-Accept-Cellular-Detection"]="1"
             }
-            val reply=request(scope,method,url,headers,body,maxReply,dispatch)
+            // A nonce challenge has already crossed the original operation's durable write boundary.
+            val reply=request(scope,method,url,headers,body,maxReply,dispatch,if (attempt == 0) onFirstWrite else null)
             val authorizationCode=if(reply.status!=401)null else if(attempt==0)json(reply)["code"]?.text()
                 else if(enrollmentRefreshUntilMs!=null)runCatching { json(reply)["code"]?.text() }.getOrNull() else null
             if(reply.status==401 && attempt==0 && authorizationCode=="use_dpop_nonce") {
@@ -494,10 +501,20 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         api(op.path,op.body,user.accessToken,"",user.time,scope).time
     }
     /** The dispatch callback shares the verified clock sample and must use only in-memory owner checks. */
-    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope,beforeDispatch:(Int,Long)->Unit={_,_->}):SessionReply=checked {
+    fun refresh(op:IdentityOperation,previous:SessionReply,scope:IdentityScope,beforeDispatch:(Int,Long)->Unit={_,_->}):SessionReply =
+        refreshSession(op, previous, scope, null, beforeDispatch)
+
+    /** The first-write hook must durably commit this exact operation before returning.
+     * Dispatch checks run independently before transport and at every HTTP write. */
+    fun refreshAtWrite(op:IdentityOperation, previous:SessionReply, scope:IdentityScope,
+        onFirstWrite:()->Unit, beforeDispatch:(Int,Long)->Unit):SessionReply =
+        refreshSession(op, previous, scope, onFirstWrite, beforeDispatch)
+
+    private fun refreshSession(op:IdentityOperation, previous:SessionReply, scope:IdentityScope,
+        onFirstWrite:(()->Unit)?, beforeDispatch:(Int,Long)->Unit):SessionReply=checked {
         require(op.path=="/v1/device/session/refresh");bound(previous)
         val result=api(op.path,op.body,previous.session.refreshToken,previous.session.nonce,previous.time,scope,
-            enrollmentRefreshUntilMs=previous.session.refreshUntilMs,beforeDispatch=beforeDispatch)
+            enrollmentRefreshUntilMs=previous.session.refreshUntilMs,beforeDispatch=beforeDispatch,onFirstWrite=onFirstWrite)
         val next=session(result)
         require(next.deviceId==previous.session.deviceId && next.generation==Math.addExact(previous.session.generation,1) &&
             next.accessToken!=previous.session.accessToken && next.refreshToken!=previous.session.refreshToken && next.nonce!=previous.session.nonce &&

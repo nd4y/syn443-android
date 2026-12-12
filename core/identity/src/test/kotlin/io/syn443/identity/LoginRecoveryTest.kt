@@ -258,6 +258,27 @@ class LoginRecoveryTest {
         val reply=f.reply(1).let {it.copy(session=it.session.copy(deviceId=provisioning.deviceId))}
         assertEquals(LoginPhase.PROVISIONING,LoginRecovery.refreshed(rotating,f.generation,rotating.operation!!.body,reply,h()).phase)
     }
+    @Test fun firstRefreshWritePreservesThePreparedOperationAndNeverRestartsReplay() {
+        val f = Flow()
+        for (initial in listOf(f.registered(), f.cached())) {
+            val op = IdentityOperation.refresh()
+            val pending = LoginRecovery.beginRefreshWrite(initial, f.generation, 2, 1_000, op)
+            assertEquals(initial.phase, pending.refreshReturnPhase)
+            assertEquals(initial.revision + 1, pending.revision)
+            assertEquals(initial.policyHash, pending.policyHash)
+            assertEquals(initial.protectedHash, pending.protectedHash)
+            assertEquals(op, pending.operation)
+            val restored = LoginRecovery.decode(LoginRecovery.encode(pending))
+            assertEquals(pending, LoginRecovery.beginRefreshWrite(restored, f.generation, 3, 999_000, op))
+            assertFalse(LoginRecovery.refreshReplayExpired(restored, 2, 180_999))
+            assertTrue(LoginRecovery.refreshReplayExpired(restored, 2, 181_000))
+            invalid { LoginRecovery.beginRefreshWrite(restored, f.generation, 2, 2_000, IdentityOperation.refresh()) }
+            invalid { LoginRecovery.beginRefreshWrite(initial, f.generation, 2, 2_000, IdentityOperation.revoke()) }
+            invalid { LoginRecovery.beginRefreshWrite(initial, f.generation + 1, 2, 2_000, op) }
+            invalid { LoginRecovery.beginRefreshWrite(initial, f.generation, 2, -1, op) }
+        }
+    }
+
     @Test fun uncertainRefreshNeverResetsItsIdempotencyClockOrImplicitlyRegistersAgain() {
         val f=Flow();val state=LoginRecovery.beginRefresh(f.cached(),f.generation,2,1000)
         assertEquals(LoginResume.RETRY_REFRESH,f.resume(state,elapsed=180_999))

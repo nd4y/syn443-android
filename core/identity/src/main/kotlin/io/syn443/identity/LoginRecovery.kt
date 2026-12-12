@@ -238,6 +238,17 @@ object LoginRecovery {
         require(s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.POLICY_CACHED))
         return revised(operation(s,IdentityOperation.refresh(),boot,elapsed,LoginPhase.REFRESHING).copy(refreshReturnPhase=s.phase))
     }
+    /** Persist exactly the request already used to construct the proof. A retry cannot restart its clock. */
+    fun beginRefreshWrite(s:LoginIntent,generation:Long,boot:Int,elapsed:Long,op:IdentityOperation):LoginIntent {
+        current(s,generation)
+        require(op.path=="/v1/device/session/refresh")
+        if(s.phase==LoginPhase.REFRESHING) {
+            require(s.operation==op)
+            return s
+        }
+        require(s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.POLICY_CACHED))
+        return revised(operation(s,op,boot,elapsed,LoginPhase.REFRESHING).copy(refreshReturnPhase=s.phase))
+    }
     fun refreshed(s:LoginIntent,generation:Long,body:String,reply:SessionReply,protectedHash:String):LoginIntent {
         current(s,generation);require(s.phase==LoginPhase.REFRESHING && s.operation?.body==body && reply.authority==s.authority &&
             reply.keyThumbprint==s.thumbprint && reply.session.deviceId==s.deviceId && reply.session.generation==next(s.sessionGeneration))
