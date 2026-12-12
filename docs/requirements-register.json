@@ -2890,8 +2890,25 @@
     {
       "id": "NFR-03",
       "text": "Подготовка сетевого кандидата по возможности идёт до переключения. Перезапуск движка допускается с ограниченным окном; обещание полностью атомарной смены всех TCP-сессий отсутствует. Завершение ядра имеет deadline, собирает стек и не ждёт бесконечно чужой gRPC reader.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "native/bridge/private_adaptive_hub.go",
+        "native/bridge/private_path_selection.go",
+        "native/bridge/private_path_selection_test.go",
+        "native/bridge/route_checks.go",
+        "native/bridge/route_selection_wire_test.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/EngineHostService.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
+        "native/bridge/engine.go",
+        "native/patches/sing-box.patch",
+        "native/build_engine.sh",
+        "tools/check_native_protocol_evidence.py",
+        "tools/test_native_protocol_evidence.py",
+        "docs/xhttp-wire-matrix.md#nested-grpc-close"
+      ],
+      "implementationScope": "Adaptive paths and fixed selector replacements require fresh candidate checks before switching. Android escalates engine retirement after three seconds of uptime and fences replacement until release. The patched XHTTP race suite requires successful gRPC close after an outer HTTP/2 failure.",
+      "remainingScope": "Capture a privacy-safe stack during a stalled native close. Measure the complete restart window and verify physical handovers separately. Android can replace the underlying network before probing the new path."
     },
     {
       "id": "NFR-04",

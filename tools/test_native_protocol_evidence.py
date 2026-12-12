@@ -3,7 +3,8 @@ from pathlib import Path
 import unittest
 from check_native_protocol_evidence import (BRIDGE, FAILURES, FIXTURE_ROOT, NEGATIVE_ROOT, POSITIVE_ROOT, ROOTS,
                                             POSITIVE_TRANSPORTS, XHTTP_TRANSPORTS,
-                                            required_cases, source_bindings, verify)
+                                            NESTED_GRPC, XHTTP, required_cases, source_bindings, verify,
+                                            verify_nested_grpc)
 
 
 class NativeProtocolEvidenceTest(unittest.TestCase):
@@ -28,6 +29,59 @@ class NativeProtocolEvidenceTest(unittest.TestCase):
             row['Test'] = test
         row.update(fields)
         return json.dumps(row)
+
+    def test_patched_xhttp_needs_the_serial_grpc_close_case_and_package_completion(self):
+        start = self.event('start', Package=XHTTP)
+        run = self.event('run', NESTED_GRPC, Package=XHTTP)
+        passed = self.event('pass', NESTED_GRPC, Package=XHTTP)
+        done = self.event('pass', Package=XHTTP)
+        rows = [start, run, passed, done]
+        verify_nested_grpc(rows)
+        verify_nested_grpc([json.dumps(dict(Action='build-output', ImportPath=XHTTP)), start,
+                            self.event('run', 'TestOther', Package=XHTTP), self.event('pass', 'TestOther', Package=XHTTP),
+                            run, self.event('output', NESTED_GRPC, Output='synthetic', Package=XHTTP),
+                            self.event('start'), passed, self.event('output', Package=XHTTP), done, self.event('pass')])
+        for index in range(len(rows)):
+            for changed in (rows[:index] + rows[index+1:], rows[:index] + [rows[index]] + rows[index:]):
+                with self.assertRaises(AssertionError):
+                    verify_nested_grpc(changed)
+        for changed in ([start, passed, run, done], [start, run, done, passed], [start, done],
+                        [start, run, self.event('pause', NESTED_GRPC, Package=XHTTP),
+                         self.event('cont', NESTED_GRPC, Package=XHTTP), passed, done],
+                        rows + [self.event('output', Package=XHTTP)]):
+            with self.assertRaises(AssertionError):
+                verify_nested_grpc(changed)
+
+    def test_patched_xhttp_rejects_wrong_package_failed_skipped_and_forged_results(self):
+        start = self.event('start', Package=XHTTP)
+        run = self.event('run', NESTED_GRPC, Package=XHTTP)
+        passed = self.event('pass', NESTED_GRPC, Package=XHTTP)
+        done = self.event('pass', Package=XHTTP)
+        for wrong in (self.event('pass', NESTED_GRPC), self.event('pass', NESTED_GRPC, Package=XHTTP, ImportPath=BRIDGE),
+                      self.event('pass', NESTED_GRPC + '/other', Package=XHTTP),
+                      self.event('pass', NESTED_GRPC, Package=XHTTP, Error='synthetic'),
+                      passed.replace('"pass"', '"skip", "Action": "pass"'),
+                      self.event('output', NESTED_GRPC, Package=XHTTP, Output='PASS'),
+                      self.event('skip', NESTED_GRPC, Package=XHTTP), self.event('fail', NESTED_GRPC, Package=XHTTP)):
+            with self.assertRaises(AssertionError):
+                verify_nested_grpc([start, run, wrong, done])
+        for wrong in (self.event('fail', Package=XHTTP), self.event('skip', Package=XHTTP),
+                      json.dumps(dict(Action='pass', ImportPath=XHTTP))):
+            with self.assertRaises(AssertionError):
+                verify_nested_grpc([start, run, passed, wrong])
+
+    def test_patched_race_stream_enforces_the_existing_grpc_close_regression(self):
+        root = Path(__file__).resolve().parent.parent
+        patch = (root / 'native/patches/sing-box.patch').read_text(encoding='utf-8')
+        self.assertEqual(1, patch.count('+func TestNestedGRPCOuterFailureDoesNotBlockClose(t *testing.T) {'))
+        self.assertEqual('TestNestedGRPCOuterFailureDoesNotBlockClose', NESTED_GRPC)
+        self.assertEqual('github.com/sagernet/sing-box/transport/v2rayxhttp', XHTTP)
+        build = (root / 'native/build_engine.sh').read_text(encoding='utf-8')
+        stream = '"$work/native-patched-race-tests.jsonl"'
+        gate = 'python3 "$root/tools/check_native_protocol_evidence.py" ' + stream + ' --nested-grpc'
+        self.assertEqual(1, build.count(gate))
+        self.assertIn('| tee ' + stream + '\n    ' + gate, build)
+        self.assertIn(XHTTP, build.split('| tee ' + stream)[0].rsplit('go test -json -race -count=1', 1)[1])
 
     def rows(self):
         rows = [self.event('start')]

@@ -87,6 +87,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
       github.com/sagernet/sing-box/transport/v2rayxhttp \
       github.com/sagernet/sing-box/common/xray/buf \
       github.com/sagernet/sing-box/common/dialer | tee "$work/native-patched-race-tests.jsonl"
+    python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-patched-race-tests.jsonl" --nested-grpc
     for test in TestRootTCPRefusalRequiresActualAssignedPhysicalConnect TestRootTCPRefusalIsSuppressedAfterSuccessfulRootFallback; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/common/dialer" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done

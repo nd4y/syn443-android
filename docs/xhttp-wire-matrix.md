@@ -22,11 +22,9 @@ it adds no outcome and is rejected after start/completion or when test-bound.
 Wrong packages, unknown intermediate groups, missing/duplicate/late outcomes,
 invalid JSON and source drift fail closed.
 
-The gate uses the same JSON files immediately after the existing53-path-root
-gate. It adds no build/test command, job, timeout, tag, dependency or pin. The
-documents job's existing `test_*.py` discovery includes eight validator cases;
-there is no duplicate focused unit invocation. Existing native diagnostics,
-coverage, secret/privacy scanning and artifact guards remain unchanged.
+The bridge gate uses the same JSON files immediately after the path candidate
+checks. The documents job discovers eight bridge validator cases and three
+cases for the [nested gRPC close check](#nested-grpc-close) in `test_*.py`.
 
 The wire fixtures use owned loopback endpoints and synthetic test identities.
 Positive cases require actual payload delivery; the h2 case also uses the
@@ -45,3 +43,24 @@ test helper's hard bound independently of XHTTP's no-op connection deadlines.
 Its signature alone proves no behavior: the actual Go case must pass in both
 existing streams. This fixture-only correction does not change the production
 route probe implementation or its existing close-on-cancellation behavior.
+
+## Nested gRPC close
+
+The pinned sing-box patch wraps an outer HTTP/2 stream error in `net.OpError`.
+This tells the nested gRPC reader that its underlying XHTTP connection failed.
+The fixture waits for the outer failure and gives `grpc.ClientConn.Close` one
+second to return successfully.
+
+The native race job already exercises the patched XHTTP package. Its
+`native-patched-race-tests.jsonl` stream must show the package start, a single
+ordered run and pass of `TestNestedGRPCOuterFailureDoesNotBlockClose` in
+`github.com/sagernet/sing-box/transport/v2rayxhttp` and the package pass.
+The `--nested-grpc` check rejects missing, foreign, skipped, failed or repeated
+outcomes. Test output alone supplies no result.
+
+This fixture covers a specific reader failure. Android separately asks the
+engine to stop and polls ownership every 250 ms. After three seconds of
+uptime in retirement the controller attempts to terminate its verified owner.
+A replacement still waits for evidence of release. The deadline governs
+escalation. It does not bound the entire restart. Capturing a safe stack
+during a slow native close remains open.
