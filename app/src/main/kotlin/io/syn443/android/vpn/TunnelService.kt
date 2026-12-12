@@ -536,6 +536,7 @@ class TunnelService : VpnService() {
     private var hostToken: HostFence.Token? = null
     private var connection: ServiceConnection? = null
     private var retirementAt = 0L
+    private var stopWindow: SlowEngineStop.Window? = null
     private var retirementUnbound = false
     private var latestStartId = 0
     private var startNetworkEpoch = -1L
@@ -1294,6 +1295,12 @@ class TunnelService : VpnService() {
             }
         }
         override fun event(session: String, kind: Int) { handler.post {
+            if (SlowEngineStop.isSignal(kind)) {
+                // A user Stop already changed intent. This observation belongs
+                // only to the retiring session and can never change VPN state.
+                stopWindow?.accept(retiring && session == token, kind, SystemClock.uptimeMillis())
+                return@post
+            }
             if (session != token || !Recovery.current(store.checkpoint(), boundGeneration)) return@post
             if (kind == EngineHostService.READY) {
                 val dispatch = dispatchReceipt ?: return@post
@@ -1439,6 +1446,7 @@ class TunnelService : VpnService() {
         token?.let { runCatching { host?.leaseDeadline(it, 1L) } }
         ready = false; retiring = true; retryHeavy = heavy || retryHeavy || store.checkpoint().attempt > 0
         retirementAt = SystemClock.uptimeMillis()
+        stopWindow = if (token != null && hostPid > 0) SlowEngineStop.Window(retirementAt) else null
         fence.requestStop(retirementAt)
         token?.let { runCatching { host?.stop(it) } }
         completeRetirement()
@@ -1472,6 +1480,10 @@ class TunnelService : VpnService() {
         }
         dispatchReceipt = null
         hostToken?.let { fence.confirmedExit(it, true, SystemClock.uptimeMillis()) }
+        runCatching {
+            stopWindow?.release(SystemClock.uptimeMillis(), SystemClock.elapsedRealtime())?.let(SlowEngineStop::remember)
+        }
+        stopWindow = null
         hostToken = null
         connection = null
         binding = false; host = null; token = null; hostPid = 0; pidIdentity = null; retiring = false; boundGeneration = -1

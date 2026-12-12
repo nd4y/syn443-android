@@ -72,6 +72,7 @@ python3 "$root/tools/check_native_report_evidence.py" "$work/native-tests.jsonl"
 jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Test == "TestManualAdaptiveCancellationDrainsOnlyItsRequestAndPreservesSelection" and .Action != "output") | .Action] == ["run","pass"]' "$work/native-tests.jsonl"
 jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Action == "pass") | .Test | strings | select(startswith("TestSplitDNSInternalApplicationAndNoPublicFallback/")) | split("/")[-1]] | sort == ["dns_tcp_http","nxdomain","recovery","servfail","silent"]' "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --assigned-route
+python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --retirement-stack
 if [ "${SYN443_RACE:-0}" = 1 ]; then
     go test -json -race -tags=with_gvisor,with_utls,with_quic ./... io.syn443/engine-netbird | tee "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl"
@@ -92,6 +93,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/common/dialer" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --assigned-route
+    python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --retirement-stack
 fi
 go test github.com/netbirdio/netbird/client/internal/peer -run 'Test(DirectFirstDefersRelayUntilUnreachable|SuccessfulP2PDoesNotOpenRelayUntilLost|DirectFirstWaitCancelsWithEngine)$' -count=1
 go test github.com/netbirdio/netbird/client/underlay -count=1

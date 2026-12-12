@@ -29,6 +29,11 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {'mode': mode, 'identities': observed})
 
+    def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):
+        self.assert_named_outcome_gate('SLOW_ENGINE_STOP_REQUIRED', [
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing slow engine stop outcomes')
+
     def test_retained_tun_gate_rejects_missing_or_foreign_traffic_outcome(self):
         self.assert_named_outcome_gate('RETAINED_TUN_REQUIRED', [
             ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),

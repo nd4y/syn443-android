@@ -883,7 +883,14 @@ class VpnLifecycleTest {
     }
     @Test fun notificationStopRetiresAFullyFrozenNativeHost() {
         connect()
+        val owned = checkNotNull(pid())
         shell("content call --uri content://io.syn443.control --method fault-hang")
+        await {
+            pid() == owned && runCatching {
+                java.io.File("/proc/$owned/stat").readText().substringAfterLast(") ").startsWith("T ")
+            }.getOrDefault(false)
+        }
+        val started = android.os.SystemClock.elapsedRealtime()
         val notification = context.getSystemService(android.app.NotificationManager::class.java)
             .activeNotifications.first { it.id == 443 }.notification
         checkNotNull(notification.actions.first().actionIntent).send()
@@ -891,5 +898,12 @@ class VpnLifecycleTest {
         Thread.sleep(4_000)
         assertFalse(status().getBoolean("desiredOn"))
         assertNull(pid())
+        assertFalse(status().has("slowEngineStop"))
+        val extras = android.os.Bundle().apply { putBoolean("includeSlowEngineStop", true) }
+        val reply = checkNotNull(context.contentResolver.call(uri, "status", null, extras))
+        val row = JSONObject(checkNotNull(reply.getString("json"))).getJSONObject("slowEngineStop")
+        assertEquals(0, row.getInt("stage")) // SIGSTOP freezes the entire process.
+        assertTrue(row.getLong("durationMs") in 3_000L..60_000L)
+        assertTrue(row.getLong("ageMs") in 0L..(android.os.SystemClock.elapsedRealtime() - started))
     }
 }

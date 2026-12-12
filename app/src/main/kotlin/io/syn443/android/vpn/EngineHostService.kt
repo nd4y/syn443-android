@@ -20,6 +20,24 @@ import java.nio.channels.FileLock
 class EngineHostService : Service() {
     private val workerThread = HandlerThread("native-engine")
     private lateinit var worker: Handler
+    private val stopSampleArmed = java.util.concurrent.atomic.AtomicBoolean()
+
+    // The worker itself may be blocked in Go. Neither this timer nor sampling
+    // runs on it. The controller never waits for this optional one-way event.
+    private fun armStopSample(session: String) {
+        if (!stopSampleArmed.compareAndSet(false, true)) return
+        runCatching {
+            Handler(mainLooper).postDelayed({
+                if (token == session) runCatching {
+                    Thread({
+                        val stage = runCatching { engine?.retirementStack() ?: 0 }.getOrDefault(0)
+                        if (session == token) runCatching { callback?.event(session, SlowEngineStop.signal(stage)) }
+                    }, "native-stop-sample").apply { isDaemon = true; start() }
+                }
+            }, SlowEngineStop.SAMPLE_MS)
+        }
+    }
+
     @Volatile private var engine: Runtime? = null
     @Volatile private var token: String? = null
     private val controlLock = Any()
@@ -216,6 +234,7 @@ class EngineHostService : Service() {
         }
         override fun stop(session: String) {
             if (session != token) return
+            armStopSample(session)
             invalidateAssignedOwner(session, notReady = true)
             leaseDeadline(session, 1L)
             worker.post { stopRoutePoll();adaptivePoll?.let(worker::removeCallbacks);adaptivePoll=null;runCatching { engine?.cancel(); engine?.close() }; finishHost() }

@@ -670,6 +670,17 @@ print(f"{mode}: {len(cases)} SYN443 test cases passed, zero skipped/failures/err
 
 
 # Closed managed runtime outcomes are mandatory even if the aggregate count is green.
+SLOW_ENGINE_STOP_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.SlowEngineStopTest', 'onlyOneOwnedStopFrameInsideTheCaptureWindowCanReachTheSnapshot'),
+        ('io.syn443.android.SlowEngineStopTest', 'lateOrUnavailableStopSampleCannotNameAComponentOrExposeText'),
+        ('io.syn443.android.SlowEngineStopTest', 'onlyOpenedDiagnosticsRenderTheBoundedStageAndNeverDispatchActions'),
+        ('io.syn443.android.VpnLifecycleTest', 'notificationStopRetiresAFullyFrozenNativeHost'),
+    ],
+}
+if mode in SLOW_ENGINE_STOP_REQUIRED:
+    assert set(SLOW_ENGINE_STOP_REQUIRED[mode]) <= set(identities), "Missing slow engine stop outcomes"
+
 RETAINED_TUN_REQUIRED = {
     'emulator': [
         ('io.syn443.android.VpnLifecycleTest', 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid'),

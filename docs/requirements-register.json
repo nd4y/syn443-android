@@ -2905,10 +2905,17 @@
         "native/build_engine.sh",
         "tools/check_native_protocol_evidence.py",
         "tools/test_native_protocol_evidence.py",
-        "docs/xhttp-wire-matrix.md#nested-grpc-close"
+        "docs/xhttp-wire-matrix.md#nested-grpc-close",
+        "native/bridge/retirement_stack.go",
+        "native/bridge/retirement_stack_test.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/SlowEngineStop.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/VpnControls.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/SlowEngineStopTest.kt",
+        "docs/xhttp-wire-matrix.md#slow-engine-retirement"
       ],
-      "implementationScope": "Adaptive paths and fixed selector replacements require fresh candidate checks before switching. Android escalates engine retirement after three seconds of uptime and fences replacement until release. The patched XHTTP race suite requires successful gRPC close after an outer HTTP/2 failure.",
-      "remainingScope": "Capture a privacy-safe stack during a stalled native close. Measure the complete restart window and verify physical handovers separately. Android can replace the underlying network before probing the new path."
+      "implementationScope": "Adaptive paths and fixed selector replacements require fresh candidate checks before switching. Android escalates engine retirement after three seconds of uptime and fences replacement until release. The patched XHTTP race suite requires successful gRPC close after an outer HTTP/2 failure. A single local observation measures slow owner release and classifies a bounded Go stack sample when available.",
+      "remainingScope": "Verify a slow third-party close on Android and measure the complete restart window and physical handovers separately. A frozen process cannot sample itself. Android can replace the underlying network before probing the new path."
     },
     {
       "id": "NFR-04",
