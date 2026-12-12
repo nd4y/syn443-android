@@ -3334,8 +3334,15 @@
     {
       "id": "AC20",
       "specRow": " Прямая/обратная смена пути под TCP/UDP нагрузкой | Все обрывы учтены, новые соединения восстанавливаются, нет скрытого direct fallback |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "native/bridge/route_selection_wire_test.go",
+        "native/bridge/socks_udp_wire_test.go",
+        "native/build_engine.sh",
+        "docs/implementation-status.md#bidirectional-tcp-and-udp-switches"
+      ],
+      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit.",
+      "remainingScope": "Run the same accounting under sustained concurrent TUN load on actual networks. Include interruptions during physical handover and failed recovery."
     },
     {
       "id": "AC21",

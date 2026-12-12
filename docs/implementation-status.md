@@ -531,3 +531,18 @@ independent check saw `SSL_SYSCALL` twice and then returned HTTP 204 by
 The intermittent delays and the cause of the TLS failures remain unresolved.
 The Wi-Fi p95 objective across devices, restricted-cellular detection,
 natural Doze, unplugged energy and endurance still require evidence.
+
+## Bidirectional TCP and UDP switches
+
+The native test suite exercises a primary exit, its reserve and the return to
+the primary. The TCP test requires fresh evidence before each selector change.
+Existing streams exchange distinct payloads after both changes. A new stream
+uses the current exit. Counts at both HTTP proxies and the echo target include
+the route checks themselves. Network invalidation also restores the default.
+
+The UDP case keeps SOCKS associations open and checks both existing and
+reopened associations. It compares the datagram counts at both proxies with
+the target after each echo. Both protocols have a final negative check with
+the selected listener closed. Unexpected delivery or use of another exit
+fails the test. These bounded loopback cases run in normal and race builds.
+Physical TUN handover and sustained load remain separate AC20 checks.
