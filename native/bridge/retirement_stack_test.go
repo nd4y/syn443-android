@@ -23,7 +23,11 @@ func TestRetirementStackClassifiesOnlyAStopOnTheSameStack(t *testing.T) {
 		{4, []string{"unknown", closeBox}},
 		{5, []string{"github.com/sagernet/sing-box.(*Box).Close", closeBox}},
 		{6, []string{"io.syn443/engine-netbird.(*Deferred).Close", "github.com/sagernet/sing-box.(*Box).Close", closeBox}},
-		{7, []string{grpc, "io.syn443/engine-netbird.(*Outbound).Close", closeBox}},
+		// The deferred peer may run on a different goroutine. Its frames alone
+		// must never be attributed to the runtime that is waiting for it.
+		{0, []string{grpc, "io.syn443/engine-netbird.(*Outbound).Close"}},
+		{6, []string{"io.syn443/engine-netbird.(*Deferred).Close", closeBox}},
+		{7, []string{grpc, "github.com/sagernet/sing-box.(*Box).Close", closeBox}},
 	} {
 		var path stopPath
 		var got int32
