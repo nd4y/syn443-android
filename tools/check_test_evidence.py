@@ -1657,6 +1657,20 @@ if mode == "emulator":
     route_history.add(("io.syn443.android.VpnPrimaryActionTest", "diagnosticsShowOnlyBoundedAccountRouteHistoryAsHistorical"))
     assert route_history <= set(identities), "Missing bounded historical route failure evidence"
 
+CHAT_PAUSE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatPauseTest', 'explicitPauseSurvivesReopenSkipsPollingAndContinuesOnlyMissingParts'),
+        ('io.syn443.android.ChatPauseTest', 'lifecycleCancellationKeepsAutomaticRetryDistinctFromUserPause'),
+        ('io.syn443.android.ChatPauseTest', 'sendDispatchWinsLatePauseAndLostResponseReplaysTheExactBodyWithoutBegin'),
+        ('io.syn443.android.ChatPauseTest', 'expiredRemoteUploadStopsAutomaticRetriesUntilExplicitReacquisition'),
+        ('io.syn443.android.ChatPauseTest', 'stalePauseResumeAndReceiptCannotOwnAReplacementAttempt'),
+        ('io.syn443.android.ChatPauseTest', 'discardRollsBackDraftAndChunksAndRejectsAnotherDialogOrGeneration'),
+        ('io.syn443.android.ChatPauseUiTest', 'onlyLiveUploadsOfferPauseAndOnlyPausedDraftsOfferContinue'),
+    ],
+}
+if mode in CHAT_PAUSE_REQUIRED:
+    assert set(CHAT_PAUSE_REQUIRED[mode]) <= set(identities), "Missing chat pause and resume outcomes"
+
 if mode == "emulator":
     chat_operation_required = {
         "cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete",

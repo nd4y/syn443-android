@@ -2477,7 +2477,13 @@
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
         "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "Отправка использует постоянный clientMessageId и идемпотентную фиксацию. Повтор после потери ответа возвращает то же сообщение; тот же ID с другим содержимым отклоняется. Порядок задаёт серверная последовательность внутри диалога, а не часы телефона. Состояния UI: подготовка, очередь, отправляется, отправлено, прочитано, ошибка; получение сервером не обозначается как прочтение."
     },
@@ -2488,7 +2494,14 @@
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "Загрузка возобновляема частями до256KiB, с контрольными суммами, ограничением параллелизма и сроком жизни незавершённого upload. Сообщение с вложениями публикуется атомарно только после проверки всех файлов. Отмена, обрыв Wi-Fi и смерть процесса не оставляют видимого неполного сообщения и не смешивают байты разных отправителей. Общая квота на незавершённые uploads ограничивает расход SQL."
     },
@@ -2535,7 +2548,14 @@
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "Открытый экран получает новые сообщения и отметки прочтения с ограниченной задержкой; при отсутствии push допустим bounded polling только при видимом экране. В фоне нет частого опроса/постоянного wakelock. Отправка повторяется с backoff и теми же IDs. Без сети видна локальная очередь; при недоступности control plane нельзя обещать доставку. Сбой чата не меняет намерение/профиль VPN."
     },
@@ -2569,7 +2589,14 @@
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "app/src/androidTest/kotlin/io/syn443/android/ChatComposerTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/ChatComposerTest.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatAttempt.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
+        "docs/chat-recovery.md#pausing-an-attachment-upload"
       ],
       "text": "В Android администратора и веб-панели есть список диалогов, непрочитанное, история с пагинацией, поле ответа, выбор/отмена файла и download. На телефоне пользователя есть свой диалог, состояние связи и ошибки повторной отправки. Нельзя отправить сообщение нажатием Enter во время ввода составного текста; действие отправки явно подтверждается кнопкой."
     },
