@@ -959,8 +959,13 @@
     {
       "id": "AUTO-03",
       "text": "Подключение проверяется последовательно: наличие сети и адреса, bootstrap DNS, TCP/transport, TLS с проверкой сертификата, авторизация прокси, DNS через выбранный путь, HTTP через путь, соответствие требуемого выхода, доступ к критическим внутренним ресурсам. Только после нужного набора подтверждений путь получает рабочий статус.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#fresh-adaptive-checks-at-activation",
+        "app/src/androidTest/kotlin/io/syn443/android/HealthChecksTest.kt"
+      ],
+      "implementationScope": "Fresh validation of a selected route can reuse lower-cost evidence on validated Wi-Fi. Cellular checks retain the transport requirement.",
+      "remainingScope": "Prove the full escalation sequence and the least-cost check for each failure mode across physical networks."
     },
     {
       "id": "AUTO-04",
@@ -1185,8 +1190,13 @@
     {
       "id": "ALG-04",
       "text": "Entry и exit различаются. Для restricted LTE сначала ищется действительно доступный вход, далее - совместимые пути к требуемому выходу. RU и NON_RU имеют отдельные рабочие маршруты/резервы. Один удачный российский вход не делает одну цепочку пригодной для всех назначений.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/ingress-dependency-evidence.md",
+        "app/src/androidTest/kotlin/io/syn443/android/IngressDependencyProjectionTest.kt"
+      ],
+      "implementationScope": "A failed shared ingress can be distinguished from failures of individual downstream routes. Dependency projection is bounded to current evidence.",
+      "remainingScope": "Verify entry selection followed by independent exit selection on a real restricted cellular network."
     },
     {
       "id": "ALG-05",
@@ -1334,8 +1344,12 @@
     {
       "id": "ALG-18",
       "text": "Нужна явная классификация исключений: transient, path-specific, destination-specific, authentication/configuration, permission/policy, cancellation/stale, resource exhaustion и unknown. Каждая ветка определяет retry/cooldown/reconfigure/rollback/stop, лимит повторов и диагностический код. Cancellation штатна и не ухудшает рейтинг.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt"
+      ],
+      "implementationScope": "The decision layer differentiates path failures, shared failures, credential cooldowns and obsolete results in bounded route history.",
+      "remainingScope": "Verify the complete action matrix including resource exhaustion, permissions, unknown outcomes and rollback."
     },
     {
       "id": "ALG-19",
@@ -2740,14 +2754,26 @@
     {
       "id": "BOOT-04",
       "text": "Endpoints управления и телеметрии имеют отдельный порядок direct/через рабочий туннель/через назначенный rescue path. Для каждого пути исключаются циклические DNS и routing зависимости. Проверяются TLS и сроки доверия, используются резервные адреса с обычной валидацией имени.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/physical-identity-transport.md",
+        "core/identity/src/main/kotlin/io/syn443/identity/BoundedHttp.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/BoundedHttpTest.kt"
+      ],
+      "implementationScope": "Physical route binding, one request deadline and pre-dispatch address fallback cover the direct management path. Certificate failures and response timeouts do not trigger replay.",
+      "remainingScope": "Verify ordered fallback through a configured tunnel and assigned recovery paths, plus physical failover."
     },
     {
       "id": "BOOT-05",
       "text": "Предусматривается независимая доставка новой подписанной политики на уже зарегистрированное устройство. Канал обновления не должен зависеть только от единственного изменяемого прокси. При полном отсутствии разрешённого пути клиент честно сообщает о недоступности.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#management-outage-on-wi-fi",
+        "tools/run_enrolled_vpn.py",
+        "app/src/main/kotlin/io/syn443/android/vpn/PhysicalIdentityRoute.kt"
+      ],
+      "implementationScope": "A valid applied configuration can outlive a control outage on Wi-Fi. Management sockets use an independently captured physical network.",
+      "remainingScope": "Exercise clean bootstrap without a policy and recovery of management connectivity in all modes."
     },
     {
       "id": "BOOT-06",
@@ -3273,8 +3299,14 @@
     {
       "id": "AC17",
       "specRow": " Панель/IdP/телеметрия недоступны, очередь полна | Рабочий VPN в пределах lease сохранён, очередь ограничена, потери событий учтены |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#management-outage-on-wi-fi",
+        "tools/run_enrolled_vpn.py",
+        "app/src/main/kotlin/io/syn443/android/vpn/PhysicalIdentityRoute.kt"
+      ],
+      "implementationScope": "The enrolled Wi-Fi scenario retains the active tunnel through a simulated management outage and controller death.",
+      "remainingScope": "Repeat with independent identity, subscription and control outages, verify lease expiry, durable queues and recovery on physical networks."
     },
     {
       "id": "AC18",
@@ -3360,10 +3392,11 @@
       "status": "partial",
       "evidence": [
         "docs/mobile-admin-browser.md",
-        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/AdminPanelEntryTest.kt",
+        "docs/mobile-admin-browser.md#mobile-pilot"
       ],
-      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent.",
-      "remainingScope": "Physical administrator-phone workflow with the paired Control Plane, a separate target, verified application, rollback and current role checks. Full native administration remains open."
+      "implementationScope": "A currently eligible home screen opens the trusted mobile panel in a Custom Tab after explicit input and a fresh generation-bound lookup. Existing separate native sign-in remains available. Compose scenarios cover missing and withdrawn access, stale and hidden screens and the outgoing intent. A physical operator used the web console to assign and restore policies for a separate emulator.",
+      "remainingScope": "Requalify with current release builds and a second physical device. Full native administration remains open."
     },
     {
       "id": "AC30",
@@ -3945,10 +3978,10 @@
     "verified": "All clauses and required acceptance proved for the declared scope."
   },
   "evidenceSnapshot": {
-    "date": "2026-11-23",
+    "date": "2026-12-12",
     "inventory": "docs/implementation-status.md",
-    "androidSource": "caaeb2824d38b3b297123357b9e201ed49182048",
-    "controlPlaneSource": "b48b27e77a08aa2935cb78754f14480e1dac271d",
-    "scope": "Protected Android Actions 45070035378 supplies the checked JVM and three-API routing evidence. The additional enrolled Wi-Fi result on the last of 21 candidates comes from Android PR 183, Actions 45091877284. The Control Plane register was verified on protected Actions 45102428299. Physical-device, deployment and other open acceptance is tracked separately."
+    "androidSource": "30216c41460ba0994eb07143656126ce340eefe0",
+    "controlPlaneSource": "52ecf39667001e39667f90a7a3ef9f3be5798082",
+    "scope": "Android Actions 48768778888 and Control Plane Actions 48748950383 each passed eight jobs on protected main. Mobile operator pilot results refer to an earlier paired release. Changes above these baselines still need separate qualification."
   }
 }

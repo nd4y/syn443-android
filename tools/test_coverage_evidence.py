@@ -275,6 +275,9 @@ class CoverageEvidenceTest(unittest.TestCase):
             'actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects',
             'capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies',
             'absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket',
+            'stalledHandshakeFallsBackBeforeWritingOneAuthenticatedPost',
+            'invalidTlsIdentityNeverTriesAnotherAddress',
+            'timeoutAfterHttpDispatchNeverReplaysOnAnotherAddress',
         )}
         scope = {'identities': list(expected)}
         exec(code, scope)
@@ -602,7 +605,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual(1, len(declarations))
         required = ast.literal_eval(declarations[0].value)
         expected = set()
-        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 11),
+        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 12),
                             ('IngressDependencyProjectionTest', 2)]:
             path = root / 'app/src/androidTest/kotlin/io/syn443/android' / (name + '.kt')
             methods = re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8'))

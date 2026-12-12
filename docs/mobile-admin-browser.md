@@ -54,3 +54,15 @@ the browser's independent Keycloak/BFF session remain separate acceptance steps.
 This implements the browser entry described by MOB-03. Native quick screens in
 MOB-02/04/05, full local configuration editing/publishing, one-hand workflow and
 the remaining M3 scope remain mandatory and are not completed by a browser link.
+
+## Mobile pilot
+
+On 2026-12-11 a physical Android operator using the web console and fresh
+multifactor authentication previewed and assigned two policies to one separate
+Android emulator. Restoring the first from history created a third revision.
+The target applied all three signed revisions with the same binding. Each
+completed an HTTPS check with status 204. The last check needed a repeat after
+an initial unavailable result. Temporary access was removed after the pilot.
+
+This covers the browser workflow on client build 161 and server revision
+474a5ec. It leaves a second physical target and newer builds to be qualified.

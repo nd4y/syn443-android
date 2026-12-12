@@ -352,6 +352,9 @@ if mode=="identity":
         "actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects",
         "capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies",
         "absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket",
+        "stalledHandshakeFallsBackBeforeWritingOneAuthenticatedPost",
+        "invalidTlsIdentityNeverTriesAnotherAddress",
+        "timeoutAfterHttpDispatchNeverReplaysOnAnotherAddress",
     }}
     assert control_family <= set(identities), "Required captured control-route address family outcomes missing"
     chat_recovery={("io.syn443.identity.ChatRefreshGateTest",name) for name in {'cancellationAndBusyDoNotInventAPathOrAccumulateFailureBackoff', 'healthyPollingAndManualActionsHaveIndependentBoundedIntervals', 'authorityFailureNeedsAnExplicitRetryAndANewAccountStartsFresh', 'serverThrottlingCannotBeBypassedByTheRetryButton', 'repeatedOfflineFailuresBackOffWithoutPollingOrDroppingTheTail', 'concurrentRefreshRequestsAdmitExactlyOneOwnedAttempt', 'staleCompletionsAndInvalidClocksCannotReleaseANewerWorker'}}
