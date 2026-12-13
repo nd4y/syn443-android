@@ -1,0 +1,63 @@
+# Observing a known-good handover over USB
+
+This host-side AC12 check observes an existing pilot VPN. It never changes
+the phone's network settings, starts a VPN, enrolls a device or renews a
+session. It makes a real HTTPS request through the Android shell on the
+initial network and during recovery. It is for a consenting physical test
+device with a policy that includes the shell UID and the public 204 endpoint.
+
+## Before a run
+
+1. Check the installed build and existing device binding against private
+   installation records. Independently confirm a newly committed policy on
+   the server and device. Confirm both approved paths are known to work.
+   Do not classify a cold search as a known-good recovery.
+2. Use a single authorized USB device with the pilot diagnostics provider.
+   Set `SYN443_USB_SERIAL` and `SYN443_CONFIG_SHA256` privately in the host
+   process. The latter must be the expected lowercase SHA-256 of the signed
+   engine configuration from a trusted receipt. Never learn it from the
+   device under test. Supply the matching committed policy revision explicitly.
+3. With the VPN already online on Wi-Fi, run the following command from the
+   Android checkout. Replace the example revision and choose the denominator
+   before starting. Use Python 3.11 or newer with adb on PATH.
+
+```sh
+python tools/measure_handover.py --cycles 1 --first-target CELLULAR --revision 7
+```
+
+Switch networks when the tool emits `switchTo`. For a run that starts on LTE,
+use `--first-target WIFI`. Keep USB connected. Use a dedicated test phone
+with no competing default network and with the same signed policy throughout.
+If the policy changes, keep the incomplete result and start a separate run.
+The observer never changes an approved revision in the middle of a measurement.
+
+## Interpreting results
+
+The observer fixes a plan of 1 to 50 full cycles before sampling. It waits
+up to 90 seconds for each physical network. Each recovery clock starts at
+the first observed usable target network in Android diagnostics. It includes
+retries and ends on return of the verified HTTPS request, with a 65 second
+deadline. Later USB checks must validate that request before its timestamp
+can count. Time spent
+waiting for the operator or underlay is excluded. USB polling can detect
+physical readiness later than the OS event. These are host-observed times.
+
+The initial path and each recovered path require a real TLS-verified IPv4
+HTTP 204 without a proxy environment or redirects, the same VPN intent,
+a fresh stable network epoch, the expected signed configuration and current
+measurement revision, an authorized committed assignment, shell UID coverage
+and a matching route to the actual remote address on the owned TUN at both
+ends of the probe. This demonstrates VPN routing of that request. It cannot
+prove the remote exit country or the path of traffic from every other app.
+
+An incomplete run retains missing attempts. Each direction gets its own
+nearest-rank p95 only after all its planned attempts succeeded. Exit 0
+requires both p95 values at or below 15 seconds. Exit 1 reports a failed
+or incomplete measurement. Exit 2 indicates a setup or argument error.
+Keep output and device information in private operator storage. If the
+process is killed, preserve the initial plan and partial output as incomplete.
+
+GitHub Actions runs deterministic host tests without USB or real user data.
+Full AC12 also requires two physical devices, 50 cycles, 20 rapid changes,
+and independent checks for crashes, ANRs and deadlocks. A passing smoke
+run or CI result leaves that physical acceptance open.

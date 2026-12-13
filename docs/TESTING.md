@@ -1,5 +1,12 @@
 # Testing and release gates
 
+## USB handover observation
+
+The [physical handover observer](handover-measurement.md) verifies an existing
+pilot tunnel and a fixed policy across Wi-Fi and LTE. The host unittest suite
+checks the USB parser, recovery clock, negative evidence and planned denominator.
+Physical AC12 remains open until the required devices and runs are recorded.
+
 ## Local trial authorization and recovery
 
 The hosted suite requires 7 policy methods, the independent Go-to-Kotlin
