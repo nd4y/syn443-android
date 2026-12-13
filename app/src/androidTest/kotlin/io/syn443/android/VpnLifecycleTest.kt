@@ -475,8 +475,11 @@ class VpnLifecycleTest {
                 var readyEpoch = -1L
                 if (expected) {
                     // The first Online can precede an asynchronous native interface reset.
-                    // Require two ordinary health batches in one epoch. No extra DNS traffic.
+                    // Both ordinary batches must see the test UID ready on the same applied
+                    // network. Only inspect the link here. Never prime DNS or retry a packet.
                     var firstHealth = -1L
+                    var checkedEpoch = -1L
+                    var checkedHealth = -1L
                     await {
                         val current = status()
                         val health = current.getJSONObject("internetChecks")
@@ -489,19 +492,34 @@ class VpnLifecycleTest {
                             return@await false
                         }
                         val sampled = health.getJSONObject("lastBatch").getLong("sampledElapsedMs")
-                        if (readyEpoch != epoch) {
+                        if (epoch == checkedEpoch && sampled <= checkedHealth) return@await false
+                        checkedEpoch = epoch
+                        checkedHealth = sampled
+                        val timing = networkApplyTiming()
+                        val applied = when (timing.getString("availability")) {
+                            "unavailable" -> 0L
+                            "current" -> {
+                                val receipt = timing.optLong("appliedElapsedMs", -1)
+                                if (timing.optLong("generation", -1) != generation ||
+                                    timing.optLong("networkEpoch", -1) != epoch || receipt !in 0L..sampled) {
+                                    readyEpoch = -1L
+                                    return@await false
+                                }
+                                receipt
+                            }
+                            else -> error("Unknown interface timing state")
+                        }
+                        val link = shell("$command ready --arg $token").toString(Charsets.UTF_8)
+                        if ("result=${token}_ready" !in link) {
+                            readyEpoch = -1L
+                            return@await false
+                        }
+                        if (readyEpoch != epoch || firstHealth < applied) {
                             readyEpoch = epoch
                             firstHealth = sampled
                             return@await false
                         }
-                        if (sampled <= firstHealth) return@await false
-                        val timing = networkApplyTiming()
-                        if (timing.optString("availability") == "current") {
-                            val applied = timing.optLong("appliedElapsedMs", -1)
-                            if (timing.optLong("generation", -1) != generation ||
-                                timing.optLong("networkEpoch", -1) != epoch || applied !in 0L..sampled) return@await false
-                        }
-                        "result=${token}_ready" in shell("$command ready --arg $token").toString(Charsets.UTF_8)
+                        sampled > firstHealth
                     }
                 }
                 var step = "window_before"
