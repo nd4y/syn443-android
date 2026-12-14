@@ -392,9 +392,11 @@ The controlled DNS server and CONNECT proxy must each see the current
 challenge. Each phase uses a new challenge and the DNS answers have zero TTL.
 
 Before either positive sample the fixture waits for two normal health
-batches in one network epoch and for the second UID to observe the VPN.
-If an interface change was dispatched in that epoch, its native receipt
-must precede the latest batch. The fixture requests no warm-up DNS query
+batches in one network epoch. The second UID must see the VPN at each
+observation. The fixture inspects each distinct batch once. An interface
+update still pending or applied after the first sample invalidates the
+pair. The next eligible batch begins a new pair within the original
+35 second deadline. The fixture requests no warm-up DNS query
 or additional health check. It checks the epoch again after each sample,
 even on a DNS timeout. The stopped phase has no readiness wait. Each phase
 gets one sample with a 1,250 ms socket timeout. A failed assertion can report
