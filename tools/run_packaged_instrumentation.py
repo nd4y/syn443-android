@@ -14,6 +14,7 @@ from instrumentation_timing import HostReceiptTiming, collect_instrumentation
 
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 LIFECYCLE_SECONDS = 600
+LIFECYCLE_COUNT = 24
 
 
 def source_inventory(root):
@@ -36,7 +37,7 @@ def source_inventory(root):
             if identity in identities:
                 raise ValueError('Duplicate instrumented source identity')
             identities.add(identity)
-    if not 23 < len(identities) <= 10000 or sum(c == LIFECYCLE_CLASS for c, _ in identities) != 23:
+    if not LIFECYCLE_COUNT < len(identities) <= 10000 or sum(c == LIFECYCLE_CLASS for c, _ in identities) != LIFECYCLE_COUNT:
         raise ValueError('Incomplete instrumented source inventory')
     return frozenset(identities)
 
