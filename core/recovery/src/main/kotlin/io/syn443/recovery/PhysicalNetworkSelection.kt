@@ -22,7 +22,12 @@ data class PhysicalProbeContext(val network: PhysicalCandidate, val linkSignatur
 object PhysicalNetworkSelection {
     const val MAX_CANDIDATES = 32
 
-    fun choose(candidates: List<PhysicalCandidate>, current: Long?, currentVpnVerified: Boolean): Long? {
+    fun choose(
+        candidates: List<PhysicalCandidate>,
+        current: Long?,
+        currentVpnVerified: Boolean,
+        bestPhysical: Long? = null,
+    ): Long? {
         require(candidates.size <= MAX_CANDIDATES)
         return candidates.asSequence().filterNot { it.captive }.minWithOrNull(compareBy<PhysicalCandidate>(
             { if (it.validated || (it.handle == current && currentVpnVerified)) 0 else 1 },
@@ -34,6 +39,9 @@ object PhysicalNetworkSelection {
                     else -> 3
                 }
             },
+            // Android can keep two validated Wi-Fi networks while retiring the old one.
+            // Only break a Wi-Fi tie. A hint is never validation, a route or proof of home.
+            { !(it.transport == PhysicalTransport.WIFI && it.validated && it.handle == bestPhysical) },
             { it.handle != current },
             { it.handle },
         ))?.handle

@@ -850,6 +850,16 @@ TRIAL_PREFLIGHT_REQUIRED = {
 if mode in TRIAL_PREFLIGHT_REQUIRED:
     assert set(TRIAL_PREFLIGHT_REQUIRED[mode]) <= set(identities), "Missing trial preflight outcomes"
 
+WIFI_WINNER_REQUIRED = {
+    "recovery": [
+        ("io.syn443.recovery.PhysicalNetworkSelectionTest", "validatedWifiFollowsSystemWinnerBeforeOldWifiIsLost"),
+        ("io.syn443.recovery.PhysicalNetworkSelectionTest", "wifiHintNeedsObservedValidationAndCannotAuthorizeAPortal"),
+        ("io.syn443.recovery.PhysicalNetworkSelectionTest", "bestCellularHintDoesNotChangeWifiPreferenceOrCellularStickiness"),
+    ],
+}
+if mode in WIFI_WINNER_REQUIRED:
+    assert set(WIFI_WINNER_REQUIRED[mode]) <= set(identities), "Missing concurrent Wi-Fi selection outcomes"
+
 HANDOVER_CONFIRMATION_REQUIRED = {
     "emulator": [
         ("io.syn443.android.HealthChecksTest", "handoverTimeoutEligibilityIsBoundToTransportValidationAndStage"),

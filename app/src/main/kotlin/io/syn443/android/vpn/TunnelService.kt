@@ -571,6 +571,8 @@ class TunnelService : VpnService() {
         } else null
 
     private var registered = false
+    private var bestPhysicalRegistered = false
+    private var bestPhysical: Network? = null
     private var foreground = false
     private var notificationText = ""
     private var bindingAt = 0L
@@ -608,6 +610,22 @@ class TunnelService : VpnService() {
     @Volatile private var pendingReadyNetwork: ReadyNetworkUpdate? = null
     private var deliveredReadyNetworkEpoch = -1L
     private val physicalPathContinuity=PhysicalPathContinuity()
+
+    // This passive observer may report a winner before its link and capabilities
+    // arrive. Selection only considers complete observations from networkCallback.
+    private val bestPhysicalCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (destroyed || !bestPhysicalRegistered || bestPhysical == network) return
+            bestPhysical = network
+            refreshNetwork()
+        }
+
+        override fun onLost(network: Network) {
+            if (destroyed || !bestPhysicalRegistered || bestPhysical != network) return
+            bestPhysical = null
+            refreshNetwork()
+        }
+    }
 
     // Use the ordered callback values. A synchronous snapshot can skip a
     // validation loss and reuse pre-loss evidence after validation returns.
@@ -667,9 +685,20 @@ class TunnelService : VpnService() {
         epoch = store.read().optLong("networkEpoch")
         retryHeavy = store.read().optBoolean("engineActive") || store.checkpoint().attempt > 0
         terminateOwned() // A previous controller may have died with its host frozen.
-        connectivity.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), networkCallback, handler)
+        val physicalRequest = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+        connectivity.registerNetworkCallback(physicalRequest, networkCallback, handler)
         registered = true
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            // A missing hint (including exhausted callback quota) retains the stable tie-break.
+            bestPhysicalRegistered = try {
+                connectivity.registerBestMatchingNetworkCallback(physicalRequest, bestPhysicalCallback, handler)
+                true
+            } catch (_: RuntimeException) {
+                false
+            }
+        }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
@@ -766,7 +795,9 @@ class TunnelService : VpnService() {
             val signature = observation.linkSignature ?: return@mapNotNull null
             candidateNetwork to PhysicalProbeContext(candidate, signature)
         }.take(PhysicalNetworkSelection.MAX_CANDIDATES).toList()
-        val handle = PhysicalNetworkSelection.choose(candidates.map { it.second.network }, incumbent?.networkHandle, internetHealthy)
+        val handle = PhysicalNetworkSelection.choose(
+            candidates.map { it.second.network }, incumbent?.networkHandle, internetHealthy, bestPhysical?.networkHandle,
+        )
         val (selected, context) = candidates.firstOrNull { it.second.network.handle == handle } ?: (null to null)
         physicalPathContinuity.observe(context)
         val waiting = if (selected == null && candidates.any { it.second.network.captive }) "captive_portal" else "network_unavailable"
@@ -1993,6 +2024,11 @@ class TunnelService : VpnService() {
         destroyed = true; token = null; ready = false
         stopPolicyObservation?.invoke();stopPolicyObservation=null
         handler.removeCallbacksAndMessages(null)
+        if (bestPhysicalRegistered) {
+            bestPhysicalRegistered = false
+            bestPhysical = null
+            runCatching { connectivity.unregisterNetworkCallback(bestPhysicalCallback) }
+        }
         if (registered) connectivity.unregisterNetworkCallback(networkCallback)
         terminateOwned()
         if (binding) connection?.let { runCatching { unbindService(it) } }
