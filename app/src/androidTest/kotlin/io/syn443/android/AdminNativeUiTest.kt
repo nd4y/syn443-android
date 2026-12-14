@@ -80,6 +80,7 @@ class AdminNativeUiTest {
         scroll("admin-device-device-a");compose.onNodeWithTag("admin-device-device-a").assertIsNotEnabled()
         scroll("admin-runtime-unknown");compose.onNodeWithTag("admin-runtime-unknown")
             .assertTextEquals("Текущее состояние неизвестно: отчёт ещё не получен.")
+        scroll("admin-issues-only");compose.onNodeWithTag("admin-issues-only").assertIsNotEnabled()
         scroll("admin-logout");compose.onNodeWithTag("admin-logout").assertIsEnabled().performClick()
         compose.runOnIdle {assertEquals(1,logout)}
         compose.runOnIdle {model.value=model.value.copy(working=false,status=authenticated.copy(busy=true))}
@@ -117,12 +118,13 @@ class AdminNativeUiTest {
         fun page(count:Int,next:String):ByteArray {
             val rows=JSONArray()
             repeat(count) {index->rows.put(JSONObject().put("device","device-%02d".format(index)).put("policyRevision",1)
-                .put("desiredRevision",2).put("report",JSONObject().put("state","reported")))}
+                .put("desiredRevision",2).put("report",JSONObject().put("state","reported")
+                    .put("policyRevision",1).put("activePolicyRevision",1).put("receivedAtMs",900).put("outcome","committed")))}
             return JSONObject().put("devices",rows).put("next",next).put("observedAtMs",1000).toString().toByteArray()
         }
         val accepted=AdminWire.page(page(32,"device-31"),"")
         assertEquals(32,accepted.devices.size);assertEquals("device-31",accepted.next)
-        assertTrue(accepted.devices.all {it.report=="Получен отчёт о применении"})
+        assertTrue(accepted.devices.all {it.currentOutcome==AdminPolicyOutcome.COMMITTED && it.activePolicyRevision==1L && !it.hasPolicyIssue})
         assertThrows(IllegalArgumentException::class.java) {AdminWire.page(page(33,"device-32"),"")}
         assertThrows(IllegalArgumentException::class.java) {AdminWire.page(page(31,"device-30"),"")}
         assertThrows(IllegalArgumentException::class.java) {AdminWire.page(page(32,"foreign"),"")}

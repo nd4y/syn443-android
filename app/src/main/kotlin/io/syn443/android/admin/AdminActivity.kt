@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -16,7 +17,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
@@ -51,13 +54,14 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val showConfiguration:Boolean=false,val showRuntime:Boolean=false,val message:String="",val editor:AdminEditorModel?=null,
     val comparison:AdminComparisonModel?=null,val searchText:String="",val activePrefix:String="",
     val publication:AdminPublicationInfo?=null,val promotion:AdminPromotionView?=null,val promotionError:String="",
-    val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="") {
+    val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false) {
     override fun toString()="AdminUiModel([redacted])"
 }
 internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={},val logout:()->Unit={},
     val refresh:()->Unit={},val page:(String)->Unit={},val select:(String)->Unit={},val web:()->Unit={},
     val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},
-    val typePrefix:(String)->Unit={},val search:(String)->Unit={},val publication:()->Unit={})
+    val typePrefix:(String)->Unit={},val search:(String)->Unit={},val publication:()->Unit={},
+    val filterIssues:(Boolean)->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null) {
     val context=LocalContext.current
@@ -253,13 +257,21 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
         refresh={execute {refresh(it)}},
         page={after->val generation=model.status.generation;val prefix=model.activePrefix
             execute {ticket->loadPage(ticket,generation,after,prefix)}},
+        filterIssues={enabled->
+            if(!model.working && !model.status.busy && model.status.phase==AdminUiPhase.AUTHENTICATED) {
+                val selectedIssue=model.page?.devices?.any {it.id==model.selected && it.hasPolicyIssue}==true
+                model=if(enabled && model.selected.isNotEmpty() && !selectedIssue) model.copy(issuesOnly=true,selected="",configuration=null,runtime=null,
+                    showConfiguration=false,showRuntime=false,publication=null)
+                else model.copy(issuesOnly=enabled)
+            }
+        },
         typePrefix={text->if(text.length<=64)model=model.copy(searchText=text)},
         search={prefix->
             if(prefix.isEmpty() || AdminWire.id.matches(prefix)) {
                 focusManager.clearFocus()
                 val generation=model.status.generation
                 execute {ticket->
-                    model=model.copy(searchText=prefix,activePrefix=prefix,after="",page=null,selected="",
+                    model=model.copy(searchText=prefix,activePrefix=prefix,after="",page=null,selected="",issuesOnly=false,
                         configuration=null,runtime=null,showConfiguration=false,showRuntime=false,publication=null)
                     loadPage(ticket,generation,"",prefix)
                 }
@@ -402,12 +414,33 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             }
             if(model.page==null)item {Text("Список устройств ещё не загружен.",Modifier.testTag("admin-devices-unknown"))}
             else if(model.page.devices.isEmpty())item {Text(if(model.activePrefix.isEmpty())"У вас нет доступных устройств." else "Совпадений среди доступных устройств нет.",Modifier.testTag("admin-devices-empty"))}
-            items(model.page?.devices.orEmpty(),key={"device-"+it.id}) {device->
+            val rows=model.page?.devices.orEmpty()
+            val issues=rows.filter {it.hasPolicyIssue}
+            if(model.page!=null && (rows.isNotEmpty() || model.issuesOnly))item {
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("admin-issues-only")
+                    .toggleable(value=model.issuesOnly,enabled=!busy,role=Role.Checkbox,onValueChange=actions.filterIssues),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(checked=model.issuesOnly,enabled=!busy,onCheckedChange=null)
+                    Text("Только откаты и ограничения на этой странице (${issues.size})",Modifier.padding(start=12.dp))
+                }
+            }
+            if(model.issuesOnly && rows.isNotEmpty() && issues.isEmpty())item {
+                Text("На этой странице нет текущих отчётов об откате или ограничениях.",Modifier.testTag("admin-no-issues"))
+            }
+            items(if(model.issuesOnly)issues else rows,key={"device-"+it.id}) {device->
                 OutlinedButton(onClick={actions.select(device.id)},enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("admin-device-"+device.id)) {
                     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         Text(device.id,fontFamily=FontFamily.Monospace)
                         Text("Выданная политика: ${device.policyRevision}; желаемая ревизия: ${device.desiredRevision}")
-                        Text(device.report)
+                        Text(device.report,color=if(device.hasPolicyIssue)MaterialTheme.colorScheme.error else LocalContentColor.current)
+                        device.activePolicyRevision?.let {active->
+                            Text(if(active==0L)"По отчёту нет активной политики" else "По отчёту активна политика $active")
+                        }
+                        device.receivedAtMs?.let {at->
+                            val time=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM)
+                                .format(java.util.Date(at))
+                            Text("Отчёт получен $time",style=MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }

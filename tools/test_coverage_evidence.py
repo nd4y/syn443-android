@@ -77,6 +77,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
+    def test_native_handover_and_managed_client_require_exact_evidence(self):
+        self.assert_named_outcome_gate('NATIVE_HANDOVER_REQUIRED', [
+            ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing handover or managed client evidence')
+
     def test_wifi_winner_outcomes_reject_substitution(self):
         self.assert_named_outcome_gate('WIFI_WINNER_REQUIRED', [
             ('recovery', 3, 'core/recovery/src/test/kotlin/io/syn443/recovery'),

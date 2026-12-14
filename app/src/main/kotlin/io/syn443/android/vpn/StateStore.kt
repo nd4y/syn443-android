@@ -21,6 +21,43 @@ import javax.crypto.spec.GCMParameterSpec
 /** All entry points execute in :controller. AtomicFile is never written by the UI/native host. */
 internal data class RouteDecisionStamp(val policyRevision: Long, val algorithm: FailoverAlgorithm)
 
+/** Elapsed time of one completed required check batch, never the network outage time. */
+internal data class ProbeMeasurement(val durationMs: Long, val mode: NetworkMode) {
+    companion object {
+        private fun supports(phase: String, code: String): Boolean = when (code) {
+            "required_https_ok" -> phase == "Online"
+            "dns_resolution_failed", "dns_timeout", "tcp_timeout", "tls_timeout", "tls_failed",
+            "transport_eof", "request_timeout", "response_timeout", "network_timeout",
+            "required_https_failed", "transport_failed" -> phase == "Recovering" || phase == "Degraded"
+            else -> false
+        }
+
+        private val modes = NetworkMode.policyModes.associateBy { it.name.lowercase(java.util.Locale.ROOT) }
+
+        private fun integer(raw: Any?): Long? = when (raw) {
+            is Long -> raw
+            is Int -> raw.toLong()
+            else -> null
+        }
+
+        fun fromEvent(row: JSONObject): ProbeMeasurement? {
+            val ms = integer(row.opt("probeDurationMs")) ?: return null
+            if ((integer(row.opt("intentGeneration")) ?: 0L) <= 0 ||
+                (integer(row.opt("networkEpoch")) ?: 0L) <= 0) return null
+            if (ms !in 0L..600_000L || !supports(row.optString("phase"), row.optString("code"))) return null
+            val mode = modes[row.opt("networkMode") as? String ?: return null] ?: return null
+            return ProbeMeasurement(ms, mode)
+        }
+    }
+
+    fun attach(row: JSONObject, generation: Long?, epoch: Long) {
+        if (generation == null || generation <= 0 || epoch <= 0 || durationMs !in 0L..600_000L ||
+            mode !in NetworkMode.policyModes || row.optLong("intentGeneration") != generation ||
+            row.optLong("networkEpoch") != epoch || !supports(row.optString("phase"), row.optString("code"))) return
+        row.put("probeDurationMs", durationMs.toInt()).put("networkMode", mode.name.lowercase(java.util.Locale.ROOT))
+    }
+}
+
 class StateStore private constructor(private val application: Application) {
     companion object {
         private fun appendEvent(value: JSONObject, phase: String, code: String, epoch: Long): JSONObject {
@@ -120,7 +157,7 @@ class StateStore private constructor(private val application: Application) {
 
     @Synchronized internal fun event(
         phase: String, code: String, epoch: Long, generation: Long? = null, decision: RouteDecisionStamp? = null,
-        requireExplicitResume: Boolean = false,
+        requireExplicitResume: Boolean = false, measurement: ProbeMeasurement? = null,
     ): Boolean {
         if (generation != null) {
             val cp = checkpoint()
@@ -130,8 +167,10 @@ class StateStore private constructor(private val application: Application) {
         var recorded: JSONObject? = null
         update { value ->
             if (requireExplicitResume) value.put("resumeRequired", true)
+            val currentEpoch = value.optLong("networkEpoch")
             value.put("phase", phase).put("reason", code).put("networkEpoch", epoch)
             val event = appendEvent(value, phase, code, epoch)
+            if (currentEpoch == epoch && value.optBoolean("desiredOn")) measurement?.attach(event, generation, epoch)
             if (decision != null && code == "managed_route_recheck") {
                 event.put("policyRevision", decision.policyRevision).put("algorithmRevision", decision.algorithm.revision)
             }

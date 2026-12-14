@@ -3,6 +3,7 @@ package io.syn443.android
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.vpn.TelemetryWork
 import io.syn443.android.vpn.TechnicalTelemetryDisk
+import io.syn443.android.vpn.ProbeMeasurement
 import io.syn443.android.vpn.StateStore
 import io.syn443.decision.NetworkMode
 import io.syn443.android.vpn.TelemetryCapture
@@ -43,6 +44,84 @@ class TechnicalTelemetryDiskTest {
             assertNull(capture.consent(owner))
         }finally {capture.disable()}
     }
+    @Test fun requiredProbeMeasurementStaysOnItsCommittedTransition() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val capture = TelemetryCapture(context, "test-consent-" + UUID.randomUUID().toString().replace("-", ""))
+        val owner = Identity.random()
+        fun row(sequence: Int, phase: String, code: String) = JSONObject()
+            .put("sequence", sequence).put("at", 1_800_000_000_000L).put("elapsed", 50_000)
+            .put("networkEpoch", 12).put("intentGeneration", 8).put("phase", phase).put("code", code)
+        val old = row(1, "Online", "required_https_ok")
+        val success = row(2, "Online", "required_https_ok")
+        val dns = row(3, "Recovering", "dns_timeout")
+        val tcp = row(4, "Degraded", "tcp_timeout")
+        val tls = row(5, "Recovering", "tls_failed")
+        ProbeMeasurement(15, NetworkMode.WIFI).attach(old, 8, 12)
+        ProbeMeasurement(0, NetworkMode.WIFI).attach(success, 8, 12)
+        ProbeMeasurement(721, NetworkMode.CELLULAR).attach(dns, 8, 12)
+        ProbeMeasurement(1700, NetworkMode.HOME_WIFI).attach(tcp, 8, 12)
+        ProbeMeasurement(3000, NetworkMode.CELLULAR_RESTRICTED).attach(tls, 8, 12)
+        val state = JSONObject().put("events", JSONArray(listOf(old, success, dns, tcp, tls)))
+        try {
+            capture.enable(owner, 1)
+            val consent = checkNotNull(capture.consent(owner))
+            val (entries, cursor) = capture.sample(JSONObject(state.toString()), consent, 178)
+            assertEquals(5L, cursor)
+            assertEquals(listOf("online", "dns_timeout", "tcp_timeout", "tls_failure"), entries.map { it.event.code })
+            assertEquals(listOf("wifi", "cellular", "home_wifi", "cellular_restricted"), entries.map { it.event.mode })
+            assertEquals(listOf(0, 721, 1700, 3000), entries.map { it.event.durationMs })
+            assertTrue(entries.all { it.key.policyRevision == 0L && it.event.path == null })
+            val body = checkNotNull(TechnicalTelemetry.Snapshot(1, owner, entries).peek(owner)).body()
+            val wire = JSONObject(String(body, Charsets.UTF_8)).getJSONArray("events")
+            assertEquals(4, wire.length())
+            assertEquals(0, wire.getJSONObject(0).getInt("durationMs"))
+            assertEquals(3000, wire.getJSONObject(3).getInt("durationMs"))
+            assertTrue(capture.recorded(consent, cursor))
+            assertTrue(capture.sample(state, checkNotNull(capture.consent(owner)), 178).first.isEmpty())
+        } finally { capture.disable() }
+    }
+
+    @Test fun malformedProbeMeasurementsDoNotChangeOrdinaryEvents() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val capture = TelemetryCapture(context, "test-consent-" + UUID.randomUUID().toString().replace("-", ""))
+        val owner = Identity.random()
+        val rows = JSONArray()
+        fun row(code: String = "tls_timeout", phase: String = "Recovering") = JSONObject()
+            .put("sequence", rows.length() + 1).put("at", 1_800_000_000_000L).put("elapsed", 9876)
+            .put("intentGeneration", 7).put("networkEpoch", 4).put("phase", phase).put("code", code)
+            .also { rows.put(it) }
+        val measure = ProbeMeasurement(88, NetworkMode.CELLULAR)
+        measure.attach(row(), 6, 4)
+        measure.attach(row(), 7, 3)
+        measure.attach(row(), null, 4)
+        measure.attach(row("network_changed"), 7, 4)
+        measure.attach(row("required_https_ok"), 7, 4)
+        measure.copy(mode = NetworkMode.UNKNOWN).attach(row(), 7, 4)
+        measure.copy(durationMs = -1).attach(row(), 7, 4)
+        measure.copy(durationMs = 600_001).attach(row(), 7, 4)
+        for (i in 0 until rows.length()) {
+            assertFalse(rows.getJSONObject(i).has("probeDurationMs"))
+            assertFalse(rows.getJSONObject(i).has("networkMode"))
+        }
+        for (bad in listOf<Any>("33", 1.5, true, -1, 600_001, Long.MAX_VALUE)) {
+            row().put("probeDurationMs", bad).put("networkMode", "wifi")
+        }
+        row().put("probeDurationMs", 10).put("networkMode", "sensitive-example")
+        row("network_changed").put("probeDurationMs", 10).put("networkMode", "wifi")
+        row("required_https_ok", "Degraded").put("probeDurationMs", 10).put("networkMode", "wifi")
+        try {
+            capture.enable(owner, 0)
+            val consent = checkNotNull(capture.consent(owner))
+            val entries = capture.sample(JSONObject().put("events", rows), consent, 178).first
+            assertEquals(rows.length(), entries.size)
+            assertTrue(entries.all { it.event.mode == "unknown" && it.event.durationMs == null && it.event.path == null })
+            val batch = checkNotNull(TechnicalTelemetry.Snapshot(1, owner, entries).peek(owner))
+            val wire = String(batch.body(), Charsets.UTF_8)
+            assertFalse(wire.contains("sensitive-example"))
+            assertFalse(wire.contains("durationMs"))
+        } finally { capture.disable() }
+    }
+
     @Test fun adaptiveAcknowledgementKeepsLifecycleAndAttributesOnlyCurrentSignedEvents() {
         val state = JSONObject().put("desiredOn", true).put("generation", 7L).put("networkEpoch", 9L)
             .put("phase", "Online").put("reason", "required_https_ok")

@@ -48,11 +48,14 @@ class EngineHostService : Service() {
     @Volatile private var assignedNetworkPending = false
     private var assignedOwner: AssignedRouteHostOwner? = null // controlLock only
 
-    private fun invalidateAssignedOwner(session: String? = null, notReady: Boolean = false, networkPending: Boolean = false) {
+    private fun invalidateAssignedOwner(session: String? = null, notReady: Boolean = false, update: NetworkUpdate? = null) {
         val previous = synchronized(controlLock) {
             if (session != null && session != token) return
             if (notReady) assignedReady = false
-            if (networkPending) assignedNetworkPending = true
+            if (update != null) {
+                latestNetwork = update
+                assignedNetworkPending = true
+            }
             assignedEpoch.incrementAndGet()
             assignedOwner.also { assignedOwner = null }
         }
@@ -142,20 +145,22 @@ class EngineHostService : Service() {
             if(proof.length in 3..512 && token==session && engine===runtime)callback?.overlayIdentity(session,proof)
         }catch(_:Exception){}finally{proofRunning.set(false)}},"native-overlay-proof").apply{isDaemon=true;start()}
     }
-    private val applyNetwork = Runnable {
-        latestNetwork?.let { update -> if (update.session == token) {
-            val runtime = engine
-            stopRoutePoll(); runtime?.updateNetwork(update.name, update.index)
-            val appliedAt = if (update.measure && runtime != null) SystemClock.elapsedRealtime() else 0L
-            val observer = synchronized(controlLock) {
-                if (runtime != null && engine === runtime && token == update.session && latestNetwork === update) {
-                    assignedNetworkPending = false
-                    if (update.measure) callback else null
-                } else null
-            }
-            // Receipt delivery is optional and never runs under the owner lock.
-            if (observer != null) runCatching { observer.networkApplied(update.session, update.generation, update.epoch, appliedAt) }
-        } }
+    private val networkWork = Any()
+    private fun applyNetwork(update: NetworkUpdate) {
+        if (update.session != token || latestNetwork !== update) return
+        val runtime = engine ?: return
+        stopRoutePoll()
+        runtime.updateNetwork(update.name, update.index)
+        // Completion is a lifecycle signal. Only the optional timestamp needs consent.
+        val appliedAt = if (update.measure) SystemClock.elapsedRealtime() else 0L
+        val observer = synchronized(controlLock) {
+            if (engine === runtime && token == update.session && latestNetwork === update) {
+                assignedNetworkPending = false
+                callback
+            } else null
+        }
+        // An obsolete worker must never acknowledge its replacement's network.
+        if (observer != null) runCatching { observer.networkApplied(update.session, update.generation, update.epoch, appliedAt) }
     }
 
     override fun onCreate() { super.onCreate(); workerThread.start(); worker = Handler(workerThread.looper) }
@@ -253,12 +258,14 @@ class EngineHostService : Service() {
         }
         override fun networkChanged(session: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) {
             if (session != token) return
-            latestNetwork = NetworkUpdate(session, name, index, generation, epoch, measure)
-            invalidateAssignedOwner(session, networkPending = true)
+            val update = NetworkUpdate(session, name, index, generation, epoch, measure)
+            invalidateAssignedOwner(session, update = update)
             // Revoke path authority before a possibly blocked SDK worker runs.
             synchronized(controlLock) { invalidateMixedProbes(); runCatching {engine?.invalidateAdaptiveContext()} }
-            worker.removeCallbacks(applyNetwork)
-            worker.post(applyNetwork)
+            // Capture this exact update. A runnable leaving the queue concurrently
+            // must not pick up a newer interface and reset its sockets twice.
+            worker.removeCallbacksAndMessages(networkWork)
+            worker.postAtTime({ applyNetwork(update) }, networkWork, SystemClock.uptimeMillis())
         }
         override fun debugFatal(session: String, kind: String) {
             if (!io.syn443.android.BuildConfig.DEBUG || android.os.Binder.getCallingUid() != Process.myUid() ||

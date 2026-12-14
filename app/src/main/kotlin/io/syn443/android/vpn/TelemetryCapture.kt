@@ -152,13 +152,15 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
             }
             val policyRevision = if (variant != null) revision ?: 0 else 0
             val algorithmRevision = if (policyRevision > 0) checkNotNull(variant) else 1
+            val measurement = ProbeMeasurement.fromEvent(row)
             val mode = when {
+                measurement != null -> measurement.mode.name.lowercase(java.util.Locale.ROOT)
                 policyRevision == 0L -> "unknown"
                 adaptive -> row.optString("networkMode").takeIf { it in setOf("home_wifi","wifi","cellular_restricted","cellular","unknown") } ?: "unknown"
                 else -> "wifi"
             }
             val event=TechnicalTelemetry.Event(id,row.optLong("at"),row.optLong("elapsed",-1),
-                row.optLong("networkEpoch",-1),kind,code,mode)
+                row.optLong("networkEpoch",-1),kind,code,mode,durationMs=measurement?.durationMs?.toInt())
             if(runCatching {event.validate()}.isSuccess)output+=TechnicalTelemetry.Queued(
                 TechnicalTelemetry.Key(consent.session,build,policyRevision,algorithmRevision),event)
         }

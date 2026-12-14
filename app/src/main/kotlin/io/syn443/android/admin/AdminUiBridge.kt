@@ -20,7 +20,14 @@ import java.util.Locale
 internal enum class AdminUiPhase { INITIALIZING, SIGNED_OUT, STARTING, BROWSER, AUTHENTICATED, REAUTHENTICATE, UNAVAILABLE }
 internal data class AdminUiStatus(val generation:Long=0,val phase:AdminUiPhase=AdminUiPhase.INITIALIZING,
     val busy:Boolean=false,val reason:String="")
-internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val desiredRevision:Long,val report:String) {
+internal enum class AdminPolicyOutcome(val label:String) {
+    COMMITTED("Политика применена"),
+    DEGRADED("Политика применена с ограничениями"),
+    ROLLED_BACK("Выполнен откат политики"),
+}
+internal data class AdminDeviceRow(val id:String,val policyRevision:Long,val desiredRevision:Long,val report:String,
+    val currentOutcome:AdminPolicyOutcome?=null,val activePolicyRevision:Long?=null,val receivedAtMs:Long?=null) {
+    val hasPolicyIssue:Boolean get()=currentOutcome==AdminPolicyOutcome.DEGRADED || currentOutcome==AdminPolicyOutcome.ROLLED_BACK
     override fun toString()="AdminDeviceRow([redacted])"
 }
 internal data class AdminDevicesPage(val devices:List<AdminDeviceRow>,val next:String,val observedAtMs:Long) {
@@ -317,15 +324,35 @@ internal object AdminWire {
             require(row.keys==setOf("device","policyRevision","desiredRevision","report"))
             val device=row.getValue("device").jsonPrimitive.let {require(it.isString);it.content}
             require(id.matches(device) && device>after && device.startsWith(prefix,ignoreCase=true))
-            val report=row.getValue("report").jsonObject.getValue("state").jsonPrimitive.let {require(it.isString);it.content}
-            val label=when(report) {
-                "reported"->"Получен отчёт о применении"
-                "historical"->"Исторический отчёт о применении"
-                "awaiting_report"->"Ожидается отчёт о применении"
-                "not_issued"->"Политика ещё не выдана"
-                else->"Состояние применения неизвестно"
+            val issued=number(row.getValue("policyRevision"))
+            val desired=number(row.getValue("desiredRevision"))
+            val report=row.getValue("report").jsonObject
+            val state=report.getValue("state").jsonPrimitive.let {require(it.isString);it.content}
+            if(state=="reported") {
+                // Only a current receipt can provide the active revision. A rollback
+                // can legitimately leave the recipient without any active policy.
+                require(report.keys==setOf("state","policyRevision","activePolicyRevision","receivedAtMs","outcome"))
+                require(issued>0 && number(report.getValue("policyRevision"))==issued)
+                val active=number(report.getValue("activePolicyRevision"))
+                val received=number(report.getValue("receivedAtMs"))
+                require(received>0)
+                val outcome=when(report.getValue("outcome").jsonPrimitive.let {require(it.isString);it.content}) {
+                    "committed"->AdminPolicyOutcome.COMMITTED
+                    "degraded"->AdminPolicyOutcome.DEGRADED
+                    "rolled_back"->AdminPolicyOutcome.ROLLED_BACK
+                    else->throw IllegalArgumentException("invalid_activation_outcome")
+                }
+                if(outcome==AdminPolicyOutcome.ROLLED_BACK)require(active<issued) else require(active==issued)
+                AdminDeviceRow(device,issued,desired,outcome.label,outcome,active,received)
+            } else {
+                val label=when(state) {
+                    "historical"->"Есть только исторический отчёт о применении"
+                    "awaiting_report"->"Ожидается отчёт о применении"
+                    "not_issued"->"Политика ещё не выдана"
+                    else->"Состояние применения неизвестно"
+                }
+                AdminDeviceRow(device,issued,desired,label)
             }
-            AdminDeviceRow(device,number(row.getValue("policyRevision")),number(row.getValue("desiredRevision")),label)
         }
         require(devices.map {it.id}.distinct().size==devices.size && devices.zipWithNext().all {it.first.id<it.second.id})
         val next=value.getValue("next").jsonPrimitive.let {require(it.isString);it.content}
