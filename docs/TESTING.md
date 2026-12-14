@@ -1,6 +1,5 @@
 # Testing and release gates
 
-
 ## Saving a reviewed DNS draft from the mobile editor
 
 Saving creates an independent destination draft. The original source and
@@ -20,6 +19,13 @@ The emulator matrix checks the coordinator, private result codec and
 confirmation dialog. These cases use synthetic identities. A real
 administrative session and a server advertising guarded creation are
 required for live acceptance.
+
+## USB handover observation
+
+The [physical handover observer](handover-measurement.md) verifies an existing
+pilot tunnel and a fixed policy across Wi-Fi and LTE. The host unittest suite
+checks the USB parser, recovery clock, negative evidence and planned denominator.
+Physical AC12 remains open until the required devices and runs are recorded.
 
 ## Local trial authorization and recovery
 
