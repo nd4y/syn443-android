@@ -99,20 +99,30 @@ class AdminEditorUiTest {
     }
 
     @Test fun reviewedPromotionShowsExplicitDestinationSaveAndReportsItsIndependentOutcome() {
-        val editor=AdminEditorModel(device="device-a",privateDraftRevision=1,localRevision=2,
+        fun source(device:String,canCheck:Boolean=false)=AdminEditorModel(device=device,privateDraftRevision=1,localRevision=2,
             phase=AdminEditorPhase.EDITING,documentBinding="source-a",pages=listOf("{}"),
-            parents=listOf(AdminEditorParent("group","group-a",3)),canPreparePromotion=true,canCheckPromotionDraft=true)
+            parents=listOf(AdminEditorParent("group","group-a",3)),canPreparePromotion=true,canCheckPromotionDraft=canCheck)
+        val editor=mutableStateOf(source("device-a",canCheck=true))
         val output=mutableStateOf<AdminPromotionView?>(null)
         val status=mutableStateOf<AdminPromotionDraftStatus?>(null)
         val opaque=io.syn443.identity.Identity.hash("synthetic-review".toByteArray())
+        val first=io.syn443.identity.Identity.hash("first-review".toByteArray())
+        val second=io.syn443.identity.Identity.hash("second-review".toByteArray())
+        var previews=0
         val saves=mutableListOf<Pair<String,Long>>()
         var sourceWrites=0
         var checks=0
         compose.setContent {MaterialTheme {
-            AdminEditorScreen(editor,AdminEditorActions(saveDraft={sourceWrites++},publish={_,_->sourceWrites++},
+            AdminEditorScreen(editor.value,AdminEditorActions(saveDraft={sourceWrites++},publish={_,_->sourceWrites++},
+                preparePromotion={kind,target->
+                    status.value=null
+                    output.value=AdminPromotionView.Prepared(kind,target,AdminDnsStrategy.IPV4_ONLY,100_000,
+                        listOf(AdminPromotionView.Recipient(editor.value.device,AdminDnsStrategy.IPV6_ONLY,AdminDnsStrategy.IPV4_ONLY)),
+                        if(++previews==1)first else second)
+                },
                 clearPromotion={output.value=null},savePromotionDraft={binding,deadline->
                     saves+=binding to deadline
-                    status.value=AdminPromotionDraftStatus.UNKNOWN
+                    status.value=if(binding==second)AdminPromotionDraftStatus.OTHER_PENDING else AdminPromotionDraftStatus.UNKNOWN
                 },checkPromotionDraft={checks++;status.value=AdminPromotionDraftStatus.SAVED}),
                 elapsed={1000},promotion=output.value,promotionDraftStatus=status.value)
         }}
@@ -135,6 +145,43 @@ class AdminEditorUiTest {
             assertEquals(1,checks)
             assertEquals(0,sourceWrites)
         }
+
+        // A lost response creates a pending request after this editor was opened.
+        compose.runOnIdle { editor.value=source("device-b");status.value=null }
+        fun prepareAndSave() {
+            scroll("editor-promotion")
+            compose.onNodeWithTag("editor-promotion").performClick()
+            compose.onNodeWithTag("editor-promotion-target-0").performClick()
+            compose.onNodeWithTag("editor-promotion-prepare").performClick()
+            compose.onNodeWithTag("editor-promotion-draft-status").assertDoesNotExist()
+            compose.onNodeWithTag("editor-promotion-draft-save").performClick()
+            compose.onNodeWithTag("editor-promotion-close").performClick()
+        }
+        prepareAndSave()
+        scroll("editor-promotion-draft-check")
+        prepareAndSave()
+        scroll("editor-promotion-draft-status")
+        compose.onNodeWithTag("editor-promotion-draft-status").assertTextContains("Сначала проверьте",substring=true)
+        compose.onNodeWithTag("editor-promotion-draft-seal").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1,checks) }
+        scroll("editor-promotion-draft-check")
+        compose.onNodeWithTag("editor-promotion-draft-check").performClick()
+        scroll("editor-promotion-draft-status")
+        compose.onNodeWithText("Черновик назначения сохранён.").assertExists()
+        compose.onNodeWithTag("editor-promotion-draft-check").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(opaque to 100_000L,first to 100_000L,second to 100_000L),saves)
+            assertEquals(2,checks)
+            assertEquals(0,sourceWrites)
+        }
+
+        // OTHER_PENDING does not establish ownership, even with the same document and revision.
+        compose.runOnIdle { status.value=AdminPromotionDraftStatus.UNKNOWN }
+        scroll("editor-promotion-draft-check")
+        compose.runOnIdle { editor.value=source("device-c");status.value=AdminPromotionDraftStatus.OTHER_PENDING }
+        scroll("editor-promotion-draft-status")
+        compose.onNodeWithTag("editor-promotion-draft-check").assertDoesNotExist()
+        compose.onNodeWithTag("editor-promotion-draft-seal").assertDoesNotExist()
     }
 
     @Test fun unknownDestinationDraftRequiresExplicitSealConfirmation() {

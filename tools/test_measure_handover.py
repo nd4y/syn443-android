@@ -20,6 +20,7 @@ class Device:
         self.epoch = 1
         self.authority = True
         self.net_id = 101
+        self.underlay_id = 12
         self.uid = 10023
         self.generation = 2
         self.login = 4
@@ -56,7 +57,8 @@ class Device:
         return data
 
     def owned(self):
-        return OwnedTun(self.net_id, self.uid, "tun1", str(IPv4Address(0)) + "/0 -> tun1 mtu 1400")
+        return OwnedTun(self.net_id, self.uid, "tun1", str(IPv4Address(0)) + "/0 -> tun1 mtu 1400",
+                        self.underlay_id, self.transport)
 
     def probe(self):
         self.attempts += 1
@@ -119,6 +121,13 @@ class CampaignTest(unittest.TestCase):
             self.assertIsNone(report["directions"]["CELLULAR"]["p95Ms"])
             self.assertFalse(report["sloPassed"])
 
+    def test_unrelated_underlay_is_not_probed(self):
+        phone = Device()
+        actual = phone.owned
+        phone.owned = lambda: actual()._replace(transport="CELLULAR")
+        self.assertFalse(phone.run()["sloPassed"])
+        self.assertEqual(phone.attempts, 0)
+
     def test_network_changed_during_probe_retries_with_original_clock(self):
         phone = Device()
 
@@ -144,7 +153,7 @@ class CampaignTest(unittest.TestCase):
             self.assertFalse(report["sloPassed"])
 
     def test_reused_interface_requires_new_probe_on_same_network(self):
-        for field in ("net_id", "uid"):
+        for field in ("net_id", "uid", "underlay_id"):
             with self.subTest(field=field):
                 phone = Device()
 

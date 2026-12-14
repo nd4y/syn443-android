@@ -69,7 +69,8 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             if not ready(before, **guard):
                 return None
             owner = reader.owned()
-            if not owner or not reader.physical(target) or elapsed(clock, start) >= RECOVERY_MS:
+            if (not owner or owner.transport != target or not reader.physical(target)
+                    or elapsed(clock, start) >= RECOVERY_MS):
                 return None
             # A new VPN network may be created during recovery, but the
             # package identity must still match the initial successful probe.

@@ -160,6 +160,10 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                     comparison=null,promotion=null,promotionError="",promotionDraftStatus=null,promotionSealBinding="")
         }
     }
+    fun samePromotionSource(ticket: Long, generation: Long, source: AdminEditorModel) =
+        current(ticket, generation) && model.editor?.let {
+            it.device == source.device && it.documentBinding == source.documentBinding && it.localRevision == source.localRevision
+        } == true
     fun preparePromotion(kind: AdminPromotionTargetKind, target: String) {
         val source = model.editor?.takeIf { it.canPreparePromotion } ?: return
         val generation = model.status.generation
@@ -169,8 +173,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             model = model.copy(promotion = null,promotionError="",promotionDraftStatus=null,promotionSealBinding="")
             try {
                 val preview = bridge.promotion(generation, command)
-                if (current(ticket, generation) && model.editor?.documentBinding == source.documentBinding &&
-                    model.editor?.localRevision == source.localRevision) {
+                if (samePromotionSource(ticket, generation, source)) {
                     if (preview is AdminPromotionView.Prepared && (preview.kind != kind || preview.target != target))
                         throw AdminUiFailure("INVALID_REPLY")
                     model = model.copy(promotion = preview)
@@ -180,8 +183,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             } catch (error: Exception) {
                 val code = (error as? AdminUiFailure)?.code ?: "INVALID_REPLY"
                 if (code in setOf("REAUTHENTICATE", "SESSION_EXPIRED", "ACCOUNT_CHANGED")) throw error
-                if (current(ticket, generation) && model.editor?.documentBinding == source.documentBinding &&
-                    model.editor?.localRevision == source.localRevision)
+                if (samePromotionSource(ticket, generation, source))
                     model = model.copy(promotionError = adminEditorErrorText(code))
             }
         }
@@ -196,14 +198,12 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 SystemClock.elapsedRealtime() !in 0 until deadline))return
         val generation=model.status.generation
         execute {ticket->
-            fun sameSource()=current(ticket,generation) && model.editor?.documentBinding==source.documentBinding &&
-                model.editor?.localRevision==source.localRevision
             model=model.copy(promotionError="")
             try {
                 val command=io.syn443.android.vpn.AdminEditorCoordinator.PromotionDraftCommand(
                     source.device,source.documentBinding,source.localRevision,binding,deadline,seal)
                 val result=bridge.promotionDraft(generation,command)
-                if(sameSource())model=model.copy(promotionDraftStatus=result.status,
+                if(samePromotionSource(ticket,generation,source))model=model.copy(promotionDraftStatus=result.status,
                     promotionSealBinding=if(!save && seal.isEmpty())result.sealBinding else "",
                     promotion=if(result.status==AdminPromotionDraftStatus.NO_EFFECT) null else model.promotion)
             } catch(error:CancellationException) {
@@ -211,7 +211,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             } catch(error:Exception) {
                 val code=(error as? AdminUiFailure)?.code ?: "INVALID_REPLY"
                 if(code in setOf("REAUTHENTICATE","SESSION_EXPIRED","ACCOUNT_CHANGED"))throw error
-                if(sameSource())model=model.copy(promotionError=adminEditorErrorText(code),promotionSealBinding="",
+                if(samePromotionSource(ticket,generation,source))model=model.copy(promotionError=adminEditorErrorText(code),promotionSealBinding="",
                     promotionDraftStatus=if(save)AdminPromotionDraftStatus.UNKNOWN else model.promotionDraftStatus)
             }
         }

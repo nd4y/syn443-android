@@ -16,10 +16,12 @@ class OwnedTun(NamedTuple):
     uid: int
     interface: str
     routes: str
+    underlay_id: int
+    transport: str
 
     @property
-    def identity(self) -> tuple[int, int, str]:
-        return self.net_id, self.uid, self.interface
+    def identity(self) -> tuple[int, int, str, int, str]:
+        return self.net_id, self.uid, self.interface, self.underlay_id, self.transport
 
     @property
     def tun(self) -> tuple[str, str]:
@@ -77,6 +79,13 @@ def _connected(row, transport):
     return ("CELLULAR" if info[1] == "MOBILE" else info[1]) == transport
 
 
+def _underlay(row):
+    if row.count("UnderlyingNetworks:") != 1:
+        return None
+    match = re.search(r"\bUnderlyingNetworks:\s*\[\s*([1-9][0-9]{0,4})\s*\]", row)
+    return match[1] if match else None
+
+
 def _physical(connectivity, transport):
     defaults = re.findall(r"(?m)^[ \t]*Active default network:[ \t]*(\d+)[ \t]*\r?$", connectivity)
     if len(defaults) != 1:
@@ -85,10 +94,10 @@ def _physical(connectivity, transport):
     active = networks.get(defaults[0], "")
     if "VPN" in _transports(active):
         # If Android reports a VPN default, require its single explicit underlay.
-        underlay = re.findall(r"\bUnderlyingNetworks:\s*\[\s*(\d+)\s*\]", active)
-        if len(underlay) != 1 or not _connected(active, "VPN"):
+        underlay = _underlay(active)
+        if not underlay or not _connected(active, "VPN"):
             return False
-        active = networks.get(underlay[0], "")
+        active = networks.get(underlay, "")
     if _transports(active) != [transport] or not _connected(active, transport):
         return False
     # Old Wi-Fi rows can linger after the physical default has already moved to LTE.
@@ -119,11 +128,25 @@ def _owned(uid, management, connectivity):
     section = re.split(r"(?m)^[ \t]*0:[ \t]+io\.syn443\.android[ \t]*\r?$", management)[-1]
     if re.findall(r"(?m)^[ \t]*Active package name:[ \t]*(\S+)[ \t]*\r?$", section) != [PACKAGE]:
         return None
-    rows = [(net_id, row) for net_id, row in _networks(connectivity).items() if "VPN" in _transports(row)]
+    networks = _networks(connectivity)
+    rows = [(net_id, row) for net_id, row in networks.items() if "VPN" in _transports(row)]
     if len(rows) != 1:
         return None
     net_id, row = rows[0]
     if not _connected(row, "VPN"):
+        return None
+    # A usable default starts the clock even when the VPN still uses the old
+    # network. Only credit traffic once the VPN names the expected path.
+    underlay = _underlay(row)
+    link = networks.get(underlay, "")
+    defaults = re.findall(r"(?m)^[ \t]*Active default network:[ \t]*(\d+)[ \t]*\r?$", connectivity)
+    if not underlay or defaults not in ([underlay], [net_id]):
+        return None
+    kinds = _transports(link)
+    if kinds not in (["WIFI"], ["CELLULAR"]) or not _connected(link, kinds[0]):
+        return None
+    transport = kinds[0]
+    if set(_transports(row)) not in ({"VPN"}, {"VPN", transport}):
         return None
     for source in (section, row):
         if re.findall(r"\bOwnerUid:\s*(\d+)\b", source) != [uid]:
@@ -136,7 +159,7 @@ def _owned(uid, management, connectivity):
     if (len(interfaces) != 1 or not re.fullmatch(r"tun[0-9]+", interfaces[0])
             or len(routes) != 1 or not routes[0].strip()):
         return None
-    return OwnedTun(int(net_id), int(uid), interfaces[0], routes[0])
+    return OwnedTun(int(net_id), int(uid), interfaces[0], routes[0], int(underlay), transport)
 
 
 class UsbReader:

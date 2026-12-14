@@ -48,8 +48,11 @@ a fresh stable network epoch, the expected signed configuration and current
 measurement revision, an authorized committed assignment, shell UID coverage
 and a matching route to the actual remote address on the owned TUN at both
 ends of the probe. Android must report a connected VPN with the same network
-ID, owning UID and interface across that request. Recreating the network
-requires a fresh probe on the original clock. The owner UID must match the
+ID, owning UID and interface across that request. The VPN must also name
+one connected underlying network of the expected type. Its ID must remain
+stable and agree with the physical default when Android reports one. A
+usable LTE default starts the clock even if the VPN still points at Wi-Fi.
+Changing either network requires a fresh probe on the original clock. The owner UID must match the
 baseline across the entire run. This demonstrates routing of that request. It cannot
 prove the remote exit country or the path of traffic from every other app.
 

@@ -57,6 +57,17 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     var sealConfirmation by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf<String?>(null)}
     var sealSubmitted by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf(false)}
     var promotionOpen by remember(model.device,model.documentBinding,model.localRevision) { mutableStateOf(false) }
+    // A new preview clears its status. OTHER_PENDING alone may refer to a different device.
+    val pendingCheck = remember(model.device, model.documentBinding, model.localRevision, model.canCheckPromotionDraft) {
+        mutableStateOf(model.canCheckPromotionDraft)
+    }
+    val latestPendingCheck by rememberUpdatedState(pendingCheck)
+    val checkDraft = when (promotionDraftStatus) {
+        AdminPromotionDraftStatus.UNKNOWN, AdminPromotionDraftStatus.RESULT_UNAVAILABLE -> true
+        AdminPromotionDraftStatus.OTHER_PENDING, null -> pendingCheck.value
+        AdminPromotionDraftStatus.SAVED, AdminPromotionDraftStatus.NO_EFFECT, AdminPromotionDraftStatus.ABSENT -> false
+    }
+    SideEffect { pendingCheck.value = checkDraft }
     LaunchedEffect(model.operationBinding,model.canSeal,model.busy) {if(model.canSeal && !model.busy)sealSubmitted=false}
     val activeBusy=editorBusy(model)
     val editable=editorEditable(model) && !activeBusy && pages.isNotEmpty()
@@ -176,11 +187,11 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("Проверить перенос стратегии DNS")
             }
         }
-        val checkDraft=(model.canCheckPromotionDraft && promotionDraftStatus !in setOf(AdminPromotionDraftStatus.SAVED,
-            AdminPromotionDraftStatus.NO_EFFECT,AdminPromotionDraftStatus.ABSENT)) ||
-            promotionDraftStatus in setOf(AdminPromotionDraftStatus.UNKNOWN,AdminPromotionDraftStatus.RESULT_UNAVAILABLE)
         if(checkDraft)item {
-            OutlinedButton(onClick={if(!editorBusy(latestModel))latestActions.checkPromotionDraft()},enabled=!activeBusy,
+            OutlinedButton(onClick = {
+                if (latestPendingCheck === pendingCheck && pendingCheck.value && !editorBusy(latestModel))
+                    latestActions.checkPromotionDraft()
+            }, enabled = !activeBusy,
                 modifier=Modifier.fillMaxWidth().testTag("editor-promotion-draft-check")) {Text("Проверить сохранение черновика переноса")}
         }
         if(!promotionOpen && promotionDraftStatus!=null)item {
