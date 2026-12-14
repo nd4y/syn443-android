@@ -850,6 +850,16 @@ TRIAL_PREFLIGHT_REQUIRED = {
 if mode in TRIAL_PREFLIGHT_REQUIRED:
     assert set(TRIAL_PREFLIGHT_REQUIRED[mode]) <= set(identities), "Missing trial preflight outcomes"
 
+HANDOVER_CONFIRMATION_REQUIRED = {
+    "emulator": [
+        ("io.syn443.android.HealthChecksTest", "handoverTimeoutEligibilityIsBoundToTransportValidationAndStage"),
+        ("io.syn443.android.HealthChecksTest", "validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck"),
+        ("io.syn443.android.HealthChecksTest", "cellularHandoverRequiresProofFromEveryFailureRegardlessOfOrder"),
+    ],
+}
+if mode in HANDOVER_CONFIRMATION_REQUIRED:
+    assert set(HANDOVER_CONFIRMATION_REQUIRED[mode]) <= set(identities), "Missing handover confirmation outcomes"
+
 SHARED_REFRESH_REQUIRED = {
     "emulator": [
         ("io.syn443.android.LoginControllerTest", "chatLostRefreshReplaysOriginalRequestWhilePolicyIsStillCurrent"),

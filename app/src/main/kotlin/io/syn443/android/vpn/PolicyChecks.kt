@@ -28,7 +28,7 @@ class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = f
         ): Boolean {
             if (failure != Failure.TIMEOUT) return false
             return when (transport) {
-                PhysicalTransport.WIFI -> networkValidated && stage == Stage.RESOLVE
+                PhysicalTransport.WIFI -> networkValidated && (stage == Stage.RESOLVE || stage == Stage.TLS)
                 PhysicalTransport.CELLULAR -> stage == Stage.CONNECT || stage == Stage.TLS
                 else -> false
             }
@@ -41,14 +41,13 @@ class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = f
         }
 
         internal fun isHandoverRecoveryEligible(
-            batch: Batch, failure: Failure?, stage: Stage?, transport: PhysicalTransport, networkValidated: Boolean,
+            batch: Batch, transport: PhysicalTransport, networkValidated: Boolean,
         ): Boolean {
             if (!batch.complete) return false
             val failed = batch.observations.filter { it.outcome == Outcome.FAIL }
             when (transport) {
                 PhysicalTransport.WIFI -> if (!networkValidated) return false
-                PhysicalTransport.CELLULAR -> if (failed.none { it.transientTlsTransport })
-                    return isHandoverRecoveryTimeout(failure, stage, transport, networkValidated)
+                PhysicalTransport.CELLULAR -> Unit
                 else -> return false
             }
             // A typed transient failure cannot hide another failed mandatory check.

@@ -246,11 +246,13 @@ when the status is stale or the portal clears. A real portal login and lockdown
 recovery still require device acceptance.
 
 An owned engine on newly selected Wi-Fi can repeat its required HTTPS
-confirmation early after a DNS resolution timeout once Android has validated
-the Wi-Fi path. A capability update on the same Wi-Fi path can carry forward
+confirmation early after a DNS resolution or TLS handshake timeout once
+Android has validated the Wi-Fi path. A capability update on the same Wi-Fi path can carry forward
 one unused allowance to the current epoch. A newly selected cellular path
 continues to allow an early confirmation after a TCP connect or TLS handshake
-timeout. The current VPN intent and physical path epoch own each allowance.
+timeout. Every failed check must qualify, in any order. A later timeout
+cannot hide a trust rejection or a failed response. An incomplete batch is
+ineligible. The current VPN intent and physical path epoch own each allowance.
 Each transport permits one early dispatch in thirty seconds, with at least
 five seconds between health checks. A successful authorized HTTPS check is
 required before the path can become Online. The native restart budget applies
