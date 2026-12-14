@@ -343,9 +343,13 @@ class TunnelService : VpnService() {
         if (!queued && mixedAdmission === admission) mixedAdmission = null
     }
 
-    private fun routeScope(state: RuntimePolicies.Snapshot? = null) = token?.let {
-        RouteScope(boundGeneration,epoch,(state ?: policies.read()).journal.activationGeneration,it,runningConfigHash)
-    }
+    // Native READY can be followed immediately by an adaptive snapshot, before
+    // the outstanding underlay update completes. Late reports and queued checks
+    // must not borrow a scope for that path until the native receipt arrives.
+    private fun routeScope(state: RuntimePolicies.Snapshot? = null) =
+        token?.takeIf { pendingReadyNetwork == null }?.let {
+            RouteScope(boundGeneration,epoch,(state ?: policies.read()).journal.activationGeneration,it,runningConfigHash)
+        }
     private fun failoverWifi(): Boolean = probeContext?.network?.let {
         it.transport == PhysicalTransport.WIFI && it.validated
     } == true
@@ -1089,13 +1093,14 @@ class TunnelService : VpnService() {
         handler.postDelayed(networkApplyTimeout, NetworkApplyBarrier.TIMEOUT_MS)
     }
 
-    private fun nativeNetworkApplied(reported: NetworkApplyTiming.Owner) {
+    private fun nativeNetworkApplied(reported: NetworkApplyTiming.Owner, recordTiming: () -> Unit) {
         val update = pendingReadyNetwork ?: return
         if (network != update.network || update.session != reported.session || update.epoch != reported.epoch ||
             update.generation != reported.generation) return
         if (!networkApplyBarrier.accept(reported, networkApplyOwner(SystemClock.elapsedRealtime()),
                 SystemClock.uptimeMillis())) return
         clearReadyNetworkUpdate()
+        runCatching { recordTiming() }
         if (update.fixture) store.updateCurrent(update.generation) {
             val count = if (it.optLong("testReadyNetworkDeliveredEpoch") == update.epoch)
                 it.optInt("testReadyNetworkDeliveryCount") + 1 else 1
@@ -1433,15 +1438,14 @@ class TunnelService : VpnService() {
             val timingConsent = if (appliedAt > 0) OperatorReadGrant.activeTimingScope() else null
             handler.post {
                 val reported = NetworkApplyTiming.Owner(session, generation, reportedEpoch)
-                if (timingConsent != null && OperatorReadGrant.activeTimingScope() === timingConsent) {
-                    runCatching {
+                nativeNetworkApplied(reported) {
+                    if (timingConsent != null && OperatorReadGrant.activeTimingScope() === timingConsent) {
                         store.serialized {
                             val now = SystemClock.elapsedRealtime()
                             networkApplyTiming.applied(reported, networkApplyOwner(now), timingConsent, appliedAt, now)
                         }
                     }
                 }
-                nativeNetworkApplied(reported)
             }
         }
         override fun event(session: String, kind: Int) { handler.post {
