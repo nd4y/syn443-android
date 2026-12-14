@@ -2367,7 +2367,7 @@ class LoginController private constructor(private val context:android.app.Applic
      * The preflight and all subsequent dispatch checks are in-memory. The
      * first write admission persists one operation, under the same lock as
      * retirement. A timed-out worker cannot start it after close(). */
-    private inner class RefreshWriteOwner(initial: LoginIntent) {
+    private inner class RefreshWriteOwner(initial: LoginIntent, private var retryBeforeWrite: InterruptedRefresh?) {
         private val epoch = workerEpoch
         private val startedMs = elapsed() // Retry spacing only. The replay clock still begins in admit().
         private val rejected = AtomicReference<AuthFailure?>()
@@ -2394,6 +2394,9 @@ class LoginController private constructor(private val context:android.app.Applic
             val nowBoot = boot()
             val nowElapsed = elapsed()
             checkOwner(nowBoot, nowElapsed)
+            // Once this request may write, even a cancelled caller cannot
+            // restore an earlier transport failure for the same request ID.
+            retryBeforeWrite = null
             if (s.phase != LoginPhase.REFRESHING) {
                 val next = LoginRecovery.beginRefreshWrite(s, s.generation, nowBoot, nowElapsed, operation)
                 val saved = commit(s, next)
@@ -2405,12 +2408,21 @@ class LoginController private constructor(private val context:android.app.Applic
         fun close() = synchronized(commands) { live = false }
 
         fun failure(error: AuthException, ownsRequest: () -> Boolean) {
-            if (error.reason == AuthFailure.TRANSPORT && !error.observedRefreshRefusal && rejected.get() == null) {
+            if (!error.observedRefreshRefusal && rejected.get() == null) {
                 synchronized(commands) {
                     val s = login
                     if (s.phase == LoginPhase.REFRESHING && s.hasCachedPolicyPhase() && epoch == commandEpoch &&
-                        epoch == workerEpoch && cancelledGeneration != s.generation && journal.ownsDiagnosticFence(fence) &&
-                        ownsRequest()) interruptedRefresh = InterruptedRefresh(s, epoch, fence, startedMs)
+                        epoch == workerEpoch && cancelledGeneration != s.generation && journal.ownsDiagnosticFence(fence)) {
+                        if (error.reason == AuthFailure.TRANSPORT && ownsRequest()) {
+                            interruptedRefresh = InterruptedRefresh(s, epoch, fence, startedMs)
+                        } else if (error.reason == AuthFailure.CANCELLED && !ownsRequest() && interruptedRefresh == null) {
+                            // Cancellation before admission did not spend the shared retry.
+                            // Preserve its timestamp and identity. Never mint a new one here.
+                            interruptedRefresh = retryBeforeWrite?.takeIf {
+                                it.epoch == epoch && it.fence === fence && it.login == s
+                            }
+                        }
+                    }
                 }
             }
             observeRefreshFailure(login, error, local = rejected.get() == error.reason)
@@ -2424,9 +2436,12 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun resumeSession(initial:LoginIntent,original:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,
                               fetch:Boolean=true, ownsRequest:()->Boolean={true}) {
         var s=initial;var p=original;var session=checkNotNull(p.session)
-        // Consume before the next attempt. A refusal, cancellation or a bad
-        // response to the same request ID cannot inherit its earlier retry.
-        synchronized(commands) { if (workerEpoch == commandEpoch) interruptedRefresh = null }
+        // Hold the exact prior failure only until this attempt can write.
+        // Failed preconditions and server refusals consume it as before.
+        val prior = synchronized(commands) {
+            if (workerEpoch != commandEpoch) null
+            else interruptedRefreshFor(s).also { interruptedRefresh = null }
+        }
         if(s.phase==LoginPhase.REFRESHING)try { requireRefreshReplay(s) } catch (e: AuthException) {
             observeRefreshFailure(s, e, local = true)
             throw e
@@ -2448,7 +2463,7 @@ class LoginController private constructor(private val context:android.app.Applic
             // Discovery, DNS, connect and TLS can fail before any refresh
             // bytes are eligible to leave. Keep an existing attempt intact.
             if(reanchor)session=session.copy(time=protocol.discover(scope).time)
-            val writer = RefreshWriteOwner(s)
+            val writer = RefreshWriteOwner(s, prior)
             val operation = writer.operation
             val reply = try {
                 try {
