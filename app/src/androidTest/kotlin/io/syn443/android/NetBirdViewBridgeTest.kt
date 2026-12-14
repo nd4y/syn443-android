@@ -54,6 +54,9 @@ class NetBirdViewBridgeTest {
             )
             try {
                 NetBirdTestProgress.phase(NetBirdBridgePhase.LOOKUP)
+                // Call the packaged JNI method in an idle process before querying
+                // the view. No other runtime should be closing on this fixture.
+                assertEquals(0, runtime.retirementStack())
                 val method = runtime.javaClass.getMethod("netBirdView", String::class.java)
                 assertEquals(Boolean::class.javaPrimitiveType, method.returnType)
                 for ((phase, raw) in listOf(

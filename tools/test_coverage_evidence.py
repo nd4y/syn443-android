@@ -29,18 +29,68 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, message):
                         exec(gate, {'mode': mode, 'identities': observed})
 
+    def test_local_trial_requires_real_verifier_recovery_and_journal_evidence(self):
+        self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [
+            ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('recovery', 13, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing verified trial lifecycle outcomes')
+
+    def test_slow_engine_stop_uses_only_real_named_android_outcomes(self):
+        self.assert_named_outcome_gate('SLOW_ENGINE_STOP_REQUIRED', [
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing slow engine stop outcomes')
+
+    def test_retained_tun_gate_rejects_missing_or_foreign_traffic_outcome(self):
+        self.assert_named_outcome_gate('RETAINED_TUN_REQUIRED', [
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing retained TUN DNS and IPv6 outcome')
+
+    def test_mode_gate_requires_every_exact_controller_and_dialog_outcome(self):
+        folder = 'app/src/androidTest/kotlin/io/syn443/android'
+        name = 'MANAGED_NETWORK_MODE_REQUIRED'
+        self.assert_named_outcome_gate(name, [('emulator', 8, folder)], 'Missing managed network mode outcomes')
+        root = Path(__file__).resolve().parent.parent
+        source = (root / folder / 'ManagedNetworkModeTest.kt').read_text(encoding='utf-8')
+        methods = re.findall(r'@Test\s+fun\s+(\w+)', source)
+        tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
+        declaration, = [node for node in tree.body if isinstance(node, ast.Assign) and
+                        any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        required = ast.literal_eval(declaration.value)['emulator']
+        self.assertCountEqual([('io.syn443.android.ManagedNetworkModeTest', method) for method in methods], required)
+
     def test_cellular_detector_gate_rejects_every_missing_or_foreign_outcome(self):
         self.assert_named_outcome_gate('CELLULAR_DETECTION_REQUIRED', [
             ('policy', 7, 'core/policy/src/test/kotlin/io/syn443/policy'),
             ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
             ('health', 1, 'core/health/src/test/kotlin/io/syn443/health'),
-            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing exact cellular detector')
+
+    def test_recovery_report_required_rejects_substitution(self):
+        self.assert_named_outcome_gate('RECOVERY_REPORT_REQUIRED', [
+            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing recovery priority report outcomes')
+
+    def test_trial_preflight_required_rejects_substitution(self):
+        self.assert_named_outcome_gate('TRIAL_PREFLIGHT_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing trial preflight outcomes')
+
+    def test_shared_refresh_required_rejects_substitution(self):
+        self.assert_named_outcome_gate('SHARED_REFRESH_REQUIRED', [
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing interrupted shared refresh outcomes')
+
+    def test_report_prequeue_cancellation_requires_both_channel_outcomes(self):
+        self.assert_named_outcome_gate('REPORT_PREQUEUE_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing report queue cancellation outcomes')
 
     def test_offline_reauthentication_gate_rejects_every_missing_or_foreign_outcome(self):
         self.assert_named_outcome_gate('OFFLINE_REAUTH_REQUIRED', [
             ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing exact offline reauthentication')
 
     def test_publication_provenance_gate_requires_exact_source_outcomes_and_rejects_missing_or_foreign_roots(self):
@@ -275,6 +325,9 @@ class CoverageEvidenceTest(unittest.TestCase):
             'actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects',
             'capturedRouteRetriesTcpAddressesWithFreshBoundSocketsAndRejectsLateReplies',
             'absoluteDeadlineAndExplicitCancelCloseAStalledTlsSocket',
+            'stalledHandshakeFallsBackBeforeWritingOneAuthenticatedPost',
+            'invalidTlsIdentityNeverTriesAnotherAddress',
+            'timeoutAfterHttpDispatchNeverReplaysOnAnotherAddress',
         )}
         scope = {'identities': list(expected)}
         exec(code, scope)
@@ -290,6 +343,12 @@ class CoverageEvidenceTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     exec(code, {'identities': list(identities)})
 
+    def test_chat_pause_requires_every_named_storage_and_ui_outcome(self):
+        self.assert_named_outcome_gate('CHAT_PAUSE_REQUIRED', [
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat pause and resume outcomes')
+
     def test_chat_operation_owner_gate_rejects_missing_foreign_and_changed_source_roots(self):
         root = Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))
@@ -303,6 +362,7 @@ class CoverageEvidenceTest(unittest.TestCase):
             'cancelledOperationKeepsAdmissionUntilOwnedChildrenActuallyComplete',
             'immediateCompletionReleasesTheInstalledOwnerWithoutStickingBusy',
             'disposedOwnerCannotClearOrCancelItsReplacementInTheSameScope',
+            'committedDraftConsumesComposerButDoesNotSendAfterLifecycleCancellation',
         }
         expected = {(owner, method) for method in names}
         scope = {'identities': list(expected), 'root': root, 're': re}
@@ -489,7 +549,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({'identity', 'emulator'}, set(editor))
         self.assertEqual({'identity', 'emulator'}, set(comparison))
         required = {}
-        for mode, old_count, new_count in [('identity', 48, 14), ('emulator', 56, 21)]:
+        for mode, old_count, new_count in [('identity', 48, 14), ('emulator', 62, 21)]:
             self.assertEqual(old_count, len(editor[mode]))
             self.assertEqual(new_count, len(comparison[mode]))
             self.assertFalse(set(editor[mode]) & set(comparison[mode]))
@@ -500,8 +560,8 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'AdminLayerControlTest': 26, 'AdminLayerJsonTest': 4,
                 'AdminLayerProtocolTest': 8, 'AdminLayerOwnershipTest': 5, 'AdminLayerComparisonTest': 14}),
             ('emulator', 'app/src/androidTest/kotlin/io/syn443/android', {
-                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 5, 'AdminEditorUiTest': 16,
-                'AdminEditorCoordinatorTest': 21, 'AdminEditorRouteTest': 4,
+                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 6, 'AdminEditorUiTest': 18,
+                'AdminEditorCoordinatorTest': 24, 'AdminEditorRouteTest': 4,
                 'AdminComparisonUiTest': 7, 'AdminComparisonWireTest': 5, 'AdminComparisonRouteTest': 4}),
         ]:
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
@@ -524,7 +584,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         })
         for mode, count, floor, folder in [
             ('identity', 62, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 77, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 83, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))
@@ -602,7 +662,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual(1, len(declarations))
         required = ast.literal_eval(declarations[0].value)
         expected = set()
-        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 11),
+        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 12),
                             ('IngressDependencyProjectionTest', 2)]:
             path = root / 'app/src/androidTest/kotlin/io/syn443/android' / (name + '.kt')
             methods = re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8'))
@@ -1119,8 +1179,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(8, len(expected))
-        self.assertEqual({'io.syn443.android.NetBirdReportTest': 5, 'io.syn443.android.NetBirdPagingUiTest': 2,
+        self.assertEqual(19, len(expected))
+        self.assertEqual({'io.syn443.android.NetBirdReportTest': 5, 'io.syn443.android.NetBirdPagingUiTest': 5,
+                          'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 1}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and
                   any(isinstance(child, ast.Name) and child.id == 'OVERLAY_REPORT_REQUIRED' for child in ast.walk(node))]

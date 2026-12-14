@@ -32,3 +32,44 @@ complete support-retention controls or close M4/M5. No LTE or battery claim.
 ## Temporary attachments during screen recreation
 
 Preparation and export use private cache files tagged with the current chat process. Opening or rotating a chat screen can remove up to 256 abandoned files from previous processes, including the legacy filename format. The current owner closes its temporary files after normal completion or cancellation. Draft attachments stay in the encrypted outbox.
+
+## Pausing an attachment upload
+
+The support screen offers Pause while transferring files in the selected
+conversation. The transfer worker owns one cancellable coroutine. The screen
+reports a pause after the encrypted SQLite transaction finishes. Only Continue
+returns this draft to the automatic queue. Other messages remain eligible.
+Leaving the screen cancels work without marking a new user pause.
+
+The outbox stores a local phase, a per-attempt nonce and up to four server
+upload IDs inside the encrypted draft. Existing drafts without these fields
+remain queued. For a known upload, Continue asks `uploads/status` and sends
+only absent parts. The client uses `uploads/begin` for new uploads or when
+an explicit retry needs to reacquire a rejected upload. Both an expired
+reservation and a permission denial can produce HTTP 403. Before dispatch
+that response, a conflict or an invalid reply stops automatic attempts and
+discards only the affected server handle. The next explicit retry keeps the
+client file ID and must pass the server access check again.
+
+Before `send` the worker disables Pause and persists the exact ordered
+attachment IDs. A retry after a lost acknowledgement replays the same
+client message ID and request body. Deleting a local attempt cannot retract
+a delivered message. Unattached server uploads expire under server retention.
+
+A stale click or callback cannot update an attempt in another conversation,
+a replacement attempt or a new login generation. Discard reads the exact
+selected draft and deletes it and its unshared files in one transaction.
+Draft contents, filenames and upload IDs stay out of logs.
+
+The emulator suite exercises encrypted reopen, a missing chunk, cancellation,
+a late receipt, expired uploads, blocked cleanup and the Compose controls.
+The wire fixture uses synthetic replies. Real transport interruption and
+server retention remain separate acceptance checks.
+
+A client may persist dispatch just before losing its connection. If an
+unlinked reservation expires before the server sees the draft, the precise
+incomplete-upload response from the send endpoint requires a manual retry.
+The encrypted queue retains the author, conversation, message ID, file IDs
+and bytes. The server rechecks access and returns any still-valid handles.
+A timeout or other conflict cannot prove that publication failed, so the
+original dispatch stays sealed until the client can reconcile the receipt.

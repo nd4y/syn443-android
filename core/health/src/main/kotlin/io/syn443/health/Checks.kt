@@ -28,7 +28,8 @@ class ProbeDnsException(val result:DnsResult): java.net.UnknownHostException()
 enum class Stage { QUEUED, RESOLVE, CONNECT, TLS, REQUEST, RESPONSE }
 /** Positional result only. No check identifier, target, exception or response is retained. */
 data class CheckObservation(val outcome: Outcome, val failure: Failure? = null, val stage: Stage? = null,
-    val dnsResult: DnsResult? = null, val tlsDetail: TlsFailureDetail? = null, val transientTlsTransport: Boolean = false) {
+    val dnsResult: DnsResult? = null, val tlsDetail: TlsFailureDetail? = null, val transientTlsTransport: Boolean = false,
+    val handshakeRetried: Boolean = false) {
     init {
         require(dnsResult == null || (outcome == Outcome.FAIL && failure == Failure.DNS && stage == Stage.RESOLVE))
         require(tlsDetail == null || (outcome == Outcome.FAIL && stage == Stage.TLS &&
@@ -49,6 +50,13 @@ class ProbeScope {
     private val socket = AtomicReference<Socket?>()
     @Volatile var stage: Stage = Stage.QUEUED
         private set
+    @Volatile internal var handshakeRetried = false
+        private set
+    @Synchronized internal fun beforeHandshakeRetry() {
+        requireActive()
+        check(stage == Stage.TLS && !handshakeRetried)
+        handshakeRetried = true
+    }
     @Volatile internal var started = false
         private set
     /** Cancellation and the worker's first admission use the same lock. */
@@ -195,12 +203,12 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
         }
         return CheckObservation(outcome, checkFailure, if (scope.started) scope.stage else null,
             dnsResult.takeIf { outcome == Outcome.FAIL }, tlsDetail.takeIf { outcome == Outcome.FAIL },
-            transientTlsTransport)
+            transientTlsTransport, scope.handshakeRetried)
     }
 }
 
 /** A closed transport-only cause is one input to the existing bounded confirmation. */
-private fun provesTransientTlsTransport(error: Throwable?): Boolean {
+internal fun provesTransientTlsTransport(error: Throwable?): Boolean {
     var cause = error ?: return false
     val visited = IdentityHashMap<Throwable, Unit>(8)
     repeat(8) {

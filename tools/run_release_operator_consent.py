@@ -184,7 +184,8 @@ def press(label):
 
 def denied(client):
     for method, arg in (("status", None), ("overlay-status", "netbird"), ("routes-status", None),
-                        ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None)):
+                        ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None),
+                        ("routes-stability-status", None)):
         try:
             client.call(method, arg)
         except ControlError as err:
@@ -274,7 +275,7 @@ def run():
             capabilities = client.call("capabilities")
             assert capabilities["operations"] == ["capabilities", "status", "logs"]
             assert capabilities["optionalOperations"] == ["overlay-status", "routes-status", "auth-status",
-                                                           "config-render", "routes-cooldown-status"]
+                                                           "config-render", "routes-cooldown-status", "routes-stability-status"]
             netbird = client.call("overlay-status", "netbird")
             assert set(netbird) == {"schemaVersion", "provider", "implementation", "configured", "control", "controlTransport"}
             assert netbird["control"] == netbird["controlTransport"] == "unknown"
@@ -295,6 +296,9 @@ def run():
             route_health = client.call("routes-status")
             assert json.loads(subprocess.check_output(route_command, timeout=20))["result"] == route_health
             assert all(row["state"] == "off" for row in route_health["routes"])
+            stability_command = command[:command.index("overlay-status")] + ["routes-stability-status"]
+            assert client.call("routes-stability-status") == route_health
+            assert json.loads(subprocess.check_output(stability_command, timeout=20))["result"] == route_health
             cooldown_command = command[:command.index("overlay-status")] + ["routes-cooldown-status"]
             empty_cooldown = {"schemaVersion": 1, "availability": "unavailable", "routes": []}
             assert client.call("routes-cooldown-status") == empty_cooldown

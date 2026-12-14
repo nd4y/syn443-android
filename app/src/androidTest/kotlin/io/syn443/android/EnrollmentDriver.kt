@@ -18,10 +18,12 @@ import javax.net.ssl.TrustManagerFactory
 /** Test APK only. Ordinary runs retain AndroidJUnitRunner; explicit fixture runs enroll by own UID. */
 class EnrollmentDriver:AndroidJUnitRunner() {
     private var fixtureArguments:Bundle?=null
+    private var ac27Arguments:Bundle?=null
     private var observeCameraPermission = false
     private var observeWifi = false
     private var rootRotationPhase: String? = null
     override fun onCreate(args:Bundle?) {
+        ac27Arguments=args?.takeIf {it.containsKey("ac27Port")}
         rootRotationPhase = args?.getString("rootRotationPhase")
         observeWifi = args?.getString("observeFixtureWifi") == "true"
         observeCameraPermission = args?.getString("observeCameraPermission") == "true"
@@ -55,6 +57,12 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     }
 
     override fun onStart() {
+        ac27Arguments?.let { arguments ->
+            val ok = runCatching { Ac27ConflictFixture(arguments).use { AdminEditorCoordinatorTest.verifyHostedConflict(it) } }.isSuccess
+            finish(if (ok) android.app.Activity.RESULT_OK else 0,
+                Bundle().apply { putString("ac27ConflictWire", if (ok) "verified" else "failed") })
+            return
+        }
         rootRotationPhase?.let { phase ->
             val ok = runCatching { RootRotationFixture.run(targetContext, phase) }.isSuccess
             finish(if (ok) -1 else 0, Bundle().apply {

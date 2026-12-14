@@ -204,45 +204,97 @@ func TestUDPSelectorKeepsOpenAssociationUntilCloseAndUsesCurrentExitOnReopen(t *
 	if !ok {
 		t.Fatal("no configured selector")
 	}
-	selector := group.(interface{ SelectOutbound(string) bool })
+	selector := group.(routeSelector)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	open := func() net.PacketConn {
+	var primaryAssociations, reserveAssociations int32
+	open := func(member string) net.PacketConn {
 		t.Helper()
+		if selector.Now() != member {
+			t.Fatalf("expected %s before opening UDP association", member)
+		}
 		conn, err := group.ListenPacket(interrupt.ContextWithIsExternalConnection(ctx), M.ParseSocksaddr(destination.String()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
+		if member == "primary" {
+			primaryAssociations++
+		} else {
+			reserveAssociations++
+		}
 		return conn
 	}
-	exchange := func(conn net.PacketConn, payload string, wantFirst, wantSecond int32) {
+	account := func(wantFirst, wantSecond int32) {
+		t.Helper()
+		if primary.calls.Load() != primaryAssociations || reserve.calls.Load() != reserveAssociations {
+			t.Fatalf("UDP associations primary %d/%d, reserve %d/%d",
+				primary.calls.Load(), primaryAssociations, reserve.calls.Load(), reserveAssociations)
+		}
+		if first.Load() != wantFirst || second.Load() != wantSecond || received.Load() != wantFirst+wantSecond {
+			t.Fatalf("UDP datagrams primary %d/%d, reserve %d/%d, target %d/%d",
+				first.Load(), wantFirst, second.Load(), wantSecond, received.Load(), wantFirst+wantSecond)
+		}
+	}
+	send := func(conn net.PacketConn, payload string) {
 		t.Helper()
 		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
+		// SOCKS WriteTo can count the encapsulation header. Check the
+		// destination and exact application payload on the return path.
 		if _, err := conn.WriteTo([]byte(payload), destination); err != nil {
-			t.Fatal(err)
-		}
-		var answer [64]byte
-		n, _, err := conn.ReadFrom(answer[:])
-		if err != nil || string(answer[:n]) != payload {
-			t.Fatalf("missing echo for %q: %v", payload, err)
-		}
-		if first.Load() != wantFirst || second.Load() != wantSecond || received.Load() != wantFirst+wantSecond {
-			t.Fatalf("unexpected UDP relay counts: primary %d, reserve %d, target %d", first.Load(), second.Load(), received.Load())
+			t.Fatalf("UDP write failed for %q: %v", payload, err)
 		}
 	}
-	original := open()
+	receive := func(conn net.PacketConn, payload string, wantFirst, wantSecond int32) {
+		t.Helper()
+		var answer [64]byte
+		n, from, err := conn.ReadFrom(answer[:])
+		if err != nil || from == nil || from.String() != destination.String() || string(answer[:n]) != payload {
+			t.Fatalf("missing echo for %q: %v", payload, err)
+		}
+		account(wantFirst, wantSecond)
+	}
+	exchange := func(conn net.PacketConn, payload string, wantFirst, wantSecond int32) {
+		t.Helper()
+		send(conn, payload)
+		receive(conn, payload, wantFirst, wantSecond)
+	}
+	original := open("primary")
 	exchange(original, "original-before-change", 1, 0)
+	send(original, "pending-on-primary")
 	if selector.SelectOutbound("unassigned") || !selector.SelectOutbound("reserve") {
 		t.Fatal("selector membership or reselection failed")
 	}
-	exchange(original, "original-after-change", 2, 0)
-	next := open()
-	exchange(next, "new-after-change", 2, 1)
+	receive(original, "pending-on-primary", 2, 0)
+	exchange(original, "original-after-change", 3, 0)
+	next := open("reserve")
+	exchange(next, "new-after-change", 3, 1)
 	if err := original.Close(); err != nil {
 		t.Fatal(err)
 	}
-	exchange(open(), "reopened-after-close", 2, 2)
+	reopened := open("reserve")
+	exchange(reopened, "reopened-after-close", 3, 2)
+
+	send(next, "pending-on-reserve")
+	if !selector.SelectOutbound("primary") || selector.Now() != "primary" {
+		t.Fatal("could not return UDP selection to primary")
+	}
+	receive(next, "pending-on-reserve", 3, 3)
+	exchange(next, "reserve-after-return", 3, 4)
+	exchange(reopened, "reopened-after-return", 3, 5)
+	returned := open("primary")
+	exchange(returned, "new-after-return", 4, 5)
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+	exchange(open("primary"), "reopened-after-return", 5, 5)
+	if err := primary.listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if udpPayloadWire(group, destination) == nil {
+		t.Fatal("refused primary escaped through a different UDP path")
+	}
+	account(5, 5)
 }

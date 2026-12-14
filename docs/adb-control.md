@@ -34,6 +34,16 @@ An empty list means the current process has no route rows to report.
 Reading the snapshot does not schedule probes. Device and proxy addresses,
 route names and policy contents stay on the phone.
 
+To include the stability of each fresh, verified adaptive path, run
+`python3 tools/syn443ctl.py --serial <adb-serial> --local-read routes-stability-status`.
+The command requires a current local diagnostics grant. It checks the optional
+capability before reading the device. A compatible device can add `stability`
+with `quality` (`DEGRADED`, `STEADY` or `INSUFFICIENT`) and `samples` (0 to 5).
+The count covers at most ten minutes. Zero means no usable history.
+A degraded route can still be working. The field disappears when the
+selection or check is no longer current. The command never starts a probe.
+See [route stability](route-search-status.md#stability-of-a-usable-route).
+
 Use `python3 tools/syn443ctl.py --serial <adb-serial> --local-read config-render`
 to inspect the running configuration. The command returns protocol counts,
 whether adaptive routing is active, and available DNS and route-rule counts
@@ -70,7 +80,7 @@ through ADB shell. It does not open a management port.
 | `diagnostic-bundle` | Redacted state, captive-portal events, current transport and IP-family availability, activation-check freshness, route totals and process counters; no peer names, profiles, config or credentials |
 | `routes-status`, `routes-check`, `routes-cancel` | Current results, request checks, or cancel; add `--route route-2` to check just one route |
 | `overlay-status --provider NAME` | Accepts `netbird`, `tailscale` and `zerotier`. Planned modules return `not_implemented`. NetBird reports management and signal status. Read peer data paths with `netbird-view`. |
-| `netbird-status`, `netbird-diagnose` | Overlay status or request diagnostics |
+| `netbird-status`, `netbird-diagnose` | Read overlay status or request one peer check on the current network. A pending reply acknowledges the queue. Read the next status to see a result. |
 | `netbird-cancel --job-id <id>` | Request cancellation of the diagnostic job shown by status |
 | `netbird-view --section peers --page 1` | Select a read-only peer page; `--section diagnostics` selects result pages, page0..63 |
 | `vpn-start`, `vpn-stop`, `vpn-resume` | Submit a command to the durable VPN intent controller |

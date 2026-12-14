@@ -3,6 +3,7 @@ package io.syn443.android
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -133,6 +134,95 @@ class AdminEditorUiTest {
             assertEquals(1,checks)
             assertEquals(0,sourceWrites)
         }
+    }
+
+    @Test fun unknownDestinationDraftRequiresExplicitSealConfirmation() {
+        val editor = AdminEditorModel(device = "device-a", localRevision = 2, documentBinding = "source-a",
+            phase = AdminEditorPhase.EDITING, pages = listOf("{}"))
+        val checked = io.syn443.identity.Identity.hash("checked-destination".toByteArray())
+        val binding = mutableStateOf("")
+        val sealedBindings = mutableListOf<String>()
+        var otherWrites = 0
+        compose.setContent { MaterialTheme {
+            AdminEditorScreen(editor, AdminEditorActions(
+                checkPromotionDraft = { binding.value = checked },
+                sealPromotionDraft = { sealedBindings.add(it) },
+                savePromotionDraft = { _, _ -> otherWrites++ }, sealPending = { otherWrites++ },
+                saveDraft = { otherWrites++ }, publish = { _, _ -> otherWrites++ }
+            ), promotionDraftStatus = AdminPromotionDraftStatus.UNKNOWN, promotionSealBinding = binding.value)
+        } }
+        scroll("editor-promotion-draft-status")
+        compose.onNodeWithTag("editor-promotion-draft-seal").assertDoesNotExist()
+        scroll("editor-promotion-draft-check")
+        compose.onNodeWithTag("editor-promotion-draft-check").performClick()
+        scroll("editor-promotion-draft-seal")
+        compose.onNodeWithTag("editor-promotion-draft-seal").performClick()
+        compose.onNodeWithTag("editor-promotion-seal-dialog").assertExists()
+        compose.onNodeWithText("Ничего не будет опубликовано или удалено.", substring = true).assertExists()
+        compose.onNodeWithTag("editor-promotion-seal-cancel").performClick()
+        compose.onNodeWithTag("editor-promotion-seal-dialog").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(sealedBindings.isEmpty()) }
+        compose.onNodeWithTag("editor-promotion-draft-seal").performClick()
+        compose.onNodeWithTag("editor-promotion-seal-confirm").performSemanticsAction(SemanticsActions.OnClick) {
+            click -> click(); click()
+        }
+        compose.onNodeWithTag("editor-promotion-seal-dialog").assertDoesNotExist()
+        compose.onNodeWithTag("editor-promotion-draft-seal").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(checked), sealedBindings)
+            assertEquals(0, otherWrites)
+        }
+    }
+
+    @Test fun destinationDraftSealRejectsUnavailableOrStaleConfirmation() {
+        fun source(document: String = "source-a", revision: Long = 2) = AdminEditorModel(
+            device = "device-a", localRevision = revision, documentBinding = document,
+            phase = AdminEditorPhase.EDITING, pages = listOf("{}"), canCheckPromotionDraft = true)
+        val original = source()
+        val editor = mutableStateOf(original)
+        val checked = io.syn443.identity.Identity.hash("checked-destination".toByteArray())
+        val next = io.syn443.identity.Identity.hash("new-destination".toByteArray())
+        val binding = mutableStateOf("invalid")
+        val status = mutableStateOf(AdminPromotionDraftStatus.UNKNOWN)
+        var writes = 0
+        compose.setContent { MaterialTheme {
+            AdminEditorScreen(editor.value, AdminEditorActions(sealPromotionDraft = { writes++ }),
+                promotionDraftStatus = status.value, promotionSealBinding = binding.value)
+        } }
+        scroll("editor-promotion-draft-status")
+        compose.onNodeWithTag("editor-promotion-draft-seal").assertDoesNotExist()
+        for (outcome in AdminPromotionDraftStatus.entries.filter { it != AdminPromotionDraftStatus.UNKNOWN }) {
+            compose.runOnIdle { binding.value = checked; status.value = outcome }
+            scroll("editor-promotion-draft-status")
+            compose.onNodeWithTag("editor-promotion-draft-seal").assertDoesNotExist()
+        }
+        fun staleAfter(change: () -> Unit) {
+            compose.runOnIdle {
+                editor.value = original
+                binding.value = checked
+                status.value = AdminPromotionDraftStatus.UNKNOWN
+            }
+            scroll("editor-promotion-draft-seal")
+            compose.onNodeWithTag("editor-promotion-draft-seal").performClick()
+            lateinit var oldClick: () -> Boolean
+            compose.onNodeWithTag("editor-promotion-seal-confirm").performSemanticsAction(SemanticsActions.OnClick) {
+                oldClick = it
+            }
+            compose.runOnIdle { change() }
+            compose.onNodeWithTag("editor-promotion-seal-dialog").assertDoesNotExist()
+            // Restoring the old values must not reactivate the captured callback.
+            compose.runOnIdle {
+                editor.value = original
+                binding.value = checked
+                status.value = AdminPromotionDraftStatus.UNKNOWN
+            }
+            compose.runOnIdle { oldClick(); assertEquals(0, writes) }
+        }
+        staleAfter { binding.value = next }
+        staleAfter { editor.value = source(document = "source-b") }
+        staleAfter { editor.value = source(revision = 3) }
+        staleAfter { editor.value = original.withBusy(true) }
+        staleAfter { status.value = AdminPromotionDraftStatus.SAVED }
     }
 
     @Test fun smallEditorSeparatesLocalSaveServerDraftAndPreviewAndShowsParentProvenance() {

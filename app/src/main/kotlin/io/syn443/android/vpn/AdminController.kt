@@ -649,7 +649,8 @@ internal class AdminController private constructor(private val context:Applicati
                         require(request.action == AdminLayerAction.PROMOTION_PREPARE)
                         return owned.protocol.layerAction(request, checkedSession(false), scope) as AdminPromotionPrepared
                     }
-                    override fun reconcile(request:AdminOperationRequest)=owned.protocol.operationReconcile(request,checkedSession(true),scope)
+                    override fun reconcile(request:AdminOperationRequest)=owned.protocol.operationReconcile(
+                        request,checkedSession(AdminLayerControl.promotionDraftSource(request.original)==null),scope)
                     override fun promotionDraftAction(request:AdminLayerRequest):AdminLayerReply {
                         require(request.action==AdminLayerAction.DRAFT_GET ||
                             request.action==AdminLayerAction.DRAFT_PUT && AdminLayerControl.promotionDraftSource(request)!=null)

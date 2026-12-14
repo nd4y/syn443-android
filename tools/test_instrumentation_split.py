@@ -14,7 +14,7 @@ from run_packaged_instrumentation import (
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
-LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(22)}
+LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(23)}
 EXPECTED = frozenset({OTHER} | LIFECYCLE)
 
 
@@ -47,7 +47,8 @@ def source(root, name, methods):
 class InstrumentationSplitTest(unittest.TestCase):
     def test_current_source_inventory_covers_every_identity_and_exact_lifecycle_class(self):
         observed = source_inventory(Path(__file__).resolve().parents[1])
-        self.assertEqual(22, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertEqual(23, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertIn((LIFECYCLE_CLASS, "retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
 
     def test_simple_source_inventory_matches_all_methods_without_discovery_or_dummy_passes(self):
@@ -80,7 +81,7 @@ class InstrumentationSplitTest(unittest.TestCase):
 
     def test_merge_preserves_full_disjoint_union_and_one_copy_of_every_case(self):
         merged = merge_phases(suite({OTHER}), suite(LIFECYCLE), EXPECTED)
-        self.assertEqual('23', merged.get('tests'))
+        self.assertEqual('24', merged.get('tests'))
         self.assertEqual(EXPECTED, {(c.get('classname'), c.get('name')) for c in merged})
 
     def test_merge_rejects_missing_foreign_duplicate_and_wrong_partition_identities(self):
@@ -128,7 +129,7 @@ class InstrumentationSplitTest(unittest.TestCase):
             root = Path(directory)
             self.invoke(root, dispatch)
             path = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
-            self.assertEqual(23, len(ET.parse(path).getroot()))
+            self.assertEqual(24, len(ET.parse(path).getroot()))
         self.assertEqual([1500, 600], [timeout for _, timeout in calls])
         for (command, _), key in zip(calls, ('notClass', 'class')):
             self.assertEqual(['-e', key, LIFECYCLE_CLASS], command[-4:-1])

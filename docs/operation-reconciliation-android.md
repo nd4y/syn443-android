@@ -101,11 +101,13 @@ Seven new production types join the same90% per-class gate:
 source-name self-tests prevent optional or substituted evidence.
 
 Actions uses the exact Go source
-`70d64d9fa91885af776a829f18c6826bc4f59f43` to regenerate eight original
+`e8d0a0c5da3d854da4b20e3f45d504896184360b` to regenerate eight original
 envelopes and 36 outcomes. It also generates the signed runtime status
 specimen with distinct synthetic CONFIG and POLICY roots. Kotlin verifies the
 exact POLICY permit, its command binding and its deadline, and rejects CONFIG
-substitution. The bounded fixtures live in the owned direct child of
+substitution. A separate trial specimen carries a signed approval and permit.
+Android reads the reviewed trial and the candidate from its own locked vectors
+and checks the exact bytes, subject and original deadlines. The bounded fixtures live in the owned direct child of
 `RUNNER_TEMP`. The job publishes finite test results and erases the fixtures
 when it exits.
 

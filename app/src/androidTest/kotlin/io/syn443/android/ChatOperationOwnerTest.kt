@@ -16,6 +16,31 @@ class ChatOperationOwnerTest {
     @get:Rule val compose = createComposeRule()
     private lateinit var owner: ChatOperationOwner
 
+    @Test fun committedDraftConsumesComposerButDoesNotSendAfterLifecycleCancellation() = runBlocking {
+        var queued = 0
+        var consumed = 0
+        var sent = false
+        val attempt = launch {
+            val parent = currentCoroutineContext().job
+            io.syn443.android.chat.persistChatDraft({
+                queued++
+                parent.cancel()
+            }) { consumed++ }
+            sent = true
+        }
+        attempt.join()
+        assertTrue(attempt.isCancelled)
+        assertEquals(1, queued)
+        assertEquals(1, consumed)
+        assertFalse(sent)
+        try {
+            io.syn443.android.chat.persistChatDraft({ error("storage unavailable") }) { consumed++ }
+            fail("write failure lost")
+        } catch (_: IllegalStateException) {
+            assertEquals(1, consumed)
+        }
+    }
+
     private fun content(shown: MutableState<Boolean> = mutableStateOf(true)) {
         compose.setContent {
             val scope = rememberCoroutineScope()

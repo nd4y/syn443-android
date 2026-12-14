@@ -165,6 +165,105 @@ class BoundedHttpTest {
         assertEquals(1,binds)
     }
 
+    private class CapturedAddresses(private vararg val answers: InetAddress) : HttpRoute {
+        val sockets = mutableListOf<Socket>()
+        override fun resolve(host: String) = answers.toList()
+        override fun bind(socket: Socket) {
+            assertTrue(sockets.all { it.isClosed })
+            sockets.add(socket)
+        }
+        override fun check() = Unit
+    }
+
+    @Test fun stalledHandshakeFallsBackBeforeWritingOneAuthenticatedPost() {
+        val stalled = dnsV4(2)
+        val healthy = dnsV4(1)
+        val route = CapturedAddresses(stalled, healthy)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            ServerSocket(0, 1, stalled).use { first ->
+                first.soTimeout = 5000
+                serverContext.serverSocketFactory.createServerSocket(first.localPort, 1, healthy).use { second ->
+                    second.soTimeout = 5000
+                    val reply = worker.submit<ByteArray> {
+                        first.accept().use { blackhole ->
+                            blackhole.soTimeout = 5000
+                            // ClientHello arrived, but this peer never completes TLS.
+                            assertEquals(22, blackhole.getInputStream().read())
+                            second.accept().use { socket ->
+                                socket.soTimeout = 3000
+                                val input = socket.getInputStream().buffered()
+                                val headers = StringBuilder()
+                                while (!headers.endsWith("\r\n\r\n")) {
+                                    val byte = input.read()
+                                    check(byte >= 0 && headers.length < 8192)
+                                    headers.append(byte.toChar())
+                                }
+                                assertTrue(headers.startsWith("POST /test HTTP/1.1\r\n"))
+                                assertTrue(headers.contains("Host: localhost:${first.localPort}\r\n"))
+                                val received = input.readNBytes(3)
+                                socket.getOutputStream().write("HTTP/1.1 204 OK\r\n\r\n".toByteArray())
+                                received
+                            }
+                        }
+                    }
+                    val body = byteArrayOf(1, 2, 3)
+                    BoundedHttp().use { client ->
+                        val response = client.exchange("POST", "https://localhost:${first.localPort}/test",
+                            body = body, route = route, factory = trusted, timeoutMs = 4000)
+                        assertEquals(204, response.status)
+                    }
+                    assertArrayEquals(body, reply.get(5, TimeUnit.SECONDS))
+                    assertEquals(2, route.sockets.size)
+                    assertTrue(route.sockets.all { it.isClosed })
+                }
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun invalidTlsIdentityNeverTriesAnotherAddress() {
+        val route = CapturedAddresses(dnsV4(1), dnsV4(2))
+        val failure = assertThrows(DeliveryException::class.java) {
+            tlsRequest(host = "127.0.0.1", route = route)
+        }
+        assertEquals(DeliveryFailure.TLS, failure.reason)
+        assertTrue(route.sockets.single().isClosed)
+    }
+
+    @Test fun timeoutAfterHttpDispatchNeverReplaysOnAnotherAddress() {
+        val route = CapturedAddresses(dnsV4(1), dnsV4(2))
+        val worker = Executors.newSingleThreadExecutor()
+        val release = CountDownLatch(1)
+        try {
+            serverContext.serverSocketFactory.createServerSocket(0, 1, dnsV4(1)).use { server ->
+                server.soTimeout = 4000
+                val received = worker.submit<Int> {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 4000
+                        val first = socket.getInputStream().read()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        first
+                    }
+                }
+                BoundedHttp().use { client ->
+                    val failure = assertThrows(DeliveryException::class.java) {
+                        client.exchange("POST", "https://localhost:${server.localPort}/test",
+                            body = byteArrayOf(42), route = route, factory = trusted, timeoutMs = 2000)
+                    }
+                    assertEquals(DeliveryFailure.DEADLINE, failure.reason)
+                }
+                release.countDown()
+                assertEquals('P'.code, received.get(5, TimeUnit.SECONDS).toInt())
+                assertTrue(route.sockets.single().isClosed)
+            }
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun diagnosticUploadChecksConsentAgainBeforeItWritesAnyCounterBytes() {
         val loopback=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
         val checks=AtomicInteger()
@@ -213,6 +312,106 @@ class BoundedHttpTest {
     @Test fun enrollmentRefreshDispatchDeadlineStopsBeforeAuthorizationHeadersReachTlsPeer() {
         assertRefreshDispatchFailureBeforeWire(DeliveryException(DeliveryFailure.DEADLINE))
         assertRefreshDispatchFailureBeforeWire(AuthException(AuthFailure.SESSION_EXPIRED))
+    }
+
+    @Test fun refreshWriteCannotStartDuringDnsTcpOrFailedTls() {
+        val commits = AtomicInteger()
+        fun scope() = BoundedHttp.Scope(null) { commits.incrementAndGet() }
+        val path = "/v1/device/session/refresh"
+        val url = "https://localhost" + path
+        BoundedHttp().use { http ->
+            val dns = assertThrows(DeliveryException::class.java) {
+                http.exchange("POST", url, body = byteArrayOf(1), scope = scope(), route = CapturedAddresses())
+            }
+            assertEquals(DeliveryFailure.DNS, dns.reason)
+            val tcp = assertThrows(DeliveryException::class.java) {
+                http.exchange("POST", url, body = byteArrayOf(1), scope = scope(),
+                    connect = { _, _, _ -> throw java.net.ConnectException() })
+            }
+            assertEquals(DeliveryFailure.TRANSPORT, tcp.reason)
+            val worker = Executors.newSingleThreadExecutor()
+            try {
+                serverContext.serverSocketFactory.createServerSocket(0, 1, dnsV4(1)).use { server ->
+                    server.soTimeout = 4_000
+                    val peer = worker.submit {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 3_000
+                            // Only localhost is in the certificate. Expect the client to abort.
+                            try { (socket as SSLSocket).startHandshake() } catch (_: java.io.IOException) { }
+                        }
+                    }
+                    val tls = assertThrows(DeliveryException::class.java) {
+                        http.exchange("POST", "https://127.0.0.1:${server.localPort}$path", body = byteArrayOf(1),
+                            scope = scope(), factory = trusted, route = CapturedAddresses(dnsV4(1)), timeoutMs = 4_000)
+                    }
+                    assertEquals(DeliveryFailure.TLS, tls.reason)
+                    peer.get(4, TimeUnit.SECONDS)
+                }
+            } finally { worker.shutdownNow() }
+        }
+        assertEquals(0, commits.get())
+    }
+
+    @Test fun refreshWriteCommitsBetweenTlsAndHeadersAndFencesTheBody() {
+        for (mode in listOf("commit-failed", "revoked", "no-body", "allow")) {
+            val path = "/v1/device/session/refresh"
+            val anchors = AtomicInteger()
+            val checks = AtomicInteger()
+            val rejection = AuthException(AuthFailure.CANCELLED)
+            val handshake = CountDownLatch(1)
+            val worker = Executors.newSingleThreadExecutor()
+            try {
+                serverContext.serverSocketFactory.createServerSocket(0, 1, dnsV4(1)).use { server ->
+                    server.soTimeout = 4_000
+                    val received = worker.submit<Int> {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 3_000
+                            (socket as SSLSocket).startHandshake()
+                            handshake.countDown()
+                            val input = socket.inputStream.buffered()
+                            fun next(): Int = try { input.read() }
+                                catch (_: java.io.EOFException) { -1 }
+                                catch (_: SSLException) { -1 }
+                            if (mode == "no-body" || mode == "allow") {
+                                val header = StringBuilder()
+                                while (!header.endsWith("\r\n\r\n")) {
+                                    val byte = next()
+                                    check(byte >= 0 && header.length < 8_192)
+                                    header.append(byte.toChar())
+                                }
+                                assertTrue(header.startsWith("POST $path HTTP/1.1\r\n"))
+                                assertTrue(header.contains("\r\nAuthorization: DPoP fixture\r\n"))
+                                assertEquals(1, anchors.get())
+                            }
+                            val byte = next()
+                            if (mode == "allow") {
+                                socket.outputStream.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray())
+                            }
+                            byte
+                        }
+                    }
+                    val scope = BoundedHttp.Scope(dispatchCheck = {
+                        val check = checks.incrementAndGet()
+                        if (mode == "revoked" && check == 2 || mode == "no-body" && check == 3) throw rejection
+                    }, onFirstWrite = {
+                        check(handshake.await(2, TimeUnit.SECONDS))
+                        assertEquals(1, checks.get())
+                        assertEquals(1, anchors.incrementAndGet())
+                        if (mode == "commit-failed") throw rejection
+                    })
+                    BoundedHttp().use { http ->
+                        fun send() = http.exchange("POST", "https://localhost:${server.localPort}$path",
+                            headers = mapOf("Authorization" to "DPoP fixture"), body = byteArrayOf(42),
+                            scope = scope, factory = trusted, route = CapturedAddresses(dnsV4(1)), timeoutMs = 4_000)
+                        if (mode == "allow") assertEquals(204, send().status)
+                        else assertSame(rejection, assertThrows(AuthException::class.java) { send() })
+                    }
+                    assertEquals(if (mode == "allow") 42 else -1, received.get(4, TimeUnit.SECONDS).toInt())
+                    assertEquals(1, anchors.get())
+                    assertEquals(when (mode) { "commit-failed" -> 1; "revoked" -> 2; else -> 3 }, checks.get())
+                }
+            } finally { worker.shutdownNow() }
+        }
     }
 
     @Test fun dispatchScopeRechecksCancellationAfterTheAdmissionCallback() {

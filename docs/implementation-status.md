@@ -1,5 +1,67 @@
 # Implementation and acceptance snapshot
 
+## Local trials and recovery
+
+The [trial session](local-trial-recovery.md) verifies a scoped permit,
+consumes each handoff once in an encrypted journal and requires fresh
+baseline health checks before reporting restoration. It is exercised
+through a controller adapter. No production entry point starts a local
+trial. AC31 remains open pending policy delivery, native dispatch and
+physical acceptance under loss of the management path.
+
+## Required checks and optional uploads
+
+The controller defers telemetry and runtime reports when a mandatory check
+is waiting or running. It cancels active report requests and rejects their
+late replies. Assignment refresh stays available. A simultaneous periodic
+check takes precedence without advancing an unsent report's timer. This
+covers the Android admission boundary. A simultaneous physical workload
+is still required for AC76.
+
+## Peer checks and optional uploads during handover
+
+A tap captures the VPN generation and network epoch on screen. The shell
+uses the current snapshot. A single pending start must obtain a routine
+slot from the durable probe budget before the engine can claim it once.
+The controller accepts the claim for less than two seconds and checks
+the original owner, configuration, network and lease again. A queued
+response does not certify that the SDK started a job.
+
+Starting a check runs off the UI thread. An unanswered call retains its
+slot. After queue acknowledgement, the original 18-second wait survives
+closing and reopening details for the same owner. Cancellation stays independent. A newer terminal report dismisses the
+waiting message even if a short job finished between polls. Telemetry and
+runtime reports also remember the owner before queueing, so cancellation
+on network change invalidates work before it can open a new transport.
+
+These checks cover start admission and cancellation boundaries. AC76 still
+needs combined measurements for the traffic, CPU and concurrency budgets
+and end-to-end cancellation evidence during a physical handover.
+
+## Lost session replies
+
+Chat and background reporting share the same login journal. A transport
+failure after a refresh write is tracked independently from the result of
+the command that started it. While a cached policy is usable, the next poll
+can retry after 30 seconds without waiting for the ordinary refresh interval.
+The device reuses the original operation within the original 180-second
+window. A cancelled owner or a refusal cannot grant a new transport retry.
+An outage beyond that window still requires sign-in.
+
+## Expired sign-in and recovery priority
+
+A registered device can finish a timed-out browser attempt in the foreground
+even when it has no valid offline policy. The app keeps the device binding and
+requests another sign-in. The five-minute browser deadline and the original
+offline expiry still apply. A fresh sign-in explicitly requests login from
+the identity provider.
+
+Required VPN recovery takes priority over [optional cellular checks](cellular-detection.md).
+Native peer diagnostics bind a queued request to the original outbound and
+network epoch. Both changes cover part of AC76. A simultaneous workload across
+telemetry, route search, peer checks and diagnostics still needs verification
+against the combined budgets and the cancellation deadline.
+
 ## Managed support status
 
 The Diagnostics screen can fetch an assigned, signed status request while its
@@ -378,7 +440,27 @@ When permitted, choose a mode and duration in minutes. The same dialog can
 cancel the temporary choice. Network replacement, policy withdrawal and time
 expiry retire a previous choice. A home mode requires a fresh TLS proof on
 the current Wi-Fi even when explicitly selected. A mode selection grants no
-additional direct egress. Physical deployment and acceptance are separate.
+additional direct egress.
+
+Opening the dialog selects the current mode if the policy allows the user
+to choose it. Changing the duration alone keeps home Wi-Fi or restricted
+cellular selected. For an existing manual choice the initial duration is the
+remaining time rounded up to minutes and capped by the policy. Confirming
+starts a new interval, still bounded by the policy lease. If the current
+mode is outside the available choices, select an allowed alternative before
+confirming. Cancel discards the draft. Clearing a manual choice restores
+the assigned or detected mode, even if the draft duration is invalid.
+
+A new detector result can change the cellular mode while the physical network
+and both available choices stay the same. The controller replaces the command
+stamp when the effective mode, source, available choices or maximum duration
+change. An unchanged observation preserves an open draft. A replacement
+closes it and rejects a late confirmation from the previous observation.
+
+The eight required controller and Compose tests use synthetic observations.
+The enrolled emulator also exercises traffic before and after a temporary
+ordinary Wi-Fi choice. AC09 remains partial pending physical verification,
+route-choice explanations and traffic checks across all four modes.
 
 
 ## Management outage on Wi-Fi
@@ -511,3 +593,18 @@ independent check saw `SSL_SYSCALL` twice and then returned HTTP 204 by
 The intermittent delays and the cause of the TLS failures remain unresolved.
 The Wi-Fi p95 objective across devices, restricted-cellular detection,
 natural Doze, unplugged energy and endurance still require evidence.
+
+## Bidirectional TCP and UDP switches
+
+The native test suite exercises a primary exit, its reserve and the return to
+the primary. The TCP test requires fresh evidence before each selector change.
+Existing streams exchange distinct payloads after both changes. A new stream
+uses the current exit. Counts at both HTTP proxies and the echo target include
+the route checks themselves. Network invalidation also restores the default.
+
+The UDP case keeps SOCKS associations open and checks both existing and
+reopened associations. It compares the datagram counts at both proxies with
+the target after each echo. Both protocols have a final negative check with
+the selected listener closed. Unexpected delivery or use of another exit
+fails the test. These bounded loopback cases run in normal and race builds.
+Physical TUN handover and sustained load remain separate AC20 checks.

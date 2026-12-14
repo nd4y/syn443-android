@@ -11,6 +11,7 @@ import secrets
 import ssl
 import subprocess
 import re
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -84,10 +85,13 @@ class CapabilityHead:
 
 
 class Fixture:
-    def __init__(self,config, *, assigned_device=None, policy_ttl_seconds=600):
+    def __init__(self,config, *, assigned_device=None, policy_ttl_seconds=600, oidc_only=False):
         self.assigned_device=assigned_device
         self.policy_ttl_seconds=policy_ttl_seconds
-        self.publisher=Publisher();self.root=Path(self.publisher.temp.name)
+        self.oidc_only=oidc_only
+        self.oidc_directory=tempfile.TemporaryDirectory(prefix='syn443-oidc-') if oidc_only else None
+        self.publisher=None if oidc_only else Publisher()
+        self.root=Path(self.oidc_directory.name if oidc_only else self.publisher.temp.name)
         self.rsa=self.root/'issuer.pem';self.cert=self.root/'tls.pem';self.tls_key=self.root/'tls-key.pem'
         subprocess.run([OPENSSL,'genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',str(self.rsa)],check=True,capture_output=True)
         subprocess.run([OPENSSL,'req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes',
@@ -122,9 +126,13 @@ class Fixture:
         self.support_reconnect_requests = {RECONNECT_OFFER_PATH: 0, RECONNECT_RESULT_PATH: 0}
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
     def close(self):
-        self.server.shutdown();self.server.server_close();self.thread.join(timeout=3);self.publisher.close()
-    def bootstrap(self):return {'serviceId':'emulator','issuer':self.issuer,'clientId':'test','apiOrigin':self.origin,
-        'roots':{'test-root':self.publisher.spki},'tlsCaDer':self.ca}
+        self.server.shutdown();self.server.server_close();self.thread.join(timeout=3)
+        if self.oidc_only:
+            self.oidc_directory.cleanup()
+        else:
+            self.publisher.close()
+    def bootstrap(self, *, roots=None):return {'serviceId':'emulator','issuer':self.issuer,'clientId':'test','apiOrigin':self.origin,
+        'roots':roots if roots is not None else {'test-root':self.publisher.spki},'tlsCaDer':self.ca}
     def jwt(self,thumb,nonce=None):
         now=int(time.time());claims={'iss':self.issuer,'sub':'synthetic-owner','aud':'test' if nonce else 'syn443-api','azp':'test','iat':now,'exp':now+300}
         if nonce:claims['nonce']=nonce
@@ -152,6 +160,9 @@ class Fixture:
         return thumb,claims
     def request(self,method,path,headers,body):
         parsed=urlsplit(path);oidc='/realms/test/protocol/openid-connect'
+        if self.oidc_only and parsed.path not in ('/realms/test/.well-known/openid-configuration',
+                                                oidc+'/auth', oidc+'/token', oidc+'/certs'):
+            return 404,None,{}
         if parsed.path in self.support_status_requests:
             self.support_status_requests[parsed.path] += 1
         if parsed.path in self.support_reconnect_requests:

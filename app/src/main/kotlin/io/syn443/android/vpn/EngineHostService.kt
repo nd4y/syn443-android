@@ -20,9 +20,29 @@ import java.nio.channels.FileLock
 class EngineHostService : Service() {
     private val workerThread = HandlerThread("native-engine")
     private lateinit var worker: Handler
+    private val stopSampleArmed = java.util.concurrent.atomic.AtomicBoolean()
+
+    // The worker itself may be blocked in Go. Neither this timer nor sampling
+    // runs on it. The controller never waits for this optional one-way event.
+    private fun armStopSample(session: String) {
+        if (!stopSampleArmed.compareAndSet(false, true)) return
+        runCatching {
+            Handler(mainLooper).postDelayed({
+                if (token == session) runCatching {
+                    Thread({
+                        val stage = runCatching { engine?.retirementStack() ?: 0 }.getOrDefault(0)
+                        if (session == token) runCatching { callback?.event(session, SlowEngineStop.signal(stage)) }
+                    }, "native-stop-sample").apply { isDaemon = true; start() }
+                }
+            }, SlowEngineStop.SAMPLE_MS)
+        }
+    }
+
     @Volatile private var engine: Runtime? = null
     @Volatile private var token: String? = null
     private val controlLock = Any()
+    private var peerBoundary = Any() // controlLock only
+    private val peerStartQueued = java.util.concurrent.atomic.AtomicBoolean()
     private val assignedEpoch = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var assignedReady = false
     @Volatile private var assignedNetworkPending = false
@@ -216,6 +236,7 @@ class EngineHostService : Service() {
         }
         override fun stop(session: String) {
             if (session != token) return
+            armStopSample(session)
             invalidateAssignedOwner(session, notReady = true)
             leaseDeadline(session, 1L)
             worker.post { stopRoutePoll();adaptivePoll?.let(worker::removeCallbacks);adaptivePoll=null;runCatching { engine?.cancel(); engine?.close() }; finishHost() }
@@ -249,9 +270,40 @@ class EngineHostService : Service() {
                 }
             }
         }
-        override fun diagnoseNetBird(session: String) {
-            if (session != token) return
-            worker.post { if (session == token) engine?.diagnoseNetBird() }
+        override fun fencePeerStarts(session: String): Boolean = synchronized(controlLock) {
+            if (android.os.Binder.getCallingUid() != Process.myUid() || session != token) false
+            else { peerBoundary = Any(); true }
+        }
+
+        override fun diagnoseNetBird(session: String, latestStartMs: Long) {
+            if (android.os.Binder.getCallingUid() != Process.myUid() || session != token ||
+                !assignedReady || assignedNetworkPending || SystemClock.elapsedRealtime() > latestStartMs) return
+            val runtime = engine ?: return
+            val owner = assignedEpoch.get()
+            val boundary = synchronized(controlLock) { peerBoundary }
+            val controller = callback ?: return
+            if (!peerStartQueued.compareAndSet(false, true)) return
+            fun current(): Boolean {
+                val now = SystemClock.elapsedRealtime()
+                return session == token && runtime === engine && controller === callback && assignedReady &&
+                    !assignedNetworkPending && assignedEpoch.get() == owner && now <= latestStartMs &&
+                    PeerStartGate.liveLease(desiredLease, now)
+            }
+            // A blocked SDK worker may delay dispatch. Claim the one-use
+            // grant from the original controller only when ready to run.
+            // Never wait for the controller under the host control lock.
+            val posted = worker.post {
+                try {
+                    if (current() && runCatching { controller.claimPeerStart(session, latestStartMs) }.getOrDefault(false)) {
+                        synchronized(controlLock) {
+                            if (peerBoundary === boundary && current()) runCatching { runtime.diagnoseNetBird() }
+                        }
+                    }
+                } finally {
+                    peerStartQueued.set(false)
+                }
+            }
+            if (!posted) peerStartQueued.set(false)
         }
         override fun cancelNetBirdDiagnostic(session: String, jobId: String) {
             if (android.os.Binder.getCallingUid() != Process.myUid() || session != token ||
@@ -364,7 +416,8 @@ class EngineHostService : Service() {
         override fun leaseDeadline(token: String, deadline: Long) = binder.leaseDeadline(token, deadline)
         override fun stop(token: String) = binder.stop(token)
         override fun pulse(token: String) = binder.pulse(token)
-        override fun diagnoseNetBird(token: String) = binder.diagnoseNetBird(token)
+        override fun fencePeerStarts(token: String) = binder.fencePeerStarts(token)
+        override fun diagnoseNetBird(token: String, latestStartMs: Long) = binder.diagnoseNetBird(token, latestStartMs)
         override fun netBirdView(token: String, request: String) = binder.netBirdView(token, request)
         override fun cancelNetBirdDiagnostic(token: String, jobId: String) = binder.cancelNetBirdDiagnostic(token, jobId)
         override fun prepareAssignedRouteCheck(token: String?, owner: IBinder?, outbound: String?, profileId: String?,

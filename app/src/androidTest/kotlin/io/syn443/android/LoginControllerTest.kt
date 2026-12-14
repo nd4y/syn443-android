@@ -12,9 +12,13 @@ import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.android.vpn.LoginController
 import io.syn443.android.vpn.AssignedPolicyRuntime
 import io.syn443.android.vpn.RuntimePolicies
+import io.syn443.android.vpn.RuntimeObservationDisk
+import io.syn443.android.vpn.TechnicalTelemetryDisk
+import io.syn443.android.vpn.TelemetryCapture
 import io.syn443.android.vpn.admitDeferredFirstTunnel
 import io.syn443.android.vpn.assignmentRefreshDue
 import io.syn443.android.vpn.needsForegroundRenewal
+import io.syn443.android.vpn.pollUsablePolicy
 import io.syn443.android.vpn.LoginJournal
 import io.syn443.android.vpn.LoginStorageException
 import io.syn443.android.vpn.ManagedOverlayStorage
@@ -143,6 +147,7 @@ class LoginControllerTest {
         }
         @Volatile var policyRevision=1L
         @Volatile var policyLifetimeMs=3_600_000L
+        @Volatile var policyRefreshAfterMs=30_000L
         @Volatile var activationStatus=204
         @Volatile var technicalTelemetry=false
         val activationReports=java.util.Collections.synchronizedList(mutableListOf<DeviceActivationReport>())
@@ -333,7 +338,7 @@ class LoginControllerTest {
                     }
                     val algorithm = if (detectorEngine != null || xmuxEngine != null) Policy.ADAPTIVE_ALGORITHM else "m1-local-v1"
                     val issued=now()
-                    val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(30_000L,policyLifetimeMs),issued+policyLifetimeMs,
+                    val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(policyRefreshAfterMs,policyLifetimeMs),issued+policyLifetimeMs,
                         IdentityOperation.requiredCapabilities+extra,algorithm,Identity.encode(engine.toByteArray()),Policy.hash(engine),
                         Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),
                         keyThumbprint=if(foreignPolicyKey)Identity.random() else thumb)
@@ -375,11 +380,12 @@ class LoginControllerTest {
     }
     private inner class Fixture(val server:Server=Server(),val beforeQueue:(()->Unit)?=null,val reportVpnOn:(()->Boolean)?=null,
         val testTrustAnchor:TrustAnchor?=null,val monotonicMillis:()->Long=SystemClock::elapsedRealtime,
-        private val beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null) {
+        private val beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,
+        private val beforeRefreshWrite:(()->Unit)?=null) {
         val namespace="test-"+UUID.randomUUID().toString()
         private fun createController()=LoginController.isolatedForTest(context,namespace,server,beforeQueue,
             anchor=testTrustAnchor,reportVpnOn=reportVpnOn,monotonicMillis=monotonicMillis,
-            beforeOfflineReauthWrite=beforeOfflineReauthWrite)
+            beforeOfflineReauthWrite=beforeOfflineReauthWrite,beforeRefreshWrite=beforeRefreshWrite)
         var controller=createController()
         val journal=LoginJournal(context,namespace)
         fun idle()=until {!controller.status().getBoolean("busy")}
@@ -429,7 +435,7 @@ class LoginControllerTest {
     }
     private fun fixture(beforeQueue:(()->Unit)?=null,controlPanelOrigin:String="",reportVpnOn:(()->Boolean)?=null,
         testTrustAnchor:TrustAnchor?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
-        beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,block:(Fixture)->Unit) {
+        beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,beforeRefreshWrite:(()->Unit)?=null,block:(Fixture)->Unit) {
         check(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
         context.contentResolver.call("content://io.syn443.control".toUri(),"disconnect",null,null)
         until {
@@ -440,7 +446,8 @@ class LoginControllerTest {
             }
         }
         val f=Fixture(server=Server(controlPanelOrigin),beforeQueue=beforeQueue,reportVpnOn=reportVpnOn,
-            testTrustAnchor=testTrustAnchor,monotonicMillis=monotonicMillis,beforeOfflineReauthWrite=beforeOfflineReauthWrite)
+            testTrustAnchor=testTrustAnchor,monotonicMillis=monotonicMillis,beforeOfflineReauthWrite=beforeOfflineReauthWrite,
+            beforeRefreshWrite=beforeRefreshWrite)
         var failure:Throwable?=null
         try {
             f.controller.configure(Canonical.json.encodeToString(f.server.bootstrap));f.idle()
@@ -679,6 +686,159 @@ class LoginControllerTest {
             assertFalse(current.toString().contains(current.binding))
         }
     }
+    @Test fun cancelledPrequeueTelemetryCannotBorrowTheNextNetwork() = cancelledPrequeueReport(runtime = false)
+
+    @Test fun cancelledPrequeueRuntimeObservationCannotBorrowTheNextNetwork() = cancelledPrequeueReport(runtime = true)
+
+    @Test fun recoveryDefersTechnicalTelemetryWithoutAttemptOrAck() =
+        cancelledPrequeueReport(runtime = false, recovery = true)
+
+    @Test fun recoveryDefersRuntimeObservationWithoutAttemptOrAck() =
+        cancelledPrequeueReport(runtime = true, recovery = true)
+
+    @Test fun periodicProbeDeferralLeavesBothReportDeadlinesDue() {
+        val caller = Thread.currentThread()
+        val advance = AtomicLong()
+        // The worker sees VPN off so a successful admission never opens a socket.
+        fixture(reportVpnOn = { Thread.currentThread() === caller },
+            monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
+            f.server.policyReady = true
+            f.server.technicalTelemetry = true
+            f.controller.callback(f.begin())
+            f.idle()
+            assertTrue(f.controller.chooseTechnicalTelemetry(f.journal.snapshot().generation, true))
+            val paths = f.server.paths.size
+            f.server.clockAdvanceMs = advance.addAndGet(12_000)
+            val admission = f.controller.admission
+            admission.beforePeriodicProbe(10_000) {
+                assertFalse(f.controller.syncTechnicalTelemetry())
+                assertFalse(f.controller.syncRuntimeObservation())
+                assertTrue(f.controller.refreshAssignment(true))
+            }
+            f.idle()
+            assertTrue(f.server.paths.drop(paths).contains("/v1/device/policy"))
+            val requests = f.server.paths.toList()
+            admission.beginRecovery().close()
+            // No advance to either channel's ordinary 60/300 s deadline.
+            assertTrue(f.controller.syncTechnicalTelemetry())
+            f.idle()
+            assertTrue(f.controller.syncRuntimeObservation())
+            f.idle()
+            assertEquals(requests, f.server.paths.toList())
+        }
+    }
+
+    @Test fun recoveryStillAllowsTrustedPolicyRefresh() {
+        val advance = AtomicLong()
+        fixture(reportVpnOn = { true }, monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
+            f.server.policyReady = true
+            f.server.technicalTelemetry = true
+            f.controller.callback(f.begin())
+            f.idle()
+            val login = f.journal.snapshot()
+            assertTrue(f.controller.chooseTechnicalTelemetry(login.generation, true))
+            val paths = f.server.paths.size
+            f.server.clockAdvanceMs = advance.addAndGet(12_000)
+            val recovery = f.controller.admission.beginRecovery()
+            try {
+                assertFalse(f.controller.syncTechnicalTelemetry())
+                assertFalse(f.controller.syncRuntimeObservation())
+                assertTrue(f.controller.refreshAssignment(true))
+                f.idle()
+                assertTrue(f.server.paths.drop(paths).contains("/v1/device/policy"))
+                assertEquals(LoginPhase.POLICY_CACHED, f.journal.snapshot().phase)
+                assertEquals(login.deviceId, f.journal.snapshot().deviceId)
+                assertNull(f.controller.admission.reportTicket())
+            } finally {
+                recovery.close()
+            }
+            assertNotNull(f.controller.admission.reportTicket())
+        }
+    }
+
+    private fun cancelledPrequeueReport(runtime: Boolean, recovery: Boolean = false) {
+        val prequeue = AtomicReference<(() -> Unit)?>(null)
+        val afterAdmission = AtomicBoolean()
+        val workerChecks = AtomicInteger()
+        val advance = AtomicLong()
+        fixture(beforeQueue = { prequeue.getAndSet(null)?.invoke() },
+            monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() },
+            reportVpnOn = {
+                // The fixture has no live VPN. A valid ticket must re-read intent
+                // on the worker and stop here. A cancelled ticket must not even
+                // consult the next network's state.
+                if (afterAdmission.get()) { workerChecks.incrementAndGet(); false } else true
+            }) { f ->
+            f.server.policyReady = true
+            f.server.technicalTelemetry = true
+            f.controller.callback(f.begin())
+            f.idle()
+            val login = f.journal.snapshot()
+            assertTrue(f.controller.chooseTechnicalTelemetry(login.generation, true))
+            val capture = TelemetryCapture(context, f.namespace + "-consent")
+            val consent = checkNotNull(capture.activeConsent())
+            val requests = f.server.paths.toList()
+            val unchanged: () -> Unit
+            if (runtime) {
+                val session = checkNotNull(LoginPayload.decode(f.journal.readProtected(login), login).session)
+                val key = Identity.hash(("syn443/runtime/" + login.authority + "/" + session.session.deviceId + "/" +
+                    session.keyThumbprint).toByteArray(Charsets.US_ASCII))
+                val disk = RuntimeObservationDisk(context, f.namespace + "-runtime")
+                val queued = RuntimeObservation.empty(key).offer(key,
+                    RuntimeObservation.Report(1, 1, 75, "online", 4, true, true, "wifi", 1_800_000_000_000))
+                disk.write(key, queued)
+                unchanged = { assertEquals(queued, disk.read(key)) }
+            } else {
+                val key = Identity.hash(("syn443/telemetry-queue/" + consent.scope + "/" + consent.session)
+                    .toByteArray(Charsets.US_ASCII))
+                val disk = TechnicalTelemetryDisk(context, f.namespace + "-telemetry")
+                val entry = TechnicalTelemetry.Queued(TechnicalTelemetry.Key(consent.session, 52, 1, 1),
+                    TechnicalTelemetry.Event(Identity.random(), 1_800_000_000_000, 1, 1, "probe", "dns_timeout", "wifi"))
+                val queued = TechnicalTelemetry.Snapshot(1, key, listOf(entry))
+                disk.write(key, queued)
+                unchanged = { assertEquals(queued, disk.read(key)) }
+            }
+            fun submit() = if (runtime) f.controller.syncRuntimeObservation() else f.controller.syncTechnicalTelemetry()
+            if (recovery) {
+                val active = f.controller.admission.beginRecovery()
+                try {
+                    assertFalse(submit())
+                    assertFalse(f.controller.status().getBoolean("busy"))
+                    assertEquals(consent, capture.activeConsent())
+                    unchanged()
+                } finally {
+                    active.close()
+                }
+            }
+            fun exercise(cancel: Boolean) {
+                prequeue.set {
+                    assertTrue(f.controller.status().getBoolean("busy"))
+                    if (cancel && recovery) {
+                        // Even a complete recovery before enqueue must fence the old ticket.
+                        f.controller.admission.beginRecovery().close()
+                    } else if (cancel) {
+                        f.controller.cancelOptionalNetworkWork()
+                        f.controller.cancelOptionalNetworkWork() // consecutive network changes
+                    }
+                    afterAdmission.set(true)
+                }
+                assertTrue(submit())
+                f.idle()
+                assertTrue(afterAdmission.getAndSet(false))
+                assertNull(prequeue.get())
+                assertEquals(if (cancel) 0 else 1, workerChecks.get())
+                assertFalse(submit()) // preserve the original supervisor cadence
+                assertEquals(login, f.journal.snapshot())
+                assertEquals(consent, capture.activeConsent())
+                assertEquals(requests, f.server.paths.toList())
+                unchanged()
+            }
+            exercise(cancel = true)
+            advance.addAndGet(TelemetryCapture.ROUTINE_MS)
+            exercise(cancel = false)
+        }
+    }
+
     @Test fun runtimeUploadNeedsExplicitConsentAndCannotBorrowAnArtificialVpnOnHint() {
         fixture(reportVpnOn={true}) {f->
             f.server.policyReady=true;f.server.technicalTelemetry=true
@@ -1234,7 +1394,253 @@ class LoginControllerTest {
         assertEquals(previousEngine,f.controller.assignedRuntime.config(f.journal.snapshot()))
     }
 
+    @Test fun foregroundRetriesLostRefreshWithALivePolicyBeforeTheReplayWindowCloses() =
+        recoverCachedRefresh(vpnOn = false)
+
+    @Test fun runningTunnelRetriesLostRefreshWithoutWaitingForPolicyExpiry() =
+        recoverCachedRefresh(vpnOn = true)
+
+    private fun recoverCachedRefresh(vpnOn: Boolean) {
+        val advance = AtomicLong()
+        fixture(reportVpnOn = { vpnOn }, monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
+            fun advanceTime(ms: Long) { f.server.clockAdvanceMs = advance.addAndGet(ms) }
+            f.server.policyReady = true
+            f.server.shortAccess = true
+            f.server.policyLifetimeMs = 600_000
+            f.server.policyRefreshAfterMs = 240_000
+            f.controller.callback(f.begin()); f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            val before = f.journal.snapshot()
+            val enrolled = f.server.enrollBodies.size
+            val refreshes = f.server.refreshBodies.size
+            advanceTime(12_000)
+            f.server.dropRefresh = true
+            assertTrue(f.controller.refreshAssignment(true)); f.idle()
+            val interrupted = f.journal.snapshot()
+            val status = f.controller.status()
+            val policy = status.getJSONObject("assignedPolicy")
+            assertEquals(LoginPhase.REFRESHING, interrupted.phase)
+            assertEquals("TRANSPORT", status.getString("reason"))
+            assertTrue(pollUsablePolicy(status.getString("phase"), status.getString("reason"), policy))
+            assertFalse(needsForegroundRenewal("REFRESHING", "TRANSPORT", policy))
+            for (reason in listOf("THROTTLED", "ACCESS_DENIED", "SESSION_EXPIRED", "REFRESH_REPLAY_EXPIRED"))
+                assertFalse(pollUsablePolicy("REFRESHING", reason, policy))
+            assertFalse(pollUsablePolicy("PROVISIONING", "TRANSPORT", policy))
+            for (phase in listOf("degraded", "rolled_back"))
+                assertTrue(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("phase", phase)))
+            for (phase in listOf("prepared", "applying", "unavailable"))
+                assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("phase", phase)))
+            assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("candidateValidated", true)))
+            assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("runtimeAuthorized", false)))
+            val visible = if (vpnOn) null else before.generation
+            assertFalse(f.controller.refreshAssignment(false, visible))
+            advanceTime(31_000)
+            assertFalse(f.controller.refreshAssignment(false, before.generation + 1))
+            if (vpnOn) assertFalse(f.controller.refreshAssignment(false, before.generation))
+            assertTrue(f.controller.refreshAssignment(false, visible)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginPhase.POLICY_CACHED, after.phase)
+            assertTrue(f.controller.hasRenewedConnectPermit())
+            assertEquals(before.generation, after.generation)
+            assertEquals(before.deviceId, after.deviceId)
+            assertEquals(before.keyAlias, after.keyAlias)
+            assertEquals(before.thumbprint, after.thumbprint)
+            assertEquals(before.sessionGeneration + 1, after.sessionGeneration)
+            assertEquals(enrolled, f.server.enrollBodies.size)
+            val body = checkNotNull(interrupted.operation).body
+            assertEquals(listOf(body,body), f.server.refreshBodies.drop(refreshes))
+        }
+    }
+
+    /** The session is due for refresh but neither policy clock is due. No
+     * chat retries or VPN service run in the background in this fixture. */
+    private fun chatRefreshFixture(block: (Fixture, LoginIntent, (Long) -> Unit) -> Unit) {
+        val offset = AtomicLong()
+        fixture(reportVpnOn = { false }, monotonicMillis = { SystemClock.elapsedRealtime() + offset.get() }) { f ->
+            f.server.policyReady = true
+            f.server.shortAccess = true
+            f.server.policyLifetimeMs = 600_000
+            f.server.policyRefreshAfterMs = 300_000
+            f.controller.callback(f.begin()); f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            assertTrue(f.server.refreshBodies.isEmpty())
+            f.server.dropRefresh = true
+            block(f, f.journal.snapshot()) { ms -> f.server.clockAdvanceMs = offset.addAndGet(ms) }
+        }
+    }
+
+    private fun Fixture.loseChatRefresh(before: LoginIntent): LoginIntent {
+        val id = "a".repeat(32)
+        assertTrue(controller.chatStart(id, before.generation, "self", "{}")); idle()
+        val failed = controller.chatResult(id, before.generation)
+        assertEquals("failed", failed.getString("state"))
+        assertEquals("TRANSPORT", failed.getString("reason"))
+        val interrupted = journal.snapshot()
+        assertEquals(LoginPhase.REFRESHING, interrupted.phase)
+        assertEquals(LoginPhase.POLICY_CACHED, interrupted.refreshReturnPhase)
+        assertEquals(listOf(checkNotNull(interrupted.operation).body), server.refreshBodies)
+        assertEquals(before.sessionGeneration + 1, server.sessions.getValue(before.thumbprint).generation)
+        val status = controller.status()
+        assertEquals("TRANSPORT", status.getString("reason"))
+        assertEquals("TRANSPORT", controller.loginReadStatus().getString("reason"))
+        assertTrue(pollUsablePolicy(status.getString("phase"), status.getString("reason"), status.getJSONObject("assignedPolicy")))
+        assertFalse(controller.refreshAssignment(false, before.generation))
+        return interrupted
+    }
+
+    @Test fun chatLostRefreshReplaysOriginalRequestWhilePolicyIsStillCurrent() = chatRefreshFixture { f, before, advance ->
+        val lost = f.loseChatRefresh(before)
+        val body = checkNotNull(lost.operation).body
+        advance(31_000)
+        assertFalse(f.controller.refreshAssignment(false, before.generation + 1))
+        assertTrue(f.controller.refreshAssignment(false, before.generation)); f.idle()
+        val after = f.journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED, after.phase)
+        assertNull(after.operation)
+        assertEquals(before.deviceId, after.deviceId)
+        assertEquals(before.keyAlias, after.keyAlias)
+        assertEquals(before.sessionGeneration + 1, after.sessionGeneration)
+        assertEquals(listOf(body, body), f.server.refreshBodies)
+        assertEquals(1, f.server.enrollBodies.size)
+        assertFalse(f.server.paths.any { it.startsWith("/v1/chat/") })
+        assertTrue(f.controller.hasRenewedConnectPermit())
+        assertEquals("", f.controller.status().getString("reason"))
+    }
+
+    @Test fun chatLostRefreshExpiresWithoutReplayingOrChangingIdentity() = chatRefreshFixture { f, before, advance ->
+        val lost = f.loseChatRefresh(before)
+        val paths = f.server.paths.toList()
+        advance(180_000)
+        val status = f.controller.status()
+        assertEquals("NEEDS_REAUTH", status.getString("phase"))
+        assertEquals("REFRESH_REPLAY_EXPIRED", status.getString("reason"))
+        assertEquals("REFRESH_REPLAY_EXPIRED", f.controller.loginReadStatus().getString("reason"))
+        assertTrue(status.getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+        assertFalse(f.controller.refreshAssignment(false, before.generation))
+        assertFalse(f.controller.refreshAssignment(true))
+        assertFalse(f.controller.chatStart("b".repeat(32), before.generation, "self", "{}"))
+        assertEquals(paths, f.server.paths)
+        assertEquals(lost, f.journal.snapshot())
+    }
+
+    @Test fun throttledChatRetryClearsEarlierTransportAdmission() = chatRefreshFixture { f, before, advance ->
+        val lost = f.loseChatRefresh(before)
+        f.server.refreshStatus = 429
+        val id = "c".repeat(32)
+        assertTrue(f.controller.chatStart(id, before.generation, "self", "{}")); f.idle()
+        assertEquals("THROTTLED", f.controller.chatResult(id, before.generation).getString("reason"))
+        advance(31_000)
+        assertFalse(f.controller.refreshAssignment(false, before.generation))
+        assertEquals(lost, f.journal.snapshot())
+        assertEquals(List(2) { checkNotNull(lost.operation).body }, f.server.refreshBodies)
+        assertNotEquals("TRANSPORT", f.controller.status().getString("reason"))
+    }
+
+    @Test fun cancelledChatCannotScheduleALateRefreshFailure() = chatRefreshFixture { f, before, advance ->
+        val id = "d".repeat(32)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        f.server.refreshDelay = entered to release
+        try {
+            assertTrue(f.controller.chatStart(id, before.generation, "self", "{}"))
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            f.controller.chatCancel(id)
+        } finally {
+            f.server.refreshDelay = null
+            release.countDown()
+        }
+        f.idle()
+        assertEquals("gone", f.controller.chatResult(id, before.generation).getString("state"))
+        assertEquals(LoginPhase.REFRESHING, f.journal.snapshot().phase)
+        assertEquals(before.sessionGeneration + 1, f.server.sessions.getValue(before.thumbprint).generation)
+        advance(31_000)
+        assertFalse(f.controller.refreshAssignment(false, before.generation))
+        assertNotEquals("TRANSPORT", f.controller.status().getString("reason"))
+        assertEquals(1, f.server.refreshBodies.size)
+    }
+
+    private fun refreshFirstWriteBoundary(beforeWrite: Boolean) {
+        val advance = AtomicLong()
+        val attempts = AtomicInteger()
+        fixture(monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }, beforeRefreshWrite = {
+            if (attempts.incrementAndGet() == 1 && beforeWrite) throw AuthException(AuthFailure.TRANSPORT)
+        }) { f ->
+            fun advanceTo(ms: Long) { advance.set(ms); f.server.clockAdvanceMs = ms }
+            f.server.policyReady = true
+            f.server.shortAccess = true
+            f.server.policyLifetimeMs = 600_000
+            f.controller.callback(f.begin()); f.idle()
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            val assigned = f.journal.snapshot()
+            val enrolled = f.server.enrollBodies.size
+            val session = f.server.sessions.getValue(assigned.thumbprint)
+            assertTrue(f.server.refreshBodies.isEmpty())
+            assertEquals(0, attempts.get())
+            f.server.dropRefresh = !beforeWrite
+            f.controller.retry(assigned.generation); f.idle()
+            assertEquals(1, attempts.get())
+            assertEquals("TRANSPORT", f.controller.status().getString("reason"))
+            assertTrue(f.controller.allowsConnect())
+            if (beforeWrite) {
+                // No bytes were sent. Neither the protected session nor a replay deadline may change.
+                assertEquals(assigned, f.journal.snapshot())
+                assertTrue(f.server.refreshBodies.isEmpty())
+                assertEquals(session.generation, f.server.sessions.getValue(assigned.thumbprint).generation)
+                advanceTo(181_000)
+                val waiting = f.controller.status()
+                assertEquals("POLICY_CACHED", waiting.getString("phase"))
+                assertFalse(waiting.getBoolean("canReauthenticate"))
+                assertTrue(waiting.getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+                f.restart()
+                val resumed = f.journal.snapshot()
+                assertEquals(LoginPhase.POLICY_CACHED, resumed.phase)
+                assertNull(resumed.operation)
+                assertEquals(assigned.generation, resumed.generation)
+                assertEquals(assigned.deviceId, resumed.deviceId)
+                assertEquals(assigned.keyAlias, resumed.keyAlias)
+                assertEquals(assigned.thumbprint, resumed.thumbprint)
+                assertEquals(assigned.policyHash, resumed.policyHash)
+                assertEquals(session.generation + 1, resumed.sessionGeneration)
+                assertEquals(1, f.server.refreshBodies.size)
+                assertEquals(2, attempts.get())
+                assertFalse(f.controller.status().getBoolean("canReauthenticate"))
+            } else {
+                // The server rotated, but neither its reply nor the replay reply reached the client.
+                val uncertain = f.journal.snapshot()
+                assertEquals(LoginPhase.REFRESHING, uncertain.phase)
+                val body = checkNotNull(uncertain.operation).body
+                assertTrue(f.server.refreshBodies == listOf(body))
+                assertEquals(session.generation + 1, f.server.sessions.getValue(assigned.thumbprint).generation)
+                advanceTo(90_000)
+                f.server.dropRefresh = true
+                f.controller.retry(uncertain.generation); f.idle()
+                assertEquals("TRANSPORT", f.controller.status().getString("reason"))
+                assertEquals(uncertain, f.journal.snapshot())
+                assertTrue(f.server.refreshBodies == listOf(body, body))
+                advanceTo(181_000)
+                f.restart()
+                val expired = f.controller.status()
+                assertEquals("NEEDS_REAUTH", expired.getString("phase"))
+                assertEquals("REFRESH_REPLAY_EXPIRED", expired.getString("reason"))
+                assertTrue(expired.getBoolean("canReauthenticate"))
+                assertEquals(uncertain, f.journal.snapshot())
+                assertTrue(f.server.refreshBodies == listOf(body, body))
+            }
+            assertEquals(session.generation + 1, f.server.sessions.getValue(assigned.thumbprint).generation)
+            assertEquals(enrolled, f.server.enrollBodies.size)
+            assertTrue(f.controller.allowsConnect())
+        }
+    }
+
     @Test fun interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment() {
+        refreshFirstWriteBoundary(beforeWrite = true)
+        refreshFirstWriteBoundary(beforeWrite = false)
         val advance=AtomicLong()
         fixture(monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) { f ->
             f.server.policyReady=true
@@ -1913,6 +2319,25 @@ class LoginControllerTest {
         f.controller.cancel()
         assertNull(f.controller.adminPanelUrl(generation));f.idle()
         assertFalse(f.controller.status().optBoolean("controlPanelAvailable"))
+    }
+    @Test fun expiredAdministrativeGrantCannotLaunchOfflineOrSurviveExplicitDenial() {
+        val advance=AtomicLong()
+        fixture(controlPanelOrigin="https://control.example.invalid",
+            monotonicMillis={SystemClock.elapsedRealtime()+advance.get()}) {f->
+            f.server.policyReady=true;f.server.panelGrant=true;f.controller.callback(f.begin());f.idle()
+            val generation=f.journal.snapshot().generation
+            assertTrue(f.controller.pollAdminPanel(generation));f.idle()
+            assertNotNull(f.controller.adminPanelUrl(generation))
+            val requests=f.server.paths.toList()
+            advance.set(61_000)
+            assertNull(f.controller.adminPanelUrl(generation))
+            assertFalse(f.controller.status().getBoolean("controlPanelAvailable"))
+            assertEquals(requests,f.server.paths)
+            f.server.clockAdvanceMs=advance.get();f.server.panelGrant=false
+            assertTrue(f.controller.pollAdminPanel(generation));f.idle()
+            assertNull(f.controller.adminPanelUrl(generation))
+            assertFalse(f.controller.status().getBoolean("controlPanelAvailable"))
+        }
     }
     @Test fun olderIdentityServerKeepsAdministrationHiddenWithoutChangingLogin()=fixture(controlPanelOrigin="https://control.example.invalid") {f->
         f.server.panelStatus=404;f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
@@ -2674,6 +3099,8 @@ class LoginControllerTest {
             at.set(pending.startedElapsedMs+300_000)
             assertFalse(f.controller.status().getBoolean("browserReady"))
             assertTrue(f.controller.status().getBoolean("browserExpired"))
+            assertFalse(f.controller.finishLocalBrowserExpiry(first.generation, first.revision))
+            assertEquals(first, f.journal.snapshot())
             assertThrows(IllegalArgumentException::class.java) {f.controller.browserUrl(first.generation)}
             assertTrue(f.controller.startReauthentication(first.generation,first.revision));f.idle()
             val next=f.journal.snapshot()
@@ -2689,6 +3116,73 @@ class LoginControllerTest {
             assertEquals(fresh,f.controller.browserUrl(next.generation))
             assertTrue(f.server.enrollBodies.isEmpty())
             at.set(-1)
+        }
+    }
+
+    @Test fun foregroundBrowserExpiryWithoutOfflinePolicyPreservesRegisteredIdentity() {
+        val at = AtomicLong(-1)
+        fixture(monotonicMillis = { at.get().takeIf { it >= 0 } ?: SystemClock.elapsedRealtime() }) { f ->
+            f.server.policyReady = true
+            f.controller.callback(f.begin()); f.idle()
+            val enrolled = f.journal.snapshot()
+            val key = DeviceKey.open(enrolled.keyAlias).publicKey.encoded
+            f.server.policyStatus = 409
+            f.server.policyProblem = "reauthentication_required"
+            f.controller.retry(enrolled.generation); f.idle()
+            val obsolete = f.repeatLogin()
+            val browser = f.journal.snapshot()
+            val pending = checkNotNull(LoginPayload.decode(f.journal.readProtected(browser), browser).pending)
+            val paths = f.server.paths.toList()
+            assertNull(f.journal.readOfflineReauth(browser))
+            at.set(pending.startedElapsedMs + 299_999)
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision))
+            at.incrementAndGet()
+            assertTrue(f.controller.status().getBoolean("browserExpired"))
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation + 1, browser.revision))
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision - 1))
+            assertEquals(browser, f.journal.snapshot())
+
+            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginRecovery.needsReauthentication(browser, browser.generation), after)
+            val status = f.controller.status()
+            assertTrue(status.getBoolean("canReauthenticate"))
+            assertFalse(status.getBoolean("browserReady"))
+            assertFalse(status.getBoolean("browserExpired"))
+            assertFalse(f.controller.allowsConnect())
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision))
+            assertThrows(IllegalArgumentException::class.java) { f.controller.callback(obsolete) }
+            assertArrayEquals(key, DeviceKey.open(after.keyAlias).publicKey.encoded)
+
+            f.repeatLogin()
+            val newer = f.journal.snapshot()
+            assertEquals(enrolled.deviceId, newer.deviceId)
+            assertEquals(enrolled.keyAlias, newer.keyAlias)
+            assertEquals(enrolled.thumbprint, newer.thumbprint)
+            assertFalse(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision))
+            assertEquals(newer, f.journal.snapshot())
+            assertEquals(paths, f.server.paths)
+        }
+    }
+
+    @Test fun foregroundBrowserExpiryAtOfflineDeadlineCannotRestorePermit() {
+        val advance = AtomicLong()
+        val at = AtomicLong(-1)
+        fixture(monotonicMillis = { at.get().takeIf { it >= 0 } ?: (SystemClock.elapsedRealtime() + advance.get()) }) { f ->
+            val (browser) = f.beginOfflineBrowser(advance)
+            val paths = f.server.paths.toList()
+            at.set(checkNotNull(f.journal.readOfflineReauth(browser)).deadlineElapsed)
+            assertTrue(f.controller.status().getBoolean("browserExpired"))
+            assertTrue(f.controller.finishLocalBrowserExpiry(browser.generation, browser.revision)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginRecovery.needsReauthentication(browser, browser.generation), after)
+            assertNull(f.journal.readOfflineReauth(after))
+            assertFalse(f.controller.allowsConnect())
+            f.restart()
+            assertEquals(LoginPhase.NEEDS_REAUTH, f.journal.snapshot().phase)
+            assertEquals(browser.deviceId, f.journal.snapshot().deviceId)
+            assertFalse(f.controller.allowsConnect())
+            assertEquals(paths, f.server.paths)
         }
     }
 

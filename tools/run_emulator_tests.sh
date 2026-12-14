@@ -147,7 +147,7 @@ adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 python3 tools/run_enrolled_vpn.py --prepare-wifi
 # Keep the original non-lifecycle budget. API37's 791-case run entered the
 # lifecycle class at1249s and exhausted1500s after18 of22 methods; the active
-# method had only6s of host-observed receipts. Isolate all22 methods with600s
+# method had only6s of host-observed receipts. Isolate all 23 methods with 600s
 # inside the unchanged80/90-minute workflow job, plus120s wrapper cleanup.
 instrumentation_seconds=1200
 if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi
@@ -158,11 +158,24 @@ if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 600 + 
 fi
 restore_instrumentation_display
 # Restore a fresh package, UID permissions and data for the VPN scenarios.
-adb -e uninstall io.syn443.android.test
-adb -e uninstall io.syn443.android
-adb -e install -r app/build/outputs/apk/debug/app-debug.apk
-adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
+install_fresh_vpn_fixture() {
+  adb -e uninstall io.syn443.android.test
+  adb -e uninstall io.syn443.android
+  adb -e install -r app/build/outputs/apk/debug/app-debug.apk
+  adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+  adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
+}
+install_fresh_vpn_fixture
+if [ "$emulator_sdk" = 35 ]; then
+  # Each fixture must remove only its owned mappings and leave no state for the next.
+  editor_fixture_reverses="$(adb -e reverse --list)"
+  python3 tools/run_ac27_conflict_fixture.py run || result=1
+  test "$(adb -e reverse --list)" = "$editor_fixture_reverses"
+  install_fresh_vpn_fixture
+  python3 tools/run_ac26_canonical_activation_fixture.py run || result=1
+  test "$(adb -e reverse --list)" = "$editor_fixture_reverses"
+  install_fresh_vpn_fixture
+fi
 # Fail early on the new OS scenarios. Missing old outcomes can never pass the
 # final evidence gate; successful runs still execute every previous scenario.
 if ! python3 tools/run_route_lifecycle.py; then

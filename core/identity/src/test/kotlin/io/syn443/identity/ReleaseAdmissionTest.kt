@@ -51,6 +51,23 @@ class ReleaseAdmissionTest {
         assertThrows(Exception::class.java) { verify(signed(JsonObject(body + ("revision" to JsonPrimitive("8"))))) }
         assertThrows(Exception::class.java) { verify(signed(JsonObject(body - "revocationFloor"))) }
     }
+    @Test fun signedReleaseCannotSilentlySubstituteANewerTunnelApi() {
+        val compatibility = body.getValue("compatibility").jsonObject
+        val original = IdentityOperation.requiredCapabilities
+        assertTrue("tun.lease.v1" in original)
+        val updated = original.map { if (it == "tun.lease.v1") "tun.lease.v2" else it }.sorted()
+        val next = JsonObject(compatibility + ("engineCapabilities" to buildJsonArray {
+            updated.forEach { add(it) }
+        }))
+        val wire = signed(JsonObject(body + ("compatibility" to next)))
+        val current = platform.copy(requiredEngineCapabilities = original.sorted())
+        assertThrows(Exception::class.java) { verify(wire, device = current) }
+        val compatible = platform.copy(requiredEngineCapabilities = updated)
+        assertEquals(20L, verify(wire, device = compatible).apk.versionCode)
+        assertThrows(Exception::class.java) { verify(wire, device = platform.copy(
+            requiredEngineCapabilities = (updated + "tun.lease.v1").sorted())) }
+    }
+
     @Test fun migrationAbiAndActivePolicyMustAllBeCompatible() {
         val wire = signed()
         for (bad in listOf(platform.copy(versionCode=16), platform.copy(versionCode=20), platform.copy(sdk=28),

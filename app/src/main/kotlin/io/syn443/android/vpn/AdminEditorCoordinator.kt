@@ -29,7 +29,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         override fun toString() = "AdminPromotionCommand([redacted])"
     }
     class PromotionDraftCommand(val device:String,val documentBinding:String,val localRevision:Long,
-                                val reviewBinding:String="",val reviewDeadline:Long=0) {
+                                val reviewBinding:String="",val reviewDeadline:Long=0,val sealBinding:String="") {
         val save get()=reviewBinding.isNotEmpty()
         override fun toString()="AdminPromotionDraftCommand([redacted])"
     }
@@ -52,6 +52,9 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private class PromotionReview(val identity:AdminLayerOwnership,val source:AdminEditorRecord,val document:String,
                                   val binding:String,val until:Long,val operation:AdminLayerRequest,val proposal:AdminLayerProposal)
     private var promotionReview:PromotionReview?=null
+    private class PromotionSeal(val identity:AdminLayerOwnership,val document:String,val destination:AdminEditorRecord,
+                                val binding:String,val issued:Long,val until:Long)
+    private var promotionSeal:PromotionSeal?=null
     private class LocalDraftValidation(val owner:AdminEditorOwner,val session:AdminLayerOwnership)
     private var record:AdminEditorRecord?=null
     private var localValidation:LocalDraftValidation?=null
@@ -92,7 +95,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     private fun clearReview() {preview=null;reviewBinding="";reviewDeadline=0;reviewBoot=-1;reviewDocument="";recipients=emptyList();diffs=emptyList()}
     private fun clearComparison() {comparisonCache=null;preparedDiff=null}
     private fun clearOutcome() {operationOutcome="";sealBinding=""}
-    private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;localValidation=null;promotionReview=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
+    private fun clearRam() {record=null;base=null;head=null;savedRevision=null;dirty=true;publishedRevision=0;activeOperation=null;localValidation=null;promotionReview=null;promotionSeal=null;clearReview();clearComparison();clearOutcome();ownedService="";ownedActor="";ownedOrigin="";ownedBoot=-1;ownedSessionUntil=-1;lastElapsed=-1}
     private fun admitted(access:Access):AdminLayerOwnership {
         access.check();val owned=access.ownership();access.check()
         val now=elapsed()
@@ -148,6 +151,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
 
     fun promotion(command: PromotionCommand, access: Access): AdminPromotionView {
         worker()
+        promotionSeal=null
         promotionReview=null
         access.check()
         val captured = record ?: throw AdminException(AdminFailure.CONFLICT)
@@ -208,14 +212,23 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         return owner
     }
 
-    fun promotionDraft(command:PromotionDraftCommand,access:Access):AdminPromotionDraftStatus {
+    fun promotionDraft(command:PromotionDraftCommand,access:Access):AdminPromotionDraftResult {
         worker()
+        // A failed or cancelled confirmation also consumes the one-shot lookup.
+        val prior=promotionSeal
+        promotionSeal=null
+        val seal=if(command.sealBinding.isEmpty())null else {
+            if(command.save || command.reviewDeadline!=0L || prior==null || prior.binding!=command.sealBinding ||
+                prior.document!=command.documentBinding)throw AdminException(AdminFailure.CONFLICT)
+            promotionReview=null
+            prior
+        }
         val destination=promotionStore ?: throw AdminException(AdminFailure.ACCESS_DENIED)
         val source=record ?: throw AdminException(AdminFailure.CONFLICT)
         fun currentOwner()=promotionOwner(source,command.device,command.documentBinding,command.localRevision,access)
         val identity=currentOwner()
         val existing=destination.recoverOwned(identity.serviceHash,identity.actor)
-        if(!command.save)return lookupPromotionDraft(command.device,identity,existing,destination,access,::currentOwner)
+        if(!command.save)return lookupPromotionDraft(command,identity,existing,destination,access,seal,::currentOwner)
 
         val review=promotionReview ?: throw AdminException(AdminFailure.CONFLICT)
         fun current() {
@@ -237,11 +250,11 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 val originalContext=pending.replayContext
                 try {
                     if(existing.owner!=owned || pending.requestId!=operation.requestId || !original.contentEquals(body) ||
-                        !originalContext.contentEquals(replay))return AdminPromotionDraftStatus.OTHER_PENDING
+                        !originalContext.contentEquals(replay))return AdminPromotionDraftResult(AdminPromotionDraftStatus.OTHER_PENDING)
                 } finally {original.fill(0);originalContext.fill(0)}
                 existing
             } else {
-                if(existing?.owner==owned)return AdminPromotionDraftStatus.SAVED
+                if(existing?.owner==owned)throw AdminException(AdminFailure.CONFLICT)
                 current()
                 destination.createPromotionPending(owned,proposal,operation.requestId,body,replay)
             }
@@ -251,14 +264,20 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             if(!AdminLayerControl.matchesPromotionDraft(operation,reply))throw AdminException(AdminFailure.INVALID_REPLY)
             resolvePromotionDraft(destination,saved,reply)
             promotionReview=null
-            return AdminPromotionDraftStatus.SAVED
+            return AdminPromotionDraftResult(AdminPromotionDraftStatus.SAVED)
         } finally {body.fill(0);replay.fill(0);proposal.fill(0)}
     }
 
-    private fun lookupPromotionDraft(device:String,identity:AdminLayerOwnership,existing:AdminEditorRecord?,
-                                     destination:AdminEditorStore,access:Access,currentOwner:()->AdminLayerOwnership):AdminPromotionDraftStatus {
-        if(existing==null || existing.owner.deviceId!=device)return AdminPromotionDraftStatus.ABSENT
-        val pending=existing.pending ?: return AdminPromotionDraftStatus.SAVED
+    private fun lookupPromotionDraft(command:PromotionDraftCommand,identity:AdminLayerOwnership,existing:AdminEditorRecord?,
+                                     destination:AdminEditorStore,access:Access,seal:PromotionSeal?,
+                                     currentOwner:()->AdminLayerOwnership):AdminPromotionDraftResult {
+        val device=command.device
+        if(seal!=null && (existing!=seal.destination || !seal.identity.sameLocalSession(identity)))
+            throw AdminException(AdminFailure.CONFLICT)
+        // An older completed draft on this device says nothing about a subsequent attempt.
+        if(existing==null || existing.owner.deviceId!=device || existing.pending==null)
+            return AdminPromotionDraftResult(AdminPromotionDraftStatus.ABSENT)
+        val pending=existing.pending
         val body=pending.body
         val replay=pending.replayContext
         val owned=existing.proposal
@@ -272,13 +291,29 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
             throw AdminException(AdminFailure.INVALID_REPLY)
         fun current() {
             if(!identity.sameLocalSession(currentOwner()))throw AdminException(AdminFailure.REAUTHENTICATE)
+            if(destination.load(existing.owner)!=existing)throw AdminException(AdminFailure.CONFLICT)
         }
-        val lookup=AdminOperationReconcile.request(original,identity.actor,identity.apiOrigin,Identity.random(),AdminOperationIntent.LOOKUP)
+        val request=AdminOperationReconcile.request(original,identity.actor,identity.apiOrigin,Identity.random(),
+            if(seal==null)AdminOperationIntent.LOOKUP else AdminOperationIntent.SEAL_IF_ABSENT)
         current()
-        val result=access.promotionDraftLookup(lookup)
+        val result=if(seal==null)access.promotionDraftLookup(request) else {
+            if(request.originalVersion!=2 || elapsed() !in seal.issued until seal.until)
+                throw AdminException(AdminFailure.CONFLICT)
+            access.reconcile(request)
+        }
         current()
-        return when(result.outcome) {
-            AdminOperationOutcome.UNKNOWN->AdminPromotionDraftStatus.UNKNOWN
+        if(result.requestId!=pending.requestId || result.bodyHash!=pending.bodySha256)
+            throw AdminException(AdminFailure.INVALID_REPLY)
+        val status=when(result.outcome) {
+            AdminOperationOutcome.UNKNOWN->{
+                if(seal==null && request.originalVersion==2) {
+                    val now=elapsed()
+                    val until=minOf(Math.addExact(now,60_000L),identity.sessionUntilElapsedMs)
+                    if(now>=identity.observedElapsedMs && now<until)
+                        promotionSeal=PromotionSeal(identity,command.documentBinding,existing,Identity.random(),now,until)
+                }
+                AdminPromotionDraftStatus.UNKNOWN
+            }
             AdminOperationOutcome.RECORDED_RESULT_UNAVAILABLE->AdminPromotionDraftStatus.RESULT_UNAVAILABLE
             AdminOperationOutcome.NO_EFFECT->{
                 destination.closePromotionWithoutEffect(existing,pending.requestId,pending.bodySha256)
@@ -286,15 +321,16 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 AdminPromotionDraftStatus.NO_EFFECT
             }
             AdminOperationOutcome.RECORDED->{
-                val request=AdminLayerControl.getDraft(proposal.draftId,proposal.targetKind,proposal.targetId,Identity.random())
-                val reply=access.promotionDraftAction(request) as? AdminLayerDraft ?: throw AdminException(AdminFailure.INVALID_REPLY)
+                val get=AdminLayerControl.getDraft(proposal.draftId,proposal.targetKind,proposal.targetId,Identity.random())
+                val reply=access.promotionDraftAction(get) as? AdminLayerDraft ?: throw AdminException(AdminFailure.INVALID_REPLY)
                 current()
-                if(!AdminLayerControl.matchesPromotionDraft(original,reply))return AdminPromotionDraftStatus.RESULT_UNAVAILABLE
+                if(!AdminLayerControl.matchesPromotionDraft(original,reply))return AdminPromotionDraftResult(AdminPromotionDraftStatus.RESULT_UNAVAILABLE)
                 resolvePromotionDraft(destination,existing,reply)
                 promotionReview=null
                 AdminPromotionDraftStatus.SAVED
             }
         }
+        return AdminPromotionDraftResult(status,promotionSeal?.binding.orEmpty())
     }
 
     private fun resolvePromotionDraft(destination:AdminEditorStore,record:AdminEditorRecord,reply:AdminLayerDraft) {
@@ -618,6 +654,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
     }
     fun comparison(command:ComparisonCommand,access:Access):AdminComparisonModel {
         worker()
+        promotionSeal=null
         try {
             admitted(access)
             if(localRecoveryOnly())fail("OFFLINE_ONLY")
@@ -689,7 +726,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         base=current;head=current;savedRevision=c.saved;dirty=true;phase=AdminEditorPhase.LOCAL_DIRTY
     }
     fun execute(command:Command,access:Access):AdminEditorModel {
-        worker();error=""
+        worker();promotionSeal=null;error=""
         val wasOffline=localRecoveryOnly()
         try {
             admitted(access)
@@ -765,7 +802,7 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
         }
     }
     fun snapshot(access:Access):AdminEditorModel {
-        worker();admitted(access);return model()
+        worker();promotionSeal=null;admitted(access);return model()
     }
 
     fun localRecoveryOnly():Boolean {

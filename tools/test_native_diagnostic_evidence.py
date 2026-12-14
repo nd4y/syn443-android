@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import re
 import unittest
-from check_native_diagnostic_evidence import ASSIGNED_REQUIRED, PATH_REQUIRED, REQUIRED, verify
+from check_native_diagnostic_evidence import ASSIGNED_REQUIRED, PATH_REQUIRED, REQUIRED, STOP_REQUIRED, verify
 
 
 class NativeDiagnosticEvidenceTest(unittest.TestCase):
@@ -10,7 +10,23 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         return [json.dumps({'Action': action, 'Package': package, 'Test': name}) for name in sorted(names) for action in ('run', terminal)]
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(7, verify(self.rows()))
+        self.assertEqual(12, verify(self.rows()))
+
+    def test_queued_diagnostics_require_exact_outcomes_in_both_native_streams(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'native/engine-netbird/diagnostics_test.go').read_text(encoding='utf-8')
+        names = re.findall(r'^func (TestQueuedDiagnostic\w+)\(', source, re.MULTILINE)
+        self.assertEqual(5, len(names))
+        self.assertEqual(set(names), {name for name in REQUIRED if name.startswith('TestQueuedDiagnostic')})
+        for name in names:
+            for extra in ([], self.rows({name}, package='io.syn443/bridge'), self.rows({name}, terminal='skip'),
+                          self.rows({name}, terminal='fail')):
+                with self.assertRaises(AssertionError):
+                    verify(self.rows(REQUIRED - {name}) + extra)
+        build = (root / 'native/build_engine.sh').read_text(encoding='utf-8')
+        for stream in ('native-tests.jsonl', 'native-race-tests.jsonl'):
+            gate = 'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/' + stream + '"'
+            self.assertEqual(1, sum(line.strip() == gate for line in build.splitlines()))
 
     def test_private_candidates_require_their_own_package_and_every_real_outcome(self):
         self.assertEqual(59, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
@@ -41,6 +57,23 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         self.assertEqual(1,verify(self.rows(required,package='io.syn443/routegraph'),required,'io.syn443/routegraph'))
         for rows in ([],self.rows(required,terminal='skip',package='io.syn443/routegraph'),self.rows(required,package='io.syn443/bridge')):
             with self.assertRaises(AssertionError):verify(rows,required,'io.syn443/routegraph')
+
+    def test_slow_close_requires_actual_stack_cases_in_both_streams(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'native/bridge/retirement_stack_test.go').read_text(encoding='utf-8')
+        self.assertEqual(STOP_REQUIRED, set(re.findall(r'^func (TestRetirementStack\w+)\(', source, re.MULTILINE)))
+        bridge = 'io.syn443/bridge'
+        self.assertEqual(2, verify(self.rows(STOP_REQUIRED, package=bridge), STOP_REQUIRED, bridge))
+        for wrong in ('skip', 'fail'):
+            with self.assertRaises(AssertionError):
+                verify(self.rows(STOP_REQUIRED, terminal=wrong, package=bridge), STOP_REQUIRED, bridge)
+        for omitted in STOP_REQUIRED:
+            with self.assertRaises(AssertionError):
+                verify(self.rows(STOP_REQUIRED - {omitted}, package=bridge) + self.rows({omitted}), STOP_REQUIRED, bridge)
+        build = (root / 'native/build_engine.sh').read_text(encoding='utf-8')
+        for stream in ('native-tests.jsonl', 'native-race-tests.jsonl'):
+            gate = 'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/' + stream + '" --retirement-stack'
+            self.assertEqual(1, build.count(gate))
 
     def test_assigned_routes_require_each_exact_real_bridge_result(self):
         source = Path(__file__).resolve().parents[1] / 'native/bridge/assigned_route_check_test.go'

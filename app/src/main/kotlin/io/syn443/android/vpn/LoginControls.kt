@@ -5,12 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -31,8 +33,12 @@ import org.json.JSONObject
     var launchAfterRevision by remember {mutableStateOf<Long?>(null)}
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
+    var panelForeground by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     DisposableEffect(lifecycle) {
-        val observer=LifecycleEventObserver {_,_->visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)}
+        val observer=LifecycleEventObserver {_,_->
+            visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            panelForeground=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
         lifecycle.addObserver(observer);onDispose {lifecycle.removeObserver(observer)}
     }
     suspend fun command(method:String,arg:String?=null)=withContext(Dispatchers.IO) {
@@ -52,7 +58,7 @@ import org.json.JSONObject
     }
     val phase=status.optString("phase");val generation=status.optLong("generation",-1)
     val revision=status.optLong("intentRevision",-1)
-    val cachedPermit=phase=="POLICY_CACHED" && status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true
+    val cachedPermit=pollUsablePolicy(phase,status.optString("reason"),status.optJSONObject("assignedPolicy"))
     LaunchedEffect(visible,vpnStopped,generation,cachedPermit) {
         if(visible && vpnStopped && cachedPermit)while(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             command("auth-policy-poll",generation.toString())
@@ -101,7 +107,7 @@ import org.json.JSONObject
             "PROVISIONING"->"Устройство зарегистрировано. Ожидается конфигурация от сервера."
             "POLICY_CACHED"->if(status.optJSONObject("assignedPolicy")?.let {it.optBoolean("candidateValidated") || it.optBoolean("runtimeAuthorized")}==true)
                 "Конфигурация получена и проверена." else "Ожидаем действующую конфигурацию."
-            "REFRESHING"->"Обновление защищённой сессии"
+            "REFRESHING"->if(cachedPermit) "Сохранённая политика VPN ещё действует." else "Обновление защищённой сессии"
             "NEEDS_REAUTH"->when {
                 status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true ->
                     "Можно включить VPN по действующей офлайн-политике. Для обновления войдите снова через Keycloak."
@@ -116,6 +122,8 @@ import org.json.JSONObject
             "PENDING"->"Сервер ещё готовит конфигурацию."
             "TRANSPORT"->if(phase=="INVITING")
                 "Сервер привязки недоступен. Подключитесь к сети с доступом к SYN443 и нажмите «Повторить». Приглашение сохранено."
+                else if(phase=="REFRESHING" && cachedPermit)
+                    "Связь с сервером управления прервалась. Повторим запрос автоматически."
                 else "Сервер управления недоступен. Проверьте сеть и повторите попытку."
             "ACCESS_DENIED"->"Доступ ограничен. Обратитесь к администратору."
             "SESSION_EXPIRED"->"Сессия истекла. Действующая офлайн-политика сохраняется до своего срока. Для обновления нужен вход."
@@ -153,12 +161,22 @@ import org.json.JSONObject
             }
         }
         if(status.optInt("cleanupPending")>0)Text("Очистка регистрации на сервере продолжится после нового входа в тот же аккаунт.")
-        AdminEntryControls(phase in setOf("POLICY_CACHED","REFRESHING"),status.optBoolean("controlPanelAvailable"),
-            status.optBoolean("busy")) {
-            if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))runCatching {
-                context.startActivity(Intent(context,io.syn443.android.admin.AdminActivity::class.java))
-            }.onFailure {message="Не удалось открыть администрирование."}
-        }
+        val panelToolbar=MaterialTheme.colorScheme.surface.toArgb()
+        val panelNavigation=MaterialTheme.colorScheme.background.toArgb()
+        AdminPanelEntry(phase in setOf("POLICY_CACHED","REFRESHING"),status.optBoolean("controlPanelAvailable"),
+            status.optBoolean("busy"),generation,panelForeground,
+            requestPanel={captured->command("auth-admin-panel",captured.toString())?.let {
+                if(it.getBoolean("ok"))it.getString("url") else null
+            }},
+            openPanel={target->
+                check(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                AdminPanelBrowser.open(context,target,panelToolbar,panelNavigation)
+            },
+            onSeparateLogin={
+                if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))runCatching {
+                    context.startActivity(Intent(context,io.syn443.android.admin.AdminActivity::class.java))
+                }.onFailure {message="Не удалось открыть администрирование."}
+            },onFailure={message="Не удалось открыть панель. Проверьте доступ и повторите попытку."})
         val telemetryEnabled=status.optBoolean("telemetryEnabled")
         if(status.optBoolean("telemetryAvailable") || telemetryEnabled) {
             Text("Техническая телеметрия помогает разбирать сбои VPN. Отправляются коды событий, состояние VPN, версия приложения и тип сети без истории сайтов, адресов и учётных данных. Сводка состояния доступна вашему администратору. Её можно отключить этой кнопкой.")

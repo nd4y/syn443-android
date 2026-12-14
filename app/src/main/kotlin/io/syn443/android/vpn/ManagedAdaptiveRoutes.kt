@@ -226,7 +226,11 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val key = PathHealthKey(expected.path, checkNotNull(wire.graph.groupInfo(expected.group)).intent, expected.group)
         // The admin owner must consume the receipt and execute this callback on
         // this turn while its foreground/session fence is still held.
-        return authorize { stability.resetAdvisory(key, now) }
+        return authorize {
+            val reset = stability.resetAdvisory(key, now)
+            if (reset) RouteSnapshot.clearStability(expected.scope, wire.groupTags().getValue(expected.group))
+            reset
+        }
     }
 
     private fun advisoryCandidate(scope: RouteScope, id: String): AdvisoryRouteCandidate? {
@@ -540,7 +544,9 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             memory?.record(checkNotNull(context),key(work.group,work.path),work.attempt,now,ProbeVerdict.VERIFIED)
             group.search=AdaptiveSearchState.VERIFIED
             if (freshForActivation) {
-                RouteSnapshot.adaptive(currentScope,wire.groupTags().getValue(work.group),true,"ok",work.latency,work.path.hops,work.checkPlan,work.receipt,work.measuredAt)
+                val history = stability.selectedSnapshot(key(work.group, work.path), work.attempt, now)
+                RouteSnapshot.adaptive(currentScope,wire.groupTags().getValue(work.group),true,"ok",work.latency,
+                    work.path.hops,work.checkPlan,work.receipt,work.measuredAt,history)
             }
         } else if(work.action=="probe" && code in setOf("probe_unavailable","exit_mismatch","check_failed")) {
             val checkedAt=if(code=="check_failed") {

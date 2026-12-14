@@ -86,6 +86,13 @@ internal sealed interface AdminPromotionView {
 
 internal enum class AdminPromotionDraftStatus { SAVED, UNKNOWN, NO_EFFECT, RESULT_UNAVAILABLE, OTHER_PENDING, ABSENT }
 
+/** Private response to a single editor command. A lookup may issue a one-use
+ * confirmation for its exact unresolved operation. Never print its value. */
+internal class AdminPromotionDraftResult(val status:AdminPromotionDraftStatus,val sealBinding:String="") {
+    init {require(sealBinding.isEmpty() || (status==AdminPromotionDraftStatus.UNKNOWN && editorDigest(sealBinding)))}
+    override fun toString()="AdminPromotionDraftResult([redacted])"
+}
+
 /** Callbacks are explicit user intentions only, never automatic network work. */
 internal class AdminEditorActions(
     val edited:()->Unit={},val saveLocal:(List<String>)->Unit={},val saveDraft:()->Unit={},
@@ -96,7 +103,8 @@ internal class AdminEditorActions(
     val preparePromotion: (AdminPromotionTargetKind, String) -> Unit = { _, _ -> },
     val clearPromotion: () -> Unit = {},
     val savePromotionDraft:(String,Long)->Unit={_,_->},
-    val checkPromotionDraft:()->Unit={}
+    val checkPromotionDraft:()->Unit={},
+    val sealPromotionDraft:(String)->Unit={}
 )
 
 internal fun AdminEditorModel.withBusy(value:Boolean)=AdminEditorModel(device,privateDraftRevision,desiredHeadRevision,localRevision,

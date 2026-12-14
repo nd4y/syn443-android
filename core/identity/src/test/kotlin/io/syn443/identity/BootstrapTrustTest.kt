@@ -178,6 +178,24 @@ class BootstrapTrustTest {
             fail {BootstrapTrust.descriptor(signRaw(header,payload,old),anchor,ServiceFloor(),now)}
         }
     }
+    @Test fun enrollmentCannotSupplyAnEngineLocationOrExecutableModule() {
+        val original = link()
+        val host = "links.example.invalid"
+        val carrier = "https://$host" + BootstrapTrust.APP_LINK_PATH + "#"
+        BootstrapTrust.authenticate(original, anchor, ServiceFloor(), now)
+        for (extension in listOf(
+            "&engineUrl=https%3A%2F%2Fengine.example.invalid%2Fmodule.aar",
+            "&module=runtime.dex", "&%65ngineUrl=asset.apk", "&plugin=libengine.so"
+        )) {
+            val supplied = original + extension
+            fail { BootstrapTrust.authenticate(supplied, anchor, ServiceFloor(), now) }
+            fail {
+                val embedded = BootstrapTrust.unwrapAppLink(carrier + supplied, host)
+                BootstrapTrust.authenticate(embedded, anchor, ServiceFloor(), now)
+            }
+        }
+    }
+
     @Test fun invitationParserRejectsSubstitutionDuplicatesAndInvalidUtf8() {
         val raw=link()
         for(bad in listOf(raw+"&code=other",raw+"&%63ode=other",raw+"&extra=x",raw+"#fragment",raw.replace("/v1?","/v2?"),

@@ -1,5 +1,63 @@
 # Testing and release gates
 
+
+## Saving a reviewed DNS draft from the mobile editor
+
+Saving creates an independent destination draft. The original source and
+publication state must stay unchanged. The device writes the exact request
+to encrypted storage before sending it. A fresh, matching review can retry
+those bytes. After a restart the administrator can request a read-only
+lookup. A previous save cannot confirm a new operation on the same device.
+
+For a version 2 operation with an unknown outcome, an explicit second
+confirmation lets the server record that the original write had no effect,
+if it is still absent. Check the device, editor revision, owner and request
+again before dispatch. A stale confirmation, an ambiguous response or a
+version 1 lookup must leave the pending operation intact. Never publish,
+delete a draft or issue another write as a side effect of lookup.
+
+The emulator matrix checks the coordinator, private result codec and
+confirmation dialog. These cases use synthetic identities. A real
+administrative session and a server advertising guarded creation are
+required for live acceptance.
+
+## Local trial authorization and recovery
+
+The hosted suite requires 7 policy methods, the independent Go-to-Kotlin
+permit test, 13 lifecycle methods, 9 emulator journal tests and 6 emulator
+session tests. All run alongside the existing 7 baseline observation tests.
+The Go fixture uses ephemeral signing keys and the same locked corpus of 36
+trial cases. Test keys and journals have a separate emulator-only namespace.
+A simulator cannot establish production delivery, physical network behavior
+or a power-loss guarantee. See [recovery scope](local-trial-recovery.md).
+
+The peer diagnostics inventory requires 19 distinct emulator results per API.
+Seven test the shared start gate and five exercise paging, start, cancellation
+and fast completion in Compose. Six cover reports and native view access.
+One combines peer and route starts under a single checkpoint budget. It
+cancels delayed work across network changes and checks that the original
+charges persist while recovery retains priority. Two more mandatory controller cases cancel queued telemetry and
+runtime observations before network selection. All older requirements remain.
+
+The emulator gate requires seven additional recovery cases on each API.
+Two cover foreground expiry of registered browser attempts without a usable
+offline permit. Five cover cellular deferral, preemption, late receipts,
+repeated health deadlines and denied starts. The checker matches source
+method names and rejects missing or foreign outcomes.
+
+Native diagnostics require twelve results in both normal and race runs.
+Five cover admission while the owner is busy, a new physical network or
+owner before dispatch, and lease loss before or during the SDK roster read.
+A queued request cannot transfer to the replacement owner.
+
+The [direct administrative home entry](mobile-admin-browser.md) requires three
+`AdminPanelEntryTest` Compose outcomes and one explicit cached-grant expiry case
+in `LoginControllerTest`, in addition to all six earlier trusted-browser roots.
+The API29/35/37 checker requires each exact method; Python verifies the additive
+inventory against the actual test sources. They cover one explicit browser
+launch, native separate-account entry, denied/stale/paused/disposed navigation
+and no duplicate or automatic fallback. They do not authenticate a real browser.
+
 The [signed cellular grant](cellular-detection.md) requires exact parser,
 identity and Android runtime outcomes. Hosted tests cover signed capability
 negotiation, classic clients, bound TLS probes and conditional mode
@@ -122,10 +180,11 @@ fix or proof that the original API29 failure was a transient runner problem.
 to each existing ordinary/race JSON stream: two roots, eight positive transport
 leaves and20 XHTTP authority-failure leaves, plus one independent hard-deadline
 fixture case. All31 ordered outcomes (30 protocol +1 fixture) and one bridge
-package completion are required. Eight validator roots are discovered by the
-existing documents job. The53-path-root, Android/JVM/coverage and privacy gates
-are retained. This source-stage matrix requires exact-head Actions; no local
-execution or physical protocol acceptance is claimed.
+package completion are required. A separate [nested gRPC close check](xhttp-wire-matrix.md#nested-grpc-close)
+uses the existing patched dependency race results. The documents job discovers
+eight bridge validator cases and three for nested gRPC. Android, JVM, coverage
+and privacy checks remain in place. CI must run the matrix on the commit under
+review. Physical protocol acceptance requires separate evidence.
 
 [Managed route search status](route-search-status.md) source adds ten exact
 Android outcomes (six coordinator and four snapshot/presentation cases). The
@@ -750,3 +809,27 @@ reserve while a destination outside the selector rule still receives HTTP 503
 through the original primary. The case checks the existing engine process,
 policy activation and enrollment throughout. These observations cover the
 assigned internal route on Wi-Fi.
+
+## Recovery priority and trial admission
+
+On each emulator, require ten named tests for report admission, queued
+and running mandatory checks, simultaneous timer deadlines, late replies,
+worker failure and service shutdown. A blocked upload must remain pending
+without an attempt or acknowledgement. Policy refresh must stay available.
+Six additional tests exercise trial admission, signed service verification,
+identity changes, exclusive deadlines and the time and restart budget
+for rolling back. Replacing a named test with an unrelated success fails
+the hosted evidence checks, even when totals match.
+
+## Lost session reply during chat
+
+The emulator drops a refresh response after the synthetic server rotates the
+session. With a valid assigned policy, a worker must retry the original body
+and operation ID inside the original replay window. The other three required
+outcomes exercise expiry without a second request, throttling and cancellation
+during a delayed refresh. These tests use the real login journal and controller.
+They do not test issuer availability or schedule a physical background job.
+
+The handover contention test also starts a report before two mandatory check
+dispatches. It follows cancelled peer work and a late upload completion across
+network epochs. Virtual time and explicit queues make the ordering repeatable.

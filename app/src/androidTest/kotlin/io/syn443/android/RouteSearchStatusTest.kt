@@ -17,6 +17,10 @@ import io.syn443.android.vpn.AdaptiveSearchState
 import io.syn443.android.vpn.IngressDependencyCooldown
 import io.syn443.android.vpn.RouteControls
 import io.syn443.android.vpn.RouteSnapshot
+import io.syn443.decision.ExitClass
+import io.syn443.decision.PathHealthKey
+import io.syn443.decision.PathStabilityHistory
+import io.syn443.decision.ProbeVerdict
 import io.syn443.policy.Policy
 import io.syn443.recovery.RouteActivation
 import io.syn443.recovery.RouteScope
@@ -40,6 +44,51 @@ class RouteSearchStatusTest {
     private fun row(scope:RouteScope,now:Long=SystemClock.elapsedRealtime(),ready:Boolean=true)=
         RouteSnapshot.readAt(true,ready,scope,now).getJSONArray("routes").getJSONObject(0)
     private fun search(value:JSONObject)=value.getJSONObject("search").getString("state")
+
+    @Test fun onlyFreshSelectedRoutesShowPassiveStabilityForTheirCurrentOwner() {
+        val scope = configure()
+        val key = PathHealthKey("synthetic-path", ExitClass.valueOf("INTERNAL"), "group-00")
+        val history = PathStabilityHistory()
+        val verified = mapOf("managed-00" to AdaptiveSearchState.VERIFIED)
+        fun select(at: Long, snapshot: PathStabilityHistory.Snapshot?) {
+            RouteSnapshot.adaptive(scope, "managed-00", true, "ok", 12, listOf("synthetic-hop"),
+                measuredAt = at, history = snapshot)
+            RouteSnapshot.adaptiveSearch(scope, verified)
+        }
+        fun read(now: Long = 1_000, owner: RouteScope = scope, on: Boolean = true,
+                 ready: Boolean = true, sameConfig: Boolean = true) =
+            RouteSnapshot.readAt(on, ready, owner, now, sameConfig, includeStability = true)
+        fun display(now: Long = 1_000) = JSONObject().put("routeHealth", read(now))
+        select(1_000, null)
+        val screen = mutableStateOf(display())
+        compose.setContent { MaterialTheme { RouteControls(screen.value) { _, _ -> error("passive view") } } }
+        val label = compose.onNodeWithTag("route-1-stability")
+        label.assertTextEquals("Недостаточно данных для оценки стабильности")
+
+        for (at in 997L..999L)
+            assertTrue(history.observe(key, at, at, at, ProbeVerdict.CONFIRMED_PATH_FAILURE))
+        assertTrue(history.observe(key, 1_000, 1_000, 1_000, ProbeVerdict.VERIFIED))
+        select(1_000, history.selectedSnapshot(key, 1_000, 1_000))
+        compose.runOnIdle { screen.value = display() }
+        label.assertTextEquals("Маршрут работает нестабильно · за 10 мин учтены 4 проверки")
+        assertTrue(read().getBoolean("requiredReady"))
+        assertTrue(read(121_000).toString().contains("stability"))
+        for (report in listOf(RouteSnapshot.readAt(true, true, scope, 1_000), read(999), read(121_001),
+            read(on = false), read(ready = false), read(sameConfig = false), read(owner = scope.copy(network = 9)),
+            read(owner = scope.copy(engine = "replaced")))) assertFalse(report.toString().contains("stability"))
+
+        RouteSnapshot.adaptiveSearch(scope, mapOf("managed-00" to AdaptiveSearchState.SEARCHING))
+        compose.runOnIdle { screen.value = display() }
+        label.assertDoesNotExist()
+        for (at in 1_001L..1_002L) assertTrue(history.observe(key, at, at, at, ProbeVerdict.VERIFIED))
+        select(1_002, history.selectedSnapshot(key, 1_002, 1_002))
+        compose.runOnIdle { screen.value = display(1_002) }
+        label.assertTextEquals("Три последние проверки успешны · за 10 мин учтено 5 проверок")
+        compose.runOnIdle { screen.value = display(121_003) }
+        label.assertDoesNotExist()
+        RouteSnapshot.adaptiveOwnerChanged(scope, setOf("managed-00"))
+        assertFalse(read(1_002).toString().contains("stability"))
+    }
 
     @Test fun ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock() {
         val scope=configure()
@@ -112,6 +161,7 @@ class RouteSearchStatusTest {
         assertTrue(RouteSnapshot.prepareActivation(scope, started))
         val first = checkNotNull(RouteSnapshot.nextMixedCheck(scope, null, started))
         assertEquals(RouteSnapshot.MixedCandidate("route-2", false), first)
+        assertEquals(first, RouteSnapshot.nextMixedCheck(scope, "route-3", started))
         assertNull(RouteSnapshot.nextMixedCheck(scope.copy(network=4), null, started))
         assertNull(RouteSnapshot.nextMixedCheck(scope, "route-1", started))
         val request = JSONObject(checkNotNull(RouteSnapshot.startMixedCheck(scope, first, started)))
@@ -122,16 +172,42 @@ class RouteSearchStatusTest {
             JSONArray().put(JSONObject().put("id", "route-2").put("complete", true).put("ok", true)
                 .put("code", "ok").put("elapsedMs", 1).put("sampledElapsedMs", SystemClock.elapsedRealtime())
                 .put("path", JSONArray().put("route-2")))).toString()
-        assertTrue(RouteSnapshot.update(scope, result(request.getString("request"))))
+        val receipt = result(request.getString("request"))
+        val sampled = JSONObject(receipt).getJSONArray("results").getJSONObject(0).getLong("sampledElapsedMs")
+        assertTrue(RouteSnapshot.update(scope, receipt))
         assertEquals(RouteActivation.WAIT, RouteSnapshot.activation(scope, started))
         val next = checkNotNull(RouteSnapshot.nextMixedCheck(scope, null, SystemClock.elapsedRealtime()))
         assertEquals(RouteSnapshot.MixedCandidate("route-3", true), next)
+        val repeated = checkNotNull(RouteSnapshot.nextMixedCheck(scope, "route-2", sampled))
+        assertEquals(RouteSnapshot.MixedCandidate("route-2", true), repeated)
+        assertNull(RouteSnapshot.startMixedCheck(scope, first, sampled))
+        val validThrough = sampled + io.syn443.recovery.RouteEvidence.DEFAULT_TTL_MS
+        val optional = checkNotNull(RouteSnapshot.nextMixedCheck(scope, "route-3", validThrough))
+        assertEquals(next, optional)
+        val expired = checkNotNull(RouteSnapshot.nextMixedCheck(scope, "route-3", validThrough + 1))
+        assertEquals(first, expired)
+        // A TTL boundary during admission can change either the winning row or its class.
+        assertNull(RouteSnapshot.startMixedCheck(scope, optional, validThrough + 1))
+        assertNull(RouteSnapshot.startMixedCheck(scope, repeated, validThrough + 1))
+        val budget = io.syn443.decision.AdaptiveProbeBudget()
+        repeat(96) { assertTrue(budget.start(it * 36_000L, routine = true)) }
+        val at = 96 * 36_000L
+        assertFalse(budget.start(at, optional.routine))
+        assertFalse(budget.start(at, repeated.routine))
+        assertTrue(budget.start(at, expired.routine))
         val delayed = JSONObject(checkNotNull(RouteSnapshot.startMixedCheck(scope, next, SystemClock.elapsedRealtime())))
         RouteSnapshot.clearMixedChecks()
         assertFalse(RouteSnapshot.update(scope, result(delayed.getString("request"))))
         val rows = RouteSnapshot.read(true, true, scope).getJSONArray("routes")
         assertEquals("unverified", rows.getJSONObject(1).getString("state"))
         assertEquals(RouteActivation.WAIT, RouteSnapshot.activation(scope, started))
+        // Missing evidence alone must not let a forced recheck bypass the due interval.
+        val again = SystemClock.elapsedRealtime()
+        val incomplete = JSONObject(checkNotNull(RouteSnapshot.startMixedCheck(scope, first, again)))
+            .put("running", false).put("results", JSONArray())
+        assertTrue(RouteSnapshot.update(scope, incomplete.toString()))
+        assertEquals(repeated, RouteSnapshot.nextMixedCheck(scope, "route-2", again + 59_999L))
+        assertEquals(first, RouteSnapshot.nextMixedCheck(scope, "route-3", again + 60_000L))
     }
 
     @Test fun singleRouteControlKeepsItsRowAndRejectsAReplacedNetworkOrConfiguration() {

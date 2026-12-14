@@ -4,6 +4,11 @@ from pathlib import Path
 import sys
 
 REQUIRED = {
+    'TestQueuedDiagnosticRejectsChangedNetworkBeforeRoster',
+    'TestQueuedDiagnosticCannotBorrowReplacementOwner',
+    'TestQueuedDiagnosticRejectsExpiredLeaseBeforeRoster',
+    'TestQueuedDiagnosticRechecksLeaseAfterRoster',
+    'TestQueuedDiagnosticAdmissionCannotBlockHost',
     'TestLocalDiagnosticCacheProgressDoesNotWaitForBlockedSdkRoster',
     'TestDiagnosticCacheCannotBorrowTheGlobalReplacementOutbound',
     'TestDiagnosticCacheCannotPublishAfterStopWhileLocalReadIsPending',
@@ -69,6 +74,11 @@ PATH_REQUIRED = {
 
 PATH_REQUIRED.update({'TestPrivatePathHintSixteenSelectorSlotsAndFiniteErrorClassification', 'TestPrivatePathHintRequiresThreeFailuresInsideOneCompletionWindow', 'TestPrivatePathHintLifetimeSurvivesExpiredDialBudgetAndThirtySecondAge', 'TestPrivatePathHintRealTCPFailuresAreDistinctBoundedAndNonVerdict', 'TestPrivatePathHintDrainingAAndReselectedARejectOldFlowTokens', 'TestPrivatePathHintClockRollbackAndSafeIntegerOverflowDisableOnlyHintLane', 'TestPrivatePathHintCancellationQuotaDeadlinesEOFUnknownAndPanicStayLocal', 'TestPrivatePathHintIOUsesOnlyPoolLockAndHeartbeatKeepsExactSelectedACK'})
 
+STOP_REQUIRED = {
+    'TestRetirementStackClassifiesOnlyAStopOnTheSameStack',
+    'TestRetirementStackObservesRealBlockedCancellationWithoutOwnerLock',
+}
+
 ASSIGNED_REQUIRED = {
     'TestAssignedRouteWholeApprovedProfileHasSeparateOneShotReport',
     'TestAssignedRouteReferenceDeadlineAndRuntimeBoundariesDenyBeforeIO',
@@ -108,6 +118,7 @@ if __name__ == '__main__':
         ('--path-candidates',): (PATH_REQUIRED, 'io.syn443/bridge'),
         ('--route-graph',): ({'TestPublicCandidateSeparatesDeclaredExitFromGroupIntent'}, 'io.syn443/routegraph'),
         ('--assigned-route',): (ASSIGNED_REQUIRED, 'io.syn443/bridge'),
+        ('--retirement-stack',): (STOP_REQUIRED, 'io.syn443/bridge'),
     }
     mode = tuple(sys.argv[2:])
     assert mode in modes, 'Unsupported evidence mode'

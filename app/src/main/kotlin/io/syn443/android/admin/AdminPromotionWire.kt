@@ -69,10 +69,17 @@ internal object AdminPromotionWire {
         throw AdminUiFailure("INVALID_REPLY")
     }
 
-    fun encode(status:AdminPromotionDraftStatus):ByteArray=status.name.toByteArray(Charsets.US_ASCII)
+    const val MAX_STATUS_BYTES=64
+    fun encode(result:AdminPromotionDraftResult):ByteArray {
+        val suffix=if(result.sealBinding.isEmpty()) "" else "."+result.sealBinding
+        return (result.status.name+suffix).toByteArray(Charsets.US_ASCII)
+    }
 
-    fun decodeStatus(body:ByteArray):AdminPromotionDraftStatus = try {
-        require(body.size in 1..32)
-        AdminPromotionDraftStatus.valueOf(Policy.utf8(body))
+    fun decodeStatus(body:ByteArray):AdminPromotionDraftResult = try {
+        require(body.size in 1..MAX_STATUS_BYTES)
+        val text=Policy.utf8(body)
+        val status=AdminPromotionDraftStatus.valueOf(text.substringBefore('.'))
+        val binding=if('.' in text)text.substringAfter('.').also {require(it.isNotEmpty())} else ""
+        AdminPromotionDraftResult(status,binding)
     } catch (_:Exception) { throw AdminUiFailure("INVALID_REPLY") }
 }

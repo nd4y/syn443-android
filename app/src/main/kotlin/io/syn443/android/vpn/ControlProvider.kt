@@ -85,6 +85,7 @@ class ControlProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
+        val requestedAt = if (method == "netbird-diagnose") android.os.SystemClock.elapsedRealtime() else 0L
         require(caller == Process.myUid() || (io.syn443.android.BuildConfig.DEBUG && caller == 2000)) { "unauthorized caller" }
         if(!LifecycleAccess.unlocked(context))return Bundle().apply {
             putBoolean("ok",method=="status")
@@ -289,14 +290,16 @@ class ControlProvider : ContentProvider() {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
                     val input=requireNotNull(extras)
-                    require(input.keySet()==setOf("generation","device","documentBinding","localRevision","reviewBinding","reviewDeadline"))
+                    require(input.keySet()==setOf("generation","device","documentBinding","localRevision","reviewBinding","reviewDeadline","sealBinding"))
                     val generation=input.getLong("generation",-1).also {require(it>=0)}
                     val device=requireNotNull(input.getString("device")).also {require(it.matches(Regex("[A-Za-z0-9_-]{1,64}")))}
                     val binding=requireNotNull(input.getString("documentBinding")).also {require(io.syn443.android.admin.editorDigest(it))}
                     val revision=input.getLong("localRevision",-1).also {require(it>0)}
                     val review=requireNotNull(input.getString("reviewBinding")).also {require(it.isEmpty() || io.syn443.android.admin.editorDigest(it))}
                     val deadline=input.getLong("reviewDeadline",-1).also {require(if(review.isEmpty())it==0L else it>0)}
-                    val command=AdminEditorCoordinator.PromotionDraftCommand(device,binding,revision,review,deadline)
+                    val seal=requireNotNull(input.getString("sealBinding"))
+                    require(seal.isEmpty() || review.isEmpty() && io.syn443.android.admin.editorDigest(seal))
+                    val command=AdminEditorCoordinator.PromotionDraftCommand(device,binding,revision,review,deadline,seal)
                     return Bundle().apply {
                         putBoolean("ok",true)
                         putBoolean("admitted",AdminController.get(context).promotionDraftStart(id,generation,command))
@@ -587,6 +590,7 @@ class ControlProvider : ContentProvider() {
                         val current = store.checkpoint()
                         fun writeIntent() {
                             val accepted = Recovery.command(current, on)
+                            LifecycleAccess.invalidatePeerStarts()
                             store.update {
                                 store.put(it, accepted)
                                 OsIntentGate.command(context, it, on)
@@ -666,8 +670,16 @@ class ControlProvider : ContentProvider() {
                     context.startService(Intent(context, TunnelService::class.java).setAction(method))
                 }
                 "netbird-diagnose" -> {
-                    require(store.checkpoint().desiredOn)
-                    context.startService(Intent(context, TunnelService::class.java).setAction(method))
+                    require(extras == null || extras.isEmpty)
+                    val state = store.read()
+                    val intent = store.checkpoint(state)
+                    val epoch = state.optLong("networkEpoch", -1)
+                    require(intent.desiredOn && PeerStartGate.acceptsOwner(arg, caller == 2000, intent.generation, epoch))
+                    require(LifecycleAccess.requestPeerStart(intent.generation, epoch, requestedAt))
+                    return Bundle().apply {
+                        putBoolean("ok", true)
+                        putString("json", org.json.JSONObject().put("pending", true).toString())
+                    }
                 }
                 "netbird-cancel" -> {
                     val jobId = requireNotNull(arg)
@@ -825,12 +837,18 @@ class ControlProvider : ContentProvider() {
                 val os=LifecycleAccess.policy(context)
                 val overlay = OverlaySnapshot.forStatus(result.optLong("generation", -1), result.optLong("networkEpoch", -1), result.opt("desiredOn") == true, result.opt("engineActive") == true)
                 val ownStatus = caller == Process.myUid()
+                result.remove("slowEngineStop")
+                if (ownStatus && extras?.getBoolean("includeSlowEngineStop") == true) {
+                    val unlocked = context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+                    SlowEngineStop.forDetails(ownStatus, unlocked, android.os.SystemClock.elapsedRealtime())
+                        ?.let { result.put("slowEngineStop", it) }
+                }
                 val showHistory = ownStatus && extras?.getBoolean("includeRouteFailureHistory") == true
                 val policy = RuntimePolicies(context).status(includeRollbackPreflight = ownStatus, includeHistory = showHistory,
                     retryHistory = showHistory && extras?.getBoolean("retryRouteFailureHistory") == true)
                 result.put("netbird", overlay).put("policy", policy)
                     .put("routeHealth", RouteSnapshot.view(result, includeManual = ownStatus,
-                        includeIngressDependencies = ownStatus)).put("osPolicy", os)
+                        includeIngressDependencies = ownStatus, includeStability = ownStatus)).put("osPolicy", os)
                 result.put("internetChecks",PolicyChecks.internetView(result.optLong("generation"),result.optLong("networkEpoch"),
                     result.getJSONObject("policy").optLong("activationGeneration"),result.optBoolean("engineActive") && result.optBoolean("desiredOn")))
                 result.put("policyChecks",PolicyChecks.view(result.optLong("generation"),result.optLong("networkEpoch"),

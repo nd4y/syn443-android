@@ -86,7 +86,6 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
                 if(reply?.opt("admitted")==false) "Проверка уже выполняется или выполнялась недавно"
                 else "Запрошено обновление политики"
             }
-            method == "netbird-cancel" -> "Запрошена отмена проверки пиров"
             method == "routes-cancel-manual" -> "Запрошена отмена проверки маршрута"
             method == "routes-check" && arg != null -> "Запрошена проверка маршрута"
             else -> ""
@@ -100,6 +99,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
     fun readStatus(includeHistory: Boolean = false, retryHistory: Boolean = false): JSONObject? = runCatching {
         val extras = if (includeHistory) Bundle().apply {
             putBoolean("includeRouteFailureHistory", true)
+            putBoolean("includeSlowEngineStop", true)
             putBoolean("retryRouteFailureHistory", retryHistory)
         } else null
         context.contentResolver.call(controlUri, "status", null, extras)?.vpnStatusObject()
@@ -384,6 +384,9 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
         return
     }
     RouteControls(status, routeHeading, command)
+    if (showRouteHistory) SlowEngineStop.label(status.optJSONObject("slowEngineStop"))?.let {
+        Text(it, Modifier.testTag("slow-engine-stop"))
+    }
     if (status.opt("desiredOn") == true) {
         PhysicalLinkDetails(status.optJSONObject("physicalLink"))
         for (detail in internetCheckFailures(status.optJSONObject("internetChecks"))) Text(detail)
@@ -423,7 +426,9 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
         Button(enabled = status.optBoolean("desiredOn") || accountPolicy,
             onClick = { command("policy-refresh", null) }) { Text("Проверить обновление политики") }
     }
-    status.optJSONObject("netbird")?.let { NetBirdControls(it, command) }
+    val cancel = NetBirdCancellation.shared(LocalContext.current).action(status)
+    val start = NetBirdStart.shared(LocalContext.current).action(status)
+    status.optJSONObject("netbird")?.let { NetBirdControls(it, cancel, start, command) }
 }
 
 @Composable

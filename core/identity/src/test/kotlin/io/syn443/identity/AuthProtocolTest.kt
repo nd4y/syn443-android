@@ -644,6 +644,41 @@ class AuthProtocolTest {
         error(AuthFailure.INVALID_REPLY) {f.client.chat("uploads/part",body,f.current().copy(keyThumbprint="wrong"),IdentityScope())}
         val scope=IdentityScope();scope.cancel();error(AuthFailure.CANCELLED) {f.client.chat("self","{}",f.current(),scope)}
     }
+    @Test fun onlyExactChatSendRefusalCanInvalidateSealedUploadIds() {
+        val f = Fixture()
+        val marker = "chat_upload_incomplete\n"
+        val mime = "text/plain; charset=utf-8"
+        val refusal = json(409, text = marker, extra = mapOf("content-type" to mime))
+        fun rejected(response: Reply, failure: AuthFailure, action: String = "send") {
+            f.handler = { method, url, _, _, _, _ ->
+                assertEquals("POST", method)
+                assertEquals(b.apiOrigin + "/v1/chat/" + action, url)
+                response
+            }
+            error(failure) { f.client.chat(action, "{}", f.current(), IdentityScope()) }
+        }
+        rejected(refusal, AuthFailure.CHAT_UPLOAD_INCOMPLETE)
+        for (other in listOf("uploads/complete", "uploads/status", "uploads/begin")) {
+            rejected(refusal, AuthFailure.INVALID_REPLY, other)
+        }
+        for (wrong in listOf(marker.trimEnd(), marker + "\n", " " + marker, "chat_upload_incomplete\r\n",
+            "chat_upload_incomplete\u0000\n", "idempotency_conflict\n")) {
+            rejected(refusal.copy(body = wrong.toByteArray()), AuthFailure.INVALID_REPLY)
+        }
+        for (wrong in listOf("application/json", "text/plain", "text/plain; charset=UTF-8", mime + "; extra=1")) {
+            rejected(refusal.copy(headers = refusal.headers + ("content-type" to listOf(wrong))), AuthFailure.INVALID_REPLY)
+        }
+        rejected(refusal.copy(headers = refusal.headers - "content-type"), AuthFailure.INVALID_REPLY)
+        rejected(refusal.copy(headers = refusal.headers + ("content-type" to listOf(mime, mime))), AuthFailure.TRANSPORT)
+        rejected(refusal.copy(status = 403), AuthFailure.ACCESS_DENIED)
+        rejected(refusal.copy(status = 503), AuthFailure.UNAVAILABLE)
+        rejected(refusal.copy(status = 200), AuthFailure.INVALID_REPLY)
+        for (code in listOf("idempotency_conflict", "chat_upload_incomplete")) {
+            rejected(json(409, text = """{"code":"$code"}"""), AuthFailure.CONFLICT)
+        }
+        rejected(json(409, text = """{"code":"reauthentication_required"}"""), AuthFailure.REAUTHENTICATE)
+    }
+
     @Test fun disabledChatSelfIsUnavailableWithoutBorrowingAnotherEndpointOrSession() {
         val f=Fixture();var requests=0
         f.handler={_,url,_,_,_,_->
@@ -945,6 +980,77 @@ class AuthProtocolTest {
         assertNotEquals(first.getValue("jti"), second.getValue("jti"))
         assertTrue(second.getValue("iat").jsonPrimitive.long > first.getValue("iat").jsonPrimitive.long)
     }
+    @Test fun refreshAtWriteRequiresAdmissionAndCommitsOnceAcrossNonce() {
+        val f = Fixture()
+        val previous = f.current()
+        val op = IdentityOperation.refresh()
+        val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
+        val next = session(1)
+        var commits = 0
+        val hook = { commits += 1 }
+        // Neither entering the transport nor an unadmitted synthetic reply can start a retry.
+        f.handler = { _, _, _, _, _, _ -> nonce }
+        error(AuthFailure.TRANSPORT) {
+            f.client.refreshAtWrite(op, previous, IdentityScope(), hook) { _, _ -> }
+        }
+        assertEquals(1, f.requests.size)
+        assertEquals(0, commits)
+        var sends = 0
+        f.handler = { method, url, headers, raw, child, _ ->
+            assertEquals("POST", method)
+            assertEquals(b.apiOrigin + op.path, url)
+            assertArrayEquals(op.body.toByteArray(), raw)
+            assertEquals("DPoP " + previous.session.refreshToken, headers["Authorization"])
+            val claims = proofClaims(headers)
+            assertEquals(if (sends == 0) previous.session.nonce else "fixture-new-nonce", claims.getValue("nonce").jsonPrimitive.content)
+            assertEquals(sends, commits)
+            child.admitRequestWrite()
+            child.admitRequestWrite()
+            assertEquals(1, commits)
+            if (++sends == 1) nonce else json(text = sessionWire(next))
+        }
+        val refreshed = f.client.refreshAtWrite(op, previous, IdentityScope(), hook) { _, _ -> }
+        assertEquals(next, refreshed.session)
+        assertEquals(2, sends)
+        assertEquals(1, commits)
+    }
+
+    @Test fun refreshAtWriteRechecksProofAndCancellationAfterCommit() {
+        for (mode in listOf("expired-proof", "stop", "revoked", "failed-commit")) {
+            val f = Fixture()
+            val scope = IdentityScope()
+            var committed = false
+            var admitted = false
+            var checks = 0
+            f.handler = { _, _, _, _, child, _ ->
+                assertEquals(1, checks) // Pre-transport check runs before the journal hook.
+                assertFalse(committed)
+                child.admitRequestWrite()
+                admitted = true
+                json(text = sessionWire(session(1)))
+            }
+            val failure = if (mode == "expired-proof") AuthFailure.TRANSPORT else AuthFailure.CANCELLED
+            error(failure) {
+                f.client.refreshAtWrite(IdentityOperation.refresh(), f.current(), scope, onFirstWrite = {
+                    assertEquals(2, checks)
+                    committed = true
+                    when (mode) {
+                        "expired-proof" -> f.elapsed += 20_000
+                        "stop" -> scope.cancel()
+                        "failed-commit" -> throw AuthException(AuthFailure.CANCELLED)
+                        else -> Unit
+                    }
+                }) { _, _ ->
+                    checks++
+                    if (mode == "revoked" && committed) throw AuthException(AuthFailure.CANCELLED)
+                }
+            }
+            assertTrue(committed)
+            assertFalse(admitted)
+            assertEquals(if (mode == "revoked") 3 else 2, checks)
+        }
+    }
+
     @Test fun enrollmentRefreshDoesNotDispatchAfterSlowSigningOrRetryAfterExpiry() {
         val f = Fixture()
         val previous = f.current()

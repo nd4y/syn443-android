@@ -33,22 +33,49 @@ not exposed by the Provider/UI API.
 The first slice deliberately does not emit `COMPLETE_NO_CANDIDATE`. Exhausting
 one static metadata frontier, skipping a cooling candidate, reaching a64-slot
 CPU quantum or consuming a probe budget cannot establish that no usable route
-exists. Counters, confidence, full negative coverage and all four network-mode
+exists. Full negative coverage and all four network-mode
 classification remain separate M4 work. The existing independently bounded
 selection, quarantine and RAM probe-ledger semantics are unchanged.
 
-Ten exact Android roots are mandatory in Actions: six coordinator simulations
+The first version required ten Android tests in Actions, six coordinator simulations
 and four snapshot/presentation cases. They cover selected acknowledgement,
 budget continuation, CPU/exhaustion uncertainty,16 groups, independent failure,
 scope/lease/clock retirement, exact TTL boundaries and side-effect-free UI.
-The per-API floor is437; identity remains249. All ten cases passed in
+All ten cases passed in
 [Actions44019011044](https://github.com/nd4y/syn443-android/actions/runs/44019011044)
 on exact bdbb7f4ffbed2d0f00265e52ba99a5e62206ed7a, within437 actual outcomes
 per API29/35/37 and all8 mandatory jobs. This source result does not establish
 managed-chain physical behavior, LTE, battery or full autonomous routing. This
-candidate is version91 / `0.9.63-route-search-status`; version90 delivery and
+historical result covers version 91 / `0.9.63-route-search-status`; version90 delivery and
 its earlier evidence remain separate. No device changes are part of source
 preparation.
+
+## Stability of a usable route
+
+The route screen can show that a verified route still works but has been
+unstable. It reads the existing adaptive path history only after the native
+engine confirms selection for that exact attempt. The current selection must
+still have a fresh successful check in the same configuration, VPN instance
+and network. Starting a new check never counts as a successful sample.
+
+The assessment uses up to five attributable checks from the last ten minutes.
+
+| Quality | Evidence |
+| --- | --- |
+| `DEGRADED` | Three failures in the retained window triggered degradation. The path has since passed a check, but recovery is incomplete. |
+| `STEADY` | The last three attributable checks succeeded. |
+| `INSUFFICIENT` | Neither conclusion is supported, including when no history is available. |
+
+Three consecutive successes or expiry of the degradation mark clear the
+warning. The sample count ages on read using the original measurement times.
+An authorized reset for this path clears only its advisory history. Its fresh
+successful check remains usable, with zero samples for stability. Replacing
+the owner or losing fresh route evidence removes the assessment from view.
+
+The optional local ADB read `routes-stability-status` exposes the same assessment
+under the existing diagnostics grant. The original `routes-status` response
+is unchanged. The assessment never schedules a probe or grants readiness.
+It is absent from support archives and telemetry.
 
 ## End-to-end application probe duration
 

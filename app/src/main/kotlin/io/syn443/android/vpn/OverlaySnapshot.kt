@@ -24,6 +24,16 @@ object OverlaySnapshot {
         this.epoch = epoch
     }
 
+    @Synchronized internal fun acceptsPeerStart(expectedGeneration: Long, expectedEpoch: Long): Boolean {
+        if (generation != expectedGeneration || epoch != expectedEpoch || payload == null) return false
+        val report = read()
+        val peers = report.optJSONObject("peer_state") ?: return false
+        val diagnostic = report.optJSONObject("diagnostics")
+        return report.opt("active") == true && peers.opt("active") == true &&
+            (!peers.has("connection_unknown") || peers.opt("connection_unknown") == false) &&
+            (diagnostic?.optString("state") !in setOf("preparing", "running") || diagnostic?.opt("stale") == true)
+    }
+
     @Synchronized fun clear() {
         payload = null
         received = 0

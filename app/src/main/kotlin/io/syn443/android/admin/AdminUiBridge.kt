@@ -64,7 +64,7 @@ internal interface AdminUiBridge {
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun promotion(generation: Long, command: io.syn443.android.vpn.AdminEditorCoordinator.PromotionCommand): AdminPromotionView =
         throw AdminUiFailure("UNAVAILABLE")
-    suspend fun promotionDraft(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.PromotionDraftCommand):AdminPromotionDraftStatus =
+    suspend fun promotionDraft(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.PromotionDraftCommand):AdminPromotionDraftResult =
         throw AdminUiFailure("UNAVAILABLE")
     suspend fun webPanel():String
 }
@@ -232,7 +232,8 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
     override suspend fun promotionDraft(generation:Long,command:io.syn443.android.vpn.AdminEditorCoordinator.PromotionDraftCommand)=
         withContext(Dispatchers.IO) {
             require(generation>=0 && AdminWire.id.matches(command.device) && editorDigest(command.documentBinding) &&
-                command.localRevision>0 && (if(command.save)editorDigest(command.reviewBinding) && command.reviewDeadline>0 else command.reviewDeadline==0L))
+                command.localRevision>0 && (command.sealBinding.isEmpty() || !command.save && editorDigest(command.sealBinding)) &&
+                (if(command.save)editorDigest(command.reviewBinding) && command.reviewDeadline>0 else command.reviewDeadline==0L))
             val input=Bundle().apply {
                 putLong("generation",generation)
                 putString("device",command.device)
@@ -240,8 +241,9 @@ internal class ResolverAdminUiBridge(private val resolver:ContentResolver):Admin
                 putLong("localRevision",command.localRevision)
                 putString("reviewBinding",command.reviewBinding)
                 putLong("reviewDeadline",command.reviewDeadline)
+                putString("sealBinding",command.sealBinding)
             }
-            val raw=editorReply(generation,"admin-promotion-draft-start",input,32)
+            val raw=editorReply(generation,"admin-promotion-draft-start",input,AdminPromotionWire.MAX_STATUS_BYTES)
             try {AdminPromotionWire.decodeStatus(raw)} finally {raw.fill(0)}
         }
     private suspend fun editorReply(generation:Long,startMethod:String,input:Bundle,maxBody:Int):ByteArray=withContext(Dispatchers.IO) {

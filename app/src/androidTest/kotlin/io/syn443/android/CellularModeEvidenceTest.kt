@@ -1,12 +1,15 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.AdaptiveStartAdmission
+import io.syn443.android.vpn.CellularModeDetector
 import io.syn443.android.vpn.CellularModeEvidence
 import io.syn443.android.vpn.CellularModeScope
 import io.syn443.android.vpn.CellularProbeRound
+import io.syn443.android.vpn.ImmediateAdaptiveStartAdmission
 import io.syn443.android.vpn.ManagedNetworkMode
 import io.syn443.android.vpn.PhysicalPathToken
 import io.syn443.android.vpn.classifyCellularRound
+import io.syn443.decision.AdaptiveProbeBudget
 import io.syn443.decision.NetworkMode
 import io.syn443.health.Batch
 import io.syn443.health.CheckObservation
@@ -15,12 +18,208 @@ import io.syn443.health.Outcome
 import io.syn443.health.Stage
 import io.syn443.policy.CellularDetectionPolicy
 import io.syn443.recovery.RouteScope
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
 
 class CellularModeEvidenceTest {
     private val grant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
+
+    private fun modeScope() = CellularModeScope(RouteScope(2, 3, 4, "engine", "source"), PhysicalPathToken(),
+        24, 5, "authority", "grant", 7, 300_000L)
+
+    @Test fun requiredChecksDeferDetectionAndFenceQueuedAttempts() {
+        val scope = modeScope()
+        val policy = CellularDetectionPolicy.parse(grant)
+        val checks = ArrayDeque<Runnable>()
+        val callbacks = ArrayDeque<() -> Unit>()
+        val budget = AdaptiveProbeBudget()
+        var now = 1_000L
+        var required = true
+        var completions = 0
+        val detector = CellularModeDetector({ checks.addLast(it) }, ImmediateAdaptiveStartAdmission(budget),
+            { now }, { callbacks.addLast(it) }, { required })
+        fun schedule() = detector.schedule(scope, policy, { false }, { true }, { completions++ })
+
+        schedule()
+        assertTrue(checks.isEmpty())
+        required = false
+        schedule()
+        assertEquals(1, checks.size)
+        required = true
+        schedule() // A newly reserved health check cancels the queued attempt.
+        required = false
+        now += CellularModeEvidence.MIN_INTERVAL_MS
+        checks.removeFirst().run()
+        schedule() // The old callback still owns the single coordinator slot.
+        assertTrue(checks.isEmpty())
+        callbacks.removeFirst().invoke()
+        assertEquals(0, completions)
+        assertTrue(budget.checkpoint().entries.isEmpty())
+        schedule()
+        assertEquals(1, checks.size)
+        checks.removeFirst().run()
+        callbacks.removeFirst().invoke()
+        assertEquals(1, completions)
+        assertTrue(budget.checkpoint().entries.single().routine)
+    }
+
+    @Test fun preemptedDetectorResumesAfterRequiredWindowWithoutPeriodicCollision() {
+        val scope = modeScope()
+        val policy = CellularDetectionPolicy.parse(grant)
+        val budget = AdaptiveProbeBudget()
+        val queue = ArrayDeque<Runnable>()
+        val callbacks = ArrayDeque<() -> Unit>()
+        var now = 8_000L
+        var required = false
+        var finished = 0
+        val detector = CellularModeDetector({ queue.addLast(it) }, ImmediateAdaptiveStartAdmission(budget),
+            { now }, { callbacks.addLast(it) }, { required })
+        fun schedule() = detector.schedule(scope, policy, { false }, { true }, { finished++ })
+
+        schedule()
+        queue.removeFirst().run()
+        now = 10_000L
+        required = true
+        detector.yieldToRequired()
+        now = 12_000L
+        schedule() // A second notification must not move the anchor again.
+        callbacks.removeFirst().invoke()
+        assertEquals(0, finished)
+        required = false
+        now = 38_000L
+        schedule()
+        assertTrue(queue.isEmpty())
+        now = 40_000L
+        required = true
+        schedule()
+        assertTrue(queue.isEmpty())
+        now = 41_000L
+        required = false
+        schedule()
+        queue.removeFirst().run()
+        callbacks.removeFirst().invoke()
+        assertEquals(1, finished)
+        assertEquals(2, budget.checkpoint().entries.size)
+    }
+
+    @Test fun deniedOrLateStartCannotCountAsAnInconclusiveCellularRound() {
+        val scope = modeScope()
+        val policy = CellularDetectionPolicy.parse(grant)
+        val original = ImmediateAdaptiveStartAdmission(AdaptiveProbeBudget())
+        var now = 1_000L
+        var requests = 0
+        var finished = 0
+        val admission = object : AdaptiveStartAdmission by original {
+            override fun request(nowMs: Long, routine: Boolean, callback: (AdaptiveStartAdmission.Result) -> Unit): Boolean {
+                when (++requests) {
+                    1 -> return false
+                    2 -> callback(AdaptiveStartAdmission.Result(false, nowMs, nowMs))
+                    3 -> callback(AdaptiveStartAdmission.Result(true, nowMs - 2, nowMs - 1))
+                    else -> return original.request(nowMs, routine, callback)
+                }
+                return true
+            }
+        }
+        val detector = CellularModeDetector({ it.run() }, admission, { now }, { it() }, { false })
+        fun schedule() = detector.schedule(scope, policy, { false }, { true }, { finished++ })
+
+        repeat(3) {
+            schedule()
+            assertEquals(0, finished)
+            assertEquals(it + 1, requests)
+            now += CellularModeEvidence.MIN_INTERVAL_MS
+        }
+        schedule()
+        assertEquals(1, finished)
+        // This time a real round ran and failed its binding. Apply normal backoff.
+        now += CellularModeEvidence.MIN_INTERVAL_MS
+        schedule()
+        assertEquals(4, requests)
+        assertEquals(1, finished)
+    }
+
+    @Test fun lateCellularAdmissionCannotOutliveRecoveryPreemption() {
+        val scope = modeScope()
+        val budget = AdaptiveProbeBudget()
+        val original = ImmediateAdaptiveStartAdmission(budget)
+        val receipts = LinkedBlockingQueue<() -> Unit>()
+        val admission = object : AdaptiveStartAdmission by original {
+            override fun request(nowMs: Long, routine: Boolean, callback: (AdaptiveStartAdmission.Result) -> Unit) =
+                original.request(nowMs, routine) { result -> receipts.add { callback(result) } }
+        }
+        val checks = Executors.newSingleThreadExecutor()
+        val callbacks = LinkedBlockingQueue<() -> Unit>()
+        val binds = AtomicInteger()
+        var completions = 0
+        val detector = CellularModeDetector(checks, admission, { 1_000L }, { callbacks.add(it) }, { false })
+        try {
+            detector.schedule(scope, CellularDetectionPolicy.parse(grant), { binds.incrementAndGet(); false },
+                { true }, { completions++ })
+            val late = checkNotNull(receipts.poll(5, TimeUnit.SECONDS))
+            detector.yieldToRequired()
+            // The coordinator must accept a mandatory task without delivery of
+            // the old storage receipt. Delivery cannot start a cellular check.
+            checks.submit(Runnable {}).get(5, TimeUnit.SECONDS)
+            late()
+            checkNotNull(callbacks.poll(5, TimeUnit.SECONDS)).invoke()
+            assertEquals(0, binds.get())
+            assertEquals(0, completions)
+            assertTrue(budget.checkpoint().entries.single().routine)
+            assertNull(detector.proof(scope, 1_001L))
+        } finally {
+            checks.shutdownNow()
+        }
+    }
+
+    @Test fun requiredCheckCancelsActiveCellularRoundWithoutRefund() {
+        val scope = modeScope()
+        val policy = CellularDetectionPolicy.parse(grant)
+        val budget = AdaptiveProbeBudget()
+        val checks = Executors.newSingleThreadExecutor()
+        val callbacks = LinkedBlockingQueue<() -> Unit>()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        var now = 1_000L
+        var completions = 0
+        val detector = CellularModeDetector(checks, ImmediateAdaptiveStartAdmission(budget), { now },
+            { callbacks.add(it) }, { false })
+        try {
+            detector.schedule(scope, policy, { socket ->
+                if (!socket.isConnected) entered.countDown()
+                try { release.await(10, TimeUnit.SECONDS) }
+                catch (_: InterruptedException) { interrupted.countDown() }
+                false // No connection to the fixture addresses.
+            }, { true }, { completions++ })
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            detector.yieldToRequired()
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS))
+            checkNotNull(callbacks.poll(5, TimeUnit.SECONDS)).invoke()
+            assertEquals(0, completions)
+            assertTrue(budget.checkpoint().entries.single().routine)
+            assertFalse(budget.canStart(5_999L, false))
+            assertTrue(budget.canStart(6_000L, false))
+
+            fun schedule() = detector.schedule(scope, policy, { false }, { true }, { completions++ })
+            now = 30_999L
+            schedule()
+            checks.submit(Runnable {}).get(5, TimeUnit.SECONDS)
+            assertTrue(callbacks.isEmpty())
+            now++
+            schedule()
+            checkNotNull(callbacks.poll(5, TimeUnit.SECONDS)).invoke()
+            assertEquals(1, completions)
+            assertEquals(2, budget.checkpoint().entries.size)
+        } finally {
+            release.countDown()
+            checks.shutdownNow()
+        }
+    }
 
     @Test fun restrictedEvidenceNeedsIndependentFailuresAndAControl() {
         val pass = CheckObservation(Outcome.PASS, stage = Stage.RESPONSE)

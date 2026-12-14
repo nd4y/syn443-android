@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: native/bridge/go.sum
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
@@ -139,9 +139,9 @@ jobs:
       - run: python3 tools/generate_chat_media_fixture.py
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
-      - run: bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:decision:test :core:decision:jacocoTestReport :core:host-lifecycle:check :core:host-lifecycle:jacocoTestReport :core:recovery:test :core:policy:test :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest :core:observability:check :core:health:check :core:identity:check :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+      - run: bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:decision:test :core:decision:jacocoTestReport :core:host-lifecycle:check :core:host-lifecycle:jacocoTestReport :core:recovery:test :core:policy:test :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest :core:policy:localTrialInteropTest :core:observability:check :core:health:check :core:identity:check :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
       - run: python3 tools/check_test_evidence.py jvm
       - run: python3 tools/check_test_evidence.py host
       - run: python3 tools/check_test_evidence.py recovery
@@ -369,7 +369,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -color
   emulator:
@@ -440,6 +440,14 @@ jobs:
       - run: bash tools/prepare_android_tools.sh
       - name: Verify exact upgrade inputs before using the emulator
         run: python3 tools/verify_upgrade_fixture.py verify app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/upgrade-fixture/new-debug.apk" "$RUNNER_TEMP/build-manifest.json" "$RUNNER_TEMP/upgrade-fixture/upgrade.json"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: matrix.api == 35
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Prepare the pinned AC26 and AC27 server fixtures
+        if: matrix.api == 35
+        run: python3 tools/run_ac27_conflict_fixture.py prepare
       - name: Start ADB before emulator
         run: adb version && adb start-server
       - uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808

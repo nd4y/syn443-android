@@ -18,3 +18,19 @@ Acceptance requires exact-head Actions on API 29/35/37 and separately scoped phy
 Before a server-signed policy starts activation, the VPN diagnostics show whether the current account's working policy has a valid rollback lease for the full signed activation timeout if activation begins now. Confirmation requires the same assignment view and receipt, a currently usable candidate, and the exact last-known-good envelope as the current active permit. The trusted clock's conservative upper bound must remain inside both signed leases through the entire timeout. An independently expiring managed overlay in the fallback leaves rollback permission unconfirmed.
 
 The status belongs to the app's own caller. It is a read-only advisory value and the diagnostic panel reports future Control Plane reachability as unknown. A rollback retains its policy failure in diagnostics while VPN status can return to online. Locally authored experiments, candidate-path reachability and physical AC31 acceptance remain open.
+
+## Lost session refresh while the signed policy is still usable
+
+A transport error can leave the client waiting for the result of an existing
+refresh. The signed policy schedule can be longer than the three-minute replay
+window. The active supervisor and the visible, stopped screen may retry the
+same operation after 30 seconds, subject to the existing single-worker guard.
+An interrupted registration, a denied or throttled request, and an unverified
+candidate do not qualify. The original deadline, boot, device key and refresh
+body remain unchanged. No extra background service or connect request is
+scheduled. The existing replay-expiry path still requires a new sign-in.
+
+The two controller cases exercise a dropped reply after server commit while
+the next policy refresh is four minutes away. They check request identity,
+generation, the stopped-screen and running-service owners, and early retry
+rejection. The separate expiry case covers the end of the replay window.

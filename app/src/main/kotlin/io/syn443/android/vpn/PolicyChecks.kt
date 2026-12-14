@@ -14,8 +14,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Process-wide worker cap also applies to cancelled jobs and later service generations. */
-class PolicyChecks(synthetic: Boolean = false) {
-    private val job = CheckJob(pool, NetworkProbe(synthetic, resolve = AndroidProbeResolver()::resolveAll), { android.os.SystemClock.elapsedRealtime() })
+class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = false) {
+    private val job = CheckJob(pool, NetworkProbe(synthetic, resolve = AndroidProbeResolver()::resolveAll,
+        retryClosedHandshake = retryClosedHandshake), { android.os.SystemClock.elapsedRealtime() })
     fun cancel() = job.cancel()
     fun run(checks: List<Check>) = job.run(checks)
     val failure get() = job.failure
@@ -31,6 +32,12 @@ class PolicyChecks(synthetic: Boolean = false) {
                 PhysicalTransport.CELLULAR -> stage == Stage.CONNECT || stage == Stage.TLS
                 else -> false
             }
+        }
+
+        internal fun onlyClosedHandshakes(batch: Batch): Boolean {
+            if (!batch.complete) return false
+            val failed = batch.observations.filter { it.outcome == Outcome.FAIL }
+            return failed.isNotEmpty() && failed.all { it.stage == Stage.TLS && it.transientTlsTransport }
         }
 
         internal fun isHandoverRecoveryEligible(
@@ -53,7 +60,7 @@ class PolicyChecks(synthetic: Boolean = false) {
         internal fun cellularJob(probe: Probe) = CheckJob(pool, probe, android.os.SystemClock::elapsedRealtime,
             checkMillis = 2_500, batchMillis = 9_000)
         private val results = PolicyCheckSnapshot()
-        private val internet = PolicyCheckSnapshot()
+        private val internet = PolicyCheckSnapshot(includeHandshakeRetry = true)
         internal fun recordInternet(batch: io.syn443.health.Batch, intent: Long, network: Long, activation: Long) =
             internet.record(batch,intent,network,activation)
         internal fun internetView(intent: Long, network: Long, activation: Long, active: Boolean) =

@@ -33,6 +33,10 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Rotation may briefly leave two compositions alive. Keep claims, cancellation
+// cleanup and the next poll serialized across those UI owners.
+private val chatQueue = Mutex()
+
 class SupportActivity:ComponentActivity() {
     companion object { internal const val REPORT_PROBLEM = "io.syn443.reportProblem" }
     private var incidentRequested by mutableStateOf(false)
@@ -69,11 +73,12 @@ class SupportActivity:ComponentActivity() {
 private fun JSONArray.objects()=(0 until length()).map {getJSONObject(it)}
 private fun chatCode(e:Exception):String = (e as? ChatFailure)?.code?.takeIf {it in setOf(
     "ACCOUNT_CHANGED","REAUTHENTICATE","SESSION_EXPIRED","ACCESS_DENIED","THROTTLED","BUSY",
-    "MEDIA_UNSUPPORTED","MEDIA_TIMEOUT","TRANSPORT","INVALID_REPLY","UNAVAILABLE","CANCELLED","CONFLICT","PENDING",
+    "MEDIA_UNSUPPORTED","MEDIA_TIMEOUT","TRANSPORT","INVALID_REPLY","UNAVAILABLE","CANCELLED","CONFLICT","PENDING","CHAT_UPLOAD_INCOMPLETE",
 )} ?: "UNAVAILABLE"
 private fun chatError(e:Exception,queued:Boolean)=when(chatCode(e)) {
     "ACCOUNT_CHANGED","REAUTHENTICATE","SESSION_EXPIRED"->"Сессия завершена. Войдите снова."
     "ACCESS_DENIED"->"Нет доступа к этому диалогу."
+    "CHAT_UPLOAD_INCOMPLETE"->"Сервер не получил все вложения. Нажмите «Повторить», чтобы загрузить их снова."
     "THROTTLED"->"Сервер занят. Повторим подключение позже."
     "BUSY"->"Клиент выполняет другую операцию. Повторим позже."
     "MEDIA_UNSUPPORTED"->AttachmentProblem.UNSUPPORTED_MEDIA.message
@@ -88,8 +93,19 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
     else->ChatRefreshGate.Result.TRANSIENT_FAILURE
 }
 
+/** A successful queue write consumes the composer even if lifecycle cancellation
+ * arrived during SQLite I/O. The network request still belongs to the caller. */
+internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> Unit) {
+    currentCoroutineContext().ensureActive()
+    withContext(NonCancellable) {
+        withContext(Dispatchers.IO) { save() }
+        consume()
+    }
+    currentCoroutineContext().ensureActive()
+}
+
 @Composable private fun SupportChat(incidentRequested: Boolean, closeIncident: () -> Unit) {
-    val context=LocalContext.current;val scope=rememberCoroutineScope();val mutex=remember {Mutex()}
+    val context=LocalContext.current;val scope=rememberCoroutineScope();val mutex=chatQueue
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
     val operations=remember(scope,lifecycle) {ChatOperationOwner(scope)}
@@ -102,6 +118,8 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
     var inbox by remember {mutableStateOf(ChatInboxWindow())}
     var messages by remember {mutableStateOf(ChatMessageWindow())}
     var peerRead by remember {mutableStateOf(0L)}
+    var outgoing by remember { mutableStateOf<ChatSend?>(null) }
+    var savingDraft by remember { mutableStateOf(false) }
     var pending by remember {mutableStateOf(emptyList<Pair<String,JSONObject>>())}
     var text by remember { mutableStateOf(TextFieldValue()) }
     var files by remember {mutableStateOf(emptyList<JSONObject>())}
@@ -153,7 +171,7 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
     LaunchedEffect(store) {
         val current=store
         try {awaitCancellation()}
-        finally {withContext(NonCancellable+Dispatchers.IO) {current?.close()}}
+        finally {withContext(NonCancellable+Dispatchers.IO) {mutex.withLock { current?.close() }}}
     }
     fun run(block:suspend ()->Unit) {
         operations.launch {
@@ -195,14 +213,32 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
             publish = { page, read -> messages = page; peerRead = read },
             acknowledge = { api.call("read", it) })
     }
-    suspend fun sendPending(id:String) {
-        val api=requireNotNull(client);val db=requireNotNull(store)
-        val delivered = ChatTransfer.send(api,db,id) {status=it}
-        if (incidentNotice.contains("SYN-" + id.take(12)) && delivered.opt("clientId") == id)
-            incidentNotice = "Обращение SYN-" + id.take(12) + " доставлено."
-
-        pending=currentDrafts(withContext(Dispatchers.IO) {db.drafts()})
-        status="Отправлено";refresh()
+    suspend fun ownerStillCurrent(key: DraftSelection): Boolean {
+        if (client?.generation != key.generation || conversation != key.conversation || generation != key.generation) return false
+        return withContext(Dispatchers.IO) { currentIncidentOwner() == key.generation }
+    }
+    suspend fun sendPending(key: DraftSelection, manual: Boolean = false) {
+        val api = requireNotNull(client)
+        val db = requireNotNull(store)
+        if (key.generation != generation || api.generation != key.generation) return
+        if (manual && !ownerStillCurrent(key)) return
+        val sender = ChatSend(key, db) { action, body -> api.call(action, body) }
+        outgoing = sender
+        try {
+            val delivered = sender.send(manual) { status = it }
+            if (delivered == null) {
+                status = "Передача приостановлена. Для отправки нажмите «Продолжить»."
+                return
+            }
+            if (incidentNotice.contains("SYN-" + key.id.take(12)) && delivered.opt("clientId") == key.id)
+                incidentNotice = "Обращение SYN-" + key.id.take(12) + " доставлено."
+            status = "Отправлено"
+        } finally {
+            if (outgoing === sender) outgoing = null
+            val rows = withContext(NonCancellable + Dispatchers.IO) { db.drafts() }
+            if (client === api && store === db && generation == key.generation) pending = currentDrafts(rows)
+        }
+        refresh()
     }
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {uri->
         val attachment=download;download=null
@@ -251,7 +287,7 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
                 } else {
                     if(generation!=next) {
                         selectConversation("");files=emptyList();text=TextFieldValue();inbox=ChatInboxWindow();admin=false
-                        client=null;store=null;generation=next;refreshGate=ChatRefreshGate()
+                        client=null;store=null;generation=next;refreshGate=ChatRefreshGate();nextAttempt=0
                     }
                     val gate=refreshGate
                     val ticket=gate.begin(android.os.SystemClock.elapsedRealtime(),manualRefresh)
@@ -284,9 +320,10 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
                                 target.isNotEmpty() && if (draft.opt("incident") == true) target == ownId else admin || target == conversation
                             }
                             pending=currentDrafts(eligible)
-                            if(eligible.isNotEmpty() && android.os.SystemClock.elapsedRealtime()>=nextAttempt) {
+                            val automatic = nextAutomatic(eligible, conversation, ownId)
+                            if(automatic != null && android.os.SystemClock.elapsedRealtime()>=nextAttempt) {
                                 nextAttempt=android.os.SystemClock.elapsedRealtime()+30_000
-                                sendPending(eligible.first().first)
+                                sendPending(DraftSelection(next, automatic.second.getString("conversation"), automatic.first, automatic.second))
                             } else status=if(admin && conversation.isEmpty())"Выберите диалог" else "На связи"
                             connectionProblem=false
                             gate.complete(ticket,ChatRefreshGate.Result.SUCCESS,android.os.SystemClock.elapsedRealtime())
@@ -367,7 +404,10 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
             if(admin && conversation.isEmpty()) {
                 if(inbox.historical)item {TextButton(onClick={run {refreshInbox(false)}},enabled=!busy && !refreshRunning) {Text("К началу списка диалогов")}}
                 items(inbox.rows,key={it.getString("id")}) {row->
-                    Button(onClick={selectConversation(row.getString("id"));run {refresh(HistoryMove.LATEST)}},enabled=!busy && !refreshRunning) {
+                    Button(onClick={selectConversation(row.getString("id"));run {
+                        pending=currentDrafts(withContext(Dispatchers.IO) {requireNotNull(store).drafts()})
+                        refresh(HistoryMove.LATEST)
+                    }},enabled=!busy && !refreshRunning) {
                         Text("Пользователь ${row.getString("owner").take(10)}"+if(row.getLong("lastSeq")>row.getLong("readSeq"))" - новые сообщения" else "")
                     }
                 }
@@ -388,11 +428,15 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
                 }
             }
             items(pending,key={it.first}) {(id,draft)->
-                Card {Column(Modifier.padding(8.dp)) {
-                    Text("Ожидает отправки: ${draft.getString("text").take(80)}")
-                    Row {TextButton(onClick={run {sendPending(id)}},enabled=!busy) {Text("Повторить")}
-                        TextButton(onClick={run {withContext(Dispatchers.IO) {requireNotNull(store).removeDraft(id);for(file in draft.getJSONArray("files").objects())store!!.removeFile(file.getString("localId"))};pending=currentDrafts(withContext(Dispatchers.IO) {store!!.drafts()})}},enabled=!busy) {Text("Удалить попытку")}}
-                }}
+                val key = DraftSelection(generation, conversation, id, draft)
+                if (outgoing?.key?.id != id) ChatQueuedMessage(draft, !busy && !refreshRunning,
+                    retry = { run { sendPending(key, manual = true) } },
+                    discard = { run {
+                        if (!ownerStillCurrent(key)) return@run
+                        val db = requireNotNull(store)
+                        pending = currentDrafts(withContext(Dispatchers.IO) { db.discard(key); db.drafts() })
+                        status = "Локальная попытка удалена"
+                    } })
             }
         }
         if(client!=null && conversation.isNotEmpty()) {
@@ -410,15 +454,66 @@ private fun refreshResult(e:Exception)=when(chatCode(e)) {
                             text.text != message || files != attachments) return@run
                         val id = ChatLimits.id()
                         val draft = JSONObject().put("conversation",selected).put("text",message).put("files",JSONArray(attachments))
-                        withContext(Dispatchers.IO) { requireNotNull(store).saveDraft(id,draft) }
-                        text = TextFieldValue(); files = emptyList()
-                        pending = currentDrafts(withContext(Dispatchers.IO) { requireNotNull(store).drafts() })
-                        sendPending(id)
+                        val key = DraftSelection(owner, selected, id, draft)
+                        if (!ownerStillCurrent(key)) return@run
+                        savingDraft = true
+                        try {
+                            val db = requireNotNull(store)
+                            persistChatDraft({ db.saveDraft(id, draft) }) {
+                                if (generation == owner && conversation == selected && db === store) {
+                                    text = TextFieldValue()
+                                    files = emptyList()
+                                    pending = currentDrafts(withContext(Dispatchers.IO) { db.drafts() })
+                                }
+                            }
+                        } finally { savingDraft = false }
+                        sendPending(key)
                     }
                 })
         }
-        if(busy || refreshRunning)TextButton(onClick={if(busy)operations.cancel() else refreshNonce++}) {Text("Отменить операцию")}
+        val sender = outgoing
+        if (sender != null) {
+            ChatPauseAction(sender.stage) {
+                if (visible && outgoing === sender && generation == sender.key.generation &&
+                    conversation == sender.key.conversation) sender.pause()
+            }
+        } else if (!savingDraft && (busy || refreshRunning)) TextButton(onClick = {
+            if (outgoing == null && !savingDraft) {
+                if (busy) operations.cancel() else refreshNonce++
+            }
+        }) {Text("Отменить операцию")}
     }
+}
+
+@Composable internal fun ChatPauseAction(stage: ChatSend.Stage, pause: () -> Unit) {
+    when (stage) {
+        ChatSend.Stage.UPLOADING -> TextButton(onClick = pause, modifier = Modifier.testTag("chat-pause")) {
+            Text("Приостановить")
+        }
+        ChatSend.Stage.PAUSING -> Text("Сохраняем паузу…")
+        else -> Unit
+    }
+}
+
+@Composable internal fun ChatQueuedMessage(draft: JSONObject, enabled: Boolean, retry: () -> Unit, discard: () -> Unit) {
+    val state = delivery(draft)
+    Card { Column(Modifier.padding(8.dp)) {
+        Text(when (state) {
+            Delivery.PAUSED -> "Передача приостановлена"
+            Delivery.RETRY -> "Загрузку нужно повторить вручную"
+            Delivery.DISPATCHED, Delivery.CHECK_RECEIPT -> "Отправка не подтверждена. Удаление попытки не отзывает сообщение."
+            Delivery.QUEUED -> "Ожидает отправки"
+        })
+        val text = draft.getString("text")
+        if (text.isNotBlank()) Text(text.take(80))
+        for (file in draft.getJSONArray("files").objects()) Text(file.getString("name").take(160))
+        FlowRow {
+            TextButton(onClick = retry, enabled = enabled, modifier = Modifier.testTag("chat-retry-draft")) {
+                Text(if (state == Delivery.PAUSED) "Продолжить" else "Повторить")
+            }
+            TextButton(onClick = discard, enabled = enabled) { Text("Удалить попытку") }
+        }
+    } }
 }
 
 @Composable

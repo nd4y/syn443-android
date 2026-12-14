@@ -41,8 +41,12 @@ class BoundedHttp:AutoCloseable {
         .apply {allowCoreThreadTimeOut(true)}
     internal val waitingRequests:Int get()=workers.queue.size
     private class DispatchAuthFailure(val failure: AuthException) : Exception()
-    class Scope internal constructor(private val dispatchCheck: (() -> Unit)?) {
-        constructor():this(null)
+    class Scope internal constructor(private val dispatchCheck: (() -> Unit)?, private val onFirstWrite: (() -> Unit)?) {
+        constructor():this(null, null)
+        internal constructor(dispatchCheck: (() -> Unit)?):this(dispatchCheck, null)
+        private val writeStarted = onFirstWrite?.let { AtomicBoolean() }
+        @Volatile internal var writeAdmitted = false
+            private set
         private val socket=AtomicReference<Socket?>()
         private val stopped=AtomicBoolean()
         private val future=AtomicReference<Future<*>?>()
@@ -53,6 +57,20 @@ class BoundedHttp:AutoCloseable {
             active()
             dispatchCheck?.invoke()
             active()
+        }
+        /** Call only at the first HTTP write, after successful TLS. A failed or
+         * still-running journal commit never grants a competing writer access. */
+        fun admitRequestWrite() = admitRequestWrite {}
+        internal fun admitRequestWrite(afterCommit: () -> Unit) {
+            checkDispatch()
+            val commit = onFirstWrite ?: return
+            if (writeAdmitted) return
+            if (!checkNotNull(writeStarted).compareAndSet(false, true)) throw DeliveryException(DeliveryFailure.PROTOCOL)
+            commit()
+            active()
+            afterCommit()
+            checkDispatch()
+            writeAdmitted = true
         }
         internal fun finish() {socket.getAndSet(null)?.let {runCatching {it.close()}}}
         fun cancel() {stopped.set(true);finish();future.get()?.cancel(true)}
@@ -112,34 +130,16 @@ class BoundedHttp:AutoCloseable {
             future=workers.submit<Reply> {
                 scope.active()
                 fun remaining():Int {scope.active();val ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());if(ms<=0)throw DeliveryException(DeliveryFailure.DEADLINE);return ms.coerceAtMost(timeoutMs).toInt()}
-                fun checkWriteAdmission() {
-                    try { scope.checkDispatch() }
-                    catch (failure: AuthException) { throw DispatchAuthFailure(failure) }
+                fun checkWriteAdmission(first: Boolean = false) {
+                    try {
+                        if (first) scope.admitRequestWrite { remaining(); route?.check() }
+                        else scope.checkDispatch()
+                    } catch (failure: AuthException) { throw DispatchAuthFailure(failure) }
                 }
                 try {
-                    val raw=if(route==null)Socket().also {scope.attach(it);connect(it,uri,remaining())} else {
-                        route.check()
-                        val addresses=controlAddressCandidates(route.resolve(uri.host))
-                        remaining();route.check()
-                        if(addresses.isEmpty())throw java.net.UnknownHostException()
-                        var connected:Socket?=null
-                        for((index,address) in addresses.withIndex()) {
-                            val candidate=Socket();scope.attach(candidate)
-                            try {
-                                route.check();route.bind(candidate)
-                                candidate.connect(InetSocketAddress(address,if(uri.port>0)uri.port else 443),minOf(remaining(),2500))
-                                route.check();connected=candidate;break
-                            } catch(e:java.io.IOException) {
-                                scope.finish();remaining();route.check()
-                                if(index==addresses.lastIndex)throw e
-                            }
-                        }
-                        checkNotNull(connected)
-                    }
-                    remaining();route?.check()
-                    val tls=factory.createSocket(raw,uri.host,if(uri.port>0)uri.port else 443,true) as SSLSocket
-                    tls.soTimeout=remaining();tls.sslParameters=tls.sslParameters.apply {endpointIdentificationAlgorithm="HTTPS";applicationProtocols=arrayOf("http/1.1")}
-                    tls.startHandshake();remaining();route?.check()
+                    val tls = establishTls(uri, factory, route, scope, ::remaining, connect)
+                    remaining()
+                    route?.check()
                     val path=uri.rawPath.ifEmpty {"/"}+(uri.rawQuery?.let {"?$it"}?:"");val host=uri.rawAuthority
                     val request=buildString {
                         append("$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nAccept-Encoding: ${if(gzip)"gzip, identity" else "identity"}\r\n")
@@ -149,7 +149,8 @@ class BoundedHttp:AutoCloseable {
                     }.toByteArray(Charsets.US_ASCII)
                     tls.soTimeout=remaining()
                     val output=tls.outputStream
-                    checkWriteAdmission()
+                    checkWriteAdmission(first = true)
+                    if (scope.writeAdmitted) remaining()
                     output.write(request)
                     if(safeBody!=null) {
                         if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}
@@ -182,6 +183,74 @@ class BoundedHttp:AutoCloseable {
             }
         } finally {scope.cancel();future?.cancel(true);(future as? Runnable)?.let {workers.remove(it)}}
     }
+    // Address retries end here. No HTTP header, proof or request body has been sent.
+    private fun establishTls(
+        uri: URI,
+        factory: SSLSocketFactory,
+        route: HttpRoute?,
+        scope: Scope,
+        remaining: () -> Int,
+        connect: (Socket, URI, Int) -> Unit
+    ): SSLSocket {
+        val port = if (uri.port > 0) uri.port else 443
+        if (route == null) {
+            val socket = Socket()
+            scope.attach(socket)
+            connect(socket, uri, remaining())
+            return handshake(socket, uri.host, port, factory, remaining())
+        }
+
+        route.check()
+        val addresses = controlAddressCandidates(route.resolve(uri.host))
+        remaining()
+        route.check()
+        if (addresses.isEmpty()) throw java.net.UnknownHostException()
+        for ((index, address) in addresses.withIndex()) {
+            val socket = Socket()
+            scope.attach(socket)
+            try {
+                route.check()
+                route.bind(socket)
+                route.check()
+                socket.connect(InetSocketAddress(address, port), minOf(remaining(), 2500))
+            } catch (failure: java.io.IOException) {
+                scope.finish()
+                remaining()
+                route.check()
+                if (index == addresses.lastIndex) throw failure
+                continue
+            }
+            route.check()
+            val budget = remaining()
+            val last = index == addresses.lastIndex
+            // Give a stalled peer only a share of the remaining read budget.
+            // A single answer or the final address keeps the full remaining time.
+            val timeout = if (last) budget else minOf(5000, maxOf(1, budget / 2))
+            try {
+                return handshake(socket, uri.host, port, factory, timeout)
+            } catch (failure: java.net.SocketTimeoutException) {
+                if (last) throw failure
+                scope.finish()
+                remaining()
+                route.check()
+            }
+        }
+        error("No control address attempted")
+    }
+
+    private fun handshake(
+        socket: Socket, host: String, port: Int, factory: SSLSocketFactory, timeout: Int
+    ): SSLSocket {
+        val tls = factory.createSocket(socket, host, port, true) as SSLSocket
+        tls.soTimeout = timeout
+        tls.sslParameters = tls.sslParameters.apply {
+            endpointIdentificationAlgorithm = "HTTPS"
+            applicationProtocols = arrayOf("http/1.1")
+        }
+        tls.startHandshake()
+        return tls
+    }
+
     override fun close() {workers.shutdownNow()}
 }
 

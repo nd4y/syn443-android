@@ -9,7 +9,8 @@ interface IEngineHost {
     oneway void leaseDeadline(String token, long deadline);
     oneway void stop(String token);
     oneway void pulse(String token);
-    oneway void diagnoseNetBird(String token);
+    boolean fencePeerStarts(String token);
+    oneway void diagnoseNetBird(String token, long latestStartMs);
     oneway void checkRoutes(String token, String request);
     oneway void cancelRouteChecks(String token);
     oneway void selectVerifiedRoute(String token, String receipt, String checkId, String group, String previous, String candidate);

@@ -19,6 +19,23 @@ unchanged native time/leaf/hop/worker limits. It is not an accounting unit for
 all sockets or bytes across the application. This ledger creates no route proof,
 proxy failure witness, permission or readiness.
 
+## Manual checks in a mixed policy
+
+When an adaptive policy also has individual static routes, the controller
+shares the adaptive start ledger with those routes. A due required route
+with no current completed result takes precedence over a manual selection.
+Manual requests can precede routine work but cannot spend the recovery
+reserve. This applies to optional routes and to early rechecks of a required
+route. A foreign or stale selection grants no work.
+
+The callback rechecks the route and the budget class after storage admission.
+If a result expired while waiting, the old reservation cannot start a different
+route or pay for work in a different class. It receives no refund. A queued
+request for a different manual route remains pending. The regression fills
+all 96 routine slots in one hour, checks both routine refusals and admits a
+due recovery. The combined handover, telemetry and diagnostic load remains
+a separate acceptance case.
+
 ## Owned checkpoint and time
 
 The pure core exposes a validated, copied checkpoint: a monotonic observation
