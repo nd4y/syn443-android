@@ -1,0 +1,137 @@
+package io.syn443.android
+
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import io.syn443.android.admin.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+/** Synthetic receipts only. Exercise the UI projection and authenticated route without an account or VPN. */
+class AdminActivationInventoryTest {
+    @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
+
+    private fun report(outcome:String,active:Long=4L,state:String="reported")=
+        JSONObject().put("state",state).put("policyRevision",4).put("activePolicyRevision",active)
+            .put("receivedAtMs",900).put("outcome",outcome)
+
+    private fun decode(reports:List<JSONObject>,start:Int=0):AdminDevicesPage {
+        fun id(index:Int)="row-"+index.toString().padStart(2,'0')
+        val rows=JSONArray()
+        reports.forEachIndexed {offset,receipt->
+            val issued=if(receipt.getString("state")=="not_issued")0 else 4
+            rows.put(JSONObject().put("device",id(start+offset)).put("policyRevision",issued)
+                .put("desiredRevision",5).put("report",receipt))
+        }
+        val wire=JSONObject().put("devices",rows).put("observedAtMs",1000)
+            .put("next",if(reports.size==32)id(start+31) else "").toString().toByteArray()
+        return AdminWire.page(wire,if(start==0)"" else id(start-1))
+    }
+
+    @Test fun currentReportsDistinguishDegradationAndRollbackFromHistoricalEvidence():Unit=runBlocking(Dispatchers.IO) {
+        val rows=decode(listOf(
+            report("committed"),report("degraded"),report("rolled_back",3),report("rolled_back",0),
+            report("rolled_back",3,"historical"),
+            JSONObject().put("state","awaiting_report").put("activePolicyRevision",0),
+            JSONObject().put("state","not_issued").put("activePolicyRevision",0)
+        )).devices
+        assertEquals(listOf(AdminPolicyOutcome.COMMITTED,AdminPolicyOutcome.DEGRADED,AdminPolicyOutcome.ROLLED_BACK,
+            AdminPolicyOutcome.ROLLED_BACK,null,null,null),rows.map {it.currentOutcome})
+        assertEquals(listOf(4L,4L,3L,0L,null,null,null),rows.map {it.activePolicyRevision})
+        assertEquals(listOf("row-01","row-02","row-03"),rows.filter {it.hasPolicyIssue}.map {it.id})
+        assertTrue(rows.take(4).all {it.receivedAtMs==900L})
+        assertTrue(rows.drop(4).all {it.receivedAtMs==null})
+        assertTrue(rows[4].report.contains("исторический"))
+        assertTrue(rows.all {it.toString()=="AdminDeviceRow([redacted])"})
+    }
+
+    @Test fun malformedReceiptsCannotClaimSuccessfulActivation():Unit=runBlocking(Dispatchers.IO) {
+        val malformed=listOf(
+            report("committed").put("outcome",JSONObject.NULL),report("committed").put("policyRevision",3),
+            report("committed").put("receivedAtMs",0),report("committed").put("activePolicyRevision","4"),
+            report("committed",0),report("degraded",3),report("rolled_back",4),report("unknown"),
+            report("committed").apply {remove("activePolicyRevision")}
+        )
+        for(receipt in malformed)assertThrows(IllegalArgumentException::class.java) {decode(listOf(receipt))}
+    }
+
+    private class Inventory(val first:AdminDevicesPage,val second:AdminDevicesPage):AdminUiBridge {
+        var session=8L
+        val cursors=mutableListOf<String>()
+        val documents=mutableListOf<AdminReadAction>()
+        override suspend fun status()=AdminUiStatus(session,AdminUiPhase.AUTHENTICATED)
+        override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
+            check(generation==session && prefix.isEmpty())
+            cursors+=after
+            return when(after) {
+                ""->first
+                first.next->second
+                else->error("unexpected_cursor")
+            }
+        }
+        override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
+            check(generation==session && target=="row-00")
+            documents+=action
+            return AdminDocument(listOf("synthetic"),"synthetic")
+        }
+        override suspend fun login(generation:Long):Boolean=error("unexpected_login")
+        override suspend fun logout(generation:Long):Boolean=error("unexpected_logout")
+        override suspend fun browser(generation:Long):AdminBrowserLaunch=error("unexpected_browser")
+        override suspend fun callback(raw:String):Unit=error("unexpected_callback")
+        override suspend fun webPanel():String=error("unexpected_panel")
+    }
+
+    private fun reveal(tag:String):SemanticsNodeInteraction {
+        compose.onNodeWithTag("admin-content").performScrollToNode(hasTestTag(tag))
+        return compose.onNodeWithTag(tag)
+    }
+    private fun absentFromList(tag:String) {
+        val matcher=hasTestTag(tag)
+        val error=assertThrows(AssertionError::class.java) {
+            compose.onNodeWithTag("admin-content").performScrollToNode(matcher)
+        }
+        assertTrue(error.message?.contains("No node found that matches ${matcher.description} in scrollable container")==true)
+    }
+
+    @Test fun issueFilterKeepsPagingAndDropsHiddenSelectionAndOldSession() {
+        val bridge=runBlocking(Dispatchers.IO) {
+            val rows=List(32) {index->when(index) {
+                1->report("rolled_back",0)
+                2->report("degraded")
+                else->report("committed")
+            }}
+            Inventory(decode(rows),decode(listOf(report("rolled_back",3,"historical")),32))
+        }
+        compose.setContent { MaterialTheme(colorScheme=darkColorScheme()) { AdminRoute(bridge) } }
+        val toggle="admin-issues-only"
+        reveal("admin-device-row-00").performClick()
+        reveal("admin-edit-configuration").assertIsEnabled()
+        reveal(toggle).assertIsOff().performClick()
+        reveal(toggle).assertIsOn()
+        absentFromList("admin-device-row-00")
+        absentFromList("admin-edit-configuration")
+        reveal("admin-device-row-01").assert(hasText("Выполнен откат политики")).assert(hasText("По отчёту нет активной политики"))
+        reveal("admin-device-row-02").assert(hasText("Политика применена с ограничениями")).assert(hasText("По отчёту активна политика 4"))
+        reveal("admin-devices-next").performClick()
+        reveal(toggle).assertIsOn()
+        reveal("admin-no-issues").assertIsDisplayed()
+        absentFromList("admin-device-row-32")
+        reveal("admin-devices-first").performClick()
+        reveal(toggle).assertIsOn()
+        compose.runOnIdle {bridge.session++}
+        reveal("admin-refresh").performClick()
+        reveal(toggle).assertIsOff()
+        reveal("admin-device-row-00").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf("","row-31","",""),bridge.cursors)
+            assertEquals(listOf(AdminReadAction.CONFIGURATION,AdminReadAction.RUNTIME),bridge.documents)
+        }
+    }
+}

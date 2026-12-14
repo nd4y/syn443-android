@@ -297,8 +297,15 @@ For a running engine, the controller retains the latest undelivered network
 change while the local interface lookup is unavailable. The same in-process
 backoff retries it without a new Android callback. A changed network epoch
 replaces the pending update. Stop and native-owner retirement discard it.
-Health and route probes wait until the update has been sent to the current
-owner. The emulator holds the interface lookup after real Wi-Fi recovery,
+The IPC request is asynchronous. Required health checks, route checks and
+policy probes wait until the native worker finishes the interface update
+and socket reset. Only the pending session, intent generation and path epoch
+can acknowledge it, once. A validation-only or metering change on that
+same path retains the outstanding reset and deadline. Timing samples do not
+cross epochs. A missing acknowledgement after 15 seconds on the
+uptime clock invokes the existing native failure budget. The acknowledgement
+carries no application time without diagnostic consent. Recovery is tested
+with and without that consent. The emulator holds the interface lookup after real Wi-Fi recovery,
 injects missing and throwing results, then checks one delivery, stable
 native ownership and renewed VPN traffic. A separate case stops the VPN
 before replacing the owner.

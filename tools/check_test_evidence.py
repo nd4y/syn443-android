@@ -850,6 +850,28 @@ TRIAL_PREFLIGHT_REQUIRED = {
 if mode in TRIAL_PREFLIGHT_REQUIRED:
     assert set(TRIAL_PREFLIGHT_REQUIRED[mode]) <= set(identities), "Missing trial preflight outcomes"
 
+NATIVE_HANDOVER_REQUIRED = {
+    "emulator": [
+        ("io.syn443.android.NetworkApplyBarrierTest", "onlyCurrentNativeOwnerReleasesChecksOnce"),
+        ("io.syn443.android.NetworkApplyBarrierTest", "supersededOrStoppedPathCannotClaimOutstandingReceipt"),
+        ("io.syn443.android.NetworkApplyBarrierTest", "missingReceiptTimesOutWithoutOpeningProbeAdmission"),
+        ("io.syn443.android.NetworkApplyBarrierTest", "capabilityChangeKeepsOneResetAndTheOriginalDeadline"),
+        ("io.syn443.android.VpnLifecycleTest", "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"),
+        ("io.syn443.android.VpnLifecycleTest", "runningOwnerReceivesRecoveredInterfaceWithoutAnotherCallback"),
+        ("io.syn443.android.VpnLifecycleTest", "stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner"),
+        ("io.syn443.android.TechnicalTelemetryDiskTest", "requiredProbeMeasurementStaysOnItsCommittedTransition"),
+        ("io.syn443.android.TechnicalTelemetryDiskTest", "malformedProbeMeasurementsDoNotChangeOrdinaryEvents"),
+        ("io.syn443.android.AdminActivationInventoryTest", "currentReportsDistinguishDegradationAndRollbackFromHistoricalEvidence"),
+        ("io.syn443.android.AdminActivationInventoryTest", "malformedReceiptsCannotClaimSuccessfulActivation"),
+        ("io.syn443.android.AdminActivationInventoryTest", "issueFilterKeepsPagingAndDropsHiddenSelectionAndOldSession"),
+        ("io.syn443.android.EnrollmentPreviewTest", "expiredOrReplacedTicketsBlockBothStartActions"),
+        ("io.syn443.android.EnrollmentPreviewTest", "oneConfirmationOwnsTheTicketAndStopsAfterRetirement"),
+        ("io.syn443.android.EnrollmentPreviewTest", "rotationRetainsInMemoryReviewAndNewIntentRetiresTheOldOne"),
+    ],
+}
+if mode in NATIVE_HANDOVER_REQUIRED:
+    assert set(NATIVE_HANDOVER_REQUIRED[mode]) <= set(identities), "Missing handover or managed client evidence"
+
 WIFI_WINNER_REQUIRED = {
     "recovery": [
         ("io.syn443.recovery.PhysicalNetworkSelectionTest", "validatedWifiFollowsSystemWinnerBeforeOldWifiIsLost"),

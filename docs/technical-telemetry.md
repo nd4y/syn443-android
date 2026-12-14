@@ -5,6 +5,15 @@ server, the account screen can offer a local opt-in. The consent starts at
 the current event sequence. It does not transmit earlier events. Account
 logout and opt-out cancel delivery and erase the local queue.
 
+A state transition caused by a completed required HTTPS check batch can
+include its measured duration in milliseconds and the observed Wi-Fi or
+cellular transport. This duration covers the batch on its worker, excluding
+queue time. It does not measure the entire outage, individual protocol
+stages or repeated probes that leave the state unchanged. The controller
+drops cancelled, synthetic and superseded measurements. Unknown transport
+does not imply home Wi-Fi or restricted LTE. The existing consent boundary,
+queue and delivery limits also apply to these fields.
+
 The pilot maps VPN states and selected failure codes to a fixed technical
 schema. It does not transmit raw logs, hostnames, addresses, profile names
 or credentials. On the identity worker it copies eligible events into an

@@ -925,6 +925,28 @@ class VpnLifecycleTest {
         }
     }
 
+    @Test fun nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent() {
+        assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
+        call("operator-read-access", "revoke")
+        connect()
+        val owner = checkNotNull(pid())
+        val generation = status().getLong("generation")
+        call("test-native-start", "ready-missing")
+        try {
+            val waiting = reconnectWithReadyNetworkLookupFault()
+            val requests = tunnels.get()
+            releaseReadyNetworkOnTimer(generation, waiting.getLong("networkEpoch"))
+            call("test-native-start", "release")
+            await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
+            assertEquals(owner, pid())
+            assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+            val denied = shell("content call --uri content://io.syn443.operator.read --method network-apply-status")
+            assertTrue(denied.toString(Charsets.UTF_8).contains("local_consent_required"))
+        } finally {
+            call("test-native-start", "release")
+        }
+    }
+
     @Test fun stopDiscardsPendingInterfaceUpdateBeforeNewNativeOwner() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         connect()
