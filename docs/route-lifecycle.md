@@ -167,9 +167,15 @@ lease remains blocked.
 The network candidate compares the platform's validation and captive-portal
 signals separately from transport. A newly visible, unvalidated Wi-Fi network
 does not replace a validated network or the current VPN path with successful
-checks. Validated Wi-Fi is preferred, equal choices retain their current
-owner, and lost networks cannot lend their evidence to a replacement. The
-selector does not infer trusted home Wi-Fi or restricted cellular access
+checks. Validated Wi-Fi is preferred. Android can keep two validated Wi-Fi
+paths during a transition. On API 31 and later a passive
+[best matching network callback](https://developer.android.com/reference/android/net/ConnectivityManager#registerBestMatchingNetworkCallback(android.net.NetworkRequest,android.net.ConnectivityManager.NetworkCallback,android.os.Handler))
+breaks a Wi-Fi tie in favor of the system's preferred physical internet path.
+The winner must have its own observed link, validation and non-captive
+capabilities. A missing, stale or ineligible hint leaves equal choices with
+the current owner, including on API 29 and 30. The hint never promotes a
+cellular path. Lost networks cannot lend their evidence to a replacement.
+The selector does not infer trusted home Wi-Fi or restricted cellular access
 from a transport. The controller consumes ordered Android callback values for
 capabilities and link properties. Loss of validation or a metering change on
 the same network advances the probe epoch and cancels pending measurements.

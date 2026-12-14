@@ -77,6 +77,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
+    def test_wifi_winner_outcomes_reject_substitution(self):
+        self.assert_named_outcome_gate('WIFI_WINNER_REQUIRED', [
+            ('recovery', 3, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+        ], 'Missing concurrent Wi-Fi selection outcomes')
+
     def test_handover_confirmation_required_rejects_substitution(self):
         self.assert_named_outcome_gate('HANDOVER_CONFIRMATION_REQUIRED', [
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),

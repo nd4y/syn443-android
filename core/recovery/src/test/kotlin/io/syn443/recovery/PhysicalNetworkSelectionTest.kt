@@ -28,6 +28,36 @@ class PhysicalNetworkSelectionTest {
         assertNull(PhysicalNetworkSelection.choose(emptyList(), 20, true))
     }
 
+    @Test fun validatedWifiFollowsSystemWinnerBeforeOldWifiIsLost() {
+        val old = wifi.copy(validated = true)
+        val next = old.copy(handle = 50)
+        for (order in listOf(listOf(old, next, cellular), listOf(cellular, next, old))) {
+            assertEquals(old.handle, PhysicalNetworkSelection.choose(order, old.handle, true))
+            assertEquals(next.handle, PhysicalNetworkSelection.choose(order, old.handle, true, next.handle))
+            assertEquals(next.handle, PhysicalNetworkSelection.choose(order, next.handle, true, null))
+            assertEquals(old.handle, PhysicalNetworkSelection.choose(order, next.handle, true, old.handle))
+        }
+    }
+
+    @Test fun wifiHintNeedsObservedValidationAndCannotAuthorizeAPortal() {
+        val previous = wifi.copy(validated = true)
+        val next = wifi.copy(handle = 50)
+        // A winner can be announced before the ordinary link or capabilities callback.
+        for (rows in listOf(listOf(previous), listOf(previous, next),
+            listOf(previous, next.copy(validated = true, captive = true)))) {
+            assertEquals(previous.handle, PhysicalNetworkSelection.choose(rows, previous.handle, true, next.handle))
+        }
+        assertNull(PhysicalNetworkSelection.choose(emptyList(), previous.handle, true, next.handle))
+        assertEquals(cellular.handle, PhysicalNetworkSelection.choose(listOf(cellular, next), cellular.handle, true, next.handle))
+    }
+
+    @Test fun bestCellularHintDoesNotChangeWifiPreferenceOrCellularStickiness() {
+        val other = cellular.copy(handle = 60)
+        val validated = wifi.copy(validated = true)
+        assertEquals(cellular.handle, PhysicalNetworkSelection.choose(listOf(cellular, other), cellular.handle, true, other.handle))
+        assertEquals(validated.handle, PhysicalNetworkSelection.choose(listOf(cellular, validated), cellular.handle, true, cellular.handle))
+    }
+
     @Test fun capabilityChangesInvalidateProbeContextWithoutChangingPhysicalPath() {
         val original = PhysicalProbeContext(wifi.copy(validated = true), "link-a")
         assertEquals(original, original.copy())
