@@ -14,12 +14,12 @@ import java.util.concurrent.*
 
 /** Loopback only, safe on a configured physical phone; no VPN/configuration/OS changes. */
 class HealthChecksTest {
-    @Test fun handoverRecoveryRetriesValidatedWifiDnsWithoutWideningCellularEligibility() {
+    @Test fun handoverTimeoutEligibilityIsBoundToTransportValidationAndStage() {
         for (transport in PhysicalTransport.entries) {
             for (validated in listOf(false, true)) {
                 for (stage in Stage.entries + null) {
                     val eligible = when (transport) {
-                        PhysicalTransport.WIFI -> validated && stage == Stage.RESOLVE
+                        PhysicalTransport.WIFI -> validated && stage in listOf(Stage.RESOLVE, Stage.TLS)
                         PhysicalTransport.CELLULAR -> stage == Stage.CONNECT || stage == Stage.TLS
                         else -> false
                     }
@@ -59,15 +59,23 @@ class HealthChecksTest {
         assertFalse(eligible(ambiguousTls, closedTransport))
         assertFalse(eligible(responseTimeout, dnsTimeout))
         assertFalse(eligible(ambiguousTls))
-        assertFalse(eligible(tlsTimeout))
+        assertTrue(eligible(tlsTimeout))
+        assertTrue(eligible(tlsTimeout, dnsTimeout))
+        assertTrue(eligible(closedTransport, tlsTimeout))
+        assertFalse(eligible(tlsTimeout, validated = false))
+        assertFalse(eligible(tlsTimeout, tlsTrust))
+        assertFalse(eligible(tlsTrust, tlsTimeout))
+        assertFalse(eligible(ambiguousTls, tlsTimeout))
+        assertFalse(eligible(responseTimeout, tlsTimeout))
+        assertFalse(eligible(tlsTimeout, CheckObservation(Outcome.CANCELLED)))
         assertFalse(eligible(closedTransport, CheckObservation(Outcome.DEADLINE)))
         assertFalse(eligible(pass))
         assertFalse(eligible(closedTransport, validated = false))
-        assertFalse(PolicyChecks.isHandoverRecoveryEligible(Batch(listOf(Outcome.FAIL)), Failure.TIMEOUT, Stage.RESOLVE,
+        assertFalse(PolicyChecks.isHandoverRecoveryEligible(Batch(listOf(Outcome.FAIL)),
             PhysicalTransport.WIFI, networkValidated = true))
     }
 
-    @Test fun cellularHandoverRequiresCompleteTransportProofAndPreservesLegacyTimeoutEligibility() {
+    @Test fun cellularHandoverRequiresProofFromEveryFailureRegardlessOfOrder() {
         val eof = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.EOF,
             transientTlsTransport = true)
         val socket = CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT,
@@ -97,7 +105,12 @@ class HealthChecksTest {
         assertFalse(lte(ambiguous))
         assertTrue(lte(tlsTimeout))
         assertTrue(lte(connectTimeout, validated = true))
-        assertTrue(lte(trust, tlsTimeout))
+        assertFalse(lte(trust, tlsTimeout))
+        assertFalse(lte(trust, connectTimeout))
+        assertFalse(lte(ambiguous, tlsTimeout))
+        assertFalse(lte(dnsTimeout, connectTimeout))
+        assertTrue(lte(tlsTimeout, connectTimeout))
+        assertTrue(lte(connectTimeout, tlsTimeout))
         assertFalse(lte(tlsTimeout, trust))
         assertFalse(lte(dnsTimeout))
     }
@@ -106,8 +119,7 @@ class HealthChecksTest {
         vararg observations: CheckObservation, transport: PhysicalTransport = PhysicalTransport.WIFI, validated: Boolean = true,
     ): Boolean {
         val batch = Batch(observations.map { it.outcome }, observations.toList())
-        val last = observations.lastOrNull { it.failure != null }
-        return PolicyChecks.isHandoverRecoveryEligible(batch, last?.failure, last?.stage, transport, validated)
+        return PolicyChecks.isHandoverRecoveryEligible(batch, transport, validated)
     }
 
     @Test fun slowAndroidSocketReadHasAnAbsoluteDeadline() {

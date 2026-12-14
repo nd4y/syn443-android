@@ -1,0 +1,251 @@
+"""Deterministic recovery, transport and reporting tests, with no USB or WAN."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+from ipaddress import IPv4Address
+import os
+import unittest
+from unittest.mock import patch
+
+from handover_usb import OwnedTun
+from measure_handover import main, observe
+
+
+CONFIG = "a" * 64
+
+
+class Device:
+    def __init__(self):
+        self.ns = 0
+        self.transport = "WIFI"
+        self.epoch = 1
+        self.authority = True
+        self.net_id = 101
+        self.underlay_id = 12
+        self.uid = 10023
+        self.generation = 2
+        self.login = 4
+        self.events = []
+        self.attempts = 0
+        self.on_switch = None
+        self.on_request = None
+        self.on_sample = None
+
+    def emit(self, event):
+        self.events.append(event)
+        if "switchTo" in event:
+            if self.on_switch:
+                self.on_switch(self, event)
+            else:
+                self.transport = event["switchTo"]
+                self.epoch += 1
+
+    def physical(self, target):
+        return target == self.transport
+
+    def auth(self):
+        return dict(phase="POLICY_CACHED", generation=self.login, assignedPolicy=dict(
+            revision=7, candidateValidated=False, phase="committed", runtimeAuthorized=self.authority))
+
+    def status(self):
+        data = dict(generation=self.generation, networkEpoch=self.epoch, desiredOn=True,
+                    phase="Online", engineActive=True, engineStateKnown=True,
+                    configRevision=CONFIG, policy=dict(activeRevision=7, phase="committed"),
+                    routeHealth=dict(measurementRevision=CONFIG),
+                    physicalLink=dict(transport=self.transport, ipv4Address=True, ipv4Default=True))
+        if self.on_sample:
+            self.on_sample(data)
+        return data
+
+    def owned(self):
+        return OwnedTun(self.net_id, self.uid, "tun1", str(IPv4Address(0)) + "/0 -> tun1 mtu 1400",
+                        self.underlay_id, self.transport)
+
+    def probe(self):
+        self.attempts += 1
+        self.ns += 1_000_000
+        result = dict(curl_exit=0, tls_verify=0, remote_ip=str(IPv4Address(0x08080808)), http_status=204)
+        if self.on_request:
+            self.on_request(self, result)
+        return result
+
+    def sleep(self, seconds):
+        self.ns += round(seconds * 1_000_000_000)
+
+    def run(self):
+        return observe(self, cycles=1, first_target="CELLULAR", revision=7, expected_config=CONFIG,
+                       emit=self.emit, clock=lambda: self.ns, sleep=self.sleep)
+
+
+class CampaignTest(unittest.TestCase):
+    def test_observed_network_is_not_a_success_until_traffic_returns(self):
+        phone = Device()
+
+        def retry_once(device, result):
+            if device.attempts == 2:
+                result.update(curl_exit=28)
+
+        phone.on_request = retry_once
+        report = phone.run()
+        self.assertEqual(phone.events[0]["plan"], "known_good")
+        self.assertEqual(report["stage"], "complete")
+        self.assertTrue(report["sloPassed"])
+        self.assertEqual([r["elapsedMs"] for r in report["rows"]], [652, 1])
+        self.assertEqual(phone.attempts, 4)
+        self.assertNotIn(CONFIG, str(report))
+        self.assertNotIn("tun1", str(phone.events))
+
+    def test_unavailable_assignment_or_tun_never_sends_probe(self):
+        for part in ("authority", "owned", "hash", "synthetic"):
+            phone = Device()
+            if part == "owned":
+                phone.owned = lambda: None
+            elif part == "authority":
+                phone.authority = False
+            elif part == "hash":
+                phone.on_sample = lambda state: state.update(configRevision="b" * 64)
+            else:
+                phone.on_sample = lambda state: state.update(testHealth=True)
+            result = phone.run()
+            self.assertEqual(result["stage"], "baseline")
+            self.assertFalse(result["sloPassed"])
+            self.assertEqual(result["directions"]["WIFI"]["not_started"], 1)
+            self.assertEqual(phone.attempts, 0)
+
+    def test_underlay_not_observed_and_old_epoch_do_not_count(self):
+        for physical, expected in ((False, "underlay_unavailable"), (True, "timeout")):
+            phone = Device()
+            phone.on_switch = lambda d, e: setattr(d, "transport", e["switchTo"]) if physical else None
+            report = phone.run()
+            self.assertEqual(report["rows"][0]["outcome"], expected)
+            self.assertEqual(phone.attempts, 1)
+            self.assertIsNone(report["directions"]["CELLULAR"]["p95Ms"])
+            self.assertFalse(report["sloPassed"])
+
+    def test_unrelated_underlay_is_not_probed(self):
+        phone = Device()
+        actual = phone.owned
+        phone.owned = lambda: actual()._replace(transport="CELLULAR")
+        self.assertFalse(phone.run()["sloPassed"])
+        self.assertEqual(phone.attempts, 0)
+
+    def test_network_changed_during_probe_retries_with_original_clock(self):
+        phone = Device()
+
+        def invalidate(device, _):
+            if device.attempts == 2:
+                device.epoch += 1
+
+        phone.on_request = invalidate
+        self.assertEqual(phone.run()["directions"]["CELLULAR"]["p95Ms"], 652)
+
+    def test_new_intent_session_or_lost_authority_is_failure(self):
+        for change in ("login", "generation", "authority"):
+            phone = Device()
+
+            def invalidate(device, _):
+                if device.attempts == 2:
+                    setattr(device, change, False if change == "authority" else 15)
+
+            phone.on_request = invalidate
+            report = phone.run()
+            self.assertEqual(report["rows"][0]["outcome"], "failed")
+            self.assertEqual(phone.attempts, 2)
+            self.assertFalse(report["sloPassed"])
+
+    def test_reused_interface_requires_new_probe_on_same_network(self):
+        for field in ("net_id", "uid", "underlay_id"):
+            with self.subTest(field=field):
+                phone = Device()
+
+                def recreate(device, result):
+                    if device.attempts == 2:
+                        setattr(device, field, getattr(device, field) + 1)
+
+                phone.on_request = recreate
+                report = phone.run()
+                if field == "uid":
+                    self.assertFalse(report["sloPassed"])
+                    self.assertEqual(phone.attempts, 2)
+                else:
+                    self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
+                    self.assertEqual(phone.attempts, 4)
+
+    def test_stop_or_stale_state_after_https_disqualifies_response(self):
+        for field in ("desiredOn", "configRevision", "measurementRevision"):
+            with self.subTest(field=field):
+                phone = Device()
+
+                def invalidate(state):
+                    if phone.attempts == 2:
+                        if field == "measurementRevision":
+                            state["routeHealth"][field] = "b" * 64
+                        else:
+                            state[field] = False if field == "desiredOn" else "b" * 64
+
+                phone.on_sample = invalidate
+                report = phone.run()
+                self.assertFalse(report["sloPassed"])
+                self.assertEqual(phone.attempts, 2)
+                self.assertIsNone(report["directions"]["CELLULAR"]["p95Ms"])
+
+    def test_interruption_never_passes_even_after_last_result(self):
+        for at in ("switch", "probe", "result"):
+            with self.subTest(at=at):
+                phone = Device()
+
+                def abort(*_):
+                    raise KeyboardInterrupt
+
+                if at == "switch":
+                    phone.on_switch = abort
+                elif at == "probe":
+                    phone.on_request = lambda d, _: abort() if d.attempts == 2 else None
+                else:
+                    def emit(event):
+                        Device.emit(phone, event)
+                        if event.get("result", {}).get("index") == 2:
+                            abort()
+                    phone.emit = emit
+                report = phone.run()
+                self.assertNotEqual(report["stage"], "complete")
+                self.assertFalse(report["sloPassed"])
+                if at == "result":
+                    self.assertEqual(len(report["rows"]), 2)
+
+    def test_deadlines_and_ceil(self):
+        for delay, outcome, met in ((15_000_000_000, "passed", True),
+                                    (15_000_000_001, "passed", False),
+                                    (65_000_000_000, "passed", False),
+                                    (65_000_000_001, "timeout", False)):
+            phone = Device()
+
+            def late(device, _):
+                if device.attempts == 2:
+                    device.ns += delay - 1_000_000
+
+            phone.on_request = late
+            report = phone.run()
+            self.assertEqual(report["rows"][0]["outcome"], outcome)
+            self.assertIs(report["sloPassed"], met)
+
+    def test_post_request_usb_checks_do_not_move_response_time(self):
+        phone = Device()
+
+        def late_validation():
+            if phone.attempts == 2:
+                phone.sleep(16)
+            return Device.owned(phone)
+
+        phone.owned = late_validation
+        report = phone.run()
+        self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 1)
+        self.assertGreater(phone.ns, 15_000_000_000)
+
+    def test_cli_does_not_echo_raw_device_errors(self):
+        capture = io.StringIO()
+        with patch.dict(os.environ, {"SYN443_USB_SERIAL": "not-an-identifier",
+                                     "SYN443_CONFIG_SHA256": CONFIG}), \
+                patch("measure_handover.UsbReader", side_effect=ValueError("raw-output")), \
+                redirect_stdout(capture), redirect_stderr(capture):
+            self.assertEqual(main(["--cycles", "1", "--first-target", "WIFI", "--revision", "1"]), 2)
+        self.assertEqual(capture.getvalue(), "Handover measurement unavailable\n")

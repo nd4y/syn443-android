@@ -11,6 +11,26 @@ import java.util.concurrent.TimeUnit
 
 /** Pure same-UID presentation codec tests. No account, credential, storage, HTTP or VPN mutations. */
 class AdminEditorWireTest {
+    @Test fun promotionSealBindingIsOnlyAcceptedOnAnExactUnknownStatus() {
+        val key=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) {it.toByte()})
+        for(status in AdminPromotionDraftStatus.entries) {
+            val plain=AdminPromotionWire.decodeStatus(AdminPromotionWire.encode(AdminPromotionDraftResult(status)))
+            assertEquals(status,plain.status)
+            assertEquals("",plain.sealBinding)
+            if(status!=AdminPromotionDraftStatus.UNKNOWN)assertThrows(AdminUiFailure::class.java) {
+                AdminPromotionWire.decodeStatus(bytes(status.name+"."+key))
+            }
+        }
+        val result=AdminPromotionDraftResult(AdminPromotionDraftStatus.UNKNOWN,key)
+        val decoded=AdminPromotionWire.decodeStatus(AdminPromotionWire.encode(result))
+        assertEquals(key,decoded.sealBinding)
+        assertFalse(decoded.toString().contains(key))
+        for(value in listOf("UNKNOWN.","UNKNOWN."+key+".","UNKNOWN."+key+"=","UNKNOWN."+key.drop(1),
+                "UNKNOWN."+key.repeat(2),"unknown."+key,"UNKNOWN.."+key)) {
+            assertThrows(AdminUiFailure::class.java) {AdminPromotionWire.decodeStatus(bytes(value))}
+        }
+    }
+
     private fun <T> worker(action:()->T):T {
         val executor=Executors.newSingleThreadExecutor()
         try {return executor.submit<T> {action()}.get(30,TimeUnit.SECONDS)}

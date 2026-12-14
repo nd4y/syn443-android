@@ -75,7 +75,7 @@ internal class AdminEditorRecord internal constructor(val revision:Long,val owne
  * owner. This is not a cross-process lock or external anti-rollback proof.
  */
 internal class AdminEditorStore private constructor(context:Context,private val namespace:String,
-    private val encryptionAlias:String) {
+    private val encryptionAlias:String,private val promotion:Boolean=false) {
     constructor(context:Context):this(context,"admin-editor-v1","syn443-admin-editor-store-v1")
 
     companion object {
@@ -91,12 +91,14 @@ internal class AdminEditorStore private constructor(context:Context,private val 
         private val sha256=Regex("[a-f0-9]{64}")
         private val lock=Any()
 
+        fun promotion(context:Context)=AdminEditorStore(context,"admin-promotion-draft-v1","syn443-admin-promotion-draft-v1",true)
+
         /** Synthetic filesystem/AES fixtures cannot target production or physical devices. */
-        internal fun isolatedForTest(context:Context,namespace:String,encryptionAlias:String):AdminEditorStore {
+        internal fun isolatedForTest(context:Context,namespace:String,encryptionAlias:String,promotion:Boolean=false):AdminEditorStore {
             require(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish") &&
                 namespace.matches(Regex("admin-editor-test-[a-f0-9]{32}")) &&
                 encryptionAlias.matches(Regex("syn443-admin-editor-test-[A-Za-z0-9_-]{43}")))
-            return AdminEditorStore(context,namespace,encryptionAlias)
+            return AdminEditorStore(context,namespace,encryptionAlias,promotion)
         }
         private fun worker()=editorWorker()
         private fun hash43(raw:String):Boolean {
@@ -262,6 +264,42 @@ internal class AdminEditorStore private constructor(context:Context,private val 
                 writeLocked(next,previous==null)
             }
         }finally {owned.fill(0)}
+    }
+
+    /** First creation and the possibly-sent exact request become durable together. */
+    fun createPromotionPending(owner:AdminEditorOwner,proposal:ByteArray,requestID:String,body:ByteArray,
+                               replayContext:ByteArray):AdminEditorRecord {
+        worker()
+        checked {
+            require(promotion && requestId.matches(requestID))
+            valid(owner);utf8(proposal,1);utf8(body,1);utf8(replayContext,1,MAX_REPLAY_CONTEXT)
+        }
+        return synchronized(lock) {
+            val previous=readLocked()
+            if(previous!=null && !previous.closed) {
+                if(previous.owner.serviceHash!=owner.serviceHash || previous.owner.actor!=owner.actor)
+                    throw AdminEditorStorageException(AdminEditorStorageFailure.OWNER_MISMATCH)
+                if(previous.pending!=null)throw AdminEditorStorageException(AdminEditorStorageFailure.PENDING)
+            }
+            if(previous?.revision==MAX_REVISION)throw AdminEditorStorageException(AdminEditorStorageFailure.INVALID)
+            val pending=AdminEditorPending("layers.draft.put",requestID,body,replayContext)
+            writeLocked(AdminEditorRecord((previous?.revision ?: 0)+1,owner,proposal,pending),previous==null)
+        }
+    }
+
+    fun closePromotionWithoutEffect(expected:AdminEditorRecord,requestID:String,bodySha256:String):AdminEditorRecord {
+        worker()
+        checked {
+            require(promotion && requestId.matches(requestID) && sha256.matches(bodySha256))
+            valid(expected)
+        }
+        return synchronized(lock) {
+            val actual=current(expected)
+            val pending=actual.pending ?: throw AdminEditorStorageException(AdminEditorStorageFailure.INVALID)
+            if(pending.requestId!=requestID || pending.bodySha256!=bodySha256)
+                throw AdminEditorStorageException(AdminEditorStorageFailure.STALE)
+            writeLocked(AdminEditorRecord(actual.revision+1,actual.owner,ByteArray(0),closed=true),false)
+        }
     }
     fun load(expectedOwner:AdminEditorOwner):AdminEditorRecord {
         worker();checked {valid(expectedOwner)}

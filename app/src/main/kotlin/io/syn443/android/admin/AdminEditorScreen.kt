@@ -18,10 +18,22 @@ import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.delay
 import java.util.Collections
 
+/** Guard the application callback itself. Compose semantics nodes, on the
+ * other hand, may only be invoked while their Android view is attached. */
+@Composable
+internal fun rememberDraftConfirmation(key:Any, onConfirm:()->Unit):()->Unit {
+    val current by rememberUpdatedState(onConfirm)
+    val live = remember(key) { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(live) { onDispose { live.set(false) } }
+    return remember(live) { { if (live.compareAndSet(true, false)) current() } }
+}
+
 /** Presentation only. No RPC, JSON parsing, storage, OAuth or VPN action. */
 @Composable
 internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions,elapsed:()->Long={SystemClock.elapsedRealtime()},
-                               promotion: AdminPromotionView? = null, promotionError: String = "") {
+                               promotion: AdminPromotionView? = null, promotionError: String = "",
+                               promotionDraftStatus:AdminPromotionDraftStatus?=null,
+                               promotionSealBinding:String="") {
     val latestModel by rememberUpdatedState(model)
     val latestActions by rememberUpdatedState(actions)
     val latestElapsed by rememberUpdatedState(elapsed)
@@ -45,9 +57,29 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
     var sealConfirmation by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf<String?>(null)}
     var sealSubmitted by remember(model.device,model.documentBinding,model.operationBinding) {mutableStateOf(false)}
     var promotionOpen by remember(model.device,model.documentBinding,model.localRevision) { mutableStateOf(false) }
+    // A new preview clears its status. OTHER_PENDING alone may refer to a different device.
+    val pendingCheck = remember(model.device, model.documentBinding, model.localRevision, model.canCheckPromotionDraft) {
+        mutableStateOf(model.canCheckPromotionDraft)
+    }
+    val latestPendingCheck by rememberUpdatedState(pendingCheck)
+    val checkDraft = when (promotionDraftStatus) {
+        AdminPromotionDraftStatus.UNKNOWN, AdminPromotionDraftStatus.RESULT_UNAVAILABLE -> true
+        AdminPromotionDraftStatus.OTHER_PENDING, null -> pendingCheck.value
+        AdminPromotionDraftStatus.SAVED, AdminPromotionDraftStatus.NO_EFFECT, AdminPromotionDraftStatus.ABSENT -> false
+    }
+    SideEffect { pendingCheck.value = checkDraft }
     LaunchedEffect(model.operationBinding,model.canSeal,model.busy) {if(model.canSeal && !model.busy)sealSubmitted=false}
     val activeBusy=editorBusy(model)
     val editable=editorEditable(model) && !activeBusy && pages.isNotEmpty()
+    // A lost reply alone cannot authorize sealing. Only the separate outcome
+    // check supplies this binding. Invalidate open prompts even on a busy round trip.
+    val canSealDestination = promotionDraftStatus == AdminPromotionDraftStatus.UNKNOWN &&
+        editorDigest(promotionSealBinding) && promotionError.isEmpty() && !promotionOpen &&
+        !dirty && editorMutationAllowed(model) && model.device.isNotEmpty() && model.localRevision > 0
+    val sealScope = remember(model, promotionSealBinding, canSealDestination) { Any() }
+    val latestSealScope by rememberUpdatedState(sealScope)
+    var destinationPrompt by remember(sealScope) { mutableStateOf<Any?>(null) }
+    var destinationSubmitted by remember(sealScope) { mutableStateOf(false) }
     fun splitPage(index: Int, original: String, split: Int) {
         if (!editorEditable(latestModel) || editorBusy(latestModel) ||
             latestModel.documentBinding != model.documentBinding || index != page ||
@@ -155,6 +187,28 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
                 Text("Проверить перенос стратегии DNS")
             }
         }
+        if(checkDraft)item {
+            OutlinedButton(onClick = {
+                if (latestPendingCheck === pendingCheck && pendingCheck.value && !editorBusy(latestModel))
+                    latestActions.checkPromotionDraft()
+            }, enabled = !activeBusy,
+                modifier=Modifier.fillMaxWidth().testTag("editor-promotion-draft-check")) {Text("Проверить сохранение черновика переноса")}
+        }
+        if(!promotionOpen && promotionDraftStatus!=null)item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(promotionDraftStatusText(promotionDraftStatus),Modifier.testTag("editor-promotion-draft-status"))
+                if (canSealDestination && !destinationSubmitted) OutlinedButton(
+                    onClick = {
+                        if (latestSealScope === sealScope && !dirty && !destinationSubmitted && destinationPrompt == null)
+                            destinationPrompt = Any()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("editor-promotion-draft-seal")
+                ) { Text("Зафиксировать отсутствие сохранения") }
+            }
+        }
+        if(!promotionOpen && checkDraft && promotionError.isNotEmpty())item {
+            Text(promotionError,color=MaterialTheme.colorScheme.error)
+        }
         if(model.phase==AdminEditorPhase.LOCAL_OFFLINE)item {
             OutlinedButton(onClick={if(latestModel.phase==AdminEditorPhase.LOCAL_OFFLINE && !dirty && !editorBusy(latestModel))latestActions.revalidate()},
                 enabled=!dirty && !activeBusy,modifier=Modifier.fillMaxWidth().testTag("editor-revalidate")) {Text("Перепроверить на сервере")}
@@ -197,8 +251,9 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         }
     }
     if (promotionOpen && model.canPreparePromotion && !dirty) {
-        AdminPromotionDialog(model.parents, promotion, promotionError, activeBusy, elapsed,
+        AdminPromotionDialog(model.parents, promotion, promotionError, promotionDraftStatus, activeBusy, elapsed,
             onPrepare = { kind, target -> latestActions.preparePromotion(kind, target) },
+            onSave = { binding, deadline -> latestActions.savePromotionDraft(binding,deadline) },
             onClose = { promotionOpen = false; latestActions.clearPromotion() })
     }
     if (pageInputError.isNotEmpty() && editable) {
@@ -231,6 +286,40 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         title={Text("Закрыть локальную копию?")},text={Text("Локальный ввод будет удалён. Серверный черновик и опубликованная конфигурация сохранятся. После этого можно открыть редактор другого устройства.")},
         confirmButton={TextButton(onClick={closeConfirmation=false;latestActions.close()},modifier=Modifier.testTag("editor-close-confirm")) {Text("Закрыть копию")}},
         dismissButton={TextButton(onClick={closeConfirmation=false}) {Text("Продолжить работу")}})
+    destinationPrompt?.let { prompt ->
+        fun dismiss() {
+            if (destinationPrompt === prompt) destinationPrompt = null
+        }
+        val confirm = rememberDraftConfirmation(prompt) {
+            if (latestSealScope === sealScope && destinationPrompt === prompt &&
+                !destinationSubmitted && !dirty && editorMutationAllowed(latestModel)) {
+                destinationSubmitted = true
+                dismiss()
+                latestActions.sealPromotionDraft(promotionSealBinding)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { dismiss() },
+            modifier = Modifier.testTag("editor-promotion-seal-dialog"),
+            title = { Text("Зафиксировать отсутствие сохранения?") },
+            text = {
+                Text("Сервер проверит запрос на сохранение черновика назначения. Если запрос ещё не зарегистрирован, " +
+                    "сервер запретит его запоздалое выполнение. Уже сохранённый черновик останется на сервере. " +
+                    "Ничего не будет опубликовано или удалено.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = confirm,
+                    modifier = Modifier.testTag("editor-promotion-seal-confirm")
+                ) { Text("Проверить и зафиксировать") }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismiss() }, modifier = Modifier.testTag("editor-promotion-seal-cancel")) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
     sealConfirmation?.let {captured->
         val valid=model.phase==AdminEditorPhase.UNCERTAIN && model.canSeal && model.operationBinding==captured && !activeBusy && !sealSubmitted
         AlertDialog(onDismissRequest={sealConfirmation=null},modifier=Modifier.testTag("editor-seal-dialog"),
@@ -269,8 +358,9 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
 private class EditorConfirmation(val binding:String,val deadline:Long,val openedAt:Long)
 @Composable
 private fun AdminPromotionDialog(
-    parents: List<AdminEditorParent>, preview: AdminPromotionView?, error: String, busy: Boolean, elapsed: () -> Long,
-    onPrepare: (AdminPromotionTargetKind, String) -> Unit, onClose: () -> Unit
+    parents: List<AdminEditorParent>, preview: AdminPromotionView?, error: String, draftStatus:AdminPromotionDraftStatus?,
+    busy: Boolean, elapsed: () -> Long,onPrepare: (AdminPromotionTargetKind, String) -> Unit,
+    onSave:(String,Long)->Unit,onClose: () -> Unit
 ) {
     val targets = parents.filter { it.kind in setOf("group", "template") }
     var selected by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -303,6 +393,8 @@ private fun AdminPromotionDialog(
                                 else "${dnsStrategyLabel(row.before)} → ${dnsStrategyLabel(row.after)}")
                         }
                     }
+                    if(draftStatus!=null)Text(promotionDraftStatusText(draftStatus),Modifier.testTag("editor-promotion-draft-status"))
+                    if(error.isNotEmpty())Text(error,color=MaterialTheme.colorScheme.error)
                 }
                 null -> Column {
                     Text("Выберите слой, чтобы проверить изменения для его устройств.")
@@ -332,11 +424,29 @@ private fun AdminPromotionDialog(
                 },
                 enabled = eligible && !busy, modifier = Modifier.testTag("editor-promotion-prepare")
             ) { Text("Проверить получателей") }
+            if(preview is AdminPromotionView.Prepared && preview.saveBinding.isNotEmpty() && !expired &&
+                draftStatus !in setOf(AdminPromotionDraftStatus.SAVED,AdminPromotionDraftStatus.NO_EFFECT,
+                    AdminPromotionDraftStatus.RESULT_UNAVAILABLE,AdminPromotionDraftStatus.OTHER_PENDING)) TextButton(
+                onClick={
+                    if(!busy && elapsed() in 0 until preview.expiresElapsedMs)
+                        onSave(preview.saveBinding,preview.expiresElapsedMs)
+                },
+                enabled=!busy,modifier=Modifier.testTag("editor-promotion-draft-save")
+            ) {Text(if(draftStatus==AdminPromotionDraftStatus.UNKNOWN)"Повторить сохранение" else "Сохранить черновик назначения")}
         },
         dismissButton = {
             TextButton(onClick = onClose, enabled = !busy, modifier = Modifier.testTag("editor-promotion-close")) { Text("Закрыть") }
         }
     )
+}
+
+private fun promotionDraftStatusText(status:AdminPromotionDraftStatus)=when(status) {
+    AdminPromotionDraftStatus.SAVED->"Черновик назначения сохранён."
+    AdminPromotionDraftStatus.UNKNOWN->"Сохранение черновика пока не подтверждено."
+    AdminPromotionDraftStatus.NO_EFFECT->"Сервер подтвердил отсутствие сохранения."
+    AdminPromotionDraftStatus.RESULT_UNAVAILABLE->"Результат сохранения больше недоступен. Сверьте черновик в панели."
+    AdminPromotionDraftStatus.OTHER_PENDING->"Сначала проверьте предыдущее сохранение в исходном редакторе."
+    AdminPromotionDraftStatus.ABSENT->"Для этого устройства нет незавершённых запросов переноса."
 }
 
 private fun promotionTargetLabel(kind: String, id: String) =

@@ -246,11 +246,13 @@ when the status is stale or the portal clears. A real portal login and lockdown
 recovery still require device acceptance.
 
 An owned engine on newly selected Wi-Fi can repeat its required HTTPS
-confirmation early after a DNS resolution timeout once Android has validated
-the Wi-Fi path. A capability update on the same Wi-Fi path can carry forward
+confirmation early after a DNS resolution or TLS handshake timeout once
+Android has validated the Wi-Fi path. A capability update on the same Wi-Fi path can carry forward
 one unused allowance to the current epoch. A newly selected cellular path
 continues to allow an early confirmation after a TCP connect or TLS handshake
-timeout. The current VPN intent and physical path epoch own each allowance.
+timeout. Every failed check must qualify, in any order. A later timeout
+cannot hide a trust rejection or a failed response. An incomplete batch is
+ineligible. The current VPN intent and physical path epoch own each allowance.
 Each transport permits one early dispatch in thirty seconds, with at least
 five seconds between health checks. A successful authorized HTTPS check is
 required before the path can become Online. The native restart budget applies
@@ -392,9 +394,11 @@ The controlled DNS server and CONNECT proxy must each see the current
 challenge. Each phase uses a new challenge and the DNS answers have zero TTL.
 
 Before either positive sample the fixture waits for two normal health
-batches in one network epoch and for the second UID to observe the VPN.
-If an interface change was dispatched in that epoch, its native receipt
-must precede the latest batch. The fixture requests no warm-up DNS query
+batches in one network epoch. The second UID must see the VPN at each
+observation. The fixture inspects each distinct batch once. An interface
+update still pending or applied after the first sample invalidates the
+pair. The next eligible batch begins a new pair within the original
+35 second deadline. The fixture requests no warm-up DNS query
 or additional health check. It checks the epoch again after each sample,
 even on a DNS timeout. The stopped phase has no readiness wait. Each phase
 gets one sample with a 1,250 ms socket timeout. A failed assertion can report
@@ -454,6 +458,16 @@ A nonce challenge reuses the operation and signs a fresh proof. No retry,
 process restart or late reply can extend the 180-second window. Existing
 recorded operations keep their original deadlines after an upgrade.
 An expired operation requires a new login. It never extends a policy lease.
+
+During an active VPN session the ordinary replay interval is 30 seconds.
+If the next scheduled retry would fall outside the original 180 seconds,
+the service can make one final attempt after a physical network change.
+This requires a transport failure before the previous replay could write
+and the same VPN generation. The network handle is an in-memory scheduling
+hint. The exchange selects and verifies its physical route independently.
+A refusal, a possible write, a different VPN generation or another failed
+final attempt cannot trigger this exception. The original request, owner,
+proof checks, operation expiry and policy deadlines still apply.
 
 The identity suite covers pre-write failures, an admission race, cancellation
 and nonce negotiation. The Android test compares a failure before submission

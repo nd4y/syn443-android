@@ -1701,7 +1701,7 @@ class TunnelService : VpnService() {
                     val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation)
-                    if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result, job.failure, job.failureStage,
+                    if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
                             retryScope.transport, probeContext?.network?.validated == true) &&
                         handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis(),
                             PolicyChecks.onlyClosedHandshakes(result), SystemClock.elapsedRealtime())) {
@@ -1783,7 +1783,7 @@ class TunnelService : VpnService() {
                 healthJob == null && (policyJob == null || !internetHealthy) &&
                 requiredHealthBackoff.ready(now) && Recovery.current(current, boundGeneration)
             val refreshed = LoginController.get(this).admission.beforePeriodicProbe(lastProbe.takeIf { upcoming }) {
-                policies.refreshAssigned(forcePolicyFetch)
+                policies.refreshAssigned(forcePolicyFetch, physical.networkHandle, current.generation)
             }
             if (refreshed) forcePolicyFetch = false
         }

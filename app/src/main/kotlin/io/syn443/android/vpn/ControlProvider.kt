@@ -286,6 +286,25 @@ class ControlProvider : ContentProvider() {
                         putBoolean("admitted", AdminController.get(context).promotionStart(id, generation, command))
                     }
                 }
+                "admin-promotion-draft-start" -> {
+                    require(caller==Process.myUid())
+                    val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}
+                    val input=requireNotNull(extras)
+                    require(input.keySet()==setOf("generation","device","documentBinding","localRevision","reviewBinding","reviewDeadline","sealBinding"))
+                    val generation=input.getLong("generation",-1).also {require(it>=0)}
+                    val device=requireNotNull(input.getString("device")).also {require(it.matches(Regex("[A-Za-z0-9_-]{1,64}")))}
+                    val binding=requireNotNull(input.getString("documentBinding")).also {require(io.syn443.android.admin.editorDigest(it))}
+                    val revision=input.getLong("localRevision",-1).also {require(it>0)}
+                    val review=requireNotNull(input.getString("reviewBinding")).also {require(it.isEmpty() || io.syn443.android.admin.editorDigest(it))}
+                    val deadline=input.getLong("reviewDeadline",-1).also {require(if(review.isEmpty())it==0L else it>0)}
+                    val seal=requireNotNull(input.getString("sealBinding"))
+                    require(seal.isEmpty() || review.isEmpty() && io.syn443.android.admin.editorDigest(seal))
+                    val command=AdminEditorCoordinator.PromotionDraftCommand(device,binding,revision,review,deadline,seal)
+                    return Bundle().apply {
+                        putBoolean("ok",true)
+                        putBoolean("admitted",AdminController.get(context).promotionDraftStart(id,generation,command))
+                    }
+                }
                 "admin-read-start", "admin-read-result", "admin-read-cancel" -> {
                     require(caller==Process.myUid())
                     val id=requireNotNull(arg).also {require(it.matches(Regex("[a-f0-9]{32}")))}

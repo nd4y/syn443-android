@@ -850,12 +850,26 @@ TRIAL_PREFLIGHT_REQUIRED = {
 if mode in TRIAL_PREFLIGHT_REQUIRED:
     assert set(TRIAL_PREFLIGHT_REQUIRED[mode]) <= set(identities), "Missing trial preflight outcomes"
 
+HANDOVER_CONFIRMATION_REQUIRED = {
+    "emulator": [
+        ("io.syn443.android.HealthChecksTest", "handoverTimeoutEligibilityIsBoundToTransportValidationAndStage"),
+        ("io.syn443.android.HealthChecksTest", "validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck"),
+        ("io.syn443.android.HealthChecksTest", "cellularHandoverRequiresProofFromEveryFailureRegardlessOfOrder"),
+    ],
+}
+if mode in HANDOVER_CONFIRMATION_REQUIRED:
+    assert set(HANDOVER_CONFIRMATION_REQUIRED[mode]) <= set(identities), "Missing handover confirmation outcomes"
+
 SHARED_REFRESH_REQUIRED = {
     "emulator": [
         ("io.syn443.android.LoginControllerTest", "chatLostRefreshReplaysOriginalRequestWhilePolicyIsStillCurrent"),
         ("io.syn443.android.LoginControllerTest", "chatLostRefreshExpiresWithoutReplayingOrChangingIdentity"),
         ("io.syn443.android.LoginControllerTest", "throttledChatRetryClearsEarlierTransportAdmission"),
         ("io.syn443.android.LoginControllerTest", "cancelledChatCannotScheduleALateRefreshFailure"),
+        ("io.syn443.android.LoginControllerTest", "cancelledChatBeforeReplayWritePreservesEarlierLostRefresh"),
+        ("io.syn443.android.LoginControllerTest", "finalRefreshRetryOnNewNetworkKeepsRequestAndDeviceIdentity"),
+        ("io.syn443.android.LoginControllerTest", "failedFinalRefreshRetryCannotRepeatAcrossNetworksOrExpiry"),
+        ("io.syn443.android.LoginControllerTest", "cancelledChatAfterReplayWriteCannotReuseEarlierTransportAdmission"),
     ],
 }
 if mode in SHARED_REFRESH_REQUIRED:
@@ -1093,6 +1107,7 @@ ADMIN_LAYER_EDITOR_REQUIRED = {
         ('io.syn443.identity.AdminLayerControlTest', 'existingActionsBuildOwnedStableBytesWithoutCredentialsAndKeepLostAckIdentity'),
         ('io.syn443.identity.AdminLayerControlTest', 'promotionIsBoundToOneExplicitDnsEditAndTheCompleteOrderedProjection'),
         ('io.syn443.identity.AdminLayerControlTest', 'promotionRejectsWrongSourceScopeChangedCohortAndUnboundDestinationPayload'),
+        ('io.syn443.identity.AdminLayerControlTest', 'guardedPromotionDraftOwnsExactReviewedBodyAndReconcilesAcrossProtocolVersions'),
         ('io.syn443.identity.AdminLayerControlTest', 'inventoryHistoryAndDraftsRetainGoShapedProvenanceAndExactRawParents'),
         ('io.syn443.identity.AdminLayerControlTest', 'oneDeviceOverrideKeepsRawEscapesFractionExponentsParentsAndPermissionsUntouched'),
         ('io.syn443.identity.AdminLayerControlTest', 'deviceHelpersDistinguishDeletionInheritanceAndExplicitBoundNewLocalLayer'),
@@ -1158,6 +1173,7 @@ ADMIN_LAYER_EDITOR_REQUIRED = {
         ('io.syn443.android.AdminEditorUiTest', 'smallEditorSeparatesLocalSaveServerDraftAndPreviewAndShowsParentProvenance'),
         ('io.syn443.android.AdminEditorUiTest', 'dnsPromotionRequiresAnExplicitParentAndShowsOnlyReadOnlyRecipientProjection'),
         ('io.syn443.android.AdminEditorUiTest', 'expiredOrUnsupportedPromotionShowsNoRecipientProjectionOrDestinationAction'),
+        ('io.syn443.android.AdminEditorUiTest', 'reviewedPromotionShowsExplicitDestinationSaveAndReportsItsIndependentOutcome'),
         ('io.syn443.android.AdminEditorUiTest', 'offlineDraftNeedsExplicitSavedRecheckAndOffersNoServerMutation'),
         ('io.syn443.android.AdminEditorUiTest', 'sixtyFourPagesExposeFullRangeWithoutTruncatingOrJoiningProposalOnMain'),
         ('io.syn443.android.AdminEditorUiTest', 'splittingFullPagePreservesUnicodeAndReviewUntilContentChanges'),
@@ -1172,6 +1188,14 @@ ADMIN_LAYER_EDITOR_REQUIRED = {
         ('io.syn443.android.AdminEditorUiTest', 'presentationModelOwnsBoundedPagesAndRejectsInvalidUtf16BeforeRendering'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'actualEncryptedEditorCompletesExplicitSavePreviewPublishWithFourRevisionDomainsSeparate'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'promotionReadChecksSavedSourceAndCurrentOwnerWithoutChangingSourceOrPublishing'),
+        ('io.syn443.android.AdminEditorCoordinatorTest', 'promotionDraftLostAckReplaysOnlyExactPendingWithoutTouchingSourceOrPublishing'),
+        ('io.syn443.android.AdminEditorCoordinatorTest', 'promotionDraftColdRecoveryAfterSourceEditChecksRecordedGuardWithoutReplaying'),
+        ('io.syn443.android.AdminEditorCoordinatorTest', 'promotionDraftLookupCannotConfirmAnOlderSavedDestination'),
+        ('io.syn443.android.AdminEditorCoordinatorTest', 'promotionDraftVersionOneUnknownCannotSeal'),
+        ('io.syn443.android.AdminEditorCoordinatorTest', 'promotionDraftVersionTwoSealRequiresFreshBoundLookupAndVerifiedNoEffect'),
+        ('io.syn443.android.AdminEditorUiTest', 'unknownDestinationDraftRequiresExplicitSealConfirmation'),
+        ('io.syn443.android.AdminEditorUiTest', 'destinationDraftSealRejectsUnavailableOrStaleConfirmation'),
+        ('io.syn443.android.AdminEditorWireTest', 'promotionSealBindingIsOnlyAcceptedOnAnExactUnknownStatus'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'freshQueuedJobsNeedExplicitPollAndOriginalReviewBindingBeforePublication'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'processRecreationRecoversPendingWithoutSendingAndRestoredReadyRequiresNewPreview'),
         ('io.syn443.android.AdminEditorCoordinatorTest', 'uncertainDraftSaveReplaysExactBodyIdAndNeverInventsAJobOrSavedCas'),
@@ -1275,6 +1299,7 @@ ADMIN_OPERATION_RECONCILE_REQUIRED = {
         ('io.syn443.identity.AdminOperationVersionTest', 'protocolVersionReadUsesOnlyCurrentSignedControlOriginAndVerifiableOneShotProof'),
         ('io.syn443.identity.AdminOperationVersionTest', 'optionalPromotionFeatureIsExactAndDoesNotChangeDefaultNegotiation'),
         ('io.syn443.identity.AdminOperationVersionTest', 'oldPromotionProbeDeniedIsUnavailableButMfaAndOrdinaryDenialStayStrict'),
+        ('io.syn443.identity.AdminOperationVersionTest', 'guardedDraftDiscoveryIsIndependentAndKeepsExactDeclaredMutationVersion'),
         ('io.syn443.identity.AdminOperationVersionTest', 'closedVersionReplyRejectsNumbersShapeUtf8AndHeadersWithoutPublishingRejectedClock'),
         ('io.syn443.identity.AdminOperationVersionTest', 'onlyExplicitOldUnsupportedRoutesReturnOneWithoutAuthorityOrClockPromotion'),
         ('io.syn443.identity.AdminOperationVersionTest', 'deniedMfaQuotaTransientMalformedAndNonceRepliesNeverFallbackOrRetry'),

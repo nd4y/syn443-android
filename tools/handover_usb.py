@@ -1,0 +1,237 @@
+"""Read-only AC12 USB observations. Keep raw device data inside the collector."""
+
+import ipaddress
+import json
+import re
+import subprocess
+from typing import NamedTuple
+
+from check_endurance_receipt import reject_number, unique
+from collect_endurance_receipt import PACKAGE, usb_transport
+
+
+class OwnedTun(NamedTuple):
+    """Private witness for a single snapshot. Never export this raw value."""
+    net_id: int
+    uid: int
+    interface: str
+    routes: str
+    underlay_id: int
+    transport: str
+
+    @property
+    def identity(self) -> tuple[int, int, str, int, str]:
+        return self.net_id, self.uid, self.interface, self.underlay_id, self.transport
+
+    @property
+    def tun(self) -> tuple[str, str]:
+        return self.interface, self.routes
+
+
+def _run(transport, *args, probe=False):
+    try:
+        result = subprocess.run(["adb", "-t", transport, "shell", *args],
+                                stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=15 if probe else 8, check=False)
+        reply = result.stdout.decode("utf-8").strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError("adb") from None
+    if probe and result.returncode == 125:
+        raise ValueError("probe_uid")
+    if result.returncode or len(result.stdout) > 2_097_152 or (result.stderr and not probe):
+        raise ValueError("adb")
+    return reply
+
+
+def _agents(connectivity):
+    # Event logs may mention previously available networks. Read current rows only.
+    return [line.strip() for line in connectivity.splitlines()
+            if re.match(r"^\s*NetworkAgentInfo\b", line)]
+
+
+def _transports(row):
+    if row.count("Transports:") != 1:
+        return []
+    match = re.search(r"\bTransports:\s*([A-Z_]+(?:\|[A-Z_]+)*)\s+Capabilities:", row)
+    return match[1].split("|") if match else []
+
+
+def _networks(connectivity):
+    networks = {}
+    for row in _agents(connectivity):
+        net = re.match(r"NetworkAgentInfo\{network\{([1-9][0-9]{0,4})\}", row)
+        if not net or int(net[1]) > 65535 or net[1] in networks or not _transports(row):
+            return {}
+        networks[net[1]] = row
+    return networks
+
+
+def _connected(row, transport):
+    # Only NetworkInfo supplies the state. Names, extras and old routes may
+    # still mention a connected network while its agent is disconnecting.
+    if row.count("ni{") != 1:
+        return False
+    header = re.split(r"\s(?:lp|nc)\{", row, maxsplit=1)[0]
+    info = re.search(r"\sni\{(WIFI|MOBILE|CELLULAR|VPN)(?:\[[^\[\]{}]*\])?\s+"
+                     r"CONNECTED(?:/CONNECTED)?(?:\s+extra:[^{}]*|\s*)\}", header)
+    if not info:
+        return False
+    return ("CELLULAR" if info[1] == "MOBILE" else info[1]) == transport
+
+
+def _underlay(row):
+    if row.count("UnderlyingNetworks:") != 1:
+        return None
+    match = re.search(r"\bUnderlyingNetworks:\s*\[\s*([1-9][0-9]{0,4})\s*\]", row)
+    return match[1] if match else None
+
+
+def _physical(connectivity, transport):
+    defaults = re.findall(r"(?m)^[ \t]*Active default network:[ \t]*(\d+)[ \t]*\r?$", connectivity)
+    if len(defaults) != 1:
+        return False
+    networks = _networks(connectivity)
+    active = networks.get(defaults[0], "")
+    if "VPN" in _transports(active):
+        # If Android reports a VPN default, require its single explicit underlay.
+        underlay = _underlay(active)
+        if not underlay or not _connected(active, "VPN"):
+            return False
+        active = networks.get(underlay, "")
+    if _transports(active) != [transport] or not _connected(active, transport):
+        return False
+    # Old Wi-Fi rows can linger after the physical default has already moved to LTE.
+    capabilities = re.search(r"\bCapabilities:\s*([A-Z0-9_&]+)\b", active)
+    required = {"INTERNET", "NOT_VPN"}
+    if transport == "WIFI":
+        required.add("VALIDATED")
+    return bool(capabilities and required.issubset(capabilities[1].split("&")))
+
+
+def _covers_shell(value):
+    covered = False
+    for item in value.split(","):
+        bounds = re.fullmatch(r"([0-9]{1,10})(?:-([0-9]{1,10}))?", item.strip())
+        if not bounds:
+            return False
+        start, end = int(bounds[1]), int(bounds[2] or bounds[1])
+        if not start <= end <= 2_147_483_647:
+            return False
+        covered |= start <= 2000 <= end
+    return covered
+
+
+def _owned(uid, management, connectivity):
+    users = re.findall(r"(?m)^[ \t]*([0-9]+):[ \t]+(\S+)[ \t]*\r?$", management)
+    if users != [("0", PACKAGE)]:
+        return None
+    section = re.split(r"(?m)^[ \t]*0:[ \t]+io\.syn443\.android[ \t]*\r?$", management)[-1]
+    if re.findall(r"(?m)^[ \t]*Active package name:[ \t]*(\S+)[ \t]*\r?$", section) != [PACKAGE]:
+        return None
+    networks = _networks(connectivity)
+    rows = [(net_id, row) for net_id, row in networks.items() if "VPN" in _transports(row)]
+    if len(rows) != 1:
+        return None
+    net_id, row = rows[0]
+    if not _connected(row, "VPN"):
+        return None
+    # A usable default starts the clock even when the VPN still uses the old
+    # network. Only credit traffic once the VPN names the expected path.
+    underlay = _underlay(row)
+    link = networks.get(underlay, "")
+    defaults = re.findall(r"(?m)^[ \t]*Active default network:[ \t]*(\d+)[ \t]*\r?$", connectivity)
+    if not underlay or defaults not in ([underlay], [net_id]):
+        return None
+    kinds = _transports(link)
+    if kinds not in (["WIFI"], ["CELLULAR"]) or not _connected(link, kinds[0]):
+        return None
+    transport = kinds[0]
+    if set(_transports(row)) not in ({"VPN"}, {"VPN", transport}):
+        return None
+    for source in (section, row):
+        if re.findall(r"\bOwnerUid:\s*(\d+)\b", source) != [uid]:
+            return None
+        ranges = re.findall(r"\bUids:\s*<\{([^}]+)\}>", source)
+        if (source == section or "Uids:" in source) and (len(ranges) != 1 or not _covers_shell(ranges[0])):
+            return None
+    interfaces = re.findall(r"\bInterfaceName:\s*(\S+)", row)
+    routes = re.findall(r"\bRoutes:\s*\[([^\[\]]+)\]", row)
+    if (len(interfaces) != 1 or not re.fullmatch(r"tun[0-9]+", interfaces[0])
+            or len(routes) != 1 or not routes[0].strip()):
+        return None
+    return OwnedTun(int(net_id), int(uid), interfaces[0], routes[0], int(underlay), transport)
+
+
+class UsbReader:
+    """Pin the unique authorized USB transport. Never choose a fallback device."""
+
+    def __init__(self, serial):
+        if (not isinstance(serial, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", serial)
+                or serial.lower().startswith(("adb-", "emulator-"))):
+            raise ValueError("serial")
+        try:
+            self._transport = usb_transport(serial)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise ValueError("usb") from None
+
+    def _read(self, *args):
+        return _run(self._transport, *args)
+
+    def _control(self, method):
+        reply = self._read("content", "call", "--uri", "content://io.syn443.control", "--method", method)
+        match = re.fullmatch(r"Result: Bundle\[\{(?:ok=true, json=(\{.*\})|json=(\{.*\}), ok=true)\}\]", reply)
+        if not match:
+            raise ValueError("provider")
+        try:
+            return json.loads(match[1] or match[2], object_pairs_hook=unique,
+                              parse_constant=reject_number)
+        except (ValueError, RecursionError, OverflowError):
+            raise ValueError("provider") from None
+
+    def status(self):
+        return self._control("status")
+
+    def auth(self):
+        return self._control("auth-status")
+
+    def physical(self, transport):
+        if transport not in ("WIFI", "CELLULAR"):
+            raise ValueError("transport")
+        if transport == "CELLULAR":
+            # A device-wide RAT list cannot identify a data SIM if active RATs disagree.
+            radios = {rat.strip() for rat in self._read("getprop", "gsm.network.type").split(",")}
+            radios -= {"", "Unknown", "UNKNOWN"}
+            if not radios or not radios <= {"LTE", "LTE+"}:
+                return False
+        return _physical(self._read("dumpsys", "connectivity"), transport)
+
+    def owned(self) -> OwnedTun | None:
+        packages = self._read("pm", "list", "packages", "-U", "--user", "0", PACKAGE)
+        uids = re.findall(r"(?m)^package:io\.syn443\.android uid:(1[0-9]{4})\r?$", packages)
+        if len(uids) != 1:
+            return None
+        return _owned(uids[0], self._read("dumpsys", "vpn_management"), self._read("dumpsys", "connectivity"))
+
+    def probe(self):
+        # Check the caller in the same device shell before sending any traffic.
+        # Report curl's exit in-band so a broken ADB transport cannot look like a curl failure.
+        reply = _run(self._transport,
+                     'uid=$(id -u) && [ "$uid" = 2000 ] || exit 125; '
+                     "curl -q -4 --silent --noproxy '*' --proto =https --max-redirs 0 "
+                     "--connect-timeout 5 --max-time 9 --output /dev/null "
+                     "--write-out '%{remote_ip}/%{http_code}/%{ssl_verify_result}' "
+                     'https://www.gstatic.com/generate_204; printf "/%s" "$?"', probe=True)
+        fields, sep, status = reply.rpartition("/")
+        if not sep or not re.fullmatch(r"[0-9]{1,3}", status) or int(status) > 255:
+            raise ValueError("probe")
+        code = int(status)
+        match = re.fullmatch(r"([0-9.]{0,15})/([0-9]{3})/([0-9]{1,10})", fields)
+        if match:
+            try:
+                address = str(ipaddress.IPv4Address(match[1])) if match[1] or not code else ""
+                return dict(remote_ip=address, http_status=int(match[2]), tls_verify=int(match[3]), curl_exit=code)
+            except ValueError:
+                pass
+        if code:
+            return dict(remote_ip="", http_status=0, tls_verify=-1, curl_exit=code)
+        raise ValueError("probe")

@@ -77,9 +77,14 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing trial preflight outcomes')
 
+    def test_handover_confirmation_required_rejects_substitution(self):
+        self.assert_named_outcome_gate('HANDOVER_CONFIRMATION_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing handover confirmation outcomes')
+
     def test_shared_refresh_required_rejects_substitution(self):
         self.assert_named_outcome_gate('SHARED_REFRESH_REQUIRED', [
-            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 8, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing interrupted shared refresh outcomes')
 
     def test_report_prequeue_cancellation_requires_both_channel_outcomes(self):
@@ -549,7 +554,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({'identity', 'emulator'}, set(editor))
         self.assertEqual({'identity', 'emulator'}, set(comparison))
         required = {}
-        for mode, old_count, new_count in [('identity', 47, 14), ('emulator', 53, 21)]:
+        for mode, old_count, new_count in [('identity', 48, 14), ('emulator', 62, 21)]:
             self.assertEqual(old_count, len(editor[mode]))
             self.assertEqual(new_count, len(comparison[mode]))
             self.assertFalse(set(editor[mode]) & set(comparison[mode]))
@@ -557,11 +562,11 @@ class CoverageEvidenceTest(unittest.TestCase):
         expected = {'identity': set(), 'emulator': set()}
         for mode, folder, classes in [
             ('identity', 'core/identity/src/test/kotlin/io/syn443/identity', {
-                'AdminLayerControlTest': 25, 'AdminLayerJsonTest': 4,
+                'AdminLayerControlTest': 26, 'AdminLayerJsonTest': 4,
                 'AdminLayerProtocolTest': 8, 'AdminLayerOwnershipTest': 5, 'AdminLayerComparisonTest': 14}),
             ('emulator', 'app/src/androidTest/kotlin/io/syn443/android', {
-                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 5, 'AdminEditorUiTest': 15,
-                'AdminEditorCoordinatorTest': 19, 'AdminEditorRouteTest': 4,
+                'AdminEditorStoreTest': 12, 'AdminEditorWireTest': 6, 'AdminEditorUiTest': 18,
+                'AdminEditorCoordinatorTest': 24, 'AdminEditorRouteTest': 4,
                 'AdminComparisonUiTest': 7, 'AdminComparisonWireTest': 5, 'AdminComparisonRouteTest': 4}),
         ]:
             package = 'io.syn443.identity.' if mode == 'identity' else 'io.syn443.android.'
@@ -583,8 +588,8 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('io.syn443.android.AdminLoginBrowserTest', 'fixedMaximumAuthenticationAgeRejectsMissingChangedAndDuplicateBrowserParameters'),
         })
         for mode, count, floor, folder in [
-            ('identity', 61, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 74, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('identity', 62, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 83, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))
@@ -630,9 +635,9 @@ class CoverageEvidenceTest(unittest.TestCase):
         old_editor = declaration('ADMIN_LAYER_EDITOR_REQUIRED')
         old_comparison = declaration('ADMIN_LAYER_COMPARISON_REQUIRED')
         for mode, count, floor, folder, classes in [
-            ('identity', 51, 249, 'core/identity/src/test/kotlin/io/syn443/identity', {
+            ('identity', 52, 249, 'core/identity/src/test/kotlin/io/syn443/identity', {
                 'AdminOperationReconcileTest': 18, 'AdminOperationProtocolTest': 7, 'AdminOperationHttpTest': 3,
-                'AdminOperationVersionTest': 8, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
+                'AdminOperationVersionTest': 9, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
                 'BoundedHttpCancellationRaceTest': 3}),
             ('emulator', 30, 536, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminPublishDispatchDeadlineTest': 3, 'AdminOperationCoordinatorTest': 10, 'AdminOperationUiTest': 5,

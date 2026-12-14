@@ -1,5 +1,6 @@
 package io.syn443.identity
 
+import io.syn443.policy.Canonical
 import io.syn443.policy.Policy
 import kotlinx.serialization.json.*
 import java.security.MessageDigest
@@ -97,11 +98,13 @@ object AdminOperationReconcile {
         val payload=envelope.getValue("payload").jsonObject
         val canonicalPayload=when(original.action) {
             AdminLayerAction.DRAFT_PUT->{
-                shape(payload,setOf("draft"));val draft=payload.getValue("draft").jsonObject
+                shape(payload,setOf("draft"),setOf("promotion"));val draft=payload.getValue("draft").jsonObject
                 shape(draft,setOf("id","revision","proposal","savedAtMs"))
                 require(objectId.matches(text(draft.getValue("id"))) && number(draft.getValue("revision"))<MAX && number(draft.getValue("savedAtMs"))==0L)
-                encoded("draft" to encoded("id" to JsonPrimitive(text(draft.getValue("id"))).toString(),
-                    "revision" to number(draft.getValue("revision")).toString(),"proposal" to doc.raw(draft.getValue("proposal")),"savedAtMs" to "0"))
+                val draftValue="draft" to encoded("id" to JsonPrimitive(text(draft.getValue("id"))).toString(),
+                    "revision" to number(draft.getValue("revision")).toString(),"proposal" to doc.raw(draft.getValue("proposal")),"savedAtMs" to "0")
+                val guard=payload["promotion"]
+                if(guard==null)encoded(draftValue) else encoded(draftValue,"promotion" to Canonical.encode(guard.jsonObject))
             }
             AdminLayerAction.DRAFT_DISCARD->{
                 shape(payload,setOf("id","revision","targetKind","targetId"))

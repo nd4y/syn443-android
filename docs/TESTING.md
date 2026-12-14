@@ -1,5 +1,32 @@
 # Testing and release gates
 
+## Saving a reviewed DNS draft from the mobile editor
+
+Saving creates an independent destination draft. The original source and
+publication state must stay unchanged. The device writes the exact request
+to encrypted storage before sending it. A fresh, matching review can retry
+those bytes. After a restart the administrator can request a read-only
+lookup. A previous save cannot confirm a new operation on the same device.
+
+For a version 2 operation with an unknown outcome, an explicit second
+confirmation lets the server record that the original write had no effect,
+if it is still absent. Check the device, editor revision, owner and request
+again before dispatch. A stale confirmation, an ambiguous response or a
+version 1 lookup must leave the pending operation intact. Never publish,
+delete a draft or issue another write as a side effect of lookup.
+
+The emulator matrix checks the coordinator, private result codec and
+confirmation dialog. These cases use synthetic identities. A real
+administrative session and a server advertising guarded creation are
+required for live acceptance.
+
+## USB handover observation
+
+The [physical handover observer](handover-measurement.md) verifies an existing
+pilot tunnel and a fixed policy across Wi-Fi and LTE. The host unittest suite
+checks the USB parser, recovery clock, negative evidence and planned denominator.
+Physical AC12 remains open until the required devices and runs are recorded.
+
 ## Local trial authorization and recovery
 
 The hosted suite requires 7 policy methods, the independent Go-to-Kotlin
