@@ -4,9 +4,26 @@ import ipaddress
 import json
 import re
 import subprocess
+from typing import NamedTuple
 
 from check_endurance_receipt import reject_number, unique
 from collect_endurance_receipt import PACKAGE, usb_transport
+
+
+class OwnedTun(NamedTuple):
+    """Private witness for a single snapshot. Never export this raw value."""
+    net_id: int
+    uid: int
+    interface: str
+    routes: str
+
+    @property
+    def identity(self) -> tuple[int, int, str]:
+        return self.net_id, self.uid, self.interface
+
+    @property
+    def tun(self) -> tuple[str, str]:
+        return self.interface, self.routes
 
 
 def _run(transport, *args, probe=False):
@@ -37,24 +54,42 @@ def _transports(row):
     return match[1].split("|") if match else []
 
 
+def _networks(connectivity):
+    networks = {}
+    for row in _agents(connectivity):
+        net = re.match(r"NetworkAgentInfo\{network\{([1-9][0-9]{0,4})\}", row)
+        if not net or int(net[1]) > 65535 or net[1] in networks or not _transports(row):
+            return {}
+        networks[net[1]] = row
+    return networks
+
+
+def _connected(row, transport):
+    # Only NetworkInfo supplies the state. Names, extras and old routes may
+    # still mention a connected network while its agent is disconnecting.
+    if row.count("ni{") != 1:
+        return False
+    header = re.split(r"\s(?:lp|nc)\{", row, maxsplit=1)[0]
+    info = re.search(r"\sni\{(WIFI|MOBILE|CELLULAR|VPN)(?:\[[^\[\]{}]*\])?\s+"
+                     r"CONNECTED(?:/CONNECTED)?(?:\s+extra:[^{}]*|\s*)\}", header)
+    if not info:
+        return False
+    return ("CELLULAR" if info[1] == "MOBILE" else info[1]) == transport
+
+
 def _physical(connectivity, transport):
     defaults = re.findall(r"(?m)^[ \t]*Active default network:[ \t]*(\d+)[ \t]*\r?$", connectivity)
     if len(defaults) != 1:
         return False
-    networks = {}
-    for row in _agents(connectivity):
-        net = re.match(r"NetworkAgentInfo\{network\{(\d+)\}", row)
-        if not net or net[1] in networks or not _transports(row):
-            return False
-        networks[net[1]] = row
+    networks = _networks(connectivity)
     active = networks.get(defaults[0], "")
     if "VPN" in _transports(active):
         # If Android reports a VPN default, require its single explicit underlay.
         underlay = re.findall(r"\bUnderlyingNetworks:\s*\[\s*(\d+)\s*\]", active)
-        if len(underlay) != 1:
+        if len(underlay) != 1 or not _connected(active, "VPN"):
             return False
         active = networks.get(underlay[0], "")
-    if _transports(active) != [transport] or re.search(r"\b(?:DISCONNECTED|DISCONNECTING|SUSPENDED|CONNECTING)\b", active):
+    if _transports(active) != [transport] or not _connected(active, transport):
         return False
     # Old Wi-Fi rows can linger after the physical default has already moved to LTE.
     capabilities = re.search(r"\bCapabilities:\s*([A-Z0-9_&]+)\b", active)
@@ -84,13 +119,12 @@ def _owned(uid, management, connectivity):
     section = re.split(r"(?m)^[ \t]*0:[ \t]+io\.syn443\.android[ \t]*\r?$", management)[-1]
     if re.findall(r"(?m)^[ \t]*Active package name:[ \t]*(\S+)[ \t]*\r?$", section) != [PACKAGE]:
         return None
-    agents = _agents(connectivity)
-    if any(not _transports(row) for row in agents):
-        return None
-    rows = [row for row in agents if "VPN" in _transports(row)]
+    rows = [(net_id, row) for net_id, row in _networks(connectivity).items() if "VPN" in _transports(row)]
     if len(rows) != 1:
         return None
-    row = rows[0]
+    net_id, row = rows[0]
+    if not _connected(row, "VPN"):
+        return None
     for source in (section, row):
         if re.findall(r"\bOwnerUid:\s*(\d+)\b", source) != [uid]:
             return None
@@ -102,7 +136,7 @@ def _owned(uid, management, connectivity):
     if (len(interfaces) != 1 or not re.fullmatch(r"tun[0-9]+", interfaces[0])
             or len(routes) != 1 or not routes[0].strip()):
         return None
-    return interfaces[0], routes[0]
+    return OwnedTun(int(net_id), int(uid), interfaces[0], routes[0])
 
 
 class UsbReader:
@@ -148,7 +182,7 @@ class UsbReader:
                 return False
         return _physical(self._read("dumpsys", "connectivity"), transport)
 
-    def owned(self):
+    def owned(self) -> OwnedTun | None:
         packages = self._read("pm", "list", "packages", "-U", "--user", "0", PACKAGE)
         uids = re.findall(r"(?m)^package:io\.syn443\.android uid:(1[0-9]{4})\r?$", packages)
         if len(uids) != 1:

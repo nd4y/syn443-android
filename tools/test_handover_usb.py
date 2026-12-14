@@ -4,7 +4,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from handover_usb import UsbReader
+from handover_usb import OwnedTun, UsbReader
 
 
 SERIAL = "FIXTUREUSB"
@@ -14,10 +14,13 @@ CONTROL = "content call --uri content://io.syn443.control --method "
 CONNECTIVITY = "dumpsys connectivity"
 MANAGEMENT = "dumpsys vpn_management"
 RADIO = "getprop gsm.network.type"
-WIFI = "NetworkAgentInfo{network{3} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}"
-CELL = "NetworkAgentInfo{network{4} nc{[ Transports: CELLULAR Capabilities: INTERNET&NOT_VPN ]}}"
+WIFI = ("NetworkAgentInfo{network{3} ni{WIFI CONNECTED} "
+        "nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}")
+CELL = ("NetworkAgentInfo{network{4} ni{MOBILE[LTE] CONNECTED extra: fixture} "
+        "nc{[ Transports: CELLULAR Capabilities: INTERNET&NOT_VPN ]}}")
 ROUTES = "0.0.0.0/0 -> 0.0.0.0 tun7 mtu 1280"
-VPN = ("NetworkAgentInfo{network{5} lp{{InterfaceName: tun7 Routes: [" + ROUTES + "]}} "
+VPN = ("NetworkAgentInfo{network{5} handle{42} ni{VPN CONNECTED extra: VPN:fixture} "
+       "lp{{InterfaceName: tun7 Routes: [" + ROUTES + "]}} "
        "nc{[ Transports: VPN|WIFI Capabilities: INTERNET&VALIDATED OwnerUid: 10042 "
        "Uids: <{0-2000, 2004-99999}> UnderlyingNetworks: [3]]}}")
 OWNER = ("VPNs:\n  0: io.syn443.android\n    Active package name: io.syn443.android\n"
@@ -102,7 +105,7 @@ class UsbTest(unittest.TestCase):
             self.assertTrue(usb.physical("WIFI"))
         for snapshot in (networks(4, WIFI, CELL), networks(5, VPN), networks(3, WIFI, WIFI),
                          networks(5, VPN.replace("[3]", "[3, 4]"), WIFI, CELL),
-                         networks(3, WIFI.replace("nc{", "ni{WIFI DISCONNECTED} nc{")),
+                         networks(3, WIFI.replace("CONNECTED", "DISCONNECTED")),
                          networks(3, WIFI.replace("&VALIDATED", "")),
                          networks(3, WIFI.replace("&NOT_VPN", "")),
                          networks(3, WIFI.replace("INTERNET", "TRUSTED")),
@@ -132,9 +135,9 @@ class UsbTest(unittest.TestCase):
 
     def test_owner_user_uid_and_shell_range(self):
         usb = UsbReader(SERIAL)
-        self.assertEqual(usb.owned(), ("tun7", ROUTES))
+        self.assertEqual(usb.owned(), OwnedTun(5, 10042, "tun7", ROUTES))
         self.answers[MANAGEMENT] = OWNER.replace("0-2000", "2000")
-        self.assertEqual(usb.owned(), ("tun7", ROUTES))
+        self.assertEqual(usb.owned(), OwnedTun(5, 10042, "tun7", ROUTES))
         for management in (OWNER + "\n" + OWNER, OWNER.replace("0:", "1:"),
                            OWNER.replace("10042", "10043"), OWNER.replace("0-2000", "0-1999"),
                            OWNER.replace("0-2000", "2001-2000"), OWNER.replace("2004-99999", "bad"),
@@ -154,6 +157,70 @@ class UsbTest(unittest.TestCase):
                          "package:io.syn443.android uid:10043"):
             self.answers[PM] = packages
             self.assertIsNone(usb.owned())
+
+    def test_connected_state_required_for_owner_default_and_underlay(self):
+        usb = UsbReader(SERIAL)
+        for state in ("DISCONNECTED", "DISCONNECTING", "CONNECTING", "SUSPENDED", "BLOCKED",
+                      "UNKNOWN", "CONNECTED/DISCONNECTING", "DISCONNECTED extra: CONNECTED", ""):
+            with self.subTest(state=state):
+                vpn = VPN.replace("CONNECTED", state)
+                self.answers[CONNECTIVITY] = networks(5, WIFI, vpn)
+                self.assertIsNone(usb.owned())
+                self.assertFalse(usb.physical("WIFI"))
+                self.answers[CONNECTIVITY] = networks(3, WIFI, vpn)
+                self.assertIsNone(usb.owned())
+                self.answers[CONNECTIVITY] = networks(5, WIFI.replace("CONNECTED", state), VPN)
+                self.assertFalse(usb.physical("WIFI"))
+                self.answers[CONNECTIVITY] = networks(4, CELL.replace("CONNECTED", state))
+                self.assertFalse(usb.physical("CELLULAR"))
+
+    def test_unambiguous_network_info_and_android_subtypes(self):
+        usb = UsbReader(SERIAL)
+        for info in ("", "ni{WIFI CONNECTED}", "ni{VPN CONNECTED} ni{VPN CONNECTED}",
+                     "ni{VPN} CONNECTED", "ni{VPN CONNECTEDNESS}", "ni{VPN CONNECTED"):
+            self.answers[CONNECTIVITY] = networks(5, WIFI, VPN.replace("ni{VPN CONNECTED extra: VPN:fixture}", info))
+            self.assertIsNone(usb.owned())
+            self.assertFalse(usb.physical("WIFI"))
+        late_info = VPN.replace("ni{VPN CONNECTED extra: VPN:fixture}", "") + " ni{VPN CONNECTED}"
+        self.answers[CONNECTIVITY] = networks(5, WIFI, late_info)
+        self.assertIsNone(usb.owned())
+        self.assertFalse(usb.physical("WIFI"))
+        for info in ("ni{VPN CONNECTED}", "ni{VPN[] CONNECTED/CONNECTED extra: }"):
+            self.answers[CONNECTIVITY] = networks(5, WIFI, VPN.replace("ni{VPN CONNECTED extra: VPN:fixture}", info))
+            self.assertEqual(usb.owned().identity, (5, 10042, "tun7"))
+            self.assertTrue(usb.physical("WIFI"))
+        for kind in ("MOBILE", "MOBILE[LTE+]", "CELLULAR"):
+            self.answers[CONNECTIVITY] = networks(4, CELL.replace("MOBILE[LTE]", kind))
+            self.assertTrue(usb.physical("CELLULAR"))
+        self.answers[CONNECTIVITY] = networks(4, CELL.replace("MOBILE[LTE]", "WIFI"))
+        self.assertFalse(usb.physical("CELLULAR"))
+
+    def test_reused_tun_name_does_not_hide_new_vpn_or_application(self):
+        usb = UsbReader(SERIAL)
+        first = usb.owned()
+        self.assertEqual(first.identity, (5, 10042, "tun7"))
+        self.assertEqual(first.tun, ("tun7", ROUTES))
+        self.answers[CONNECTIVITY] = networks(3, WIFI, VPN.replace("network{5}", "network{6}"))
+        replacement = usb.owned()
+        self.assertEqual(replacement.tun, first.tun)
+        self.assertEqual(replacement.identity, (6, 10042, "tun7"))
+        self.answers[PM] = "package:io.syn443.android uid:10043"
+        self.answers[MANAGEMENT] = OWNER.replace("10042", "10043")
+        self.answers[CONNECTIVITY] = networks(3, WIFI, VPN.replace("10042", "10043"))
+        reinstalled = usb.owned()
+        self.assertEqual(reinstalled.tun, first.tun)
+        self.assertEqual(reinstalled.identity, (5, 10043, "tun7"))
+
+    def test_net_id_must_be_canonical_positive_and_unique(self):
+        usb = UsbReader(SERIAL)
+        for net_id in ("", "0", "05", "-1", "3", "65536", "invalid"):
+            self.answers[CONNECTIVITY] = networks(3, WIFI, VPN.replace("network{5}", "network{" + net_id + "}"))
+            self.assertIsNone(usb.owned())
+            self.assertFalse(usb.physical("WIFI"))
+        for net_id in (1, 65535):
+            self.answers[CONNECTIVITY] = networks(net_id, WIFI, VPN.replace("network{5}", f"network{{{net_id}}}"))
+            self.assertEqual(usb.owned().net_id, net_id)
+            self.assertTrue(usb.physical("WIFI"))
 
     def test_probe_single_fixed_tls_request_and_preserved_failures(self):
         usb = UsbReader(SERIAL)

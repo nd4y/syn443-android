@@ -47,10 +47,14 @@ HTTP 204 without a proxy environment or redirects, the same VPN intent,
 a fresh stable network epoch, the expected signed configuration and current
 measurement revision, an authorized committed assignment, shell UID coverage
 and a matching route to the actual remote address on the owned TUN at both
-ends of the probe. This demonstrates VPN routing of that request. It cannot
+ends of the probe. Android must report a connected VPN with the same network
+ID, owning UID and interface across that request. Recreating the network
+requires a fresh probe on the original clock. The owner UID must match the
+baseline across the entire run. This demonstrates routing of that request. It cannot
 prove the remote exit country or the path of traffic from every other app.
 
-An incomplete run retains missing attempts. Each direction gets its own
+An incomplete run retains missing attempts and cannot pass, even if the
+last result was measured before an output interruption. Each direction gets its own
 nearest-rank p95 only after all its planned attempts succeeded. Exit 0
 requires both p95 values at or below 15 seconds. Exit 1 reports a failed
 or incomplete measurement. Exit 2 indicates a setup or argument error.

@@ -6,6 +6,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+from handover_usb import OwnedTun
 from measure_handover import main, observe
 
 
@@ -18,6 +19,8 @@ class Device:
         self.transport = "WIFI"
         self.epoch = 1
         self.authority = True
+        self.net_id = 101
+        self.uid = 10023
         self.generation = 2
         self.login = 4
         self.events = []
@@ -53,7 +56,7 @@ class Device:
         return data
 
     def owned(self):
-        return "tun1", str(IPv4Address(0)) + "/0 -> tun1 mtu 1400"
+        return OwnedTun(self.net_id, self.uid, "tun1", str(IPv4Address(0)) + "/0 -> tun1 mtu 1400")
 
     def probe(self):
         self.attempts += 1
@@ -140,6 +143,66 @@ class CampaignTest(unittest.TestCase):
             self.assertEqual(phone.attempts, 2)
             self.assertFalse(report["sloPassed"])
 
+    def test_reused_interface_requires_new_probe_on_same_network(self):
+        for field in ("net_id", "uid"):
+            with self.subTest(field=field):
+                phone = Device()
+
+                def recreate(device, result):
+                    if device.attempts == 2:
+                        setattr(device, field, getattr(device, field) + 1)
+
+                phone.on_request = recreate
+                report = phone.run()
+                if field == "uid":
+                    self.assertFalse(report["sloPassed"])
+                    self.assertEqual(phone.attempts, 2)
+                else:
+                    self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
+                    self.assertEqual(phone.attempts, 4)
+
+    def test_stop_or_stale_state_after_https_disqualifies_response(self):
+        for field in ("desiredOn", "configRevision", "measurementRevision"):
+            with self.subTest(field=field):
+                phone = Device()
+
+                def invalidate(state):
+                    if phone.attempts == 2:
+                        if field == "measurementRevision":
+                            state["routeHealth"][field] = "b" * 64
+                        else:
+                            state[field] = False if field == "desiredOn" else "b" * 64
+
+                phone.on_sample = invalidate
+                report = phone.run()
+                self.assertFalse(report["sloPassed"])
+                self.assertEqual(phone.attempts, 2)
+                self.assertIsNone(report["directions"]["CELLULAR"]["p95Ms"])
+
+    def test_interruption_never_passes_even_after_last_result(self):
+        for at in ("switch", "probe", "result"):
+            with self.subTest(at=at):
+                phone = Device()
+
+                def abort(*_):
+                    raise KeyboardInterrupt
+
+                if at == "switch":
+                    phone.on_switch = abort
+                elif at == "probe":
+                    phone.on_request = lambda d, _: abort() if d.attempts == 2 else None
+                else:
+                    def emit(event):
+                        Device.emit(phone, event)
+                        if event.get("result", {}).get("index") == 2:
+                            abort()
+                    phone.emit = emit
+                report = phone.run()
+                self.assertNotEqual(report["stage"], "complete")
+                self.assertFalse(report["sloPassed"])
+                if at == "result":
+                    self.assertEqual(len(report["rows"]), 2)
+
     def test_deadlines_and_ceil(self):
         for delay, outcome, met in ((15_000_000_000, "passed", True),
                                     (15_000_000_001, "passed", False),
@@ -162,7 +225,7 @@ class CampaignTest(unittest.TestCase):
         def late_validation():
             if phone.attempts == 2:
                 phone.sleep(16)
-            return "tun1", str(IPv4Address(0)) + "/0 -> tun1"
+            return Device.owned(phone)
 
         phone.owned = late_validation
         report = phone.run()

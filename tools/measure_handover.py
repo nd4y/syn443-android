@@ -55,8 +55,11 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                     and auth["generation"] == session)
             return auth
 
+        owner_uid = None
+
         def sample(start):
             """Keep the HTTPS completion time only if the subsequent checks confirm its path."""
+            nonlocal owner_uid
             before = reader.status()
             require(before.get("desiredOn") is True and type(before.get("generation")) is int
                     and before["generation"] == generation)
@@ -68,6 +71,11 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             owner = reader.owned()
             if not owner or not reader.physical(target) or elapsed(clock, start) >= RECOVERY_MS:
                 return None
+            # A new VPN network may be created during recovery, but the
+            # package identity must still match the initial successful probe.
+            if owner_uid is None:
+                owner_uid = owner.uid
+            require(owner.uid == owner_uid)
             outcome = reader.probe()
             response_ms = elapsed(clock, start)
             end_owner = reader.owned()
@@ -75,8 +83,10 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             auth = check_session()
             require(after.get("desiredOn") is True and type(after.get("generation")) is int
                     and after["generation"] == generation)
-            if (confirm_probe(before=before, after=after, auth=auth, tun_before=owner,
-                              tun_after=end_owner, **guard, **outcome)
+            if end_owner is None or end_owner.identity != owner.identity:
+                return None
+            if (confirm_probe(before=before, after=after, auth=auth, tun_before=owner.tun,
+                              tun_after=end_owner.tun, **guard, **outcome)
                     and reader.physical(target)):
                 return after["networkEpoch"], response_ms
             return None
@@ -123,7 +133,10 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                              elapsedMs=elapsed(clock, active)))
         elif stage == "underlay" and len(rows) < index:
             rows.append(dict(index=index, transport=target, outcome="underlay_unavailable", elapsedMs=None))
-    return dict(stage=stage, rows=rows, **summarize(rows, cycles=cycles, first_target=first_target))
+    summary = summarize(rows, cycles=cycles, first_target=first_target)
+    # An interrupted final emit may already have appended all the timings.
+    return dict(summary, stage=stage, rows=rows,
+                sloPassed=stage == "complete" and summary["sloPassed"])
 
 
 def main(argv=None):
