@@ -2,6 +2,7 @@ package io.syn443.android
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -185,7 +186,12 @@ class AdminEditorUiTest {
         val binding = mutableStateOf("invalid")
         val status = mutableStateOf(AdminPromotionDraftStatus.UNKNOWN)
         var writes = 0
+        lateinit var confirm: () -> Unit
         compose.setContent { MaterialTheme {
+            // Hold the production confirmation callback, never an accessibility
+            // action owned by a detached Android dialog.
+            val handler = rememberDraftConfirmation(Triple(editor.value, binding.value, status.value)) { writes++ }
+            SideEffect { confirm = handler }
             AdminEditorScreen(editor.value, AdminEditorActions(sealPromotionDraft = { writes++ }),
                 promotionDraftStatus = status.value, promotionSealBinding = binding.value)
         } }
@@ -204,10 +210,8 @@ class AdminEditorUiTest {
             }
             scroll("editor-promotion-draft-seal")
             compose.onNodeWithTag("editor-promotion-draft-seal").performClick()
-            lateinit var oldClick: () -> Boolean
-            compose.onNodeWithTag("editor-promotion-seal-confirm").performSemanticsAction(SemanticsActions.OnClick) {
-                oldClick = it
-            }
+            compose.onNodeWithTag("editor-promotion-seal-confirm").assertIsEnabled()
+            val oldClick = compose.runOnIdle { confirm }
             compose.runOnIdle { change() }
             compose.onNodeWithTag("editor-promotion-seal-dialog").assertDoesNotExist()
             // Restoring the old values must not reactivate the captured callback.
@@ -216,6 +220,7 @@ class AdminEditorUiTest {
                 binding.value = checked
                 status.value = AdminPromotionDraftStatus.UNKNOWN
             }
+            compose.onNodeWithTag("editor-promotion-seal-dialog").assertDoesNotExist()
             compose.runOnIdle { oldClick(); assertEquals(0, writes) }
         }
         staleAfter { binding.value = next }
@@ -223,6 +228,7 @@ class AdminEditorUiTest {
         staleAfter { editor.value = source(revision = 3) }
         staleAfter { editor.value = original.withBusy(true) }
         staleAfter { status.value = AdminPromotionDraftStatus.SAVED }
+        compose.runOnIdle { confirm(); confirm(); assertEquals(1, writes) }
     }
 
     @Test fun smallEditorSeparatesLocalSaveServerDraftAndPreviewAndShowsParentProvenance() {

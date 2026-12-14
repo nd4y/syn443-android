@@ -18,6 +18,16 @@ import io.syn443.identity.AdminPromotionTargetKind
 import kotlinx.coroutines.delay
 import java.util.Collections
 
+/** Guard the application callback itself. Compose semantics nodes, on the
+ * other hand, may only be invoked while their Android view is attached. */
+@Composable
+internal fun rememberDraftConfirmation(key:Any, onConfirm:()->Unit):()->Unit {
+    val current by rememberUpdatedState(onConfirm)
+    val live = remember(key) { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(live) { onDispose { live.set(false) } }
+    return remember(live) { { if (live.compareAndSet(true, false)) current() } }
+}
+
 /** Presentation only. No RPC, JSON parsing, storage, OAuth or VPN action. */
 @Composable
 internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions,elapsed:()->Long={SystemClock.elapsedRealtime()},
@@ -269,7 +279,14 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
         fun dismiss() {
             if (destinationPrompt === prompt) destinationPrompt = null
         }
-        DisposableEffect(prompt) { onDispose { dismiss() } }
+        val confirm = rememberDraftConfirmation(prompt) {
+            if (latestSealScope === sealScope && destinationPrompt === prompt &&
+                !destinationSubmitted && !dirty && editorMutationAllowed(latestModel)) {
+                destinationSubmitted = true
+                dismiss()
+                latestActions.sealPromotionDraft(promotionSealBinding)
+            }
+        }
         AlertDialog(
             onDismissRequest = { dismiss() },
             modifier = Modifier.testTag("editor-promotion-seal-dialog"),
@@ -281,14 +298,7 @@ internal fun AdminEditorScreen(model:AdminEditorModel,actions:AdminEditorActions
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        if (latestSealScope === sealScope && destinationPrompt === prompt &&
-                            !destinationSubmitted && !dirty && editorMutationAllowed(latestModel)) {
-                            destinationSubmitted = true
-                            dismiss()
-                            latestActions.sealPromotionDraft(promotionSealBinding)
-                        }
-                    },
+                    onClick = confirm,
                     modifier = Modifier.testTag("editor-promotion-seal-confirm")
                 ) { Text("Проверить и зафиксировать") }
             },
