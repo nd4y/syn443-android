@@ -118,7 +118,9 @@ internal class RuntimePolicies(private val context:Context,
     fun admitFetch(force:Boolean)=!login.ownsPolicy() && legacy.admitFetch(force)
     fun deliveryConnection(network:android.net.Network,binding:PolicyBinding)=legacy.deliveryConnection(network,binding)
     fun received(raw:String,time:Long,original:String?) {require(!login.ownsPolicy());legacy.received(raw,time,original)}
-    fun refreshAssigned(force:Boolean)=runCatching {login.refreshAssignment(force)}.getOrDefault(false)
+    fun refreshAssigned(force: Boolean, networkHandle: Long? = null, vpnGeneration: Long? = null) = runCatching {
+        login.refreshAssignment(force, networkHandle = networkHandle, vpnGeneration = vpnGeneration)
+    }.getOrDefault(false)
     fun status(includeRollbackPreflight:Boolean=false, includeHistory:Boolean=false, retryHistory:Boolean=false):JSONObject {
         if(!login.ownsPolicy())return legacy.status()
         val d=read();val j=d.journal

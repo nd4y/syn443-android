@@ -1513,6 +1513,77 @@ class LoginControllerTest {
         assertEquals("", f.controller.status().getString("reason"))
     }
 
+    @Test fun finalRefreshRetryOnNewNetworkKeepsRequestAndDeviceIdentity() {
+        val attempts = AtomicInteger()
+        chatRefreshFixture(beforeRefreshWrite = {
+            if (attempts.incrementAndGet() == 2) throw AuthException(AuthFailure.TRANSPORT)
+        }) { f, before, advance ->
+            val lost = f.loseChatRefresh(before)
+            val body = checkNotNull(lost.operation).body
+            // A failed connection at +151 s leaves no ordinary 30 s retry
+            // before expiry. Use the real journal and allow time for Keystore.
+            advance(151_000)
+            assertTrue(f.controller.refreshAssignment(false, networkHandle = 11L, vpnGeneration = 1L)); f.idle()
+            assertEquals("TRANSPORT", f.controller.status().getString("reason"))
+            assertEquals(lost, f.journal.snapshot())
+            assertEquals(listOf(body), f.server.refreshBodies)
+            assertFalse(f.controller.refreshAssignment(false, networkHandle = 11L, vpnGeneration = 1L))
+            assertFalse(f.controller.refreshAssignment(false, networkHandle = 12L, vpnGeneration = 2L))
+            assertEquals(2, attempts.get())
+
+            assertTrue(f.controller.refreshAssignment(false, networkHandle = 12L, vpnGeneration = 1L)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(3, attempts.get())
+            assertEquals(listOf(body, body), f.server.refreshBodies)
+            assertEquals(LoginPhase.POLICY_CACHED, after.phase)
+            assertNull(after.operation)
+            assertEquals(before.generation, after.generation)
+            assertEquals(before.deviceId, after.deviceId)
+            assertEquals(before.keyAlias, after.keyAlias)
+            assertEquals(before.thumbprint, after.thumbprint)
+            assertEquals(before.sessionGeneration + 1, after.sessionGeneration)
+            assertEquals(1, f.server.enrollBodies.size)
+            assertTrue(f.controller.hasRenewedConnectPermit())
+            assertFalse(f.server.paths.any { it.startsWith("/v1/chat/") })
+        }
+    }
+
+    @Test fun failedFinalRefreshRetryCannotRepeatAcrossNetworksOrExpiry() {
+        val attempts = AtomicInteger()
+        chatRefreshFixture(beforeRefreshWrite = {
+            if (attempts.incrementAndGet() in 2..4) throw AuthException(AuthFailure.TRANSPORT)
+        }) { f, before, advance ->
+            val lost = f.loseChatRefresh(before)
+            val paths = f.server.paths.toList()
+            // Early in the window a different network cannot bypass normal spacing.
+            advance(31_000)
+            assertTrue(f.controller.refreshAssignment(false, networkHandle = 11L, vpnGeneration = 1L)); f.idle()
+            assertEquals("TRANSPORT", f.controller.status().getString("reason"))
+            assertFalse(f.controller.refreshAssignment(false, networkHandle = 12L, vpnGeneration = 1L))
+            assertEquals(2, attempts.get())
+
+            advance(120_000)
+            assertTrue(f.controller.refreshAssignment(false, networkHandle = 11L, vpnGeneration = 1L)); f.idle()
+            assertEquals(3, attempts.get())
+            assertTrue(f.controller.refreshAssignment(false, networkHandle = 12L, vpnGeneration = 1L)); f.idle()
+            assertEquals(4, attempts.get())
+            assertEquals("TRANSPORT", f.controller.status().getString("reason"))
+            assertEquals(lost, f.journal.snapshot())
+            assertFalse(f.controller.refreshAssignment(false, networkHandle = 13L, vpnGeneration = 1L))
+            assertFalse(f.controller.refreshAssignment(false, networkHandle = 11L, vpnGeneration = 1L))
+
+            advance(31_000)
+            val status = f.controller.status()
+            assertEquals("REFRESH_REPLAY_EXPIRED", status.getString("reason"))
+            assertTrue(status.getJSONObject("assignedPolicy").getBoolean("runtimeAuthorized"))
+            assertFalse(f.controller.refreshAssignment(false, networkHandle = 14L, vpnGeneration = 1L))
+            assertFalse(f.controller.refreshAssignment(true))
+            assertEquals(4, attempts.get())
+            assertEquals(paths, f.server.paths)
+            assertEquals(lost, f.journal.snapshot())
+        }
+    }
+
     @Test fun chatLostRefreshExpiresWithoutReplayingOrChangingIdentity() = chatRefreshFixture { f, before, advance ->
         val lost = f.loseChatRefresh(before)
         val paths = f.server.paths.toList()

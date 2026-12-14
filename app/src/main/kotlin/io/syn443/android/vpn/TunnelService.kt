@@ -1783,7 +1783,7 @@ class TunnelService : VpnService() {
                 healthJob == null && (policyJob == null || !internetHealthy) &&
                 requiredHealthBackoff.ready(now) && Recovery.current(current, boundGeneration)
             val refreshed = LoginController.get(this).admission.beforePeriodicProbe(lastProbe.takeIf { upcoming }) {
-                policies.refreshAssigned(forcePolicyFetch)
+                policies.refreshAssigned(forcePolicyFetch, physical.networkHandle, current.generation)
             }
             if (refreshed) forcePolicyFetch = false
         }

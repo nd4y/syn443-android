@@ -457,6 +457,16 @@ process restart or late reply can extend the 180-second window. Existing
 recorded operations keep their original deadlines after an upgrade.
 An expired operation requires a new login. It never extends a policy lease.
 
+During an active VPN session the ordinary replay interval is 30 seconds.
+If the next scheduled retry would fall outside the original 180 seconds,
+the service can make one final attempt after a physical network change.
+This requires a transport failure before the previous replay could write
+and the same VPN generation. The network handle is an in-memory scheduling
+hint. The exchange selects and verifies its physical route independently.
+A refusal, a possible write, a different VPN generation or another failed
+final attempt cannot trigger this exception. The original request, owner,
+proof checks, operation expiry and policy deadlines still apply.
+
 The identity suite covers pre-write failures, an admission race, cancellation
 and nonce negotiation. The Android test compares a failure before submission
 with a lost reply after the server rotates credentials. After 181 seconds,
