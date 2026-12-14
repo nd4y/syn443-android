@@ -1456,9 +1456,11 @@ class LoginControllerTest {
 
     /** The session is due for refresh but neither policy clock is due. No
      * chat retries or VPN service run in the background in this fixture. */
-    private fun chatRefreshFixture(block: (Fixture, LoginIntent, (Long) -> Unit) -> Unit) {
+    private fun chatRefreshFixture(beforeRefreshWrite: (() -> Unit)? = null,
+                                   block: (Fixture, LoginIntent, (Long) -> Unit) -> Unit) {
         val offset = AtomicLong()
-        fixture(reportVpnOn = { false }, monotonicMillis = { SystemClock.elapsedRealtime() + offset.get() }) { f ->
+        fixture(reportVpnOn = { false }, monotonicMillis = { SystemClock.elapsedRealtime() + offset.get() },
+            beforeRefreshWrite = beforeRefreshWrite) { f ->
             f.server.policyReady = true
             f.server.shortAccess = true
             f.server.policyLifetimeMs = 600_000
@@ -1540,7 +1542,55 @@ class LoginControllerTest {
         assertNotEquals("TRANSPORT", f.controller.status().getString("reason"))
     }
 
-    @Test fun cancelledChatCannotScheduleALateRefreshFailure() = chatRefreshFixture { f, before, advance ->
+    @Test fun cancelledChatBeforeReplayWritePreservesEarlierLostRefresh() {
+        val attempts = AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        chatRefreshFixture(beforeRefreshWrite = {
+            if (attempts.incrementAndGet() == 2) {
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+        }) { f, before, advance ->
+            val lost = f.loseChatRefresh(before)
+            val body = checkNotNull(lost.operation).body
+            val id = "b".repeat(32)
+            advance(15_000)
+            try {
+                assertTrue(f.controller.chatStart(id, before.generation, "self", "{}"))
+                assertTrue(entered.await(10, TimeUnit.SECONDS))
+                f.controller.chatCancel(id)
+            } finally {
+                release.countDown()
+            }
+            f.idle()
+            assertEquals("gone", f.controller.chatResult(id, before.generation).getString("state"))
+            assertEquals(lost, f.journal.snapshot())
+            assertEquals(listOf(body), f.server.refreshBodies)
+            val status = f.controller.status()
+            assertTrue(pollUsablePolicy(status.getString("phase"), status.getString("reason"), status.getJSONObject("assignedPolicy")))
+            // The original attempt is now 31s old, the cancelled attempt only 16s.
+            advance(16_000)
+            assertTrue(f.controller.refreshAssignment(false, before.generation)); f.idle()
+            val after = f.journal.snapshot()
+            assertEquals(LoginPhase.POLICY_CACHED, after.phase)
+            assertEquals(before.sessionGeneration + 1, after.sessionGeneration)
+            assertEquals(before.deviceId, after.deviceId)
+            assertEquals(before.keyAlias, after.keyAlias)
+            assertEquals(listOf(body, body), f.server.refreshBodies)
+            assertFalse(f.server.paths.any { it.startsWith("/v1/chat/") })
+        }
+    }
+
+    @Test fun cancelledChatCannotScheduleALateRefreshFailure() = cancelChatAfterWrite(replay = false)
+
+    @Test fun cancelledChatAfterReplayWriteCannotReuseEarlierTransportAdmission() = cancelChatAfterWrite(replay = true)
+
+    private fun cancelChatAfterWrite(replay: Boolean) = chatRefreshFixture { f, before, advance ->
+        if (replay) {
+            f.loseChatRefresh(before)
+            f.server.dropRefresh = true
+        }
         val id = "d".repeat(32)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -1560,7 +1610,8 @@ class LoginControllerTest {
         advance(31_000)
         assertFalse(f.controller.refreshAssignment(false, before.generation))
         assertNotEquals("TRANSPORT", f.controller.status().getString("reason"))
-        assertEquals(1, f.server.refreshBodies.size)
+        val body = checkNotNull(f.journal.snapshot().operation).body
+        assertEquals(List(if (replay) 2 else 1) { body }, f.server.refreshBodies)
     }
 
     private fun refreshFirstWriteBoundary(beforeWrite: Boolean) {

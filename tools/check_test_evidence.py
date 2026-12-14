@@ -856,6 +856,8 @@ SHARED_REFRESH_REQUIRED = {
         ("io.syn443.android.LoginControllerTest", "chatLostRefreshExpiresWithoutReplayingOrChangingIdentity"),
         ("io.syn443.android.LoginControllerTest", "throttledChatRetryClearsEarlierTransportAdmission"),
         ("io.syn443.android.LoginControllerTest", "cancelledChatCannotScheduleALateRefreshFailure"),
+        ("io.syn443.android.LoginControllerTest", "cancelledChatBeforeReplayWritePreservesEarlierLostRefresh"),
+        ("io.syn443.android.LoginControllerTest", "cancelledChatAfterReplayWriteCannotReuseEarlierTransportAdmission"),
     ],
 }
 if mode in SHARED_REFRESH_REQUIRED:
