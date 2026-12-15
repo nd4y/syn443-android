@@ -901,6 +901,7 @@ if mode in WIFI_WINNER_REQUIRED:
 HANDOVER_CONFIRMATION_REQUIRED = {
     "emulator": [
         ("io.syn443.android.HealthChecksTest", "handoverTimeoutEligibilityIsBoundToTransportValidationAndStage"),
+        ("io.syn443.android.HealthChecksTest", "isolatedWifiConnectAndResponseTimeoutUseOnlyInitialPathAllowance"),
         ("io.syn443.android.HealthChecksTest", "validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck"),
         ("io.syn443.android.HealthChecksTest", "cellularHandoverRequiresProofFromEveryFailureRegardlessOfOrder"),
     ],
