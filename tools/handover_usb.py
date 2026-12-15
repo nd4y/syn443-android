@@ -1,5 +1,6 @@
 """Read-only AC12 USB observations. Keep raw device data inside the collector."""
 
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import re
@@ -221,6 +222,17 @@ class UsbReader:
 
     def auth(self):
         return self._control("auth-status")
+
+    def status_and_auth(self):
+        # Request-local futures keep the two responses separate. Join both even
+        # on failure so no command can overlap another poll or the HTTPS probe.
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                status = pool.submit(self.status)
+                auth = pool.submit(self.auth)
+                return status.result(), auth.result()
+        except RuntimeError:
+            raise ValueError("adb") from None
 
     def physical(self, transport):
         if transport not in ("WIFI", "CELLULAR"):

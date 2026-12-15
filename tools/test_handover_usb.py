@@ -1,6 +1,7 @@
 """AC12 collector boundaries on fabricated Android snapshots, with no device I/O."""
 
 import subprocess
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -113,6 +114,38 @@ class UsbTest(unittest.TestCase):
             self.answers[CONTROL + "auth-status"] = error
             with self.assertRaisesRegex(ValueError, "^adb$"):
                 usb.auth()
+
+    def test_status_and_auth_overlap_and_keep_their_own_results(self):
+        usb = UsbReader(SERIAL)
+        self.adb.reset_mock()
+        rendezvous = Barrier(2, timeout=5)
+        methods = [CONTROL + "status", CONTROL + "auth-status"]
+
+        def simultaneous(argv, **options):
+            self.assertIn(" ".join(argv[4:]), methods)
+            rendezvous.wait()
+            return self.run_adb(argv, **options)
+
+        self.adb.side_effect = simultaneous
+        for generation in (3, 7):
+            self.answers[methods[0]] = 'Result: Bundle[{ok=true, json={"generation":%d}}]' % generation
+            self.answers[methods[1]] = 'Result: Bundle[{json={"generation":%d}, ok=true}]' % (generation + 1)
+            self.assertEqual(usb.status_and_auth(), ({"generation": generation}, {"generation": generation + 1}))
+        self.assertCountEqual([" ".join(item.args[0][4:]) for item in self.adb.call_args_list], methods * 2)
+
+    def test_status_and_auth_reject_either_command_failure_without_fallback(self):
+        usb = UsbReader(SERIAL)
+        methods = [CONTROL + "status", CONTROL + "auth-status"]
+        for method in methods:
+            original = self.answers[method]
+            for failure, reason in ((subprocess.TimeoutExpired("private-text", 8), "adb"),
+                                    ((1, b"", b"private-text"), "adb"), ("private-text", "provider")):
+                self.adb.reset_mock()
+                self.answers[method] = failure
+                with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                    usb.status_and_auth()
+                self.assertCountEqual([" ".join(item.args[0][4:]) for item in self.adb.call_args_list], methods)
+            self.answers[method] = original
 
     def test_active_physical_network(self):
         usb = UsbReader(SERIAL)
