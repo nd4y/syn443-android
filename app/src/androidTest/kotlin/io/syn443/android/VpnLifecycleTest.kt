@@ -926,6 +926,41 @@ class VpnLifecycleTest {
         }
     }
 
+    // Online can precede the initial native interface reset. Establish the same
+    // stable baseline as the traffic fixture, without diagnostics or DNS warm-up.
+    private fun awaitHandoverBaseline(owner: Int, generation: Long) {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val tunnel = checkNotNull(connectivity.activeNetwork)
+        val endpoint = InetAddresses.parseNumericAddress("192.0.2.2")
+        var firstEpoch = -1L
+        var firstSample = -1L
+        await {
+            val current = status()
+            assertEquals(owner, pid())
+            assertEquals(generation, current.getLong("generation"))
+            assertTrue(current.getBoolean("desiredOn"))
+            val epoch = current.getLong("networkEpoch")
+            val health = current.getJSONObject("internetChecks")
+            val caps = connectivity.getNetworkCapabilities(tunnel)
+            val link = connectivity.getLinkProperties(tunnel)
+            if (current.optString("phase") != "Online" || current.opt("engineActive") != true ||
+                health.opt("current") != true || connectivity.activeNetwork != tunnel ||
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true ||
+                link?.dnsServers?.contains(endpoint) != true || !wifiPresent(requireValidated = true)) {
+                firstEpoch = -1L
+                firstSample = -1L
+                return@await false
+            }
+            val sampled = health.getJSONObject("lastBatch").getLong("sampledElapsedMs")
+            if (firstSample < 0 || firstEpoch != epoch) {
+                firstEpoch = epoch
+                firstSample = sampled
+                return@await false
+            }
+            sampled > firstSample
+        }
+    }
+
     @Test fun nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         call("operator-read-access", "revoke")
@@ -953,10 +988,12 @@ class VpnLifecycleTest {
             awaitOwnedDefaultRoutes()
             val owner = checkNotNull(pid())
             val generation = status().getLong("generation")
+            awaitHandoverBaseline(owner, generation)
             // Query the VPN DNS endpoint directly. Use the same name on both paths.
             val started = android.os.SystemClock.elapsedRealtime()
-            assertTrue(TunnelTrafficProvider.hasHandoverAnswer(token, false))
-            assertTrue(receipts.get() > 0)
+            val baselineAnswer = TunnelTrafficProvider.hasHandoverAnswer(token, false)
+            assertTrue("The first query must reach the resolver", receipts.get() > 0)
+            assertTrue("The first DNS reply must reach the tunnel", baselineAnswer)
             assertTrue(TunnelTrafficProvider.hasHandoverAnswer(token, false))
             call("test-native-start", "ready-missing")
             val waiting = reconnectWithReadyNetworkLookupFault()
