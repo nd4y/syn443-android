@@ -89,7 +89,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_handover_confirmation_required_rejects_substitution(self):
         self.assert_named_outcome_gate('HANDOVER_CONFIRMATION_REQUIRED', [
-            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing handover confirmation outcomes')
 
     def test_shared_refresh_required_rejects_substitution(self):
