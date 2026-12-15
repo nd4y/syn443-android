@@ -1,5 +1,18 @@
 # Implementation and acceptance snapshot
 
+## Network transitions in version 180
+
+The VPN service retires pending physical DNS requests when their network,
+epoch or session changes. Both resolver slots stay occupied until platform
+cleanup returns. A late reply cannot be used by a replacement session.
+After the first successful Wi-Fi check the service can align its existing
+timer with the next ordinary probe. The confirmation window, retry budget
+and health backoff remain unchanged.
+
+The evidence gate requires cancellation and scheduling tests. A physical
+handover run still needs independent HTTPS observations and separate
+latency distributions for Wi-Fi and mobile data.
+
 ## Local trials and recovery
 
 The [trial session](local-trial-recovery.md) verifies a scoped permit,

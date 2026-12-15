@@ -35,6 +35,29 @@ class HandoverRecoveryProbe {
     private fun withinWindow(elapsedMs: Long): Boolean =
         firstSuccessMs?.let { elapsedMs - it in 0L..FOLLOW_UP_MS } ?: true
 
+    /**
+     * Align the existing tick with the next ordinary probe after a validated Wi-Fi success.
+     * Uptime drives the handler. Elapsed time, including suspend, bounds the allowance.
+     * Never expedite a tick that already checked a due probe, even if admission declined it.
+     */
+    fun nextTickDelay(
+        scope: Scope?, previousStart: Long, checkedAt: Long, nowMs: Long, elapsedMs: Long, normalDelay: Long,
+    ): Long {
+        val first = firstSuccessMs ?: return normalDelay
+        if (scope == null || scope != armed || scope.transport != PhysicalTransport.WIFI ||
+            previousStart < 0 || checkedAt < previousStart || nowMs < checkedAt ||
+            first < 0 || elapsedMs < first || normalDelay <= 1L) return normalDelay
+        if (checkedAt - previousStart >= PERIODIC_MS) return normalDelay
+        val last = lastDispatchedAt[scope.transport]
+        if (last != null && (last < 0 || nowMs - last < MIN_INTERVAL_MS)) return normalDelay
+
+        // Work on this tick may have crossed the deadline without checking a due probe.
+        val delay = (PERIODIC_MS - (nowMs - previousStart)).coerceAtLeast(1L)
+        if (delay >= normalDelay || elapsedMs - first > FOLLOW_UP_MS - delay ||
+            nowMs > Long.MAX_VALUE - delay || elapsedMs > Long.MAX_VALUE - delay) return normalDelay
+        return delay
+    }
+
     /** A capability update on the same physical path may carry one unused allowance forward. */
     fun advanceEpoch(scope: Scope) {
         discardAfterSuccess()
@@ -75,8 +98,9 @@ class HandoverRecoveryProbe {
         pending = null
     }
 
-    private companion object {
-        const val FOLLOW_UP_MS = 15_000L
-        const val MIN_INTERVAL_MS = 30_000L
+    companion object {
+        const val PERIODIC_MS = 10_000L
+        private const val FOLLOW_UP_MS = 15_000L
+        private const val MIN_INTERVAL_MS = 30_000L
     }
 }
