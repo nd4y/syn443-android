@@ -1430,14 +1430,22 @@ class TunnelService : VpnService() {
                         override fun onError(error: android.net.DnsResolver.DnsException) { answer.completeExceptionally(error) }
                     })
             }
-            check(current() && Recovery.current(store.checkpoint(), selectedGeneration))
+            check(Recovery.current(store.checkpoint(), selectedGeneration) && current())
             check(response.size <= 65535)
             return response
         }
         override fun protect(fd: ParcelFileDescriptor, session: String): Boolean = fd.use {
-            if (session != token || !store.checkpoint().let { it.desiredOn && it.generation == boundGeneration }) return false
+            val generation = boundGeneration
+            val selectedEpoch = epoch
             val n = network ?: return false
-            return try { if (!protect(it.fd)) false else { n.bindSocket(it.fileDescriptor); true } } catch (_: Exception) { false }
+            fun current() = !destroyed && !retiring && session == token && generation == boundGeneration &&
+                selectedEpoch == epoch && n == network
+            if (!current() || !store.checkpoint().let { it.desiredOn && it.generation == generation }) return false
+            return try {
+                if (!current() || !protect(it.fd)) return false
+                n.bindSocket(it.fileDescriptor)
+                current()
+            } catch (_: Exception) { false }
         }
         override fun networkApplied(session: String, generation: Long, reportedEpoch: Long, appliedAt: Long) {
             if (Binder.getCallingUid() != Process.myUid()) return

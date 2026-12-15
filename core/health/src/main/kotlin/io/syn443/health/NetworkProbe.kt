@@ -54,10 +54,9 @@ class NetworkProbe(private val synthetic: Boolean = false,
                     // A transport-only closure before request bytes. Never retry factory,
                     // certificate, pin, request or response errors. Preserve the same
                     // deadline, DNS snapshot, worker and total four-connection budget.
-                    if (!retryClosedHandshake || scope.handshakeRetried || index >= 3 ||
-                        !provesTransientTlsTransport(error)) throw error
+                    if (!retryClosedHandshake || scope.handshakeRetried || index >= 3) throw error
                     scope.release(socket)
-                    scope.beforeHandshakeRetry()
+                    if (!scope.beforeHandshakeRetry(error)) throw error
                     index++
                     continue
                 }

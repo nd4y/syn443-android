@@ -28,19 +28,47 @@ class OwnedTun(NamedTuple):
         return self.interface, self.routes
 
 
-def _run(transport, *args, probe=False):
+def _run(transport, *args, probe=False, framed=False):
     try:
         result = subprocess.run(["adb", "-t", transport, "shell", *args],
                                 stdin=subprocess.DEVNULL, capture_output=True,
                                 timeout=15 if probe else 8, check=False)
-        reply = result.stdout.decode("utf-8").strip()
+        reply = result.stdout.decode("utf-8")
     except (OSError, ValueError, subprocess.SubprocessError):
         raise ValueError("adb") from None
     if probe and result.returncode == 125:
         raise ValueError("probe_uid")
     if result.returncode or len(result.stdout) > 2_097_152 or (result.stderr and not probe):
         raise ValueError("adb")
-    return reply
+    return reply if framed else reply.strip()
+
+
+# Each command must succeed before the next marker is printed. The final
+# marker also guards against a truncated stream from the device shell.
+_OWNER_COMMAND = (
+    r"printf '__SYN443_PM__\n' && "
+    f"pm list packages -U --user 0 {PACKAGE} && "
+    r"printf '\n__SYN443_VPN__\n' && dumpsys vpn_management && "
+    r"printf '\n__SYN443_NET__\n' && dumpsys connectivity && "
+    r"printf '\n__SYN443_END__'"
+)
+
+
+def _owner_sections(reply):
+    text = reply.replace("\r\n", "\n")
+    if "\r" in text or "\0" in text or text.count("__SYN443_") != 4:
+        raise ValueError("adb")
+    parts = re.split(r"(?m)^__SYN443_([A-Z]+)__$", text)
+    if parts[1::2] != ["PM", "VPN", "NET", "END"] or parts[0] or parts[-1]:
+        raise ValueError("adb")
+    # Some dumpsys failures appear on stdout even when the tool exits zero.
+    if re.search(r"(?im)^[ \t]*(?:\*{3} SERVICE [^\n]* DUMP (?:TIMEOUT|FAILED)|Can't find service:|"
+                 r"Permission Denial:|Exception occurred while dumping|Error dumping service)", text):
+        raise ValueError("adb")
+    sections = [section.strip() for section in parts[2:-1:2]]
+    if not all(sections):
+        raise ValueError("adb")
+    return sections
 
 
 def _agents(connectivity):
@@ -206,11 +234,16 @@ class UsbReader:
         return _physical(self._read("dumpsys", "connectivity"), transport)
 
     def owned(self) -> OwnedTun | None:
-        packages = self._read("pm", "list", "packages", "-U", "--user", "0", PACKAGE)
-        uids = re.findall(r"(?m)^package:io\.syn443\.android uid:(1[0-9]{4})\r?$", packages)
-        if len(uids) != 1:
+        # Always collect fresh evidence, independently before and after each probe.
+        reply = _run(self._transport, _OWNER_COMMAND, framed=True)
+        packages, management, connectivity = _owner_sections(reply)
+        rows = packages.splitlines()
+        if any(not re.fullmatch(r"package:[A-Za-z0-9_.]+ uid:[0-9]+", row) for row in rows):
             return None
-        return _owned(uids[0], self._read("dumpsys", "vpn_management"), self._read("dumpsys", "connectivity"))
+        uids = [row.partition(" uid:")[2] for row in rows if row.startswith(f"package:{PACKAGE} ")]
+        if len(uids) != 1 or not re.fullmatch(r"1[0-9]{4}", uids[0]):
+            return None
+        return _owned(uids[0], management, connectivity)
 
     def probe(self):
         # Check the caller in the same device shell before sending any traffic.

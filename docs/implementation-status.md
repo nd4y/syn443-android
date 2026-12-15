@@ -1,5 +1,18 @@
 # Implementation and acceptance snapshot
 
+## Network transitions in version 181
+
+A burst of local DNS lookups can queue two requests for up to 120 ms
+within the original deadline. The service rechecks ownership after reading
+persistent state and after binding a socket. An adaptive group closes any
+late TCP or UDP connection opened on a retired network. A verified handshake
+EOF can delay the existing pre-request retry by 250 ms within its deadline.
+The client never replays HTTP to recover from this failure.
+
+The USB observer collects each ownership snapshot in one framed shell call.
+It still checks both sides of the external HTTPS request independently.
+Physical recovery percentiles require fresh measurements on each network.
+
 ## Network transitions in version 180
 
 The VPN service retires pending physical DNS requests when their network,
