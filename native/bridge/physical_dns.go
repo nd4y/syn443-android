@@ -8,6 +8,7 @@ import (
 	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"sync/atomic"
 )
 
 // Android resolves on the currently selected physical Network, never the VPN
@@ -25,12 +26,14 @@ func registerPhysicalDNS(registry *dns.TransportRegistry, resolver Protector) {
 type physicalDNS struct {
 	dns.TransportAdapter
 	resolver Protector
+	epoch    atomic.Uint64
 }
 
 func (d *physicalDNS) Start(adapter.StartStage) error { return nil }
 func (d *physicalDNS) Close() error                   { return nil }
-func (d *physicalDNS) Reset()                         {}
+func (d *physicalDNS) Reset()                         { d.epoch.Add(1) }
 func (d *physicalDNS) Exchange(ctx context.Context, query *mdns.Msg) (*mdns.Msg, error) {
+	epoch := d.epoch.Load()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -61,5 +64,32 @@ func (d *physicalDNS) Exchange(ctx context.Context, query *mdns.Msg) (*mdns.Msg,
 	if !response.Response || response.Id != query.Id || len(response.Question) != 1 || response.Question[0] != query.Question[0] {
 		return nil, errors.New("DNS answer does not match query")
 	}
+	// Android already caches these answers for the selected physical
+	// Network. A second cache attached to the persistent VPN would make
+	// split-horizon answers survive a change of that Network. Preserve EDNS
+	// flags, SOA minimums and DNSSEC original TTLs. Do not rewrite a signed
+	// message. The router itself drops its cache on each network reset.
+	if !signedDNSMessage(response) {
+		for _, section := range [][]mdns.RR{response.Answer, response.Ns, response.Extra} {
+			for _, rr := range section {
+				if rr.Header().Rrtype != mdns.TypeOPT {
+					rr.Header().Ttl = 0
+				}
+			}
+		}
+	}
+	if d.epoch.Load() != epoch {
+		return nil, errors.New("physical network changed during DNS query")
+	}
 	return response, nil
+}
+
+func signedDNSMessage(response *mdns.Msg) bool {
+	for _, rr := range response.Extra {
+		switch rr.Header().Rrtype {
+		case mdns.TypeTSIG, mdns.TypeSIG:
+			return true
+		}
+	}
+	return false
 }

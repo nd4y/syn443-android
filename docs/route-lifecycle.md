@@ -396,6 +396,25 @@ two samples measures this proxy restoration fixture only. Physical handovers,
 cold route search, external service outages and battery tests need their own
 declared campaigns.
 
+## DNS during network changes
+
+The Android resolver owns the cache for its physical network. Ordinary
+answers from that resolver leave the local transport with a zero record TTL.
+The VPN can stay up across a handover without extending the life of a private
+answer learned on the previous network. The transport preserves EDNS flags
+and SOA minimums and rejects a reply completed across a transport reset.
+
+Before acknowledging a changed path the engine resets the DNS router and
+transports, then resets connections and outbounds. Configured remote
+resolvers can still cache within a network. The change neither adds a public
+resolver nor changes the signed DNS rules. An application can keep its own
+cache. The VPN cannot invalidate such an entry.
+
+The native tests repeat an identical question across three changes for A,
+AAAA, negative and remote answers, including a cache hit on the remote path.
+The emulator checks a different address for the same name within the
+original 120-second TTL on the same running VPN.
+
 ## DNS and IPv6 during native owner loss
 
 The AC21 emulator fixture requires an established VPN, validated Wi-Fi and
