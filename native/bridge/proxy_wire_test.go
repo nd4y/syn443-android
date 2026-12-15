@@ -47,6 +47,14 @@ func wireConfiguredBox(t *testing.T, listeners, nodes []map[string]any) *box.Box
 }
 func wireNetworkBox(t *testing.T, listeners, nodes []map[string]any, network map[string]any) (*box.Box, context.Context) {
 	t.Helper()
+	return wireNetworkBoxWithResolver(t, listeners, nodes, network, dnsProtector{exchange: func([]byte) ([]byte, error) {
+		t.Error("IP-only wire fixture attempted DNS")
+		return nil, errors.New("unexpected fixture DNS")
+	}})
+}
+
+func wireNetworkBoxWithResolver(t *testing.T, listeners, nodes []map[string]any, network map[string]any, resolver Protector) (*box.Box, context.Context) {
+	t.Helper()
 	registry := outbound.NewRegistry()
 	direct.RegisterOutbound(registry)
 	proxyhttp.RegisterOutbound(registry)
@@ -59,10 +67,7 @@ func wireNetworkBox(t *testing.T, listeners, nodes []map[string]any, network map
 	ir := inbound.NewRegistry()
 	vless.RegisterInbound(ir)
 	dr := dns.NewTransportRegistry()
-	registerPhysicalDNS(dr, dnsProtector{exchange: func([]byte) ([]byte, error) {
-		t.Error("IP-only wire fixture attempted DNS")
-		return nil, errors.New("unexpected fixture DNS")
-	}})
+	registerPhysicalDNS(dr, resolver)
 	registerRemoteDNS(dr)
 	ctx := box.Context(context.Background(), ir, registry,
 		endpoint.NewRegistry(), dr, boxservice.NewRegistry())

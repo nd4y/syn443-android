@@ -45,11 +45,12 @@ type Protector interface {
 }
 
 type Runtime struct {
-	box      *box.Box
-	cancel   context.CancelFunc
-	platform *platform
-	routes   *routeRunner
-	adaptive *privateAdaptiveOwner
+	box       *box.Box
+	dnsRouter adapter.DNSRouter
+	cancel    context.CancelFunc
+	platform  *platform
+	routes    *routeRunner
+	adaptive  *privateAdaptiveOwner
 }
 
 func NewRuntime(config, routeSelection string, fd int32, protector Protector, name string, index int32, leaseDeadline int64) (*Runtime, error) {
@@ -166,7 +167,13 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 		return nil, errors.New("engine construction failed")
 	}
 	routes.lookup = func(tag string) (adapter.Outbound, bool) { return instance.Outbound().Outbound(tag) }
-	r := &Runtime{box: instance, cancel: cancel, platform: p, routes: routes}
+	router := service.FromContext[adapter.DNSRouter](ctx)
+	if router == nil {
+		cleanup()
+		_ = instance.Close()
+		return nil, errors.New("missing engine DNS router")
+	}
+	r := &Runtime{box: instance, dnsRouter: router, cancel: cancel, platform: p, routes: routes}
 	if adaptiveInput != nil {
 		wire := adaptiveInput.wire
 		catalogue, err := newPrivatePathCatalogue(ctx, instance.Router(), wire.catalogue)
@@ -269,6 +276,13 @@ func (e *Runtime) UpdateNetwork(name string, index int32) {
 	e.platform.mu.Unlock()
 	e.platform.mon.update(iface)
 	_ = e.box.Network().UpdateInterfaces()
+	e.resetNetwork()
+}
+
+func (e *Runtime) resetNetwork() {
+	// The outbound reset can immediately launch health checks. Retire
+	// old DNS answers and transports before any of those checks run.
+	e.dnsRouter.ResetNetwork()
 	e.box.Network().ResetNetwork()
 }
 

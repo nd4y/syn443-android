@@ -38,6 +38,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Hermetic real TUN -> Go TCP/IP stack -> HTTP CONNECT proxy -> synthetic HTTP response. */
@@ -928,22 +929,58 @@ class VpnLifecycleTest {
     @Test fun nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         call("operator-read-access", "revoke")
-        connect()
-        val owner = checkNotNull(pid())
-        val generation = status().getLong("generation")
-        call("test-native-start", "ready-missing")
+        val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        val changed = AtomicBoolean()
+        val receipts = AtomicInteger()
+        val worker = workers.submit {
+            try {
+                while (!resolver.isClosed) {
+                    val packet = DatagramPacket(ByteArray(1500), 1500)
+                    resolver.receive(packet)
+                    if (TunnelTrafficProvider.prepareHandoverReply(packet, token, changed.get())) {
+                        receipts.incrementAndGet()
+                        resolver.send(packet)
+                    }
+                }
+            } catch (error: SocketException) {
+                if (!resolver.isClosed) throw error
+            }
+        }
         try {
+            importProxyPolicy(blockIpv6 = false, dnsPort = resolver.localPort)
+            connect()
+            awaitOwnedDefaultRoutes()
+            val owner = checkNotNull(pid())
+            val generation = status().getLong("generation")
+            // Query the VPN DNS endpoint directly. Use the same name on both paths.
+            val started = android.os.SystemClock.elapsedRealtime()
+            assertTrue(TunnelTrafficProvider.hasHandoverAnswer(token, false))
+            assertTrue(receipts.get() > 0)
+            assertTrue(TunnelTrafficProvider.hasHandoverAnswer(token, false))
+            call("test-native-start", "ready-missing")
             val waiting = reconnectWithReadyNetworkLookupFault()
+            changed.set(true)
             val requests = tunnels.get()
             releaseReadyNetworkOnTimer(generation, waiting.getLong("networkEpoch"))
             call("test-native-start", "release")
             await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
             assertEquals(owner, pid())
             assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
+            awaitOwnedDefaultRoutes()
+            val before = receipts.get()
+            assertTrue(TunnelTrafficProvider.hasHandoverAnswer(token, true))
+            assertTrue("New path must reach the resolver", receipts.get() > before)
+            assertTrue("Original DNS TTL must not expire during the handover",
+                android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
+            assertEquals(owner, pid())
+            assertEquals(generation, status().getLong("generation"))
             val denied = shell("content call --uri content://io.syn443.operator.read --method network-apply-status")
             assertTrue(denied.toString(Charsets.UTF_8).contains("local_consent_required"))
         } finally {
-            call("test-native-start", "release")
+            resolver.close()
+            try { worker.get(2, TimeUnit.SECONDS) }
+            finally { call("test-native-start", "release") }
         }
     }
 

@@ -125,23 +125,39 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return Arrays.copyOf(wire.array(), wire.position());
     }
 
-    private static byte[] address(int type) {
+    public static final int HANDOVER_TTL_SECONDS = 120;
+
+    private static byte[] address(int type, boolean changed) {
+        if (changed && type == 1) return InetAddresses.parseNumericAddress("192.0.2.20").getAddress();
         return InetAddresses.parseNumericAddress(type == 1 ? "192.0.2.19" : "2001:db8::19").getAddress();
     }
 
     /** Answer only the two fixture questions for this phase. Unknown requests stay unanswered. */
     public static int prepareReply(DatagramPacket packet, String token) {
+        return prepareReply(packet, token, 0, false);
+    }
+
+    // In-process instrumentation helpers only. The shell provider keeps its zero-TTL fixture.
+    public static boolean prepareHandoverReply(DatagramPacket packet, String token, boolean changed) {
+        return prepareReply(packet, token, HANDOVER_TTL_SECONDS, changed) == 1;
+    }
+
+    public static boolean hasHandoverAnswer(String token, boolean changed) throws IOException {
+        return "ok".equals(dns(token, 1, changed));
+    }
+
+    private static int prepareReply(DatagramPacket packet, String token, int ttl, boolean changed) {
         byte[] request = packet.getData();
         for (int type : new int[]{1, 28}) {
             byte[] query = question(token, type);
             if (packet.getLength() < query.length || request[4] != 0 || request[5] != 1
                     || !Arrays.equals(Arrays.copyOfRange(query, 12, query.length), Arrays.copyOfRange(request, 12, query.length))) continue;
-            byte[] ip = address(type);
+            byte[] ip = address(type, changed);
             ByteBuffer answer = ByteBuffer.allocate(query.length + 12 + ip.length);
             answer.put(query).putShort(0, ByteBuffer.wrap(request).getShort());
             answer.putShort(2, (short) 0x8180).putShort(6, (short) 1);
             answer.putShort((short) 0xc00c).putShort((short) type).putShort((short) 1)
-                    .putInt(0).putShort((short) ip.length).put(ip);
+                    .putInt(ttl).putShort((short) ip.length).put(ip);
             packet.setData(answer.array());
             return type;
         }
@@ -149,6 +165,10 @@ public final class TunnelTrafficProvider extends ContentProvider {
     }
 
     private static String dns(String token, int type) throws IOException {
+        return dns(token, type, false);
+    }
+
+    private static String dns(String token, int type, boolean changed) throws IOException {
         byte[] query = question(token, type);
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddresses.parseNumericAddress(VPN_DNS), 53);
@@ -175,7 +195,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
             }
             if (wire.getShort() != type || wire.getShort() != 1) throw new IOException();
             wire.getInt();
-            byte[] ip = address(type);
+            byte[] ip = address(type, changed);
             if (wire.getShort() != ip.length) throw new IOException();
             byte[] received = new byte[ip.length];
             wire.get(received);
