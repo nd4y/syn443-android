@@ -1,10 +1,89 @@
 package io.syn443.recovery
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HandoverRecoveryProbeTest {
+    @Test fun wifiFollowUpAlignsExistingTickWithoutAddingAnAttempt() {
+        val wifi = HandoverRecoveryProbe.Scope(3, 9, PhysicalTransport.WIFI)
+        fun firstSuccess() = HandoverRecoveryProbe().also {
+            it.pathChanged(wifi)
+            it.succeeded(wifi, true, 300)
+        }
+        // At 9.8 s the probe is not due. Tick processing takes another 50 ms.
+        // With the default delay, a closed handshake leaves no room for the 5 s gap.
+        val original = firstSuccess()
+        val lateStart = 9_850L + 1_000
+        assertTrue(original.request(wifi, lateStart + 378, true))
+        assertFalse(original.dispatched(wifi, lateStart + 5_000))
+
+        val aligned = firstSuccess()
+        val delay = aligned.nextTickDelay(wifi, 0, 9_800, 9_850, 9_850, 1_000)
+        assertEquals(150L, delay)
+        assertFalse(aligned.isPending(wifi))
+        val start = 9_850L + delay
+        assertEquals(10_000L, start)
+        assertTrue(aligned.request(wifi, start + 378, true))
+        assertTrue(aligned.dispatched(wifi, start + 5_000))
+        assertFalse(aligned.request(wifi, start + 6_000, true))
+        val next = wifi.copy(epoch = 10)
+        aligned.pathChanged(next)
+        aligned.succeeded(next, true, 16_300)
+        assertEquals(1_000L, aligned.nextTickDelay(next, 16_000, 25_800, 25_850, 25_850, 1_000))
+        assertFalse(aligned.request(next, 26_000, true))
+    }
+
+    @Test fun wifiTickUsesOnlyAnUnspentCurrentWindow() {
+        val wifi = HandoverRecoveryProbe.Scope(3, 9, PhysicalTransport.WIFI)
+        val lte = wifi.copy(transport = PhysicalTransport.CELLULAR)
+        val probe = HandoverRecoveryProbe()
+        fun delay(scope: HandoverRecoveryProbe.Scope? = wifi, elapsed: Long = 9_850L) =
+            probe.nextTickDelay(scope, 0, 9_800, 9_850, elapsed, 1_000)
+        probe.pathChanged(lte)
+        probe.succeeded(lte, true, 300)
+        assertEquals(1_000L, delay(lte))
+        probe.pathChanged(wifi)
+        assertEquals(1_000L, delay())
+        probe.succeeded(wifi, false, 300)
+        assertEquals(1_000L, delay())
+        probe.pathChanged(wifi)
+        probe.succeeded(wifi, true, 300)
+        assertEquals(1_000L, delay(null))
+        assertEquals(1_000L, delay(wifi.copy(generation = 4)))
+        assertEquals(1_000L, delay(wifi.copy(epoch = 10)))
+        // The same uptime can represent different sleep durations.
+        assertEquals(150L, delay(elapsed = 15_150))
+        assertEquals(1_000L, delay(elapsed = 15_151))
+        assertEquals(1_000L, delay(elapsed = 15_301))
+        probe.succeeded(wifi, true, 15_302)
+        assertEquals(1_000L, delay(elapsed = 15_303))
+    }
+
+    @Test fun wifiTickHandlesClockBoundariesWithoutPollingAnOverdueProbe() {
+        val wifi = HandoverRecoveryProbe.Scope(3, 9, PhysicalTransport.WIFI)
+        fun firstSuccess(at: Long) = HandoverRecoveryProbe().also {
+            it.pathChanged(wifi)
+            it.succeeded(wifi, true, at)
+        }
+        val probe = firstSuccess(300)
+        assertEquals(1_000L, probe.nextTickDelay(wifi, 0, 8_000, 8_050, 8_050, 1_000))
+        assertEquals(1L, probe.nextTickDelay(wifi, 0, 9_999, 10_010, 10_010, 1_000))
+        assertEquals(1_000L, probe.nextTickDelay(wifi, 0, 10_000, 10_010, 10_010, 1_000))
+        assertEquals(1_000L, probe.nextTickDelay(wifi, 0, 10_100, 10_110, 10_110, 1_000))
+        assertEquals(1_000L, probe.nextTickDelay(wifi, 0, 9_800, 9_799, 9_850, 1_000))
+        assertEquals(1_000L, probe.nextTickDelay(wifi, 0, 9_800, 9_850, 299, 1_000))
+        assertEquals(1_000L, probe.nextTickDelay(wifi, Long.MIN_VALUE, 9_800, 9_850, 9_850, 1_000))
+        for (end in listOf(Int.MAX_VALUE.toLong() + 1, Long.MAX_VALUE)) {
+            val nearEnd = firstSuccess(end - 9_700)
+            assertEquals(150L, nearEnd.nextTickDelay(wifi, end - 10_000, end - 200, end - 150, end - 150, 1_000))
+            if (end == Long.MAX_VALUE) {
+                assertEquals(1_000L, nearEnd.nextTickDelay(wifi, end - 9_999, end - 200, end - 150, end - 150, 1_000))
+            }
+        }
+    }
+
     @Test fun oneClosedWifiHandshakeCanBeConfirmedAfterTheFirstSuccessOnly() {
         val wifi = HandoverRecoveryProbe.Scope(3, 9, PhysicalTransport.WIFI)
         val retry = HandoverRecoveryProbe()

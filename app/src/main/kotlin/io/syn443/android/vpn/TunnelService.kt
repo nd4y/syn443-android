@@ -73,7 +73,7 @@ class TunnelService : VpnService() {
     private var runningOverlayMode=""
     @Volatile private var destroyed = false
     private val dnsCallbacks = Executors.newFixedThreadPool(2)
-    private val dnsAdmission = java.util.concurrent.Semaphore(2)
+    private val physicalDns = PhysicalDnsQueries()
     private lateinit var store: StateStore
     private lateinit var connectivity: ConnectivityManager
     @Volatile private var network: Network? = null
@@ -886,6 +886,7 @@ class TunnelService : VpnService() {
                 if (pathChanged) store.put(value, Recovery.networkOpportunity(store.checkpoint(value), System.currentTimeMillis()))
             }
         }
+        physicalDns.cancelStale()
         if (selected == null) { RouteSnapshot.owner(null);phase("NoNetwork", networkWaitReason); return }
         if (pathChanged) setUnderlyingNetworks(arrayOf(selected))
         if (ready) {
@@ -899,7 +900,7 @@ class TunnelService : VpnService() {
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
-    private fun periodicProbeDue(now: Long) = ready && network != null && now - lastProbe >= 10_000
+    private fun periodicProbeDue(now: Long) = ready && network != null && now - lastProbe >= HandoverRecoveryProbe.PERIODIC_MS
 
     private val tick = object : Runnable {
         override fun run() {
@@ -927,6 +928,12 @@ class TunnelService : VpnService() {
                 host == null -> (maxOf(store.checkpoint().nextWallMs, firstPolicyWakeAt) -
                     System.currentTimeMillis()).coerceIn(1_000, 60_000)
                 network == null -> 10_000L
+                ready && !retiring && pendingReadyNetwork == null && healthJob == null &&
+                    (policyJob == null || !internetHealthy) && requiredHealthBackoff.ready(now) ->
+                    handoverRecoveryProbe.nextTickDelay(
+                        handoverRecoveryScope(), lastProbe, now, SystemClock.uptimeMillis(),
+                        SystemClock.elapsedRealtime(), 1_000L,
+                    )
                 else -> 1_000L
             }
             handler.postDelayed(this, delay)
@@ -1410,23 +1417,22 @@ class TunnelService : VpnService() {
             checkRoutes(force=true)
         }}
         override fun exchangeDNS(query: ByteArray, session: String): ByteArray {
-            check(query.size in 12..4096 && session == token && Recovery.current(store.checkpoint(), boundGeneration))
+            val selectedGeneration = boundGeneration
             val selected = checkNotNull(network)
             val selectedEpoch = epoch
-            check(dnsAdmission.tryAcquire()) { "DNS budget exhausted" }
-            val cancellation = android.os.CancellationSignal()
-            try {
-                val answer = java.util.concurrent.CompletableFuture<ByteArray>()
+            fun current() = !destroyed && !retiring && boundGeneration == selectedGeneration &&
+                session == token && selected == network && selectedEpoch == epoch
+            check(query.size in 12..4096 && current() && Recovery.current(store.checkpoint(), selectedGeneration))
+            val response = physicalDns.exchange(current = ::current) { cancellation, answer ->
                 android.net.DnsResolver.getInstance().rawQuery(selected, query, android.net.DnsResolver.FLAG_NO_RETRY,
                     dnsCallbacks, cancellation, object : android.net.DnsResolver.Callback<ByteArray> {
                         override fun onAnswer(response: ByteArray, rcode: Int) { answer.complete(response) }
                         override fun onError(error: android.net.DnsResolver.DnsException) { answer.completeExceptionally(error) }
                     })
-                val response = answer.get(3, java.util.concurrent.TimeUnit.SECONDS)
-                check(selected == network && selectedEpoch == epoch && session == token && Recovery.current(store.checkpoint(), boundGeneration))
-                check(response.size <= 65535)
-                return response
-            } finally { cancellation.cancel(); dnsAdmission.release() }
+            }
+            check(current() && Recovery.current(store.checkpoint(), selectedGeneration))
+            check(response.size <= 65535)
+            return response
         }
         override fun protect(fd: ParcelFileDescriptor, session: String): Boolean = fd.use {
             if (session != token || !store.checkpoint().let { it.desiredOn && it.generation == boundGeneration }) return false
@@ -1601,6 +1607,7 @@ class TunnelService : VpnService() {
         if (retiring) return
         token?.let { runCatching { host?.leaseDeadline(it, 1L) } }
         ready = false; retiring = true; retryHeavy = heavy || retryHeavy || store.checkpoint().attempt > 0
+        physicalDns.cancelAll()
         retirementAt = SystemClock.uptimeMillis()
         stopWindow = if (token != null && hostPid > 0) SlowEngineStop.Window(retirementAt) else null
         fence.requestStop(retirementAt)
@@ -2076,6 +2083,7 @@ class TunnelService : VpnService() {
         invalidatePeerStarts()
         LoginController.get(this).cancelOptionalNetworkWork()
         destroyed = true; token = null; ready = false
+        physicalDns.cancelAll()
         stopPolicyObservation?.invoke();stopPolicyObservation=null
         handler.removeCallbacksAndMessages(null)
         if (bestPhysicalRegistered) {

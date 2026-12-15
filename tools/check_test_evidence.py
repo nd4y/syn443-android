@@ -176,6 +176,9 @@ if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
+        "wifiFollowUpAlignsExistingTickWithoutAddingAnAttempt",
+        "wifiTickUsesOnlyAnUnspentCurrentWindow",
+        "wifiTickHandlesClockBoundariesWithoutPollingAnOverdueProbe",
         "oneClosedWifiHandshakeCanBeConfirmedAfterTheFirstSuccessOnly",
         "postSuccessConfirmationExpiresOnTimeReplacementOrAnyOtherResult",
         "oneEarlyConfirmationIsBoundToTheCurrentGenerationAndPath",
@@ -228,6 +231,12 @@ if mode=="jvm":
         "diagnosticCooldownDoesNotMoveTheAdmissionClockOrOpenTheFence",
     }} <= {(c.get("classname"),c.get("name")) for c in cases}, "Required failover admission cases missing"
 if mode=="emulator":
+    assert {("io.syn443.android.PhysicalDnsQueriesTest", name) for name in (
+        "handoverReleasesBothStaleWaitersAndKeepsTheNewOwner",
+        "stopKeepsSlotsBoundedUntilPlatformCancellationReturns",
+        "staleRegistrationAndCompletedRepliesCannotCrossOwnership",
+        "timeoutAndPlatformErrorsAlwaysReturnCapacity",
+    )} <= set(identities), "Missing physical DNS cancellation and ownership checks"
     assert ("io.syn443.android.VpnLifecycleTest",
             "defaultVpnRoutesCaptureBothFamiliesAndExplicitIpv6DenialPreservesIpv4") in identities, "Missing dual-stack VPN policy outcome"
     assert {("io.syn443.android.ManualRouteExplanationTest", name) for name in (
