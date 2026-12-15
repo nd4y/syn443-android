@@ -1215,7 +1215,7 @@ index 730040f..f49b658 100644
  	}
  	return ""
  }
-@@ -115,47 +130,48 @@ func (s *URLTest) CheckOutbounds() {
+@@ -115,47 +130,63 @@ func (s *URLTest) CheckOutbounds() {
  	s.group.CheckOutbounds(true)
  }
  
@@ -1242,18 +1242,27 @@ index 730040f..f49b658 100644
 -	}
 -	if outbound == nil {
 -		return nil, E.New("missing supported outbound")
-+	generation := s.group.generation.Load()
-+	outbound, err := s.group.selectReady(ctx, N.NetworkName(network))
++	outbound, generation, err := s.group.selectReady(ctx, N.NetworkName(network))
 +	if err != nil {
 +		return nil, err
  	}
 +	observeTCPChoice(ctx, network, s, outbound)
  	conn, err := outbound.DialContext(ctx, network, destination)
  	if err == nil {
-+		if N.NetworkName(network) == N.NetworkUDP {
-+			return s.group.interruptGroupUDP.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+-		return s.group.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
++		external := interrupt.IsExternalConnectionFromContext(ctx)
++		err = s.group.registerDial(ctx, generation, func() {
++			if N.NetworkName(network) == N.NetworkUDP {
++				conn = s.group.interruptGroupUDP.NewConn(conn, external)
++			} else {
++				conn = s.group.interruptGroup.NewConn(conn, external)
++			}
++		})
++		if err != nil {
++			_ = conn.Close()
++			return nil, err
 +		}
- 		return s.group.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
++		return conn, nil
  	}
  	s.logger.ErrorContext(ctx, err)
 -	s.group.history.DeleteURLTestHistory(outbound.Tag())
@@ -1269,15 +1278,22 @@ index 730040f..f49b658 100644
 -	}
 -	if outbound == nil {
 -		return nil, E.New("missing supported outbound")
-+	generation := s.group.generation.Load()
-+	outbound, err := s.group.selectReady(ctx, N.NetworkUDP)
++	outbound, generation, err := s.group.selectReady(ctx, N.NetworkUDP)
 +	if err != nil {
 +		return nil, err
  	}
  	conn, err := outbound.ListenPacket(ctx, destination)
  	if err == nil {
 -		return s.group.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
-+		return s.group.interruptGroupUDP.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
++		external := interrupt.IsExternalConnectionFromContext(ctx)
++		err = s.group.registerDial(ctx, generation, func() {
++			conn = s.group.interruptGroupUDP.NewPacketConn(conn, external)
++		})
++		if err != nil {
++			_ = conn.Close()
++			return nil, err
++		}
++		return conn, nil
  	}
  	s.logger.ErrorContext(ctx, err)
 -	s.group.history.DeleteURLTestHistory(outbound.Tag())
@@ -1285,7 +1301,7 @@ index 730040f..f49b658 100644
  	return nil, err
  }
  
-@@ -171,12 +187,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
+@@ -171,12 +202,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
  
  func (s *URLTest) NewDirectRouteConnection(metadata adapter.InboundContext, routeContext tun.DirectRouteContext, timeout time.Duration) (tun.DirectRouteDestination, error) {
  	s.group.Touch()
@@ -1295,13 +1311,13 @@ index 730040f..f49b658 100644
 -	}
 -	if selected == nil {
 -		return nil, E.New("missing supported outbound")
-+	selected, err := s.group.selectReady(s.ctx, N.NetworkTCP)
++	selected, _, err := s.group.selectReady(s.ctx, N.NetworkTCP)
 +	if err != nil {
 +		return nil, err
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +205,23 @@ type URLTestGroup struct {
+@@ -192,14 +220,23 @@ type URLTestGroup struct {
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1325,7 +1341,7 @@ index 730040f..f49b658 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +251,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +266,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1335,7 +1351,7 @@ index 730040f..f49b658 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +262,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,11 +277,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1358,7 +1374,7 @@ index 730040f..f49b658 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +304,7 @@ func (g *URLTestGroup) Touch() {
+@@ -271,6 +319,7 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
@@ -1366,7 +1382,7 @@ index 730040f..f49b658 100644
  	g.access.Lock()
  	defer g.access.Unlock()
  	if g.ticker == nil {
-@@ -285,19 +319,26 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +334,26 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1395,7 +1411,7 @@ index 730040f..f49b658 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +348,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +363,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1404,7 +1420,7 @@ index 730040f..f49b658 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +404,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +419,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1443,7 +1459,7 @@ index 730040f..f49b658 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +440,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +455,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -1563,14 +1579,15 @@ index 730040f..f49b658 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..2a0ec2d
+index 0000000..e75bfe7
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,162 @@
 +package group
 +
 +import (
 +	"context"
++	"net"
 +	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
@@ -1624,7 +1641,7 @@ index 0000000..2a0ec2d
 +	}
 +}
 +
-+func (g *URLTestGroup) selectVerified(network string) (adapter.Outbound, bool) {
++func (g *URLTestGroup) selectVerified(network string) (adapter.Outbound, uint64, bool) {
 +	g.selectionAccess.Lock()
 +	defer g.selectionAccess.Unlock()
 +	outbound, verified := g.selectLocked(network)
@@ -1637,45 +1654,66 @@ index 0000000..2a0ec2d
 +			g.selectedOutboundUDP = outbound
 +		}
 +	}
-+	return outbound, verified
++	return outbound, g.generation.Load(), verified
 +}
 +
 +// Bootstrap DNS and WireGuard can dial before PostStart's background scan finishes.
 +// Wait only for the first confirmed member, not the slowest failed probe in the pool.
-+func (g *URLTestGroup) selectReady(ctx context.Context, network string) (adapter.Outbound, error) {
++func (g *URLTestGroup) selectReady(ctx context.Context, network string) (adapter.Outbound, uint64, error) {
 +	if err := ctx.Err(); err != nil {
-+		return nil, err
++		return nil, 0, err
 +	}
 +	if err := g.probeCtx.Err(); err != nil {
-+		return nil, err
++		return nil, 0, err
 +	}
-+	if outbound, verified := g.selectVerified(network); verified {
-+		return outbound, nil
++	if outbound, generation, verified := g.selectVerified(network); verified {
++		return outbound, generation, nil
 +	}
 +	g.ensureCheck()
 +	ticker := time.NewTicker(10 * time.Millisecond)
 +	defer ticker.Stop()
 +	for {
-+		if err := g.probeCtx.Err(); err != nil {
-+			return nil, err
++		if err := ctx.Err(); err != nil {
++			return nil, 0, err
 +		}
-+		if outbound, verified := g.selectVerified(network); verified {
-+			return outbound, nil
++		if err := g.probeCtx.Err(); err != nil {
++			return nil, 0, err
++		}
++		if outbound, generation, verified := g.selectVerified(network); verified {
++			return outbound, generation, nil
 +		}
 +		if !g.checking.Load() {
 +			if g.completedGeneration.Load() == g.generation.Load() {
-+				return nil, E.New("no available outbound for ", network)
++				return nil, 0, E.New("no available outbound for ", network)
 +			}
 +			g.ensureCheck()
 +		}
 +		select {
 +		case <-ctx.Done():
-+			return nil, ctx.Err()
++			return nil, 0, ctx.Err()
 +		case <-g.probeCtx.Done():
-+			return nil, g.probeCtx.Err()
++			return nil, 0, g.probeCtx.Err()
 +		case <-ticker.C:
 +		}
 +	}
++}
++
++// Registration and invalidation must be ordered. Only attach the wrapper
++// here: the outbound dial and any rejected connection's Close run unlocked.
++func (g *URLTestGroup) registerDial(ctx context.Context, generation uint64, register func()) error {
++	g.selectionAccess.RLock()
++	defer g.selectionAccess.RUnlock()
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if err := g.probeCtx.Err(); err != nil {
++		return err
++	}
++	if generation != g.generation.Load() {
++		return net.ErrClosed
++	}
++	register()
++	return nil
 +}
 +
 +func (g *URLTestGroup) invalidateNetwork() {
@@ -1709,16 +1747,17 @@ index 0000000..2a0ec2d
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..08ea036
+index 0000000..7c848fb
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,583 @@
 +package group
 +
 +import (
 +	"bufio"
 +	"context"
 +	"errors"
++	"io"
 +	"net"
 +	"net/http"
 +	"sync"
@@ -1812,7 +1851,7 @@ index 0000000..08ea036
 +	g := newHealthGroup(t, waiting, healthyPipe, waiting)
 +	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 +	defer cancel()
-+	o, err := g.selectReady(ctx, N.NetworkTCP)
++	o, _, err := g.selectReady(ctx, N.NetworkTCP)
 +	if err != nil || o.Tag() != "b" {
 +		t.Fatalf("selected %v, err %v", o, err)
 +	}
@@ -1841,15 +1880,15 @@ index 0000000..08ea036
 +	})
 +	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 +	defer cancel()
-+	first, err := g.selectReady(ctx, N.NetworkTCP)
++	first, firstGeneration, err := g.selectReady(ctx, N.NetworkTCP)
 +	if err != nil || first.Tag() != "a" {
 +		t.Fatalf("initial selection: %v %v", first, err)
 +	}
 +	finishCheck(t, g)
 +	phase.Store(true)
 +	g.invalidateNetwork()
-+	next, err := g.selectReady(ctx, N.NetworkTCP)
-+	if err != nil || next.Tag() != "b" {
++	next, nextGeneration, err := g.selectReady(ctx, N.NetworkTCP)
++	if err != nil || next.Tag() != "b" || nextGeneration != firstGeneration+1 {
 +		t.Fatalf("stale network selection: %v %v", next, err)
 +	}
 +}
@@ -1858,11 +1897,11 @@ index 0000000..08ea036
 +	g := newHealthGroup(t, waiting)
 +	ctx, cancel := context.WithCancel(context.Background())
 +	cancel()
-+	if _, err := g.selectReady(ctx, N.NetworkTCP); !errors.Is(err, context.Canceled) {
++	if _, _, err := g.selectReady(ctx, N.NetworkTCP); !errors.Is(err, context.Canceled) {
 +		t.Fatalf("err %v", err)
 +	}
 +	done := make(chan error, 1)
-+	go func() { _, err := g.selectReady(context.Background(), N.NetworkTCP); done <- err }()
++	go func() { _, _, err := g.selectReady(context.Background(), N.NetworkTCP); done <- err }()
 +	_ = g.Close()
 +	select {
 +	case err := <-done:
@@ -1877,7 +1916,7 @@ index 0000000..08ea036
 +
 +func TestURLTestAllUnavailableReturnsError(t *testing.T) {
 +	g := newHealthGroup(t, unavailable, unavailable)
-+	if o, err := g.selectReady(context.Background(), N.NetworkTCP); err == nil || o != nil {
++	if o, _, err := g.selectReady(context.Background(), N.NetworkTCP); err == nil || o != nil {
 +		t.Fatalf("unverified member selected: %v %v", o, err)
 +	}
 +}
@@ -1902,7 +1941,7 @@ index 0000000..08ea036
 +	wg.Wait()
 +	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 +	defer cancel()
-+	if _, err := g.selectReady(ctx, N.NetworkTCP); err != nil {
++	if _, _, err := g.selectReady(ctx, N.NetworkTCP); err != nil {
 +		t.Fatal(err)
 +	}
 +}
@@ -1910,7 +1949,7 @@ index 0000000..08ea036
 +func TestURLTestReplacesEarlyInternalBind(t *testing.T) {
 +	g := newHealthGroup(t, unavailable, unavailable)
 +	g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 1000})
-+	chosen, err := g.selectReady(context.Background(), N.NetworkUDP)
++	chosen, _, err := g.selectReady(context.Background(), N.NetworkUDP)
 +	if err != nil || chosen.Tag() != "a" {
 +		t.Fatalf("initial UDP choice: %v %v", chosen, err)
 +	}
@@ -1959,16 +1998,16 @@ index 0000000..08ea036
 +	g.outbounds[1].(*healthOutbound).udpDial = dnsProbePipe
 +	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 +	defer cancel()
-+	tcp, err := g.selectReady(ctx, N.NetworkTCP)
++	tcp, _, err := g.selectReady(ctx, N.NetworkTCP)
 +	if err != nil || tcp.Tag() != "a" {
 +		t.Fatalf("tcp %v %v", tcp, err)
 +	}
-+	udp, err := g.selectReady(ctx, N.NetworkUDP)
++	udp, _, err := g.selectReady(ctx, N.NetworkUDP)
 +	if err != nil || udp.Tag() != "b" {
 +		t.Fatalf("udp reused TCP health: %v %v", udp, err)
 +	}
 +	g.invalidateNetwork()
-+	udp, err = g.selectReady(ctx, N.NetworkUDP)
++	udp, _, err = g.selectReady(ctx, N.NetworkUDP)
 +	if err != nil || udp.Tag() != "b" {
 +		t.Fatalf("udp after network reset: %v %v", udp, err)
 +	}
@@ -1979,10 +2018,10 @@ index 0000000..08ea036
 +	g.udpLink = "udp://77.88.8.8:53"
 +	g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 1000})
 +	g.udpHistory.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
-+	if _, err := g.selectReady(context.Background(), N.NetworkTCP); err != nil {
++	if _, _, err := g.selectReady(context.Background(), N.NetworkTCP); err != nil {
 +		t.Fatal(err)
 +	}
-+	if _, err := g.selectReady(context.Background(), N.NetworkUDP); err != nil {
++	if _, _, err := g.selectReady(context.Background(), N.NetworkUDP); err != nil {
 +		t.Fatal(err)
 +	}
 +	client, peer := net.Pipe()
@@ -2018,7 +2057,7 @@ index 0000000..08ea036
 +	g.invalidateNetwork()
 +	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 +	defer cancel()
-+	next, err := g.selectReady(ctx, N.NetworkTCP)
++	next, _, err := g.selectReady(ctx, N.NetworkTCP)
 +	if err != nil || next == nil || next.Tag() != "a" {
 +		t.Fatalf("new network waited for an old dial: %v %v", next, err)
 +	}
@@ -2144,6 +2183,155 @@ index 0000000..08ea036
 +	<-done
 +	if g.udpHistory.LoadURLTestHistory("a") == nil {
 +		t.Fatal("old packet dial erased current UDP health")
++	}
++}
++
++func TestURLTestWaitingSelectionUsesNewGeneration(t *testing.T) {
++	entered := make(chan struct{})
++	var probes atomic.Int32
++	g := newHealthGroup(t, func(ctx context.Context) (net.Conn, error) {
++		if probes.Add(1) == 1 {
++			close(entered)
++			return waiting(ctx)
++		}
++		return healthyPipe(ctx)
++	})
++	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
++	defer cancel()
++	old := g.generation.Load()
++	var generation uint64
++	var err error
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		_, generation, err = g.selectReady(ctx, N.NetworkTCP)
++	}()
++	select {
++	case <-entered:
++	case <-ctx.Done():
++		t.Fatal("initial probe never started")
++	}
++	g.invalidateNetwork()
++	select {
++	case <-done:
++	case <-ctx.Done():
++		t.Fatal("selection did not resume on the new network")
++	}
++	if err != nil || generation != old+1 {
++		t.Fatalf("selection generation=%d, want %d: %v", generation, old+1, err)
++	}
++}
++
++type delayedHealthConn struct {
++	net.Conn
++	closes *atomic.Int32
++}
++
++func (c *delayedHealthConn) Close() error { c.closes.Add(1); return nil }
++
++type delayedHealthPacketConn struct {
++	net.PacketConn
++	closes *atomic.Int32
++}
++
++func (c *delayedHealthPacketConn) Close() error { c.closes.Add(1); return nil }
++
++func TestURLTestInFlightSuccess(t *testing.T) {
++	for _, operation := range []string{N.NetworkTCP, N.NetworkUDP, "packet"} {
++		for _, event := range []string{"handover", "cancel", "close", "current"} {
++			t.Run(operation+"/"+event, func(t *testing.T) {
++				ctx, cancel := context.WithCancel(t.Context())
++				defer cancel()
++				entered, release := make(chan struct{}), make(chan struct{})
++				resume := sync.OnceFunc(func() { close(release) })
++				defer resume()
++				var calls, closes atomic.Int32
++				block := func() {
++					if calls.Add(1) == 1 {
++						close(entered)
++						<-release
++					}
++				}
++				// Only stall the application dial. The new network's probes
++				// use their own contexts and must finish before we resume.
++				g := newHealthGroup(t, func(c context.Context) (net.Conn, error) {
++					if c != ctx {
++						return healthyPipe(c)
++					}
++					block()
++					return &delayedHealthConn{closes: &closes}, nil
++				})
++				g.udpLink = "udp://192.0.2.1:53"
++				member := g.outbounds[0].(*healthOutbound)
++				member.udpDial = func(c context.Context) (net.Conn, error) {
++					if c != ctx {
++						return dnsProbePipe(c)
++					}
++					block()
++					return &delayedHealthConn{closes: &closes}, nil
++				}
++				member.packet = func(context.Context) (net.PacketConn, error) {
++					block()
++					return &delayedHealthPacketConn{closes: &closes}, nil
++				}
++				network := operation
++				if operation == "packet" {
++					network = N.NetworkUDP
++				}
++				history := g.historyFor(network)
++				history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
++				s := &URLTest{group: g, logger: log.NewNOPFactory().NewLogger("test")}
++				var conn io.Closer
++				var err error
++				done := make(chan struct{})
++				go func() {
++					defer close(done)
++					if operation == "packet" {
++						conn, err = s.ListenPacket(ctx, M.Socksaddr{})
++					} else {
++						conn, err = s.DialContext(ctx, network, M.Socksaddr{})
++					}
++				}()
++				select {
++				case <-entered:
++				case <-done:
++					t.Fatalf("dial returned before the fake was reached: %v", err)
++				case <-time.After(2 * time.Second):
++					t.Fatal("dial did not reach the fake")
++				}
++				var want error
++				switch event {
++				case "handover":
++					g.invalidateNetwork()
++					finishCheck(t, g)
++					want = net.ErrClosed
++				case "cancel":
++					cancel()
++					want = context.Canceled
++				case "close":
++					_ = g.Close()
++					want = context.Canceled
++				}
++				resume()
++				select {
++				case <-done:
++				case <-time.After(2 * time.Second):
++					t.Fatal("dial did not finish after release")
++				}
++				if !errors.Is(err, want) || (conn != nil) != (want == nil) {
++					t.Fatalf("conn returned=%t, err=%v, want %v", conn != nil, err, want)
++				}
++				if conn != nil {
++					if closes.Load() != 0 {
++						t.Fatal("valid connection was closed early")
++					}
++					_ = conn.Close()
++				}
++				if calls.Load() != 1 || closes.Load() != 1 || history.LoadURLTestHistory("a") == nil {
++					t.Fatalf("expected one dial, one close and intact health, got %d dials and %d closes", calls.Load(), closes.Load())
++				}
++			})
++		}
 +	}
 +}
 diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go

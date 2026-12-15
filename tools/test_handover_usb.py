@@ -13,6 +13,12 @@ PM = "pm list packages -U --user 0 io.syn443.android"
 CONTROL = "content call --uri content://io.syn443.control --method "
 CONNECTIVITY = "dumpsys connectivity"
 MANAGEMENT = "dumpsys vpn_management"
+SNAPSHOT = (
+    r"printf '__SYN443_PM__\n' && " + PM +
+    r" && printf '\n__SYN443_VPN__\n' && " + MANAGEMENT +
+    r" && printf '\n__SYN443_NET__\n' && " + CONNECTIVITY +
+    r" && printf '\n__SYN443_END__'"
+)
 RADIO = "getprop gsm.network.type"
 WIFI = ("NetworkAgentInfo{network{3} ni{WIFI CONNECTED} "
         "nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}")
@@ -25,6 +31,11 @@ VPN = ("NetworkAgentInfo{network{5} handle{42} ni{VPN CONNECTED extra: VPN:fixtu
        "Uids: <{0-2000, 2004-99999}> UnderlyingNetworks: [3]]}}")
 OWNER = ("VPNs:\n  0: io.syn443.android\n    Active package name: io.syn443.android\n"
          "    Uids: <{0-2000, 2004-99999}> OwnerUid: 10042")
+
+
+def snapshot(answers):
+    return (f"__SYN443_PM__\n{answers[PM]}\n__SYN443_VPN__\n{answers[MANAGEMENT]}\n"
+            f"__SYN443_NET__\n{answers[CONNECTIVITY]}\n__SYN443_END__")
 
 
 def networks(default, *rows):
@@ -61,7 +72,13 @@ class UsbTest(unittest.TestCase):
                 self.assertTrue(argv[4].startswith('uid=$(id -u) && [ "$uid" = 2000 ] || exit 125; curl -q '))
                 name = "curl"
                 self.curl.append(argv[4])
-        value = self.answers[name]  # Reject any other command, including writes.
+        if name == SNAPSHOT:
+            self.assertEqual(len(argv), 5)
+            self.assertEqual(options["timeout"], 8)
+            value = self.answers.get(SNAPSHOT, snapshot(self.answers))
+        else:
+            self.assertNotIn(name, (PM, MANAGEMENT))
+            value = self.answers[name]  # Reject any other command, including writes.
         if isinstance(value, Exception):
             raise value
         code, body, error = value if isinstance(value, tuple) else (0, value.encode(), b"")
@@ -150,6 +167,51 @@ class UsbTest(unittest.TestCase):
         self.assertTrue(usb.physical("WIFI"))
         self.assertIsNone(usb.owned())
 
+    def test_one_checked_shell_per_fresh_owner_snapshot(self):
+        usb = UsbReader(SERIAL)
+        self.adb.reset_mock()
+        self.assertEqual(usb.owned().net_id, 5)
+        usb.probe()
+        self.answers[CONNECTIVITY] = networks(3, WIFI, VPN.replace("network{5}", "network{6}"))
+        self.answers[SNAPSHOT] = snapshot(self.answers).replace("\n", "\r\n")
+        self.assertEqual(usb.owned().net_id, 6)
+        command = ["adb", "-t", "42", "shell", SNAPSHOT]
+        self.assertEqual([item.args[0] for item in self.adb.call_args_list],
+                         [command, ["adb", "-t", "42", "shell", self.curl[0]], command])
+
+    def test_owner_rejects_missing_duplicate_reordered_or_contaminated_frames(self):
+        usb = UsbReader(SERIAL)
+        valid = snapshot(self.answers)
+        bad = ["private-text\n" + valid, valid + "\nprivate-text", valid + valid,
+               valid[:-1], valid.replace(OWNER, ""), valid.replace(self.answers[PM], ""),
+               valid.replace(self.answers[CONNECTIVITY], ""), valid.replace("VPN__", "VPN__ "),
+               valid.replace("VPN__", "ALT__").replace("NET__", "VPN__").replace("ALT__", "NET__"),
+               valid.replace(OWNER, OWNER + "\nprivate-text__SYN443_NET__"),
+               valid.replace(OWNER, OWNER + "\0private-text")]
+        for mark in ("__SYN443_PM__", "__SYN443_VPN__", "__SYN443_NET__", "__SYN443_END__"):
+            bad.extend([valid.replace(mark, ""), valid.replace(mark, mark + "\n" + mark)])
+        for reply in bad:
+            self.answers[SNAPSHOT] = reply
+            with self.assertRaisesRegex(ValueError, "^adb$"):
+                usb.owned()
+
+    def test_owner_command_and_transport_fail_closed_without_private_data(self):
+        usb = UsbReader(SERIAL)
+        valid = snapshot(self.answers)
+        for error in ((1, valid.encode(), b""), (0, valid.encode(), b"private-text"),
+                      subprocess.TimeoutExpired("private-text", 8), (0, b"\xff", b""),
+                      (0, b"x" * 2_097_153, b""), OSError("private-text")):
+            self.answers[SNAPSHOT] = error
+            with self.assertRaisesRegex(ValueError, "^adb$"):
+                usb.owned()
+        for message in ("*** SERVICE 'connectivity' DUMP TIMEOUT (10000ms) EXPIRED! ***",
+                        "Can't find service: private-text", "Permission Denial: private-text",
+                        "Exception occurred while dumping private-text", "Error dumping service private-text"):
+            self.answers[SNAPSHOT] = valid.replace(OWNER, OWNER + "\n" + message)
+            with self.assertRaisesRegex(ValueError, "^adb$"):
+                usb.owned()
+        self.assertEqual(self.curl, [])
+
     def test_owner_user_uid_and_shell_range(self):
         usb = UsbReader(SERIAL)
         expected = OwnedTun(5, 10042, "tun7", ROUTES, 3, "WIFI")
@@ -172,6 +234,8 @@ class UsbTest(unittest.TestCase):
             self.assertIsNone(usb.owned())
         self.answers[CONNECTIVITY] = networks(3, WIFI, VPN)
         for packages in ("package:io.syn443.android.test uid:10042", self.answers[PM] + "\n" + self.answers[PM],
+                         self.answers[PM] + "\npackage:io.syn443.android uid:invalid",
+                         self.answers[PM] + "\npackage:io.syn443.android uid:42",
                          "package:io.syn443.android uid:10043"):
             self.answers[PM] = packages
             self.assertIsNone(usb.owned())

@@ -45,17 +45,35 @@ data class Batch(val outcomes: List<Outcome>, val observations: List<CheckObserv
 }
 
 /** Owns only the raw socket, so TLS close-notify cannot delay cancellation. */
-class ProbeScope {
-    private val cancelled = AtomicBoolean()
+class ProbeScope internal constructor(private val deadlineMillis: Long, private val clockMillis: () -> Long) {
+    constructor() : this(Long.MAX_VALUE, { System.nanoTime() / 1_000_000 })
+
+    private val cancelled = CountDownLatch(1)
     private val socket = AtomicReference<Socket?>()
     @Volatile var stage: Stage = Stage.QUEUED
         private set
     @Volatile internal var handshakeRetried = false
         private set
-    @Synchronized internal fun beforeHandshakeRetry() {
+    // The failed socket is already closed. Wait outside the admission lock so
+    // cancel() can wake this worker even before its Future has been published.
+    internal fun beforeHandshakeRetry(error: IOException,
+        awaitCancellation: (CountDownLatch, Long) -> Unit = { signal, ms -> signal.await(ms, TimeUnit.MILLISECONDS) },
+    ): Boolean {
         requireActive()
         check(stage == Stage.TLS && !handshakeRetried)
-        handshakeRetried = true
+        val closure = transientTlsClosure(error) ?: return false
+        if (closure == TlsFailureDetail.EOF) {
+            // A second immediate ClientHello can hit the same short outage.
+            // If the delay cannot fit, preserve the original failure instead.
+            val pauseMillis = 250L
+            if (clockMillis() >= deadlineMillis - pauseMillis) return false
+            awaitCancellation(cancelled, pauseMillis)
+        }
+        return synchronized(this) {
+            if (cancelled.count == 0L || clockMillis() >= deadlineMillis) return false
+            handshakeRetried = true
+            true
+        }
     }
     @Volatile internal var started = false
         private set
@@ -67,17 +85,17 @@ class ProbeScope {
     @Synchronized fun enter(value: Stage) { requireActive(); stage = value }
     fun attach(value: Socket) {
         check(socket.compareAndSet(null, value))
-        if (cancelled.get()) socket.getAndSet(null)?.let { runCatching { it.close() } }
+        if (cancelled.count == 0L) socket.getAndSet(null)?.let { runCatching { it.close() } }
     }
     /** Retire one failed connection before attaching its bounded alternative. */
     fun release(value: Socket) {
         if(socket.compareAndSet(value,null))runCatching {value.close()}
     }
     fun cancel() {
-        synchronized(this) { cancelled.set(true) }
+        synchronized(this) { cancelled.countDown() }
         socket.getAndSet(null)?.let { runCatching { it.close() } }
     }
-    fun requireActive() { check(!cancelled.get()) }
+    fun requireActive() { check(cancelled.count != 0L) }
 }
 
 fun interface Probe { fun run(check: Check, scope: ProbeScope): Boolean }
@@ -141,7 +159,7 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
     private fun execute(check: Check, waitMillis: Long, deadline: Long): CheckObservation {
         if (waitMillis <= 0) return CheckObservation(Outcome.DEADLINE)
         val checkDeadline = clockMillis() + waitMillis
-        val scope = ProbeScope(); active.set(scope)
+        val scope = ProbeScope(minOf(checkDeadline, deadline), clockMillis); active.set(scope)
         if (cancelled.get()) { scope.cancel(); active.compareAndSet(scope, null); return CheckObservation(Outcome.CANCELLED) }
         var checkFailure: Failure? = null
         var dnsResult: DnsResult? = null
@@ -208,18 +226,21 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
 }
 
 /** A closed transport-only cause is one input to the existing bounded confirmation. */
-internal fun provesTransientTlsTransport(error: Throwable?): Boolean {
-    var cause = error ?: return false
+internal fun provesTransientTlsTransport(error: Throwable?): Boolean = transientTlsClosure(error) != null
+
+private fun transientTlsClosure(error: Throwable?): TlsFailureDetail? {
+    var cause = error ?: return null
     val visited = IdentityHashMap<Throwable, Unit>(8)
     repeat(8) {
-        if (visited.put(cause, Unit) != null || cause.suppressed.isNotEmpty()) return false
+        if (visited.put(cause, Unit) != null || cause.suppressed.isNotEmpty()) return null
         when (cause.javaClass) {
-            EOFException::class.java, SocketException::class.java -> return cause.cause == null
-            SSLException::class.java, SSLHandshakeException::class.java -> cause = cause.cause ?: return false
-            else -> return false
+            EOFException::class.java -> return TlsFailureDetail.EOF.takeIf { cause.cause == null }
+            SocketException::class.java -> return TlsFailureDetail.TRANSPORT.takeIf { cause.cause == null }
+            SSLException::class.java, SSLHandshakeException::class.java -> cause = cause.cause ?: return null
+            else -> return null
         }
     }
-    return false
+    return null
 }
 
 private fun classifyTlsFailure(error: Throwable?): TlsFailureDetail {

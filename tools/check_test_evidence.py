@@ -236,6 +236,10 @@ if mode=="emulator":
         "stopKeepsSlotsBoundedUntilPlatformCancellationReturns",
         "staleRegistrationAndCompletedRepliesCannotCrossOwnership",
         "timeoutAndPlatformErrorsAlwaysReturnCapacity",
+        "burstWaitsInOrderWithoutExceedingTheActiveOrWaitingBudget",
+        "queuedQueriesExpireBeforeDispatchAtTheAdmissionDeadline",
+        "handoverAndStopWakeQueuedCallersWithoutRegisteringThem",
+        "registrationAndCleanupShareTheOriginalMonotonicDeadline",
     )} <= set(identities), "Missing physical DNS cancellation and ownership checks"
     assert ("io.syn443.android.VpnLifecycleTest",
             "defaultVpnRoutesCaptureBothFamiliesAndExplicitIpv6DenialPreservesIpv4") in identities, "Missing dual-stack VPN policy outcome"
@@ -404,6 +408,9 @@ if mode=="health":
         'closedHandshakeUsesTheNextAddressFromOneLookupAndHonorsTheSocketLimit',
         'repeatedOrDisabledHandshakeClosureCannotOpenAnotherSocket',
         'optInNeverRetriesTrustHostnamePinOrResponseFailures',
+        'onlyProvenHandshakeEofDelaysTheSingleRetry',
+        'handshakePauseCannotExtendTheOriginalDeadline',
+        'cancellingTheHandshakePauseWakesTheWorkerWithoutAdmittingAnotherSocket',
     })
     assert required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required bounded address fallback cases missing'
     informational = {('io.syn443.health.ChecksTest', name) for name in {

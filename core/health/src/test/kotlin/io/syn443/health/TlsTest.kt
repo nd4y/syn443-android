@@ -184,6 +184,66 @@ class TlsTest {
         }
     }
 
+    @Test fun onlyProvenHandshakeEofDelaysTheSingleRetry() {
+        val waits = mutableListOf<Long>()
+        fun admit(cause: java.io.IOException): Boolean {
+            val scope = ProbeScope(3_000L) { 0L }
+            scope.enter(Stage.TLS)
+            val admitted = scope.beforeHandshakeRetry(cause) { _, ms -> waits.add(ms) }
+            assertEquals(admitted, scope.handshakeRetried)
+            return admitted
+        }
+        assertTrue(admit(EOFException()))
+        assertTrue(admit(SSLHandshakeException("fixture").apply { initCause(EOFException()) }))
+        assertTrue(admit(SocketException()))
+        assertFalse(admit(SSLHandshakeException("EOF")))
+        assertFalse(admit(EOFException().apply { addSuppressed(CertificateException()) }))
+        assertFalse(admit(SSLProtocolException("fixture").apply { initCause(EOFException()) }))
+        assertEquals(listOf(250L, 250L), waits)
+    }
+
+    @Test fun handshakePauseCannotExtendTheOriginalDeadline() {
+        var now = 750L
+        val scope = ProbeScope(1_000L) { now }
+        scope.enter(Stage.TLS)
+        assertFalse(scope.beforeHandshakeRetry(EOFException()) { _, _ -> fail("no budget for a retry") })
+        assertFalse(scope.handshakeRetried)
+
+        now = 500L
+        val delayed = ProbeScope(1_000L) { now }
+        delayed.enter(Stage.TLS)
+        assertFalse(delayed.beforeHandshakeRetry(EOFException()) { _, ms ->
+            assertEquals(250L, ms)
+            now = 1_000L // The worker resumed late.
+        })
+        assertEquals(1_000L, now)
+        assertFalse(delayed.handshakeRetried)
+    }
+
+    @Test fun cancellingTheHandshakePauseWakesTheWorkerWithoutAdmittingAnotherSocket() {
+        val scope = ProbeScope(3_000L) { 0L }
+        scope.enter(Stage.TLS)
+        val waiting = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val admitted = worker.submit<Boolean> {
+                scope.beforeHandshakeRetry(EOFException()) { signal, ms ->
+                    assertEquals(250L, ms)
+                    waiting.countDown()
+                    // Synchronize on cancellation, never on wall-clock latency.
+                    assertTrue(signal.await(2, TimeUnit.SECONDS))
+                }
+            }
+            assertTrue(waiting.await(2, TimeUnit.SECONDS))
+            scope.cancel()
+            assertFalse(admitted.get(2, TimeUnit.SECONDS))
+            assertFalse(scope.handshakeRetried)
+        } finally {
+            scope.cancel()
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun closedHandshakeRetriesOnceOnTheSameAddressBeforeOneHttpRequest() {
         exerciseClosure(1, listOf(1, 1), closedPeers = 1, success = true)
     }
