@@ -32,6 +32,7 @@ class RenewedActivationEvidenceTest(unittest.TestCase):
             verify_source(root)
             for path, old, new in (
                 (files[0], 'if(synthetic)null else policies.pendingActivationReport(reportHash)', 'null'),
+                (files[0], 'replaceWifiWake: Boolean = false', 'replaceWifiWake: Boolean = true'),
                 (files[0], 'epoch==currentEpoch && boundGeneration==generation', 'true'),
                 (files[1], '&& canCommit() &&', '&&'),
                 (files[1], 'quiet=true,refreshOverlays=false', 'quiet=false,refreshOverlays=true'),

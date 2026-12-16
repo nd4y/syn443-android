@@ -2,10 +2,56 @@ package io.syn443.recovery
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RequiredHealthBackoffTest {
+    @Test fun capabilityWakeUsesLaterOfProbeGapAndExistingBackoff() {
+        val health = RequiredHealthBackoff()
+        val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
+        health.failed(10_300, 0.5)
+        assertEquals(15_000L, health.capabilityWakeAt(wifi, true, 10_000, 10_400))
+        assertEquals(15_000L, health.capabilityWakeAt(wifi.copy(epoch = 10), true, 10_000, 11_299))
+        assertFalse(health.ready(11_299))
+        assertTrue(health.ready(11_300))
+        assertNull(health.capabilityWakeAt(wifi, true, 10_000, 11_300))
+
+        health.failed(18_000, 0.5)
+        health.failed(28_000, 0.5)
+        // Third failure ends 3s after the last start. Its existing 4s delay wins.
+        assertEquals(32_000L, health.capabilityWakeAt(wifi, true, 25_000, 28_500))
+        assertFalse(health.ready(31_999))
+        assertTrue(health.ready(32_000))
+    }
+
+    @Test fun capabilityWakeDoesNotReplaceOrdinaryTickOrRenewAllowance() {
+        val health = RequiredHealthBackoff()
+        val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
+        val next = wifi.copy(epoch = 10)
+        val handover = HandoverRecoveryProbe()
+        handover.pathChanged(wifi)
+        health.failed(10_300, 0.5)
+        assertTrue(handover.request(wifi, 10_300))
+        handover.advanceEpoch(next)
+        assertFalse(handover.dispatched(wifi, 10_400))
+        assertEquals(15_000L, health.capabilityWakeAt(next, true, 10_000, 10_400))
+        assertFalse(handover.dispatched(next, 15_000))
+        assertNull(health.capabilityWakeAt(null, true, 10_000, 10_400))
+        assertNull(health.capabilityWakeAt(next, false, 10_000, 10_400))
+        assertNull(health.capabilityWakeAt(next.copy(transport = PhysicalTransport.CELLULAR), true, 10_000, 10_400))
+        assertNull(health.capabilityWakeAt(next, true, 10_000, 9_999))
+        assertNull(health.capabilityWakeAt(next, true, 0, 10_400))
+
+        // The normal tick owns a retry at or past its 10s boundary.
+        repeat(3) { health.failed(22_000, 0.5) }
+        assertNull(health.capabilityWakeAt(next, true, 20_000, 22_001))
+        assertFalse(health.ready(29_999))
+        assertTrue(health.ready(30_000))
+        health.failed(Long.MAX_VALUE - 3, 0.5)
+        assertNull(health.capabilityWakeAt(next, true, Long.MAX_VALUE - 3, Long.MAX_VALUE - 2))
+    }
+
     @Test fun repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline() {
         val health = RequiredHealthBackoff()
         val running = Checkpoint(desiredOn = true, generation = 5, heavyWallMs = listOf(1_000))

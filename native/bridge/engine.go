@@ -177,6 +177,11 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 	r := &Runtime{box: instance, dnsRouter: router, cancel: cancel, platform: p, routes: routes}
 	if leaseDeadline > 1 && routeSelection == "" && adaptiveInput == nil {
 		if tag := finalTCPTag(engineConfig); tag != "" {
+			// The SDK materializes the default at construction, before its
+			// initial scan. Limit flow pinning to the signed final pool.
+			if pool, ok := instance.Outbound().Default().(*group.URLTest); ok && pool.Tag() == tag {
+				pool.PreserveEstablishedTCP()
+			}
 			r.finalTCP = &finalTCPBinding{owner: r, lease: guard, tag: tag}
 		}
 	}
@@ -286,7 +291,10 @@ func (e *Runtime) NetBirdView(request string) bool {
 	}
 	return netbird.RequestView(request)
 }
-func (e *Runtime) UpdateNetwork(name string, index int32) {
+func (e *Runtime) UpdateNetwork(name string, index int32) error {
+	if name == "" || index <= 0 {
+		return errors.New("invalid physical interface")
+	}
 	e.InvalidateAdaptiveContext()
 	e.routes.networkChanged()
 	e.platform.mu.Lock()
@@ -294,16 +302,19 @@ func (e *Runtime) UpdateNetwork(name string, index int32) {
 	e.platform.iface.Index = int(index)
 	iface := e.platform.iface
 	e.platform.mu.Unlock()
-	e.platform.mon.update(iface)
-	_ = e.box.Network().UpdateInterfaces()
-	e.resetNetwork()
-}
-
-func (e *Runtime) resetNetwork() {
-	// The outbound reset can immediately launch health checks. Retire
-	// old DNS answers and transports before any of those checks run.
+	// The pinned NetworkManager registers notifyInterfaceUpdate on our
+	// monitor. After Start it synchronously resets connections and groups,
+	// but ONLY if the index is in its latest list of active interfaces.
+	// Publish that list and retire stale DNS before invoking it. A second
+	// explicit ResetNetwork here would cancel the just-started checks.
+	if err := e.box.Network().UpdateInterfaces(); err != nil {
+		return errors.New("physical interface refresh failed")
+	}
 	e.dnsRouter.ResetNetwork()
-	e.box.Network().ResetNetwork()
+	if !e.platform.mon.update(iface) {
+		return errors.New("physical interface monitor unavailable")
+	}
+	return nil
 }
 
 type platform struct {
@@ -403,7 +414,7 @@ func (m *monitor) MyInterfaces() []string {
 	defer m.mu.Unlock()
 	return append([]string(nil), m.mine...)
 }
-func (m *monitor) update(iface control.Interface) {
+func (m *monitor) update(iface control.Interface) bool {
 	m.mu.Lock()
 	m.iface = iface
 	callbacks := m.callbacks.Array()
@@ -411,4 +422,5 @@ func (m *monitor) update(iface control.Interface) {
 	for _, callback := range callbacks {
 		callback(&iface, 0)
 	}
+	return len(callbacks) != 0
 }

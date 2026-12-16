@@ -151,7 +151,15 @@ class EngineHostService : Service() {
         if (update.session != token || latestNetwork !== update) return
         val runtime = engine ?: return
         stopRoutePoll()
-        runtime.updateNetwork(update.name, update.index)
+        try {
+            runtime.updateNetwork(update.name, update.index)
+        } catch (_: Exception) {
+            val observer = synchronized(controlLock) {
+                if (engine === runtime && token == update.session && latestNetwork === update) callback else null
+            }
+            if (observer != null) runCatching { observer.event(update.session, FAILED) }
+            return
+        }
         // Completion is a lifecycle signal. Only the optional timestamp needs consent.
         val appliedAt = if (update.measure) SystemClock.elapsedRealtime() else 0L
         val observer = synchronized(controlLock) {

@@ -7,6 +7,24 @@ class RequiredHealthBackoff {
 
     fun ready(nowMs: Long): Boolean = nowMs >= retryAtMs
 
+    /**
+     * Requeue an interrupted Wi-Fi confirmation as an ordinary check. The old
+     * result cannot authorize an early dispatch in a different network epoch.
+     * All arguments and the returned handler deadline are on the uptime clock.
+     */
+    fun capabilityWakeAt(
+        scope: HandoverRecoveryProbe.Scope?, validated: Boolean, previousStart: Long, nowMs: Long,
+    ): Long? {
+        if (scope?.transport != PhysicalTransport.WIFI || !validated || previousStart <= 0 ||
+            nowMs < previousStart || ready(nowMs)) return null
+        val age = nowMs - previousStart
+        if (age >= HandoverRecoveryProbe.PERIODIC_MS) return null
+        val wait = maxOf(MIN_PROBE_GAP_MS - age, retryAtMs - nowMs)
+        // The normal tick already owns a later retry. Do not reserve another wake.
+        if (wait >= HandoverRecoveryProbe.PERIODIC_MS - age || nowMs > Long.MAX_VALUE - wait) return null
+        return nowMs + wait
+    }
+
     fun failed(nowMs: Long, jitter: Double) {
         val delayMs = Recovery.delay(attempt, jitter)
         retryAtMs = if (nowMs > Long.MAX_VALUE - delayMs) Long.MAX_VALUE else nowMs + delayMs
@@ -20,5 +38,9 @@ class RequiredHealthBackoff {
     fun reset() {
         attempt = 0
         retryAtMs = 0
+    }
+
+    companion object {
+        const val MIN_PROBE_GAP_MS = 5_000L
     }
 }

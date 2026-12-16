@@ -85,7 +85,6 @@ func TestPhysicalDNSNetworkHandover(t *testing.T) {
 			if router == nil {
 				t.Fatal("missing DNS router")
 			}
-			runtime := &Runtime{box: instance, dnsRouter: router}
 			name := host
 			if tc.name == "remote" {
 				name = remoteHost
@@ -147,7 +146,10 @@ func TestPhysicalDNSNetworkHandover(t *testing.T) {
 						t.Fatal("remote response was not cached")
 					}
 				}
-				runtime.resetNetwork()
+				// The wire fixture has no platform monitor. Exercise the
+				// production callback order explicitly in this fixture.
+				router.ResetNetwork()
+				instance.Network().ResetNetwork()
 				check(want)
 				if name == remoteHost {
 					if localCalls.Load() != 0 || remoteCalls.Load() != int32(i+2) {
