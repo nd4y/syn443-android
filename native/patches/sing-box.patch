@@ -1157,15 +1157,16 @@ diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
 index 730040f..f49b658 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -39,6 +39,7 @@ type URLTest struct {
+@@ -39,6 +39,8 @@ type URLTest struct {
  	logger                       log.ContextLogger
  	tags                         []string
  	link                         string
 +	udpLink                      string
++	preserveTCP                  atomic.Bool
  	interval                     time.Duration
  	tolerance                    uint16
  	idleTimeout                  time.Duration
-@@ -55,6 +56,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -55,6 +57,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
  		logger:                       logger,
  		tags:                         options.Outbounds,
  		link:                         options.URL,
@@ -1173,7 +1174,7 @@ index 730040f..f49b658 100644
  		interval:                     time.Duration(options.Interval),
  		tolerance:                    options.Tolerance,
  		idleTimeout:                  time.Duration(options.IdleTimeout),
-@@ -63,6 +65,11 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -63,6 +66,11 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
  	if len(outbound.tags) == 0 {
  		return nil, E.New("missing tags")
  	}
@@ -1185,12 +1186,12 @@ index 730040f..f49b658 100644
  	return outbound, nil
  }
  
-@@ -79,6 +86,7 @@ func (s *URLTest) Start() error {
+@@ -79,6 +87,6 @@ func (s *URLTest) Start() error {
  	if err != nil {
  		return err
  	}
-+	group.udpLink = s.udpLink
- 	s.group = group
+-	s.group = group
++	s.bindGroup(group)
  	return nil
  }
 @@ -95,10 +103,17 @@ func (s *URLTest) Close() error {
@@ -1215,10 +1216,27 @@ index 730040f..f49b658 100644
  	}
  	return ""
  }
-@@ -115,47 +130,63 @@ func (s *URLTest) CheckOutbounds() {
+@@ -115,47 +130,80 @@ func (s *URLTest) CheckOutbounds() {
  	s.group.CheckOutbounds(true)
  }
  
++func (s *URLTest) bindGroup(group *URLTestGroup) {
++	group.udpLink = s.udpLink
++	group.preserveTCP = &s.preserveTCP
++	s.group = group
++}
++
++// PreserveEstablishedTCP is a one-way opt-in for a verified managed final
++// group. New TCP connections can use a better member without cutting off
++// an earlier connection on this network. UDP has its own interrupt policy.
++func (s *URLTest) PreserveEstablishedTCP() {
++	s.preserveTCP.Store(true)
++}
++
++func (g *URLTestGroup) preservesTCP() bool {
++	return g.preserveTCP != nil && g.preserveTCP.Load()
++}
++
 +func (s *URLTest) InterfaceUpdated() {
 +	if s.group != nil {
 +		s.group.invalidateNetwork()
@@ -1301,7 +1319,7 @@ index 730040f..f49b658 100644
  	return nil, err
  }
  
-@@ -171,12 +202,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
+@@ -171,12 +219,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
  
  func (s *URLTest) NewDirectRouteConnection(metadata adapter.InboundContext, routeContext tun.DirectRouteContext, timeout time.Duration) (tun.DirectRouteDestination, error) {
  	s.group.Touch()
@@ -1317,7 +1335,7 @@ index 730040f..f49b658 100644
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +220,24 @@ type URLTestGroup struct {
+@@ -192,14 +237,25 @@ type URLTestGroup struct {
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1335,6 +1353,7 @@ index 730040f..f49b658 100644
 +	probeCancel                  context.CancelFunc
 +	activeProbe                  *urlTestScan
 +	tcpRecheck                   tcpRecheckState
++	preserveTCP                  *atomic.Bool
  	selectedOutboundTCP          adapter.Outbound
  	selectedOutboundUDP          adapter.Outbound
  	interruptGroup               *interrupt.Group
@@ -1342,7 +1361,7 @@ index 730040f..f49b658 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +267,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +285,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1352,7 +1371,7 @@ index 730040f..f49b658 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +278,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,11 +296,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1375,7 +1394,7 @@ index 730040f..f49b658 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +320,7 @@ func (g *URLTestGroup) Touch() {
+@@ -271,6 +338,7 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
@@ -1383,7 +1402,7 @@ index 730040f..f49b658 100644
  	g.access.Lock()
  	defer g.access.Unlock()
  	if g.ticker == nil {
-@@ -285,19 +335,37 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +353,37 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1423,7 +1442,7 @@ index 730040f..f49b658 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +375,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +393,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1432,7 +1451,7 @@ index 730040f..f49b658 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +431,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +449,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1471,7 +1490,7 @@ index 730040f..f49b658 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +467,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +485,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -1582,7 +1601,7 @@ index 730040f..f49b658 100644
  	}
 -	if updated {
 +	g.selectionAccess.Unlock()
-+	if updatedTCP {
++	if updatedTCP && !g.preservesTCP() {
  		g.interruptGroup.Interrupt(g.interruptExternalConnections)
  	}
 +	if updatedUDP {
@@ -1591,10 +1610,10 @@ index 730040f..f49b658 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..3f86815
+index 0000000..5cd04bd
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,272 @@
 +package group
 +
 +import (
@@ -1660,9 +1679,10 @@ index 0000000..3f86815
 +	defer g.selectionAccess.Unlock()
 +	outbound, verified := g.selectLocked(network)
 +	if verified {
-+		// Remember the member actually used before the full scan completes, so a
-+		// later better choice interrupts internal UDP binds connected to that member.
-+		if network == N.NetworkTCP && (g.selectedOutboundTCP == nil || g.tcpRecheck.skip != nil) {
++		// A managed final group can use a faster confirmed TCP member while
++		// slow probes are still pending. Publish that actual choice immediately.
++		// Keep the first UDP member so a later change can interrupt its bind.
++		if network == N.NetworkTCP && (g.preservesTCP() || g.selectedOutboundTCP == nil || g.tcpRecheck.skip != nil) {
 +			g.selectedOutboundTCP = outbound
 +			if !time.Now().Before(g.tcpRecheck.until) {
 +				g.tcpRecheck.skip = nil
@@ -1868,10 +1888,10 @@ index 0000000..3f86815
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..b25b076
+index 0000000..c8b9600
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,759 @@
+@@ -0,0 +1,844 @@
 +package group
 +
 +import (
@@ -1889,6 +1909,7 @@ index 0000000..b25b076
 +	"github.com/miekg/dns"
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/interrupt"
 +	"github.com/sagernet/sing-box/log"
 +	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
@@ -2627,6 +2648,90 @@ index 0000000..b25b076
 +			g.selectionAccess.RUnlock()
 +			if skipped || s.RecheckSelectedTCP() {
 +				t.Fatal("stale failure applied or cooldown lost")
++			}
++		})
++	}
++}
++
++func TestURLTestManagedTCPSelectionPreservesStreams(t *testing.T) {
++	for _, scenario := range []string{"early", "settled", "ordinary"} {
++		t.Run(scenario, func(t *testing.T) {
++			var peer net.Conn
++			var selected string
++			dial := func(tag string) func(context.Context) (net.Conn, error) {
++				return func(context.Context) (net.Conn, error) {
++					client, server := net.Pipe()
++					peer, selected = server, tag
++					return client, nil
++				}
++			}
++			g := newHealthGroup(t, dial("a"), dial("b"))
++			g.interruptExternalConnections = true
++			s := &URLTest{udpLink: "udp://192.0.2.1:53"}
++			if scenario != "ordinary" {
++				s.PreserveEstablishedTCP()
++			}
++			s.bindGroup(g)
++			g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 1000})
++			g.udpHistory.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 20})
++			g.performUpdateCheck()
++
++			open := func(want string) func() {
++				t.Helper()
++				selected = ""
++				ctx := interrupt.ContextWithIsExternalConnection(t.Context())
++				client, err := s.DialContext(ctx, N.NetworkTCP, M.Socksaddr{})
++				if err != nil {
++					t.Fatal(err)
++				}
++				remote := peer
++				t.Cleanup(func() { client.Close(); remote.Close() })
++				if selected != want || s.Now() != want {
++					t.Fatalf("dial used %q, Now returned %q, expected %q", selected, s.Now(), want)
++				}
++				return func() {
++					t.Helper()
++					deadline := time.Now().Add(2 * time.Second)
++					if client.SetDeadline(deadline) != nil || remote.SetDeadline(deadline) != nil {
++						t.Fatal("TCP stream was interrupted")
++					}
++					written := make(chan error, 1)
++					go func() { _, err := remote.Write([]byte{1}); written <- err }()
++					var b [1]byte
++					if _, err := io.ReadFull(client, b[:]); err != nil || b[0] != 1 || <-written != nil {
++						t.Fatal("TCP stream stopped forwarding")
++					}
++				}
++			}
++			first := open("a")
++			oldPeer := peer
++			localUDP, peerUDP := net.Pipe()
++			defer peerUDP.Close()
++			bind := g.interruptGroupUDP.NewConn(localUDP, false)
++			defer bind.Close()
++
++			// A successful B result is visible to dials before the full scan
++			// commits. Neither an early B dial nor a later one may close A.
++			g.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
++			var second func()
++			if scenario == "early" {
++				second = open("b")
++			}
++			g.performUpdateCheck()
++			if second == nil {
++				second = open("b")
++			}
++			if scenario == "ordinary" {
++				_ = oldPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
++				if _, err := oldPeer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
++					t.Fatal("ordinary group lost explicit TCP interruption")
++				}
++			} else {
++				first()
++			}
++			second()
++			if s.NowUDP() != "a" || bind.SetDeadline(time.Now().Add(time.Second)) != nil {
++				t.Fatal("TCP selection changed the UDP bind")
 +			}
 +		})
 +	}
@@ -4575,4 +4680,514 @@ index 0000000..1993fda
 +	updater.close()
 +	<-updater.done
 +	updater.update(false) // Closed endpoints cannot start a new transition.
++}
+diff --git a/dns/client.go b/dns/client.go
+--- a/dns/client.go
++++ b/dns/client.go
+@@ -6,6 +6,7 @@
+ 	"net"
+ 	"net/netip"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -31,19 +32,32 @@
+ 
+ var _ adapter.DNSClient = (*Client)(nil)
+ 
+-type Client struct {
+-	timeout            time.Duration
+-	disableCache       bool
+-	disableExpire      bool
+-	independentCache   bool
+-	clientSubnet       netip.Prefix
+-	rdrc               adapter.RDRCStore
+-	initRDRCFunc       func() adapter.RDRCStore
+-	logger             logger.ContextLogger
+-	cache              freelru.Cache[dns.Question, *dns.Msg]
+-	cacheLock          compatible.Map[dns.Question, chan struct{}]
+-	transportCache     freelru.Cache[transportCacheKey, *dns.Msg]
+-	transportCacheLock compatible.Map[dns.Question, chan struct{}]
++// Each epoch owns its outstanding questions. Late completion can only
++// release waiters from that epoch, never a newer request for the same name.
++type queryEpoch struct {
++	ctx     context.Context
++	cancel  context.CancelFunc
++	pending compatible.Map[transportCacheKey, chan struct{}]
++}
++
++func newQueryEpoch() *queryEpoch {
++	ctx, cancel := context.WithCancel(context.Background())
++	return &queryEpoch{ctx: ctx, cancel: cancel}
++}
++
++type Client struct {
++	timeout          time.Duration
++	disableCache     bool
++	disableExpire    bool
++	independentCache bool
++	clientSubnet     netip.Prefix
++	rdrc             adapter.RDRCStore
++	initRDRCFunc     func() adapter.RDRCStore
++	logger           logger.ContextLogger
++	cache            freelru.Cache[dns.Question, *dns.Msg]
++	transportCache   freelru.Cache[transportCacheKey, *dns.Msg]
++	cacheMu          sync.RWMutex
++	epoch            *queryEpoch
+ }
+ 
+ type ClientOptions struct {
+@@ -59,6 +73,7 @@
+ 
+ func NewClient(options ClientOptions) *Client {
+ 	client := &Client{
++		epoch:            newQueryEpoch(),
+ 		timeout:          options.Timeout,
+ 		disableCache:     options.DisableCache,
+ 		disableExpire:    options.DisableExpire,
+@@ -106,7 +121,36 @@
+ 	return 0, false
+ }
+ 
+-func (c *Client) Exchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (*dns.Msg, error) {
++func (c *Client) currentEpoch() *queryEpoch {
++	c.cacheMu.RLock()
++	defer c.cacheMu.RUnlock()
++	return c.epoch
++}
++
++func (c *Client) queryError(ctx context.Context, epoch *queryEpoch) error {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if c.currentEpoch() != epoch {
++		return context.Canceled
++	}
++	return nil
++}
++
++func (c *Client) Exchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (*dns.Msg, error) {
++	return c.exchange(ctx, c.currentEpoch(), transport, message, options, responseChecker)
++}
++
++func (c *Client) exchange(ctx context.Context, epoch *queryEpoch, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (reply *dns.Msg, resultErr error) {
++	// Includes cache hits and replies from transports that ignore cancellation.
++	defer func() {
++		if err := c.queryError(ctx, epoch); err != nil {
++			reply, resultErr = nil, err
++		}
++	}()
++	if err := c.queryError(ctx, epoch); err != nil {
++		return nil, err
++	}
+ 	if len(message.Question) == 0 {
+ 		if c.logger != nil {
+ 			c.logger.WarnContext(ctx, "bad question size: ", len(message.Question))
+@@ -138,35 +182,25 @@
+ 		!options.ClientSubnet.IsValid()
+ 	disableCache := !isSimpleRequest || c.disableCache || options.DisableCache
+ 	if !disableCache {
+-		if c.cache != nil {
+-			cond, loaded := c.cacheLock.LoadOrStore(question, make(chan struct{}))
+-			if loaded {
+-				select {
+-				case <-cond:
+-				case <-ctx.Done():
+-					return nil, ctx.Err()
+-				}
+-			} else {
+-				defer func() {
+-					c.cacheLock.Delete(question)
+-					close(cond)
+-				}()
+-			}
+-		} else if c.transportCache != nil {
+-			cond, loaded := c.transportCacheLock.LoadOrStore(question, make(chan struct{}))
+-			if loaded {
+-				select {
+-				case <-cond:
+-				case <-ctx.Done():
+-					return nil, ctx.Err()
+-				}
+-			} else {
+-				defer func() {
+-					c.transportCacheLock.Delete(question)
+-					close(cond)
+-				}()
+-			}
+-		}
++		key := transportCacheKey{Question: question}
++		if c.independentCache {
++			key.transportTag = transport.Tag()
++		}
++		cond, loaded := epoch.pending.LoadOrStore(key, make(chan struct{}))
++		if loaded {
++			select {
++			case <-cond:
++			case <-epoch.ctx.Done():
++				return nil, context.Canceled
++			case <-ctx.Done():
++				return nil, ctx.Err()
++			}
++		} else {
++			defer func() {
++				epoch.pending.Delete(key)
++				close(cond)
++			}()
++		}
+ 		response, ttl := c.loadResponse(question, transport)
+ 		if response != nil {
+ 			logCachedResponse(c.logger, ctx, response, ttl)
+@@ -187,9 +221,21 @@
+ 			return nil, ErrResponseRejectedCached
+ 		}
+ 	}
+-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+-	response, err := transport.Exchange(ctx, message)
+-	cancel()
++	if err := c.queryError(ctx, epoch); err != nil {
++		return nil, err
++	}
++	transportCtx, cancel := context.WithTimeout(ctx, c.timeout)
++	stop := context.AfterFunc(epoch.ctx, cancel)
++	response, err := transport.Exchange(transportCtx, message)
++	stop()
++	transportErr := transportCtx.Err()
++	cancel()
++	if transportErr != nil {
++		return nil, transportErr
++	}
++	if err := c.queryError(ctx, epoch); err != nil {
++		return nil, err
++	}
+ 	if err != nil {
+ 		var rcodeError RcodeError
+ 		if errors.As(err, &rcodeError) {
+@@ -245,6 +291,9 @@
+ 			rejected = !responseChecker(MessageToAddresses(response))
+ 		}
+ 		if rejected {
++			if err := c.queryError(ctx, epoch); err != nil {
++				return nil, err
++			}
+ 			if !disableCache && c.rdrc != nil {
+ 				c.rdrc.SaveRDRCAsync(transport.Tag(), question.Name, question.Qtype, c.logger)
+ 			}
+@@ -301,7 +350,13 @@
+ 		}
+ 	}
+ 	if !disableCache {
+-		c.storeCache(transport, question, response, timeToLive)
++		// Check and publish under one read lock. A bare generation check
++		// would still let a late store race the purge in ClearCache.
++		c.cacheMu.RLock()
++		if c.epoch == epoch && ctx.Err() == nil {
++			c.storeCache(transport, question, response, timeToLive)
++		}
++		c.cacheMu.RUnlock()
+ 	}
+ 	response.Id = messageId
+ 	requestEDNSOpt := message.IsEdns0()
+@@ -318,7 +373,14 @@
+ 	return response, nil
+ }
+ 
+-func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, domain string, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
++func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, domain string, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) (addresses []netip.Addr, resultErr error) {
++	// Both address families and the direct cache-hit path share one epoch.
++	epoch := c.currentEpoch()
++	defer func() {
++		if err := c.queryError(ctx, epoch); err != nil {
++			addresses, resultErr = nil, err
++		}
++	}()
+ 	domain = FqdnToDomain(domain)
+ 	dnsName := dns.Fqdn(domain)
+ 	var strategy C.DomainStrategy
+@@ -333,15 +395,15 @@
+ 	}
+ 	switch strategy {
+ 	case C.DomainStrategyIPv4Only:
+-		return c.lookupToExchange(ctx, transport, dnsName, dns.TypeA, lookupOptions, responseChecker)
++		return c.lookupToExchange(ctx, epoch, transport, dnsName, dns.TypeA, lookupOptions, responseChecker)
+ 	case C.DomainStrategyIPv6Only:
+-		return c.lookupToExchange(ctx, transport, dnsName, dns.TypeAAAA, lookupOptions, responseChecker)
++		return c.lookupToExchange(ctx, epoch, transport, dnsName, dns.TypeAAAA, lookupOptions, responseChecker)
+ 	}
+ 	var response4 []netip.Addr
+ 	var response6 []netip.Addr
+ 	var group task.Group
+ 	group.Append("exchange4", func(ctx context.Context) error {
+-		response, err := c.lookupToExchange(ctx, transport, dnsName, dns.TypeA, lookupOptions, responseChecker)
++		response, err := c.lookupToExchange(ctx, epoch, transport, dnsName, dns.TypeA, lookupOptions, responseChecker)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -349,7 +411,7 @@
+ 		return nil
+ 	})
+ 	group.Append("exchange6", func(ctx context.Context) error {
+-		response, err := c.lookupToExchange(ctx, transport, dnsName, dns.TypeAAAA, lookupOptions, responseChecker)
++		response, err := c.lookupToExchange(ctx, epoch, transport, dnsName, dns.TypeAAAA, lookupOptions, responseChecker)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -364,11 +426,17 @@
+ }
+ 
+ func (c *Client) ClearCache() {
++	c.cacheMu.Lock()
++	previous := c.epoch
++	c.epoch = newQueryEpoch()
+ 	if c.cache != nil {
+ 		c.cache.Purge()
+ 	} else if c.transportCache != nil {
+ 		c.transportCache.Purge()
+ 	}
++	c.cacheMu.Unlock()
++	// Never call cancellation hooks or wait for network I/O under cacheMu.
++	previous.cancel()
+ }
+ 
+ func sortAddresses(response4 []netip.Addr, response6 []netip.Addr, strategy C.DomainStrategy) []netip.Addr {
+@@ -404,7 +472,7 @@
+ 	}
+ }
+ 
+-func (c *Client) lookupToExchange(ctx context.Context, transport adapter.DNSTransport, name string, qType uint16, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
++func (c *Client) lookupToExchange(ctx context.Context, epoch *queryEpoch, transport adapter.DNSTransport, name string, qType uint16, options adapter.DNSQueryOptions, responseChecker func(responseAddrs []netip.Addr) bool) ([]netip.Addr, error) {
+ 	question := dns.Question{
+ 		Name:   name,
+ 		Qtype:  qType,
+@@ -423,7 +491,7 @@
+ 		},
+ 		Question: []dns.Question{question},
+ 	}
+-	response, err := c.Exchange(ctx, transport, &message, options, responseChecker)
++	response, err := c.exchange(ctx, epoch, transport, &message, options, responseChecker)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -445,6 +513,8 @@
+ }
+ 
+ func (c *Client) loadResponse(question dns.Question, transport adapter.DNSTransport) (*dns.Msg, int) {
++	c.cacheMu.RLock()
++	defer c.cacheMu.RUnlock()
+ 	var (
+ 		response *dns.Msg
+ 		loaded   bool
+diff --git a/dns/client_network_test.go b/dns/client_network_test.go
+new file mode 100644
+--- /dev/null
++++ b/dns/client_network_test.go
+@@ -0,0 +1,208 @@
++package dns_test
++
++import (
++	"context"
++	"errors"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	boxdns "github.com/sagernet/sing-box/dns"
++	"github.com/sagernet/sing-box/log"
++
++	"github.com/miekg/dns"
++)
++
++type fencedTransport struct {
++	adapter.DNSTransport
++	exchange func(context.Context, *dns.Msg) (*dns.Msg, error)
++}
++
++func (*fencedTransport) Tag() string { return "network-test" }
++
++func (t *fencedTransport) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
++	return t.exchange(ctx, q)
++}
++
++func networkQuestion() *dns.Msg {
++	return new(dns.Msg).SetQuestion("handover.example.invalid.", dns.TypeA)
++}
++
++func networkReply(q *dns.Msg, address string) *dns.Msg {
++	return boxdns.FixedResponse(q.Id, q.Question[0], []netip.Addr{netip.MustParseAddr(address)}, 120)
++}
++
++// Mark the duplicate's wait without a sleep or scheduler assumptions.
++type waitingQuery struct {
++	context.Context
++	once    sync.Once
++	waiting chan struct{}
++}
++
++func (w *waitingQuery) Done() <-chan struct{} {
++	w.once.Do(func() { close(w.waiting) })
++	return w.Context.Done()
++}
++
++func awaitDNS[T any](t *testing.T, result <-chan T) T {
++	t.Helper()
++	select {
++	case value := <-result:
++		return value
++	case <-time.After(3 * time.Second):
++		t.Fatal("missing DNS event")
++		var zero T
++		return zero
++	}
++}
++
++func TestDNSCacheHandoverFence(t *testing.T) {
++	for _, tc := range []struct {
++		name                          string
++		independent, static, disabled bool
++	}{
++		{"shared", false, false, false},
++		{"independent", true, false, false},
++		{"shared_static", false, true, false},
++		{"independent_static", true, true, false},
++		{"disabled", false, false, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			client := boxdns.NewClient(boxdns.ClientOptions{
++				IndependentCache: tc.independent, DisableExpire: tc.static, DisableCache: tc.disabled,
++				Logger: log.NewNOPFactory().Logger(), Timeout: 30 * time.Second,
++			})
++			entered := make(chan context.Context, 1)
++			release := make(chan struct{})
++			unblock := sync.OnceFunc(func() { close(release) })
++			defer unblock()
++			var calls atomic.Int32
++			tr := &fencedTransport{exchange: func(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
++				if calls.Add(1) == 1 {
++					entered <- ctx
++					<-release // Simulate a transport that ignores cancellation.
++					return networkReply(q, "192.0.2.1"), nil
++				}
++				return networkReply(q, "198.51.100.2"), nil
++			}}
++			exchange := func(ctx context.Context) <-chan error {
++				done := make(chan error, 1)
++				go func() {
++					reply, err := client.Exchange(ctx, tr, networkQuestion(), adapter.DNSQueryOptions{}, nil)
++					if reply != nil {
++						done <- errors.New("old query returned a reply")
++					} else {
++						done <- err
++					}
++				}()
++				return done
++			}
++			old := exchange(context.Background())
++			transportCtx := awaitDNS(t, entered)
++			var duplicate <-chan error
++			if !tc.disabled {
++				waiter := &waitingQuery{Context: context.Background(), waiting: make(chan struct{})}
++				duplicate = exchange(waiter)
++				awaitDNS(t, waiter.waiting)
++			}
++			client.ClearCache()
++			awaitDNS(t, transportCtx.Done())
++			if duplicate != nil {
++				if err := awaitDNS(t, duplicate); !errors.Is(err, context.Canceled) {
++					t.Fatal("old waiter did not retire", err)
++				}
++			}
++			checkFresh := func() {
++				t.Helper()
++				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++				defer cancel()
++				reply, err := client.Exchange(ctx, tr, networkQuestion(), adapter.DNSQueryOptions{}, nil)
++				if err != nil || reply == nil || len(reply.Answer) != 1 || reply.Answer[0].(*dns.A).A.String() != "198.51.100.2" {
++					t.Fatal("new query waited for the previous network or used its reply", err)
++				}
++			}
++			checkFresh()
++			unblock()
++			if err := awaitDNS(t, old); !errors.Is(err, context.Canceled) {
++				t.Fatal("old transport result escaped", err)
++			}
++			checkFresh()
++			want := int32(2)
++			if tc.disabled {
++				want++
++			}
++			if calls.Load() != want {
++				t.Fatal("unexpected transport calls", calls.Load())
++			}
++		})
++	}
++}
++
++func TestDNSCacheCancellationFence(t *testing.T) {
++	for _, mode := range []string{"caller", "checker", "deadline"} {
++		t.Run(mode, func(t *testing.T) {
++			options := boxdns.ClientOptions{Logger: log.NewNOPFactory().Logger()}
++			ctx, cancel := context.WithCancel(context.Background())
++			defer cancel()
++			want := context.Canceled
++			if mode == "deadline" {
++				options.Timeout = 100 * time.Millisecond
++				want = context.DeadlineExceeded
++			}
++			client := boxdns.NewClient(options)
++			calls := 0
++			tr := &fencedTransport{exchange: func(transportCtx context.Context, q *dns.Msg) (*dns.Msg, error) {
++				calls++
++				if calls == 1 {
++					switch mode {
++					case "caller":
++						cancel()
++					case "deadline":
++						<-transportCtx.Done()
++					}
++					return networkReply(q, "192.0.2.1"), nil
++				}
++				return networkReply(q, "198.51.100.2"), nil
++			}}
++			check := func([]netip.Addr) bool {
++				if mode == "checker" {
++					// The transport has returned but the answer has not been cached.
++					client.ClearCache()
++				}
++				return true
++			}
++			reply, err := client.Exchange(ctx, tr, networkQuestion(), adapter.DNSQueryOptions{}, check)
++			if reply != nil || !errors.Is(err, want) {
++				t.Fatal("late result accepted or wrong cancellation", err)
++			}
++			reply, err = client.Exchange(context.Background(), tr, networkQuestion(), adapter.DNSQueryOptions{}, nil)
++			if err != nil || reply == nil || calls != 2 {
++				t.Fatal("late result was cached", err)
++			}
++		})
++	}
++}
++
++func TestDNSLookupHandoverFence(t *testing.T) {
++	client := boxdns.NewClient(boxdns.ClientOptions{Logger: log.NewNOPFactory().Logger()})
++	tr := &fencedTransport{exchange: func(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
++		if q.Question[0].Qtype == dns.TypeA {
++			return networkReply(q, "192.0.2.1"), nil
++		}
++		client.ClearCache()
++		return networkReply(q, "2001:db8::1"), nil
++	}}
++	// Preload a usable IPv4 answer. Lookup must not combine that fast path
++	// with an IPv6 exchange interrupted by a network change.
++	_, err := client.Exchange(context.Background(), tr, networkQuestion(), adapter.DNSQueryOptions{}, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	addresses, err := client.Lookup(context.Background(), tr, networkQuestion().Question[0].Name, adapter.DNSQueryOptions{}, nil)
++	if len(addresses) != 0 || !errors.Is(err, context.Canceled) {
++		t.Fatal("cross-network lookup accepted", err)
++	}
 +}

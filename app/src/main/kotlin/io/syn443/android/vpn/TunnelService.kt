@@ -838,6 +838,12 @@ class TunnelService : VpnService() {
             return
         }
         val pathChanged = PhysicalProbeContext.pathChanged(probeContext, context)
+        // Only replace a wake already requested on this same physical Wi-Fi.
+        // A new link, lost validation or a different owner cannot inherit it.
+        val replaceWifiWake = !pathChanged && handoverRecoveryScope()?.let { old ->
+            old.transport == PhysicalTransport.WIFI &&
+                (handoverRecoveryProbe.isPending(old) || handler.hasCallbacks(earlyProbe))
+        } == true
         val inFlight = pendingReadyNetwork
         val keepInFlight = !pathChanged && inFlight != null && selected == inFlight.network &&
             networkApplyBarrier.advanceCapabilities(networkApplyOwner(SystemClock.elapsedRealtime()), epoch + 1)
@@ -884,6 +890,7 @@ class TunnelService : VpnService() {
             token?.let {runCatching {host?.cancelRouteChecks(it)}}
             policyJob?.cancel()
             healthJob?.cancel(); healthJob = null
+            handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
             if (pathChanged) finalTcpRecheck.pathChanged() else finalTcpRecheck.resetSeries()
             if (pathChanged) requiredHealthBackoff.reset()
@@ -906,7 +913,7 @@ class TunnelService : VpnService() {
             phase("Recovering", if (pathChanged) "network_changed" else "network_capabilities_changed")
             if (updateReadyNetwork) queueReadyNetworkUpdate() else {
                 checkRoutes()
-                probe()
+                probe(replaceWifiWake = replaceWifiWake)
             }
         }
         reconcile()
@@ -1623,6 +1630,7 @@ class TunnelService : VpnService() {
         PolicyChecks.invalidate()
         policyJob?.cancel()
         healthJob?.cancel(); healthJob = null
+        handler.removeCallbacks(earlyProbe)
         handler.removeCallbacks(earlyHandoverProbe)
         handoverRecoveryProbe.pathChanged(null)
         OverlaySnapshot.clear()
@@ -1709,14 +1717,20 @@ class TunnelService : VpnService() {
         phase("Recovering", code, generation)
         retire(true)
     }
-    private fun probe(earlyHandover: Boolean = false) {
+    private fun probe(earlyHandover: Boolean = false, replaceWifiWake: Boolean = false) {
         if (policyJob != null && internetHealthy) return
         if (healthJob != null || !ready || network == null || pendingReadyNetwork != null) return
         val checkpoint = store.checkpoint()
         if (!Recovery.current(checkpoint, boundGeneration)) return
         val retryScope = handoverRecoveryScope()
         if (earlyHandover && (retryScope == null || !handoverRecoveryProbe.isPending(retryScope))) return
-        if (!earlyHandover && !requiredHealthBackoff.ready(SystemClock.uptimeMillis())) return
+        val nowMs = SystemClock.uptimeMillis()
+        if (!earlyHandover && !requiredHealthBackoff.ready(nowMs)) {
+            if (replaceWifiWake) requiredHealthBackoff.capabilityWakeAt(
+                retryScope, probeContext?.network?.validated == true, lastProbe, nowMs,
+            )?.let { handler.postAtTime(earlyProbe, it) }
+            return
+        }
         invalidatePeerStarts()
         // The detector and live checks share the serial coordinator. Cancel
         // its receipt wait or active sockets even if this check needs a gap.
@@ -1814,7 +1828,10 @@ class TunnelService : VpnService() {
                     if (stableSince == 0L) stableSince = now
                     successes++
                     requiredHealthBackoff.stable(now - stableSince, successes)
-                    if (!store.updateCurrent(generation) { store.put(it, Recovery.stable(store.checkpoint(it), now - stableSince, successes)) }) return@post
+                    val current = store.adjustCheckpoint {
+                        if (Recovery.current(it, generation)) Recovery.stable(it, now - stableSince, successes) else it
+                    }
+                    if (!Recovery.current(current, generation)) return@post
                     phase("Online", "required_https_ok", generation, measurement = measurement)
                     // Observe this exact renewed receipt only after a fresh owned request.
                     // No new probe, transport, activation generation or native restart.
@@ -1850,7 +1867,7 @@ class TunnelService : VpnService() {
             job.cancel()
         }
     }
-    private fun healthProbeGap(): Long = 5_000L - (SystemClock.uptimeMillis() - lastProbe)
+    private fun healthProbeGap(): Long = RequiredHealthBackoff.MIN_PROBE_GAP_MS - (SystemClock.uptimeMillis() - lastProbe)
     private val earlyProbe = Runnable { probe() }
     private val earlyHandoverProbe = Runnable { probe(earlyHandover = true) }
     private fun allowsDeferredFirstTunnel(generation: Long, engineHash: String? = null): Boolean {
