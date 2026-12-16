@@ -4,17 +4,19 @@ package bridge
 import (
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 
 	"github.com/sagernet/sing-box/protocol/group"
 )
 
 // Owned by one Runtime under routes.mu. Only Start can publish the concrete
-// default outbound, and Cancel permanently removes the binding before teardown.
+// default outbound. Cancel retires the signal before waiting for routes.mu.
 type finalTCPBinding struct {
-	owner  *Runtime
-	lease  *leaseGuard
-	tag    string
-	target *group.URLTest
+	owner   *Runtime
+	lease   *leaseGuard
+	tag     string
+	target  *group.URLTest
+	retired atomic.Bool
 }
 
 // EngineConfig.render adds exactly this one non-application rule. Any other
@@ -130,7 +132,7 @@ func (e *Runtime) RecheckFinalTcp() bool {
 	}
 	defer e.routes.mu.Unlock()
 	b := e.finalTCP
-	if b == nil || b.owner != e || b.target == nil || e.box == nil || e.adaptive != nil ||
+	if b == nil || b.retired.Load() || b.owner != e || b.target == nil || e.box == nil || e.adaptive != nil ||
 		e.platform == nil || b.lease == nil || b.lease != e.platform.lease ||
 		e.routes.ctx == nil || e.routes.ctx.Err() != nil || e.routes.lookup == nil {
 		return false
@@ -141,7 +143,7 @@ func (e *Runtime) RecheckFinalTcp() bool {
 	}
 	current, ok := e.routes.lookup(b.tag)
 	if !ok || current != b.target || b.target.Tag() != b.tag || e.box.Outbound().Default() != b.target ||
-		b.lease.state.Load() != state || !b.lease.allowed() || e.routes.ctx.Err() != nil {
+		b.retired.Load() || b.lease.state.Load() != state || !b.lease.allowed() || e.routes.ctx.Err() != nil {
 		return false
 	}
 	return b.target.RecheckSelectedTCP()

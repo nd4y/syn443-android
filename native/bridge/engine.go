@@ -228,7 +228,7 @@ func (e *Runtime) Start() error {
 		return err
 	}
 	e.routes.mu.Lock()
-	if e.finalTCP != nil {
+	if e.finalTCP != nil && !e.finalTCP.retired.Load() {
 		e.finalTCP.target, _ = e.box.Outbound().Default().(*group.URLTest)
 	}
 	e.routes.mu.Unlock()
@@ -236,13 +236,13 @@ func (e *Runtime) Start() error {
 }
 
 func (e *Runtime) Cancel() {
+	if e.finalTCP != nil {
+		e.finalTCP.retired.Store(true)
+	}
 	if e.adaptive != nil {
 		e.adaptive.Close()
 	}
-	e.routes.mu.Lock()
-	e.finalTCP = nil
-	e.routes.stopLocked()
-	e.routes.mu.Unlock()
+	e.routes.stop()
 	e.cancel()
 }
 func (e *Runtime) Close() error { e.Cancel(); return e.box.Close() }
