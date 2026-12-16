@@ -92,6 +92,7 @@ class TunnelService : VpnService() {
     private var healthJob: PolicyChecks? = null
     private val requiredHealthBackoff = RequiredHealthBackoff()
     private val handoverRecoveryProbe = HandoverRecoveryProbe()
+    private val finalTcpRecheck = FinalTcpRecheck()
     private val networkApplyTiming = NetworkApplyTiming()
     private val networkApplyBarrier = NetworkApplyBarrier()
     private var retryHeavy = false
@@ -558,6 +559,17 @@ class TunnelService : VpnService() {
 
     @Volatile private var selectedLinkReport: PhysicalLinkReport? = null
 
+    private fun finalTcpOwner(policy: RuntimePolicies.Snapshot, count: Int, synthetic: Boolean): FinalTcpRecheck.Owner? {
+        val path = probeContext?.network ?: return null
+        val scope = routeScope(policy) ?: return null
+        val link = selectedLinkReport ?: return null
+        if (!ownsReadyEngine(scope.intent) || host == null || network?.networkHandle != path.handle ||
+            link.epoch != scope.network || link.transport != path.transport ||
+            !PeerStartGate.liveLease(appliedLeaseDeadline, SystemClock.elapsedRealtime())) return null
+        return finalTcpRecheck.capture(scope, policy, path, count,
+            synthetic = synthetic, activating = policyJob != null)
+    }
+
     private fun handoverRecoveryScope(): HandoverRecoveryProbe.Scope? {
         val transport = selectedLinkReport?.transport ?: return null
         if (transport != PhysicalTransport.WIFI && transport != PhysicalTransport.CELLULAR) return null
@@ -873,6 +885,7 @@ class TunnelService : VpnService() {
             policyJob?.cancel()
             healthJob?.cancel(); healthJob = null
             handler.removeCallbacks(earlyHandoverProbe)
+            if (pathChanged) finalTcpRecheck.pathChanged() else finalTcpRecheck.resetSeries()
             if (pathChanged) requiredHealthBackoff.reset()
             val retryScope = if (ready && !retiring) handoverRecoveryScope() else null
             when {
@@ -1107,6 +1120,7 @@ class TunnelService : VpnService() {
         if (!networkApplyBarrier.accept(reported, networkApplyOwner(SystemClock.elapsedRealtime()),
                 SystemClock.uptimeMillis())) return
         clearReadyNetworkUpdate()
+        finalTcpRecheck.pathApplied(reported)
         runCatching { recordTiming() }
         if (update.fixture) store.updateCurrent(update.generation) {
             val count = if (it.optLong("testReadyNetworkDeliveredEpoch") == update.epoch)
@@ -1600,6 +1614,7 @@ class TunnelService : VpnService() {
         clearReadyNetworkUpdate()
         networkApplyTiming.clear()
         deliveredReadyNetworkEpoch = -1L
+        finalTcpRecheck.pathChanged()
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
         clearCellularMode();appliedDetectorExpiry=0L
@@ -1715,11 +1730,13 @@ class TunnelService : VpnService() {
         }
         handler.removeCallbacks(earlyProbe)
         val currentToken = token; val currentEpoch = epoch; val generation = boundGeneration
-        val activation = policies.read().journal.activationGeneration
+        val initialPolicy = policies.read()
+        val activation = initialPolicy.journal.activationGeneration
         val reportHash = runningConfigHash
         val synthetic = io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")
         val reportTicket = if(synthetic)null else policies.pendingActivationReport(reportHash)
         val targets=runCatching {policies.internetChecks(runningConfigHash,synthetic)}.getOrElse {
+            finalTcpRecheck.resetSeries()
             internetHealthy=false
             phase("BlockedByPolicy","health_policy_not_authorized",generation)
             return
@@ -1731,6 +1748,8 @@ class TunnelService : VpnService() {
         } else handoverRecoveryProbe.clearPending()
         // Limited to the live tunnel. Activation, enrollment and detector
         // checks retain their original single-handshake behavior.
+        val currentHost = host
+        val recheckOwner = runCatching { finalTcpOwner(initialPolicy, targets.size, synthetic) }.getOrNull()
         val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
         healthJob = job
         lastProbe = startedAt
@@ -1757,11 +1776,24 @@ class TunnelService : VpnService() {
             handler.post {
                 if (healthJob !== job) return@post
                 healthJob = null
-                if (destroyed || retiring || !ready || currentToken != token || currentEpoch != epoch || activation != policies.read().journal.activationGeneration || !Recovery.current(store.checkpoint(), generation)) return@post
+                if (destroyed || retiring || !ready || currentToken != token || currentEpoch != epoch ||
+                    activation != policies.read().journal.activationGeneration || !Recovery.current(store.checkpoint(), generation)) {
+                    finalTcpRecheck.resetSeries()
+                    return@post
+                }
                 if(runCatching {policies.internetChecks(runningConfigHash,synthetic)==targets}.getOrDefault(false).not()) {
+                    finalTcpRecheck.resetSeries()
                     internetHealthy=false
                     phase("BlockedByPolicy","health_policy_not_authorized",generation)
                     return@post
+                }
+                // Request only a fresh native comparison. No health result, route
+                // selection, restart or retry timer is derived from this hint.
+                val after = if (recheckOwner != null && host === currentHost && result.complete && !ok)
+                    runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
+                val issuedAt = SystemClock.elapsedRealtime()
+                finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt)?.let { owner ->
+                    runCatching { currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt) }
                 }
                 PolicyChecks.recordInternet(result,generation,currentEpoch,activation)
                 if (!result.complete) {
@@ -1813,6 +1845,7 @@ class TunnelService : VpnService() {
             }
         }
         if (!accepted && healthJob === job) {
+            finalTcpRecheck.resetSeries()
             healthJob = null
             job.cancel()
         }
@@ -1988,6 +2021,7 @@ class TunnelService : VpnService() {
         invalidatePeerStarts()
         // Activation uses the same bounded process-wide probe pool.
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
+        finalTcpRecheck.resetSeries()
         if (internetHealthy) { healthJob?.cancel(); healthJob = null }
         val job = PolicyChecks(io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")); policyJob = job
         val generation = store.checkpoint().generation; val activation = d.journal.activationGeneration
@@ -2090,6 +2124,7 @@ class TunnelService : VpnService() {
         LifecycleAccess.detach(this)
         invalidatePeerStarts()
         LoginController.get(this).cancelOptionalNetworkWork()
+        finalTcpRecheck.pathChanged()
         destroyed = true; token = null; ready = false
         physicalDns.cancelAll()
         stopPolicyObservation?.invoke();stopPolicyObservation=null

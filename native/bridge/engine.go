@@ -51,6 +51,7 @@ type Runtime struct {
 	platform  *platform
 	routes    *routeRunner
 	adaptive  *privateAdaptiveOwner
+	finalTCP  *finalTCPBinding
 }
 
 func NewRuntime(config, routeSelection string, fd int32, protector Protector, name string, index int32, leaseDeadline int64) (*Runtime, error) {
@@ -174,6 +175,11 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 		return nil, errors.New("missing engine DNS router")
 	}
 	r := &Runtime{box: instance, dnsRouter: router, cancel: cancel, platform: p, routes: routes}
+	if leaseDeadline > 1 && routeSelection == "" && adaptiveInput == nil {
+		if tag := finalTCPTag(engineConfig); tag != "" {
+			r.finalTCP = &finalTCPBinding{owner: r, lease: guard, tag: tag}
+		}
+	}
 	if adaptiveInput != nil {
 		wire := adaptiveInput.wire
 		catalogue, err := newPrivatePathCatalogue(ctx, instance.Router(), wire.catalogue)
@@ -217,12 +223,26 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 	}
 	return r, nil
 }
-func (e *Runtime) Start() error { return e.box.Start() }
+func (e *Runtime) Start() error {
+	if err := e.box.Start(); err != nil {
+		return err
+	}
+	e.routes.mu.Lock()
+	if e.finalTCP != nil {
+		e.finalTCP.target, _ = e.box.Outbound().Default().(*group.URLTest)
+	}
+	e.routes.mu.Unlock()
+	return nil
+}
+
 func (e *Runtime) Cancel() {
 	if e.adaptive != nil {
 		e.adaptive.Close()
 	}
-	e.routes.stop()
+	e.routes.mu.Lock()
+	e.finalTCP = nil
+	e.routes.stopLocked()
+	e.routes.mu.Unlock()
 	e.cancel()
 }
 func (e *Runtime) Close() error { e.Cancel(); return e.box.Close() }

@@ -572,6 +572,13 @@ if mode=="emulator":
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession',
         'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android expired-session retirement cases missing'
+    assert {("io.syn443.android.FinalTcpRecheckTest", name) for name in (
+        "twoDistinctCurrentFailuresRequestOnlyTheAppliedPath",
+        "successMixedIncompleteOrUnsafeResultsBreakTheSeries",
+        "activationDebugCaptiveAndUnownedChecksAreIneligible",
+        "ownerChangesAndLateResultsCannotJoinTwoFailures",
+        "capabilityChangesAndRetirementCannotRenewDispatchBudget",
+    )} <= set(identities), "Missing final TCP recheck ownership or admission outcomes"
     assert ("io.syn443.android.HealthChecksTest", "validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck") in identities, "Missing validated Wi-Fi handover proof"
     assert ('io.syn443.android.HealthChecksTest','platformDnsResponsesReachOnlyCurrentInternetDiagnostics') in identities, 'Missing DNS health outcome'
     assert ('io.syn443.android.HealthChecksTest','androidDnsRetainsBoundedDistinctAddressesForFallbackAndStillCancelsQuery') in {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android DNS fallback case missing'

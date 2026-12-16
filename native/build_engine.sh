@@ -61,6 +61,10 @@ check_selector_sessions() {
     jq -es '[.[] | select(.Package == "io.syn443/bridge" and
         .Test == "TestDefaultURLTestVLESSRecoversAfterInnerTLSClosure" and
         .Action != "output") | .Action] == ["run","pass"]' "$1"
+    for test in TestFinalTCPRecheckConfiguration TestFinalTCPRecheckRequiresLiveOwner TestFinalTCPRecheckSignalsManagedURLTest; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
 }
 go test -json -tags=with_gvisor,with_utls,with_quic ./... io.syn443/engine-netbird | tee "$work/native-tests.jsonl"
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl"
@@ -95,6 +99,9 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
       github.com/sagernet/sing-box/protocol/group \
       github.com/sagernet/sing-box/common/dialer | tee "$work/native-patched-race-tests.jsonl"
     python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-patched-race-tests.jsonl" --nested-grpc
+    for test in TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
+      jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
+    done
     for test in TestURLTestInvalidatesPreviousNetwork TestURLTestWaitingSelectionUsesNewGeneration TestURLTestInFlightSuccess TestURLTestInFlightSuccess/{tcp,udp,packet}/{handover,cancel,close,current}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done

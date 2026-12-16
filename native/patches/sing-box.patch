@@ -1317,7 +1317,7 @@ index 730040f..f49b658 100644
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +220,23 @@ type URLTestGroup struct {
+@@ -192,14 +220,24 @@ type URLTestGroup struct {
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1334,6 +1334,7 @@ index 730040f..f49b658 100644
 +	probeCtx                     context.Context
 +	probeCancel                  context.CancelFunc
 +	activeProbe                  *urlTestScan
++	tcpRecheck                   tcpRecheckState
  	selectedOutboundTCP          adapter.Outbound
  	selectedOutboundUDP          adapter.Outbound
  	interruptGroup               *interrupt.Group
@@ -1341,7 +1342,7 @@ index 730040f..f49b658 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +266,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +267,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1351,7 +1352,7 @@ index 730040f..f49b658 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +277,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,11 +278,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1374,7 +1375,7 @@ index 730040f..f49b658 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +319,7 @@ func (g *URLTestGroup) Touch() {
+@@ -271,6 +320,7 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
@@ -1382,7 +1383,7 @@ index 730040f..f49b658 100644
  	g.access.Lock()
  	defer g.access.Unlock()
  	if g.ticker == nil {
-@@ -285,19 +334,26 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +335,37 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1392,6 +1393,17 @@ index 730040f..f49b658 100644
 +}
 +
 +func (g *URLTestGroup) selectLocked(network string) (adapter.Outbound, bool) {
++	if network == N.NetworkTCP && g.tcpRecheck.skip != nil {
++		now := time.Now()
++		if now.Before(g.tcpRecheck.until) {
++			if reserve := g.tcpReserveLocked(g.tcpRecheck.skip, now); reserve != nil {
++				return reserve, true
++			}
++			if g.freshTCPLocked(g.tcpRecheck.skip, now) != nil {
++				return g.tcpRecheck.skip, true
++			}
++		}
++	}
 +	histories := g.historyFor(network)
  	var minDelay uint16
  	var minOutbound adapter.Outbound
@@ -1411,7 +1423,7 @@ index 730040f..f49b658 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +363,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +375,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1420,7 +1432,7 @@ index 730040f..f49b658 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +419,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +431,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1459,7 +1471,7 @@ index 730040f..f49b658 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +455,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +467,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -1579,18 +1591,20 @@ index 730040f..f49b658 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..e75bfe7
+index 0000000..3f86815
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,271 @@
 +package group
 +
 +import (
 +	"context"
 +	"net"
++	"slices"
 +	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
 +	E "github.com/sagernet/sing/common/exceptions"
 +	N "github.com/sagernet/sing/common/network"
 +)
@@ -1648,8 +1662,11 @@ index 0000000..e75bfe7
 +	if verified {
 +		// Remember the member actually used before the full scan completes, so a
 +		// later better choice interrupts internal UDP binds connected to that member.
-+		if network == N.NetworkTCP && g.selectedOutboundTCP == nil {
++		if network == N.NetworkTCP && (g.selectedOutboundTCP == nil || g.tcpRecheck.skip != nil) {
 +			g.selectedOutboundTCP = outbound
++			if !time.Now().Before(g.tcpRecheck.until) {
++				g.tcpRecheck.skip = nil
++			}
 +		} else if network == N.NetworkUDP && g.selectedOutboundUDP == nil {
 +			g.selectedOutboundUDP = outbound
 +		}
@@ -1719,6 +1736,12 @@ index 0000000..e75bfe7
 +func (g *URLTestGroup) invalidateNetwork() {
 +	g.selectionAccess.Lock()
 +	g.generation.Add(1)
++	// Retire only this network's evidence. Keep the rate limit and the
++	// in-flight slot until even an uncooperative old dial has returned.
++	if g.tcpRecheck.running != nil {
++		g.tcpRecheck.cancel()
++	}
++	g.tcpRecheck.skip = nil
 +	if g.activeProbe != nil {
 +		g.activeProbe.cancel()
 +		g.activeProbe = nil
@@ -1745,12 +1768,110 @@ index 0000000..e75bfe7
 +	}
 +	g.historyFor(network).DeleteURLTestHistory(tag)
 +}
++
++// A recheck never publishes into history, which can also serve UDP or
++// another group. All fields are protected by selectionAccess.
++type tcpRecheckState struct {
++	next    time.Time
++	running chan struct{}
++	cancel  context.CancelFunc
++	skip    adapter.Outbound
++	until   time.Time
++}
++
++func (g *URLTestGroup) freshTCPLocked(member adapter.Outbound, now time.Time) *adapter.URLTestHistory {
++	h := g.history.LoadURLTestHistory(member.Tag())
++	if h == nil || now.Before(h.Time) || now.Sub(h.Time) >= g.interval {
++		return nil
++	}
++	return h
++}
++
++// Re-evaluate the reserve on every selection. An exclusion cannot remove
++// the last usable route, even if a later ordinary scan loses the reserve.
++func (g *URLTestGroup) tcpReserveLocked(skip adapter.Outbound, now time.Time) adapter.Outbound {
++	var best adapter.Outbound
++	var delay uint16
++	for _, member := range g.outbounds {
++		if member.Tag() == skip.Tag() {
++			continue
++		}
++		h := g.freshTCPLocked(member, now)
++		if h != nil && member == g.selectedOutboundTCP {
++			return member
++		}
++		if h != nil && (best == nil || h.Delay < delay) {
++			best, delay = member, h.Delay
++		}
++	}
++	return best
++}
++
++// RecheckSelectedTCP admits a hint, never a failure verdict. Only the
++// group's own URL is probed. No application connection or payload is used.
++func (s *URLTest) RecheckSelectedTCP() bool {
++	g := s.group
++	if g == nil {
++		return false
++	}
++	g.selectionAccess.Lock()
++	defer g.selectionAccess.Unlock()
++	r := &g.tcpRecheck
++	now := time.Now()
++	member := g.selectedOutboundTCP
++	if member == nil || r.running != nil || now.Before(r.next) || r.skip != nil && now.Before(r.until) ||
++		g.probeCtx.Err() != nil || g.link == "" || len(g.outbounds) < 2 || len(g.outbounds) > 64 {
++		return false
++	}
++	for _, m := range g.outbounds {
++		switch m.Type() {
++		case "vless", "http", "socks", "ssh":
++		default:
++			return false
++		}
++		if len(m.Dependencies()) != 0 || !slices.Contains(m.Network(), N.NetworkTCP) {
++			return false
++		}
++	}
++	selected, verified := g.selectLocked(N.NetworkTCP)
++	h := g.freshTCPLocked(member, now)
++	if !verified || selected != member || h == nil || g.tcpReserveLocked(member, now) == nil {
++		return false
++	}
++	ctx, cancel := context.WithTimeout(g.probeCtx, 4*time.Second)
++	r.next, r.running, r.cancel = now.Add(30*time.Second), make(chan struct{}), cancel
++	generation, stamp, delay := g.generation.Load(), h.Time, h.Delay
++	go func() {
++		defer cancel()
++		_, err := urltest.URLTest(ctx, g.link, member)
++		g.selectionAccess.Lock()
++		defer g.selectionAccess.Unlock()
++		close(r.running)
++		r.running, r.cancel = nil, nil
++		if err == nil || ctx.Err() == context.Canceled || g.probeCtx.Err() != nil ||
++			generation != g.generation.Load() || g.selectedOutboundTCP != member {
++			return
++		}
++		now := time.Now()
++		latest := g.freshTCPLocked(member, now)
++		current, verified := g.selectLocked(N.NetworkTCP)
++		if !verified || current != member || latest == nil || !latest.Time.Equal(stamp) || latest.Delay != delay {
++			return
++		}
++		if reserve := g.tcpReserveLocked(member, now); reserve != nil {
++			r.skip, r.until = member, now.Add(30*time.Second)
++			// Update the displayed TCP member without interrupting old flows.
++			g.selectedOutboundTCP = reserve
++		}
++	}()
++	return true
++}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..7c848fb
+index 0000000..b25b076
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,759 @@
 +package group
 +
 +import (
@@ -2332,6 +2453,182 @@ index 0000000..7c848fb
 +				}
 +			})
 +		}
++	}
++}
++
++func newTCPRecheckGroup(t *testing.T, dial func(context.Context) (net.Conn, error)) *URLTest {
++	t.Helper()
++	g := newHealthGroup(t, dial, healthyPipe)
++	for i, member := range g.outbounds {
++		member.(*healthOutbound).Adapter = outbound.NewAdapter("vless", member.Tag(), member.Network(), nil)
++		g.history.StoreURLTestHistory(member.Tag(), &adapter.URLTestHistory{Time: time.Now(), Delay: uint16(1 + i*100)})
++	}
++	g.performUpdateCheck()
++	return &URLTest{group: g}
++}
++
++func finishTCPRecheck(t *testing.T, g *URLTestGroup) {
++	t.Helper()
++	g.selectionAccess.RLock()
++	done := g.tcpRecheck.running
++	g.selectionAccess.RUnlock()
++	if done != nil {
++		select {
++		case <-done:
++		case <-time.After(2 * time.Second):
++			t.Fatal("TCP recheck did not finish")
++		}
++	}
++}
++
++func TestURLTestRecheckSelectedTCPIsolated(t *testing.T) {
++	var calls, reserves atomic.Int32
++	s := newTCPRecheckGroup(t, func(ctx context.Context) (net.Conn, error) {
++		calls.Add(1)
++		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 4*time.Second {
++			t.Error("missing TCP recheck deadline")
++		}
++		return unavailable(ctx)
++	})
++	g := s.group
++	g.outbounds[1].(*healthOutbound).dial = func(ctx context.Context) (net.Conn, error) {
++		reserves.Add(1)
++		return unavailable(ctx)
++	}
++	other := newHealthGroup(t, unavailable, unavailable)
++	other.history = g.history
++	before := *g.history.LoadURLTestHistory("a")
++	g.interruptExternalConnections = true
++	client, peer := net.Pipe()
++	defer peer.Close()
++	existing := g.interruptGroup.NewConn(client, true)
++	defer existing.Close()
++	if !s.RecheckSelectedTCP() {
++		t.Fatal("recheck not admitted")
++	}
++	finishTCPRecheck(t, g)
++	if calls.Load() != 1 || reserves.Load() != 0 || s.RecheckSelectedTCP() {
++		t.Fatal("recheck scanned the pool or ignored the rate limit")
++	}
++	if s.Now() != "b" || s.NowUDP() != "a" || existing.SetDeadline(time.Now().Add(time.Second)) != nil {
++		t.Fatal("incorrect TCP selection or interrupted an established stream")
++	}
++	if h := g.history.LoadURLTestHistory("a"); h == nil || !h.Time.Equal(before.Time) || h.Delay != before.Delay {
++		t.Fatal("mutated shared history")
++	}
++	check := func(group *URLTestGroup, network, want string) {
++		t.Helper()
++		chosen, _, ok := group.selectVerified(network)
++		if !ok || chosen.Tag() != want {
++			t.Fatalf("expected %s member %s", network, want)
++		}
++	}
++	check(g, N.NetworkTCP, "b")
++	check(g, N.NetworkUDP, "a")
++	check(other, N.NetworkTCP, "a")
++	g.history.DeleteURLTestHistory("b")
++	check(g, N.NetworkTCP, "a")
++	g.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 101})
++	check(g, N.NetworkTCP, "b")
++	g.selectionAccess.Lock()
++	g.tcpRecheck.until = time.Now()
++	g.selectionAccess.Unlock()
++	check(g, N.NetworkTCP, "a")
++}
++
++func TestURLTestRecheckSelectedTCPAdmission(t *testing.T) {
++	for _, scenario := range []string{"single", "unverified", "expired", "nested", "detour", "closed"} {
++		t.Run(scenario, func(t *testing.T) {
++			s := newTCPRecheckGroup(t, unavailable)
++			g := s.group
++			reserve := g.outbounds[1].(*healthOutbound)
++			switch scenario {
++			case "single":
++				g.outbounds = g.outbounds[:1]
++			case "unverified":
++				g.history.DeleteURLTestHistory("a")
++			case "expired":
++				g.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now().Add(-g.interval)})
++			case "nested":
++				reserve.Adapter = outbound.NewAdapter("selector", "b", reserve.Network(), nil)
++			case "detour":
++				reserve.Adapter = outbound.NewAdapter("vless", "b", reserve.Network(), []string{"c"})
++			case "closed":
++				_ = g.Close()
++			}
++			if s.RecheckSelectedTCP() {
++				t.Fatal("admitted an unsupported or unconfirmed group")
++			}
++		})
++	}
++}
++
++func TestURLTestRecheckSelectedTCPFences(t *testing.T) {
++	for _, event := range []string{"success", "fresh", "changed", "lost", "network", "close"} {
++		t.Run(event, func(t *testing.T) {
++			entered := make(chan context.Context, 1)
++			release := make(chan struct{})
++			resume := sync.OnceFunc(func() { close(release) })
++			defer resume()
++			var calls, starts atomic.Int32
++			s := newTCPRecheckGroup(t, func(ctx context.Context) (net.Conn, error) {
++				if calls.Add(1) == 1 {
++					entered <- ctx
++					<-release
++					if event != "success" {
++						return unavailable(ctx)
++					}
++				}
++				return healthyPipe(ctx)
++			})
++			g := s.group
++			var wg sync.WaitGroup
++			for range 8 {
++				wg.Add(1)
++				go func() {
++					defer wg.Done()
++					if s.RecheckSelectedTCP() {
++						starts.Add(1)
++					}
++				}()
++			}
++			wg.Wait()
++			var probe context.Context
++			select {
++			case probe = <-entered:
++			case <-time.After(2 * time.Second):
++				t.Fatal("recheck did not dial")
++			}
++			if starts.Load() != 1 || calls.Load() != 1 || s.Now() != "a" {
++				t.Fatal("duplicate recheck or premature switch")
++			}
++			switch event {
++			case "fresh":
++				_, _ = g.urlTest(t.Context(), true)
++			case "changed":
++				g.selectionAccess.Lock()
++				g.selectedOutboundTCP = g.outbounds[1]
++				g.selectionAccess.Unlock()
++			case "lost":
++				g.history.DeleteURLTestHistory("b")
++			case "network":
++				g.invalidateNetwork()
++				finishCheck(t, g)
++			case "close":
++				_ = g.Close()
++			}
++			if (event == "network" || event == "close") && probe.Err() == nil {
++				t.Fatal("retired recheck context still live")
++			}
++			resume()
++			finishTCPRecheck(t, g)
++			g.selectionAccess.RLock()
++			skipped := g.tcpRecheck.skip != nil
++			g.selectionAccess.RUnlock()
++			if skipped || s.RecheckSelectedTCP() {
++				t.Fatal("stale failure applied or cooldown lost")
++			}
++		})
 +	}
 +}
 diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go

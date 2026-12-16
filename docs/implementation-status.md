@@ -1,5 +1,15 @@
 # Implementation and acceptance snapshot
 
+## Network transitions in version 183
+
+Two independent transport failures from mandatory checks can ask the
+current engine to verify the selected TCP member of an unambiguous final
+URLTest group. The signal carries only session and network ownership
+and expires after two seconds. It cannot supply a destination or switch
+routes. The group checks its own configured endpoint. Only a failed
+member check with a verified alternative can influence future TCP dials.
+Existing connections and UDP selection are preserved.
+
 ## Network transitions in version 182
 
 On validated Wi-Fi a single timeout while connecting or waiting for a
