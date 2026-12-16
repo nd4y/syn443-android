@@ -27,6 +27,15 @@ def elapsed(clock, start):
     return (delta + 999_999) // 1_000_000
 
 
+def _controls(reader):
+    # Keep sequential readers compatible. A failed pair must never be retried
+    # as individual calls, which could mix two different observations.
+    pair = getattr(reader, "status_and_auth", None)
+    if pair is not None:
+        return pair()
+    return reader.status(), reader.auth()
+
+
 def observe(reader, *, cycles, first_target, revision, expected_config,
             emit, clock=time.monotonic_ns, sleep=time.sleep):
     # Declare the whole denominator before USB access. Do not collect only
@@ -44,26 +53,26 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
     stage = "baseline"
     try:
         require(reader.physical(target))
-        generation = reader.status().get("generation")
-        login = reader.auth()
+        initial, login = _controls(reader)
+        generation = initial.get("generation")
         session = login.get("generation")
+        require(type(generation) is int and 0 <= generation <= MAX_INT)
         require(type(session) is int and 0 < session <= MAX_INT and authorized(login, revision))
 
-        def check_session():
-            auth = reader.auth()
+        def checked_controls():
+            status, auth = _controls(reader)
+            require(status.get("desiredOn") is True and type(status.get("generation")) is int
+                    and status["generation"] == generation)
             require(authorized(auth, revision) and type(auth.get("generation")) is int
                     and auth["generation"] == session)
-            return auth
+            return status, auth
 
         owner_uid = None
 
         def sample(start):
             """Keep the HTTPS completion time only if the subsequent checks confirm its path."""
             nonlocal owner_uid
-            before = reader.status()
-            require(before.get("desiredOn") is True and type(before.get("generation")) is int
-                    and before["generation"] == generation)
-            check_session()
+            before, _ = checked_controls()
             guard = dict(generation=generation, previous_epoch=last_epoch, transport=target,
                          revision=revision, expected_config=expected_config)
             if not ready(before, **guard):
@@ -80,10 +89,7 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             outcome = reader.probe()
             response_ms = elapsed(clock, start)
             end_owner = reader.owned()
-            after = reader.status()
-            auth = check_session()
-            require(after.get("desiredOn") is True and type(after.get("generation")) is int
-                    and after["generation"] == generation)
+            after, auth = checked_controls()
             if end_owner is None or end_owner.identity != owner.identity:
                 return None
             if (confirm_probe(before=before, after=after, auth=auth, tun_before=owner.tun,

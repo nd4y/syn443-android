@@ -75,6 +75,38 @@ class HealthChecksTest {
             PhysicalTransport.WIFI, networkValidated = true))
     }
 
+    @Test fun isolatedWifiConnectAndResponseTimeoutUseOnlyInitialPathAllowance() {
+        val pass = CheckObservation(Outcome.PASS)
+        val trust = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST)
+        val dns = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.RESOLVE)
+        for (stage in listOf(Stage.CONNECT, Stage.RESPONSE)) {
+            val timeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, stage)
+            assertTrue(eligible(timeout))
+            assertTrue(eligible(pass, timeout))
+            assertTrue(eligible(timeout, pass))
+            assertFalse(eligible(timeout, validated = false))
+            assertEquals(stage == Stage.CONNECT, eligible(timeout, transport = PhysicalTransport.CELLULAR))
+            for (other in listOf(trust, dns, timeout, CheckObservation(Outcome.DEADLINE),
+                    CheckObservation(Outcome.CANCELLED), CheckObservation(Outcome.UNAVAILABLE))) {
+                assertFalse(eligible(timeout, other))
+                assertFalse(eligible(other, timeout))
+            }
+            val batch = Batch(listOf(Outcome.FAIL), listOf(timeout))
+            assertFalse(PolicyChecks.onlyClosedHandshakes(batch))
+            val scope = io.syn443.recovery.HandoverRecoveryProbe.Scope(1, 2, PhysicalTransport.WIFI)
+            val allowance = io.syn443.recovery.HandoverRecoveryProbe()
+            allowance.pathChanged(scope)
+            assertTrue(allowance.request(scope, 5_000, PolicyChecks.onlyClosedHandshakes(batch)))
+            assertTrue(allowance.dispatched(scope, 5_001))
+            assertFalse(allowance.request(scope, 40_000))
+            allowance.pathChanged(scope)
+            allowance.succeeded(scope, true, 41_000)
+            assertFalse(allowance.request(scope, 42_000, PolicyChecks.onlyClosedHandshakes(batch)))
+        }
+        assertFalse(eligible(CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.REQUEST)))
+        assertFalse(eligible(CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.RESPONSE)))
+    }
+
     @Test fun cellularHandoverRequiresProofFromEveryFailureRegardlessOfOrder() {
         val eof = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.EOF,
             transientTlsTransport = true)

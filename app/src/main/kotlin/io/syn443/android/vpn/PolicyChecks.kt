@@ -50,6 +50,14 @@ class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = f
                 PhysicalTransport.CELLULAR -> Unit
                 else -> return false
             }
+            // Only a single failed mandatory check can request this confirmation.
+            // HandoverRecoveryProbe consumes the existing path allowance and refuses
+            // these timeouts after the first success. Never replay application data.
+            if (transport == PhysicalTransport.WIFI && failed.size == 1) {
+                val failure = failed.single()
+                if (failure.failure == Failure.TIMEOUT &&
+                    (failure.stage == Stage.CONNECT || failure.stage == Stage.RESPONSE)) return true
+            }
             // A typed transient failure cannot hide another failed mandatory check.
             return failed.isNotEmpty() && failed.all {
                 it.transientTlsTransport || isHandoverRecoveryTimeout(it.failure, it.stage, transport, networkValidated)

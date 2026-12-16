@@ -77,6 +77,55 @@ class Device:
 
 
 class CampaignTest(unittest.TestCase):
+    def test_fresh_control_pairs_bracket_each_probe_and_preserve_elapsed_time(self):
+        phone = Device()
+        reads = []
+
+        def pair():
+            reads.append(phone.attempts)
+            phone.sleep(1.1)
+            status = Device.status(phone)
+            if len(reads) == 4:  # The first cellular poll is not ready.
+                status["engineActive"] = False
+            return status, Device.auth(phone)
+
+        phone.status_and_auth = pair
+        phone.status = phone.auth = lambda: self.fail("Unexpected single control request")
+        report = phone.run()
+        self.assertTrue(report["sloPassed"])
+        self.assertEqual(reads, [0, 0, 1, 1, 1, 2, 2, 3])
+        # Count both cellular polls and the retry delay, but no post-HTTPS confirmation time.
+        self.assertEqual([row["elapsedMs"] for row in report["rows"]], [2851, 1101])
+
+    def test_failed_or_inconsistent_control_pair_stops_the_measurement(self):
+        for at in (4, 5):  # Immediately before or after the first recovery probe.
+            for change in ("provider", "generation", "session", "revision"):
+                with self.subTest(at=at, change=change):
+                    phone = Device()
+                    reads = []
+
+                    def pair():
+                        reads.append(phone.attempts)
+                        status, auth = phone.status(), phone.auth()
+                        if len(reads) == at:
+                            if change == "provider":
+                                raise ValueError("private-text")
+                            if change == "generation":
+                                status["generation"] += 1
+                            elif change == "session":
+                                auth["generation"] += 1
+                            else:
+                                auth["assignedPolicy"]["revision"] += 1
+                        return status, auth
+
+                    phone.status_and_auth = pair
+                    report = phone.run()
+                    self.assertFalse(report["sloPassed"])
+                    self.assertEqual(report["rows"][0]["outcome"], "failed")
+                    self.assertEqual(len(reads), at)
+                    self.assertEqual(phone.attempts, at - 3)
+                    self.assertNotIn("private-text", str((report, phone.events)))
+
     def test_observed_network_is_not_a_success_until_traffic_returns(self):
         phone = Device()
 

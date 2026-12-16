@@ -1,5 +1,14 @@
 # Implementation and acceptance snapshot
 
+## Network transitions in version 182
+
+On validated Wi-Fi a single timeout while connecting or waiting for a
+mandatory response can use the initial confirmation for the new path.
+Mixed failures, incomplete batches and failures of certificate validation
+cannot request it. This schedules one health check on the existing tunnel.
+The five-second gap, per-transport cooldown and post-success rules still
+apply. Application requests are never replayed.
+
 ## Network transitions in version 181
 
 A burst of local DNS lookups can queue two requests for up to 120 ms
