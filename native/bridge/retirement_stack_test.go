@@ -42,7 +42,7 @@ func TestRetirementStackClassifiesOnlyAStopOnTheSameStack(t *testing.T) {
 
 func TestRetirementStackObservesRealBlockedCancellationWithoutOwnerLock(t *testing.T) {
 	_, cancel := context.WithCancel(context.Background())
-	e := &Runtime{routes: &routeRunner{}, cancel: cancel}
+	e := &Runtime{routes: &routeRunner{}, cancel: cancel, finalTCP: &finalTCPBinding{}}
 	if e.RetirementStack() != stopUnknown {
 		t.Fatal("unexpected initial stop")
 	}
@@ -72,6 +72,9 @@ func TestRetirementStackObservesRealBlockedCancellationWithoutOwnerLock(t *testi
 	case ok := <-observed:
 		if !ok {
 			t.Fatal("missing blocked cancellation")
+		}
+		if !e.finalTCP.retired.Load() {
+			t.Fatal("TCP recheck admission remained open during blocked cancellation")
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("retirement sampling waited for the blocked owner")

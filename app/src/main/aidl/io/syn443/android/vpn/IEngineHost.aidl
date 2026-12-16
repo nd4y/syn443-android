@@ -19,4 +19,5 @@ interface IEngineHost {
     oneway void netBirdView(String token, String request);
     oneway void cancelNetBirdDiagnostic(String token, String jobId);
     IAssignedRouteCheck prepareAssignedRouteCheck(String token, IBinder owner, String outbound, String profileId, long profileRevision, long deadline);
+    oneway void recheckFinalTcp(String token, long intentGeneration, long networkEpoch, long issuedAt);
 }

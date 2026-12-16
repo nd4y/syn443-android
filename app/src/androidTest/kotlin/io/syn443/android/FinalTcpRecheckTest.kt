@@ -1,0 +1,137 @@
+package io.syn443.android
+
+import io.syn443.android.vpn.AssignedPolicyRuntime
+import io.syn443.android.vpn.FinalTcpRecheck
+import io.syn443.android.vpn.NetworkApplyTiming
+import io.syn443.android.vpn.RuntimePolicies
+import io.syn443.health.Batch
+import io.syn443.health.CheckObservation
+import io.syn443.health.Failure
+import io.syn443.health.Outcome
+import io.syn443.health.Stage
+import io.syn443.health.TlsFailureDetail
+import io.syn443.policy.Journal
+import io.syn443.recovery.PhysicalCandidate
+import io.syn443.recovery.PhysicalTransport
+import io.syn443.recovery.RouteScope
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Deterministic controller admission only. No network, service or device configuration. */
+class FinalTcpRecheckTest {
+    private val native = NetworkApplyTiming.Owner("engine", 1, 4)
+    private val scope = RouteScope(1, 5, 2, native.session, "a".repeat(64))
+    private val ticket = AssignedPolicyRuntime.Ticket(1, "receipt", 2, 1)
+    private val policy = RuntimePolicies.Snapshot(true, true,
+        Journal(phase = "committed", active = "active", activationGeneration = 2), ticket = ticket)
+    private val wifi = PhysicalCandidate(1, PhysicalTransport.WIFI, validated = true, captive = false, metered = false)
+    private val eof = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS,
+        tlsDetail = TlsFailureDetail.EOF, transientTlsTransport = true)
+    private val timeout = CheckObservation(Outcome.FAIL, Failure.TIMEOUT, Stage.CONNECT)
+    private fun batch(vararg rows: CheckObservation) = Batch(rows.map { it.outcome }, rows.toList())
+    private fun gate() = FinalTcpRecheck().apply { pathApplied(native) }
+    private fun FinalTcpRecheck.owner(
+        path: PhysicalCandidate = wifi, state: RuntimePolicies.Snapshot = policy,
+        route: RouteScope = scope, count: Int = 1, debug: Boolean = false, activating: Boolean = false,
+    ) = capture(route, state, path, count, debug, activating)
+
+    @Test fun twoDistinctCurrentFailuresRequestOnlyTheAppliedPath() {
+        val socket = CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS,
+            tlsDetail = TlsFailureDetail.TRANSPORT, transientTlsTransport = true)
+        for (row in listOf(eof, socket, timeout, timeout.copy(stage = Stage.TLS), timeout.copy(stage = Stage.RESPONSE))) {
+            val gate = gate()
+            val owner = checkNotNull(gate.owner())
+            assertNull(gate.admit(owner, owner, 5_000, batch(eof), 6_000))
+            assertNull(gate.admit(owner, owner, 5_000, batch(eof), 6_001))
+            assertNull(gate.admit(owner, owner, 4_000, batch(eof), 6_002))
+            assertNull(gate.admit(owner, owner, 5_000, batch(eof), 6_003))
+            // The Android epoch advanced on validation, the host still owns the original ACK.
+            assertEquals(native, gate.admit(owner, owner, 10_000, batch(row), 13_000))
+            assertNull(gate.admit(owner, owner, 50_000, batch(row), 51_000))
+            assertNull(gate.admit(owner, owner, 60_000, batch(row), 61_000))
+        }
+    }
+
+    @Test fun successMixedIncompleteOrUnsafeResultsBreakTheSeries() {
+        val pass = CheckObservation(Outcome.PASS)
+        val bad = listOf(pass, CheckObservation(Outcome.CANCELLED), CheckObservation(Outcome.DEADLINE),
+            CheckObservation(Outcome.UNAVAILABLE), CheckObservation(Outcome.FAIL, Failure.DNS, Stage.RESOLVE),
+            CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST),
+            CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.CERTIFICATE),
+            CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS, tlsDetail = TlsFailureDetail.TRANSPORT),
+            CheckObservation(Outcome.FAIL, Failure.EOF, Stage.RESPONSE),
+            CheckObservation(Outcome.FAIL, stage = Stage.RESPONSE), timeout.copy(stage = Stage.REQUEST),
+            timeout.copy(stage = Stage.RESOLVE), timeout.copy(stage = Stage.QUEUED))
+        val rejected = bad.flatMap { listOf(batch(it, eof), batch(eof, it)) } +
+            listOf(batch(pass, pass), batch(eof), batch(eof, timeout), batch(timeout, eof),
+                batch(timeout, timeout.copy(stage = Stage.TLS)), Batch(listOf(Outcome.FAIL, Outcome.FAIL)))
+        for (invalid in rejected) {
+            val gate = gate()
+            val owner = checkNotNull(gate.owner(count = 2))
+            assertNull(gate.admit(owner, owner, 1, batch(eof, eof), 2))
+            assertNull(gate.admit(owner, owner, 3, invalid, 4))
+            assertNull(gate.admit(owner, owner, 5, batch(timeout, timeout), 6))
+            assertEquals(native, gate.admit(owner, owner, 7, batch(timeout, timeout), 8))
+        }
+    }
+
+    @Test fun activationDebugCaptiveAndUnownedChecksAreIneligible() {
+        assertNull(FinalTcpRecheck().owner())
+        val gate = gate()
+        assertNull(gate.owner(debug = true))
+        assertNull(gate.owner(activating = true))
+        assertNull(gate.owner(path = wifi.copy(validated = false)))
+        assertNull(gate.owner(path = wifi.copy(captive = true)))
+        assertNull(gate.owner(path = wifi.copy(transport = PhysicalTransport.OTHER)))
+        assertNotNull(gate.owner(path = wifi.copy(transport = PhysicalTransport.CELLULAR, validated = false)))
+        assertNull(gate.owner(state = policy.copy(ticket = null)))
+        assertNull(gate.owner(state = policy.copy(enrolled = false)))
+        assertNull(gate.owner(state = policy.copy(journal = policy.journal.copy(active = null))))
+        assertNull(gate.owner(state = policy.copy(ticket = ticket.copy(activation = 3))))
+        assertNull(gate.owner(state = policy.copy(journal = policy.journal.copy(phase = "applying"))))
+        assertNull(gate.owner(state = policy.copy(journal = policy.journal.copy(candidate = "candidate"))))
+        assertNull(gate.owner(route = scope.copy(engine = "foreign")))
+        assertNull(gate.owner(route = scope.copy(intent = 7)))
+        assertNull(gate.owner(route = scope.copy(network = 3)))
+        assertNull(gate.owner(count = 0))
+    }
+
+    @Test fun ownerChangesAndLateResultsCannotJoinTwoFailures() {
+        val original = checkNotNull(gate().owner())
+        for (other in listOf(original.copy(scope = scope.copy(activation = 3)),
+                original.copy(scope = scope.copy(config = "b".repeat(64))),
+                original.copy(scope = scope.copy(network = 6)),
+                original.copy(assignment = ticket.copy(reauthRevision = 2)),
+                original.copy(assignment = ticket.copy(receipt = "renewed")),
+                original.copy(transport = PhysicalTransport.CELLULAR))) {
+            val gate = gate()
+            assertNull(gate.admit(original, original, 1, batch(eof), 2))
+            assertNull(gate.admit(other, other, 3, batch(timeout), 4))
+            assertNull(gate.admit(other, original, 5, batch(timeout), 6))
+            assertNull(gate.admit(other, other, 7, batch(timeout), 8))
+            assertEquals(native, gate.admit(other, other, 9, batch(eof), 10))
+        }
+    }
+
+    @Test fun capabilityChangesAndRetirementCannotRenewDispatchBudget() {
+        val gate = gate()
+        val first = checkNotNull(gate.owner())
+        assertNull(gate.admit(first, first, 1, batch(eof), 2))
+        gate.resetSeries()
+        assertNull(gate.admit(first, first, 5_000, batch(eof), 6_000))
+        assertEquals(native, gate.admit(first, first, 10_000, batch(timeout), 11_000))
+        gate.pathChanged()
+        assertNull(gate.owner())
+        assertNull(gate.admit(first, first, 15_000, batch(eof), 16_000))
+        val next = native.copy(epoch = 6, session = "next", generation = 2)
+        gate.pathApplied(next)
+        val second = checkNotNull(gate.owner(route = scope.copy(network = 6, engine = "next", intent = 2)))
+        assertNull(gate.admit(second, second, 20_000, batch(timeout), 21_000))
+        assertNull(gate.admit(second, second, 30_000, batch(timeout), 40_999))
+        assertEquals(next, gate.admit(second, second, 41_000, batch(timeout), 41_000))
+        gate.resetSeries()
+        val advanced = second.copy(scope = second.scope.copy(network = 7))
+        assertNull(gate.admit(advanced, advanced, 80_000, batch(timeout), 81_000))
+        assertNull(gate.admit(advanced, advanced, 90_000, batch(timeout), 91_000))
+    }
+}
