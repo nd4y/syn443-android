@@ -6,7 +6,7 @@
       "url": "https://github.com/AlwaysBusyStack/sing-box.git",
       "base": "476d2436e84995f97fb3af605934cf07d3f95907",
       "revision": "f4cd71253d9ce90126dcd78d58dd7428a6e622a0",
-      "patchSha256": "da6d0b2a5dcf77c4dd188a30835fe4d0267d90281b012b74db2bebd9c45d5be9",
+      "patchSha256": "651d7eefaf9fe524cd6ab228e213a4f36031c141ee2b6a51d6e89827a6f4d3c8",
       "license": "GPL-3.0-or-later",
       "localWorkingPatch": true
     },
