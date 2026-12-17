@@ -2046,7 +2046,8 @@
         "docs/support-status-foreground.md",
         "docs/implementation-status.md#managed-support-status",
         "docs/assigned-route-permit-verifier.md",
-        "docs/assigned-route-private-bridge.md"
+        "docs/assigned-route-private-bridge.md",
+        "docs/assigned-route-device-transport.md"
       ],
       "implementationScope": "The signed status workflow has a foreground preview and explicit one-shot submission. Its packaged enrollment tests passed on all three hosted emulator APIs. The assigned route adds a portable signed permit and a private bridge bound to the current assignment, foreground screen and native owner. Its combined CI is pending.",
       "remainingScope": "Physical device and pilot acceptance of managed support remain open. Assigned checks need explicit foreground consent, delivery and submission, duplicate handling, minimized result audit and end-to-end verification. Remote archive and reconnect retain separate acceptance."

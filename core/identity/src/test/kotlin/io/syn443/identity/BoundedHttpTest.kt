@@ -239,6 +239,12 @@ class BoundedHttpTest {
         }
     }
 
+    @Test fun supportRouteDiagnosticFenceStopsBothPathsAtBothActualTlsWriteBoundaries() {
+        for (path in listOf(SupportRouteDiagnosticDelivery.OFFER_PATH, SupportRouteDiagnosticDelivery.RESULT_PATH)) {
+            for (rejectedWrite in 1..2) assertForegroundSupportWriteRejected(path, rejectedWrite)
+        }
+    }
+
     private fun assertForegroundSupportWriteRejected(path: String, rejectedWrite: Int) {
         val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         val server = serverContext.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket
@@ -247,14 +253,17 @@ class BoundedHttpTest {
         val writeChecks = AtomicInteger()
         val origin = "https://localhost:${server.localPort}"
         val reconnect = if (SupportReconnectDelivery.path(path)) SupportReconnectTransportTest.Fixture(origin) else null
-        val status = if (reconnect == null) SupportStatusTransportFixture(origin) else null
+        val diagnostic = if (SupportRouteDiagnosticDelivery.path(path)) SupportRouteDiagnosticTransportTest.Fixture(origin) else null
+        val status = if (reconnect == null && diagnostic == null) SupportStatusTransportFixture(origin) else null
         val offerPath = path.endsWith("/offer")
         val submission = if (reconnect != null && !offerPath) {
             SupportReconnectSubmission.prepare(reconnect.offer(), SupportReconnectDisposition.ACKNOWLEDGED)
         } else null
+        val diagnosticSubmission = if (diagnostic != null && !offerPath) diagnostic.submission() else null
         val expectedBody = when {
             offerPath -> "{}".toByteArray(Charsets.US_ASCII)
             submission != null -> submission.body()
+            diagnosticSubmission != null -> diagnosticSubmission.body()
             else -> requireNotNull(status).result.body()
         }
         val route = object : HttpRoute {
@@ -295,10 +304,10 @@ class BoundedHttpTest {
                     http.exchange(method, url, headers, body, scope, maxBody = max, factory = trusted,
                         route = route, timeoutMs = 4_000)
                 }
-                val client = reconnect?.client(exchange) ?: requireNotNull(status).protocol(exchange)
+                val client = reconnect?.client(exchange) ?: diagnostic?.client(exchange) ?: requireNotNull(status).protocol(exchange)
                 val dispatchFence: (Int, Long) -> Unit = { boot, elapsed ->
-                    assertEquals(reconnect?.boot ?: requireNotNull(status).boot, boot)
-                    assertEquals(reconnect?.elapsed ?: requireNotNull(status).elapsed, elapsed)
+                    assertEquals(reconnect?.boot ?: diagnostic?.boot ?: requireNotNull(status).boot, boot)
+                    assertEquals(reconnect?.elapsed ?: diagnostic?.elapsed ?: requireNotNull(status).elapsed, elapsed)
                     if (enteredTransport.get() && writeChecks.incrementAndGet() == rejectedWrite)
                         throw AuthException(AuthFailure.CANCELLED)
                 }
@@ -306,6 +315,9 @@ class BoundedHttpTest {
                     if (reconnect != null) {
                         if (offerPath) client.supportReconnectOffer(reconnect.current, IdentityScope(), dispatchFence)
                         else client.supportReconnectResult(requireNotNull(submission), reconnect.current, IdentityScope(), dispatchFence)
+                    } else if (diagnostic != null) {
+                        if (offerPath) client.supportRouteDiagnosticOffer(diagnostic.current, IdentityScope(), dispatchFence)
+                        else client.supportRouteDiagnosticResult(requireNotNull(diagnosticSubmission), diagnostic.current, IdentityScope(), dispatchFence)
                     } else {
                         val fixture = requireNotNull(status)
                         if (offerPath) client.supportStatusOffer(fixture.current, IdentityScope(), dispatchFence)
