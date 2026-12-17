@@ -146,6 +146,7 @@ class EngineHostService : Service() {
         }catch(_:Exception){}finally{proofRunning.set(false)}},"native-overlay-proof").apply{isDaemon=true;start()}
     }
     private val finalCheckQueued = java.util.concurrent.atomic.AtomicBoolean()
+    private val finalArmQueued = java.util.concurrent.atomic.AtomicBoolean()
     private val networkWork = Any()
     private fun applyNetwork(update: NetworkUpdate) {
         if (update.session != token || latestNetwork !== update) return
@@ -273,34 +274,37 @@ class EngineHostService : Service() {
                 engine?.let {publishAdaptive(session,it)}
             } }
         }
-        override fun recheckFinalTcp(session: String, generation: Long, epoch: Long, issuedAt: Long, targetHash: String) {
+        override fun recheckFinalTcp(session: String, generation: Long, epoch: Long, issuedAt: Long, targetHash: String, armOnly: Boolean) {
             if (android.os.Binder.getCallingUid() != Process.myUid()) return
-            if (targetHash.isNotEmpty() && !FinalTcpRecheck.isDigest(targetHash)) return
+            if ((armOnly || targetHash.isNotEmpty()) && !FinalTcpRecheck.isDigest(targetHash)) return
             val update = latestNetwork ?: return
             if (update.session != session || update.generation != generation || update.epoch != epoch) return
             val runtime = engine ?: return
             val owner = assignedEpoch.get()
             fun current(): Boolean {
                 val now = SystemClock.elapsedRealtime()
-                return issuedAt >= 0L && now - issuedAt in 0L..2_000L &&
+                return FinalTcpRecheck.freshResponse(issuedAt, now) &&
                     token == session && engine === runtime && latestNetwork === update &&
                     assignedReady && !assignedNetworkPending && owner == assignedEpoch.get() &&
                     PeerStartGate.liveLease(desiredLease, now)
             }
-            if (!current() || !finalCheckQueued.compareAndSet(false, true)) return
+            // A passive arm request must not occupy the failure-hint slot.
+            val queued = if (armOnly) finalArmQueued else finalCheckQueued
+            if (!current() || !queued.compareAndSet(false, true)) return
             // Never block a Binder thread on the engine. A newer network, lease or
             // session retires the request even if the worker has already queued it.
             val posted = worker.post {
                 try {
                     if (current()) runCatching {
-                        if (targetHash.isEmpty()) runtime.recheckFinalTcp()
+                        if (armOnly) runtime.armFinalTcp(targetHash)
+                        else if (targetHash.isEmpty()) runtime.recheckFinalTcp()
                         else runtime.recheckFinalTcpReserve(targetHash)
                     }
                 } finally {
-                    finalCheckQueued.set(false)
+                    queued.set(false)
                 }
             }
-            if (!posted) finalCheckQueued.set(false)
+            if (!posted) queued.set(false)
         }
         override fun networkChanged(session: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) {
             if (session != token) return
@@ -481,8 +485,8 @@ class EngineHostService : Service() {
         override fun selectVerifiedRoute(token:String,receipt:String,checkId:String,group:String,previous:String,candidate:String)=
             binder.selectVerifiedRoute(token,receipt,checkId,group,previous,candidate)
         override fun debugFatal(token: String, kind: String) = binder.debugFatal(token, kind)
-        override fun recheckFinalTcp(token: String, generation: Long, epoch: Long, issuedAt: Long, targetHash: String) =
-            binder.recheckFinalTcp(token, generation, epoch, issuedAt, targetHash)
+        override fun recheckFinalTcp(token: String, generation: Long, epoch: Long, issuedAt: Long, targetHash: String, armOnly: Boolean) =
+            binder.recheckFinalTcp(token, generation, epoch, issuedAt, targetHash, armOnly)
         override fun networkChanged(token: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) =
             binder.networkChanged(token, name, index, generation, epoch, measure)
     }

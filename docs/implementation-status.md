@@ -1,5 +1,38 @@
 # Implementation and acceptance snapshot
 
+## Network transitions and mobile administration in version 187
+
+A successful mandatory HTTPS 204 check may start a 25-second observation
+window on the managed final VLESS pool. The pool must own that exact check
+URL and a fresh selected path. Two distinct tunneled TCP connections on
+port 443 closing without reply within eight seconds can request one
+independent check of a reserve. The observer keeps no destinations or
+traffic contents. A close alone cannot switch a route. The reserve needs
+a fresh 204 response within the existing budget. Replayed application
+requests, bypass routes and forced DNS resets are outside this mechanism.
+
+The observer is limited to a clean EOF after a completed write. A timeout,
+a TLS alert carrying bytes and a certificate failure do not establish this
+condition. The Android and native tests exercise eligibility and revocation.
+An end-to-end measurement still requires fresh TLS traffic and matching
+network, owner, tunnel, policy and configuration before and after the request.
+
+Mobile administrators can bookmark up to eight devices while the panel stays
+in the foreground. Each shortcut resolves the exact identifier against the
+current server-authorized inventory. Changing the active account or leaving
+the foreground clears the shortcuts. They are local UI state and confer no
+permissions.
+
+## Network transitions in versions 184 through 186
+
+The VPN retires cached and in-flight DNS work when the underlying network
+changes and preserves established TCP connections during pool rebalancing.
+A reserve can be confirmed against the signed HTTPS check. Waiting for an
+ongoing scan to publish a candidate shares the four-second check deadline.
+The [version 186 workflow](https://github.com/nd4y/syn443-android/actions/runs/50044569890)
+passed 1,002 instrumented tests per API level. Full physical acceptance
+remains open, including interrupted Wi-Fi availability and recovery outliers.
+
 ## Network transitions in version 183
 
 Two independent transport failures from mandatory checks can ask the

@@ -73,6 +73,52 @@ class FinalTcpRecheckTest {
         }
     }
 
+    @Test fun onlyAFreshSuccessfulRequiredResponseCanArmEarlyStreams() {
+        assertTrue(FinalTcpRecheck.freshResponse(5_000, 7_000))
+        assertFalse(FinalTcpRecheck.freshResponse(5_000, 7_001))
+        assertFalse(FinalTcpRecheck.freshResponse(5_000, 4_999))
+        assertFalse(FinalTcpRecheck.freshResponse(-1, 0))
+        val gate = gate()
+        val current = checkNotNull(gate.owner())
+        val ok = CheckObservation(Outcome.PASS, stage = Stage.RESPONSE)
+        val proof = "b".repeat(64)
+        assertNull(gate.arm(null, null, batch(ok), proof))
+        assertNull(gate.arm(current, null, batch(ok), proof))
+        assertNull(gate.arm(current, current, batch(ok), ""))
+        assertNull(gate.arm(current, current, batch(ok), "g".repeat(64)))
+        assertNull(gate.arm(current, current.copy(transport = PhysicalTransport.CELLULAR), batch(ok), proof))
+        assertNull(gate.arm(current, current, Batch(listOf(Outcome.PASS)), proof))
+        for (row in listOf(eof, timeout, ok.copy(stage = Stage.CONNECT), CheckObservation(Outcome.CANCELLED))) {
+            assertNull(gate.arm(current, current, batch(row), proof))
+        }
+        assertNull(gate.arm(current, current, batch(ok, ok), proof))
+        val multiple = gate.owner(count = 2)
+        assertNull(gate.arm(multiple, multiple, batch(ok), proof))
+        assertEquals(native, gate.arm(current, current, batch(ok), proof))
+        gate.resetSeries()
+        assertNull(gate.arm(current, current, batch(ok), proof))
+        assertNull(gate.admit(current, current, 3, batch(eof), 4))
+        assertEquals(native, gate.admit(current, current, 5, batch(eof), 6))
+    }
+
+    @Test fun earlyStreamAuthorityExpiresWithTheAppliedNetwork() {
+        val gate = gate()
+        val old = checkNotNull(gate.owner())
+        val ok = batch(CheckObservation(Outcome.PASS, stage = Stage.RESPONSE))
+        val proof = "c".repeat(64)
+        gate.pathChanged()
+        assertNull(gate.arm(old, old, ok, proof))
+        gate.pathApplied(native)
+        assertEquals(native, gate.arm(old, old, ok, proof))
+        gate.pathApplied(native)
+        assertNull(gate.arm(old, old, ok, proof))
+        val next = NetworkApplyTiming.Owner("engine", 1, 5)
+        gate.pathApplied(next)
+        assertNull(gate.arm(old, old, ok, proof))
+        val fresh = checkNotNull(gate.owner())
+        assertEquals(next, gate.arm(fresh, fresh, ok, proof))
+    }
+
     @Test fun twoDistinctCurrentFailuresRequestOnlyTheAppliedPath() {
         val socket = CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS,
             tlsDetail = TlsFailureDetail.TRANSPORT, transientTlsTransport = true)

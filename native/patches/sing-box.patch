@@ -1186,7 +1186,7 @@ index 0000000..8f2d0e6
 +	}
 +}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..f49b658 100644
+index 730040f..cc86ffc 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
 @@ -39,6 +39,8 @@ type URLTest struct {
@@ -1248,7 +1248,7 @@ index 730040f..f49b658 100644
  	}
  	return ""
  }
-@@ -115,47 +130,80 @@ func (s *URLTest) CheckOutbounds() {
+@@ -115,47 +130,87 @@ func (s *URLTest) CheckOutbounds() {
  	s.group.CheckOutbounds(true)
  }
  
@@ -1297,6 +1297,10 @@ index 730040f..f49b658 100644
 +		return nil, err
  	}
 +	observeTCPChoice(ctx, network, s, outbound)
++	var earlyStart time.Time
++	if earlyTUN(ctx, network, destination) {
++		earlyStart = time.Now()
++	}
  	conn, err := outbound.DialContext(ctx, network, destination)
  	if err == nil {
 -		return s.group.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
@@ -1305,6 +1309,9 @@ index 730040f..f49b658 100644
 +			if N.NetworkName(network) == N.NetworkUDP {
 +				conn = s.group.interruptGroupUDP.NewConn(conn, external)
 +			} else {
++				if !earlyStart.IsZero() {
++					conn = s.group.wrapEarlyLocked(conn, ctx, outbound, earlyStart)
++				}
 +				conn = s.group.interruptGroup.NewConn(conn, external)
 +			}
 +		})
@@ -1351,7 +1358,7 @@ index 730040f..f49b658 100644
  	return nil, err
  }
  
-@@ -171,12 +219,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
+@@ -171,12 +226,9 @@ func (s *URLTest) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
  
  func (s *URLTest) NewDirectRouteConnection(metadata adapter.InboundContext, routeContext tun.DirectRouteContext, timeout time.Duration) (tun.DirectRouteDestination, error) {
  	s.group.Touch()
@@ -1367,7 +1374,7 @@ index 730040f..f49b658 100644
  	}
  	if !common.Contains(selected.Network(), metadata.Network) {
  		return nil, E.New(metadata.Network, " is not supported by outbound: ", selected.Tag())
-@@ -192,14 +237,25 @@ type URLTestGroup struct {
+@@ -192,14 +244,25 @@ type URLTestGroup struct {
  	logger                       log.Logger
  	outbounds                    []adapter.Outbound
  	link                         string
@@ -1393,7 +1400,7 @@ index 730040f..f49b658 100644
  	interruptExternalConnections bool
  	access                       sync.Mutex
  	ticker                       *time.Ticker
-@@ -229,7 +285,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -229,7 +292,8 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	} else {
  		history = urltest.NewHistoryStorage()
  	}
@@ -1403,7 +1410,7 @@ index 730040f..f49b658 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -239,11 +296,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -239,11 +303,21 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		tolerance:                    tolerance,
  		idleTimeout:                  idleTimeout,
  		history:                      history,
@@ -1426,7 +1433,7 @@ index 730040f..f49b658 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -271,6 +338,7 @@ func (g *URLTestGroup) Touch() {
+@@ -271,6 +345,7 @@ func (g *URLTestGroup) Touch() {
  }
  
  func (g *URLTestGroup) Close() error {
@@ -1434,7 +1441,7 @@ index 730040f..f49b658 100644
  	g.access.Lock()
  	defer g.access.Unlock()
  	if g.ticker == nil {
-@@ -285,19 +353,37 @@ func (g *URLTestGroup) Close() error {
+@@ -285,19 +360,37 @@ func (g *URLTestGroup) Close() error {
  }
  
  func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
@@ -1474,7 +1481,7 @@ index 730040f..f49b658 100644
  				minOutbound = g.selectedOutboundUDP
  				minDelay = history.Delay
  			}
-@@ -307,7 +393,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -307,7 +400,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -1483,7 +1490,7 @@ index 730040f..f49b658 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +449,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +456,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1523,7 +1530,7 @@ index 730040f..f49b658 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +486,89 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +493,90 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -1621,6 +1628,7 @@ index 730040f..f49b658 100644
 +	if outbound, exists := g.selectLocked(N.NetworkTCP); outbound != nil && (g.selectedOutboundTCP == nil || (exists && outbound != g.selectedOutboundTCP)) {
  		if g.selectedOutboundTCP != nil {
 -			updated = true
++			g.retireEarlyLocked()
 +			updatedTCP = true
  		}
  		g.selectedOutboundTCP = outbound
@@ -1644,10 +1652,10 @@ index 730040f..f49b658 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..bc1c5cf
+index 0000000..a959ceb
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,450 @@
 +package group
 +
 +import (
@@ -1723,6 +1731,9 @@ index 0000000..bc1c5cf
 +		// slow probes are still pending. Publish that actual choice immediately.
 +		// Keep the first UDP member so a later change can interrupt its bind.
 +		if network == N.NetworkTCP && (g.preservesTCP() || g.selectedOutboundTCP == nil || g.tcpRecheck.skip != nil) {
++			if g.selectedOutboundTCP != outbound {
++				g.retireEarlyLocked()
++			}
 +			g.selectedOutboundTCP = outbound
 +			if !time.Now().Before(g.tcpRecheck.until) {
 +				g.tcpRecheck.skip = nil
@@ -1801,6 +1812,9 @@ index 0000000..bc1c5cf
 +	if g.tcpRecheck.running != nil {
 +		g.tcpRecheck.cancel()
 +	}
++	g.retireEarlyLocked()
++	g.tcpRecheck.early = nil
++	g.tcpRecheck.issued = false
 +	g.tcpRecheck.skip = nil
 +	if g.activeProbe != nil {
 +		g.activeProbe.cancel()
@@ -1832,6 +1846,8 @@ index 0000000..bc1c5cf
 +// A recheck never publishes into history, which can also serve UDP or
 +// another group. All fields are protected by selectionAccess.
 +type tcpRecheckState struct {
++	early   *earlyTCPWindow
++	issued  bool
 +	next    time.Time
 +	running chan struct{}
 +	cancel  context.CancelFunc
@@ -1957,6 +1973,10 @@ index 0000000..bc1c5cf
 +}
 +
 +func (s *URLTest) recheckTCP(expectedLinkSHA256 string) bool {
++	return s.recheckBoundTCP(expectedLinkSHA256, nil)
++}
++
++func (s *URLTest) recheckBoundTCP(expectedLinkSHA256 string, hint *earlyTCPWindow) bool {
 +	g := s.group
 +	if g == nil {
 +		return false
@@ -1966,7 +1986,10 @@ index 0000000..bc1c5cf
 +	r := &g.tcpRecheck
 +	now := time.Now()
 +	member := g.selectedOutboundTCP
-+	if member == nil || r.running != nil || now.Before(r.next) || r.skip != nil && now.Before(r.until) ||
++	if hint != nil && (hint.last.Load() != earlyTCPQueued || !g.earlyCurrentLocked(hint, now)) {
++		return false
++	}
++	if member == nil || r.issued || r.running != nil || now.Before(r.next) || r.skip != nil && now.Before(r.until) ||
 +		g.probeCtx.Err() != nil || g.link == "" || len(g.outbounds) < 2 || len(g.outbounds) > 64 {
 +		return false
 +	}
@@ -2013,6 +2036,7 @@ index 0000000..bc1c5cf
 +		reserveStamp, reserveDelay = evidence.Time, evidence.Delay
 +	}
 +	ctx, cancel := context.WithTimeout(g.probeCtx, 4*time.Second)
++	r.issued = true
 +	r.next, r.running, r.cancel = now.Add(30*time.Second), make(chan struct{}), cancel
 +	generation, stamp, delay := g.generation.Load(), h.Time, h.Delay
 +	go func() {
@@ -2031,7 +2055,8 @@ index 0000000..bc1c5cf
 +				defer stop()
 +				reserve, reserveStamp, reserveDelay = g.awaitTCPReserve(ctx, scan, pending, link, stamp, delay)
 +			}
-+			switchAllowed = reserve != nil && urltest.URLTest204(ctx, link, reserve)
++			switchAllowed = reserve != nil && (hint == nil || hint.last.Load() == earlyTCPQueued && hint.authorized()) &&
++				urltest.URLTest204(ctx, link, reserve)
 +		} else {
 +			_, err := urltest.URLTest(ctx, link, member)
 +			switchAllowed = err != nil
@@ -2071,11 +2096,669 @@ index 0000000..bc1c5cf
 +				return
 +			}
 +		}
++		if hint != nil && (!g.earlyCurrentLocked(hint, time.Now()) || !hint.last.CompareAndSwap(earlyTCPQueued, earlyTCPRetired)) {
++			return
++		}
++		g.retireEarlyLocked()
 +		r.skip, r.until = member, now.Add(30*time.Second)
 +		// Keep shared history, existing connections and UDP untouched.
 +		g.selectedOutboundTCP = next
 +	}()
 +	return true
++}
+diff --git a/protocol/group/urltest_early_tcp.go b/protocol/group/urltest_early_tcp.go
+new file mode 100644
+index 0000000..ae04d4e
+--- /dev/null
++++ b/protocol/group/urltest_early_tcp.go
+@@ -0,0 +1,255 @@
++package group
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"io"
++	"net"
++	"net/url"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/interrupt"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++const (
++	earlyTCPDuration       = 25 * time.Second
++	earlyTCPPair           = 8 * time.Second
++	earlyTCPQueued   int64 = -1
++	earlyTCPRetired  int64 = -2
++)
++
++// One short observation window per network. No packets, addresses, request
++// metadata or contexts are retained. A pair of closures can only request
++// the existing, separately verified 204 reserve check.
++type earlyTCPWindow struct {
++	target     *URLTest
++	generation uint64
++	primary    adapter.Outbound
++	stamp      time.Time
++	delay      uint16
++	digest     string
++	authorized func() bool
++	started    time.Time
++	// Zero: clean. Positive: elapsed nanoseconds + 1 of the first closure.
++	// Negative: a request was queued or the signal is retired.
++	last atomic.Int64
++}
++
++// ArmEarlyTCP binds one current, signed mandatory HTTPS check to an
++// already confirmed member. authorized must be a nonblocking lease check.
++func (s *URLTest) ArmEarlyTCP(expectedLinkSHA256 string, authorized func() bool) bool {
++	g := s.group
++	if g == nil || authorized == nil || len(expectedLinkSHA256) != 2*sha256.Size || !authorized() {
++		return false
++	}
++	g.selectionAccess.Lock()
++	defer g.selectionAccess.Unlock()
++	if !g.preservesTCP() || g.probeCtx.Err() != nil || g.tcpRecheck.early != nil || g.tcpRecheck.issued || len(g.outbounds) < 2 || len(g.outbounds) > 64 {
++		return false
++	}
++	for _, candidate := range g.outbounds {
++		if candidate.Type() != "vless" || len(candidate.Dependencies()) != 0 {
++			return false
++		}
++	}
++	sum := sha256.Sum256([]byte(g.link))
++	if hex.EncodeToString(sum[:]) != expectedLinkSHA256 {
++		return false
++	}
++	u, err := url.Parse(g.link)
++	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Port() != "" && u.Port() != "443") {
++		return false
++	}
++	member, ok := g.selectLocked(N.NetworkTCP)
++	now := time.Now()
++	if !ok || member == nil || member != g.selectedOutboundTCP || g.generation.Load() == 0 {
++		return false
++	}
++	h := g.freshTCPLocked(member, now)
++	if h == nil || !authorized() {
++		return false
++	}
++	g.tcpRecheck.early = &earlyTCPWindow{target: s, generation: g.generation.Load(), primary: member, stamp: h.Time, delay: h.Delay, digest: expectedLinkSHA256, authorized: authorized, started: now}
++	return true
++}
++
++// The external marker alone also covers non-TUN inbounds. Capture the
++// predicate before delegating the dial, without keeping the metadata.
++func earlyTUN(ctx context.Context, network string, destination M.Socksaddr) bool {
++	if N.NetworkName(network) != N.NetworkTCP || destination.Port != 443 || !interrupt.IsExternalConnectionFromContext(ctx) {
++		return false
++	}
++	m := adapter.ContextFrom(ctx)
++	return m != nil && m.InboundType == C.TypeTun && m.Destination.Port == 443
++}
++
++// selectionAccess excludes changes to the selected path and generation.
++func (g *URLTestGroup) earlyCurrentLocked(w *earlyTCPWindow, now time.Time) bool {
++	if w == nil || g.tcpRecheck.early != w || g.generation.Load() != w.generation ||
++		g.selectedOutboundTCP != w.primary || !g.preservesTCP() || g.probeCtx.Err() != nil ||
++		now.Before(w.started) || now.Sub(w.started) >= earlyTCPDuration || !w.authorized() {
++		return false
++	}
++	h := g.freshTCPLocked(w.primary, now)
++	return h != nil && h.Time.Equal(w.stamp) && h.Delay == w.delay
++}
++
++func (g *URLTestGroup) retireEarlyLocked() {
++	if w := g.tcpRecheck.early; w != nil {
++		w.last.Store(earlyTCPRetired)
++	}
++}
++
++// Nonblocking. A byte on another qualified stream resets the sequence
++// and can veto a pending check. It never promotes a path to healthy.
++func (w *earlyTCPWindow) observe(at time.Time, reply bool) {
++	elapsed := at.Sub(w.started)
++	if elapsed < 0 || elapsed >= earlyTCPDuration || !w.authorized() {
++		return
++	}
++	current := elapsed.Nanoseconds() + 1
++	for {
++		prev := w.last.Load()
++		if prev == earlyTCPRetired || (prev == earlyTCPQueued && !reply) {
++			return
++		}
++		next := current
++		if reply {
++			next = 0
++			if prev == earlyTCPQueued {
++				next = earlyTCPRetired
++			}
++		} else if prev > 0 {
++			if current < prev {
++				return
++			}
++			if time.Duration(current-prev) <= earlyTCPPair {
++				next = earlyTCPQueued
++			}
++		}
++		if w.last.CompareAndSwap(prev, next) {
++			if next == earlyTCPQueued {
++				go w.target.recheckBoundTCP(w.digest, w)
++			}
++			return
++		}
++	}
++}
++
++// This wrapper is inside interrupt.Conn, which is replaceable on copies.
++// Preserve lazy handshakes and advertise exactly the original half-closes.
++type earlyTCPConn struct {
++	net.Conn
++	window   *earlyTCPWindow
++	canceled <-chan struct{}
++	started  time.Time
++	written  atomic.Bool
++	done     atomic.Bool
++}
++
++func (g *URLTestGroup) wrapEarlyLocked(c net.Conn, ctx context.Context, member adapter.Outbound, started time.Time) net.Conn {
++	w := g.tcpRecheck.early
++	if w == nil || w.primary != member || started.Before(w.started) {
++		return c
++	}
++	// Keep listening for a reply from the primary while the reserve is
++	// being checked. A queued window ignores any further EOFs.
++	state := w.last.Load()
++	if state == earlyTCPRetired || (g.tcpRecheck.issued && (state != earlyTCPQueued || g.tcpRecheck.running == nil)) || !g.earlyCurrentLocked(w, time.Now()) {
++		return c
++	}
++	stream := &earlyTCPConn{Conn: c, window: w, canceled: ctx.Done(), started: started}
++	r, read := c.(N.ReadCloser)
++	t, write := c.(N.WriteCloser)
++	switch {
++	case read && write:
++		return struct {
++			*earlyTCPConn
++			N.ReadCloser
++			N.WriteCloser
++		}{stream, earlyReadClose{stream, r}, earlyWriteClose{stream, t}}
++	case read:
++		return struct {
++			*earlyTCPConn
++			N.ReadCloser
++		}{stream, earlyReadClose{stream, r}}
++	case write:
++		return struct {
++			*earlyTCPConn
++			N.WriteCloser
++		}{stream, earlyWriteClose{stream, t}}
++	}
++	return stream
++}
++
++func (c *earlyTCPConn) NeedHandshake() bool        { return N.NeedHandshakeForWrite(c.Conn) }
++func (c *earlyTCPConn) NeedHandshakeForRead() bool { return N.NeedHandshakeForRead(c.Conn) }
++
++// sing uses the legacy NeedHandshake only on the immediate writer. Across
++// interrupt.Conn it looks for EarlyWriter only. Do not promote a legacy
++// VLESS connection to EarlyWriter and force an empty initial write.
++func (c *earlyTCPConn) NeedHandshakeForWrite() bool {
++	writer, ok := common.Cast[N.EarlyWriter](c.Conn)
++	return ok && writer.NeedHandshakeForWrite()
++}
++
++func (c *earlyTCPConn) Write(p []byte) (int, error) {
++	n, err := c.Conn.Write(p)
++	if !c.done.Load() {
++		if err != nil || n != len(p) {
++			c.done.Store(true)
++		} else if n > 0 {
++			c.written.Store(true)
++		}
++	}
++	return n, err
++}
++
++func (c *earlyTCPConn) Read(p []byte) (int, error) {
++	n, err := c.Conn.Read(p)
++	if !c.done.Load() && (n > 0 || err != nil) && c.done.CompareAndSwap(false, true) {
++		select {
++		case <-c.canceled:
++		default:
++			now := time.Now()
++			if n > 0 {
++				c.window.observe(now, true)
++			} else if len(p) > 0 && err == io.EOF && c.written.Load() && now.Sub(c.started) <= earlyTCPPair {
++				c.window.observe(now, false)
++			}
++		}
++	}
++	return n, err
++}
++
++func (c *earlyTCPConn) Close() error {
++	c.done.Store(true)
++	return c.Conn.Close()
++}
++
++type earlyReadClose struct {
++	flow *earlyTCPConn
++	next N.ReadCloser
++}
++
++func (c earlyReadClose) CloseRead() error {
++	c.flow.done.Store(true)
++	return c.next.CloseRead()
++}
++
++type earlyWriteClose struct {
++	flow *earlyTCPConn
++	next N.WriteCloser
++}
++
++func (c earlyWriteClose) CloseWrite() error {
++	c.flow.done.Store(true)
++	return c.next.CloseWrite()
++}
+diff --git a/protocol/group/urltest_early_tcp_test.go b/protocol/group/urltest_early_tcp_test.go
+new file mode 100644
+index 0000000..085834a
+--- /dev/null
++++ b/protocol/group/urltest_early_tcp_test.go
+@@ -0,0 +1,387 @@
++package group
++
++import (
++	"context"
++	"crypto/x509"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/interrupt"
++	C "github.com/sagernet/sing-box/constant"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++)
++
++func earlyContext(port uint16) context.Context {
++	dst := M.ParseSocksaddrHostPort("192.0.2.1", port)
++	return interrupt.ContextWithIsExternalConnection(adapter.WithContext(context.Background(), &adapter.InboundContext{InboundType: C.TypeTun, Destination: dst}))
++}
++
++func TestURLTestEarlyTCPAdmission(t *testing.T) {
++	for _, event := range []string{"valid", "nil", "denied", "missing", "wrong", "http", "query", "ordinary", "not-selected", "stale", "closed", "issued"} {
++		t.Run(event, func(t *testing.T) {
++			s, _ := newReserveTest(t, unavailable)
++			g := s.group
++			g.link = "https://probe.invalid/check"
++			allowed := func() bool { return true }
++			switch event {
++			case "nil":
++				allowed = nil
++			case "denied":
++				allowed = func() bool { return false }
++			case "http":
++				g.link = "http://probe.invalid/check"
++			case "query":
++				g.link += "?v=1"
++			case "ordinary":
++				g.preserveTCP = nil
++			case "not-selected":
++				g.selectedOutboundTCP = nil
++			case "stale":
++				g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now().Add(-g.interval)})
++			case "closed":
++				_ = g.Close()
++			case "issued":
++				g.tcpRecheck.issued = true
++			}
++			proof := reserveDigest(g.link)
++			if event == "wrong" {
++				proof = reserveDigest(g.link + "/other")
++			}
++			if event == "missing" {
++				proof = ""
++			}
++			if s.ArmEarlyTCP(proof, allowed) != (event == "valid") || s.ArmEarlyTCP(proof, allowed) || !g.tcpRecheck.next.IsZero() {
++				t.Fatal("wrong early window admission")
++			}
++			if event == "valid" {
++				w := g.tcpRecheck.early
++				w.observe(w.started.Add(25*time.Second), false)
++				if w.last.Load() != 0 {
++					t.Fatal("expired signal")
++				}
++				w.observe(w.started, false)
++				w.observe(w.started.Add(8*time.Second+time.Nanosecond), false)
++				if w.last.Load() <= 1 {
++					t.Fatal("unrelated closures combined")
++				}
++				g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 500})
++				g.performUpdateCheck()
++				if w.last.Load() != earlyTCPRetired {
++					t.Fatal("selection did not retire the window")
++				}
++				g.outbounds[0].(*healthOutbound).dial = unavailable
++				g.invalidateNetwork()
++				finishCheck(t, g)
++				if g.tcpRecheck.early != nil || g.tcpRecheck.issued {
++					t.Fatal("window survived a network reset")
++				}
++			}
++		})
++	}
++	dst := M.ParseSocksaddr("192.0.2.1:443")
++	if !earlyTUN(earlyContext(443), N.NetworkTCP, dst) || earlyTUN(earlyContext(443), N.NetworkUDP, dst) ||
++		earlyTUN(earlyContext(80), N.NetworkTCP, dst) || earlyTUN(earlyContext(443), N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:80")) ||
++		earlyTUN(interrupt.ContextWithIsExternalConnection(context.Background()), N.NetworkTCP, dst) ||
++		earlyTUN(adapter.WithContext(context.Background(), &adapter.InboundContext{InboundType: C.TypeTun, Destination: dst}), N.NetworkTCP, dst) ||
++		earlyTUN(interrupt.ContextWithIsExternalConnection(adapter.WithContext(context.Background(), &adapter.InboundContext{InboundType: "socks", Destination: dst})), N.NetworkTCP, dst) {
++		t.Fatal("TUN admission lost protocol, port or origin")
++	}
++}
++
++type earlyFixtureConn struct {
++	net.Conn
++	partial, reply        bool
++	reads, writes, closes int
++}
++
++func (c *earlyFixtureConn) Close() error        { c.closes++; return nil }
++func (c *earlyFixtureConn) NeedHandshake() bool { return c.writes == 0 }
++func (c *earlyFixtureConn) Read(p []byte) (int, error) {
++	c.reads++
++	if c.reply && c.reads == 1 {
++		p[0] = 1
++		return 1, io.EOF
++	}
++	return 0, io.EOF
++}
++func (c *earlyFixtureConn) Write(p []byte) (int, error) {
++	c.writes++
++	if c.partial && len(p) > 0 {
++		return len(p) - 1, io.ErrShortWrite
++	}
++	return len(p), nil
++}
++
++// Embed only net.Conn so this fixture does not expose legacy NeedHandshake.
++type earlyWriterFixture struct {
++	net.Conn
++	state *earlyFixtureConn
++}
++
++func (c earlyWriterFixture) NeedHandshakeForWrite() bool { return c.state.writes == 0 }
++
++func TestURLTestEarlyTCPWriteHandshake(t *testing.T) {
++	for _, kind := range []string{"legacy", "modern"} {
++		t.Run(kind, func(t *testing.T) {
++			makeConn := func() net.Conn {
++				raw := &earlyFixtureConn{}
++				if kind == "modern" {
++					return earlyWriterFixture{Conn: raw, state: raw}
++				}
++				return raw
++			}
++			// Compare the normal interrupt wrapper to an armed TUN dial.
++			control := interrupt.NewGroup().NewConn(makeConn(), true)
++			defer control.Close()
++			s, _ := newReserveTest(t, unavailable)
++			g := s.group
++			g.link = "https://probe.invalid/check"
++			g.outbounds[0].(*healthOutbound).dial = func(context.Context) (net.Conn, error) { return makeConn(), nil }
++			if !s.ArmEarlyTCP(reserveDigest(g.link), func() bool { return true }) {
++				t.Fatal("arm")
++			}
++			stream, err := s.DialContext(earlyContext(443), N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:443"))
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer stream.Close()
++			for _, c := range []net.Conn{control, stream} {
++				writer := N.UnwrapWriter(c)
++				if N.NeedHandshakeForWrite(c) != (kind == "modern") || !N.NeedHandshakeForWrite(writer) {
++					t.Fatal("changed initial write handshake")
++				}
++				if n, err := writer.Write([]byte{1}); err != nil || n != 1 {
++					t.Fatal("write")
++				}
++				if N.NeedHandshakeForWrite(c) || N.NeedHandshakeForWrite(writer) {
++					t.Fatal("kept completed write handshake")
++				}
++			}
++		})
++	}
++}
++
++type earlyDuplexFixture struct {
++	*earlyFixtureConn
++	readClosed, writeClosed int
++}
++
++func (f *earlyDuplexFixture) CloseRead() error  { f.readClosed++; return nil }
++func (f *earlyDuplexFixture) CloseWrite() error { f.writeClosed++; return nil }
++
++func TestURLTestEarlyTCPStreams(t *testing.T) {
++	for _, event := range []string{"eof", "partial", "empty", "eager", "reply", "canceled", "closed", "read-close", "write-close", "old", "expired", "changed"} {
++		t.Run(event, func(t *testing.T) {
++			s, _ := newReserveTest(t, unavailable)
++			g := s.group
++			g.link = "https://probe.invalid/check"
++			if !s.ArmEarlyTCP(reserveDigest(g.link), func() bool { return true }) {
++				t.Fatal("arm")
++			}
++			w := g.tcpRecheck.early
++			c := &earlyFixtureConn{partial: event == "partial", reply: event == "reply"}
++			d := &earlyDuplexFixture{earlyFixtureConn: c}
++			var raw net.Conn = c
++			halves := event == "read-close" || event == "write-close"
++			if halves {
++				raw = d
++			}
++			ctx, cancel := context.WithCancel(earlyContext(443))
++			defer cancel()
++			started := time.Now()
++			if event == "old" {
++				started = w.started.Add(-time.Second)
++			}
++			if event == "expired" {
++				w.started = started.Add(-earlyTCPDuration)
++			}
++			if event == "changed" {
++				g.history.DeleteURLTestHistory("a")
++			}
++			conn := g.wrapEarlyLocked(raw, ctx, g.outbounds[0], started)
++			if _, ok := conn.(N.WriteCloser); ok != halves {
++				t.Fatal("write-half contract changed")
++			}
++			if _, ok := conn.(N.ReadCloser); ok != halves {
++				t.Fatal("read-half contract changed")
++			}
++			if !N.NeedHandshakeForWrite(conn) {
++				t.Fatal("lost lazy handshake")
++			}
++			if _, err := conn.Write(nil); err != nil || N.NeedHandshakeForWrite(conn) {
++				t.Fatal("empty handshake not forwarded")
++			}
++			if event != "empty" && event != "eager" {
++				n, err := conn.Write([]byte{1, 2})
++				if event == "partial" && (n != 1 || err != io.ErrShortWrite) || event != "partial" && (n != 2 || err != nil) {
++					t.Fatal("write changed")
++				}
++			}
++			switch event {
++			case "reply":
++				w.observe(time.Now(), false)
++			case "canceled":
++				cancel()
++			case "closed":
++				_ = conn.Close()
++			case "read-close":
++				if N.CloseRead(conn) != nil || d.readClosed != 1 {
++					t.Fatal("read close not forwarded")
++				}
++			case "write-close":
++				if N.CloseWrite(conn) != nil || d.writeClosed != 1 {
++					t.Fatal("write close not forwarded")
++				}
++			}
++			for i := 0; i < 2; i++ {
++				n, err := conn.Read(make([]byte, 2))
++				if err != io.EOF || (n > 0) != (event == "reply" && i == 0) {
++					t.Fatal("read changed")
++				}
++				if event == "eager" && i == 0 {
++					_, _ = conn.Write([]byte{1})
++				}
++			}
++			if event != "closed" {
++				_ = conn.Close()
++			}
++			if c.closes != 1 || c.reads != 2 || c.writes != 2 && event != "empty" {
++				t.Fatal("lost or replayed stream operation")
++			}
++			if v := w.last.Load(); (event == "eof" && v <= 0) || (event != "eof" && v != 0) {
++				t.Fatal("incorrect observation")
++			}
++		})
++	}
++}
++
++type earlyRoots struct {
++	adapter.CertificateStore
++	pool *x509.CertPool
++}
++
++func (r earlyRoots) Pool() *x509.CertPool { return r.pool }
++
++func TestURLTestEarlyTCPReserve(t *testing.T) {
++	for _, event := range []string{"success", "wrong-status", "revoked", "replied", "queued-eof", "changed", "network"} {
++		t.Run(event, func(t *testing.T) {
++			var attempts, dials atomic.Int32
++			entered, release := make(chan struct{}), make(chan struct{})
++			var allowed atomic.Bool
++			allowed.Store(true)
++			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if r.Method != http.MethodHead || r.RequestURI != "/check" || r.Host != "127.0.0.1" {
++					t.Error("unexpected reserve HTTP request")
++				}
++				if attempts.Add(1) == 1 {
++					close(entered)
++				}
++				<-release
++				if event == "wrong-status" {
++					w.WriteHeader(http.StatusOK)
++				} else {
++					w.WriteHeader(http.StatusNoContent)
++				}
++			}))
++			defer origin.Close()
++			resume := sync.OnceFunc(func() { close(release) })
++			defer resume()
++			s, _ := newReserveTest(t, func(ctx context.Context) (net.Conn, error) {
++				if d, ok := ctx.Deadline(); !ok || time.Until(d) > 4*time.Second {
++					t.Error("reserve timeout")
++				}
++				return (&net.Dialer{}).DialContext(ctx, "tcp", origin.Listener.Addr().String())
++			})
++			g := s.group
++			g.link = "https://127.0.0.1/check"
++			roots := x509.NewCertPool()
++			roots.AddCert(origin.Certificate())
++			g.probeCtx = service.ContextWith[adapter.CertificateStore](g.probeCtx, earlyRoots{pool: roots})
++			g.outbounds[0].(*healthOutbound).dial = func(context.Context) (net.Conn, error) {
++				third := dials.Add(1) == 3
++				return &earlyFixtureConn{reply: third && event == "replied"}, nil
++			}
++			digest := reserveDigest(g.link)
++			if !s.ArmEarlyTCP(digest, allowed.Load) {
++				t.Fatal("arm")
++			}
++			w := g.tcpRecheck.early
++			for i := 0; i < 2; i++ {
++				c, err := s.DialContext(earlyContext(443), N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:443"))
++				if err != nil {
++					t.Fatal(err)
++				}
++				if N.NeedHandshakeForWrite(c) || !N.NeedHandshakeForWrite(N.UnwrapWriter(c)) {
++					t.Fatal("changed lazy handshake through interrupt wrapper")
++				}
++				if n, err := N.UnwrapWriter(c).Write([]byte{1}); n != 1 || err != nil {
++					t.Fatal("write")
++				}
++				if _, err := N.UnwrapReader(c).Read(make([]byte, 1)); err != io.EOF {
++					t.Fatal("read")
++				}
++				_ = c.Close()
++				if i == 0 && (w.last.Load() <= 0 || attempts.Load() != 0) {
++					t.Fatal("one symptom must not launch a probe")
++				}
++			}
++			select {
++			case <-entered:
++			case <-time.After(3 * time.Second):
++				t.Fatal("no probe")
++			}
++			if s.RecheckReserveTCP(digest) || s.RecheckSelectedTCP() || s.Now() != "a" {
++				t.Fatal("switched without proof or duplicate probe")
++			}
++			wantDials := int32(2)
++			switch event {
++			case "revoked":
++				allowed.Store(false)
++			case "replied", "queued-eof":
++				wantDials++
++				c, err := s.DialContext(earlyContext(443), N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:443"))
++				if err != nil {
++					t.Fatal(err)
++				}
++				if n, err := N.UnwrapWriter(c).Write([]byte{1}); n != 1 || err != nil {
++					t.Fatal("third write")
++				}
++				n, readErr := N.UnwrapReader(c).Read(make([]byte, 1))
++				_ = c.Close()
++				if readErr != io.EOF || (n == 1) != (event == "replied") {
++					t.Fatal("third read")
++				}
++				if event == "replied" && w.last.Load() != earlyTCPRetired || event == "queued-eof" && w.last.Load() != earlyTCPQueued {
++					t.Fatal("only a reply can retire a queued window")
++				}
++			case "changed":
++				g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 1})
++			case "network":
++				g.generation.Add(1)
++			}
++			resume()
++			finishTCPRecheck(t, g)
++			wantSwitch := event == "success" || event == "queued-eof"
++			if attempts.Load() != 1 || dials.Load() != wantDials || (s.Now() == "b") != wantSwitch || s.NowUDP() != "a" {
++				t.Fatal("unexpected delegation, replay or UDP change")
++			}
++			if g.tcpRecheck.next.IsZero() {
++				t.Fatal("lost shared cooldown")
++			}
++			g.tcpRecheck.next = time.Time{}
++			g.tcpRecheck.until = time.Time{}
++			if s.RecheckReserveTCP(digest) || s.ArmEarlyTCP(digest, allowed.Load) {
++				t.Fatal("more than one admission")
++			}
++		})
++	}
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644

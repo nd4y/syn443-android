@@ -8,7 +8,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,14 +53,16 @@ internal data class AdminUiModel(val status:AdminUiStatus=AdminUiStatus(),val wo
     val showConfiguration:Boolean=false,val showRuntime:Boolean=false,val message:String="",val editor:AdminEditorModel?=null,
     val comparison:AdminComparisonModel?=null,val searchText:String="",val activePrefix:String="",
     val publication:AdminPublicationInfo?=null,val promotion:AdminPromotionView?=null,val promotionError:String="",
-    val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false) {
+    val promotionDraftStatus:AdminPromotionDraftStatus?=null,val promotionSealBinding:String="",val issuesOnly:Boolean=false,
+    val favorites:List<String> = emptyList(), val favoritesOpen:Boolean=false) {
     override fun toString()="AdminUiModel([redacted])"
 }
 internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={},val logout:()->Unit={},
     val refresh:()->Unit={},val page:(String)->Unit={},val select:(String)->Unit={},val web:()->Unit={},
     val toggleConfiguration:()->Unit={},val toggleRuntime:()->Unit={},val edit:()->Unit={},
     val typePrefix:(String)->Unit={},val search:(String)->Unit={},val publication:()->Unit={},
-    val filterIssues:(Boolean)->Unit={})
+    val filterIssues:(Boolean)->Unit={},
+    val markFavorite:(String,Boolean)->Unit={_,_->},val expandFavorites:()->Unit={},val openFavorite:(String)->Unit={})
 
 @Composable internal fun AdminRoute(bridge:AdminUiBridge, advisory:AdvisoryResetBridge?=null) {
     val context=LocalContext.current
@@ -234,7 +235,64 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if(current(ticket,generation) && model.editor?.documentBinding==captured.documentBinding)model=model.copy(comparison=next)
         }
     }
+    // A shortcut must survive neither a different administrative login nor a
+    // foreground restart, even if an old composable callback is still queued.
+    val favoriteOwner = model.status.generation
+    val favoriteVisit = foregroundSession
+    fun favoriteActionAllowed() = visible && favoriteVisit == foregroundSession &&
+        favoriteOwner == model.status.generation && model.status.phase == AdminUiPhase.AUTHENTICATED &&
+        !model.status.busy && !model.working && model.editor == null
+
+    suspend fun loadFavorite(ticket: Long, device: String) {
+        suspend fun currentOwner(): Boolean {
+            val observed = status(ticket)
+            return current(ticket, favoriteOwner) && observed.phase == AdminUiPhase.AUTHENTICATED &&
+                favoriteVisit == foregroundSession && device in model.favorites
+        }
+
+        // Retire the previous card before any I/O. Never present a cached
+        // configuration, runtime or editor action while verifying a shortcut.
+        model = AdminUiModel(status = model.status, working = true, favorites = model.favorites)
+        try {
+            val page = bridge.devices(favoriteOwner, after = "", prefix = device)
+            if (!currentOwner()) return
+            // Prefix search is case-insensitive. Never select a neighbouring
+            // ID or assume a missing ID is revoked on a truncated page.
+            if (page.devices.singleOrNull { it.id == device } == null) {
+                model = if (page.next.isEmpty()) model.withoutFavorite(device).copy(
+                    message = "Устройство больше не доступно. Ссылка удалена из избранного.",
+                ) else model.copy(page = page, activePrefix = device, searchText = device,
+                    message = "Точного совпадения на этой странице нет. Проверьте следующие устройства.")
+                return
+            }
+            val configuration = bridge.document(favoriteOwner, AdminReadAction.CONFIGURATION, device)
+            if (!currentOwner()) return
+            val runtime = bridge.document(favoriteOwner, AdminReadAction.RUNTIME, device)
+            if (!currentOwner()) return
+            model = model.copy(page = page, activePrefix = device, searchText = device,
+                selected = device, configuration = configuration, runtime = runtime)
+        } catch (error: AdminUiFailure) {
+            if (error.code == "ACCESS_DENIED" && current(ticket, favoriteOwner)) model = model.withoutFavorite(device)
+            throw error
+        }
+    }
+
     val actions=AdminUiActions(
+        markFavorite = { device, checked ->
+            if (favoriteActionAllowed()) model = model.markFavorite(device, checked)
+        },
+        expandFavorites = {
+            if (favoriteActionAllowed() && model.favorites.isNotEmpty()) {
+                focusManager.clearFocus()
+                model = model.copy(favoritesOpen = !model.favoritesOpen)
+            }
+        },
+        openFavorite = { device ->
+            if (favoriteActionAllowed() && model.favoritesOpen && device in model.favorites) {
+                focusManager.clearFocus()
+                execute { ticket -> loadFavorite(ticket, device) }
+            }
+        },
         login={execute {ticket->
             val observed=status(ticket)
             if(!bridge.login(observed.generation))throw AdminUiFailure("BUSY")
@@ -395,6 +453,7 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
                 key(status.generation) { AdminAdvisoryReset(status.generation, advisory, enabled = !busy) }
             }
             item {HorizontalDivider();Text("Доступные устройства",Modifier.testTag("admin-devices-title"),style=MaterialTheme.typography.titleLarge)}
+            adminFavoriteShortcuts(model, actions)
             item {Text("Показаны последние полученные данные. Для нового чтения нажмите «Обновить». Права проверяются сервером. Отчёт о применении политики не является проверкой соединения.")}
             item {
                 OutlinedTextField(model.searchText,actions.typePrefix,singleLine=true,enabled=!busy,
@@ -427,21 +486,24 @@ internal data class AdminUiActions(val login:()->Unit={},val browser:()->Unit={}
             if(model.issuesOnly && rows.isNotEmpty() && issues.isEmpty())item {
                 Text("На этой странице нет текущих отчётов об откате или ограничениях.",Modifier.testTag("admin-no-issues"))
             }
-            items(if(model.issuesOnly)issues else rows,key={"device-"+it.id}) {device->
-                OutlinedButton(onClick={actions.select(device.id)},enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("admin-device-"+device.id)) {
-                    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                        Text(device.id,fontFamily=FontFamily.Monospace)
-                        Text("Выданная политика: ${device.policyRevision}; желаемая ревизия: ${device.desiredRevision}")
-                        Text(device.report,color=if(device.hasPolicyIssue)MaterialTheme.colorScheme.error else LocalContentColor.current)
-                        device.activePolicyRevision?.let {active->
-                            Text(if(active==0L)"По отчёту нет активной политики" else "По отчёту активна политика $active")
-                        }
-                        device.receivedAtMs?.let {at->
-                            val time=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM)
-                                .format(java.util.Date(at))
-                            Text("Отчёт получен $time",style=MaterialTheme.typography.bodySmall)
+            itemsIndexed(if(model.issuesOnly)issues else rows,key={_,row->"device-"+row.id}) {index,device->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    OutlinedButton(onClick={actions.select(device.id)},enabled=!busy,modifier=Modifier.weight(1f).testTag("admin-device-"+device.id)) {
+                        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Text(device.id,fontFamily=FontFamily.Monospace)
+                            Text("Выданная политика: ${device.policyRevision}; желаемая ревизия: ${device.desiredRevision}")
+                            Text(device.report,color=if(device.hasPolicyIssue)MaterialTheme.colorScheme.error else LocalContentColor.current)
+                            device.activePolicyRevision?.let {active->
+                                Text(if(active==0L)"По отчёту нет активной политики" else "По отчёту активна политика $active")
+                            }
+                            device.receivedAtMs?.let {at->
+                                val time=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM)
+                                    .format(java.util.Date(at))
+                                Text("Отчёт получен $time",style=MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
+                    AdminFavoriteToggle(device.id, model, actions, "admin-favorite-mark-$index")
                 }
             }
             if(model.page!=null)item {Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {

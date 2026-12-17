@@ -41,7 +41,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
 
     @SuppressWarnings("deprecation")
     @Override public Bundle call(String method, String arg, Bundle extras) {
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method)) || (extras != null && !extras.isEmpty())
+        boolean handover = "handoverInitial".equals(method) || "handoverChanged".equals(method);
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover)
+                || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches("[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
             throw new SecurityException();
@@ -67,6 +69,13 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 return result;
             }
             stage = "dns_a";
+            if (handover) {
+                String answer = dns(arg, 1, "handoverChanged".equals(method));
+                stage = "after";
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                result.putString("result", arg + "_" + answer);
+                return result;
+            }
             String a = dns(arg, 1);
             stage = "dns_aaaa";
             String aaaa = dns(arg, 28);
@@ -137,13 +146,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return prepareReply(packet, token, 0, false);
     }
 
-    // In-process instrumentation helpers only. The shell provider keeps its zero-TTL fixture.
+    // The handover fixture uses the same question on both paths. Ordinary samples retain zero TTL.
     public static boolean prepareHandoverReply(DatagramPacket packet, String token, boolean changed) {
         return prepareReply(packet, token, HANDOVER_TTL_SECONDS, changed) == 1;
-    }
-
-    public static boolean hasHandoverAnswer(String token, boolean changed) throws IOException {
-        return "ok".equals(dns(token, 1, changed));
     }
 
     private static int prepareReply(DatagramPacket packet, String token, int ttl, boolean changed) {

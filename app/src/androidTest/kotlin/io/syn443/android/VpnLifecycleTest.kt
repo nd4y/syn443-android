@@ -926,14 +926,23 @@ class VpnLifecycleTest {
         }
     }
 
-    // Online can precede the initial native interface reset. Establish the same
-    // stable baseline as the traffic fixture, without diagnostics or DNS warm-up.
-    private fun awaitHandoverBaseline(owner: Int, generation: Long) {
+    private fun handoverTraffic(method: String, token: String): String {
+        require(method in setOf("ready", "handoverInitial", "handoverChanged"))
+        require(token.matches(Regex("[a-f0-9]{16}")))
+        val output = shell("content call --uri content://io.syn443.android.test.traffic --method $method --arg $token")
+            .toString(Charsets.UTF_8)
+        return Regex("result=${token}_(ready|ok|timeout)\\b").find(output)?.groupValues?.get(1) ?: "invalid"
+    }
+
+    // Online can precede the initial native interface reset. Require the actual
+    // traffic UID to see the tunnel in two separate batches. No DNS warm-up.
+    private fun awaitHandoverBaseline(owner: Int, generation: Long, token: String) {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val tunnel = checkNotNull(connectivity.activeNetwork)
         val endpoint = InetAddresses.parseNumericAddress("192.0.2.2")
         var firstEpoch = -1L
         var firstSample = -1L
+        var lastChecked = -1L
         await {
             val current = status()
             assertEquals(owner, pid())
@@ -952,6 +961,13 @@ class VpnLifecycleTest {
                 return@await false
             }
             val sampled = health.getJSONObject("lastBatch").getLong("sampledElapsedMs")
+            if (sampled <= lastChecked) return@await false
+            lastChecked = sampled
+            if (handoverTraffic("ready", token) != "ready") {
+                firstEpoch = -1L
+                firstSample = -1L
+                return@await false
+            }
             if (firstSample < 0 || firstEpoch != epoch) {
                 firstEpoch = epoch
                 firstSample = sampled
@@ -967,15 +983,21 @@ class VpnLifecycleTest {
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
         val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
         val changed = AtomicBoolean()
+        val listening = java.util.concurrent.CountDownLatch(1)
+        val received = AtomicInteger()
         val receipts = AtomicInteger()
+        val sent = AtomicInteger()
         val worker = workers.submit {
             try {
+                listening.countDown()
                 while (!resolver.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     resolver.receive(packet)
+                    received.incrementAndGet()
                     if (TunnelTrafficProvider.prepareHandoverReply(packet, token, changed.get())) {
                         receipts.incrementAndGet()
                         resolver.send(packet)
+                        sent.incrementAndGet()
                     }
                 }
             } catch (error: SocketException) {
@@ -983,18 +1005,26 @@ class VpnLifecycleTest {
             }
         }
         try {
+            assertTrue(listening.await(2, TimeUnit.SECONDS))
             importProxyPolicy(blockIpv6 = false, dnsPort = resolver.localPort)
             connect()
             awaitOwnedDefaultRoutes()
             val owner = checkNotNull(pid())
             val generation = status().getLong("generation")
-            awaitHandoverBaseline(owner, generation)
-            // Query the VPN DNS endpoint directly. Use the same name on both paths.
+            awaitHandoverBaseline(owner, generation, token)
+            // Exercise unbound UDP sockets in a separate app UID. Keep failures
+            // distinguishable by line in sanitized CI without logging DNS data.
             val started = android.os.SystemClock.elapsedRealtime()
-            val baselineAnswer = TunnelTrafficProvider.hasHandoverAnswer(token, false)
-            assertTrue("The first query must reach the resolver", receipts.get() > 0)
-            assertTrue("The first DNS reply must reach the tunnel", baselineAnswer)
-            assertTrue(TunnelTrafficProvider.hasHandoverAnswer(token, false))
+            val baselineAnswer = handoverTraffic("handoverInitial", token)
+            assertFalse(worker.isDone)
+            assertFalse("Invalid fixture route or response", baselineAnswer == "invalid")
+            assertTrue("No datagram received", received.get() > 0)
+            assertTrue("No matching A question", receipts.get() > 0)
+            assertEquals("ok", baselineAnswer)
+            await(2_000) { sent.get() > 0 }
+            val beforeRepeat = receipts.get()
+            assertEquals("ok", handoverTraffic("handoverInitial", token))
+            assertEquals("The baseline must be cached", beforeRepeat, receipts.get())
             call("test-native-start", "ready-missing")
             val waiting = reconnectWithReadyNetworkLookupFault()
             changed.set(true)
@@ -1006,7 +1036,7 @@ class VpnLifecycleTest {
             assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
             awaitOwnedDefaultRoutes()
             val before = receipts.get()
-            assertTrue(TunnelTrafficProvider.hasHandoverAnswer(token, true))
+            assertEquals("ok", handoverTraffic("handoverChanged", token))
             assertTrue("New path must reach the resolver", receipts.get() > before)
             assertTrue("Original DNS TTL must not expire during the handover",
                 android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
