@@ -117,8 +117,42 @@ func TestFinalTCPRecheckRequiresLiveOwner(t *testing.T) {
 			case "stopped":
 				r.Cancel()
 			}
-			if r.RecheckFinalTcp() {
+			if r.RecheckFinalTcp() || r.ArmFinalTcp(strings.Repeat("a", 64)) {
 				t.Fatal("invalid owner accepted TCP recheck")
+			}
+		})
+	}
+}
+
+func TestFinalTCPWindowRequiresUnchangedLease(t *testing.T) {
+	for _, reason := range []string{"renew", "replace", "stop", "expire", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			now := int64(10)
+			lease := &leaseGuard{clock: func() int64 { return now }}
+			if err := lease.set(20); err != nil {
+				t.Fatal(err)
+			}
+			b := &finalTCPBinding{lease: lease}
+			s := lease.state.Load()
+			if !b.liveWindow(ctx, s) || b.liveWindow(ctx, nil) || b.liveWindow(nil, s) {
+				t.Fatal("window owner mismatch")
+			}
+			switch reason {
+			case "renew":
+				_ = lease.set(30)
+			case "replace":
+				_ = lease.set(20)
+			case "stop":
+				b.retired.Store(true)
+			case "expire":
+				now = 20
+			case "cancel":
+				cancel()
+			}
+			if b.liveWindow(ctx, s) {
+				t.Fatal("retired observation remained authorized")
 			}
 		})
 	}
@@ -170,7 +204,7 @@ func TestFinalTCPRecheckSignalsManagedURLTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"", "https://probe.example.org/", strings.Repeat("z", 64), strings.Repeat("f", 64)} {
-		if r.RecheckFinalTcpReserve(bad) {
+		if r.RecheckFinalTcpReserve(bad) || r.ArmFinalTcp(bad) {
 			t.Fatal("invalid or unrelated proof admitted")
 		}
 	}

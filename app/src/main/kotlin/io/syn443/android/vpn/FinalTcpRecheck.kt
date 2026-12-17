@@ -35,6 +35,9 @@ internal class FinalTcpRecheck {
                 .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
         }
 
+        fun freshResponse(completedAt: Long, now: Long) =
+            completedAt >= 0L && now >= completedAt && now - completedAt <= 2_000L
+
         fun isDigest(value: String) = value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
     }
 
@@ -46,6 +49,7 @@ internal class FinalTcpRecheck {
     private var applied: NetworkApplyTiming.Owner? = null
     private var previous: Owner? = null
     private var previousStart = -1L
+    private var observedEpoch = -1L
     private var issuedEpoch = -1L
     private var issuedAt = -1L
 
@@ -81,6 +85,20 @@ internal class FinalTcpRecheck {
             !(path.transport == PhysicalTransport.CELLULAR ||
                 path.transport == PhysicalTransport.WIFI && path.validated)) return null
         return Owner(native, scope, ticket, path.transport, checks)
+    }
+
+    // A successful required HTTPS check is the only authority to observe
+    // the first streams. A capability update without a new native owner
+    // cannot extend that window. Keep the ordinary failure hint independent.
+    fun arm(
+        before: Owner?, after: Owner?, batch: Batch, proof: String,
+    ): NetworkApplyTiming.Owner? {
+        if (before == null || before != after || before.applied != applied ||
+            before.applied.epoch <= observedEpoch || before.checks != 1 || !isDigest(proof)) return null
+        val row = batch.observations.singleOrNull() ?: return null
+        if (row.outcome != Outcome.PASS || row.stage != Stage.RESPONSE || row.failure != null) return null
+        observedEpoch = before.applied.epoch
+        return before.applied
     }
 
     fun admit(

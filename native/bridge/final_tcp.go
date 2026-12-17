@@ -2,6 +2,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"sync/atomic"
@@ -127,7 +128,7 @@ func finalTCPTag(raw []byte) string {
 // RecheckFinalTcp asks the already selected URLTest to verify its TCP choice.
 // It never waits for a network operation or accepts a replacement destination.
 func (e *Runtime) RecheckFinalTcp() bool {
-	return e.recheckFinalTCP("")
+	return e.recheckFinalTCP("", false)
 }
 
 // RecheckFinalTcpReserve admits only a comparison against a signed URL.
@@ -136,10 +137,29 @@ func (e *Runtime) RecheckFinalTcpReserve(expected string) bool {
 	if len(expected) != 64 || strings.Trim(expected, "0123456789abcdef") != "" {
 		return false
 	}
-	return e.recheckFinalTCP(expected)
+	return e.recheckFinalTCP(expected, false)
 }
 
-func (e *Runtime) recheckFinalTCP(expected string) bool {
+// ArmFinalTcp enables a short observation window after the owner confirms
+// the single required HTTPS check. The proof does not supply a destination.
+// Arming is local and never opens an application or probe connection.
+func (e *Runtime) ArmFinalTcp(expected string) bool {
+	if len(expected) != 64 || strings.Trim(expected, "0123456789abcdef") != "" {
+		return false
+	}
+	return e.recheckFinalTCP(expected, true)
+}
+
+// Never acquire the route lock from a data-plane callback. Bind authority
+// to this exact native lifetime, authorization and route context.
+func (b *finalTCPBinding) liveWindow(ctx context.Context, state *leaseState) bool {
+	return b != nil && !b.retired.Load() && ctx != nil && ctx.Err() == nil &&
+		b.lease != nil && state != nil && state.deadline > 1 &&
+		b.lease.state.Load() == state && b.lease.allowed() &&
+		b.lease.state.Load() == state && !b.retired.Load()
+}
+
+func (e *Runtime) recheckFinalTCP(expected string, armOnly bool) bool {
 	if e == nil || e.routes == nil || !e.routes.mu.TryLock() {
 		return false
 	}
@@ -158,6 +178,12 @@ func (e *Runtime) recheckFinalTCP(expected string) bool {
 	if !ok || current != b.target || b.target.Tag() != b.tag || e.box.Outbound().Default() != b.target ||
 		b.retired.Load() || b.lease.state.Load() != state || !b.lease.allowed() || e.routes.ctx.Err() != nil {
 		return false
+	}
+	if armOnly {
+		ctx := e.routes.ctx
+		return b.target.ArmEarlyTCP(expected, func() bool {
+			return b.liveWindow(ctx, state)
+		})
 	}
 	if expected != "" {
 		return b.target.RecheckReserveTCP(expected)

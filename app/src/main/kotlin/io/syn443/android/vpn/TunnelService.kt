@@ -1771,7 +1771,8 @@ class TunnelService : VpnService() {
         val accepted = RequiredProbeDispatch.submit(LoginController.get(this).admission, checks) {
             val batchStarted = SystemClock.elapsedRealtime()
             val result = job.run(targets)
-            val batchDuration = SystemClock.elapsedRealtime() - batchStarted
+            val batchCompleted = SystemClock.elapsedRealtime()
+            val batchDuration = batchCompleted - batchStarted
             val ok = result.complete && result.values().all {it}
             val code = when (job.failure) {
                 io.syn443.health.Failure.DNS -> "dns_resolution_failed"
@@ -1804,13 +1805,22 @@ class TunnelService : VpnService() {
                 }
                 // Request only a fresh native comparison. No health result, route
                 // selection, restart or retry timer is derived from this hint.
-                val after = if (recheckOwner != null && host === currentHost && result.complete && !ok)
+                val after = if (recheckOwner != null && host === currentHost && result.complete)
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
                 val issuedAt = SystemClock.elapsedRealtime()
                 finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt)?.let { owner ->
                     runCatching {
                         currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt,
-                            FinalTcpRecheck.reserveProof(targets))
+                            FinalTcpRecheck.reserveProof(targets), false)
+                    }
+                }
+                if (ok && after != null && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)) {
+                    val proof = FinalTcpRecheck.reserveProof(targets)
+                    finalTcpRecheck.arm(recheckOwner, after, result, proof)?.let { owner ->
+                        runCatching {
+                            currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch,
+                                batchCompleted, proof, true)
+                        }
                     }
                 }
                 PolicyChecks.recordInternet(result,generation,currentEpoch,activation)

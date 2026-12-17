@@ -44,8 +44,14 @@ class AdminOperationRouteTest {
                 operationOutcome=outcome,canSeal=seal,error=if(phase==AdminEditorPhase.UNCERTAIN)"OUTCOME_UNKNOWN" else "")
         override suspend fun status():AdminUiStatus {reads+="status";return status}
         val searches=CopyOnWriteArrayList<Pair<String,String>>()
+        @Volatile var favoritePage: (suspend () -> AdminDevicesPage)? = null
+        @Volatile var deny: AdminReadAction? = null
         override suspend fun devices(generation:Long,after:String,prefix:String):AdminDevicesPage {
             check(generation==status.generation);reads+="devices";searches+=after to prefix
+            if (prefix == device) {
+                check(after.isEmpty())
+                return favoritePage?.invoke() ?: AdminDevicesPage(listOf(AdminDeviceRow(device, 4, 5, "")), "", 1000)
+            }
             if(prefix=="Z_A") {
                 val ids=if(after.isEmpty())(0..31).map {"z_a-"+it.toString().padStart(2,'0')} else listOf("z_a-32")
                 return AdminDevicesPage(ids.map {AdminDeviceRow(it,4,5,"")},if(after.isEmpty())ids.last() else "",1000)
@@ -55,6 +61,7 @@ class AdminOperationRouteTest {
         }
         override suspend fun document(generation:Long,action:AdminReadAction,target:String):AdminDocument {
             check(generation==status.generation && target==device);reads+=action.name
+            if (action == deny) throw AdminUiFailure("ACCESS_DENIED")
             return AdminDocument(listOf("synthetic ${action.name}"),"Последний отчёт; текущее соединение неизвестно")
         }
         override suspend fun editor(generation:Long,command:Command):AdminEditorModel=withContext(Dispatchers.Default) {
@@ -112,6 +119,127 @@ class AdminOperationRouteTest {
         compose.waitUntil(5000) {
             val node=compose.onAllNodesWithTag("editor-phase").fetchSemanticsNodes(atLeastOneRootRequired=false).singleOrNull()
             node!=null && node.config.contains(SemanticsProperties.Text) && node.config[SemanticsProperties.Text].map {it.text}==listOf(value)
+        }
+    }
+
+    private fun clickInventory(tag: String) {
+        waitEnabled("admin-content", tag)
+        compose.onNodeWithTag(tag).performClick()
+    }
+
+    private fun clickShortcut() {
+        clickInventory("admin-favorites")
+        clickInventory("admin-favorite-open-0")
+    }
+
+    @Test fun favoritesOpenExactDeviceAcrossPagesAndClearOnStop() {
+        val bridge = Bridge()
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-favorite-mark-0")
+        waitEnabled("admin-content", "admin-favorite-mark-0")
+        compose.onNodeWithTag("admin-favorite-mark-0").assertIsOn()
+        waitEnabled("admin-content", "admin-prefix")
+        compose.onNodeWithTag("admin-prefix").performTextInput("Z_A")
+        compose.onNodeWithTag("admin-prefix").performImeAction()
+        clickInventory("admin-devices-next")
+        waitEnabled("admin-content", "admin-device-z_a-32")
+        compose.runOnIdle {
+            assertEquals("" to "Z_A", bridge.searches[1])
+            assertEquals("z_a-31" to "Z_A", bridge.searches.last())
+            assertFalse(bridge.reads.contains("CONFIGURATION"))
+        }
+        clickShortcut()
+        waitEnabled("admin-content", "admin-selected")
+        compose.onNodeWithTag("admin-selected").assertTextEquals("Устройство: " + bridge.device)
+        waitEnabled("admin-content", "admin-runtime-summary")
+        compose.runOnIdle {
+            assertEquals("" to bridge.device, bridge.searches.last())
+            assertEquals(listOf("CONFIGURATION", "RUNTIME"), bridge.reads.filter { it == "CONFIGURATION" || it == "RUNTIME" })
+            assertTrue(bridge.commands.isEmpty())
+        }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(5000) { bridge.searches.size == 5 }
+        waitEnabled("admin-content", "admin-favorite-mark-0")
+        compose.onNodeWithTag("admin-favorite-mark-0").assertIsOff()
+        compose.runOnIdle { assertEquals("" to "", bridge.searches.last()) }
+    }
+
+    @Test fun favoritesRejectPrefixNeighboursAndRevokedAccess() {
+        val bridge = Bridge()
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-favorite-mark-0")
+        val neighbours = listOf(bridge.device.uppercase(), bridge.device + "-2").map { AdminDeviceRow(it, 2, 3, "") }
+        bridge.favoritePage = { AdminDevicesPage(neighbours, neighbours.last().id, 1000) }
+        clickShortcut()
+        waitEnabled("admin-content", "admin-error")
+        compose.onNodeWithTag("admin-error").assertTextContains("Точного совпадения", substring = true)
+        compose.runOnIdle { assertFalse(bridge.reads.contains("CONFIGURATION")) }
+        bridge.favoritePage = { AdminDevicesPage(neighbours, "", 1000) }
+        clickShortcut()
+        waitEnabled("admin-content", "admin-error")
+        compose.onNodeWithTag("admin-error").assertTextContains("удалена из избранного", substring = true)
+        compose.runOnIdle { assertFalse(bridge.reads.contains("CONFIGURATION")) }
+        clickInventory("admin-refresh")
+        waitEnabled("admin-content", "admin-favorite-mark-0")
+        compose.onNodeWithTag("admin-favorite-mark-0").assertIsOff()
+        clickInventory("admin-favorite-mark-0")
+        bridge.favoritePage = null
+        bridge.deny = AdminReadAction.RUNTIME
+        clickShortcut()
+        waitEnabled("admin-content", "admin-error")
+        compose.onNodeWithTag("admin-error").assertTextEquals(adminErrorText("ACCESS_DENIED"))
+        waitEnabled("admin-content", "admin-devices-unknown")
+        compose.onNodeWithTag("admin-config-summary").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(1, bridge.reads.count { it == "CONFIGURATION" })
+            assertEquals(1, bridge.reads.count { it == "RUNTIME" })
+            assertTrue(bridge.commands.isEmpty())
+        }
+    }
+
+    @Test fun favoritesRejectBusyForeignAndOverLimitChanges() {
+        val ids = (0..MAX_ADMIN_FAVORITES).map { "synthetic-$it" }
+        val rows = ids.map { AdminDeviceRow(it, 4, 5, "") }
+        val empty = AdminUiModel(status = AdminUiStatus(8, AdminUiPhase.AUTHENTICATED),
+            page = AdminDevicesPage(rows, "", 1000))
+        val unavailable = listOf(empty.copy(working = true), empty.copy(status = empty.status.copy(busy = true)),
+            empty.copy(issuesOnly = true), empty.copy(status = AdminUiStatus(9, AdminUiPhase.SIGNED_OUT)))
+        unavailable.forEach { assertSame(it, it.markFavorite(ids.first(), true)) }
+        assertSame(empty, empty.markFavorite("synthetic-foreign", true))
+        val full = ids.fold(empty) { current, id -> current.markFavorite(id, true) }
+        assertEquals(ids.dropLast(1), full.favorites)
+        assertSame(full, full.markFavorite(ids.last(), true))
+        assertSame(full, full.markFavorite(ids.first(), true))
+        assertFalse(full.toString().contains(ids.first()))
+        val otherPage = full.copy(page = null, favoritesOpen = true)
+        val cleared = ids.fold(otherPage) { current, id -> current.markFavorite(id, false) }
+        assertTrue(cleared.favorites.isEmpty())
+        assertFalse(cleared.favoritesOpen)
+    }
+
+    @Test fun favoritesRejectLateAccountChange() {
+        val bridge = Bridge()
+        content(bridge, mutableStateOf(true))
+        clickInventory("admin-favorite-mark-0")
+        val pending = CompletableDeferred<AdminDevicesPage>()
+        bridge.favoritePage = { pending.await() }
+        clickShortcut()
+        compose.waitUntil(5000) { bridge.searches.size == 2 }
+        scroll("admin-content", "admin-favorites")
+        compose.onNodeWithTag("admin-favorites").assertIsNotEnabled()
+        bridge.status = bridge.status.copy(generation = 9)
+        pending.complete(AdminDevicesPage(listOf(AdminDeviceRow(bridge.device, 3, 5, "")), "", 1000))
+        compose.waitUntil(5000) { bridge.reads.count { it == "status" } == 2 }
+        waitEnabled("admin-content", "admin-refresh")
+        compose.onNodeWithTag("admin-favorites").assertDoesNotExist()
+        clickInventory("admin-refresh")
+        waitEnabled("admin-content", "admin-favorite-mark-0")
+        compose.onNodeWithTag("admin-favorite-mark-0").assertIsOff()
+        compose.runOnIdle {
+            assertFalse(bridge.reads.contains("CONFIGURATION"))
+            assertFalse(bridge.reads.contains("RUNTIME"))
+            assertTrue(bridge.commands.isEmpty())
         }
     }
 
