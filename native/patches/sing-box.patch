@@ -1483,7 +1483,7 @@ index 730040f..f49b658 100644
  		if history == nil {
  			continue
  		}
-@@ -363,12 +449,34 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -363,12 +449,35 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  }
  
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
@@ -1505,6 +1505,7 @@ index 730040f..f49b658 100644
 +	defer func() {
 +		g.selectionAccess.Lock()
 +		if g.activeProbe == scan {
++			scan.completed = scan.ctx.Err() == nil
 +			g.completedGeneration.Store(generation)
 +			g.activeProbe = nil
 +			g.checking.Store(false)
@@ -1522,7 +1523,7 @@ index 730040f..f49b658 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +485,88 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +486,89 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -1589,6 +1590,7 @@ index 730040f..f49b658 100644
 +					})
 +					resultAccess.Lock()
 +					if network == N.NetworkTCP {
++						g.offerTCPReserveLocked(scan)
 +						result[tag] = t
 +					}
 +					resultAccess.Unlock()
@@ -1642,10 +1644,10 @@ index 730040f..f49b658 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..51cac1e
+index 0000000..bc1c5cf
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,429 @@
 +package group
 +
 +import (
@@ -1683,6 +1685,10 @@ index 0000000..51cac1e
 +	ctx        context.Context
 +	cancel     context.CancelFunc
 +	stopClose  func() bool
++	// Only a signed hint admitted while the scan has no spare can subscribe.
++	// Both fields are protected by selectionAccess.
++	waiting   *pendingTCPReserve
++	completed bool
 +}
 +
 +// Reserve under the selection lock before launching a goroutine. A retired
@@ -1861,6 +1867,80 @@ index 0000000..51cac1e
 +	return best
 +}
 +
++type reserveEvidence struct {
++	member adapter.Outbound
++	stamp  time.Time
++	delay  uint16
++}
++
++type pendingTCPReserve struct {
++	primary adapter.Outbound
++	ready   chan reserveEvidence
++}
++
++// Called with selectionAccess held when a scan publishes a TCP result.
++// Capture only the first usable alternate from this scan. Never block a
++// scanner on a waiter or create another scan to wake it.
++func (g *URLTestGroup) offerTCPReserveLocked(scan *urlTestScan) {
++	w := scan.waiting
++	if w == nil || g.activeProbe != scan || scan.ctx.Err() != nil {
++		return
++	}
++	now := time.Now()
++	next := g.tcpReserveLocked(w.primary, now)
++	if next == nil {
++		return
++	}
++	evidence := g.freshTCPLocked(next, now)
++	if evidence == nil {
++		return
++	}
++	scan.waiting = nil
++	w.ready <- reserveEvidence{next, evidence.Time, evidence.Delay}
++}
++
++func (g *URLTestGroup) reserveScanCurrentLocked(scan *urlTestScan) bool {
++	if scan.completed {
++		return g.activeProbe == nil
++	}
++	return g.activeProbe == scan && scan.ctx.Err() == nil
++}
++
++// A scan's context is also canceled on normal completion. Keep an offer
++// published immediately before that completion, but never one from a
++// canceled scan. Generation and both histories must still match at dial.
++func (g *URLTestGroup) awaitTCPReserve(ctx context.Context, scan *urlTestScan, w *pendingTCPReserve, link string, stamp time.Time, delay uint16) (adapter.Outbound, time.Time, uint16) {
++	var candidate reserveEvidence
++	select {
++	case candidate = <-w.ready:
++	case <-ctx.Done():
++		return nil, time.Time{}, 0
++	case <-scan.ctx.Done():
++		select {
++		case candidate = <-w.ready:
++		default:
++			return nil, time.Time{}, 0
++		}
++	}
++	g.selectionAccess.Lock()
++	defer g.selectionAccess.Unlock()
++	if ctx.Err() != nil || g.probeCtx.Err() != nil || g.generation.Load() != scan.generation ||
++		!g.reserveScanCurrentLocked(scan) ||
++		g.selectedOutboundTCP != w.primary || !g.preservesTCP() || g.link != link {
++		return nil, time.Time{}, 0
++	}
++	now := time.Now()
++	primary := g.freshTCPLocked(w.primary, now)
++	proof := g.freshTCPLocked(candidate.member, now)
++	current, verified := g.selectLocked(N.NetworkTCP)
++	if !verified || current != w.primary || primary == nil || !primary.Time.Equal(stamp) || primary.Delay != delay ||
++		proof == nil || !proof.Time.Equal(candidate.stamp) || proof.Delay != candidate.delay ||
++		g.tcpReserveLocked(w.primary, now) != candidate.member {
++		return nil, time.Time{}, 0
++	}
++	return candidate.member, candidate.stamp, candidate.delay
++}
++
 +// RecheckSelectedTCP admits a hint, never a failure verdict. Only the
 +// group's own URL is probed. No application connection or payload is used.
 +func (s *URLTest) RecheckSelectedTCP() bool {
@@ -1911,12 +1991,21 @@ index 0000000..51cac1e
 +	selected, verified := g.selectLocked(N.NetworkTCP)
 +	h := g.freshTCPLocked(member, now)
 +	reserve := g.tcpReserveLocked(member, now)
-+	if !verified || selected != member || h == nil || reserve == nil {
++	if !verified || selected != member || h == nil {
 +		return false
 +	}
++	var scan *urlTestScan
++	var pending *pendingTCPReserve
 +	var reserveStamp time.Time
 +	var reserveDelay uint16
-+	if verifyReserve {
++	if reserve == nil {
++		scan = g.activeProbe
++		if !verifyReserve || scan == nil || scan.ctx.Err() != nil || scan.generation != g.generation.Load() || scan.waiting != nil {
++			return false
++		}
++		pending = &pendingTCPReserve{primary: member, ready: make(chan reserveEvidence, 1)}
++		scan.waiting = pending
++	} else if verifyReserve {
 +		evidence := g.freshTCPLocked(reserve, now)
 +		if evidence == nil {
 +			return false
@@ -1930,13 +2019,33 @@ index 0000000..51cac1e
 +		defer cancel()
 +		var switchAllowed bool
 +		if verifyReserve {
-+			switchAllowed = urltest.URLTest204(ctx, link, reserve)
++			if pending != nil {
++				stop := context.AfterFunc(scan.ctx, func() {
++					g.selectionAccess.RLock()
++					retired := !scan.completed
++					g.selectionAccess.RUnlock()
++					if retired {
++						cancel()
++					}
++				})
++				defer stop()
++				reserve, reserveStamp, reserveDelay = g.awaitTCPReserve(ctx, scan, pending, link, stamp, delay)
++			}
++			switchAllowed = reserve != nil && urltest.URLTest204(ctx, link, reserve)
 +		} else {
 +			_, err := urltest.URLTest(ctx, link, member)
 +			switchAllowed = err != nil
 +		}
 +		g.selectionAccess.Lock()
 +		defer g.selectionAccess.Unlock()
++		if pending != nil {
++			if scan.waiting == pending {
++				scan.waiting = nil
++			}
++			if !g.reserveScanCurrentLocked(scan) {
++				switchAllowed = false
++			}
++		}
 +		close(r.running)
 +		r.running, r.cancel = nil, nil
 +		if !switchAllowed || ctx.Err() == context.Canceled || g.probeCtx.Err() != nil ||
@@ -1970,10 +2079,10 @@ index 0000000..51cac1e
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..6985cf4
+index 0000000..100efa9
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1064 @@
+@@ -0,0 +1,1158 @@
 +package group
 +
 +import (
@@ -3034,6 +3143,100 @@ index 0000000..6985cf4
 +			g.selectionAccess.RUnlock()
 +			if skipped || s.RecheckReserveTCP(digest) {
 +				t.Fatal("stale proof accepted or cooldown lost")
++			}
++		})
++	}
++}
++
++func TestURLTestReserveTCPWait(t *testing.T) {
++	for _, event := range []string{"delayed", "last", "empty", "reset", "cancel", "close", "changed"} {
++		t.Run(event, func(t *testing.T) {
++			entered := make(chan struct{})
++			release := make(chan struct{})
++			resume := sync.OnceFunc(func() { close(release) })
++			defer resume()
++			sibling := make(chan struct{})
++			unblock := sync.OnceFunc(func() { close(sibling) })
++			defer unblock()
++			var calls atomic.Int32
++			var deadline time.Time
++			s, hash := newReserveTest(t, func(ctx context.Context) (net.Conn, error) {
++				if calls.Add(1) == 1 {
++					close(entered)
++					<-release
++					if event == "empty" {
++						return unavailable(ctx)
++					}
++				} else if event == "delayed" {
++					until, ok := ctx.Deadline()
++					if !ok || until.After(deadline) {
++						t.Error("scan wait restarted the probe timeout")
++					}
++				}
++				return healthyPipe(ctx)
++			})
++			g := s.group
++			g.history.DeleteURLTestHistory("b")
++			if event == "reset" {
++				g.outbounds[0].(*healthOutbound).dial = healthyPipe
++			}
++			if event == "delayed" {
++				c := &healthOutbound{Adapter: outbound.NewAdapter("vless", "c", []string{N.NetworkTCP}, nil), dial: func(ctx context.Context) (net.Conn, error) { <-sibling; return unavailable(ctx) }}
++				g.outbounds = append(g.outbounds, c)
++				g.outbound.(healthManager).members["c"] = c
++			}
++			scan := g.reserveScan(g.probeCtx)
++			if scan == nil {
++				t.Fatal("scan not reserved")
++			}
++			done := make(chan struct{})
++			go func() { _, _ = g.runURLTest(scan, false); close(done) }()
++			select {
++			case <-entered:
++			case <-time.After(2 * time.Second):
++				t.Fatal("scan did not begin")
++			}
++			if s.RecheckSelectedTCP() || !s.RecheckReserveTCP(hash) || s.RecheckReserveTCP(hash) || s.Now() != "a" {
++				t.Fatal("wrong admission or unverified selection")
++			}
++			deadline = time.Now().Add(4 * time.Second)
++			switch event {
++			case "reset":
++				g.invalidateNetwork()
++			case "cancel":
++				scan.cancel()
++			case "close":
++				_ = g.Close()
++			case "changed":
++				g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now().Add(-time.Second), Delay: 2})
++				resume()
++			default:
++				resume()
++			}
++			// For the retirement cases the original transport is deliberately
++			// blocked. For delayed success, a sibling still occupies the scan.
++			finishTCPRecheck(t, g)
++			if event == "delayed" || event == "last" {
++				if s.Now() != "b" || calls.Load() != 2 || (event == "delayed" && !g.checking.Load()) {
++					t.Fatal("first reserve not confirmed independently of slow sibling")
++				}
++			} else if event != "reset" && calls.Load() != 1 {
++				t.Fatal("unexpected reserve dial")
++			}
++			resume()
++			unblock()
++			select {
++			case <-done:
++			case <-time.After(2 * time.Second):
++				t.Fatal("old scan did not settle")
++			}
++			finishCheck(t, g)
++			g.selectionAccess.RLock()
++			skipped := g.tcpRecheck.skip != nil
++			waiting := scan.waiting != nil
++			g.selectionAccess.RUnlock()
++			if waiting || skipped != (event == "delayed" || event == "last") || s.RecheckReserveTCP(hash) || s.RecheckSelectedTCP() {
++				t.Fatal("leaked waiter, stale decision or cooldown lost")
 +			}
 +		})
 +	}
