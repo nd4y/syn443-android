@@ -35,6 +35,44 @@ class FinalTcpRecheckTest {
         route: RouteScope = scope, count: Int = 1, debug: Boolean = false, activating: Boolean = false,
     ) = capture(route, state, path, count, debug, activating)
 
+    @Test fun startupProofCannotOvertakeANewerPathOrAuthorizeStaleWork() {
+        val gate = FinalTcpRecheck()
+        gate.started("engine", 1, 4, 5, true)
+        gate.started("engine", 1, 4, 4, false)
+        gate.started("", 1, 4, 4, true)
+        gate.started("engine", 1, 0, 0, true)
+        assertNull(gate.owner())
+        gate.started("engine", 1, 4, 4, true)
+        val owner = checkNotNull(gate.owner())
+        assertNull(gate.admit(owner, owner, 1, batch(timeout), 2))
+        val next = native.copy(epoch = 5)
+        gate.pathApplied(next)
+        gate.started("engine", 1, 4, 4, true)
+        val current = checkNotNull(gate.owner())
+        assertEquals(next, current.applied)
+        assertNull(gate.admit(current, current, 3, batch(timeout), 4))
+        assertEquals(next, gate.admit(current, current, 5, batch(eof), 6))
+    }
+
+    @Test fun reserveProofOnlyNamesOneExactRequiredHttpsCheck() {
+        val check = io.syn443.policy.Check("test", "https_204", "https://probe.example.org/generate_204")
+        val proof = FinalTcpRecheck.reserveProof(listOf(check))
+        assertEquals("6e757baa8ea4e95f8daf78b5ee0d0a676fc917034477e1adb33853506e6c4af2", proof)
+        assertTrue(FinalTcpRecheck.isDigest(proof))
+        assertFalse(FinalTcpRecheck.isDigest(proof.uppercase(java.util.Locale.ROOT)))
+        assertFalse(FinalTcpRecheck.isDigest(proof.drop(1)))
+        assertFalse(FinalTcpRecheck.isDigest("x".repeat(64)))
+        assertEquals("", FinalTcpRecheck.reserveProof(emptyList()))
+        assertEquals("", FinalTcpRecheck.reserveProof(listOf(check, check)))
+        for (other in listOf(check.copy(type = "tcp"), check.copy(required = false),
+                check.copy(port = 443), check.copy(expected = "204"), check.copy(target = "http://probe.example.org/"),
+                check.copy(target = "https://user@probe.example.org/"), check.copy(target = "https://probe.example.org:8080/"),
+                check.copy(target = "https://probe.example.org/?q=1"), check.copy(target = "https://probe.example.org/#f"),
+                check.copy(target = "bad url"))) {
+            assertEquals("", FinalTcpRecheck.reserveProof(listOf(other)))
+        }
+    }
+
     @Test fun twoDistinctCurrentFailuresRequestOnlyTheAppliedPath() {
         val socket = CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS,
             tlsDetail = TlsFailureDetail.TRANSPORT, transientTlsTransport = true)

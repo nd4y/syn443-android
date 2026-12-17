@@ -606,6 +606,38 @@ index 0000000..cadc436
 +		t.Fatal("handshake not exercised")
 +	}
 +}
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+--- a/common/urltest/urltest.go
++++ b/common/urltest/urltest.go
+@@ -80,4 +80,16 @@
+ func URLTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err error) {
++	return urlTestWithStatus(ctx, link, detour, nil)
++}
++
++// URLTest204 reuses the normal one-connection probe, including its TLS
++// settings and redirect policy, but requires a fresh, exact 204 response.
++func URLTest204(ctx context.Context, link string, detour N.Dialer) bool {
++	var status int
++	_, err := urlTestWithStatus(ctx, link, detour, &status)
++	return err == nil && ctx.Err() == nil && status == http.StatusNoContent
++}
++
++func urlTestWithStatus(ctx context.Context, link string, detour N.Dialer, status *int) (t uint16, err error) {
+ 	if link == "" {
+ 		link = "https://www.gstatic.com/generate_204"
+ 	}
+@@ -126,8 +138,11 @@
+ 	resp, err := client.Do(req.WithContext(ctx))
+ 	if err != nil {
+ 		return
++	}
++	if status != nil {
++		*status = resp.StatusCode
+ 	}
+ 	defer func() {
+ 		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+ 			return
+ 		}
 diff --git a/common/urltest/udp.go b/common/urltest/udp.go
 new file mode 100644
 index 0000000..d221509
@@ -1610,14 +1642,16 @@ index 730040f..f49b658 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..5cd04bd
+index 0000000..51cac1e
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,322 @@
 +package group
 +
 +import (
 +	"context"
++	"crypto/sha256"
++	"encoding/hex"
 +	"net"
 +	"slices"
 +	"time"
@@ -1830,6 +1864,19 @@ index 0000000..5cd04bd
 +// RecheckSelectedTCP admits a hint, never a failure verdict. Only the
 +// group's own URL is probed. No application connection or payload is used.
 +func (s *URLTest) RecheckSelectedTCP() bool {
++	return s.recheckTCP("")
++}
++
++// RecheckReserveTCP only compares the caller's digest. The sole request
++// destination is the original group URL, never input from the caller.
++func (s *URLTest) RecheckReserveTCP(expectedLinkSHA256 string) bool {
++	if len(expectedLinkSHA256) != 2*sha256.Size {
++		return false
++	}
++	return s.recheckTCP(expectedLinkSHA256)
++}
++
++func (s *URLTest) recheckTCP(expectedLinkSHA256 string) bool {
 +	g := s.group
 +	if g == nil {
 +		return false
@@ -1843,6 +1890,14 @@ index 0000000..5cd04bd
 +		g.probeCtx.Err() != nil || g.link == "" || len(g.outbounds) < 2 || len(g.outbounds) > 64 {
 +		return false
 +	}
++	link := g.link
++	verifyReserve := expectedLinkSHA256 != ""
++	if verifyReserve {
++		digest := sha256.Sum256([]byte(link))
++		if !g.preservesTCP() || hex.EncodeToString(digest[:]) != expectedLinkSHA256 {
++			return false
++		}
++	}
 +	for _, m := range g.outbounds {
 +		switch m.Type() {
 +		case "vless", "http", "socks", "ssh":
@@ -1855,20 +1910,37 @@ index 0000000..5cd04bd
 +	}
 +	selected, verified := g.selectLocked(N.NetworkTCP)
 +	h := g.freshTCPLocked(member, now)
-+	if !verified || selected != member || h == nil || g.tcpReserveLocked(member, now) == nil {
++	reserve := g.tcpReserveLocked(member, now)
++	if !verified || selected != member || h == nil || reserve == nil {
 +		return false
++	}
++	var reserveStamp time.Time
++	var reserveDelay uint16
++	if verifyReserve {
++		evidence := g.freshTCPLocked(reserve, now)
++		if evidence == nil {
++			return false
++		}
++		reserveStamp, reserveDelay = evidence.Time, evidence.Delay
 +	}
 +	ctx, cancel := context.WithTimeout(g.probeCtx, 4*time.Second)
 +	r.next, r.running, r.cancel = now.Add(30*time.Second), make(chan struct{}), cancel
 +	generation, stamp, delay := g.generation.Load(), h.Time, h.Delay
 +	go func() {
 +		defer cancel()
-+		_, err := urltest.URLTest(ctx, g.link, member)
++		var switchAllowed bool
++		if verifyReserve {
++			switchAllowed = urltest.URLTest204(ctx, link, reserve)
++		} else {
++			_, err := urltest.URLTest(ctx, link, member)
++			switchAllowed = err != nil
++		}
 +		g.selectionAccess.Lock()
 +		defer g.selectionAccess.Unlock()
 +		close(r.running)
 +		r.running, r.cancel = nil, nil
-+		if err == nil || ctx.Err() == context.Canceled || g.probeCtx.Err() != nil ||
++		if !switchAllowed || ctx.Err() == context.Canceled || g.probeCtx.Err() != nil ||
++			(verifyReserve && (ctx.Err() != nil || g.link != link)) ||
 +			generation != g.generation.Load() || g.selectedOutboundTCP != member {
 +			return
 +		}
@@ -1878,29 +1950,43 @@ index 0000000..5cd04bd
 +		if !verified || current != member || latest == nil || !latest.Time.Equal(stamp) || latest.Delay != delay {
 +			return
 +		}
-+		if reserve := g.tcpReserveLocked(member, now); reserve != nil {
-+			r.skip, r.until = member, now.Add(30*time.Second)
-+			// Update the displayed TCP member without interrupting old flows.
-+			g.selectedOutboundTCP = reserve
++		next := g.tcpReserveLocked(member, now)
++		if next == nil {
++			return
 +		}
++		if verifyReserve {
++			proof := g.freshTCPLocked(reserve, now)
++			deadline, hasDeadline := ctx.Deadline()
++			if next != reserve || proof == nil || !proof.Time.Equal(reserveStamp) || proof.Delay != reserveDelay ||
++				!hasDeadline || !now.Before(deadline) || ctx.Err() != nil {
++				return
++			}
++		}
++		r.skip, r.until = member, now.Add(30*time.Second)
++		// Keep shared history, existing connections and UDP untouched.
++		g.selectedOutboundTCP = next
 +	}()
 +	return true
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..c8b9600
+index 0000000..6985cf4
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,844 @@
+@@ -0,0 +1,1064 @@
 +package group
 +
 +import (
 +	"bufio"
 +	"context"
++	"crypto/sha256"
++	"encoding/hex"
 +	"errors"
 +	"io"
 +	"net"
 +	"net/http"
++	"net/http/httptest"
++	"strings"
 +	"sync"
 +	"sync/atomic"
 +	"testing"
@@ -2732,6 +2818,222 @@ index 0000000..c8b9600
 +			second()
 +			if s.NowUDP() != "a" || bind.SetDeadline(time.Now().Add(time.Second)) != nil {
 +				t.Fatal("TCP selection changed the UDP bind")
++			}
++		})
++	}
++}
++
++func reserveDigest(link string) string {
++	digest := sha256.Sum256([]byte(link))
++	return hex.EncodeToString(digest[:])
++}
++
++func newReserveTest(t *testing.T, reserve func(context.Context) (net.Conn, error)) (*URLTest, string) {
++	t.Helper()
++	s := newTCPRecheckGroup(t, func(ctx context.Context) (net.Conn, error) {
++		t.Error("rechecked original path instead of the reserve")
++		return unavailable(ctx)
++	})
++	s.PreserveEstablishedTCP()
++	s.bindGroup(s.group)
++	s.group.outbounds[1].(*healthOutbound).dial = reserve
++	return s, reserveDigest(s.group.link)
++}
++
++func TestURLTestReserveTCPAdmission(t *testing.T) {
++	for _, scenario := range []string{"empty", "mismatch", "uppercase", "ordinary", "missing", "expired", "nested", "closed"} {
++		t.Run(scenario, func(t *testing.T) {
++			s, digest := newReserveTest(t, func(ctx context.Context) (net.Conn, error) {
++				t.Error("invalid hint reached the network")
++				return unavailable(ctx)
++			})
++			g := s.group
++			switch scenario {
++			case "empty":
++				digest = ""
++			case "mismatch":
++				digest = reserveDigest(g.link + "other")
++			case "uppercase":
++				digest = strings.ToUpper(digest)
++			case "ordinary":
++				g.preserveTCP = nil
++			case "missing":
++				g.history.DeleteURLTestHistory("b")
++			case "expired":
++				g.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now().Add(-g.interval)})
++			case "nested":
++				member := g.outbounds[1].(*healthOutbound)
++				member.Adapter = outbound.NewAdapter("selector", "b", member.Network(), nil)
++			case "closed":
++				_ = g.Close()
++			}
++			if s.RecheckReserveTCP(digest) || !g.tcpRecheck.next.IsZero() {
++				t.Fatal("rejected hint consumed a probe slot")
++			}
++		})
++	}
++}
++
++func TestURLTestReserveTCPStatus(t *testing.T) {
++	for _, scenario := range []string{"success", "wrong-status", "redirect", "untrusted", "dial-error"} {
++		t.Run(scenario, func(t *testing.T) {
++			var attempts atomic.Int32
++			var untrusted *httptest.Server
++			if scenario == "untrusted" {
++				untrusted = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					t.Error("untrusted certificate reached HTTP")
++					w.WriteHeader(http.StatusNoContent)
++				}))
++				defer untrusted.Close()
++			}
++			s, digest := newReserveTest(t, func(ctx context.Context) (net.Conn, error) {
++				attempts.Add(1)
++				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 4*time.Second {
++					t.Error("missing bounded probe deadline")
++				}
++				if scenario == "dial-error" {
++					return unavailable(ctx)
++				}
++				if untrusted != nil {
++					return (&net.Dialer{}).DialContext(ctx, "tcp", untrusted.Listener.Addr().String())
++				}
++				client, server := net.Pipe()
++				go func() {
++					defer server.Close()
++					req, err := http.ReadRequest(bufio.NewReader(server))
++					if err != nil || req.Host != "probe.invalid" || req.RequestURI != "/" || req.Method != http.MethodHead {
++						t.Error("probe changed its request")
++						return
++					}
++					reply := "204 No Content"
++					if scenario == "wrong-status" {
++						reply = "200 OK"
++					}
++					if scenario == "redirect" {
++						reply = "302 Found\r\nLocation: https://redirect.invalid/"
++					}
++					_, _ = io.WriteString(server, "HTTP/1.1 "+reply+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
++				}()
++				return client, nil
++			})
++			g := s.group
++			if scenario == "untrusted" {
++				// An untrusted TLS peer must not be allowed to reply.
++				g.link = "https://probe.invalid/"
++				digest = reserveDigest(g.link)
++			}
++			first := *g.history.LoadURLTestHistory("a")
++			second := *g.history.LoadURLTestHistory("b")
++			g.interruptExternalConnections = true
++			client, peer := net.Pipe()
++			defer peer.Close()
++			existing := g.interruptGroup.NewConn(client, true)
++			defer existing.Close()
++			if !s.RecheckReserveTCP(digest) {
++				t.Fatal("valid hint rejected")
++			}
++			finishTCPRecheck(t, g)
++			if attempts.Load() != 1 || s.RecheckSelectedTCP() || s.RecheckReserveTCP(digest) {
++				t.Fatal("duplicate request or split cooldown")
++			}
++			want := "a"
++			if scenario == "success" {
++				want = "b"
++			}
++			next, _, ok := g.selectVerified(N.NetworkTCP)
++			if !ok || next.Tag() != want || s.Now() != want || s.NowUDP() != "a" || existing.SetDeadline(time.Now().Add(time.Second)) != nil {
++				t.Fatal("unexpected flow change")
++			}
++			for tag, before := range map[string]adapter.URLTestHistory{"a": first, "b": second} {
++				if after := g.history.LoadURLTestHistory(tag); after == nil || !after.Time.Equal(before.Time) || after.Delay != before.Delay {
++					t.Fatal("shared history changed")
++				}
++			}
++			if scenario == "success" {
++				g.selectionAccess.Lock()
++				g.tcpRecheck.until = time.Now()
++				g.selectionAccess.Unlock()
++				winner, _, ok := g.selectVerified(N.NetworkTCP)
++				if !ok || winner.Tag() != "a" {
++					t.Fatal("temporary exclusion persisted")
++				}
++			}
++		})
++	}
++}
++
++func TestURLTestReserveTCPFences(t *testing.T) {
++	for _, scenario := range []string{"primary-time", "primary-delay", "reserve-time", "reserve-delay", "lost", "changed", "network", "close", "cancel", "different-reserve"} {
++		t.Run(scenario, func(t *testing.T) {
++			entered := make(chan struct{})
++			release := make(chan struct{})
++			resume := sync.OnceFunc(func() { close(release) })
++			defer resume()
++			var attempts atomic.Int32
++			s, digest := newReserveTest(t, func(ctx context.Context) (net.Conn, error) {
++				if attempts.Add(1) == 1 {
++					close(entered)
++					<-release
++				}
++				return healthyPipe(ctx)
++			})
++			g := s.group
++			if scenario == "different-reserve" {
++				g.outbounds = append(g.outbounds, &healthOutbound{Adapter: outbound.NewAdapter("vless", "c", []string{N.NetworkTCP}, nil), dial: unavailable})
++			}
++			if scenario == "network" {
++				// The replacement scan is unrelated to the reserve test.
++				g.outbounds[0].(*healthOutbound).dial = healthyPipe
++			}
++			if !s.RecheckReserveTCP(digest) {
++				t.Fatal("failed to start reserve check")
++			}
++			select {
++			case <-entered:
++			case <-time.After(2 * time.Second):
++				t.Fatal("reserve was never contacted")
++			}
++			if s.RecheckSelectedTCP() || s.RecheckReserveTCP(digest) || s.Now() != "a" {
++				t.Fatal("premature promotion or duplicate probe")
++			}
++			switch scenario {
++			case "primary-time", "primary-delay", "reserve-time", "reserve-delay":
++				tag := "a"
++				if strings.HasPrefix(scenario, "reserve") {
++					tag = "b"
++				}
++				h := *g.history.LoadURLTestHistory(tag)
++				if strings.HasSuffix(scenario, "time") {
++					h.Time = h.Time.Add(-time.Second)
++				} else {
++					h.Delay++
++				}
++				g.history.StoreURLTestHistory(tag, &h)
++			case "lost":
++				g.history.DeleteURLTestHistory("b")
++			case "changed":
++				g.selectionAccess.Lock()
++				g.selectedOutboundTCP = g.outbounds[1]
++				g.selectionAccess.Unlock()
++			case "different-reserve":
++				g.history.StoreURLTestHistory("c", &adapter.URLTestHistory{Time: time.Now(), Delay: 50})
++			case "network":
++				g.invalidateNetwork()
++				finishCheck(t, g)
++			case "close":
++				_ = g.Close()
++			case "cancel":
++				g.selectionAccess.Lock()
++				g.tcpRecheck.cancel()
++				g.selectionAccess.Unlock()
++			}
++			resume()
++			finishTCPRecheck(t, g)
++			g.selectionAccess.RLock()
++			skipped := g.tcpRecheck.skip != nil
++			g.selectionAccess.RUnlock()
++			if skipped || s.RecheckReserveTCP(digest) {
++				t.Fatal("stale proof accepted or cooldown lost")
 +			}
 +		})
 +	}

@@ -5,7 +5,7 @@ import io.syn443.android.vpn.IAssignedRouteCheck;
 interface IEngineHost {
     int pid();
     long invalidateAdaptiveContext(String token);
-    oneway void start(in ParcelFileDescriptor tun, String config, String routeSelection, String token, String interfaceName, int interfaceIndex, long leaseDeadline, IPlatform platform);
+    oneway void start(in ParcelFileDescriptor tun, String config, String routeSelection, String token, String interfaceName, int interfaceIndex, long leaseDeadline, long initialGeneration, long initialEpoch, IPlatform platform);
     oneway void leaseDeadline(String token, long deadline);
     oneway void stop(String token);
     oneway void pulse(String token);
@@ -19,5 +19,5 @@ interface IEngineHost {
     oneway void netBirdView(String token, String request);
     oneway void cancelNetBirdDiagnostic(String token, String jobId);
     IAssignedRouteCheck prepareAssignedRouteCheck(String token, IBinder owner, String outbound, String profileId, long profileRevision, long deadline);
-    oneway void recheckFinalTcp(String token, long intentGeneration, long networkEpoch, long issuedAt);
+    oneway void recheckFinalTcp(String token, long intentGeneration, long networkEpoch, long issuedAt, String targetHash);
 }

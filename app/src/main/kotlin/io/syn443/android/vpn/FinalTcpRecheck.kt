@@ -22,6 +22,27 @@ internal class FinalTcpRecheck {
         override fun toString() = "FinalTcpRecheck.Owner([redacted])"
     }
 
+    companion object {
+        // A digest is a comparison against the existing signed URL. It never
+        // supplies a host, a proxy, a request payload or an alternative URL.
+        fun reserveProof(targets: List<io.syn443.policy.Check>): String {
+            val check = targets.singleOrNull() ?: return ""
+            if (!check.required || check.type != "https_204" || check.port != 0 || check.expected.isNotEmpty()) return ""
+            val url = runCatching { java.net.URI(check.target) }.getOrNull() ?: return ""
+            if (url.scheme != "https" || url.host.isNullOrEmpty() || url.userInfo != null ||
+                url.fragment != null || url.query != null || url.port !in listOf(-1, 443)) return ""
+            return java.security.MessageDigest.getInstance("SHA-256").digest(check.target.toByteArray(Charsets.UTF_8))
+                .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        }
+
+        fun isDigest(value: String) = value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
+    }
+
+    fun started(session: String, generation: Long, startEpoch: Long, epoch: Long, connected: Boolean) {
+        if (!connected || session.isEmpty() || generation <= 0 || startEpoch <= 0 || startEpoch != epoch || applied != null) return
+        pathApplied(NetworkApplyTiming.Owner(session, generation, epoch))
+    }
+
     private var applied: NetworkApplyTiming.Owner? = null
     private var previous: Owner? = null
     private var previousStart = -1L

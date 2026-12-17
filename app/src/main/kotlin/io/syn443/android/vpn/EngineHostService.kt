@@ -194,7 +194,7 @@ class EngineHostService : Service() {
                 }.getOrDefault(-1L)
             }
         }
-        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, platform: IPlatform) {
+        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform) {
             synchronized(controlLock) {
                 if (token != null) { fd.close(); platform.event(session, FAILED); return }
                 token = session; callback = platform; desiredLease = leaseDeadline
@@ -225,7 +225,15 @@ class EngineHostService : Service() {
                     }
                     created.start()
                     synchronized(controlLock) {
-                        if (engine === created && token == session) assignedReady = true
+                        if (engine === created && token == session) {
+                            // Start completed on this exact interface. A concurrent
+                            // handover already owns its own acknowledgement.
+                            if (latestNetwork == null && !assignedNetworkPending &&
+                                initialGeneration > 0 && initialEpoch > 0) {
+                                latestNetwork = NetworkUpdate(session, name, index, initialGeneration, initialEpoch, false)
+                            }
+                            assignedReady = true
+                        }
                     }
                     platform.event(session, READY)
                     publishAdaptive(session,created)
@@ -265,8 +273,9 @@ class EngineHostService : Service() {
                 engine?.let {publishAdaptive(session,it)}
             } }
         }
-        override fun recheckFinalTcp(session: String, generation: Long, epoch: Long, issuedAt: Long) {
+        override fun recheckFinalTcp(session: String, generation: Long, epoch: Long, issuedAt: Long, targetHash: String) {
             if (android.os.Binder.getCallingUid() != Process.myUid()) return
+            if (targetHash.isNotEmpty() && !FinalTcpRecheck.isDigest(targetHash)) return
             val update = latestNetwork ?: return
             if (update.session != session || update.generation != generation || update.epoch != epoch) return
             val runtime = engine ?: return
@@ -283,7 +292,10 @@ class EngineHostService : Service() {
             // session retires the request even if the worker has already queued it.
             val posted = worker.post {
                 try {
-                    if (current()) runCatching { runtime.recheckFinalTcp() }
+                    if (current()) runCatching {
+                        if (targetHash.isEmpty()) runtime.recheckFinalTcp()
+                        else runtime.recheckFinalTcpReserve(targetHash)
+                    }
                 } finally {
                     finalCheckQueued.set(false)
                 }
@@ -451,8 +463,8 @@ class EngineHostService : Service() {
     override fun onBind(intent: Intent): IBinder = object : IEngineHost.Stub() {
         override fun pid() = binder.pid()
         override fun invalidateAdaptiveContext(token:String)=binder.invalidateAdaptiveContext(token)
-        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, token: String, name: String, index: Int, leaseDeadline: Long, platform: IPlatform) {
-            binder.start(fd, config, routeSelection, token, name, index, leaseDeadline, platform)
+        override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, token: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform) {
+            binder.start(fd, config, routeSelection, token, name, index, leaseDeadline, initialGeneration, initialEpoch, platform)
         }
         override fun leaseDeadline(token: String, deadline: Long) = binder.leaseDeadline(token, deadline)
         override fun stop(token: String) = binder.stop(token)
@@ -469,8 +481,8 @@ class EngineHostService : Service() {
         override fun selectVerifiedRoute(token:String,receipt:String,checkId:String,group:String,previous:String,candidate:String)=
             binder.selectVerifiedRoute(token,receipt,checkId,group,previous,candidate)
         override fun debugFatal(token: String, kind: String) = binder.debugFatal(token, kind)
-        override fun recheckFinalTcp(token: String, generation: Long, epoch: Long, issuedAt: Long) =
-            binder.recheckFinalTcp(token, generation, epoch, issuedAt)
+        override fun recheckFinalTcp(token: String, generation: Long, epoch: Long, issuedAt: Long, targetHash: String) =
+            binder.recheckFinalTcp(token, generation, epoch, issuedAt, targetHash)
         override fun networkChanged(token: String, name: String, index: Int, generation: Long, epoch: Long, measure: Boolean) =
             binder.networkChanged(token, name, index, generation, epoch, measure)
     }

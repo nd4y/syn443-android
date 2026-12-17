@@ -1511,6 +1511,7 @@ class TunnelService : VpnService() {
                         ready = true; lastPulse = SystemClock.uptimeMillis()
                         ReadyConfig.publish(startingConfig)
                         if (epoch != startNetworkEpoch && network != null) queueReadyNetworkUpdate() else {
+                            finalTcpRecheck.started(session, boundGeneration, startNetworkEpoch, epoch, network != null)
                             checkRoutes()
                             probe()
                         }
@@ -1586,7 +1587,7 @@ class TunnelService : VpnService() {
                 val config = checkNotNull(pendingConfig)
                 if (!dispatchOwner.dispatch(dispatch, checkNotNull(hostToken), generation, startNetworkEpoch, epoch)) return@effectCurrent
                 checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
-                    session, underlay.name, underlay.index, deadline, platform)
+                    session, underlay.name, underlay.index, deadline, generation, startNetworkEpoch, platform)
                 clearUnderlayWait()
                 pendingConfig = null // The controller never retains a serialized setup-key copy after dispatch.
                 authorized = true
@@ -1807,7 +1808,10 @@ class TunnelService : VpnService() {
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
                 val issuedAt = SystemClock.elapsedRealtime()
                 finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt)?.let { owner ->
-                    runCatching { currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt) }
+                    runCatching {
+                        currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt,
+                            FinalTcpRecheck.reserveProof(targets))
+                    }
                 }
                 PolicyChecks.recordInternet(result,generation,currentEpoch,activation)
                 if (!result.complete) {
