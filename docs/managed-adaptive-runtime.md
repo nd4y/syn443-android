@@ -233,3 +233,97 @@ For a voluntary switch, the reserve needs three consecutive fresh successful mea
 ## Setup cost for a common exit path
 
 When a healthy route and a candidate use the same ordered exit profiles, each extra upstream proxy adds a session to establish. The coordinator uses this structural estimate to prefer the shorter path after three independent successful checks, even if its application probe took longer. A lower latency alone cannot promote a longer prefix to that same healthy exit. Comparable paths with unknown relative setup cost keep the existing latency thresholds. Confirmed path degradation and recovery take priority. The device still requires a live native receipt from the authorized path to switch.
+
+## Proposed verified TCP selection for classic URLTest
+
+Implementation, capability negotiation and staged acceptance of this proposal
+are pending. Each checked sample binds its actual path and time. A changed
+selection requires fresh mandatory evidence, even within one network epoch.
+Checks require explicit authority from the current signed assignment.
+
+Existing contracts provide these limits:
+
+| Contract | Current authority |
+| --- | --- |
+| `route.health.v1` | Assigned multi-target samples observe actual TCP dispatch and reject changed or unobserved paths. Later flow selection requires separate authority. |
+| `route.check-plan.v2` | Profiles require a concrete bound path and consistent member identity across their leaves. |
+| `route.failover.v1` | A Wi-Fi INTERNAL destination rule supports 2..8 fixed selector members, `final != selector`, and excludes exit-country predicates. |
+| `route.adaptive-tcp.v1` | Owned receipts control dynamic TCP paths. Its accepted scope excludes outer URLTest groups and SDK underlays through managed groups. |
+
+The [route runner](../native/bridge/route_checks.go),
+[failover plan](../app/src/main/kotlin/io/syn443/android/vpn/ManagedFailoverPlan.kt)
+and [adaptive runtime](../native/bridge/adaptive_runtime.go) enforce these limits.
+The TCP choice observer records actual dispatch for each checked connection.
+`Now()` supplies a selection snapshot. Classic background ranking uses its
+configured URL, while subsequent application TLS has its own outcome. A
+receipt-consuming URLTest selection API remains unimplemented.
+
+### Proposed proof and ownership
+
+A new signed capability would authorize one existing URLTest TCP group, its
+eligible fixed paths and network modes, and an immutable conjunction of supported
+mandatory checks. Internet intent requires the matching exit-country predicate
+and assigned strict application HTTPS check. Targets remain signed policy data.
+Additional profile semantics require separate review.
+
+Native probes use the candidate's registered chain for every mandatory sample.
+Complete fresh success produces an opaque single-use receipt bound to request,
+program hash, candidate path, expected incumbent, policy/configuration and engine
+identities, native network epoch, group/selection generation and signed lease.
+Commit validates those bindings with an atomic compare-and-set before changing
+new TCP dials. Replay and stale bindings are rejected. A 15-second consumption
+freshness bound applies to commit. Selected authority follows its signed lease
+and health policy.
+
+The acknowledgement echoes the request, consumed receipt and new selection
+generation. Reply loss requires reconciliation of that same operation because
+the data path may already be committed. Diagnostic/status output uses closed
+fields. Raw proof and target data remain in the owned native context.
+
+Background scans must respect the managed TCP selection and generation. Existing
+streams retain their original static member during a choice within one valid
+underlay epoch. New streams use the committed member. Physical IP loss can end
+those TCP sessions. Stop, lease/security expiry and engine/configuration/network
+invalidation revoke their bound authority.
+
+The TCP override preserves UDP state, DNS policy, other groups and NetBird
+mode/credentials. Initial admission excludes nested groups and unapproved shared
+or SDK-underlay consumers. Preflight rejects unsupported combinations. An empty
+verified replacement set follows the signed degraded/closed behavior and keeps
+direct fallback disabled. Strict TLS remains mandatory. A target failure stays
+scoped to candidate, program and context. Ingress exclusion requires independent
+causal evidence.
+
+### Proposed admission and test gates
+
+Recovery and mandatory confirmation precede optional comparisons. Each candidate
+retains ownership and admission until actual completion or retirement. Matching
+retries join their original owned request. Integrating classic scan work into shared admission is
+part of this proposal. The existing
+[adaptive budget](../core/decision/src/main/kotlin/io/syn443/decision/AdaptiveProbeBudget.kt)
+allows 8 starts/minute and 128/hour in total, with routine limits of 6/minute and
+96/hour and at least 5000ms between starts. Reusing it costs at least
+`(N - 1) * 5000ms` for N fresh candidates from spacing alone. Warm reserves and a
+bounded frontier support recovery within that budget. Energy acceptance remains
+a separate measurement.
+
+1. Signed-policy tests reject a selection object lacking its capability, changed
+   programs/members, unsupported dependencies and old-reader downgrade. Existing
+   classic policies retain their authority when the proposed capability is absent.
+2. Real loopback tests use strict TLS. A passes its configured URL and an initial
+   mandatory sample, then fails mandatory TLS after a successful dial. B passes
+   every assigned check. Selection requires a successful native compare-and-set
+   consuming B's exact receipt. The acknowledgement confirms that decision.
+3. Native plain/race tests prove simultaneous old-A/new-B bytes within one valid
+   epoch, background-scan isolation, one-use receipt handling, actual cancellation
+   drain and stale request/program/member/selection/network/engine/lease rejection.
+   UDP, SDK/group traffic and direct-routing boundaries remain unchanged.
+4. Normal Android assignment tests cover WIFI and CELLULAR, actual dispatch for
+   each checked socket, admission bounds, lost replies and the TUN path.
+5. Controlled physical tests correlate member/selection generation for a passed
+   HTTPS sample and later owned attempts. Eventual restoration and p95 timing are
+   recorded separately from sustained Online TLS-failure bursts and physical-IP
+   loss. Same-epoch stream ownership has its own result.
+
+Exact source CI, compatible signed rollout/rollback and physical acceptance
+remain independent release gates.
