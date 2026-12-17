@@ -127,6 +127,19 @@ func finalTCPTag(raw []byte) string {
 // RecheckFinalTcp asks the already selected URLTest to verify its TCP choice.
 // It never waits for a network operation or accepts a replacement destination.
 func (e *Runtime) RecheckFinalTcp() bool {
+	return e.recheckFinalTCP("")
+}
+
+// RecheckFinalTcpReserve admits only a comparison against a signed URL.
+// Nothing supplied by the platform is ever used as a dial destination.
+func (e *Runtime) RecheckFinalTcpReserve(expected string) bool {
+	if len(expected) != 64 || strings.Trim(expected, "0123456789abcdef") != "" {
+		return false
+	}
+	return e.recheckFinalTCP(expected)
+}
+
+func (e *Runtime) recheckFinalTCP(expected string) bool {
 	if e == nil || e.routes == nil || !e.routes.mu.TryLock() {
 		return false
 	}
@@ -145,6 +158,9 @@ func (e *Runtime) RecheckFinalTcp() bool {
 	if !ok || current != b.target || b.target.Tag() != b.tag || e.box.Outbound().Default() != b.target ||
 		b.retired.Load() || b.lease.state.Load() != state || !b.lease.allowed() || e.routes.ctx.Err() != nil {
 		return false
+	}
+	if expected != "" {
+		return b.target.RecheckReserveTCP(expected)
 	}
 	return b.target.RecheckSelectedTCP()
 }

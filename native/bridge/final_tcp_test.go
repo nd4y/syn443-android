@@ -163,11 +163,16 @@ func TestFinalTCPRecheckSignalsManagedURLTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.Close() })
-	if r.RecheckFinalTcp() {
+	if r.RecheckFinalTcp() || r.RecheckFinalTcpReserve(strings.Repeat("a", 64)) {
 		t.Fatal("unstarted runtime accepted a signal")
 	}
 	if err := r.Start(); err != nil {
 		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "https://probe.example.org/", strings.Repeat("z", 64), strings.Repeat("f", 64)} {
+		if r.RecheckFinalTcpReserve(bad) {
+			t.Fatal("invalid or unrelated proof admitted")
+		}
 	}
 	limit := time.Now().Add(8 * time.Second)
 	for !r.RecheckFinalTcp() {
@@ -186,7 +191,7 @@ func TestFinalTCPRecheckSignalsManagedURLTest(t *testing.T) {
 		t.Fatal("expected exactly two initial checks and one targeted TCP check")
 	}
 	r.Cancel()
-	if r.RecheckFinalTcp() {
+	if r.RecheckFinalTcp() || r.RecheckFinalTcpReserve(strings.Repeat("a", 64)) {
 		t.Fatal("retired runtime accepted a signal")
 	}
 }

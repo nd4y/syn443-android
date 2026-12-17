@@ -54,6 +54,22 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
         private set
     @Volatile internal var handshakeRetried = false
         private set
+    // A silent first ClientHello must leave time for a different address
+    // family, but only if both handshakes have a useful budget left.
+    internal fun dualStackHandshakeMillis(): Int? {
+        val remaining = deadlineMillis - clockMillis()
+        if (remaining < 2_000) return null
+        return minOf(remaining / 2, 1_500L).toInt()
+    }
+
+    @Synchronized internal fun beforeFamilyFallback(error: SocketTimeoutException): Boolean {
+        if (stage != Stage.TLS || handshakeRetried || cancelled.count == 0L ||
+            error.javaClass != SocketTimeoutException::class.java || error.cause != null ||
+            error.suppressed.isNotEmpty() || clockMillis() >= deadlineMillis) return false
+        handshakeRetried = true
+        return true
+    }
+
     // The failed socket is already closed. Wait outside the admission lock so
     // cancel() can wake this worker even before its Future has been published.
     internal fun beforeHandshakeRetry(error: IOException,

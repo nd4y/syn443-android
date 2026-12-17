@@ -21,7 +21,8 @@ class NetworkProbe(private val synthetic: Boolean = false,
     private val retryClosedHandshake: Boolean = false) : Probe {
     private class Connection(val raw: Socket, val transport: Socket = raw)
 
-    private fun connect(host: String, port: Int, scope: ProbeScope, secure: Boolean = false): Connection {
+    private fun connect(host: String, port: Int, scope: ProbeScope, secure: Boolean = false,
+        requiredHttps: Boolean = false): Connection {
         scope.enter(Stage.RESOLVE)
         val answers=resolve(host).take(16).distinct()
         if(answers.isEmpty())throw UnknownHostException()
@@ -45,22 +46,31 @@ class NetworkProbe(private val synthetic: Boolean = false,
                 scope.enter(Stage.TLS)
                 val factory = tls ?: SSLSocketFactory.getDefault() as SSLSocketFactory
                 val sessionSocket = factory.createSocket(socket, host, port, true) as SSLSocket
-                sessionSocket.soTimeout = 3_000
+                // The first two distinct families have already been ordered above.
+                // CONNECT has a 500 ms slice. Reserve a second-family attempt
+                // for a silent TLS peer too, before any application bytes.
+                val firstHandshake = if (requiredHttps && retryClosedHandshake && index == 0 &&
+                    addresses.size > 1 && addresses[1].address.size != address.address.size)
+                    scope.dualStackHandshakeMillis() else null
+                sessionSocket.soTimeout = firstHandshake ?: 3_000
                 sessionSocket.sslParameters = sessionSocket.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                 scope.requireActive()
                 try {
                     sessionSocket.startHandshake()
                 } catch (error: java.io.IOException) {
-                    // A transport-only closure before request bytes. Never retry factory,
+                    // A transport failure before request bytes. Never retry factory,
                     // certificate, pin, request or response errors. Preserve the same
                     // deadline, DNS snapshot, worker and total four-connection budget.
                     if (!retryClosedHandshake || scope.handshakeRetried || index >= 3) throw error
                     scope.release(socket)
-                    if (!scope.beforeHandshakeRetry(error)) throw error
+                    val retry = if (firstHandshake != null && error is SocketTimeoutException)
+                        scope.beforeFamilyFallback(error) else scope.beforeHandshakeRetry(error)
+                    if (!retry) throw error
                     index++
                     continue
                 }
                 scope.requireActive()
+                if (firstHandshake != null) sessionSocket.soTimeout = 3_000
                 verifyPeer?.let { checkPeer ->
                     val leaf = sessionSocket.session.peerCertificates.firstOrNull() as? X509Certificate
                     if (leaf == null || !checkPeer(host, leaf)) throw SSLPeerUnverifiedException("peer_pin_mismatch")
@@ -100,7 +110,8 @@ class NetworkProbe(private val synthetic: Boolean = false,
                     val uri = URI(if (fake) "http://203.0.113.10/generate_204" else check.target)
                     require(uri.scheme == "https" || fake)
                     val port = if (uri.port > 0) uri.port else if (fake) 80 else 443
-                    val connected = connect(uri.host, port, scope, secure = !fake)
+                    val connected = connect(uri.host, port, scope, secure = !fake,
+                        requiredHttps = check.required && !synthetic)
                     socket = connected.raw
                     val transport = connected.transport
                     scope.requireActive()

@@ -90,8 +90,8 @@ class TlsTest {
     // Read a real ClientHello before sending FIN. Keep the read half open
     // for the client's fatal alert so JSSE sees EOF, not a reset or a
     // suppressed broken pipe caused by closing with unread data.
-    private fun closeDuringHello(peer: Socket) {
-        peer.soTimeout = 2_000
+    private fun closeDuringHello(peer: Socket, silent: Boolean = false) {
+        peer.soTimeout = if (silent) 4_000 else 2_000
         val input = java.io.DataInputStream(peer.getInputStream())
         assertEquals(22, input.readUnsignedByte()) // handshake record
         input.readUnsignedShort() // legacy record version
@@ -100,7 +100,8 @@ class TlsTest {
         val hello = ByteArray(size)
         input.readFully(hello)
         assertEquals(1, hello.first().toInt()) // ClientHello
-        peer.shutdownOutput()
+        // The silent peer waits for the client's TLS read timeout and close.
+        if (!silent) peer.shutdownOutput()
         val tail = input.readNBytes(1_024)
         assertTrue(tail.isEmpty() || (tail.first().toInt() == 21 && tail.size < 1_024))
     }
@@ -108,14 +109,21 @@ class TlsTest {
     private fun exerciseClosure(
         answerCount: Int, expectedAttempts: List<Int>, closedPeers: Int, success: Boolean,
         tcpFailures: Int = 0, useDefault: Boolean = false,
+        dualStack: Boolean = false, silentFirst: Boolean = false,
     ) {
-        val answers = (1..answerCount).map { InetAddress.getByAddress(byteArrayOf(127, 0, 0, it.toByte())) }
-        val loopback = answers.first()
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val answers = (1..answerCount).map { index ->
+            // The first two DNS answers are deliberately from the same
+            // family. Simulate both orderings using a single local listener.
+            if (dualStack && (index <= 2) == silentFirst)
+                InetAddress.getByAddress(ByteArray(16).apply { this[15] = index.toByte() })
+            else InetAddress.getByAddress(byteArrayOf(127, 0, 0, index.toByte()))
+        }
         val server = java.net.ServerSocket(0, 4, loopback).apply { soTimeout = 3_000 }
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
         val http = AtomicInteger()
         val serving = worker.submit<Unit> {
-            repeat(closedPeers) { server.accept().use { closeDuringHello(it) } }
+            repeat(closedPeers) { server.accept().use { closeDuringHello(it, silentFirst) } }
             if (success) server.accept().use { peer ->
                 val tls = serverContext.socketFactory.createSocket(peer, "localhost", peer.port, false) as SSLSocket
                 tls.use {
@@ -148,7 +156,13 @@ class TlsTest {
                 override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {
                     val target = endpoint as java.net.InetSocketAddress
                     attempts.add(target.address)
-                    if (attempts.size <= tcpFailures) throw java.net.ConnectException()
+                    if (attempts.size <= tcpFailures) {
+                        if (dualStack) {
+                            assertEquals(500, timeout)
+                            throw SocketTimeoutException()
+                        }
+                        throw java.net.ConnectException()
+                    }
                     // Record the chosen address but keep traffic on one loopback listener.
                     super.connect(java.net.InetSocketAddress(loopback, target.port), timeout)
                 }
@@ -182,6 +196,44 @@ class TlsTest {
             assertEquals(Stage.TLS, result.stage)
             assertTrue(result.transientTlsTransport)
         }
+    }
+
+    @Test fun dualStackTlsTimeoutFallsBackWithinTheOriginalCheck() {
+        // The first peer reads ClientHello, then sends nothing. The other
+        // family must complete a real pinned handshake and exactly one GET.
+        exerciseClosure(3, listOf(1, 3), closedPeers = 1, success = true,
+            dualStack = true, silentFirst = true)
+    }
+
+    @Test fun dualStackConnectTimeoutKeepsTheSingleLookupAndSocketBudget() {
+        exerciseClosure(3, listOf(1, 3), closedPeers = 0, success = true,
+            tcpFailures = 1, dualStack = true)
+    }
+
+    @Test fun timedOutHandshakeFallbackRequiresBudgetAndPlainTransportTimeout() {
+        var now = 0L
+        fun attempt() = ProbeScope(3_000L) { now }.also { it.enter(Stage.TLS) }
+        val scope = attempt()
+        assertEquals(1_500, scope.dualStackHandshakeMillis())
+        now = 1_000L
+        assertEquals(1_000, scope.dualStackHandshakeMillis())
+        now++
+        assertNull(scope.dualStackHandshakeMillis())
+        for (error in listOf(
+            SocketTimeoutException().apply { initCause(CertificateException()) },
+            SocketTimeoutException().apply { addSuppressed(SSLPeerUnverifiedException("pin")) },
+            object : SocketTimeoutException() {},
+        )) {
+            assertFalse(scope.beforeFamilyFallback(error))
+            assertFalse(scope.handshakeRetried)
+        }
+        assertTrue(scope.beforeFamilyFallback(SocketTimeoutException()))
+        assertTrue(scope.handshakeRetried)
+        assertFalse(scope.beforeFamilyFallback(SocketTimeoutException()))
+        assertFalse(attempt().apply { cancel() }.beforeFamilyFallback(SocketTimeoutException()))
+        assertFalse(attempt().apply { enter(Stage.RESPONSE) }.beforeFamilyFallback(SocketTimeoutException()))
+        now = 3_000L
+        assertFalse(attempt().beforeFamilyFallback(SocketTimeoutException()))
     }
 
     @Test fun onlyProvenHandshakeEofDelaysTheSingleRetry() {
@@ -259,7 +311,7 @@ class TlsTest {
     }
 
     @Test fun optInNeverRetriesTrustHostnamePinOrResponseFailures() {
-        val answers = listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("127.0.0.2"))
+        val answers = listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1"))
         fun denied(trust: Boolean = true, host: String = "localhost", responseEof: Boolean = false,
                    pin: (String, X509Certificate) -> Boolean = { _, _ -> true }) {
             val sockets = AtomicInteger()

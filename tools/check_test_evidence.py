@@ -411,6 +411,9 @@ if mode=="health":
         'repeatedOrDisabledHandshakeClosureCannotOpenAnotherSocket',
         'optInNeverRetriesTrustHostnamePinOrResponseFailures',
         'onlyProvenHandshakeEofDelaysTheSingleRetry',
+        'dualStackTlsTimeoutFallsBackWithinTheOriginalCheck',
+        'dualStackConnectTimeoutKeepsTheSingleLookupAndSocketBudget',
+        'timedOutHandshakeFallbackRequiresBudgetAndPlainTransportTimeout',
         'handshakePauseCannotExtendTheOriginalDeadline',
         'cancellingTheHandshakePauseWakesTheWorkerWithoutAdmittingAnotherSocket',
     })
@@ -575,6 +578,8 @@ if mode=="emulator":
         'logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession',
         'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android expired-session retirement cases missing'
     assert {("io.syn443.android.FinalTcpRecheckTest", name) for name in (
+        "startupProofCannotOvertakeANewerPathOrAuthorizeStaleWork",
+        "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
         "twoDistinctCurrentFailuresRequestOnlyTheAppliedPath",
         "successMixedIncompleteOrUnsafeResultsBreakTheSeries",
         "activationDebugCaptiveAndUnownedChecksAreIneligible",
