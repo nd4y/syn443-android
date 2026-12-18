@@ -931,7 +931,8 @@ class VpnLifecycleTest {
         require(token.matches(Regex("[a-f0-9]{16}")))
         val output = shell("content call --uri content://io.syn443.android.test.traffic --method $method --arg $token")
             .toString(Charsets.UTF_8)
-        return Regex("result=${token}_(ready|ok|timeout)\\b").find(output)?.groupValues?.get(1) ?: "invalid"
+        return Regex("result=${token}_(ready|ok|timeout|stale)\\b").find(output)?.groupValues?.get(1)
+            ?: Regex("result=(invalid_(?:uid|before|dns_a|after))\\b").find(output)?.groupValues?.get(1) ?: "invalid"
     }
 
     // Online can precede the initial native interface reset. Require the actual
@@ -1011,13 +1012,15 @@ class VpnLifecycleTest {
             awaitOwnedDefaultRoutes()
             val owner = checkNotNull(pid())
             val generation = status().getLong("generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            val tunnel = checkNotNull(connectivity.activeNetwork)
             awaitHandoverBaseline(owner, generation, token)
             // Exercise unbound UDP sockets in a separate app UID. Keep failures
             // distinguishable by line in sanitized CI without logging DNS data.
             val started = android.os.SystemClock.elapsedRealtime()
             val baselineAnswer = handoverTraffic("handoverInitial", token)
             assertFalse(worker.isDone)
-            assertFalse("Invalid fixture route or response", baselineAnswer == "invalid")
+            assertFalse("Invalid fixture route or response", baselineAnswer.startsWith("invalid"))
             assertTrue("No datagram received", received.get() > 0)
             assertTrue("No matching A question", receipts.get() > 0)
             assertEquals("ok", baselineAnswer)
@@ -1029,19 +1032,61 @@ class VpnLifecycleTest {
             val waiting = reconnectWithReadyNetworkLookupFault()
             changed.set(true)
             val requests = tunnels.get()
-            releaseReadyNetworkOnTimer(generation, waiting.getLong("networkEpoch"))
+            val delivered = releaseReadyNetworkOnTimer(generation, waiting.getLong("networkEpoch"))
             call("test-native-start", "release")
-            await(60_000) { status().optString("phase") == "Online" && tunnels.get() > requests }
+            // The engine acknowledgement precedes propagation of the default
+            // route to the traffic UID. Check that UID without warming DNS.
+            // A capability-only update may advance the epoch after delivery.
+            var sampleEpoch = -1L
+            await(60_000) {
+                val current = status()
+                val epoch = current.getLong("networkEpoch")
+                assertEquals(generation, current.getLong("generation"))
+                val routes = connectivity.getLinkProperties(tunnel) ?: return@await false
+                val physical = current.optJSONObject("physicalLink") ?: return@await false
+                if (physical.opt("transport") != "WIFI" || physical.opt("androidValidated") != true ||
+                    physical.opt("ipv4Default") != true || physical.opt("ipv4Address") != true ||
+                    epoch < delivered || current.optString("phase") != "Online" ||
+                    current.opt("engineActive") != true || tunnels.get() <= requests ||
+                    current.optJSONObject("internetChecks")?.opt("current") != true ||
+                    connectivity.activeNetwork != tunnel || !wifiPresent(requireValidated = true) ||
+                    connectivity.getNetworkCapabilities(tunnel)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true ||
+                    routes.linkAddresses.none { it.address == InetAddresses.parseNumericAddress("fd00:443::1") } ||
+                    routes.routes.none { it.isDefaultRoute && it.destination.address is Inet4Address } ||
+                    routes.routes.none { it.isDefaultRoute && it.destination.address is Inet6Address } ||
+                    handoverTraffic("ready", token) != "ready") return@await false
+                val afterReady = status()
+                if (afterReady.optLong("networkEpoch") != epoch || afterReady.optString("phase") != "Online")
+                    return@await false
+                assertEquals(1, afterReady.optInt("testReadyNetworkDeliveryCount"))
+                sampleEpoch = epoch
+                true
+            }
             assertEquals(owner, pid())
-            assertEquals(1, status().optInt("testReadyNetworkDeliveryCount"))
-            awaitOwnedDefaultRoutes()
+            assertTrue(android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
             val before = receipts.get()
-            assertEquals("ok", handoverTraffic("handoverChanged", token))
+            val packetsBefore = received.get()
+            val sentBefore = sent.get()
+            val answer = handoverTraffic("handoverChanged", token)
+            assertFalse(worker.isDone)
+            assertNotEquals("invalid_uid", answer)
+            assertNotEquals("invalid_before", answer)
+            assertNotEquals("invalid_after", answer)
+            assertNotEquals("invalid", answer)
+            assertNotEquals("stale", answer)
+            assertTrue("No new datagram", received.get() > packetsBefore)
             assertTrue("New path must reach the resolver", receipts.get() > before)
+            assertNotEquals("invalid_dns_a", answer)
+            assertNotEquals("timeout", answer)
+            assertEquals("ok", answer)
+            assertEquals(tunnel, connectivity.activeNetwork)
+            assertEquals(sampleEpoch, status().getLong("networkEpoch"))
             assertTrue("Original DNS TTL must not expire during the handover",
                 android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
             assertEquals(owner, pid())
             assertEquals(generation, status().getLong("generation"))
+            // UDP delivery can precede the fixture thread incrementing its counter.
+            await(2_000) { sent.get() > sentBefore }
             val denied = shell("content call --uri content://io.syn443.operator.read --method network-apply-status")
             assertTrue(denied.toString(Charsets.UTF_8).contains("local_consent_required"))
         } finally {
