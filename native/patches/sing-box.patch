@@ -1231,7 +1231,7 @@ index 0000000..8f2d0e6
 +	}
 +}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..cc86ffc 100644
+index 730040f..b76ee3d 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
 @@ -39,6 +39,8 @@ type URLTest struct {
@@ -1575,7 +1575,7 @@ index 730040f..cc86ffc 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +493,90 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +493,95 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -1617,6 +1617,11 @@ index 730040f..cc86ffc 100644
 -			return nil, nil
 -		})
 +			b.Go(realTag+"/"+network, func() (any, error) {
++				// The batch semaphore admits queued jobs even after cancellation.
++				// A retired scan must not start another member dial on the new path.
++				if generation != g.generation.Load() || g.probeCtx.Err() != nil || checkCtx.Err() != nil {
++					return nil, nil
++				}
 +				testCtx, cancel := context.WithTimeout(checkCtx, C.TCPTimeout)
 +				defer cancel()
 +				var t uint16
@@ -2807,10 +2812,10 @@ index 0000000..085834a
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..100efa9
+index 0000000..27659a9
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1158 @@
+@@ -0,0 +1,1219 @@
 +package group
 +
 +import (
@@ -3127,6 +3132,67 @@ index 0000000..100efa9
 +		t.Fatalf("new network waited for an old dial: %v %v", next, err)
 +	}
 +	finishCheck(t, g)
++}
++
++func TestURLTestResetSkipsQueuedTCPProbes(t *testing.T) {
++	const members, parallel = 23, 10
++	type retiredScanKey struct{}
++	var retired atomic.Int32
++	var current [members]atomic.Int32
++	saturated, unblock, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
++	release := sync.OnceFunc(func() { close(unblock) })
++	defer release()
++	dials := make([]func(context.Context) (net.Conn, error), members)
++	for i := range dials {
++		dials[i] = func(ctx context.Context) (net.Conn, error) {
++			if ctx.Value(retiredScanKey{}) != nil {
++				if retired.Add(1) == parallel {
++					close(saturated)
++				}
++				// Deliberately ignore cancellation in the first ten dials.
++				<-unblock
++				return unavailable(ctx)
++			}
++			current[i].Add(1)
++			return healthyPipe(ctx)
++		}
++	}
++	g := newHealthGroup(t, dials...)
++	old := g.reserveScan(context.WithValue(g.probeCtx, retiredScanKey{}, true))
++	if old == nil {
++		t.Fatal("could not reserve original scan")
++	}
++	go func() {
++		defer close(done)
++		// Force the old scan so newer cache entries cannot hide stale jobs.
++		_, _ = g.runURLTest(old, true)
++	}()
++	select {
++	case <-saturated:
++	case <-time.After(2 * time.Second):
++		t.Fatal("original scan never filled its TCP slots")
++	}
++	g.invalidateNetwork()
++	finishCheck(t, g)
++	for i := range current {
++		if current[i].Load() != 1 {
++			t.Fatalf("fresh member %d was not probed exactly once before releasing old dials", i)
++		}
++	}
++	release()
++	select {
++	case <-done:
++	case <-time.After(2 * time.Second):
++		t.Fatal("retired scan did not drain")
++	}
++	if got := retired.Load(); got != parallel {
++		t.Fatalf("retired scan started %d dials, want %d", got, parallel)
++	}
++	for i, member := range g.outbounds {
++		if current[i].Load() != 1 || g.history.LoadURLTestHistory(member.Tag()) == nil {
++			t.Fatalf("retired scan disturbed fresh member %d", i)
++		}
++	}
 +}
 +
 +func TestURLTestRetiredScanCannotCompleteCurrentNetwork(t *testing.T) {

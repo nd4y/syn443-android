@@ -581,6 +581,12 @@ if mode=="emulator":
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession',
         'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android expired-session retirement cases missing'
+    assert {("io.syn443.android.InitialWifiProbeDelayTest", name) for name in (
+        "waitsOnlyForNewUnvalidatedWifiOfALiveOwner",
+        "validationEndsTheHoldWithoutShorteningTheProbeGap",
+        "repeatsAndClockChangesCannotRenewTheHold",
+        "retirementOrReplacementCannotReuseTheWindow",
+    )} <= set(identities), "Missing initial Wi-Fi probe delay outcomes"
     assert {("io.syn443.android.LateWifiValidationTest", name) for name in (
         "validatesOnlyDelayedRecentSingleTimeout",
         "rejectsChangedPathOrAuthority",
