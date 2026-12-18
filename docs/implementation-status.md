@@ -1,5 +1,50 @@
 # Implementation and acceptance snapshot
 
+## Physical handover in version 190
+
+[Android PR 417](https://github.com/nd4y/syn443-android/pull/417) and the
+[main build](https://github.com/nd4y/syn443-android/actions/runs/50310189864)
+passed all eight jobs, including 1,021 cases per emulator at API 29, 35
+and 37. The measured APK came from the latter build. Updating the test
+installation retained its signing identity, device key, application UID
+and settings. The control plane recorded the activation for the same binding.
+
+One physical client ran four known-configuration series, each starting
+on Wi-Fi and alternating cellular and Wi-Fi 50 times per direction.
+The clock starts when the physical network is usable and stops at the
+first confirmed new HTTPS 204 through the same owned tunnel. A retry,
+new epoch or changed policy during a request cannot erase elapsed time.
+The observer checks the profile, identity, transport and certificate.
+All 400 transitions completed within 65 seconds. Measurements below
+include every ordinary series, with nearest-rank p95 in milliseconds.
+
+| Network sample | Wi-Fi p95 | Cellular p95 | Wi-Fi over 15 s | Cellular over 15 s |
+| --- | ---: | ---: | ---: | ---: |
+| A, first 50 pairs | 9422 | 7844 | 2 | 0 |
+| A, second 50 pairs | 12125 | 12719 | 2 | 2 |
+| B, first 50 pairs | 19422 | 23141 | 4 | 3 |
+| B, second 50 pairs | 13343 | 11313 | 1 | 0 |
+| A, all 100 pairs | 11328 | 9078 | 4 | 2 |
+| B, all 100 pairs | 13578 | 11593 | 5 | 3 |
+| Both, all 200 pairs | 13343 | 11313 | 9 | 5 |
+
+The combined figures are descriptive. One series exceeded the goal
+in both directions. The slowest Wi-Fi recovery took 45594 ms.
+Measured from the radio switch itself, including physical association,
+the combined p95 was 22594 ms for Wi-Fi and 12218 ms for cellular.
+Transient TLS failures and timeouts still occurred. No new application
+faults were recorded during these series.
+
+Two additional rapid sequences each retained the connection intent
+and advanced the network epoch on 20 switches. Only the last switch
+was checked with a fresh HTTPS request, at 24907 and 8579 ms.
+These sequences are separate from ordinary handover timing. In another
+exercise the controller survived both UI and engine process loss.
+Following process replacement, independent requests succeeded in
+2266 and 3953 ms respectively. Both the second physical client for
+AC12 and sustained mixed-use and unplugged idle evidence for AC13
+remain outstanding. The three-point USB trial only exercised collection.
+
 ## Wi-Fi probe dispatch in version 190
 
 On a running tunnel the first required probe can wait up to 1,500 ms

@@ -2925,10 +2925,11 @@
         "tools/known_start_slo.py",
         "tools/hosted_netbird_emergency_slo.py",
         "native/netbird-hosted/overlay_wire_test.go",
-        "docs/TESTING.md"
+        "docs/TESTING.md",
+        "docs/implementation-status.md#physical-handover-in-version-190"
       ],
-      "implementationScope": "Android emulator known-config startup has a mandatory target. The isolated Linux VLESS emergency fixture records one predeclared attempt and compares measured timing with 30 seconds while establishing its baseline.",
-      "remainingScope": "Verify distinct handover and cold-discovery outcomes, hardware performance and Android emergency-overlay SLO with eligible sample sizes."
+      "implementationScope": "Android emulator known-config startup has a mandatory target. The isolated Linux VLESS emergency fixture records one predeclared attempt and compares measured timing with 30 seconds while establishing its baseline. The version 190 single-client handover report includes all four complete series, the per-direction percentiles from usable network to fresh HTTPS and a separate radio-switch interval.",
+      "remainingScope": "Repeat on additional physical hardware and verify cold-discovery and Android emergency-overlay timing under their distinct eligibility rules."
     },
     {
       "id": "NFR-03",
@@ -3217,10 +3218,11 @@
         "tools/recovery_slo.py",
         "tools/test_recovery_slo.py",
         "tools/hosted_netbird_emergency_slo.py",
-        "docs/route-lifecycle.md#measuring-proxy-recovery-in-actions"
+        "docs/route-lifecycle.md#measuring-proxy-recovery-in-actions",
+        "docs/implementation-status.md#physical-handover-in-version-190"
       ],
-      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95. The isolated Linux fixture separately reports one predeclared emergency VLESS attempt with a closed clock interval and retains failure or timeout.",
-      "remainingScope": "Measure physical Wi-Fi handover, cold discovery and Android emergency overlay under their separate eligibility rules and deadlines."
+      "implementationScope": "The emulator records both predeclared proxy-hop restorations, their monotonic time to fresh two-hop traffic and original VPN state, all misses, and nearest-rank p95. The isolated Linux fixture separately reports one predeclared emergency VLESS attempt with a closed clock interval and retains failure or timeout. The version 190 single-client handover report includes all four complete series, the per-direction percentiles from usable network to fresh HTTPS and a separate radio-switch interval.",
+      "remainingScope": "Repeat on additional physical hardware and verify cold-discovery and Android emergency-overlay timing under their distinct eligibility rules."
     },
     {
       "id": "ENG-08",
@@ -3326,9 +3328,10 @@
       "status": "partial",
       "evidence": [
         "docs/implementation-status.md#single-device-357-measurements-and-rapid-switches",
-        "docs/implementation-status.md#single-device-364-measurements-and-rapid-switches"
+        "docs/implementation-status.md#single-device-364-measurements-and-rapid-switches",
+        "docs/implementation-status.md#physical-handover-in-version-190"
       ],
-      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows.",
+      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows. Version 190 completed four more series on a single client and two rapid sequences. One of the four ordinary series missed both targets. All transitions remain in the summary.",
       "remainingScope": "Repeat the full cycle and rapid-switch campaign on a second physical device and verify the required crash, ANR and deadlock criteria across the two-device campaign."
     },
     {
