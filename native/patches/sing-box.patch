@@ -864,7 +864,7 @@ index 7d50f6f..29603db 100644
 -var Version = "v1.13.13-plus-47 (latest uTLS)"
 +var Version = "v1.13.13-plus-68 (latest uTLS)"
 diff --git a/dns/transport/https.go b/dns/transport/https.go
-index b508e6e..452056d 100644
+index b508e6e..64588b8 100644
 --- a/dns/transport/https.go
 +++ b/dns/transport/https.go
 @@ -10,6 +10,7 @@ import (
@@ -875,7 +875,7 @@ index b508e6e..452056d 100644
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -150,25 +151,41 @@ func (t *HTTPSTransport) Reset() {
+@@ -150,25 +151,50 @@ func (t *HTTPSTransport) Reset() {
  	defer t.transportAccess.Unlock()
  	t.transport.CloseIdleConnections()
  	t.transport = t.transport.Clone()
@@ -896,6 +896,9 @@ index b508e6e..452056d 100644
 +	// an internal DoH connection while the caller is still alive. Retry once
 +	// with a fresh pool, retaining the caller's deadline and certificate policy.
 +	for attempt := 0; ; attempt++ {
++		if err := ctx.Err(); err != nil {
++			return nil, err
++		}
 +		startAt := time.Now()
 +		response, err := t.exchange(ctx, message)
 +		if err == nil {
@@ -905,6 +908,12 @@ index b508e6e..452056d 100644
 +			return nil, err
 +		}
 +		t.transportAccess.Lock()
++		// Only an interrupted internal connection warrants retiring the
++		// shared pool. Check for cancellation after acquiring the lock.
++		if callerErr := ctx.Err(); callerErr != nil {
++			t.transportAccess.Unlock()
++			return nil, callerErr
++		}
 +		if !t.transportResetAt.After(startAt) {
  			t.transport.CloseIdleConnections()
  			t.transport = t.transport.Clone()
@@ -930,10 +939,10 @@ index b508e6e..452056d 100644
  func (t *HTTPSTransport) exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
 diff --git a/dns/transport/https_retry_test.go b/dns/transport/https_retry_test.go
 new file mode 100644
-index 0000000..f691d32
+index 0000000..d3c9f41
 --- /dev/null
 +++ b/dns/transport/https_retry_test.go
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,159 @@
 +package transport
 +
 +import (
@@ -958,16 +967,23 @@ index 0000000..f691d32
 +)
 +
 +type retryTLSDialer struct {
-+	calls      atomic.Int32
-+	firstError error
-+	alwaysFail bool
-+	trusted    bool
-+	addr       string
-+	roots      *x509.CertPool
++	calls        atomic.Int32
++	firstError   error
++	cancelCaller context.CancelFunc
++	alwaysFail   bool
++	trusted      bool
++	addr         string
++	roots        *x509.CertPool
 +}
 +
 +func (d *retryTLSDialer) DialTLSContext(ctx context.Context, _ M.Socksaddr) (tls.Conn, error) {
 +	n := d.calls.Add(1)
++	if d.cancelCaller != nil {
++		// Cancel the original caller here. The transport may have created a
++		// separate dial context, so never wait on the dial's Done channel.
++		d.cancelCaller()
++		return nil, context.Canceled
++	}
 +	if n == 1 || d.alwaysFail {
 +		return nil, d.firstError
 +	}
@@ -1029,7 +1045,11 @@ index 0000000..f691d32
 +			q.SetQuestion("example.com.", mDNS.TypeA)
 +			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 +			defer cancel()
++			initial := tr.transport
 +			answer, err := tr.Exchange(ctx, q)
++			if tc.wantOK && (tr.transport == initial || tr.transportResetAt.IsZero()) {
++				t.Fatal("internal interruption did not refresh the pool")
++			}
 +			if (err == nil) != tc.wantOK {
 +				t.Fatalf("answer=%v error=%v", answer, err)
 +			}
@@ -1041,20 +1061,45 @@ index 0000000..f691d32
 +}
 +
 +func TestHTTPSTransportDoesNotRetryCanceledCaller(t *testing.T) {
-+	d := &retryTLSDialer{firstError: context.Canceled, alwaysFail: true}
-+	destination, _ := url.Parse("https://example.com/dns-query")
-+	tr := &HTTPSTransport{destination: destination, headers: make(http.Header), transport: NewHTTPSTransportWrapper(d, M.Socksaddr{})}
-+	defer tr.Close()
-+	q := new(mDNS.Msg)
-+	q.SetQuestion("example.com.", mDNS.TypeA)
-+	ctx, cancel := context.WithCancel(t.Context())
-+	cancel()
-+	_, err := tr.Exchange(ctx, q)
-+	if !errors.Is(err, context.Canceled) {
-+		t.Fatal(err)
-+	}
-+	if d.calls.Load() > 1 {
-+		t.Fatalf("canceled caller retried %d times", d.calls.Load())
++	for _, tc := range []struct {
++		name      string
++		wantCalls int32
++		wantErr   error
++	}{
++		{"before-exchange", 0, context.Canceled},
++		{"expired", 0, context.DeadlineExceeded},
++		{"during-dial", 1, context.Canceled},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			budget := 3 * time.Second
++			if tc.name == "expired" {
++				budget = -1
++			}
++			ctx, cancel := context.WithTimeout(t.Context(), budget)
++			defer cancel()
++			d := &retryTLSDialer{firstError: context.Canceled, alwaysFail: true}
++			switch tc.name {
++			case "before-exchange":
++				cancel()
++			case "during-dial":
++				d.cancelCaller = cancel
++			}
++			destination, _ := url.Parse("https://example.com/dns-query")
++			pool := NewHTTPSTransportWrapper(d, M.Socksaddr{})
++			tr := &HTTPSTransport{destination: destination, headers: make(http.Header), transport: pool}
++			defer tr.Close()
++			q := new(mDNS.Msg)
++			q.SetQuestion("example.com.", mDNS.TypeA)
++			if _, err := tr.Exchange(ctx, q); !errors.Is(err, tc.wantErr) || ctx.Err() != tc.wantErr {
++				t.Fatalf("exchange error=%v, caller error=%v, want %v", err, ctx.Err(), tc.wantErr)
++			}
++			if d.calls.Load() != tc.wantCalls {
++				t.Fatalf("dials=%d, want %d", d.calls.Load(), tc.wantCalls)
++			}
++			if tr.transport != pool || !tr.transportResetAt.IsZero() {
++				t.Fatal("caller cancellation retired the shared pool")
++			}
++		})
 +	}
 +}
 diff --git a/dns/transport/https_transport.go b/dns/transport/https_transport.go

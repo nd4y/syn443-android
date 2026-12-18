@@ -1,5 +1,26 @@
 # Implementation and acceptance snapshot
 
+## Resolver cancellation and Wi-Fi diagnosis in version 189
+
+The DoH transport checks caller cancellation before an exchange and again
+under the pool lock before a reset. One canceled lookup must leave other
+callers' connections intact. An interrupted internal dial still has at most
+one retry under the original deadline. The race suite requires separate
+outcomes for nine cancellation, interruption and trust cases.
+
+On validated Wi-Fi a DNS SERVFAIL can use the existing initial handover
+confirmation for a single real, required HTTPS 204 check. It cannot extend
+the retry window after success, bypass a cooldown, change resolvers or
+satisfy the health check. Other DNS responses and incomplete batches
+remain ineligible. The link diagnostics and redacted bundles distinguish
+Android validation and metering from VPN reachability on that same epoch.
+
+[Version 188 on main](https://github.com/nd4y/syn443-android/actions/runs/50203911667)
+passed all eight jobs including 1,013 tests per emulator. In physical testing,
+some Wi-Fi transitions still exceeded the 65-second deadline. Direct HTTPS
+also stalled after disconnecting the VPN. These observations do not isolate
+a single cause or meet the directional recovery acceptance target.
+
 ## Delayed Wi-Fi validation in version 188
 
 A managed Wi-Fi path can spend several probe cycles waiting for Android

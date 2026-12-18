@@ -75,6 +75,44 @@ class HealthChecksTest {
             PhysicalTransport.WIFI, networkValidated = true))
     }
 
+    @Test fun isolatedServfailConfirmsOnlyOneRequiredRealHttpsTargetOnValidatedWifi() {
+        val target = Check("online", "https_204", "https://example.org/")
+        val obs = CheckObservation(Outcome.FAIL, Failure.DNS, Stage.RESOLVE, DnsResult.SERVFAIL)
+        val batch = Batch(listOf(Outcome.FAIL), listOf(obs))
+        fun allowed(
+            input: Batch = batch, checks: List<Check> = listOf(target),
+            transport: PhysicalTransport = PhysicalTransport.WIFI, validated: Boolean = true,
+        ) = PolicyChecks.isHandoverRecoveryEligible(input, transport, validated, checks)
+        for (transport in PhysicalTransport.entries) {
+            assertEquals(transport == PhysicalTransport.WIFI, allowed(transport = transport))
+            assertFalse(allowed(transport = transport, validated = false))
+        }
+        for (dns in DnsResult.entries + null) {
+            assertEquals(dns == DnsResult.SERVFAIL, allowed(Batch(batch.outcomes, listOf(obs.copy(dnsResult = dns)))))
+        }
+        assertFalse(allowed(checks = emptyList()))
+        assertFalse(allowed(checks = listOf(target.copy(type = "dns"))))
+        assertFalse(allowed(checks = listOf(target.copy(required = false))))
+        assertFalse(allowed(checks = listOf(target, target)))
+        assertFalse(allowed(Batch(listOf(Outcome.FAIL))))
+        for (extra in Outcome.entries) {
+            val other = if (extra == Outcome.FAIL) obs else CheckObservation(extra)
+            assertFalse(allowed(Batch(listOf(Outcome.FAIL, extra), listOf(obs, other))))
+            assertFalse(allowed(Batch(listOf(extra, Outcome.FAIL), listOf(other, obs))))
+        }
+        val scope = io.syn443.recovery.HandoverRecoveryProbe.Scope(1, 2, PhysicalTransport.WIFI)
+        val allowance = io.syn443.recovery.HandoverRecoveryProbe()
+        allowance.pathChanged(scope)
+        assertTrue(allowed() && allowance.request(scope, 5_000, PolicyChecks.onlyClosedHandshakes(batch)))
+        assertTrue(allowance.dispatched(scope, 5_001))
+        assertFalse(allowance.request(scope, 6_000))
+        allowance.pathChanged(scope)
+        assertFalse(allowance.request(scope, 30_000))
+        allowance.pathChanged(scope)
+        allowance.succeeded(scope, true, 42_000)
+        assertFalse(allowance.request(scope, 43_000, PolicyChecks.onlyClosedHandshakes(batch)))
+    }
+
     @Test fun isolatedWifiConnectAndResponseTimeoutUseOnlyInitialPathAllowance() {
         val pass = CheckObservation(Outcome.PASS)
         val trust = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST)

@@ -100,6 +100,14 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
       github.com/sagernet/sing-box/protocol/group \
       github.com/sagernet/sing-box/common/dialer | tee "$work/native-patched-race-tests.jsonl"
     python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-patched-race-tests.jsonl" --nested-grpc
+    go test -json -race -count=1 -timeout=90s -tags=with_gvisor,with_utls,with_quic \
+      -run '^TestHTTPSTransport(DoesNotRetryCanceledCaller|RetriesInterruptedInternalDial)$' \
+      github.com/sagernet/sing-box/dns/transport | tee "$work/doh-race-tests.jsonl"
+    for test in TestHTTPSTransportDoesNotRetryCanceledCaller/{before-exchange,expired,during-dial} \
+                TestHTTPSTransportRetriesInterruptedInternalDial/{closed-pipe,eof,internal-timeout,internal-cancel,persistent,certificate}; do
+      jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns/transport" and
+        .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/doh-race-tests.jsonl"
+    done
     for test in TestDNSCacheHandoverFence TestDNSCacheCancellationFence TestDNSLookupHandoverFence; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done

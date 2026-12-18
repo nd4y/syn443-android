@@ -915,7 +915,7 @@ class TunnelService : VpnService() {
             clearUnderlayWait()
             OverlaySnapshot.clear()
             selectedLinkReport = if (selected != null && context != null)
-                networkObservations[selected]?.families?.let { PhysicalLinkReport(epoch, context.network.transport, it) }
+                networkObservations[selected]?.families?.let { PhysicalLinkReport(epoch, context.network, it) }
                 else null
             internetHealthy=false
             pendingFailover = null
@@ -1916,7 +1916,8 @@ class TunnelService : VpnService() {
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation, measurement = measurement)
                     if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
-                            retryScope.transport, probeContext?.network?.validated == true) &&
+                            retryScope.transport, probeContext?.network?.validated == true,
+                            realTargets = if (synthetic) emptyList() else targets) &&
                         handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis(),
                             PolicyChecks.onlyClosedHandshakes(result), SystemClock.elapsedRealtime())) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.

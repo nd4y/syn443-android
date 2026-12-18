@@ -4,11 +4,13 @@ import android.net.LinkProperties
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import io.syn443.android.vpn.PhysicalLinkDetails
 import io.syn443.android.vpn.PhysicalLinkFamilies
 import io.syn443.android.vpn.PhysicalLinkReport
+import io.syn443.recovery.PhysicalCandidate
 import io.syn443.recovery.PhysicalTransport
 import java.net.InetAddress
 import org.json.JSONObject
@@ -35,6 +37,49 @@ class PhysicalLinkDetailsTest {
         assertEquals("WIFI", current.getString("transport"))
         assertTrue(current.getBoolean("ipv4Address"))
         assertFalse(current.getBoolean("ipv6Address"))
+    }
+
+    @Test fun wifiFactsFollowOnlyTheirCurrentPhysicalLink() {
+        val facts = PhysicalLinkFamilies(true, true, false, false)
+        val wifi = PhysicalCandidate(42, PhysicalTransport.WIFI, validated = false, captive = false, metered = true)
+        val initial = PhysicalLinkReport(9, wifi, facts)
+        val changed = PhysicalLinkReport(10, wifi.copy(validated = true, metered = false), facts)
+        assertNull(initial.forStatus(10))
+        assertNull(changed.forStatus(9))
+        val before = checkNotNull(initial.forStatus(9))
+        assertEquals(setOf("transport", "ipv4Address", "ipv4Default", "ipv6Address", "ipv6Default",
+            "androidValidated", "metered"), before.keys().asSequence().toSet())
+        assertEquals(false, before.opt("androidValidated"))
+        assertEquals(true, before.opt("metered"))
+        val after = checkNotNull(changed.forStatus(10))
+        assertEquals(true, after.opt("androidValidated"))
+        assertEquals(false, after.opt("metered"))
+        for (transport in listOf(PhysicalTransport.CELLULAR, PhysicalTransport.OTHER)) {
+            val other = PhysicalLinkReport(11, wifi.copy(transport = transport), facts)
+            val snapshot = checkNotNull(other.forStatus(11))
+            assertFalse(snapshot.has("androidValidated"))
+            assertFalse(snapshot.has("metered"))
+        }
+    }
+
+    @Test fun wifiDetailsHideInvalidValuesAndDisappearOnTransportChange() {
+        fun link(transport: String, validated: Any, metered: Any) =
+            JSONObject().put("transport", transport).put("androidValidated", validated).put("metered", metered)
+        val current = mutableStateOf<JSONObject?>(link("WIFI", false, true))
+        compose.setContent { Column { PhysicalLinkDetails(current.value) } }
+        val validation = compose.onNodeWithTag("physical-wifi-validation")
+        val billing = compose.onNodeWithTag("physical-wifi-metered")
+        validation.assertTextEquals("Android пока не подтвердил доступ в интернет по Wi-Fi")
+        billing.assertTextEquals("Android считает эту сеть лимитной")
+        compose.runOnIdle { current.value = link("WIFI", true, false) }
+        validation.assertTextEquals("Android подтвердил доступ в интернет по Wi-Fi")
+        billing.assertTextEquals("Android не считает эту сеть лимитной")
+        for (other in listOf(link("CELLULAR", true, false), link("WIFI", "true", 1),
+            JSONObject().put("transport", "WIFI"), null)) {
+            compose.runOnIdle { current.value = other }
+            validation.assertDoesNotExist()
+            billing.assertDoesNotExist()
+        }
     }
 
     @Test fun lostPhysicalLinkRemovesFamilyFactsFromVisibleDiagnostics() {

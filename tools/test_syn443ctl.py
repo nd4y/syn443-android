@@ -307,8 +307,18 @@ class AdbControlTest(unittest.TestCase):
         self.assertEqual(result["state"]["reason"], "captive_portal")
         self.assertEqual(result["events"][0]["code"], "captive_portal")
         self.assertNotIn("private-fixture", json.dumps(result))
-        link["transport"] = "OTHER"
-        self.assertNotIn("homeProof", snapshot()["state"]["physicalLink"])
+        link.update(androidValidated=False, metered=True)
+        state["events"].append({"phase": "Recovering", "code": "wifi_validation_refresh"})
+        current = snapshot()
+        self.assertIs(current["state"]["physicalLink"]["androidValidated"], False)
+        self.assertIs(current["state"]["physicalLink"]["metered"], True)
+        self.assertEqual(current["events"][-1]["code"], "wifi_validation_refresh")
+        link.update(androidValidated=1, metered="private-fixture")
+        self.assertEqual(result["state"]["physicalLink"], snapshot()["state"]["physicalLink"])
+        link.update(androidValidated=False, metered=True)
+        for transport in ("CELLULAR", "OTHER"):
+            link["transport"] = transport
+            self.assertTrue({"androidValidated", "metered", "homeProof"}.isdisjoint(snapshot()["state"]["physicalLink"]))
         state["desiredOn"] = False
         self.assertNotIn("physicalLink", snapshot()["state"])
 
