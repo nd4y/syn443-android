@@ -3,6 +3,7 @@ package io.syn443.android.vpn
 import android.net.LinkProperties
 import android.net.RouteInfo
 import android.os.Build
+import io.syn443.recovery.PhysicalCandidate
 import io.syn443.recovery.PhysicalTransport
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -34,11 +35,23 @@ internal data class PhysicalLinkFamilies(
     }
 }
 
-internal data class PhysicalLinkReport(val epoch: Long, val transport: PhysicalTransport, val families: PhysicalLinkFamilies) {
+internal data class PhysicalLinkReport(
+    val epoch: Long, val transport: PhysicalTransport, val families: PhysicalLinkFamilies,
+    private val androidValidated: Boolean? = null, private val metered: Boolean? = null,
+) {
+    // Capture flags with the selected epoch. Never retain the Network handle.
+    constructor(epoch: Long, network: PhysicalCandidate, families: PhysicalLinkFamilies) :
+        this(epoch, network.transport, families, network.validated, network.metered)
+
     fun forStatus(networkEpoch: Long): JSONObject? {
         if (epoch != networkEpoch) return null
-        return JSONObject().put("transport", transport.name)
+        val link = JSONObject().put("transport", transport.name)
             .put("ipv4Address", families.ipv4Address).put("ipv4Default", families.ipv4Default)
             .put("ipv6Address", families.ipv6Address).put("ipv6Default", families.ipv6Default)
+        if (transport == PhysicalTransport.WIFI) {
+            androidValidated?.let { link.put("androidValidated", it) }
+            metered?.let { link.put("metered", it) }
+        }
+        return link
     }
 }

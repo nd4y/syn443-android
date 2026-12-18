@@ -204,6 +204,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
             if (wire.getShort() != ip.length) throw new IOException();
             byte[] received = new byte[ip.length];
             wire.get(received);
+            // The complete question and answer shape have already been checked.
+            // Signal a pre-handover answer separately without returning any bytes.
+            if (changed && type == 1 && Arrays.equals(address(type, false), received)) return "stale";
             if (!Arrays.equals(ip, received)) throw new IOException();
             return "ok";
         }

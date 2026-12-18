@@ -121,7 +121,10 @@ object DiagnosticProjection {
             known(link, "transport", setOf("WIFI", "CELLULAR", "OTHER"))?.let { transport ->
                 val safe = JSONObject().put("transport", transport)
                 booleans(link, safe, "ipv4Address", "ipv4Default", "ipv6Address", "ipv6Default")
-                if (transport == "WIFI") known(link, "homeProof", setOf("verified", "unconfirmed"))?.let { safe.put("homeProof", it) }
+                if (transport == "WIFI") {
+                    booleans(link, safe, "androidValidated", "metered")
+                    known(link, "homeProof", setOf("verified", "unconfirmed"))?.let { safe.put("homeProof", it) }
+                }
                 value.put("physicalLink", safe)
             }
         }

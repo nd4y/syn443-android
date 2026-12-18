@@ -57,6 +57,7 @@ EVENT_CODES = {
     "health_policy_not_authorized", "managed_route_recheck", "native_bind_failed", "native_binding_died",
     "native_binding_timeout", "native_died", "native_disconnected", "native_handshake_failed", "native_ipc_failed",
     "native_late_start", "native_lease_update_failed", "native_null_binding", "native_progress_timeout",
+    "network_capabilities_changed", "wifi_validation_refresh",
     "native_restart_budget", "native_start", "native_start_failed", "network_changed", "network_unavailable",
     "network_update_failed", "overlay_credentials_pending", "overlay_material_changed", "policy_baseline_degraded",
     "policy_checks_unavailable", "policy_gate_pending", "policy_lease_time_or_scope_invalid", "policy_rollback",
@@ -507,6 +508,10 @@ def bundle(device):
         for key in ("ipv4Address", "ipv4Default", "ipv6Address", "ipv6Default"):
             if type(link.get(key)) is bool:
                 physical[key] = link[key]
+        if link["transport"] == "WIFI":
+            for key in ("androidValidated", "metered"):
+                if type(link.get(key)) is bool:
+                    physical[key] = link[key]
         if link["transport"] == "WIFI" and link.get("homeProof") in ("verified", "unconfirmed"):
             physical["homeProof"] = link["homeProof"]
         safe["physicalLink"] = physical

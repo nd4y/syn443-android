@@ -2,6 +2,7 @@ package io.syn443.android.vpn
 
 import io.syn443.health.Batch
 import io.syn443.health.CheckJob
+import io.syn443.health.DnsResult
 import io.syn443.health.Failure
 import io.syn443.health.NetworkProbe
 import io.syn443.health.Outcome
@@ -42,6 +43,7 @@ class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = f
 
         internal fun isHandoverRecoveryEligible(
             batch: Batch, transport: PhysicalTransport, networkValidated: Boolean,
+            realTargets: List<Check> = emptyList(),
         ): Boolean {
             if (!batch.complete) return false
             val failed = batch.observations.filter { it.outcome == Outcome.FAIL }
@@ -55,6 +57,12 @@ class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = f
             // these timeouts after the first success. Never replay application data.
             if (transport == PhysicalTransport.WIFI && failed.size == 1) {
                 val failure = failed.single()
+                // A resolver that actually replied SERVFAIL can recover before
+                // the periodic tick. Never replay a mixed batch or a user request.
+                if (failure.failure == Failure.DNS && failure.stage == Stage.RESOLVE &&
+                    failure.dnsResult == DnsResult.SERVFAIL && batch.outcomes.size == 1 &&
+                    realTargets.singleOrNull()?.let { it.required && it.type == "https_204" } == true
+                ) return true
                 if (failure.failure == Failure.TIMEOUT &&
                     (failure.stage == Stage.CONNECT || failure.stage == Stage.RESPONSE)) return true
             }

@@ -292,6 +292,8 @@ if mode=="emulator":
     assert {("io.syn443.android.PhysicalLinkDetailsTest", name) for name in (
         "familyFactsExcludeLinkLocalAndKeepAddressAndDefaultRouteSeparate",
         "lostPhysicalLinkRemovesFamilyFactsFromVisibleDiagnostics",
+        "wifiFactsFollowOnlyTheirCurrentPhysicalLink",
+        "wifiDetailsHideInvalidValuesAndDisappearOnTransportChange",
     )} <= set(identities), "Missing physical link diagnostic outcomes"
     assert {
         ('io.syn443.android.PhysicalLinkDetailsTest', 'homeProofStatusRequiresCurrentWiFiObservation'),
@@ -411,6 +413,8 @@ if mode=="health":
         'repeatedOrDisabledHandshakeClosureCannotOpenAnotherSocket',
         'optInNeverRetriesTrustHostnamePinOrResponseFailures',
         'onlyProvenHandshakeEofDelaysTheSingleRetry',
+        'repeatedTlsEofRequiresTwoProvenClosuresInOneMandatoryCheck',
+        'repeatedTlsEofCannotDescribeAnUnrelatedObservation',
         'dualStackTlsTimeoutFallsBackWithinTheOriginalCheck',
         'dualStackConnectTimeoutKeepsTheSingleLookupAndSocketBudget',
         'timedOutHandshakeFallbackRequiresBudgetAndPlainTransportTimeout',
@@ -589,6 +593,7 @@ if mode=="emulator":
         "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
         "onlyAFreshSuccessfulRequiredResponseCanArmEarlyStreams",
         "earlyStreamAuthorityExpiresWithTheAppliedNetwork",
+        "pairedTlsEofCanOnlyRequestOneFreshVerifiedReserve",
         "twoDistinctCurrentFailuresRequestOnlyTheAppliedPath",
         "successMixedIncompleteOrUnsafeResultsBreakTheSeries",
         "activationDebugCaptiveAndUnownedChecksAreIneligible",
@@ -925,6 +930,7 @@ HANDOVER_CONFIRMATION_REQUIRED = {
     "emulator": [
         ("io.syn443.android.HealthChecksTest", "handoverTimeoutEligibilityIsBoundToTransportValidationAndStage"),
         ("io.syn443.android.HealthChecksTest", "isolatedWifiConnectAndResponseTimeoutUseOnlyInitialPathAllowance"),
+        ("io.syn443.android.HealthChecksTest", "isolatedServfailConfirmsOnlyOneRequiredRealHttpsTargetOnValidatedWifi"),
         ("io.syn443.android.HealthChecksTest", "validatedWifiHandoverRequiresProofFromEveryFailedMandatoryCheck"),
         ("io.syn443.android.HealthChecksTest", "cellularHandoverRequiresProofFromEveryFailureRegardlessOfOrder"),
     ],

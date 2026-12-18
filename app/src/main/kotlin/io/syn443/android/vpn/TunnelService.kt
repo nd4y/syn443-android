@@ -915,7 +915,7 @@ class TunnelService : VpnService() {
             clearUnderlayWait()
             OverlaySnapshot.clear()
             selectedLinkReport = if (selected != null && context != null)
-                networkObservations[selected]?.families?.let { PhysicalLinkReport(epoch, context.network.transport, it) }
+                networkObservations[selected]?.families?.let { PhysicalLinkReport(epoch, context.network, it) }
                 else null
             internetHealthy=false
             pendingFailover = null
@@ -1859,14 +1859,14 @@ class TunnelService : VpnService() {
                 val after = if (recheckOwner != null && host === currentHost && result.complete)
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
                 val issuedAt = SystemClock.elapsedRealtime()
-                finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt)?.let { owner ->
+                val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
+                finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt, proof)?.let { owner ->
                     runCatching {
                         currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt,
-                            FinalTcpRecheck.reserveProof(targets), false)
+                            proof, false)
                     }
                 }
                 if (ok && after != null && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)) {
-                    val proof = FinalTcpRecheck.reserveProof(targets)
                     finalTcpRecheck.arm(recheckOwner, after, result, proof)?.let { owner ->
                         runCatching {
                             currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch,
@@ -1916,7 +1916,8 @@ class TunnelService : VpnService() {
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation, measurement = measurement)
                     if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
-                            retryScope.transport, probeContext?.network?.validated == true) &&
+                            retryScope.transport, probeContext?.network?.validated == true,
+                            realTargets = if (synthetic) emptyList() else targets) &&
                         handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis(),
                             PolicyChecks.onlyClosedHandshakes(result), SystemClock.elapsedRealtime())) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.

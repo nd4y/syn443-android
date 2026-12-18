@@ -19,7 +19,20 @@ internal fun PhysicalLinkDetails(link: JSONObject?) {
         return
     }
     Text("Сеть подключения VPN - $transport", Modifier.testTag("physical-link-transport"))
-    if (link.optString("transport")=="WIFI") {
+    if (link.opt("transport") == "WIFI") {
+        (link.opt("androidValidated") as? Boolean)?.let { validated ->
+            Text(
+                if (validated) "Android подтвердил доступ в интернет по Wi-Fi"
+                else "Android пока не подтвердил доступ в интернет по Wi-Fi",
+                Modifier.testTag("physical-wifi-validation"),
+            )
+        }
+        (link.opt("metered") as? Boolean)?.let { metered ->
+            Text(
+                if (metered) "Android считает эту сеть лимитной" else "Android не считает эту сеть лимитной",
+                Modifier.testTag("physical-wifi-metered"),
+            )
+        }
         val home=when(link.optString("homeProof")) {
             "verified" -> "Домашний узел подтверждён по TLS"
             "unconfirmed" -> "Домашний узел не подтверждён"

@@ -119,6 +119,33 @@ class FinalTcpRecheckTest {
         assertEquals(next, gate.arm(fresh, fresh, ok, proof))
     }
 
+    @Test fun pairedTlsEofCanOnlyRequestOneFreshVerifiedReserve() {
+        val pair = eof.copy(handshakeRetried = true, repeatedTlsEof = true)
+        val proof = FinalTcpRecheck.reserveProof(listOf(
+            io.syn443.policy.Check("internet", "https_204", "https://probe.example.org/")))
+        val gate = gate()
+        val owner = checkNotNull(gate.owner())
+        for (digest in listOf("", "0", "z".repeat(64))) {
+            assertNull(this.gate().admit(owner, owner, 1, batch(pair), 2, digest))
+        }
+        for (row in listOf(eof, eof.copy(handshakeRetried = true), timeout,
+                CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST))) {
+            assertNull(this.gate().admit(owner, owner, 1, batch(row), 2, proof))
+        }
+        val many = checkNotNull(gate.owner(count = 2))
+        assertNull(this.gate().admit(many, many, 1, batch(pair, pair), 2, proof))
+        assertNull(this.gate().admit(owner, null, 1, batch(pair), 2, proof))
+        assertNull(this.gate().admit(owner, owner, 1, batch(pair), 5_002, proof))
+        assertNull(this.gate().admit(owner, owner.copy(scope = scope.copy(network = 6)), 1, batch(pair), 2, proof))
+        assertEquals(native, gate.admit(owner, owner, 1, batch(pair), 5_001, proof))
+        assertNull(gate.admit(owner, owner, 40_000, batch(pair), 40_001, proof))
+        val next = native.copy(epoch = 6)
+        gate.pathApplied(next)
+        val active = checkNotNull(gate.owner(route = scope.copy(network = 6)))
+        assertNull(gate.admit(active, active, 6_000, batch(pair), 6_001, proof))
+        assertEquals(next, gate.admit(active, active, 35_000, batch(pair), 35_001, proof))
+    }
+
     @Test fun twoDistinctCurrentFailuresRequestOnlyTheAppliedPath() {
         val socket = CheckObservation(Outcome.FAIL, Failure.TRANSPORT, Stage.TLS,
             tlsDetail = TlsFailureDetail.TRANSPORT, transientTlsTransport = true)

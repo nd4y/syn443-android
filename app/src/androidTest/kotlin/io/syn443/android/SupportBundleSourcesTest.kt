@@ -65,15 +65,28 @@ class SupportBundleSourcesTest {
         assertEquals("captive_portal", noLink.getString("reason"))
         assertFalse(noLink.has("physicalLink"))
         val live = JSONObject().put("transport", "WIFI").put("homeProof", "verified")
+            .put("androidValidated", false).put("metered", true).put("networkHandle", 42)
             .put("ipv4Address", true).put("ipv4Default", false).put("ipv6Address", "invalid")
             .put("ssid", "fixture-private").put("spkiSha256", "fixture-private")
         val health = checkNotNull(exported(live)).getJSONObject("physicalLink")
-        assertEquals(setOf("transport", "homeProof", "ipv4Address", "ipv4Default"), health.keys().asSequence().toSet())
+        assertEquals(setOf("transport", "homeProof", "ipv4Address", "ipv4Default", "androidValidated", "metered"),
+            health.keys().asSequence().toSet())
+        assertEquals(false, health.opt("androidValidated"))
+        assertEquals(true, health.opt("metered"))
         assertTrue(health.getBoolean("ipv4Address")); assertFalse(health.getBoolean("ipv4Default"))
         assertEquals("verified", health.getString("homeProof"))
-        val other = checkNotNull(exported(live.put("transport", "OTHER"))).getJSONObject("physicalLink")
-        assertFalse(other.has("homeProof"))
         assertNull(exported(live, replaced = true))
+        val invalid = JSONObject(live.toString()).put("androidValidated", "true").put("metered", 0)
+        val filtered = checkNotNull(exported(invalid)).getJSONObject("physicalLink")
+        assertFalse(filtered.has("androidValidated"))
+        assertFalse(filtered.has("metered"))
+        for (transport in listOf("OTHER", "CELLULAR")) {
+            val nonWifi = JSONObject(live.toString()).put("transport", transport)
+            val other = checkNotNull(exported(nonWifi)).getJSONObject("physicalLink")
+            assertFalse(other.has("homeProof"))
+            assertFalse(other.has("androidValidated"))
+            assertFalse(other.has("metered"))
+        }
     }
 
     @Test fun passiveCaptureLeavesItsSourcesUnchangedAndRunsEachSupplierOnce() {
