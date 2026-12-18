@@ -91,6 +91,7 @@ class TunnelService : VpnService() {
     private var successes = 0
     private var healthJob: PolicyChecks? = null
     private val requiredHealthBackoff = RequiredHealthBackoff()
+    private val lateWifiValidation = LateWifiValidation()
     private val handoverRecoveryProbe = HandoverRecoveryProbe()
     private val finalTcpRecheck = FinalTcpRecheck()
     private val networkApplyTiming = NetworkApplyTiming()
@@ -570,6 +571,38 @@ class TunnelService : VpnService() {
             synthetic = synthetic, activating = policyJob != null)
     }
 
+    // The same physical Wi-Fi may have carried unsuccessful probes for several
+    // cycles before Android validates it. Only refresh a live managed owner.
+    private fun lateWifiOwner(policy: RuntimePolicies.Snapshot, now: Long): NetworkApplyTiming.Owner? {
+        val scope = routeScope(policy) ?: return null
+        val ticket = policy.ticket ?: return null
+        val path = probeContext?.network ?: return null
+        if (path.validated || path.captive || path.transport != PhysicalTransport.WIFI ||
+            path.handle != network?.networkHandle || scope.engine.isEmpty() || scope.config.isEmpty() ||
+            !ownsReadyEngine(scope.intent) || !Recovery.current(store.checkpoint(), scope.intent) ||
+            host == null || policyJob != null || runningHasSetup || runningOverlayMode.isNotEmpty() ||
+            !policy.managed || !policy.enrolled || policy.journal.phase != "committed" ||
+            policy.journal.active.isNullOrEmpty() || policy.journal.candidate != null ||
+            ticket.activation != scope.activation || !PeerStartGate.liveLease(appliedLeaseDeadline, now)) return null
+        return NetworkApplyTiming.Owner(scope.engine, scope.intent, scope.network)
+    }
+
+    private fun refreshLateWifi(next: PhysicalProbeContext?, pathChanged: Boolean): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (pathChanged) {
+            lateWifiValidation.pathChanged(next, now)
+            return false
+        }
+        if (probeContext?.network?.transport != PhysicalTransport.WIFI ||
+            probeContext?.network?.validated != false || next?.network?.validated != true) return false
+        val policy = policies.read()
+        val owner = if (internetHealthy || store.read().optString("phase") != "Recovering" ||
+            !runCatching { policies.internetChecks(runningConfigHash).singleOrNull()?.let {
+                it.required && it.type == "https_204"
+            } == true }.getOrDefault(false)) null else lateWifiOwner(policy, now)
+        return lateWifiValidation.validated(probeContext, next, owner, policy.journal.activationGeneration, now)
+    }
+
     private fun handoverRecoveryScope(): HandoverRecoveryProbe.Scope? {
         val transport = selectedLinkReport?.transport ?: return null
         if (transport != PhysicalTransport.WIFI && transport != PhysicalTransport.CELLULAR) return null
@@ -838,6 +871,7 @@ class TunnelService : VpnService() {
             return
         }
         val pathChanged = PhysicalProbeContext.pathChanged(probeContext, context)
+        val refreshValidated = refreshLateWifi(context, pathChanged)
         // Only replace a wake already requested on this same physical Wi-Fi.
         // A new link, lost validation or a different owner cannot inherit it.
         val replaceWifiWake = !pathChanged && handoverRecoveryScope()?.let { old ->
@@ -847,7 +881,7 @@ class TunnelService : VpnService() {
         val inFlight = pendingReadyNetwork
         val keepInFlight = !pathChanged && inFlight != null && selected == inFlight.network &&
             networkApplyBarrier.advanceCapabilities(networkApplyOwner(SystemClock.elapsedRealtime()), epoch + 1)
-        val updateReadyNetwork = !keepInFlight && (pathChanged || inFlight != null)
+        val updateReadyNetwork = !keepInFlight && (pathChanged || refreshValidated || inFlight != null)
         if (!keepInFlight) clearReadyNetworkUpdate()
         invalidatePeerStarts()
         if (peerStartDispatched) {
@@ -892,8 +926,10 @@ class TunnelService : VpnService() {
             healthJob?.cancel(); healthJob = null
             handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
-            if (pathChanged) finalTcpRecheck.pathChanged() else finalTcpRecheck.resetSeries()
-            if (pathChanged) requiredHealthBackoff.reset()
+            if (pathChanged || refreshValidated) {
+                finalTcpRecheck.pathChanged()
+                requiredHealthBackoff.reset()
+            } else finalTcpRecheck.resetSeries()
             val retryScope = if (ready && !retiring) handoverRecoveryScope() else null
             when {
                 pathChanged -> handoverRecoveryProbe.pathChanged(retryScope)
@@ -910,7 +946,11 @@ class TunnelService : VpnService() {
         if (selected == null) { RouteSnapshot.owner(null);phase("NoNetwork", networkWaitReason); return }
         if (pathChanged) setUnderlyingNetworks(arrayOf(selected))
         if (ready) {
-            phase("Recovering", if (pathChanged) "network_changed" else "network_capabilities_changed")
+            phase("Recovering", when {
+                pathChanged -> "network_changed"
+                refreshValidated -> "wifi_validation_refresh"
+                else -> "network_capabilities_changed"
+            })
             if (updateReadyNetwork) queueReadyNetworkUpdate() else {
                 checkRoutes()
                 probe(replaceWifiWake = replaceWifiWake)
@@ -1622,6 +1662,7 @@ class TunnelService : VpnService() {
         clearReadyNetworkUpdate()
         networkApplyTiming.clear()
         deliveredReadyNetworkEpoch = -1L
+        lateWifiValidation.pathChanged(null, SystemClock.elapsedRealtime())
         finalTcpRecheck.pathChanged()
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
@@ -1802,6 +1843,16 @@ class TunnelService : VpnService() {
                     internetHealthy=false
                     phase("BlockedByPolicy","health_policy_not_authorized",generation)
                     return@post
+                }
+                if (probeContext?.network?.let { it.transport == PhysicalTransport.WIFI && !it.validated } == true) {
+                    val owner = if (synthetic || host !== currentHost || targets.singleOrNull()?.let {
+                            it.required && it.type == "https_204"
+                        } != true) null else lateWifiOwner(initialPolicy, batchCompleted)
+                    if (owner == null || policies.read().ticket != initialPolicy.ticket) {
+                        lateWifiValidation.pathChanged(null, SystemClock.elapsedRealtime())
+                    } else {
+                        lateWifiValidation.observed(owner, activation, result, batchCompleted)
+                    }
                 }
                 // Request only a fresh native comparison. No health result, route
                 // selection, restart or retry timer is derived from this hint.

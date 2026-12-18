@@ -1,5 +1,28 @@
 # Implementation and acceptance snapshot
 
+## Delayed Wi-Fi validation in version 188
+
+A managed Wi-Fi path can spend several probe cycles waiting for Android
+validation. A connect or resolver timeout can leave its mandatory HTTPS
+check waiting on backoff even after connectivity returns. On the first
+validation after at least 15 seconds, an eligible recovering path can ask
+the existing engine to refresh its interfaces, DNS state and group checks.
+The same acknowledgement barrier and minimum probe gap apply. A fresh
+required check must pass before the service can report Online.
+
+The allowance expires 45 seconds after the last qualifying failure.
+A successful probe, an unrelated failure, a different owner or activation,
+an active overlay or a pending native update prevents this refresh. The
+30-second cooldown survives path changes. This operation leaves the
+heavy restart and early retry budgets unchanged. It may interrupt sockets
+on that failing path. Device measurements must cover slow network joins
+separately from the interval between readiness and HTTPS recovery.
+
+[Version 187 on main](https://github.com/nd4y/syn443-android/actions/runs/50154938046)
+passed all eight jobs including 1,008 tests per emulator. The DNS handover
+fixture checks a cache hit and a new answer before the original TTL expires
+from a separate app UID.
+
 ## Network transitions and mobile administration in version 187
 
 A successful mandatory HTTPS 204 check may start a 25-second observation

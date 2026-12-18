@@ -577,6 +577,13 @@ if mode=="emulator":
     assert {('io.syn443.android.LoginControllerTest',name) for name in {
         'logoutAfterAccessExpiryRotatesOnlyInRamRevokesAndErasesTheProtectedSession',
         'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'}} <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required Android expired-session retirement cases missing'
+    assert {("io.syn443.android.LateWifiValidationTest", name) for name in (
+        "validatesOnlyDelayedRecentSingleTimeout",
+        "rejectsChangedPathOrAuthority",
+        "consumesFirstValidationDespiteFlapping",
+        "cooldownSurvivesPathChanges",
+        "rejectsClockAndOwnerBoundaries",
+    )} <= set(identities), "Missing late Wi-Fi validation fences"
     assert {("io.syn443.android.FinalTcpRecheckTest", name) for name in (
         "startupProofCannotOvertakeANewerPathOrAuthorizeStaleWork",
         "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
