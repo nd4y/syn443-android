@@ -1859,14 +1859,14 @@ class TunnelService : VpnService() {
                 val after = if (recheckOwner != null && host === currentHost && result.complete)
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
                 val issuedAt = SystemClock.elapsedRealtime()
-                finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt)?.let { owner ->
+                val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
+                finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt, proof)?.let { owner ->
                     runCatching {
                         currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt,
-                            FinalTcpRecheck.reserveProof(targets), false)
+                            proof, false)
                     }
                 }
                 if (ok && after != null && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)) {
-                    val proof = FinalTcpRecheck.reserveProof(targets)
                     finalTcpRecheck.arm(recheckOwner, after, result, proof)?.let { owner ->
                         runCatching {
                             currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch,

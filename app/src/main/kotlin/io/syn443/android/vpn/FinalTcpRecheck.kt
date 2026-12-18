@@ -103,6 +103,7 @@ internal class FinalTcpRecheck {
 
     fun admit(
         before: Owner?, after: Owner?, startedAt: Long, batch: Batch, elapsedMs: Long,
+        reserveProof: String = "",
     ): NetworkApplyTiming.Owner? {
         val first = batch.observations.firstOrNull()
         if (before == null || before != after || before.applied != applied || startedAt < 0 ||
@@ -116,7 +117,12 @@ internal class FinalTcpRecheck {
         val consecutive = previous == before
         previous = before
         previousStart = startedAt
-        if (!consecutive || before.applied.epoch <= issuedEpoch ||
+        // Two independent sockets can both end with a proven TLS EOF
+        // inside a single bounded check. Only the digest-matched reserve
+        // path may use this evidence. The group must still verify its 204.
+        val paired = before.checks == 1 && first.repeatedTlsEof &&
+            elapsedMs - startedAt <= 5_000L && isDigest(reserveProof)
+        if ((!consecutive && !paired) || before.applied.epoch <= issuedEpoch ||
             issuedAt >= 0 && elapsedMs - issuedAt < 30_000L) return null
         // Charge the attempt even if IPC fails. Never retry an uncertain delivery.
         issuedEpoch = before.applied.epoch

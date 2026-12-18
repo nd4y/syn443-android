@@ -192,6 +192,7 @@ class TlsTest {
         assertEquals(if (success) 1 else 0, http.get())
         assertEquals(if (success) Outcome.PASS else Outcome.FAIL, result.outcome)
         assertEquals(expectedAttempts.size > tcpFailures + 1, result.handshakeRetried)
+        if (success || useDefault || silentFirst) assertFalse(result.repeatedTlsEof)
         if (!success) {
             assertEquals(Stage.TLS, result.stage)
             assertTrue(result.transientTlsTransport)
@@ -254,6 +255,67 @@ class TlsTest {
         assertEquals(listOf(250L, 250L), waits)
     }
 
+    @Test fun repeatedTlsEofRequiresTwoProvenClosuresInOneMandatoryCheck() {
+        val target = Check("tls", "https_204", "https://fixture.example.invalid/generate_204")
+        fun handshake(cause: Throwable) = SSLHandshakeException("fixture").apply { initCause(cause) }
+        val trust = CertPathValidatorException(null, null, null, -1, PKIXReason.NO_TRUST_ANCHOR)
+        ProbePool().use { pool ->
+            fun observe(first: java.io.IOException, last: java.io.IOException, stage: Stage = Stage.TLS,
+                        check: Check = target): CheckObservation {
+                val probe = Probe { _, scope ->
+                    scope.enter(Stage.TLS)
+                    val admitted = if (first is SocketTimeoutException) scope.beforeFamilyFallback(first)
+                        else scope.beforeHandshakeRetry(first) { _, _ -> }
+                    if (!admitted) throw first
+                    scope.enter(Stage.CONNECT)
+                    scope.enter(stage)
+                    throw last
+                }
+                return CheckJob(pool, probe).run(listOf(check)).observations.single()
+            }
+            assertTrue(observe(EOFException(), handshake(EOFException())).repeatedTlsEof)
+            assertTrue(observe(handshake(EOFException()), EOFException()).repeatedTlsEof)
+            for (first in listOf(SocketTimeoutException(), SocketException(), handshake(SocketException()))) {
+                val result = observe(first, EOFException())
+                assertTrue(result.handshakeRetried)
+                assertTrue(result.transientTlsTransport)
+                assertFalse(result.repeatedTlsEof)
+            }
+            val mixed = listOf(
+                EOFException().apply { addSuppressed(CertificateException()) },
+                handshake(EOFException().apply { initCause(CertificateException(trust)) }),
+                handshake(CertificateException(trust)),
+                SSLPeerUnverifiedException("fixture"),
+                SSLProtocolException("fixture").apply { initCause(EOFException()) },
+                SSLHandshakeException("EOF"),
+            )
+            for (error in mixed) {
+                assertFalse(observe(error, EOFException()).repeatedTlsEof)
+                assertFalse(observe(EOFException(), error).repeatedTlsEof)
+            }
+            for (last in listOf(SocketTimeoutException(), SocketException(), handshake(SocketException()))) {
+                assertFalse(observe(EOFException(), last).repeatedTlsEof)
+            }
+            for (stage in listOf(Stage.CONNECT, Stage.REQUEST, Stage.RESPONSE)) {
+                assertFalse(observe(EOFException(), EOFException(), stage).repeatedTlsEof)
+            }
+            assertFalse(observe(EOFException(), EOFException(), check = target.copy(required = false)).repeatedTlsEof)
+            assertFalse(observe(EOFException(), EOFException(), check = target.copy(type = "tcp_banner")).repeatedTlsEof)
+        }
+    }
+
+    @Test fun repeatedTlsEofCannotDescribeAnUnrelatedObservation() {
+        val proof = CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.EOF,
+            transientTlsTransport = true, handshakeRetried = true, repeatedTlsEof = true)
+        assertThrows(IllegalArgumentException::class.java) { proof.copy(handshakeRetried = false) }
+        assertThrows(IllegalArgumentException::class.java) { proof.copy(transientTlsTransport = false) }
+        assertThrows(IllegalArgumentException::class.java) { proof.copy(failure = Failure.TRANSPORT) }
+        assertThrows(IllegalArgumentException::class.java) { proof.copy(tlsDetail = TlsFailureDetail.TRANSPORT) }
+        assertThrows(IllegalArgumentException::class.java) { proof.copy(stage = Stage.RESPONSE) }
+        assertThrows(IllegalArgumentException::class.java) { proof.copy(outcome = Outcome.PASS) }
+        assertThrows(IllegalArgumentException::class.java) { proof.copy(outcome = Outcome.CANCELLED) }
+    }
+
     @Test fun handshakePauseCannotExtendTheOriginalDeadline() {
         var now = 750L
         val scope = ProbeScope(1_000L) { now }
@@ -270,6 +332,7 @@ class TlsTest {
         })
         assertEquals(1_000L, now)
         assertFalse(delayed.handshakeRetried)
+        assertFalse(delayed.handshakeRetryWasEof)
     }
 
     @Test fun cancellingTheHandshakePauseWakesTheWorkerWithoutAdmittingAnotherSocket() {

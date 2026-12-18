@@ -21,6 +21,15 @@ some Wi-Fi transitions still exceeded the 65-second deadline. Direct HTTPS
 also stalled after disconnecting the VPN. These observations do not isolate
 a single cause or meet the directional recovery acceptance target.
 
+Two proven EOF closures on independent TLS handshakes within one required
+check may request a fresh comparison of a reserve. This hint requires an
+unchanged owner, the exact signed check URL and a result within five seconds.
+It has the same one-per-epoch and 30-second limits as consecutive failures.
+A different address family on timeout, a trust failure or a generic transport
+error cannot trigger this shortcut. The native group independently checks
+the reserve before switching. Only a fresh required response can restore
+the online state.
+
 ## Delayed Wi-Fi validation in version 188
 
 A managed Wi-Fi path can spend several probe cycles waiting for Android

@@ -29,12 +29,14 @@ enum class Stage { QUEUED, RESOLVE, CONNECT, TLS, REQUEST, RESPONSE }
 /** Positional result only. No check identifier, target, exception or response is retained. */
 data class CheckObservation(val outcome: Outcome, val failure: Failure? = null, val stage: Stage? = null,
     val dnsResult: DnsResult? = null, val tlsDetail: TlsFailureDetail? = null, val transientTlsTransport: Boolean = false,
-    val handshakeRetried: Boolean = false) {
+    val handshakeRetried: Boolean = false, val repeatedTlsEof: Boolean = false) {
     init {
         require(dnsResult == null || (outcome == Outcome.FAIL && failure == Failure.DNS && stage == Stage.RESOLVE))
         require(tlsDetail == null || (outcome == Outcome.FAIL && stage == Stage.TLS &&
             failure in tlsDetailFailures))
         require(!transientTlsTransport || tlsDetail == TlsFailureDetail.EOF || tlsDetail == TlsFailureDetail.TRANSPORT)
+        require(!repeatedTlsEof || (outcome == Outcome.FAIL && stage == Stage.TLS && handshakeRetried &&
+            transientTlsTransport && tlsDetail == TlsFailureDetail.EOF && (failure == Failure.EOF || failure == Failure.TLS)))
     }
 }
 data class Batch(val outcomes: List<Outcome>, val observations: List<CheckObservation> = emptyList()) {
@@ -53,6 +55,10 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
     @Volatile var stage: Stage = Stage.QUEUED
         private set
     @Volatile internal var handshakeRetried = false
+        private set
+    // Record the admitted reason only. A timeout fallback or a socket error
+    // also spends the retry, but cannot prove a pair of early TLS closures.
+    @Volatile internal var handshakeRetryWasEof = false
         private set
     // A silent first ClientHello must leave time for a different address
     // family, but only if both handshakes have a useful budget left.
@@ -87,6 +93,7 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
         }
         return synchronized(this) {
             if (cancelled.count == 0L || clockMillis() >= deadlineMillis) return false
+            handshakeRetryWasEof = closure == TlsFailureDetail.EOF
             handshakeRetried = true
             true
         }
@@ -181,6 +188,7 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
         var dnsResult: DnsResult? = null
         var tlsDetail: TlsFailureDetail? = null
         var transientTlsTransport = false
+        var repeatedTlsEof = false
         fun failed(value: Failure) { checkFailure = value; failure = value; failureStage = scope.stage }
         fun completed(result: () -> Outcome): Outcome {
             val now = clockMillis()
@@ -226,6 +234,8 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
                 if (scope.stage == Stage.TLS && typedFailure in tlsDetailFailures) {
                     tlsDetail = classifyTlsFailure(cause)
                     transientTlsTransport = provesTransientTlsTransport(cause)
+                    repeatedTlsEof = check.required && check.type == "https_204" && scope.handshakeRetryWasEof &&
+                        transientTlsTransport && tlsDetail == TlsFailureDetail.EOF
                 }
                 failed(typedFailure)
                 Outcome.FAIL
@@ -237,7 +247,7 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
         }
         return CheckObservation(outcome, checkFailure, if (scope.started) scope.stage else null,
             dnsResult.takeIf { outcome == Outcome.FAIL }, tlsDetail.takeIf { outcome == Outcome.FAIL },
-            transientTlsTransport, scope.handshakeRetried)
+            transientTlsTransport, scope.handshakeRetried, repeatedTlsEof)
     }
 }
 
