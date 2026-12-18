@@ -636,7 +636,7 @@ class TunnelService : VpnService() {
     private var retirementUnbound = false
     private var latestStartId = 0
     private var startNetworkEpoch = -1L
-    private class NetworkObservation {
+    private class NetworkObservation(val initialWifiProbe: InitialWifiProbeDelay) {
         var candidate: PhysicalCandidate? = null
         var interfaceName: String? = null
         var linkSignature: String? = null
@@ -683,7 +683,9 @@ class TunnelService : VpnService() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             if (networkObservations.size < 2 * PhysicalNetworkSelection.MAX_CANDIDATES) {
-                networkObservations.putIfAbsent(network, NetworkObservation())
+                // Registration owns the deadline. Later capability and link callbacks cannot extend it.
+                val delay = InitialWifiProbeDelay(SystemClock.elapsedRealtime(), ownsReadyEngine(boundGeneration) && host != null)
+                networkObservations.putIfAbsent(network, NetworkObservation(delay))
             }
         }
         override fun onLost(network: Network) {
@@ -693,6 +695,7 @@ class TunnelService : VpnService() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             val observation = networkObservations[network] ?: return
             observation.candidate = physicalCandidate(network, caps)
+            observation.initialWifiProbe.observe(observation.candidate)
             refreshNetwork()
         }
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
@@ -1663,6 +1666,7 @@ class TunnelService : VpnService() {
         networkApplyTiming.clear()
         deliveredReadyNetworkEpoch = -1L
         lateWifiValidation.pathChanged(null, SystemClock.elapsedRealtime())
+        networkObservations.values.forEach { it.initialWifiProbe.cancel() }
         finalTcpRecheck.pathChanged()
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
@@ -1761,7 +1765,8 @@ class TunnelService : VpnService() {
     }
     private fun probe(earlyHandover: Boolean = false, replaceWifiWake: Boolean = false) {
         if (policyJob != null && internetHealthy) return
-        if (healthJob != null || !ready || network == null || pendingReadyNetwork != null) return
+        if (healthJob != null || !ready || pendingReadyNetwork != null) return
+        val selected = network ?: return
         val checkpoint = store.checkpoint()
         if (!Recovery.current(checkpoint, boundGeneration)) return
         val retryScope = handoverRecoveryScope()
@@ -1777,8 +1782,9 @@ class TunnelService : VpnService() {
         // The detector and live checks share the serial coordinator. Cancel
         // its receipt wait or active sockets even if this check needs a gap.
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
-        val remaining = healthProbeGap()
-        if (lastProbe > 0 && remaining > 0) {
+        val gap = if (lastProbe > 0) healthProbeGap() else 0L
+        val remaining = networkObservations[selected]?.initialWifiProbe?.remaining(SystemClock.elapsedRealtime(), gap) ?: gap
+        if (remaining > 0) {
             val retry = if (earlyHandover) earlyHandoverProbe else earlyProbe
             handler.removeCallbacks(retry)
             handler.postDelayed(retry, remaining)

@@ -1,5 +1,27 @@
 # Implementation and acceptance snapshot
 
+## Wi-Fi probe dispatch in version 190
+
+On a running tunnel the first required probe can wait up to 1,500 ms
+from registration of a new, unvalidated Wi-Fi network. Android validation
+ends this wait. The existing five-second minimum interval runs concurrently
+and still applies. Repeated notifications cannot extend the window, and
+no result from the previous epoch can establish connectivity. A cold
+start and a cellular network do not incur the new wait.
+
+A queued URLTest task checks cancellation and scan generation before
+contacting a member. The race test holds the old TCP slots, requires
+a full new scan and then releases the old slots. Retired work cannot
+initiate new dials or disturb the new history.
+
+[Version 189 on main](https://github.com/nd4y/syn443-android/actions/runs/50252581803)
+passed all eight jobs and 1,017 tests on each emulator. Physical testing
+included complete series with 50 handover pairs, interrupted series,
+two rapid-switch sequences and controlled UI and engine losses.
+The Wi-Fi target was not met consistently. Some returns stalled on a
+weak radio link. Separate TLS closures occurred even with strong signal.
+The second client and the endurance runs remain open.
+
 ## Resolver cancellation and Wi-Fi diagnosis in version 189
 
 The DoH transport checks caller cancellation before an exchange and again
