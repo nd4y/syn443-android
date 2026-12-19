@@ -559,6 +559,15 @@ class TunnelService : VpnService() {
         runningConfigHash.takeIf { it.isNotEmpty() && ownsReadyEngine(generation) && it == runningConfigHash }
 
     @Volatile private var selectedLinkReport: PhysicalLinkReport? = null
+    // Only the controller handler owns the interval sets. Readers observe
+    // solely the selected epoch's warning and no private destination data.
+    private var overlayRoutes: NetBirdWifiRoutes? = null
+
+    private fun updateOverlayRoutes(routes: NetBirdWifiRoutes?) {
+        overlayRoutes = routes
+        val local = network?.let { networkObservations[it]?.localPrefixes }
+        selectedLinkReport = selectedLinkReport?.withOverlay(routes, local)
+    }
 
     private fun finalTcpOwner(policy: RuntimePolicies.Snapshot, count: Int, synthetic: Boolean): FinalTcpRecheck.Owner? {
         val path = probeContext?.network ?: return null
@@ -641,6 +650,7 @@ class TunnelService : VpnService() {
         var interfaceName: String? = null
         var linkSignature: String? = null
         var families: PhysicalLinkFamilies? = null
+        var localPrefixes: NetBirdWifiRoutes? = null
     }
     private val networkObservations = linkedMapOf<Network, NetworkObservation>()
     @Volatile private var probeContext: PhysicalProbeContext? = null // RAM only. Never log link properties.
@@ -703,6 +713,7 @@ class TunnelService : VpnService() {
             observation.interfaceName = properties.interfaceName
             observation.linkSignature = properties.interfaceName?.let { properties.toString() }
             observation.families = PhysicalLinkFamilies.observe(properties)
+            observation.localPrefixes = NetBirdWifiRoutes.observe(properties)
             refreshNetwork(linkEvent = network)
         }
     }
@@ -917,9 +928,12 @@ class TunnelService : VpnService() {
             }
             clearUnderlayWait()
             OverlaySnapshot.clear()
-            selectedLinkReport = if (selected != null && context != null)
-                networkObservations[selected]?.families?.let { PhysicalLinkReport(epoch, context.network, it) }
-                else null
+            selectedLinkReport = if (selected != null && context != null) {
+                val observation = networkObservations[selected]
+                observation?.families?.let {
+                    PhysicalLinkReport(epoch, context.network, it).withOverlay(overlayRoutes, observation.localPrefixes)
+                }
+            } else null
             internetHealthy=false
             pendingFailover = null
             failoverMeasurements = null
@@ -1299,7 +1313,8 @@ class TunnelService : VpnService() {
             }
             if (currentNativeUnderlay(cp.generation) == null) return
             var summary: EffectiveConfig? = null
-            val rendered = policies.render(raw, noBackupFilesDir) { summary = it }
+            var launchRoutes: NetBirdWifiRoutes? = null
+            val rendered = policies.render(raw, noBackupFilesDir, { launchRoutes = it }) { summary = it }
             runningConfigHash = raw?.let { Policy.hash(it) }.orEmpty()
             runningHasSetup=policies.overlayHasSetup(runningConfigHash)
             runningOverlayMode=policies.overlayLaunchMode(runningConfigHash)
@@ -1333,6 +1348,9 @@ class TunnelService : VpnService() {
                 routes.bind(checkNotNull(routeScope()),checkNotNull(modeView(policy,starting=true)).effective,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
                 routes.controlFrame()
             } ?: if (pendingLeaseDeadline > 0) RouteSnapshot.nativeSelectionPlan(runningConfigHash) else ""
+            // Check the selected link before dispatch. A link change while
+            // binding recomputes the warning before the new epoch is visible.
+            updateOverlayRoutes(launchRoutes)
             startingConfig = summary?.let { ReadyConfig(cp.generation, it) }
             pendingConfig = PendingConfig(rendered, routeSelection)
             startAt = SystemClock.uptimeMillis(); lastPulse = startAt
@@ -1672,6 +1690,7 @@ class TunnelService : VpnService() {
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
         clearCellularMode();appliedDetectorExpiry=0L
         startingConfig = null
+        updateOverlayRoutes(null)
         ReadyConfig.publish(null)
         PolicyChecks.invalidate()
         policyJob?.cancel()
@@ -2209,6 +2228,7 @@ class TunnelService : VpnService() {
         homeWiFi.observe(null); if(homeWorker.isInitialized())homeWorker.value.close()
         clearCellularMode()
         startingConfig = null
+        updateOverlayRoutes(null)
         ReadyConfig.publish(null)
         LifecycleAccess.detach(this)
         invalidatePeerStarts()
