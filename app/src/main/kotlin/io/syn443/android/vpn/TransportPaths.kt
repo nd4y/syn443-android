@@ -168,12 +168,18 @@ internal object TransportPaths {
                 val tag = rule.text("outbound")
                 if (tag.isEmpty()) continue
                 val path = visit(tag, 0)
-                // Negation applies to the whole match. A negated UDP predicate
-                // does not require a UDP exit, and logical rules need their own evaluation.
-                if (rule.opt("invert") == true || rule.opt("type") == "logical") continue
+                if (rule.opt("type") == "logical") continue
+                val invert = rule.opt("invert")
+                require(!rule.has("invert") || invert is Boolean) { "invalid_route_invert" }
                 val networks = rule.list("network")
-                if ("udp" in networks) require(path.udp) { "route_udp_unavailable" }
-                if ("tcp" in networks) require(path.tcp) { "route_tcp_unavailable" }
+                // !(network in S && other conditions) always matches transports
+                // outside S. Do not invert individual address predicates.
+                val required = if (invert == true && networks.isNotEmpty()) {
+                    listOf("tcp", "udp").filterNot { it in networks }
+                } else networks
+                if ("udp" in required) require(path.udp) { "route_udp_unavailable" }
+                if ("tcp" in required) require(path.tcp) { "route_tcp_unavailable" }
+                if (invert == true) continue
                 val prefixes = rule.list("ip_cidr")
                 // Legacy overlay guards reserve both address families together.
                 // Keep the original CIDRs routed to the same closed adapter.

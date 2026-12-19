@@ -195,5 +195,47 @@ class TransportPathsTest {
         valid(root)
         root.getJSONObject("route").put("Rules", JSONArray())
         denied(root, "ambiguous_transport_field")
+
+        invertedNetworkRoutes()
+    }
+
+    private fun invertedNetworkRoutes() {
+        val ssh = hop("entry", "ssh")
+        val exit = hop("exit", "vless", "entry").put("network", "udp")
+            .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))
+        val rule = JSONObject().put("action", "route").put("invert", true)
+        val root = config(ssh, exit, hop("both", "vless"), group("pool", "entry", "both"))
+            .put("route", JSONObject().put("rules", JSONArray().put(rule)))
+
+        for (value in listOf("tcp", JSONArray().put("tcp"), JSONArray().put("tcp").put("tcp"))) {
+            rule.put("network", value).put("outbound", "entry")
+            denied(root, "route_udp_unavailable")
+            rule.put("outbound", "pool")
+            denied(root, "route_udp_unavailable")
+            rule.put("outbound", "exit")
+            valid(root)
+        }
+        for (value in listOf("udp", JSONArray().put("udp"), JSONArray().put("udp").put("udp"))) {
+            rule.put("network", value).put("outbound", "exit")
+            denied(root, "route_tcp_unavailable")
+            rule.put("outbound", "pool")
+            valid(root)
+        }
+        for (value in listOf(JSONArray(), JSONArray().put("tcp").put("udp"), JSONArray().put("udp").put("tcp"))) {
+            rule.put("network", value).put("outbound", "entry")
+            valid(root)
+            rule.put("outbound", "exit")
+            valid(root)
+        }
+
+        rule.remove("network")
+        rule.put("ip_version", 6).put("outbound", "entry")
+        valid(root)
+        rule.put("network", "tcp")
+        denied(root, "route_udp_unavailable")
+        rule.put("invert", "true")
+        denied(root, "invalid_route_invert")
+        rule.put("invert", 1)
+        denied(root, "invalid_route_invert")
     }
 }
