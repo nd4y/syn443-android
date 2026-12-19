@@ -282,7 +282,7 @@ func (d *Deferred) run() {
 					if !current {
 						return
 					}
-					if stability.observe(report, time.Now()) && retry.Attempt > 0 {
+					if stability.observe(report, time.Now()) && retry.Attempt > 0 && d.reportEpochReady(peer, report.epoch) {
 						retry = retryState{}
 						if writeRetry(path, retry) != nil {
 							d.set("NeedsAction", "state_unavailable", retry)

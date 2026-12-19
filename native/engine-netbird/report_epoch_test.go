@@ -174,6 +174,9 @@ func TestDiagnosticEpochRejectsPublicationsDuringOverlappingUpdates(t *testing.T
 	if sample, keep := d.sampleConnectionReport(o); sample.connected || !keep {
 		t.Fatal("published an SDK result before interface reset completed")
 	}
+	if p.snapshotCalls.Load() != 0 || d.reportEpochReady(o, epoch) {
+		t.Fatal("a sampler started a redundant SDK read or accepted stability during handover")
+	}
 	requireRetiredCaches(t)
 	unlock()
 	wg.Wait()
@@ -182,7 +185,7 @@ func TestDiagnosticEpochRejectsPublicationsDuringOverlappingUpdates(t *testing.T
 	}
 	requireRetiredCaches(t)
 	fresh, current := d.beginReport(o)
-	if !current || fresh == epoch || !d.publishDiagnosticReport(o, fresh, sample) {
+	if !current || fresh == epoch || d.reportEpochReady(o, epoch) || !d.reportEpochReady(o, fresh) || !d.publishDiagnosticReport(o, fresh, sample) {
 		t.Fatal("fresh publication refused")
 	}
 	if _, j := readEpochReport(t); j.Stale {

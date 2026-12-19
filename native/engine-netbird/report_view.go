@@ -719,10 +719,21 @@ func (d *Deferred) publishDiagnosticReport(owner *Outbound, epoch uint64, raw st
 	return true
 }
 
+// Avoid a blocking SDK read known in advance to be unusable. The publication
+// guard still covers updates that start while the SDK call is in progress.
+func (d *Deferred) reportEpochReady(owner *Outbound, epoch uint64) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.reportUpdates == 0 && d.reportEpoch == epoch && d.current == owner && d.ctx.Err() == nil
+}
+
 func (d *Deferred) sampleConnectionReport(owner *Outbound) (controlSample, bool) {
 	epoch, current := d.beginReport(owner)
 	if !current {
 		return controlSample{}, false
+	}
+	if !d.reportEpochReady(owner, epoch) {
+		return controlSample{}, true
 	}
 	return d.publishConnectionReport(owner, epoch, runtimeStatusFor(owner))
 }
