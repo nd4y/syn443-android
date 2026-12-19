@@ -15,7 +15,7 @@ import org.json.JSONObject
 internal object SupportBundleSources {
     internal const val MAX_STATE_BYTES = 262_144
 
-    fun capture(context: Context): List<DiagnosticArchive.Component> {
+    fun capture(context: Context, beforeElapsedMs: Long? = null): List<DiagnosticArchive.Component> {
         check(LifecycleAccess.unlocked(context)) { "needs_unlock" }
         val file = File(context.noBackupFilesDir, "vpn-intent.json")
         return capture(
@@ -26,7 +26,7 @@ internal object SupportBundleSources {
             versionName = BuildConfig.VERSION_NAME, versionCode = BuildConfig.VERSION_CODE, sdk = Build.VERSION.SDK_INT,
             physicalLink = LifecycleAccess::physicalLink,
             engines = EmbeddedEngineBuilds.read(context.assets),
-            journal = { io.syn443.android.observability.LocalDiagnosticJournal.passive(context) },
+            journal = { io.syn443.android.observability.LocalDiagnosticJournal.passive(context, beforeElapsedMs) },
         )
     }
 

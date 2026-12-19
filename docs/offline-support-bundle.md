@@ -11,6 +11,25 @@ starts probes, changes configuration or VPN intent, reconnects, clears the
 event ring or uploads data. Export confirms a document write, not delivery to
 support. The existing CLI `diagnostic-bundle` JSON snapshot stays compatible.
 
+## Read an earlier event window over debug ADB
+
+On a compatible debug build, use
+`syn443ctl.py --serial SERIAL support-bundle --events-before-elapsed-ms 123456 --output FILE`
+or pass the same option to `support-bundle-collect`. Use a positive Android
+elapsedRealtime value in milliseconds from the current boot. The upper bound
+is inclusive. This is not a Unix timestamp. A future cutoff is rejected.
+The CLI checks the debug provider's support-bundle-window MIME type before
+dispatch and fails on older builds. Omitting the option retains the original
+latest-events collection.
+
+Only events.jsonl uses the historical window. Health, versions and the other
+components are current snapshots. The selection retains the eight-frame
+read budget and can omit older records. Missing, truncated or expired history
+cannot establish that a failure did not occur. Empty history never falls back
+to current events. The command requires the unlocked debug shell path and
+the normal short-lived archive export grant. It neither starts network checks
+nor changes VPN state or retention.
+
 ## Contents and privacy
 
 There are nine fixed component names: versions.json, capabilities.json,
@@ -74,6 +93,7 @@ OS-intent, route and VPN initialization. No release ADB permission is added.
 | Method | Argument | Result |
 | --- | --- | --- |
 | bundle-collect | none | collecting/busy with an opaque job ID |
+| bundle-collect-before | elapsedRealtime in ms | same receipt, bounded earlier events on supported debug builds |
 | bundle-status | job ID | finite state and bounded ready metadata |
 | bundle-cancel | job ID | revokes publication and export |
 | bundle-open | ready job ID | short object-scoped export grant |

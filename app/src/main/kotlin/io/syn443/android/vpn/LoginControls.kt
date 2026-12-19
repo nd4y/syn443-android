@@ -125,6 +125,9 @@ import org.json.JSONObject
                 else if(phase=="REFRESHING" && cachedPermit)
                     "Связь с сервером управления прервалась. Повторим запрос автоматически."
                 else "Сервер управления недоступен. Проверьте сеть и повторите попытку."
+            "UNAVAILABLE"->if(phase=="REFRESHING" && cachedPermit)
+                "Сервер временно недоступен. Сохранённая политика действует до своего срока."
+                else "Сервер временно недоступен. Повторите попытку позже."
             "ACCESS_DENIED"->"Доступ ограничен. Обратитесь к администратору."
             "SESSION_EXPIRED"->"Сессия истекла. Действующая офлайн-политика сохраняется до своего срока. Для обновления нужен вход."
             "REFRESH_REPLAY_EXPIRED"->if(status.optJSONObject("assignedPolicy")?.optBoolean("runtimeAuthorized")==true)

@@ -502,6 +502,7 @@ if mode=="identity":
         'enrollmentRefreshAcceptsValidRotationAtExistingResponseDateBoundary',
         'enrollmentRefreshChecksElapsedAndOwnerAfterPotentiallySlowBootRead',
         'onlyTerminalEnrollmentRefreshRepliesProveHttpRefusal',
+        'onlySpecificTemporaryRefreshFailuresAllowAnEarlyPoll',
     }}
     enrollment_refresh_required.add(('io.syn443.identity.BoundedHttpTest',
         'enrollmentRefreshDispatchDeadlineStopsBeforeAuthorizationHeadersReachTlsPeer'))
@@ -1725,7 +1726,8 @@ SUPPORT_BUNDLE_REQUIRED = {'io.syn443.android.DiagnosticArchiveTest': ['storedAr
                                                 'crashesReprojectOnlyClosedKindsTimesAndStatuses',
                                                 'unavailableSourcesAndInvalidVersionsRemainExplicitAndBounded',
                                               'emptyOrUnknownCheckAndOverlaySourcesAreMissingWhileMeasuredZeroIsAvailable'],
- 'io.syn443.android.SupportBundleControllerTest': ['encryptedArchiveHasOwnedMetadataAndWholeVerifiedChunkReadback',
+ 'io.syn443.android.SupportBundleControllerTest': ['eventCutoffIsLocalToOneCollectionAndInvalidInputCannotRevokeTheArchive',
+                                                   'encryptedArchiveHasOwnedMetadataAndWholeVerifiedChunkReadback',
                                                    'registeredRefreshArchiveRequiresExplicitCollectionAndLiveExportGrant',
                                                    'cancelledBlockedCollectorRetainsActualSlotAndRejectsLatePublication',
                                                    'grantAndReadyExpiryAndBackwardsClockNeverFreshenAnOldArtifact',
@@ -1756,7 +1758,7 @@ SUPPORT_BUNDLE_EXTERNAL_REQUIRED = ('io.syn443.android.SupportBundleProtocolTest
 if mode == "emulator":
     required = {(owner, name) for owner, names in SUPPORT_BUNDLE_REQUIRED.items() for name in names}
     required.add(SUPPORT_BUNDLE_EXTERNAL_REQUIRED)
-    assert len(required) == 50, "Duplicate support bundle requirement"
+    assert len(required) == 51, "Duplicate support bundle requirement"
     assert required <= set(identities), "Missing exact offline support archive outcomes"
     for owner, expected in SUPPORT_BUNDLE_REQUIRED.items():
         path = root / "app/src/androidTest/kotlin/io/syn443/android" / (owner.rsplit(".", 1)[1] + ".kt")
@@ -1833,6 +1835,8 @@ if mode == "emulator":
         ("io.syn443.android.LoginControllerTest", "refreshingInitialProvisioningCannotBorrowAnExplicitConnectOrCachedRetry"),
         ("io.syn443.android.LoginControllerTest", "cachedSessionRefreshDenialInvalidatesTheWaitingConnect"),
         ("io.syn443.android.LoginControllerTest", "foregroundRetriesLostRefreshWithALivePolicyBeforeTheReplayWindowCloses"),
+        ("io.syn443.android.LoginControllerTest", "foregroundRetriesTemporaryRefreshOutageBeforeTheReplayDeadline"),
+        ("io.syn443.android.LoginControllerTest", "runningTunnelRetriesTemporaryRefreshOutageWithoutReenrollment"),
         ("io.syn443.android.LoginControllerTest", "runningTunnelRetriesLostRefreshWithoutWaitingForPolicyExpiry"),
         ("io.syn443.android.LoginControllerTest", "interruptedRefreshExpirySurvivesRestartWithoutExtendingPolicyOrRepeatingEnrollment"),
         ("io.syn443.android.LoginControllerTest", "interruptedRefreshServerDenialCannotRestoreALiveSignedLeaseAfterRestart"),
@@ -1878,6 +1882,11 @@ JOURNAL_REQUIRED = {
             "batchingPreservesOriginalTimesCorrelationSequenceAndMinimumWriteSpacing",
         ),
         "io.syn443.android.JournalCipherStoreTest": (
+            "historicalSliceUsesLatestClockFenceWithinEightReads",
+            "historicalSliceIncludesOnlyCommittedFrames",
+            "emptyHistoricalSliceCannotFallBackToCurrentEvents",
+            "historicalSliceRejectsRollbackExpiryAndDamagedFloor",
+            "historicalSliceRejectsConcurrentPublication",
             "deniedLoginHistorySurvivesRecreationAndPreservesCurrentVpnState",
             "passiveSnapshotIsEncryptedOnDiskReadOnlyAndWorksAcrossStoreRecreation",
             "registeredRefreshUsesEncryptedBoundedSameBootRetention",
@@ -1892,7 +1901,7 @@ JOURNAL_REQUIRED = {
 if mode in JOURNAL_REQUIRED:
     inventory = JOURNAL_REQUIRED[mode]
     actual = {(owner, name) for owner, methods in inventory.items() for name in methods}
-    assert len(actual) == {"observability": 13, "emulator": 15}[mode] and len(identities) >= minimum + len(actual)
+    assert len(actual) == {"observability": 13, "emulator": 20}[mode] and len(identities) >= minimum + len(actual)
     assert actual <= set(identities), "Missing exact structured journal outcomes"
     prefix = root / ("app/src/androidTest/kotlin" if mode == "emulator" else "core/observability/src/test/kotlin")
     for classname, expected in inventory.items():

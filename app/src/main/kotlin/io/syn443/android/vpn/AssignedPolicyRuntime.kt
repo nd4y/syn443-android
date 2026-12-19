@@ -22,7 +22,7 @@ internal fun assignmentRefreshDue(sinceLastMs:Long,untilSignedDeadlineMs:Long?,f
  * schedule if a cached-session refresh lost its response on another network. */
 internal fun pollUsablePolicy(phase: String, reason: String, assignment: JSONObject?): Boolean {
     if (assignment == null || assignment.opt("runtimeAuthorized") != true) return false
-    return phase == "POLICY_CACHED" || (phase == "REFRESHING" && reason == "TRANSPORT" &&
+    return phase == "POLICY_CACHED" || (phase == "REFRESHING" && reason in setOf("TRANSPORT", "UNAVAILABLE") &&
         assignment.optString("phase") in setOf("committed", "rolled_back", "degraded") &&
         assignment.opt("candidateValidated") == false)
 }

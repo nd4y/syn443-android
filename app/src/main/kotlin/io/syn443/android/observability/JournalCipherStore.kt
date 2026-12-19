@@ -124,17 +124,28 @@ internal class JournalCipherStore(
         } finally { plain.fill(0) }
     }
 
-    /** Missing directory is genuinely empty. All other errors are reported to
-     * the caller, which emits one fixed unavailable/error component reason. */
-    fun snapshot(): Snapshot = publication.read({ it.bytes?.fill(0) }) {
-        val parent = prepare(false) ?: return@read Snapshot(null, false)
+    /** A historical bound is inclusive of publication, never of an unsealed
+     * event. A missing historical slice must suppress the current-log fallback. */
+    fun snapshot(beforeElapsedMs: Long? = null): Snapshot = publication.read({ it.bytes?.fill(0) }) {
+        val started = beforeElapsedMs?.let { limit -> clock().also { require(limit in 0L..it.elapsedMs) } }
+        val parent = prepare(false) ?: return@read Snapshot(null, beforeElapsedMs != null)
         val all = inspect(parent)
         val sealed = all.filterNot { it.temporary }.sortedWith(compareBy<Entry> { it.boot }.thenBy { it.elapsed }.thenBy { it.file.name })
-        if (sealed.isEmpty()) return@read Snapshot(null, all.isNotEmpty())
+        if (sealed.isEmpty()) return@read Snapshot(null, beforeElapsedMs != null || all.isNotEmpty())
         val secret = key(false)
-        val selected = sealed.takeLast(8)
+        val selected = if (beforeElapsedMs == null) sealed.takeLast(8) else {
+            val boot = checkNotNull(started).boot
+            val candidates = sealed.filter { it.boot == boot && it.elapsed <= beforeElapsedMs }
+            // Filenames only select candidates. Always authenticate the global
+            // committed clock floor, even if it lies after the requested page.
+            val latest = sealed.last()
+            if (candidates.lastOrNull() == latest) candidates.takeLast(8) else candidates.takeLast(7) + latest
+        }
         val loaded = selected.mapIndexed { index, entry -> Loaded(entry, read(entry, parent, secret), index.toLong() + 1) }
         val now = clock()
+        if (started != null) check(now.boot == started.boot && now.elapsedMs >= started.elapsedMs &&
+            now.wallMs >= started.wallMs) { "journal_clock_unavailable" }
+        // Retention is measured at the real read time, not at the requested bound.
         val plan = checkNotNull(JournalRetention.plan(loaded.last().frame.committed, now, loaded.map(::descriptor), 0))
         check(plan.clockState != JournalClockState.CLOCK_UNCERTAIN) { "journal_clock_unavailable" }
         val allowed = plan.exportable.toSet()
@@ -143,7 +154,12 @@ internal class JournalCipherStore(
         var partial = all.any { it.temporary } || sealed.size > selected.size || plan.pruningIncomplete
         try {
             outer@ for (item in loaded.asReversed()) {
-                if (item.id !in allowed) { partial = true; continue }
+                val committed = item.frame.committed
+                if (item.id !in allowed || beforeElapsedMs != null &&
+                    (committed.boot != now.boot || committed.elapsedMs > beforeElapsedMs)) {
+                    partial = true
+                    continue
+                }
                 for (event in item.frame.events.asReversed()) {
                     val line = StructuredJournalCodec.projectedLine(event)
                     if (line.size > 65_536 - size) { line.fill(0); partial = true; break@outer }

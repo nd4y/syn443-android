@@ -22,7 +22,13 @@ The status belongs to the app's own caller. It is a read-only advisory value and
 ## Lost session refresh while the signed policy is still usable
 
 A transport error can leave the client waiting for the result of an existing
-refresh. The signed policy schedule can be longer than the three-minute replay
+refresh. A 502, 503 or 504 response and a second well-formed DPoP nonce
+challenge also qualify for a later poll if the response has no Retry-After
+header. These outcomes report UNAVAILABLE. Only a pre-write transport failure
+can qualify for the final network-change retry. The exchange still sends at
+most two requests. Other 401 responses keep the existing authorization checks.
+
+The signed policy schedule can be longer than the three-minute replay
 window. The active supervisor and the visible, stopped screen may retry the
 same operation after 30 seconds, subject to the existing single-worker guard.
 An interrupted registration, a denied or throttled request, and an unverified

@@ -35,6 +35,30 @@ class AuthProtocolTest {
         }
     }
 
+    @Test fun onlySpecificTemporaryRefreshFailuresAllowAnEarlyPoll() {
+        val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-value"))
+        for (response in listOf(
+            json(502), json(503), json(504), json(500), json(501), json(505), json(429),
+            json(503, extra = mapOf("retry-after" to "120")),
+            json(401, """{"code":"use_dpop_nonce"}"""),
+            json(401, """{"code":"use_dpop_nonce","other":true}""", mapOf("dpop-nonce" to "fixture")),
+            nonce.copy(headers = nonce.headers + ("dpop-nonce" to listOf("a", "b"))),
+            nonce.copy(headers = nonce.headers + ("retry-after" to listOf("90"))),
+        )) {
+            val f = Fixture()
+            val session = f.current()
+            var calls = 0
+            f.handler = { _, _, _, _, _, _ -> if (++calls == 1) nonce else response }
+            val ex = runCatching { f.client.refresh(IdentityOperation.refresh(), session, IdentityScope()) }
+                .exceptionOrNull() as AuthException
+            assertEquals(2, calls)
+            assertEquals(response.status in 502..504 && "retry-after" !in response.headers, ex.transientRefresh)
+            if (response.status == 401 && "retry-after" !in response.headers)
+                assertEquals(AuthFailure.REAUTHENTICATE, ex.reason)
+            if (response.status == 429) assertEquals(AuthFailure.THROTTLED, ex.reason)
+        }
+    }
+
     @Test fun onlyTerminalEnrollmentRefreshRepliesProveHttpRefusal() {
         val operation = IdentityOperation.refresh()
         val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
@@ -51,13 +75,15 @@ class AuthProtocolTest {
             val failure = runCatching { f.client.refresh(operation, session, IdentityScope()) }.exceptionOrNull() as AuthException
             assertEquals(reason, failure.reason)
             assertTrue(failure.observedRefreshRefusal)
+            assertFalse(failure.transientRefresh)
             assertEquals(if (afterNonce) 2 else 1, requests)
         }
         val f = Fixture()
         val session = f.current()
         f.handler = { _, _, _, _, _, _ -> nonce }
         val exhausted = runCatching { f.client.refresh(operation, session, IdentityScope()) }.exceptionOrNull() as AuthException
-        assertEquals(AuthFailure.REAUTHENTICATE, exhausted.reason)
+        assertEquals(AuthFailure.UNAVAILABLE, exhausted.reason)
+        assertTrue(exhausted.transientRefresh)
         assertFalse(exhausted.observedRefreshRefusal)
         assertEquals(2, f.requests.size)
         val local = runCatching {

@@ -116,6 +116,25 @@ class SupportBundleControllerTest {
         }
     }
 
+    @Test fun eventCutoffIsLocalToOneCollectionAndInvalidInputCannotRevokeTheArchive() {
+        Fixture().use { f ->
+            val cutoffs = java.util.concurrent.CopyOnWriteArrayList<Long?>()
+            val controller = SupportBundleController.isolatedForTest(f.context, f.namespace, f.now::get,
+                { cutoff -> cutoffs.add(cutoff); components() }).also { f.controllers += it }
+            val id = controller.collectBefore("1000").getString("id")
+            await(controller, id, "ready")
+            for (bad in listOf("", "0", "01", " 1", "+1", "-1", "1.1", "1\n", "１", "1001",
+                "9007199254740992", "10000000000000000")) {
+                assertThrows(IllegalArgumentException::class.java) { controller.collectBefore(bad) }
+            }
+            assertEquals("ready", controller.status(id).getString("state"))
+            assertTrue(allBytes(controller, controller.open(id)).isNotEmpty())
+            await(controller, controller.collectBefore("1").getString("id"), "ready")
+            await(controller, controller.collect().getString("id"), "ready")
+            assertEquals(listOf(1000L, 1L, null), cutoffs)
+        }
+    }
+
     @Test fun encryptedArchiveHasOwnedMetadataAndWholeVerifiedChunkReadback() {
         Fixture().use { f ->
             val controller = f.controller()

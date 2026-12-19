@@ -98,7 +98,7 @@ class FakeDevice:
 
     def call(self, operation, argument=None):
         self.calls.append((operation, argument))
-        if operation == "support-bundle-collect":
+        if operation in {"support-bundle-collect", "support-bundle-collect-before"}:
             value = {"state": "collecting", "id": BUNDLE_ID}
         elif operation == "support-bundle-status":
             if self.collecting:
@@ -211,6 +211,103 @@ class SupportBundleCliTest(unittest.TestCase):
                 self.assertEqual(ctl.main(["--serial", "synthetic-device", *arguments]), 2)
             create.assert_not_called()
             self.assertEqual(json.loads(out.getvalue())["error"], "invalid_arguments")
+
+    def test_event_boundary_only_changes_collection_and_preserves_export(self):
+        payload, manifest, _ = fixture(40_000)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "support.zip"
+            device = FakeDevice(payload, manifest)
+            with patch.object(ctl, "Device", return_value=device), \
+                    patch.object(device, "supports_type", create=True, return_value=True) as probe, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ctl.main(["--serial", "synthetic-device", "support-bundle", "--output", str(output),
+                                           "--events-before-elapsed-ms", "9007199254740991"]), 0)
+            probe.assert_called_once_with("support-bundle-window", b"application/vnd.syn443.bundle-window-v1")
+            self.assertEqual(output.read_bytes(), payload)
+            self.assertTrue(json.loads(out.getvalue())["result"]["exported"])
+            self.assertNotIn("9007199254740991", out.getvalue())
+            self.assertEqual(device.calls, [
+                ("support-bundle-collect-before", "9007199254740991"), ("support-bundle-status", BUNDLE_ID),
+                ("support-bundle-open", BUNDLE_ID), ("support-bundle-read", GRANT + ":0"),
+                ("support-bundle-read", GRANT + ":32768"),
+            ])
+
+    def test_event_boundary_uses_one_private_provider_call_with_canonical_text(self):
+        reply = ('Result: Bundle[{ok=true, json={"state":"collecting","id":"' + BUNDLE_ID + '"}}]\n').encode()
+        mime = b"Result: application/vnd.syn443.bundle-window-v1\n"
+        responses = [subprocess.CompletedProcess([], 0, body, b"") for body in (mime, reply)]
+        with patch.object(subprocess, "run", side_effect=responses) as run, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ctl.main(["--serial", "synthetic-device", "support-bundle-collect",
+                                       "--events-before-elapsed-ms=1"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["result"], {"state": "collecting", "id": BUNDLE_ID})
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0][-3:], ["gettype", "--uri", ctl.URI + "/support-bundle-window"])
+        self.assertEqual(run.call_args.args[0], ["adb", "-s", "synthetic-device", "shell", "content", "call",
+                                               "--uri", ctl.URI, "--method", "bundle-collect-before", "--arg", "1"])
+
+    def test_event_boundary_rejects_noncanonical_input_and_wrong_commands_before_adb(self):
+        flag = "--events-before-elapsed-ms"
+        bad_values = ("", "0", "00", "01", "-1", "+1", "1_0", "1.0", "1e2", " 1", "1 ", "1\n",
+                      "\u0661", "1\uff12", "1;2", "9007199254740992", "9" * 5000)
+        invalid = [["support-bundle-collect", flag, value] for value in bad_values] + [
+            ["support-bundle-collect", flag], ["support-bundle-collect", flag, "2", flag, "1"],
+            ["support-bundle", "--output", "synthetic.zip", flag, "01"],
+            ["support-bundle-status", "--bundle-id", BUNDLE_ID, flag, "1"],
+            ["support-bundle-cancel", "--bundle-id", BUNDLE_ID, flag, "1"],
+            ["support-bundle-export", "--bundle-id", BUNDLE_ID, "--output", "synthetic.zip", flag, "1"],
+            ["support-bundle-collect-before", flag, "1"], ["logs", flag, "1"], ["diagnostic-bundle", flag, "1"],
+        ]
+        with patch.object(ctl, "Device") as create:
+            for args in invalid:
+                with self.subTest(args=args), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(ctl.main(["--serial", "synthetic-device", *args]), 2)
+                    self.assertEqual(json.loads(out.getvalue())["error"], "invalid_arguments")
+            for args in (["support-bundle-collect"], ["support-bundle", "--output", "synthetic.zip"]):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(ctl.main(["--serial", "synthetic-device", "--local-read", *args, flag, "1"]), 4)
+                    self.assertEqual(json.loads(out.getvalue())["error"], "unsupported_operation")
+            create.assert_not_called()
+        device = ctl.Device("synthetic-device", 3)
+        with patch.object(subprocess, "run") as run:
+            for value in (*bad_values, None, 1, True):
+                with self.subTest(value=value), self.assertRaises(ctl.ControlError):
+                    device.call("support-bundle-collect-before", value)
+            with self.assertRaises(ctl.ControlError):
+                device.call("support-bundle-collect", "1")
+            run.assert_not_called()
+
+    def test_event_boundary_requires_passive_support_before_any_provider_call_or_session(self):
+        for mime, status in ((b"null", 4), (b"application/vnd.syn443.bundle-session-v1", 5)):
+            for operation in ("support-bundle", "support-bundle-collect"):
+                reply = subprocess.CompletedProcess([], 0, b"Result: " + mime + b"\n", b"")
+                args = ["--serial", "synthetic-device", operation, "--events-before-elapsed-ms", "123"]
+                if operation == "support-bundle":
+                    args += ["--output", "synthetic.zip"]
+                with self.subTest(mime=mime, operation=operation), patch.object(subprocess, "run", return_value=reply) as run, \
+                        patch.object(subprocess, "Popen") as start, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ctl.main(args), status)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0][-3:], ["gettype", "--uri", ctl.URI + "/support-bundle-window"])
+                start.assert_not_called()
+
+    def test_event_boundary_never_falls_back_on_denied_or_uncertain_collection(self):
+        denial = subprocess.CompletedProcess([], 0, b"Result: Bundle[{ok=false, error=unsupported_operation}]\n", b"")
+        lost = subprocess.TimeoutExpired("adb", 3)
+        for response, expected in ((denial, 4), (lost, 3)):
+            for operation in ("support-bundle", "support-bundle-collect"):
+                with self.subTest(operation=operation, expected=expected), tempfile.TemporaryDirectory() as directory:
+                    output = Path(directory) / "support.zip"
+                    args = ["--serial", "synthetic-device", operation, "--events-before-elapsed-ms", "123"]
+                    if operation == "support-bundle":
+                        args += ["--output", str(output)]
+                    with patch.object(ctl.Device, "supports_type", side_effect=lambda path, mime: path == "support-bundle-window"), \
+                            patch.object(subprocess, "run", side_effect=[response]) as run, \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(ctl.main(args), expected)
+                    self.assertEqual(run.call_count, 1)
+                    self.assertEqual(run.call_args.args[0][-4:], ["--method", "bundle-collect-before", "--arg", "123"])
+                    self.assertFalse(output.exists())
 
     def test_lost_collect_open_or_read_ack_is_never_replayed_or_written(self):
         payload, manifest, _ = fixture()

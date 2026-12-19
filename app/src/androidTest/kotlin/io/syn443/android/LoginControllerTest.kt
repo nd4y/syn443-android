@@ -1400,7 +1400,13 @@ class LoginControllerTest {
     @Test fun runningTunnelRetriesLostRefreshWithoutWaitingForPolicyExpiry() =
         recoverCachedRefresh(vpnOn = true)
 
-    private fun recoverCachedRefresh(vpnOn: Boolean) {
+    @Test fun foregroundRetriesTemporaryRefreshOutageBeforeTheReplayDeadline() =
+        recoverCachedRefresh(vpnOn = false, temporary = true)
+
+    @Test fun runningTunnelRetriesTemporaryRefreshOutageWithoutReenrollment() =
+        recoverCachedRefresh(vpnOn = true, temporary = true)
+
+    private fun recoverCachedRefresh(vpnOn: Boolean, temporary: Boolean = false) {
         val advance = AtomicLong()
         fixture(reportVpnOn = { vpnOn }, monotonicMillis = { SystemClock.elapsedRealtime() + advance.get() }) { f ->
             fun advanceTime(ms: Long) { f.server.clockAdvanceMs = advance.addAndGet(ms) }
@@ -1416,24 +1422,26 @@ class LoginControllerTest {
             val enrolled = f.server.enrollBodies.size
             val refreshes = f.server.refreshBodies.size
             advanceTime(12_000)
-            f.server.dropRefresh = true
+            if (temporary) f.server.refreshStatus = 503 else f.server.dropRefresh = true
             assertTrue(f.controller.refreshAssignment(true)); f.idle()
+            f.server.refreshStatus = 200
             val interrupted = f.journal.snapshot()
             val status = f.controller.status()
             val policy = status.getJSONObject("assignedPolicy")
             assertEquals(LoginPhase.REFRESHING, interrupted.phase)
-            assertEquals("TRANSPORT", status.getString("reason"))
+            val expectedReason = if (temporary) "UNAVAILABLE" else "TRANSPORT"
+            assertEquals(expectedReason, status.getString("reason"))
             assertTrue(pollUsablePolicy(status.getString("phase"), status.getString("reason"), policy))
-            assertFalse(needsForegroundRenewal("REFRESHING", "TRANSPORT", policy))
+            assertFalse(needsForegroundRenewal("REFRESHING", expectedReason, policy))
             for (reason in listOf("THROTTLED", "ACCESS_DENIED", "SESSION_EXPIRED", "REFRESH_REPLAY_EXPIRED"))
                 assertFalse(pollUsablePolicy("REFRESHING", reason, policy))
-            assertFalse(pollUsablePolicy("PROVISIONING", "TRANSPORT", policy))
+            assertFalse(pollUsablePolicy("PROVISIONING", expectedReason, policy))
             for (phase in listOf("degraded", "rolled_back"))
-                assertTrue(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("phase", phase)))
+                assertTrue(pollUsablePolicy("REFRESHING", expectedReason, org.json.JSONObject(policy.toString()).put("phase", phase)))
             for (phase in listOf("prepared", "applying", "unavailable"))
-                assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("phase", phase)))
-            assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("candidateValidated", true)))
-            assertFalse(pollUsablePolicy("REFRESHING", "TRANSPORT", org.json.JSONObject(policy.toString()).put("runtimeAuthorized", false)))
+                assertFalse(pollUsablePolicy("REFRESHING", expectedReason, org.json.JSONObject(policy.toString()).put("phase", phase)))
+            assertFalse(pollUsablePolicy("REFRESHING", expectedReason, org.json.JSONObject(policy.toString()).put("candidateValidated", true)))
+            assertFalse(pollUsablePolicy("REFRESHING", expectedReason, org.json.JSONObject(policy.toString()).put("runtimeAuthorized", false)))
             val visible = if (vpnOn) null else before.generation
             assertFalse(f.controller.refreshAssignment(false, visible))
             advanceTime(31_000)
