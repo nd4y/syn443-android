@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import io.syn443.android.support.EffectiveConfig
+import io.syn443.identity.OverlayAssignments
 import android.net.InetAddresses
 import io.syn443.decision.AdaptiveRuntime
 import io.syn443.decision.Decision
@@ -99,6 +100,7 @@ object EngineConfig {
                 }) { "ssh_host_key_required" }
             }
             if (type == "netbird") {
+                OverlayAssignments.validateFieldNames(item.keys().asSequence().toSet())
                 require(++overlays <= 1) { "one NetBird identity per native process" }
                 require(item.optString("connection_mode", "direct") in setOf("direct", "vless"))
             }
@@ -370,11 +372,11 @@ object EngineConfig {
         }
         for(i in 0 until outbounds.length()) {
             val item=outbounds.getJSONObject(i)
-            if(item.getString("type")=="netbird") {
+            if (OverlayAssignments.isManagedNetBird(item.getString("type"), item.keys().asSequence().toSet())) {
                 val prepared=requireNotNull(material){"overlay_material_unavailable"}
                 require(io.syn443.policy.Policy.hash(raw)==prepared.configHash)
                 prepared.validateOutbound(item)
-            }else require(!item.has("managed") && !item.has("managed_namespace"))
+            }
         }
     }
     fun render(raw: String?, stateRoot: java.io.File): String = renderInternal(raw,stateRoot,null,null,null)

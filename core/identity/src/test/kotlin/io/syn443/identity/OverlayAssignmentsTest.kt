@@ -9,8 +9,11 @@ class OverlayAssignmentsTest {
     private val key=Identity.hash("key".toByteArray());private val owner=Identity.hash("owner".toByteArray());private val reference=Identity.hash("reference".toByteArray())
     private val metadata=buildJsonObject {put("overlayId","home");put("resourceId","resource");put("networkId","tenant");put("identityEpoch",1);put("setupReference",reference);put("setupVersion",1)}
     private fun outbound()=buildJsonObject {put("type","netbird");put("tag","home");put("management_url","https://overlay.example.invalid");put("managed",metadata)}
-    private fun policy(outbounds:List<JsonObject> = listOf(outbound())):Verified {
-        val engine=Canonical.encode(buildJsonObject {put("outbounds",JsonArray(outbounds))})
+    private fun policy(outbounds:List<JsonObject> = listOf(outbound()), duplicateField: Boolean = false):Verified {
+        val engine=Canonical.encode(buildJsonObject {
+            put("outbounds",JsonArray(outbounds))
+            if (duplicateField) put("Outbounds", JsonArray(outbounds))
+        })
         val p=Payload(2,1,0,0,"device-12345","syn443-device",1_800_000_000_000L,1_800_000_000_000L,1_800_000_030_000L,1_800_000_060_000L,listOf("engine-config.v1","tun.lease.v1","policy.keybound.v2","overlay.credentials.v1"),"m1-local-v1",Identity.encode(engine.toByteArray()),Policy.hash(engine),Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),keyThumbprint=key)
         return Verified("already-authorized-fixture",p,engine)
     }
@@ -24,6 +27,44 @@ class OverlayAssignmentsTest {
         val transport=JsonObject(outbound()+("connection_mode" to JsonPrimitive("vless"))+("detour" to JsonPrimitive("emergency")))
         assertEquals(b,resolve(policy(listOf(transport))))
     }
+    @Test fun oneAssignedNetworkOnlyEvenWhenTheSecondHasAnotherProviderOrNetwork() {
+        val original = checkNotNull(resolve())
+        val other = JsonObject(outbound() + ("tag" to JsonPrimitive("second")))
+        val otherNetwork = JsonObject(other + ("managed" to JsonObject(metadata + ("networkId" to JsonPrimitive("other")))))
+        val otherOverlay = JsonObject(other + ("managed" to JsonObject(metadata + ("overlayId" to JsonPrimitive("another")))))
+        val alternate = checkNotNull(resolve(policy(listOf(otherNetwork))))
+        assertNotEquals(ManagedOverlay.namespace(original.address), ManagedOverlay.namespace(alternate.address))
+        for (second in listOf(outbound(), other, otherNetwork, otherOverlay)) {
+            assertThrows(IllegalArgumentException::class.java) { resolve(policy(listOf(outbound(), second))) }
+            assertThrows(IllegalArgumentException::class.java) { resolve(policy(listOf(second, outbound()))) }
+        }
+        val ordinary = List(63) { i -> buildJsonObject { put("type", "direct"); put("tag", "route-$i") } }
+        assertEquals(original, resolve(policy(ordinary + outbound())))
+        assertThrows(IllegalArgumentException::class.java) { resolve(policy(ordinary + outbound() + otherNetwork)) }
+    }
+
+    @Test fun reservedProviderNamesAndAliasedLocalFieldsCannotBypassAssignmentChecks() {
+        for (alias in listOf("", " ", "NETBIRD", "netbird ", "overlay.netbird", "tailscale", "zerotier",
+            "overlay.tailscale", "overlay.zerotier", "overlay.unknown")) {
+            val proposed = JsonObject(outbound() + ("type" to JsonPrimitive(alias)))
+            for (other in listOf(proposed, JsonObject(proposed - "managed"))) {
+                assertThrows(IllegalArgumentException::class.java) { resolve(policy(listOf(other))) }
+                assertThrows(IllegalArgumentException::class.java) { resolve(policy(listOf(outbound(), other))) }
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) { resolve(policy(duplicateField = true)) }
+        for (name in listOf("Type", "MANAGED", "Management_URL", "Setup_Key", "State_Directory", "MANAGED_NAMESPACE",
+            "Credential_Pending", "RECOVER_EXISTING", "providerType", "identityRef", "engineRef", "providerConfig")) {
+            val substituted = JsonObject(outbound() + (name to JsonPrimitive("unknown")))
+            val failure = assertThrows(IllegalArgumentException::class.java) { resolve(policy(listOf(substituted))) }
+            assertEquals("overlay_assignment_invalid", failure.message)
+        }
+        assertThrows(IllegalArgumentException::class.java) { OverlayAssignments.isManagedNetBird("netbird", emptySet()) }
+        val operator = setOf("type", "management_url", "setup_key")
+        OverlayAssignments.validateFieldNames(operator)
+        assertThrows(IllegalArgumentException::class.java) { OverlayAssignments.isManagedNetBird("netbird", operator) }
+    }
+
     @Test fun unmanagedInlineSecretPathUnknownFieldsAndDuplicateIdentityAreRejected() {
         val bad=listOf(
             JsonObject(outbound()-"managed"),

@@ -752,8 +752,18 @@
     {
       "id": "PROTO-04",
       "text": "Первая версия поддерживает один активный NetBird account/network на устройстве. Общая модель должна различать providerType, resourceId, networkId и локальную идентичность overlay, не делая NetBird единственным допустимым архитектурным типом. Одновременные overlay-сети, несколько NetBird сетей, Tailscale/ZeroTier и межсетевое объединение не входят в реализацию 1.0.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/managed-overlay.md#provider-binding-in-version-1",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/ManagedOverlay.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayAssignments.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/EngineConfig.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/OverlayAssignmentsTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt"
+      ],
+      "implementationScope": "The v1 binding separates provider, resource, network and identity. The signed assignment reader and engine preflight reject a second overlay, even with a different network or tag.",
+      "remainingScope": "Managed physical acceptance and identity continuity across incompatible configuration updates are still required."
     },
     {
       "id": "NB-01",
@@ -844,8 +854,15 @@
     {
       "id": "OVL-01",
       "text": "NetBird реализуется первым провайдером общей модели OverlayConnection: overlayId, providerType, resourceId, networkId, identityRef, engineRef, providerConfig, route/DNS policy, transportPolicy и capability requirements. Параметры NetBird хранятся в типизированном providerConfig, а не в обязательных полях всех будущих провайдеров.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/managed-overlay.md#provider-binding-in-version-1",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/ManagedOverlay.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt"
+      ],
+      "implementationScope": "A typed connection projects provider, resource, network, identity reference, engine and provider configuration from the existing address before selecting an SDK namespace.",
+      "remainingScope": "Transport, routes, DNS and full provider capability requirements still use separate policy structures."
     },
     {
       "id": "OVL-02",
@@ -856,14 +873,31 @@
     {
       "id": "OVL-03",
       "text": "Типы overlay.tailscale, overlay.zerotier и дальнейшие провайдеры предусмотрены как точки расширения. Их backend-коннекторы, auth flow, локальные движки/SDK, экраны специфичных настроек, телеметрия протокола, работающие профили и end-to-end испытания не реализуются в 1.0. Нет требования включить их бинарники в первоначальный APK.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/managed-overlay.md#provider-binding-in-version-1",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt"
+      ],
+      "implementationScope": "Tailscale and ZeroTier are planned identifiers with no v1 engine binding. Their existing status queries return not_implemented without sampling NetBird.",
+      "remainingScope": "Pending exact Android and paired server acceptance. Neither provider requires a runtime integration in v1."
     },
     {
       "id": "OVL-04",
       "text": "Нет предположения, что API интеграция означает наличие туннеля: для будущего провайдера отдельно потребуются server adapter и совместимый embedded Android engine/adapter. Нужны capability negotiation, проверка лицензии, ресурсов, сетевого стека и взаимодействия с единым VpnService до включения реализации.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/managed-overlay.md#provider-binding-in-version-1",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayAssignments.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/OverlayAssignmentsTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt"
+      ],
+      "implementationScope": "The engine must match the active provider. A planned provider cannot reuse a NetBird engine, identity or connected status. The existing credential capability is mandatory for a managed binding.",
+      "remainingScope": "Full supply, license, resource and network-stack acceptance for the embedded adapter remains separate. No additional provider is enabled."
     },
     {
       "id": "OVL-05",
@@ -876,6 +910,8 @@
       "text": "Идентичности, токены, state directory и секреты разделяются по overlayId/provider/resource. Публикация политики не конвертирует идентичность одной сети в другую. Реализация 1.0 не объединяет автоматически peers, DNS-зоны или маршруты нескольких overlay-провайдеров.",
       "status": "partial",
       "evidence": [
+        "docs/managed-overlay.md#provider-binding-in-version-1",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "docs/managed-overlay.md",
         "contracts/v1/overlay-namespace-vectors.json",
         "core/identity/src/main/kotlin/io/syn443/identity/ManagedOverlay.kt",
@@ -895,7 +931,7 @@
         "app/src/main/kotlin/io/syn443/android/vpn/EngineHostService.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt"
       ],
-      "implementationScope": "Namespace, addressed protected grants, SDK ownership/retirement and controller-private proof/RAM materialization code; current exact integration acceptance pending.",
+      "implementationScope": "Typed provider binding with unchanged v1 namespace vectors, addressed protected grants, SDK ownership/retirement and controller-private proof/RAM materialization code; current exact integration acceptance pending.",
       "remainingScope": "Full issuer/configuration authority, existing-device capability upgrade, actual managed Cloud enrollment/keyless host rotation and final physical acceptance."
     },
     {
@@ -3719,6 +3755,8 @@
       "specRow": " Запросы на planned panel/overlay типы и неподдержанную цепочку | Структурированный not_implemented/unsupported, нет upstream запроса, бинарника или ложного Connected; реальная интеграция x-ui/3x-ui/Tailscale/ZeroTier не требуется |",
       "status": "partial",
       "evidence": [
+        "docs/managed-overlay.md#provider-binding-in-version-1",
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
         "docs/adb-control.md"

@@ -14,12 +14,55 @@ class ManagedOverlayTest {
             val row=item.jsonObject;val value=row.getValue("address").jsonObject
             fun text(key:String)=value.getValue(key).jsonPrimitive.content
             val address=OverlayAddress(text("serviceId"),text("ownerTag"),text("deviceId"),text("overlayId"),text("provider"),text("resourceId"),text("networkId"),value.getValue("identityEpoch").jsonPrimitive.long,text("managementURL"))
-            assertEquals(row.getValue("expected").jsonPrimitive.content,ManagedOverlay.namespace(address))
+            val connection = ManagedOverlay.connection(address)
+            val expected = row.getValue("expected").jsonPrimitive.content
+            assertEquals(expected, ManagedOverlay.namespace(address))
+            assertEquals(expected, ManagedOverlay.namespace(connection))
+            assertEquals("netbird", connection.providerType.operatorName)
+            assertEquals("overlay.netbird", connection.providerType.id)
+            assertEquals("engine-netbird", connection.engineRef)
+            assertEquals(address.overlayId, connection.overlayId)
+            assertEquals(address.resourceId, connection.resourceId)
+            assertEquals(address.networkId, connection.networkId)
+            assertEquals(OverlayIdentityRef(address.serviceId, address.ownerTag, address.deviceId, address.identityEpoch),
+                connection.identityRef)
+            assertEquals(address.managementURL, connection.requireNetBirdV1().managementURL)
+            assertEquals("OverlayConnection([redacted])", connection.toString())
+            assertEquals("OverlayIdentityRef([redacted])", connection.identityRef.toString())
+            assertEquals("NetBirdConfig([redacted])", connection.providerConfig.toString())
         }
     }
     private fun address()=OverlayAddress("service-a",Identity.hash("owner-a".toByteArray()),"device-a",
         "personal-overlay","netbird","cloud-resource","provider-network",1,"https://api.example.invalid")
     private fun denied(block:()->Unit) {assertThrows(IllegalArgumentException::class.java,block)}
+    @Test fun futureProvidersAndForeignEnginesCannotAdoptAnExistingIdentity() {
+        val wire = address()
+        val original = ManagedOverlay.connection(wire)
+        val expected = ManagedOverlay.namespace(wire)
+        for ((type, name) in listOf(OverlayProviderType.TAILSCALE to "tailscale", OverlayProviderType.ZEROTIER to "zerotier")) {
+            assertEquals("overlay.$name", type.id)
+            assertEquals(type, OverlayProviderType.fromOperatorName(name))
+            assertFalse(type.implemented)
+            assertNull(type.engineRef)
+            val substituted = original.copy(providerType = type)
+            for (candidate in listOf(substituted, substituted.copy(engineRef = null, providerConfig = null))) {
+                val failure = assertThrows(IllegalArgumentException::class.java) { ManagedOverlay.namespace(candidate) }
+                assertEquals("not_implemented", failure.message)
+            }
+            denied { ManagedOverlay.namespace(wire.copy(provider = name)) }
+        }
+        for (alias in listOf("", "netbird ", "NetBird", "overlay.netbird", "overlay.tailscale", "overlay.zerotier", "unknown")) {
+            assertNull(OverlayProviderType.fromOperatorName(alias))
+            denied { ManagedOverlay.namespace(wire.copy(provider = alias)) }
+        }
+        assertNull(OverlayProviderType.fromOperatorName(null))
+        for (engine in listOf(null, "", "netbird", "ENGINE-NETBIRD", "engine-other")) {
+            denied { ManagedOverlay.namespace(original.copy(engineRef = engine)) }
+        }
+        denied { ManagedOverlay.namespace(original.copy(providerConfig = null)) }
+        assertEquals(expected, ManagedOverlay.namespace(original.copy()))
+    }
+
     @Test fun namespaceSeparatesEveryAuthorityAndNeverAliasesOperatorOrPhysicalNetworkState() {
         val a=address();val namespace=ManagedOverlay.namespace(a)
         assertTrue(namespace.matches(Regex("managed-netbird/[A-Za-z0-9_-]{43}")))
@@ -48,6 +91,11 @@ class ManagedOverlayTest {
         for(raw in listOf("http://api.example.invalid","https://api.example.invalid/path","https://api.example.invalid/?q=1",
             "https://api.example.invalid/#fragment","https://api.example.invalid:0","https://api.example.invalid:","https://[fe80::1%25wlan0]/","https://api.example.invalid//",
             "https://api.example.invalid/%2F","https://api.example.invalid/../","https://api.example.invalid\n"))denied {ManagedOverlay.managementOrigin(raw)}
+        val malformed = assertThrows(IllegalArgumentException::class.java) {
+            ManagedOverlay.managementOrigin("https://bad%host.example.invalid")
+        }
+        assertEquals("invalid_overlay_origin", malformed.message)
+        assertNull(malformed.cause)
         assertEquals("https://api.example.invalid:8443",ManagedOverlay.managementOrigin("https://api.example.invalid:8443/"))
         assertEquals("https://[::1]",ManagedOverlay.managementOrigin("https://[::1]:443/"))
         assertEquals("https://[::1]:8443",ManagedOverlay.managementOrigin("https://[::1]:8443"))

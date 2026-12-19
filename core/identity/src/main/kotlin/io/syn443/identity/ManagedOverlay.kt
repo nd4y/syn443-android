@@ -25,7 +25,9 @@ object ManagedOverlay {
         require(bytes.size==32 && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)==value)
     }
     fun managementOrigin(raw:String):String {
-        val uri=Identity.https(raw)
+        val uri = try { Identity.https(raw) } catch (_: java.net.URISyntaxException) {
+            throw IllegalArgumentException("invalid_overlay_origin")
+        }
         require(uri.path.isEmpty() || uri.path=="/")
         require(!uri.rawAuthority.endsWith(":"))
         var host=uri.host.lowercase(Locale.ROOT)
@@ -34,21 +36,41 @@ object ManagedOverlay {
         val port=if(uri.port==-1 || uri.port==443)"" else ":${uri.port}"
         return "https://$host$port"
     }
-    fun namespace(address:OverlayAddress):String {
-        require(listOf(address.serviceId,address.overlayId,address.resourceId,address.networkId).all {identifier.matches(it)})
-        require(address.deviceId.matches(Regex("[A-Za-z0-9_-]{8,64}")))
-        digest(address.ownerTag)
-        require(address.provider=="netbird") // Future providers are contracts only.
-        require(address.identityEpoch in 1..9_007_199_254_740_991L)
-        val body=buildJsonObject {
-            put("audience",JsonPrimitive("syn443-overlay-identity-v1"))
-            put("serviceId",JsonPrimitive(address.serviceId));put("ownerTag",JsonPrimitive(address.ownerTag))
-            put("deviceId",JsonPrimitive(address.deviceId));put("overlayId",JsonPrimitive(address.overlayId))
-            put("provider",JsonPrimitive(address.provider));put("resourceId",JsonPrimitive(address.resourceId))
-            put("networkId",JsonPrimitive(address.networkId));put("identityEpoch",JsonPrimitive(address.identityEpoch))
-            put("managementOrigin",JsonPrimitive(managementOrigin(address.managementURL)))
+    internal fun connection(address: OverlayAddress): OverlayConnection {
+        val provider = requireNotNull(OverlayProviderType.fromOperatorName(address.provider)) { "invalid_overlay_provider" }
+        require(provider.implemented) { "not_implemented" }
+        return OverlayConnection(
+            address.overlayId, provider, address.resourceId, address.networkId,
+            OverlayIdentityRef(address.serviceId, address.ownerTag, address.deviceId, address.identityEpoch),
+            provider.engineRef, OverlayProviderConfig.NetBird(address.managementURL),
+        )
+    }
+
+    fun namespace(address: OverlayAddress): String = namespace(connection(address))
+
+    internal fun namespace(connection: OverlayConnection): String {
+        val config = connection.requireNetBirdV1()
+        val identity = connection.identityRef
+        require(listOf(identity.serviceId, connection.overlayId, connection.resourceId, connection.networkId)
+            .all { identifier.matches(it) })
+        require(identity.deviceId.matches(Regex("[A-Za-z0-9_-]{8,64}")))
+        digest(identity.ownerTag)
+        require(identity.epoch in 1..9_007_199_254_740_991L)
+        // Keep the v1 preimage exactly stable. Provider and engine names are
+        // different concepts. Only the v1 wire provider enters the digest.
+        val body = buildJsonObject {
+            put("audience", JsonPrimitive("syn443-overlay-identity-v1"))
+            put("serviceId", JsonPrimitive(identity.serviceId))
+            put("ownerTag", JsonPrimitive(identity.ownerTag))
+            put("deviceId", JsonPrimitive(identity.deviceId))
+            put("overlayId", JsonPrimitive(connection.overlayId))
+            put("provider", JsonPrimitive(connection.providerType.operatorName))
+            put("resourceId", JsonPrimitive(connection.resourceId))
+            put("networkId", JsonPrimitive(connection.networkId))
+            put("identityEpoch", JsonPrimitive(identity.epoch))
+            put("managementOrigin", JsonPrimitive(managementOrigin(config.managementURL)))
         }
         // The separate top-level root can never alias legacy operator netbird/.
-        return "managed-netbird/"+Identity.hash(Canonical.encode(body).toByteArray(Charsets.UTF_8))
+        return "managed-netbird/" + Identity.hash(Canonical.encode(body).toByteArray(Charsets.UTF_8))
     }
 }

@@ -569,6 +569,15 @@ if mode=="identity":
     assert {("io.syn443.identity.OverlayEnrollmentTest",name) for name in {"grantReplacementKeepsIdentityButRequiresErasureAndANewAddressedReference","confirmedIdentityCannotDiscardItsGrantToSilentlyRegisterAgain"}} <= {(c.get("classname"),c.get("name")) for c in cases}, "Required grant replacement cases missing"
     overlay_required={('io.syn443.identity.OverlayEnrollmentTest', 'pendingAuthorityCannotSwitchAccountKeyDeviceEpochReferenceOrGeneration'), ('io.syn443.identity.OverlayAssignmentsTest', 'unmanagedInlineSecretPathUnknownFieldsAndDuplicateIdentityAreRejected'), ('io.syn443.identity.OverlayAssignmentsTest', 'assignedIdentityDerivesOnlyFromLocalScopeAndSignedMetadata'), ('io.syn443.identity.OverlayEnrollmentTest', 'cancellationWithdrawsEveryPhaseAndCannotBeReactivated'), ('io.syn443.identity.OverlayEnrollmentTest', 'durableFlowRetainsOperationAndErasesBeforeAcknowledgment'), ('io.syn443.identity.OverlayEnrollmentTest', 'boundedOperationsAndCorruptJournalAreRejected'), ('io.syn443.identity.AuthProtocolTest', 'overlayCannotAcceptUnsignedSecretCrossScopeOrFalseConsumption'), ('io.syn443.identity.AuthProtocolTest', 'addressedOverlayDeliveryBindsProofBodySessionAndIndependentEnvelope')}
     assert overlay_required <= {(c.get("classname"),c.get("name")) for c in cases}, "Required addressed overlay state/protocol cases missing"
+    overlay_binding_cases = {
+        ("io.syn443.identity.ManagedOverlayTest", "sharedServerAndClientNamespaceVectorsAgree"),
+        ("io.syn443.identity.ManagedOverlayTest", "futureProvidersAndForeignEnginesCannotAdoptAnExistingIdentity"),
+        ("io.syn443.identity.ManagedOverlayTest", "namespaceSeparatesEveryAuthorityAndNeverAliasesOperatorOrPhysicalNetworkState"),
+        ("io.syn443.identity.ManagedOverlayTest", "malformedNamespacesFutureProvidersAndAmbiguousManagementOriginsFailClosed"),
+        ("io.syn443.identity.OverlayAssignmentsTest", "oneAssignedNetworkOnlyEvenWhenTheSecondHasAnotherProviderOrNetwork"),
+        ("io.syn443.identity.OverlayAssignmentsTest", "reservedProviderNamesAndAliasedLocalFieldsCannotBypassAssignmentChecks"),
+    }
+    assert overlay_binding_cases <= set(identities), "Missing typed overlay binding outcomes"
     assert {"manualClaimConfirmationAndCompletionConvergeOnNormalBoundSession",
         "sameProtectedPendingCanResumeAndThenUseExistingLoginPolicyLifecycle",
         "stateSubstitutionClockRollbackAndNumericCoercionFailClosed",

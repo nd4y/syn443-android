@@ -7,6 +7,29 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_overlay_binding_types_and_each_identity_outcome_are_required(self):
+        root = Path(__file__).resolve().parent.parent
+        gradle = (root / "core/identity/build.gradle.kts").read_text(encoding="utf-8")
+        for name in ("OverlayProviderType", "OverlayProviderType.Companion", "OverlayIdentityRef",
+                     "OverlayProviderConfig.NetBird", "OverlayConnection"):
+            qualified = "io.syn443.identity." + name
+            self.assertIn(qualified, IDENTITY_CLASSES)
+            self.assertIn('"' + qualified + '"', gradle)
+        tree = ast.parse((root / "tools/check_test_evidence.py").read_text(encoding="utf-8"))
+        definition, = [node for node in ast.walk(tree) if isinstance(node, ast.Assign) and
+            any(isinstance(t, ast.Name) and t.id == "overlay_binding_cases" for t in node.targets)]
+        guard, = [node for node in ast.walk(tree) if isinstance(node, ast.Assert) and
+            any(isinstance(t, ast.Name) and t.id == "overlay_binding_cases" for t in ast.walk(node))]
+        required = ast.literal_eval(definition.value)
+        self.assertEqual(6, len(required))
+        gate = compile(ast.Module(body=[definition, guard], type_ignores=[]), "<typed-overlay-checks>", "exec")
+        exec(gate, {"identities": required})
+        for case in required:
+            path = root / "core/identity/src/test/kotlin" / (case[0].replace(".", "/") + ".kt")
+            self.assertRegex(path.read_text(encoding="utf-8"), r"@Test\s+fun\s+" + re.escape(case[1]) + r"\b")
+            with self.assertRaises(AssertionError):
+                exec(gate, {"identities": required - {case} | {("foreign.Test", case[1])}})
+
     def assert_named_outcome_gate(self, name, groups, message):
         root = Path(__file__).resolve().parent.parent
         source = root / 'tools/check_test_evidence.py'

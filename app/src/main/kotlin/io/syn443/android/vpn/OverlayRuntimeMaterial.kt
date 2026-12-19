@@ -37,8 +37,7 @@ internal class OverlayRuntimeMaterial(val binding:OverlayCredentialBinding,val c
     }
     internal fun validateOutbound(outbound:JSONObject) {
         requireAuthorized()
-        require(outbound.getString("type")=="netbird" && !outbound.has("setup_key") &&
-            !outbound.has("state_directory") && !outbound.has("managed_namespace") && !outbound.has("credential_pending") && !outbound.has("recover_existing"))
+        require(OverlayAssignments.isManagedNetBird(outbound.getString("type"), outbound.keys().asSequence().toSet()))
         require(ManagedOverlay.managementOrigin(outbound.getString("management_url"))==ManagedOverlay.managementOrigin(binding.address.managementURL))
         val metadata=outbound.getJSONObject("managed")
         require(metadata.keys().asSequence().toSet()==setOf("overlayId","resourceId","networkId","identityEpoch","setupReference","setupVersion"))

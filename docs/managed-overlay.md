@@ -11,6 +11,36 @@ On a debug device, run `syn443ctl.py --serial SERIAL overlay-status --provider n
 
 The provider query returns `not_implemented` for Tailscale and ZeroTier before opening the runtime snapshot. Older APKs that lack the query return `unsupported_by_device` through the CLI. [ADB control reference](adb-control.md)
 
+## Provider binding in version 1
+
+Android builds an in-memory OverlayConnection from the authenticated
+OverlayAddress. The identity reference binds service, account, device and
+identity epoch. The connection keeps the overlay, provider, resource, network
+and embedded engine separate. The NetBird configuration owns the management
+origin. The new objects have redacted string representations and no disk or
+wire serializer. The v1 namespace continues to use the existing canonical
+address, including the exact wire name and normalized management origin.
+
+| Internal provider | Operator name | Embedded engine | v1 binding |
+| --- | --- | --- | --- |
+| overlay.netbird | netbird | engine-netbird | One network with an authorized assignment |
+| overlay.tailscale | tailscale | None | not_implemented |
+| overlay.zerotier | zerotier | None | not_implemented |
+
+A provider query is independent of activation. Planned providers never
+inspect a live NetBird snapshot. The engine accepts only its existing
+lowercase name. Assignments reject case aliases, local-only fields, internal
+model overrides and second overlays even if their network differs. Legacy
+operator imports retain the canonical inline setup field in their isolated
+scope. An assigned configuration cannot use it.
+
+The Android identity gate checks all seven unchanged shared namespace
+vectors, planned types, engine substitution, origin normalization, aliases
+and the one-network limit. Android instrumentation checks status isolation
+and runtime materialization. Route, DNS and transport policy remain separate.
+Real provider enrollment and physical identity continuity require separate
+acceptance.
+
 ## Identity and authority
 
 The namespace is the shared canonical SHA256 derivation from authenticated

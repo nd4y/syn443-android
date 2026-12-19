@@ -346,6 +346,18 @@ class OverlayVaultTest {
     @Test fun keylessMaterialCannotAdoptInlineKeysPathsOtherNamespacesOrCoercedMetadata()=fixture{f->
         val evidence=Identity.random();val root=File(context.noBackupFilesDir,f.area)
         val raw=managedConfig(f.binding)
+        val operator = org.json.JSONObject(raw)
+        val node = operator.getJSONArray("outbounds").getJSONObject(0)
+        node.remove("managed")
+        val setup = UUID.randomUUID().toString()
+        node.put("setup_key", setup)
+        val legacy = org.json.JSONObject(EngineConfig.render(operator.toString(), root))
+            .getJSONArray("outbounds").getJSONObject(0)
+        assertTrue(legacy.getString("setup_key") == setup)
+        assertFalse(legacy.has("managed_namespace"))
+        assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(operator.toString()) }
+        node.put("MANAGED_NAMESPACE", f.namespace)
+        assertThrows(IllegalArgumentException::class.java) { EngineConfig.render(operator.toString(), root) }
         OverlayRuntimeMaterial(f.binding,io.syn443.policy.Policy.hash(raw),4,evidence,null,{true},{TimeWindow(now,now)}).use{material->
             val outbound=org.json.JSONObject(EngineConfig.renderManaged(raw,root,material)).getJSONArray("outbounds").getJSONObject(0)
             assertFalse(outbound.has("setup_key"));assertEquals(f.namespace,outbound.getString("managed_namespace"))
@@ -353,6 +365,9 @@ class OverlayVaultTest {
         val changes:List<(org.json.JSONObject)->Unit> = listOf(
             {it.put("setup_key",UUID.randomUUID().toString())}, {it.put("state_directory",root.absolutePath)},
             {it.put("managed_namespace",f.namespace)}, {it.put("management_url","https://other.example.invalid")},
+            {it.put("Managed_Namespace",f.namespace)}, {it.put("Setup_Key",UUID.randomUUID().toString())},
+            {it.put("MANAGEMENT_URL","https://other.example.invalid")}, {it.put("ENGINEref","engine-netbird")},
+            {it.put("providerType","overlay.tailscale")}, {it.put("managed",it.getJSONObject("managed").put("identityRef","alias"))},
             {it.getJSONObject("managed").put("networkId","other")}, {it.getJSONObject("managed").put("setupReference",Identity.random())},
             {it.getJSONObject("managed").put("identityEpoch","1")}, {it.getJSONObject("managed").put("setupVersion",1.5)},
             {it.getJSONObject("managed").put("unknown",true)})
