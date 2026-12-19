@@ -118,6 +118,11 @@ class ControlProvider : ContentProvider() {
                 val state = bundleShell.command(method, requireNotNull(arg))
                 return Bundle().apply { putBoolean("ok", true); putString("json", org.json.JSONObject().put("state", state).toString()) }
             }
+            if (method == "bundle-collect-before") {
+                require(io.syn443.android.BuildConfig.DEBUG && caller == 2000 && (extras == null || extras.isEmpty))
+                val result = io.syn443.android.support.SupportBundleController.get(context).collectBefore(requireNotNull(arg))
+                return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+            }
             if (method in setOf("bundle-collect", "bundle-status", "bundle-cancel", "bundle-open", "bundle-read")) {
                 require(extras == null || extras.isEmpty)
                 val bundles = io.syn443.android.support.SupportBundleController.get(context)
@@ -866,6 +871,7 @@ class ControlProvider : ContentProvider() {
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
     override fun getType(uri: Uri): String? =
         if (!io.syn443.android.BuildConfig.DEBUG) null else when (uri.toString()) {
+            "content://io.syn443.control/support-bundle-window" -> "application/vnd.syn443.bundle-window-v1"
             "content://io.syn443.control/support-bundle-session" -> "application/vnd.syn443.bundle-session-v1"
             "content://io.syn443.control/network-mode" -> "application/vnd.syn443.network-mode-v1"
             "content://io.syn443.control/overlay-status" -> "application/vnd.syn443.overlay-status-v1"

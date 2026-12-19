@@ -68,7 +68,7 @@ public final class ForeignOperatorActivity extends Activity {
         for (String method : new String[]{"status", "logs", "auth-status", "routes-status", "routes-stability-status", "config-render"}) {
             requireDenied(READ, method, false);
         }
-        for (String method : new String[]{"status", "config-plan-file", "bundle-collect"}) {
+        for (String method : new String[]{"status", "config-plan-file", "bundle-collect", "bundle-collect-before"}) {
             requireDenied(CONTROL, method, true);
         }
     }

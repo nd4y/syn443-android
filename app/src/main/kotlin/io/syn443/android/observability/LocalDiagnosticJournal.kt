@@ -184,13 +184,13 @@ internal object LocalDiagnosticJournal {
 
     /** Called only by the explicit archive worker. Never enters owner(),
      * creates an alias/directory, prunes files or changes telemetry consent. */
-    fun passive(context: Context): DiagnosticArchive.Component? {
+    fun passive(context: Context, beforeElapsedMs: Long? = null): DiagnosticArchive.Component? {
         if (!LifecycleAccess.unlocked(context)) return missing()
         return try {
             val store = JournalCipherStore(File(context.noBackupFilesDir, DIRECTORY), { create ->
                 check(!create); key(false)
             }, { clock(context) }, publication)
-            projection(store.snapshot(), writer?.status())
+            projection(store.snapshot(beforeElapsedMs), writer?.status())
         } catch (_: Exception) {
             unavailable()
         }

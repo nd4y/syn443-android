@@ -30,7 +30,8 @@ METHODS = {
     "resources": "resources", "engine-exits": "engine-exits", "health-workers": "health-workers",
     "mode-get": "operator-mode-get", "mode-set": "operator-mode-set",
     "config-plan": "config-plan-file", "config-apply": "config-apply-file",
-    "support-bundle-collect": "bundle-collect", "support-bundle-status": "bundle-status",
+    "support-bundle-collect": "bundle-collect", "support-bundle-collect-before": "bundle-collect-before",
+    "support-bundle-status": "bundle-status",
     "support-bundle-cancel": "bundle-cancel", "support-bundle-open": "bundle-open",
     "support-bundle-read": "bundle-read",
     "support-bundle-shell-state": "bundle-shell-state", "support-bundle-shell-release": "bundle-shell-release",
@@ -339,16 +340,18 @@ class Device:
             bundle_id = operation in {"support-bundle-status", "support-bundle-cancel", "support-bundle-open",
                                       "support-bundle-shell-state", "support-bundle-shell-release"} and re.fullmatch(r"[0-9a-f]{32}", argument)
             bundle_read = operation == "support-bundle-read" and re.fullmatch(r"[0-9a-f]{32}:(?:0|[1-9][0-9]{0,5})", argument) and int(argument.split(":")[1]) <= SUPPORT_MAX
+            events_before = operation == "support-bundle-collect-before" and valid_events_before(argument)
             view = canonical_view(argument) if operation == "netbird-view" else None
             cancel = operation == "netbird-cancel" and support_hex(argument, 32)
             provider = operation == "overlay-status" and argument in OVERLAY_PROVIDERS
             mode_change = operation == "mode-set" and valid_mode_argument(argument)
-            if not mode_change and not provider and not cancel and not route and not ticket and not bundle_id and not bundle_read and view is None:
+            if (not mode_change and not provider and not cancel and not route and not ticket and not bundle_id
+                    and not bundle_read and not events_before and view is None):
                 raise ControlError("invalid_arguments", 2)
             # adb shell joins arguments into an Android shell command. Our closed
             # ASCII view has no apostrophe; single quoting preserves JSON quotes.
             command.extend(["--arg", "'" + view + "'" if view is not None else argument])
-        elif operation in {"netbird-view", "netbird-cancel", "overlay-status", "mode-set"}:
+        elif operation in {"netbird-view", "netbird-cancel", "overlay-status", "mode-set", "support-bundle-collect-before"}:
             raise ControlError("invalid_arguments", 2)
         try:
             result = self._content_call(command)
@@ -652,8 +655,15 @@ class SupportDeadline:
         return result
 
 
-def support_collect(sequence):
-    value = sequence.call("support-bundle-collect", deadline=sequence.started + 32.0)
+def valid_events_before(value):
+    return (type(value) is str and re.fullmatch(r"[1-9][0-9]{0,15}", value) is not None
+            and int(value) <= 9_007_199_254_740_991)
+
+
+def support_collect(sequence, events_before_elapsed_ms=None):
+    # The bounded method is a distinct RPC. Never retry it as an unbounded collection.
+    operation = "support-bundle-collect" if events_before_elapsed_ms is None else "support-bundle-collect-before"
+    value = sequence.call(operation, events_before_elapsed_ms, deadline=sequence.started + 32.0)
     if not isinstance(value, dict) or set(value) != {"state", "id"} or not isinstance(value.get("state"), str) or value["state"] not in {"collecting", "ready", "busy"} or not support_hex(value.get("id"), 32):
         support_invalid()
     return dict(value)
@@ -839,10 +849,14 @@ def support_export_denied(state, *, allow_busy):
     support_invalid()
 
 
-def support_operation(device, operation, output=None, bundle_id=None, clock=None, sleeper=None):
+def support_operation(device, operation, output=None, bundle_id=None, clock=None, sleeper=None, *,
+                      events_before_elapsed_ms=None):
+    if events_before_elapsed_ms is not None and (operation not in {"support-bundle", "support-bundle-collect"}
+                                                  or not valid_events_before(events_before_elapsed_ms)):
+        raise ControlError("invalid_arguments", 2)
     sequence = SupportDeadline(device, clock, sleeper)
     if operation == "support-bundle-collect":
-        return support_collect(sequence)
+        return support_collect(sequence, events_before_elapsed_ms)
     if operation == "support-bundle-cancel":
         value = sequence.call("support-bundle-cancel", bundle_id)
         if not isinstance(value, dict) or set(value) != {"state", "id"} or value.get("state") != "cancelled" or value.get("id") != bundle_id:
@@ -853,7 +867,7 @@ def support_operation(device, operation, output=None, bundle_id=None, clock=None
         return {key: value[key] for key in ("state", "id", "bytes", "sha256") if key in value} | ({"complete": value["manifest"]["complete"]} if "manifest" in value else {})
     if operation == "support-bundle-export":
         return support_export(sequence, bundle_id, output)
-    collected = support_collect(sequence)
+    collected = support_collect(sequence, events_before_elapsed_ms)
     if collected["state"] == "busy":
         raise ControlError("support_bundle_busy", 4)
     ready = support_wait(sequence, collected["id"])
@@ -915,6 +929,8 @@ def main(argv=None):
     parser.add_argument("--expected-candidate")
     parser.add_argument("--output")
     parser.add_argument("--bundle-id")
+    parser.add_argument("--events-before-elapsed-ms", metavar="MS", action="append",
+                        help="include events before this device elapsed time (debug support bundles, 1..9007199254740991 ms)")
     parser.add_argument("--job-id")
     parser.add_argument("--follow-seconds", type=int, choices=range(0, 301), default=0, metavar="0..300")
     try:
@@ -927,6 +943,12 @@ def main(argv=None):
             (args.bundle_id is not None) != (args.operation in {"support-bundle-status", "support-bundle-cancel", "support-bundle-export"})
         ) or (args.bundle_id is not None and not support_hex(args.bundle_id, 32)):
             raise ControlError("invalid_arguments", 2)
+        events_before = args.events_before_elapsed_ms
+        if events_before is not None:
+            if (args.operation not in {"support-bundle", "support-bundle-collect"} or len(events_before) != 1
+                    or not valid_events_before(events_before[0])):
+                raise ControlError("invalid_arguments", 2)
+            events_before = events_before[0]
         if (args.provider is not None) != (args.operation == "overlay-status"):
             raise ControlError("invalid_arguments", 2)
         if (args.job_id is not None) != (args.operation == "netbird-cancel") or (args.job_id is not None and not support_hex(args.job_id, 32)):
@@ -979,9 +1001,13 @@ def main(argv=None):
                 raise ControlError("unsupported_by_device", 4)
             data = local_config_render(device.call("config-render"))
         elif args.operation in SUPPORT_OPERATIONS:
+            if events_before is not None and not device.supports_type(
+                    "support-bundle-window", b"application/vnd.syn443.bundle-window-v1"):
+                raise ControlError("unsupported_operation", 4)
             connection = device.bundle_connection() if args.operation in {"support-bundle", "support-bundle-export"} else nullcontext()
             with connection:
-                data = support_operation(device, args.operation, args.output, args.bundle_id)
+                data = support_operation(device, args.operation, args.output, args.bundle_id,
+                                         events_before_elapsed_ms=events_before)
         elif args.operation == "capabilities":
             state = device.call("status")
             operations = [

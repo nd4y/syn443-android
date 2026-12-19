@@ -31,7 +31,7 @@ class SupportBundleController private constructor(
     private val directory: () -> File,
     private val executor: ExecutorService,
     private val clock: () -> Long,
-    private val capture: () -> List<DiagnosticArchive.Component>,
+    private val capture: (Long?) -> List<DiagnosticArchive.Component>,
     private val random: SecureRandom,
     private val io: (IoStage) -> Unit,
     private val test: Boolean,
@@ -54,11 +54,19 @@ class SupportBundleController private constructor(
     private var lastClock = -1L
 
     /** Collection is an explicit effect. A timeout/cancel never replaces its worker. */
-    fun collect(): JSONObject {
+    fun collect(): JSONObject = admit(null)
+
+    internal fun collectBefore(raw: String): JSONObject {
+        require(BuildConfig.DEBUG && raw.length in 1..16 && raw.first() != '0' && raw.all { it in '0'..'9' })
+        return admit(raw.toLong())
+    }
+
+    private fun admit(beforeElapsedMs: Long?): JSONObject {
         val job: Job
         synchronized(lock) {
             check(!closed)
-            observeClock()
+            val now = observeClock()
+            require(beforeElapsedMs == null || beforeElapsedMs in 1L..now)
             if (running) return state("busy", checkNotNull(current).id)
             revokeCurrent("expired")
             job = Job(freshId(current?.id))
@@ -66,7 +74,7 @@ class SupportBundleController private constructor(
             running = true
         }
         try {
-            executor.execute { collect(job) }
+            executor.execute { collect(job, beforeElapsedMs) }
         } catch (_: Exception) {
             synchronized(lock) {
                 if (current === job) job.state = "failed"
@@ -164,7 +172,7 @@ class SupportBundleController private constructor(
         }
     }
 
-    private fun collect(job: Job) {
+    private fun collect(job: Job, beforeElapsedMs: Long?) {
         var archive: ByteArray? = null
         var secret: ByteArray? = null
         var stored: Stored? = null
@@ -176,7 +184,7 @@ class SupportBundleController private constructor(
             cleanup(dir, identity)
             if (!admitted(job)) return
             // Only this worker invokes the compiled passive source provider.
-            val result = DiagnosticArchive.create(capture())
+            val result = DiagnosticArchive.create(capture(beforeElapsedMs))
             val bytes = result.bytes
             archive = bytes
             require(bytes.size in 1..MAX_ARCHIVE)
@@ -415,12 +423,12 @@ class SupportBundleController private constructor(
             val app = context.applicationContext
             check(android.app.Application.getProcessName() == app.packageName + ":controller")
             SupportBundleController({ File(app.noBackupFilesDir, "support-bundles") }, worker(),
-                SystemClock::elapsedRealtime, { SupportBundleSources.capture(app) }, SecureRandom(), {}, false)
+                SystemClock::elapsedRealtime, { until -> SupportBundleSources.capture(app, until) }, SecureRandom(), {}, false)
                 .also { instance = it }
         }
 
         internal fun isolatedForTest(context: Context, namespace: String, clock: () -> Long,
-            capture: () -> List<DiagnosticArchive.Component>, executor: ExecutorService = worker(),
+            capture: (Long?) -> List<DiagnosticArchive.Component>, executor: ExecutorService = worker(),
             random: SecureRandom = SecureRandom(), io: (IoStage) -> Unit = {}): SupportBundleController {
             check(BuildConfig.DEBUG && namespace.matches(Regex("test-[a-f0-9]{32}")))
             return SupportBundleController({ File(context.noBackupFilesDir, "support-bundles-$namespace") },

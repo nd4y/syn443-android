@@ -223,6 +223,116 @@ class JournalCipherStoreTest {
         assertEquals(8, fresh.getInt("boot"))
     }
 
+    private fun sequences(snapshot: JournalCipherStore.Snapshot): List<Long> =
+        checkNotNull(snapshot.bytes).decodeToString().lineSequence().filter { it.isNotBlank() }
+            .map { org.json.JSONObject(it).getLong("sequence") }.toList()
+
+    @Test fun historicalSliceUsesLatestClockFenceWithinEightReads() = fixture { f ->
+        for (index in 0..10) {
+            f.now.set(EventClock(7, 1_000L + index, 100L + index))
+            f.store().append(listOf(f.event(index.toLong() + 1)))
+        }
+        val before = f.disk()
+        val opened = AtomicInteger()
+        val reader = f.store { if (it == JournalCipherStore.Stage.BEFORE_READ) opened.incrementAndGet() }
+        val historical = reader.snapshot(beforeElapsedMs = 108L)
+        assertEquals((3L..9L).toList(), sequences(historical))
+        assertTrue(historical.partial)
+        assertEquals(8, opened.getAndSet(0))
+        val current = reader.snapshot(beforeElapsedMs = 110L)
+        assertEquals((4L..11L).toList(), sequences(current))
+        assertTrue(current.partial)
+        assertEquals(8, opened.get())
+        assertArrayEquals(f.store().snapshot().bytes, current.bytes)
+        assertEquals(before, f.disk())
+    }
+
+    @Test fun historicalSliceIncludesOnlyCommittedFrames() = fixture { f ->
+        val first = f.event()
+        f.now.set(EventClock(7, 1_500L, 150L))
+        f.store().append(listOf(first))
+        val delayed = f.event(2)
+        f.now.set(EventClock(7, 2_000L, 200L))
+        f.store().append(listOf(delayed, f.event(3)))
+        assertNull(f.store().snapshot(149L).bytes)
+        val boundary = f.store().snapshot(150L)
+        assertEquals(listOf(1L), sequences(boundary))
+        assertEquals(DiagnosticArchive.State.TRUNCATED, LocalDiagnosticJournal.projection(boundary, null)?.state)
+        val complete = f.store().snapshot(200L)
+        assertEquals(listOf(1L, 2L, 3L), sequences(complete))
+        assertFalse(complete.partial)
+    }
+
+    @Test fun emptyHistoricalSliceCannotFallBackToCurrentEvents() = fixture { f ->
+        val live = org.json.JSONObject().put("phase", "Online").put("code", "required_https_ok")
+            .put("sequence", 1).put("elapsed", 100)
+        val state = org.json.JSONObject().put("generation", 20).put("networkEpoch", 30)
+            .put("events", org.json.JSONArray().put(live))
+        fun archive(before: Long?) = SupportBundleSources.capture(
+            state = { state }, overlay = { null }, checks = { null }, exits = { null },
+            versionName = "0.9.70-local-journal", versionCode = 98, sdk = 29,
+            journal = { LocalDiagnosticJournal.projection(f.store().snapshot(before), null) },
+        ).single { it.name == DiagnosticArchive.Name.EVENTS }
+        fun missing(before: Long) {
+            val events = archive(before)
+            assertEquals(DiagnosticArchive.State.MISSING, events.state)
+            assertNull(events.bytes)
+        }
+        assertTrue(checkNotNull(archive(null).bytes).isNotEmpty())
+        missing(0L)
+        assertFalse(f.dir.exists())
+        Os.mkdir(f.dir.absolutePath, 448)
+        missing(99L)
+        assertEquals(0, f.reads.get())
+        assertEquals(0, f.creates.get())
+        f.store().append(listOf(f.event()))
+        missing(99L)
+        f.now.set(EventClock(8, 2_000L, 200L))
+        missing(100L)
+    }
+
+    @Test fun historicalSliceRejectsRollbackExpiryAndDamagedFloor() = fixture { f ->
+        denied { f.store().snapshot(-1L) }
+        denied { f.store().snapshot(101L) }
+        denied { f.store().snapshot(Long.MAX_VALUE) }
+        f.store().append(listOf(f.event()))
+        f.now.set(EventClock(7, 2_000L, 200L))
+        f.store().append(listOf(f.event(2)))
+        val before = f.disk()
+        f.now.set(EventClock(7, 2_100L, 150L))
+        denied { f.store().snapshot(100L) }
+        f.now.set(EventClock(7, 1_500L, 210L))
+        denied { f.store().snapshot(100L) }
+        val age = JournalRetention.MAX_AGE_MS
+        f.now.set(EventClock(7, 2_000L + age, 100L + age))
+        val expired = f.store().snapshot(100L)
+        assertNull(expired.bytes)
+        assertTrue(expired.partial)
+        assertEquals(before, f.disk())
+        f.now.set(EventClock(7, 2_100L, 210L))
+        val latest = checkNotNull(f.dir.listFiles()).maxBy { it.name }
+        val bytes = latest.readBytes()
+        latest.writeBytes(bytes.copyOf(bytes.size - 1))
+        denied { f.store().snapshot(100L) }
+    }
+
+    @Test fun historicalSliceRejectsConcurrentPublication() = fixture { f ->
+        f.store().append(listOf(f.event()))
+        val reader = f.store {
+            if (it == JournalCipherStore.Stage.BEFORE_READ) {
+                f.now.set(EventClock(7, 2_000L, 200L))
+                f.store().append(listOf(f.event(2)))
+            }
+        }
+        denied { reader.snapshot(100L) }
+        assertEquals(2, f.disk().size)
+        assertEquals(listOf(1L), sequences(f.store().snapshot(100L)))
+        val reboot = f.store {
+            if (it == JournalCipherStore.Stage.BEFORE_READ) f.now.set(EventClock(8, 3_000L, 300L))
+        }
+        denied { reboot.snapshot(100L) }
+    }
+
     @Test fun archiveUsesStructuredHistoryWithoutReadingOrRewritingItAgain() = fixture { f ->
         f.store().append(listOf(f.event()))
         val before = f.disk()
