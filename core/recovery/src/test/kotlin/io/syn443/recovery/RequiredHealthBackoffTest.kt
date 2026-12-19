@@ -7,6 +7,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RequiredHealthBackoffTest {
+    @Test fun reserveWakePreservesBackoffSpacingAndPeriodicDeadline() {
+        val health = RequiredHealthBackoff()
+        health.failed(10_200, 0.5)
+        assertEquals(15_000L, health.reserveWakeAt(10_000, 10_200))
+        assertEquals(16_100L, health.reserveWakeAt(10_000, 12_100))
+        assertEquals(19_999L, health.reserveWakeAt(10_000, 15_999))
+        assertNull(health.reserveWakeAt(10_000, 16_000))
+        assertNull(health.reserveWakeAt(10_000, 20_000))
+        assertNull(health.reserveWakeAt(0, 100))
+        assertNull(health.reserveWakeAt(10_000, 9_999))
+        assertNull(health.reserveWakeAt(Long.MAX_VALUE - 1, Long.MAX_VALUE))
+        health.failed(21_000, 0.5)
+        health.failed(31_000, 0.5)
+        health.failed(41_000, 0.5)
+        assertEquals(49_000L, health.reserveWakeAt(40_000, 41_000))
+        assertFalse(health.ready(48_999))
+        assertTrue(health.ready(49_000))
+        assertNull(health.reserveWakeAt(39_000, 41_000))
+    }
+
     @Test fun capabilityWakeUsesLaterOfProbeGapAndExistingBackoff() {
         val health = RequiredHealthBackoff()
         val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)

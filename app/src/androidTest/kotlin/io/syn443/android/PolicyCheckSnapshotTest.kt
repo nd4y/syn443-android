@@ -82,17 +82,26 @@ class PolicyCheckSnapshotTest {
         var clock = 1_000L
         val internet = PolicyCheckSnapshot(includeHandshakeRetry = true) { clock }
         val ordinary = PolicyCheckSnapshot { clock }
+        val eof = CheckObservation(Outcome.FAIL, Failure.EOF, Stage.TLS,
+            tlsDetail = TlsFailureDetail.EOF, transientTlsTransport = true, handshakeRetried = true)
         val checks = listOf(
             CheckObservation(Outcome.PASS, stage = Stage.RESPONSE, handshakeRetried = true),
             CheckObservation(Outcome.PASS, stage = Stage.RESPONSE),
             CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS,
                 tlsDetail = TlsFailureDetail.CERTIFICATE, handshakeRetried = true),
+            eof, // A retry followed by EOF does not prove the first failure was EOF.
+            eof.copy(handshakeRetried = false),
+            eof.copy(repeatedTlsEof = true),
+            eof.copy(failure = Failure.TLS, repeatedTlsEof = true),
         )
         val retried = Batch(checks.map { it.outcome }, checks)
         fun rows(view: org.json.JSONObject) = view.getJSONObject("lastBatch").getJSONArray("checks")
         fun absent(view: org.json.JSONObject) {
             val values = rows(view)
-            for (i in 0 until values.length()) assertFalse(values.getJSONObject(i).has("handshakeRetried"))
+            for (i in 0 until values.length()) {
+                assertFalse(values.getJSONObject(i).has("handshakeRetried"))
+                assertFalse(values.getJSONObject(i).has("repeatedTlsEof"))
+            }
         }
 
         internet.record(retried, 1, 2, 3)
@@ -103,6 +112,11 @@ class PolicyCheckSnapshotTest {
         assertFalse(current.getJSONObject(1).has("handshakeRetried"))
         assertTrue(current.getJSONObject(2).opt("handshakeRetried") == true)
         assertEquals("CERTIFICATE", current.getJSONObject(2).getString("tlsDetail"))
+        assertTrue(current.getJSONObject(3).opt("handshakeRetried") == true)
+        for (i in 0..4) assertFalse(current.getJSONObject(i).has("repeatedTlsEof"))
+        for (i in 5..6) assertTrue(current.getJSONObject(i).opt("repeatedTlsEof") == true)
+        current.getJSONObject(5).remove("repeatedTlsEof")
+        assertTrue(rows(internet.read(1, 2, 3, true)).getJSONObject(5).opt("repeatedTlsEof") == true)
         current.getJSONObject(0).remove("handshakeRetried")
         assertTrue(rows(internet.read(1, 2, 3, true)).getJSONObject(0).opt("handshakeRetried") == true)
         absent(ordinary.read(1, 2, 3, true))
@@ -111,8 +125,11 @@ class PolicyCheckSnapshotTest {
         absent(internet.read(1, 3, 3, true))
         absent(internet.read(1, 2, 4, true))
         absent(internet.read(1, 2, 3, false))
+        clock = 999L
+        absent(internet.read(1, 2, 3, true))
         clock = 31_000L
         assertTrue(rows(internet.read(1, 2, 3, true)).getJSONObject(0).opt("handshakeRetried") == true)
+        assertTrue(rows(internet.read(1, 2, 3, true)).getJSONObject(5).opt("repeatedTlsEof") == true)
         clock++
         absent(internet.read(1, 2, 3, true))
 

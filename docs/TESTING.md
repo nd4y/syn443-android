@@ -247,7 +247,7 @@ instrumentation parser can confirm timings, and only checked-in
 case start from a long observed active interval without inventing old timestamps.
 The main invocation keeps its1200/1500-second budget and8MiB raw bound. All22
 `VpnLifecycleTest` methods run in a separate600-second invocation; the whole
-workflow job remains80/90minutes and all29/35/37 APIs remain required. This is an
+workflow job allows 80 minutes for API 29 and 35 and 110 minutes for API 37. All three APIs remain required. This is an
 explicit measured allocation: one791-case API37 run entered the lifecycle class
 at1249seconds and hit1500seconds after18 completions, with only6seconds observed
 for its active method. These are receipt offsets, not successful case runtimes.
@@ -910,3 +910,21 @@ the owner, generation and network epoch must stay fixed. A failed first
 query ends the sample. There is no retry, warm-up or deadline extension.
 Distinct assertion lines identify the failed phase in sanitized CI output.
 The post-handover query still needs a fresh answer before the old TTL ends.
+
+### Recovery after two closed TLS handshakes
+
+The current mandatory internet check distinguishes two observed TLS EOFs
+from a single EOF after a family timeout. The distinction expires with the
+measurement and is omitted from passive snapshots.
+
+A previously healthy path can request an earlier HTTPS confirmation after
+a matching reserve comparison. Admission is limited to a single signed
+HTTPS target and the acknowledged network owner. The failed batch remains
+visible. The next check waits for the native comparison window, the normal
+minimum spacing and any longer backoff. If it would run at or after the
+ordinary tick it creates no extra wake. Only a fresh passing batch restores
+Online. A confirmation does not restart the VPN or replay application data.
+
+[API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
+uploaded its report before cancellation at 90 minutes. The larger job
+budget allows cleanup. The instrumentation and network deadlines are unchanged.

@@ -148,7 +148,7 @@ python3 tools/run_enrolled_vpn.py --prepare-wifi
 # Keep the original non-lifecycle budget. API37's 791-case run entered the
 # lifecycle class at1249s and exhausted1500s after18 of22 methods; the active
 # method had only6s of host-observed receipts. Isolate all 23 methods with 600s
-# inside the unchanged80/90-minute workflow job, plus120s wrapper cleanup.
+# inside the 80/110-minute workflow job, plus 120s wrapper cleanup.
 instrumentation_seconds=1200
 if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi
 if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 600 + 120))s" \

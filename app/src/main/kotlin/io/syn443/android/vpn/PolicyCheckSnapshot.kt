@@ -15,7 +15,7 @@ internal class PolicyCheckSnapshot(
 
     private var sample: String? = null
     // Kept outside the serialized sample used by passive support exports.
-    private class CurrentTls(val failure: TlsFailureDetail?, val retried: Boolean)
+    private class CurrentTls(val failure: TlsFailureDetail?, val retried: Boolean, val repeatedTlsEof: Boolean)
     private var tlsDetails: List<CurrentTls> = emptyList()
     private var ownerCurrent = false
     @Synchronized fun record(batch: Batch, intent: Long, network: Long, activation: Long) {
@@ -29,7 +29,11 @@ internal class PolicyCheckSnapshot(
                     .put("failure", value.failure?.name ?: JSONObject.NULL)
                     .also { row -> value.dnsResult?.let { row.put("dnsResult",it.name) } }
             })).toString()
-        tlsDetails = batch.observations.map { CurrentTls(it.tlsDetail, includeHandshakeRetry && it.handshakeRetried) }
+        tlsDetails = batch.observations.map {
+            // A timeout on the first address family also spends the handshake retry.
+            CurrentTls(it.tlsDetail, includeHandshakeRetry && it.handshakeRetried,
+                includeHandshakeRetry && it.repeatedTlsEof)
+        }
         ownerCurrent = true
     }
     @Synchronized fun invalidate() {
@@ -55,6 +59,7 @@ internal class PolicyCheckSnapshot(
                 val row = checks.getJSONObject(index)
                 detail.failure?.let { row.put("tlsDetail", it.name) }
                 if (detail.retried) row.put("handshakeRetried", true)
+                if (detail.repeatedTlsEof) row.put("repeatedTlsEof", true)
             }
         }
         return JSONObject().put("schemaVersion", 1).put("current", current).put("ageMs", age?.takeIf { it >= 0 } ?: JSONObject.NULL)

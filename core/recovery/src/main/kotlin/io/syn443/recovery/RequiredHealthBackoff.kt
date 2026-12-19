@@ -25,6 +25,20 @@ class RequiredHealthBackoff {
         return nowMs + wait
     }
 
+    /**
+     * Advance one ordinary check after the native reserve comparison has had
+     * its four-second window. A pending backoff and the minimum start gap
+     * still apply. Never book a second wake at or after the periodic tick.
+     */
+    fun reserveWakeAt(previousStart: Long, nowMs: Long): Long? {
+        if (previousStart <= 0L || nowMs < previousStart) return null
+        val age = nowMs - previousStart
+        if (age >= HandoverRecoveryProbe.PERIODIC_MS) return null
+        val wait = maxOf(RESERVE_WINDOW_MS, MIN_PROBE_GAP_MS - age, retryAtMs - nowMs)
+        if (wait >= HandoverRecoveryProbe.PERIODIC_MS - age || nowMs > Long.MAX_VALUE - wait) return null
+        return nowMs + wait
+    }
+
     fun failed(nowMs: Long, jitter: Double) {
         val delayMs = Recovery.delay(attempt, jitter)
         retryAtMs = if (nowMs > Long.MAX_VALUE - delayMs) Long.MAX_VALUE else nowMs + delayMs
@@ -41,6 +55,7 @@ class RequiredHealthBackoff {
     }
 
     companion object {
+        private const val RESERVE_WINDOW_MS = 4_000L
         const val MIN_PROBE_GAP_MS = 5_000L
     }
 }

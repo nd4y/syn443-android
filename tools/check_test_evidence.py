@@ -190,6 +190,7 @@ if mode=="recovery":
     assert {("io.syn443.recovery.RequiredHealthBackoffTest", name) for name in {
         "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
         "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
+        "reserveWakePreservesBackoffSpacingAndPeriodicDeadline",
         "capabilityWakeUsesLaterOfProbeGapAndExistingBackoff",
         "capabilityWakeDoesNotReplaceOrdinaryTickOrRenewAllowance",
     }} <= set(identities), "Required separate health backoff cases missing"

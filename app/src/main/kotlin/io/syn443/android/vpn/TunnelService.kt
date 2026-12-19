@@ -1879,18 +1879,26 @@ class TunnelService : VpnService() {
                         lateWifiValidation.observed(owner, activation, result, batchCompleted)
                     }
                 }
-                // Request only a fresh native comparison. No health result, route
-                // selection, restart or retry timer is derived from this hint.
+                // Request a native comparison. Only a separate mandatory
+                // check can confirm that the route has recovered.
                 val after = if (recheckOwner != null && host === currentHost && result.complete)
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
                 val issuedAt = SystemClock.elapsedRealtime()
                 val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
-                finalTcpRecheck.admit(recheckOwner, after, batchStarted, result, issuedAt, proof)?.let { owner ->
-                    runCatching {
-                        currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt,
+                val comparisonSent = finalTcpRecheck.admit(
+                    recheckOwner, after, batchStarted, result, issuedAt, proof,
+                )?.let { owner ->
+                    currentHost != null && runCatching {
+                        currentHost.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt,
                             proof, false)
-                    }
-                }
+                    }.isSuccess
+                } == true
+                // An IPC write does not prove a switch. Only schedule an ordinary
+                // check for a previously healthy signed single-target route and
+                // two independent pre-request EOFs. Admission above is once per
+                // acknowledged path and already enforces the 30-second limit.
+                val confirmReserve = comparisonSent && internetHealthy &&
+                    FinalTcpRecheck.isDigest(proof) && result.observations.singleOrNull()?.repeatedTlsEof == true
                 if (ok && after != null && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)) {
                     finalTcpRecheck.arm(recheckOwner, after, result, proof)?.let { owner ->
                         runCatching {
@@ -1947,7 +1955,14 @@ class TunnelService : VpnService() {
                             PolicyChecks.onlyClosedHandshakes(result), SystemClock.elapsedRealtime())) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.
                         handler.postDelayed(earlyHandoverProbe, healthProbeGap().coerceAtLeast(0L))
-                    } else handoverRecoveryProbe.discardAfterSuccess()
+                    } else {
+                        handoverRecoveryProbe.discardAfterSuccess()
+                        if (confirmReserve && !handler.hasCallbacks(earlyProbe)) {
+                            requiredHealthBackoff.reserveWakeAt(startedAt, SystemClock.uptimeMillis())?.let {
+                                handler.postAtTime(earlyProbe, it)
+                            }
+                        }
+                    }
                     // A target/network failure is not evidence that the native process must restart.
                 }
             }

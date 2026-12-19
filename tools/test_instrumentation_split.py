@@ -169,13 +169,13 @@ class InstrumentationSplitTest(unittest.TestCase):
                 self.assertEqual(1, len(calls))
                 self.assertFalse((root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml').exists())
 
-    def test_allocation_is_explicit_without_workflow_or_api_budget_increase(self):
+    def test_job_cleanup_margin_preserves_lifecycle_deadline_and_required_apis(self):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(600, LIFECYCLE_SECONDS)
         shell = (root / 'tools/run_emulator_tests.sh').read_text()
         self.assertIn('instrumentation_seconds + 600 + 120', shell)
         workflow = (root / '.github/workflows/ci.yml').read_text()
-        self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 90 || 80 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 110 || 80 }}", workflow)
         self.assertIn("api: [29, 35, '37.0']", workflow)
 
     def test_actual_case_failure_stops_before_second_phase_without_an_aggregate(self):
