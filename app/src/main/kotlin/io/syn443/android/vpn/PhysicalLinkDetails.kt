@@ -33,6 +33,12 @@ internal fun PhysicalLinkDetails(link: JSONObject?) {
                 Modifier.testTag("physical-wifi-metered"),
             )
         }
+        if (link.opt("netBirdWifiOverlap") == true) {
+            Text(
+                "Маршруты NetBird и Wi-Fi пересекаются. Если локальный ресурс недоступен, проверьте порядок правил.",
+                Modifier.testTag("physical-netbird-overlap"),
+            )
+        }
         val home=when(link.optString("homeProof")) {
             "verified" -> "Домашний узел подтверждён по TLS"
             "unconfirmed" -> "Домашний узел не подтверждён"

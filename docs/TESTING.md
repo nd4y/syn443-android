@@ -840,6 +840,28 @@ The handover contention test also starts a report before two mandatory check
 dispatches. It follows cancelled peer work and a late upload completion across
 network epochs. Virtual time and explicit queues make the ordering repeatable.
 
+## NetBird and Wi-Fi route overlap
+
+For NB-07, Android checks the declared NetBird IPv4 destinations against the
+selected Wi-Fi interface before dispatching the engine. Link changes while
+binding or running repeat the comparison with the current network epoch.
+The handset needs no LAN probe or name lookup. Diagnostics expose only a
+positive warning. Policy order, VPN activation, route selection and closed
+private destinations stay unchanged.
+
+An explicit prefix can point at NetBird directly or through a selector.
+Earlier unconditional CIDR routes can cover all or part of a later prefix.
+A conditional route through another outbound cannot exclude every app and
+port. The warning indicates possible overlap, not the actual selected exit.
+The projected input is bounded to 4096 explicit prefixes. Absence of a
+warning cannot certify disjoint routes. Dynamic SDK routes, domain-only,
+negated and logical rules, and IPv6 are outside this comparison.
+
+The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning case
+in PhysicalLinkDetailsTest. They cover priority, adjacent subnets, the
+prefix limit, stale epochs, rendering parity and redaction. Acceptance on
+a physical network with overlapping assignments is a separate check.
+
 ## Transport matrix and NetBird views
 
 The native job requires 82 additional Go run/pass pairs in each of the ordinary

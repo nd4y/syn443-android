@@ -294,7 +294,14 @@ if mode=="emulator":
         "lostPhysicalLinkRemovesFamilyFactsFromVisibleDiagnostics",
         "wifiFactsFollowOnlyTheirCurrentPhysicalLink",
         "wifiDetailsHideInvalidValuesAndDisappearOnTransportChange",
+        "overlayOverlapOnlyAppearsForCurrentWifiAndBooleanEvidence",
     )} <= set(identities), "Missing physical link diagnostic outcomes"
+    assert {("io.syn443.android.NetBirdWifiRoutesTest", name) for name in (
+        "renderedOverlayFollowsSelectorsAndKeepsHostAndSubnetBoundaries",
+        "earlierUnconditionalRoutesShieldOnlyTheCoveredDestinations",
+        "boundedProjectionOmitsInvalidAndUnobservedDestinations",
+        "epochAndTransportFenceTheRedactedWarning",
+    )} <= set(identities), "Missing NetBird Wi-Fi route overlap outcomes"
     assert {
         ('io.syn443.android.PhysicalLinkDetailsTest', 'homeProofStatusRequiresCurrentWiFiObservation'),
         ('io.syn443.android.HomeWiFiProofTest', 'actualTLSRequiresBoundSocketTrustedHostnameAndMatchingLeafPin'),

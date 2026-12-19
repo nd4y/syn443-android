@@ -12,15 +12,16 @@ import org.json.JSONObject
 
 object EngineConfig {
     private val supported = setOf("direct", "http", "socks", "vless", "ssh", "selector", "urltest", "netbird")
-    fun validate(raw: String) {
+    fun validate(raw: String) { validatedOverlayTags(raw) }
+    private fun validatedOverlayTags(raw: String): Set<String> {
         var adaptive = false
-        try { validateInternal(raw) { adaptive = true } }
+        try { return validateInternal(raw) { adaptive = true } }
         catch (failure: Exception) {
             if (adaptive) throw IllegalArgumentException("invalid_adaptive_engine_config")
             throw failure
         }
     }
-    private fun validateInternal(raw: String, adaptiveSeen: () -> Unit) {
+    private fun validateInternal(raw: String, adaptiveSeen: () -> Unit): Set<String> {
         // JSONObject alone silently drops duplicate keys; preserve their rejection.
         android.util.JsonReader(java.io.StringReader(raw)).use { reader ->
             fun value(depth: Int, tlsOptions: Boolean = false) {
@@ -104,10 +105,11 @@ object EngineConfig {
         }
         val final = value.optJSONObject("route")?.optString("final").orEmpty()
         require(final.isEmpty() || final in tags)
-        TransportPaths.validate(value)
+        val overlayTags = TransportPaths.validate(value)
         RouteSnapshot.validate(value)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
+        return overlayTags
     }
     private fun utf8Bytes(value: String): Int = java.nio.charset.StandardCharsets.UTF_8.newEncoder()
         .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
@@ -375,15 +377,19 @@ object EngineConfig {
             }else require(!item.has("managed") && !item.has("managed_namespace"))
         }
     }
-    fun render(raw: String?, stateRoot: java.io.File): String = renderInternal(raw,stateRoot,null,null)
-    internal fun renderObserved(raw: String?, stateRoot: java.io.File, observe: ((EffectiveConfig) -> Unit)?): String =
-        renderInternal(raw, stateRoot, null, observe)
-    internal fun renderManaged(raw:String,stateRoot:java.io.File,material:OverlayRuntimeMaterial, observe: ((EffectiveConfig) -> Unit)? = null):String {
+    fun render(raw: String?, stateRoot: java.io.File): String = renderInternal(raw,stateRoot,null,null,null)
+    internal fun renderObserved(raw: String?, stateRoot: java.io.File,
+        routes: ((NetBirdWifiRoutes?) -> Unit)? = null, observe: ((EffectiveConfig) -> Unit)?): String =
+        renderInternal(raw, stateRoot, null, routes, observe)
+    internal fun renderManaged(raw:String,stateRoot:java.io.File,material:OverlayRuntimeMaterial,
+        routes: ((NetBirdWifiRoutes?) -> Unit)? = null, observe: ((EffectiveConfig) -> Unit)? = null):String {
         require(io.syn443.policy.Policy.hash(raw)==material.configHash);material.requireCurrent()
-        return renderInternal(raw,stateRoot,material,observe).also{material.requireCurrent()}
+        return renderInternal(raw,stateRoot,material,routes,observe).also{material.requireCurrent()}
     }
-    private fun renderInternal(raw:String?,stateRoot:java.io.File,material:OverlayRuntimeMaterial?, observe: ((EffectiveConfig) -> Unit)?):String {
-        val value = if (raw == null) JSONObject("""{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}""") else JSONObject(raw).also { validate(raw) }
+    private fun renderInternal(raw:String?,stateRoot:java.io.File,material:OverlayRuntimeMaterial?,
+        routes: ((NetBirdWifiRoutes?) -> Unit)?, observe: ((EffectiveConfig) -> Unit)?):String {
+        val tags = if (raw == null) emptySet() else validatedOverlayTags(raw)
+        val value = if (raw == null) JSONObject("""{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}""") else JSONObject(raw)
         // Native adaptive construction extracts its immutable approved checks
         // together with adaptive_routes before parsing ordinary SDK options.
         val adaptive = value.has("adaptive_routes")
@@ -428,6 +434,7 @@ object EngineConfig {
         value.put("route", route)
         return value.toString().also {
             if (adaptive) require(utf8Bytes(it) <= 524288) { "invalid_adaptive_engine_config" }
+            routes?.invoke(NetBirdWifiRoutes.configured(value, tags))
             observe?.invoke(EffectiveConfig.fromRendered(value))
         }
     }
