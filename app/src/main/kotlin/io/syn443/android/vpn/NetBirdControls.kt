@@ -13,6 +13,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -120,18 +123,38 @@ internal fun NetBirdControls(
             }
         }
         Text("Проверка пиров: ${model.diagnosticLabel}", Modifier.testTag("netbird-diagnostic-state"))
-        if (model.diagnosticStale == true) Text("Результат проверки относится к предыдущей сети")
+        model.diagnosticWarning?.let { Text(it, Modifier.testTag("netbird-check-history")) }
+        if (model.diagnosticState in setOf("completed", "partial", "cancelled", "no_peers", "unavailable")) {
+            val finish = model.finishedAt?.let {
+                DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss xxx", Locale.ROOT)
+                    .withZone(ZoneId.systemDefault()).format(it)
+            }
+            Text(if (finish != null) "Проверка окончена $finish" else "Время окончания проверки неизвестно",
+                Modifier.testTag("netbird-check-finished"))
+        }
         Text("Отсутствие ответа ICMP не означает, что пир выключен. Ответ пира не подтверждает доступность приложения.",
             Modifier.testTag("netbird-icmp-note"))
         val coverage = model.coverage
         Text(if (coverage == null) "Охват проверки неизвестен" else
-            "Проверено ${coverage.checked} из ${coverage.total}; запланировано ${coverage.planned}; не проверено ${coverage.unprobed}; вне кэша ${coverage.omitted}",
+            "Проверено ${coverage.checked} из ${coverage.total} · запланировано ${coverage.planned}\n" +
+                "Не проверено ${coverage.unprobed} · вне кэша ${coverage.omitted}",
             Modifier.testTag("netbird-coverage"))
+        model.probePage?.let { page ->
+            val scope = when {
+                page.entireRoster -> "По всему списку"
+                page.first == page.last -> "На этой странице · пир ${page.first} из ${page.total}"
+                else -> "На этой странице · пиры ${page.first}-${page.last} из ${page.total}"
+            }
+            Text("$scope\nОтветили ${page.replies} · без ответа ICMP ${page.noReply} · без результата ${page.withoutResult}",
+                Modifier.testTag("netbird-probe-counts"))
+        }
         NetBirdSection("diagnostics", "Результаты", model.diagnostics, diagnosticPending != null, diagnosticTimeout,
             { page -> request("diagnostics", page) })
         for ((index, row) in model.diagnostics.rows.withIndex()) {
             val name = (row.fqdn ?: "н/д") + if (row.truncated) " (имя сокращено)" else ""
-            Text("$name · ${row.ip ?: "н/д"}\n${row.probeLabel}", Modifier.testTag("netbird-result-$index"))
+            val label = if (model.diagnosticWarning != null && row.state in setOf("checking", "queued"))
+                "состояние проверки неизвестно" else row.probeLabel
+            Text("$name · ${row.ip ?: "н/д"}\n$label", Modifier.testTag("netbird-result-$index"))
         }
     }
 }

@@ -822,10 +822,11 @@
         "native/engine-netbird/report_view.go",
         "native/engine-netbird/diagnostics.go",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
-        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt"
       ],
-      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. Paging a report does not start a probe.",
-      "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Full ICE detail, last-handshake/traffic presentation and assigned-resource availability, real large-roster checks, plus exact new Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
+      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Paging a report does not start a probe.",
+      "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Live ICE, handshake, counters and assigned-resource availability under real handover, large-roster checks, plus exact Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
     },
     {
       "id": "NB-07",

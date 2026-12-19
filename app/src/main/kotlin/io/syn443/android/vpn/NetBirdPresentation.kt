@@ -41,11 +41,40 @@ internal object NetBirdPresentation {
         val complete: Boolean get() = total > 0 && checked == total && planned == total && unprobed == 0 && omitted == 0
         override fun toString() = "NetBirdCoverage([redacted])"
     }
+    data class ProbePage(val first: Int, val last: Int, val total: Int,
+        val replies: Int, val noReply: Int, val withoutResult: Int) {
+        val entireRoster: Boolean get() = first == 1 && last == total
+        override fun toString() = "NetBirdProbePage([redacted])"
+    }
+
     data class Report(val active: Boolean?, val phase: String, val mode: String?, val proxy: String?,
         val management: Boolean?, val signal: Boolean?, val canDiagnose: Boolean, val stale: Boolean,
         val reason: String?, val failure: String?, val peers: Section, val diagnostics: Section,
         val diagnosticState: String, val coverage: Coverage?, val diagnosticStale: Boolean?, val failureTruncated: Boolean? = null,
-        val cancellableJob: String? = null, val relayStatus: String? = null, val hasMore: Boolean = false) {
+        val cancellableJob: String? = null, val relayStatus: String? = null, val hasMore: Boolean = false,
+        val recentSnapshot: Boolean = false, val finishedAt: Instant? = null) {
+        // A fresh SDK connection sample does not date a diagnostic job.
+        // Running checks may outlive the network that started them.
+        val diagnosticWarning: String? get() = when {
+            diagnosticStale == true -> "Результат проверки относится к предыдущей сети"
+            diagnosticState == "unknown" -> null
+            diagnosticStale == null -> "Сеть, в которой проверяли пиры, неизвестна"
+            !recentSnapshot -> "Нет свежего отчёта о проверке"
+            else -> null
+        }
+        val probePage: ProbePage? get() {
+            val counts = coverage ?: return null
+            val view = diagnostics.view ?: return null
+            val rows = diagnostics.rows
+            if (diagnosticWarning != null || rows.isEmpty() ||
+                diagnosticState !in setOf("running", "completed", "partial", "cancelled") ||
+                diagnosticState == "completed" && !counts.complete ||
+                rows.any { it.state == "неизвестно" }) return null
+            val replies = rows.count { it.state == "reply" }
+            val noReply = rows.count { it.state == "no_reply" }
+            val offset = view.start + view.page * 16
+            return ProbePage(offset + 1, offset + rows.size, view.total, replies, noReply, rows.size - replies - noReply)
+        }
         val connection: String get() = "Cloud: ${management?.toString() ?: "н/д"}; signal: ${signal?.toString() ?: "н/д"}"
         val transport: String get() = when (mode) {
             "direct" -> "Подключение напрямую; relay используется как резерв"
@@ -53,10 +82,10 @@ internal object NetBirdPresentation {
             else -> "Способ подключения: неизвестно"
         }
         val diagnosticLabel: String get() = when (diagnosticState) {
-            "preparing" -> "Получение списка пиров"
+            "preparing" -> if (diagnosticWarning == null) "Получение списка пиров" else "Статус не подтверждён"
             "no_peers" -> if (coverage?.total == 0) "Нет пиров для проверки. После подключения список может ещё обновляться." else "Нет данных о пирах для проверки"
-            "running" -> "Выполняется"
-            "completed" -> if (diagnosticStale == false && coverage?.complete == true) "Завершена" else "Завершена; полный охват не подтверждён"
+            "running" -> if (diagnosticWarning == null) "Выполняется" else "Статус не подтверждён"
+            "completed" -> if (diagnosticWarning == null && coverage?.complete == true) "Завершена" else "Завершена; полный охват не подтверждён"
             "partial" -> "Частичная"
             "cancelled" -> "Отменена"
             "unavailable" -> "Недоступна"
@@ -175,6 +204,18 @@ internal object NetBirdPresentation {
         runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
     }
 
+    private fun finishTime(job: JSONObject?, nowWallMs: Long): Instant? {
+        if (job == null || job.opt("state") !in setOf("completed", "partial", "cancelled", "no_peers", "unavailable"))
+            return null
+        fun timestamp(field: String): Instant? = text(job.opt(field), 64)?.let {
+            runCatching { Instant.parse(it) }.getOrNull()?.takeIf { time ->
+                time > Instant.EPOCH && time <= Instant.ofEpochMilli(nowWallMs)
+            }
+        }
+        val started = timestamp("started") ?: return null
+        return timestamp("finished")?.takeIf { it >= started }
+    }
+
     fun read(overlay: JSONObject, nowWallMs: Long = System.currentTimeMillis()): Report {
         val state = overlay.opt("peer_state") as? JSONObject
         val connectionUnknown = state?.has("connection_unknown") == true && bool(state, "connection_unknown") != false
@@ -187,7 +228,8 @@ internal object NetBirdPresentation {
         }
         val age = when (val raw = overlay.opt("snapshotAgeMs")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
         val sampled = sampledAt(state)
-        val stale = age == null || age !in 0..25_000 || sampled == null || sampled > nowWallMs || nowWallMs - sampled !in 0..25_000
+        val recent = age != null && age in 0..25_000
+        val stale = !recent || sampled == null || sampled > nowWallMs || nowWallMs - sampled !in 0..25_000
         val phase = text(overlay.opt("phase"), 48)?.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]{0,47}")) } ?: "неизвестно"
         val reason = text(overlay.opt("reason"), 64)?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) }
         val failure = text(overlay.opt("last_failure"), 512)?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }
@@ -198,19 +240,22 @@ internal object NetBirdPresentation {
         val progress = coverage(diagnostics, results.view)?.takeIf { coverage ->
             val checkedRows = results.rows.count { it.state == "reply" || it.state == "no_reply" }
             val unseen = (results.view?.retained ?: 0) - results.rows.size
-            coverage.checked - checkedRows in 0..unseen
+            coverage.checked - checkedRows in 0..unseen && results.rows.none {
+                (it.state == "reply" || it.state == "no_reply") && it.ip == null
+            }
         }
         return Report(bool(overlay, "active"), phase, mode, text(state?.opt("selected_proxy"), 96)?.takeIf { it.isNotEmpty() },
             if (connectionUnknown) null else bool(state, "management_connected"),
             if (connectionUnknown) null else bool(state, "signal_connected"),
             !connectionUnknown && bool(overlay, "active") == true && bool(state, "active") == true, stale, reason, failure, peers, results,
             (diagnostics?.opt("state") as? String)?.takeIf { it in setOf("preparing", "no_peers", "running", "completed", "partial", "cancelled", "unavailable") } ?: "unknown",
-            progress, bool(diagnostics, "stale"), bool(overlay, "last_failure_truncated"),
+            progress, if (diagnostics?.opt("state") == "stale") true else bool(diagnostics, "stale"),
+            bool(overlay, "last_failure_truncated"),
             (diagnostics?.opt("job_id") as? String)?.takeIf { validDiagnosticId(it) &&
                 bool(overlay, "active") == true && bool(diagnostics, "stale") == false &&
                 diagnostics?.optString("state") in setOf("preparing", "running") },
-            relayStatus = relay,
-            hasMore = progress != null && progress.unprobed > 0 && diagnostics?.opt("state") == "partial" &&
+            relayStatus = relay, recentSnapshot = recent, finishedAt = finishTime(diagnostics, nowWallMs),
+            hasMore = recent && progress != null && progress.unprobed > 0 && diagnostics?.opt("state") == "partial" &&
                 bool(diagnostics, "stale") == false && bool(diagnostics, "has_more") == true)
     }
 }
