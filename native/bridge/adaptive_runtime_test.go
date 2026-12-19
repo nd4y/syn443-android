@@ -105,6 +105,9 @@ func TestAdaptiveRuntimePreflightRetainsClosedWireAndWholeRenderedBounds(t *test
 			case "urltest":
 				root["outbounds"] = append(nodes, map[string]any{"type": "urltest", "tag": "automatic", "outbounds": []string{"existing"}})
 			case "hidden-netbird":
+				split := map[string]any{"type": "xhttp", "download": map[string]any{"detour": "managed-inside"}}
+				root["outbounds"] = append(nodes, map[string]any{"type": "vless", "tag": "underlay", "transport": split}, map[string]any{"type": "netbird", "tag": "overlay", "detour": "underlay"})
+				rejectAdaptiveRuntimeConfig(t, privateAdaptiveMarshal(t, root), control)
 				root["outbounds"] = append(nodes, map[string]any{"type": "vless", "tag": "underlay", "detour": "managed-inside"}, map[string]any{"type": "netbird", "tag": "overlay", "detour": "underlay"})
 			}
 			rejectAdaptiveRuntimeConfig(t, privateAdaptiveMarshal(t, root), control)

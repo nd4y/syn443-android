@@ -41,6 +41,29 @@ class TransportPathsTest {
         exit.put("Detour", "one")
         pool.put("outbounds", JSONArray().put("one"))
         denied(root, "ambiguous_transport_field")
+
+        // Two independent three-hop prefixes plus the VLESS exit fit exactly.
+        val download = JSONObject().put("server", "download.example.invalid").put("server_port", 443)
+            .put("detour", "receive")
+        val split = hop("split", "vless", "up3").put("transport", JSONObject()
+            .put("type", "xhttp").put("mode", "stream-up").put("download", download))
+        val receive = group("receive", "down1", "down3")
+        val parallel = config(hop("up1", "http"), hop("up2", "socks", "up1"), hop("up3", "ssh", "up2"),
+            hop("down1", "http"), hop("down2", "socks", "down1"), hop("down3", "http", "down2"),
+            hop("down4", "socks", "down3"), receive, split)
+        valid(parallel)
+        receive.put("outbounds", JSONArray().put("down1").put("down4"))
+        denied(parallel, "transport_hop_limit")
+        receive.put("outbounds", JSONArray().put("split"))
+        denied(parallel, "transport_cycle")
+        receive.put("outbounds", JSONArray().put("down1").put("down3"))
+        download.put("detour", "absent")
+        denied(parallel, "missing_transport")
+        // A later outbound must see the cached download depth even with no upload detour.
+        download.put("detour", "receive")
+        split.remove("detour")
+        parallel.getJSONArray("outbounds").put(hop("after", "http", "split"))
+        denied(parallel, "transport_hop_limit")
     }
 
     @Test fun dnsAndPayloadUseCarrierCapabilitiesWithoutDirectFallback() {
@@ -64,6 +87,47 @@ class TransportPathsTest {
         exit.remove("tls")
         resolver.put("detour", "entry")
         denied(root, "dns_ipv6_unavailable")
+
+        val tls = JSONObject().put("enabled", true).put("alpn", JSONArray().put("h3").put("h2"))
+        val download = JSONObject().put("server", "download.example.invalid").put("server_port", 443).put("tls", tls)
+        val transport = JSONObject().put("type", "xhttp").put("mode", "packet-up").put("download", download)
+        val separate = hop("down", "socks").put("version", "5")
+        val split = config(hop("up", "http"), separate, hop("split", "vless", "up").put("transport", transport))
+        // No download detour inherits the TCP-only HTTP entry. No TLS is inherited.
+        denied(split, "vless_carrier_unavailable")
+        download.put("detour", "")
+        denied(split, "vless_carrier_unavailable")
+        download.put("detour", "down")
+        valid(split)
+        download.put("detour", "up")
+        tls.put("alpn", JSONArray().put("h2").put("h3"))
+        valid(split)
+        tls.put("alpn", "h3").put("reality", JSONObject().put("enabled", true))
+        valid(split)
+        tls.getJSONObject("reality").put("Enabled", false)
+        denied(split, "ambiguous_transport_field")
+        tls.remove("reality")
+        download.put("detour", "down")
+        separate.put("version", "4a")
+        denied(split, "vless_carrier_unavailable")
+        download.remove("tls")
+        download.put("server", "2001:db8::1")
+        denied(split, "ipv6_entry_unavailable")
+        separate.put("version", "5")
+        valid(split)
+        for (field in listOf("Detour", "Server", "Server_Port", "TLS")) {
+            download.put(field, "ambiguous")
+            denied(split, "ambiguous_transport_field")
+            download.remove(field)
+        }
+        transport.put("Download", JSONObject())
+        denied(split, "ambiguous_transport_field")
+        transport.remove("Download")
+        download.put("server_port", 0)
+        denied(split, "invalid_xhttp_download")
+        download.put("server_port", 443)
+        transport.put("mode", " stream-one ")
+        denied(split, "xhttp_download_ignored")
     }
 
     @Test fun relayAndPhysicalUnderlayAreNotInterchangeable() {
@@ -110,5 +174,17 @@ class TransportPathsTest {
         valid(root)
         ssh.put("network", "udp")
         denied(root, "route_tcp_unavailable")
+        rule.remove("ip_version")
+        rule.put("invert", true)
+        valid(root)
+        rule.put("Invert", false)
+        denied(root, "ambiguous_transport_field")
+        rule.remove("Invert")
+        rule.put("invert", false)
+        denied(root, "route_tcp_unavailable")
+        rule.remove("network")
+        valid(root)
+        root.getJSONObject("route").put("Rules", JSONArray())
+        denied(root, "ambiguous_transport_field")
     }
 }

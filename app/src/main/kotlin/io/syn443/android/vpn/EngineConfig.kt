@@ -172,6 +172,12 @@ object EngineConfig {
                 require(node.get("detour") is String)
                 node.getString("detour").takeIf(String::isNotEmpty)?.let(result::add)
             }
+            // TransportPaths validates the leg itself. Count its managed prefix
+            // here too, where the graph supplies the actual private hop limit.
+            if (node.getString("type") == "vless") {
+                node.optJSONObject("transport")?.takeIf { it.optString("type") == "xhttp" }
+                    ?.optJSONObject("download")?.optString("detour")?.takeIf(String::isNotEmpty)?.let(result::add)
+            }
             if (node.has("outbounds")) {
                 require(node.getString("type") == "selector")
                 val members = node.getJSONArray("outbounds")

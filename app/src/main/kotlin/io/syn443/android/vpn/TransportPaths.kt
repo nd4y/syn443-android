@@ -31,6 +31,21 @@ internal object TransportPaths {
         }
     }
 
+    // Pinned XHTTP chooses the HTTP version independently for each direction.
+    // REALITY always uses h2. Ordinary TLS looks only at the first ALPN token.
+    private fun usesHTTP3(endpoint: JSONObject): Boolean {
+        val tls = endpoint.optJSONObject("tls") ?: return false
+        tls.canonical("alpn", "enabled", "reality")
+        val reality = tls.optJSONObject("reality")
+        reality?.canonical("enabled")
+        return tls.opt("enabled") == true && reality?.opt("enabled") != true &&
+            tls.list("alpn").firstOrNull() == "h3"
+    }
+
+    private fun requireCarrier(prefix: Path, udp: Boolean) {
+        require(if (udp) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
+    }
+
     fun validate(config: JSONObject) {
         val nodes = config.getJSONArray("outbounds")
         val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
@@ -55,9 +70,9 @@ internal object TransportPaths {
                     branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels })
             } else {
                 val prefix = if (detour.isEmpty()) Path() else visit(detour, depth + 1)
-                val hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
+                var hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
                 require(hops <= 4) { "transport_hop_limit" }
-                val levels = if (detour.isEmpty()) 0 else prefix.levels + 1
+                var levels = if (detour.isEmpty()) 0 else prefix.levels + 1
                 if (':' in node.text("server")) require(prefix.ipv6) { "ipv6_entry_unavailable" }
                 val networks = node.list("network")
                 fun allows(kind: String) = networks.isEmpty() || networks == listOf("") || kind in networks
@@ -75,14 +90,32 @@ internal object TransportPaths {
                     }
                     "vless" -> {
                         val transport = node.optJSONObject("transport")
-                        val tls = node.optJSONObject("tls")
                         transport?.canonical("type")
-                        tls?.canonical("alpn", "enabled", "reality")
-                        val h3 = transport?.text("type") == "xhttp" && tls?.opt("enabled") == true &&
-                            tls.optJSONObject("reality")?.opt("enabled") != true && tls.list("alpn").firstOrNull() == "h3"
-                        // The carrier and payload are different. A TCP entry can carry VLESS UDP,
-                        // but cannot establish an HTTP/3 connection to the VLESS server.
-                        require(if (h3) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
+                        val xhttp = transport?.takeIf { it.text("type") == "xhttp" }
+                        // VLESS can carry UDP payloads over a TCP carrier.
+                        val h3 = usesHTTP3(node) && xhttp != null
+                        requireCarrier(prefix, h3)
+                        xhttp?.canonical("mode", "download")
+                        if (xhttp != null && !xhttp.isNull("download")) {
+                            // The pinned parser discards a download supplied with stream-one.
+                            require(xhttp.text("mode").trim() != "stream-one") { "xhttp_download_ignored" }
+                            val download = requireNotNull(xhttp.optJSONObject("download")) { "invalid_xhttp_download" }
+                            download.canonical("detour", "server", "server_port", "tls", "mode")
+                            val address = download.text("server")
+                            val port = download.opt("server_port")
+                            require(address.isNotBlank() && port is Int && port in 1..65535) { "invalid_xhttp_download" }
+                            // Only the dialer is inherited. An explicit tag replaces that
+                            // prefix, so count the longer branch, never their sum.
+                            val alternate = download.text("detour")
+                            val down = if (alternate.isEmpty()) prefix else visit(alternate, depth + 1)
+                            if (alternate.isNotEmpty()) {
+                                hops = maxOf(hops, 1 + down.hops)
+                                levels = maxOf(levels, 1 + down.levels)
+                                require(hops <= 4) { "transport_hop_limit" }
+                            }
+                            if (':' in address) require(down.ipv6) { "ipv6_entry_unavailable" }
+                            requireCarrier(down, usesHTTP3(download))
+                        }
                         Path(tcp = allows("tcp"), udp = allows("udp"), vlessExit = true)
                     }
                     "socks" -> {
@@ -123,14 +156,19 @@ internal object TransportPaths {
         }
         // Only constrain explicit transport-specific routes. A general TCP-only
         // exit can still be used with UDP blocked by the engine.
-        config.optJSONObject("route")?.optJSONArray("rules")?.let { rules ->
+        val route = config.optJSONObject("route")
+        route?.canonical("rules")
+        route?.optJSONArray("rules")?.let { rules ->
             for (index in 0 until rules.length()) {
                 val rule = rules.getJSONObject(index)
-                rule.canonical("action", "outbound", "network", "ip_version", "ip_cidr")
+                rule.canonical("action", "outbound", "network", "ip_version", "ip_cidr", "invert", "type")
                 if (rule.text("action") !in setOf("", "route")) continue
                 val tag = rule.text("outbound")
                 if (tag.isEmpty()) continue
                 val path = visit(tag, 0)
+                // Negation applies to the whole match. A negated UDP predicate
+                // does not require a UDP exit, and logical rules need their own evaluation.
+                if (rule.opt("invert") == true || rule.opt("type") == "logical") continue
                 val networks = rule.list("network")
                 if ("udp" in networks) require(path.udp) { "route_udp_unavailable" }
                 if ("tcp" in networks) require(path.tcp) { "route_tcp_unavailable" }

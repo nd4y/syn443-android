@@ -154,9 +154,10 @@ func adaptiveRuntimeConfig(raw, control string) ([]byte, *adaptiveRuntimeInput, 
 		return nil, nil, errPrivatePath
 	}
 	// Never allow the overlay SDK to borrow a dynamic group's hidden prefix.
+	independent := make(map[string]bool, len(tags))
 	var depends func(string, map[string]bool) bool
 	depends = func(tag string, seen map[string]bool) bool {
-		if tag == "" {
+		if tag == "" || independent[tag] {
 			return false
 		}
 		n := tags[tag]
@@ -166,6 +167,15 @@ func adaptiveRuntimeConfig(raw, control string) ([]byte, *adaptiveRuntimeInput, 
 		seen[tag] = true
 		if n["type"] == privateAdaptiveOutboundType {
 			return true
+		}
+		// A split XHTTP download can replace the upload dialer. Both
+		// branches must remain independent of the managed prefix.
+		if transport, _ := n["transport"].(map[string]any); n["type"] == "vless" && transport["type"] == "xhttp" {
+			if download, _ := transport["download"].(map[string]any); download != nil {
+				if detour, _ := download["detour"].(string); detour != "" && depends(detour, copyAdaptiveSeen(seen)) {
+					return true
+				}
+			}
 		}
 		if detour, _ := n["detour"].(string); detour != "" && depends(detour, seen) {
 			return true
@@ -178,6 +188,7 @@ func adaptiveRuntimeConfig(raw, control string) ([]byte, *adaptiveRuntimeInput, 
 				}
 			}
 		}
+		independent[tag] = true
 		return false
 	}
 	for _, node := range tags {
