@@ -412,6 +412,13 @@ native/race cases for an SDK-independent local cache, bounded roster preparation
 no replacement of blocked workers, cancellation and late-result fencing. All
 builds and application tests run in Actions. Source-level regression coverage
 does not close the failed physical peer-health observation.
+
+Four additional TestDiagnosticEpoch cases are mandatory in normal and race
+runs of io.syn443/engine-netbird. They cover a running second page and a new
+job after cancellation, a blocked SDK recorder, overlapping interface updates
+and the 30-second control stability boundary across adjacent samples. These
+use synthetic peers and do not establish physical handover latency.
+
 All automatable implemented behavior must run on pull requests and main in GitHub Actions.
 - Documents: source hashes, 292 unique requirements, 98 unique sequential scenarios, traceability/evidence integrity.
 - Contracts: strict schema validation, shared fixtures, unsupported fields/versions and bounded numeric inputs.

@@ -826,6 +826,8 @@
       "text": "Отдельно показываются management, signal, relay, peers, выбранный upstream, ICE/P2P состояние, последнее рукопожатие, объём трафика и доступность назначенных ресурсов. Все разрешённые peers можно проверить ограниченным заданием; отсутствие ICMP не равно «peer выключен».",
       "status": "partial",
       "evidence": [
+        "native/engine-netbird/deferred.go",
+        "native/engine-netbird/report_epoch_test.go",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/overlay-credential-retry.md",
         "docs/netbird-report-views.md",
@@ -835,7 +837,7 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt"
       ],
-      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Paging a report does not start a probe.",
+      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Paging a report does not start a probe. A native interface update retires cached connection and diagnostic evidence for the surviving outbound.",
       "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Live ICE, handshake, counters and assigned-resource availability under real handover, large-roster checks, plus exact Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
     },
     {
@@ -3461,6 +3463,8 @@
       "specRow": " Проверка всех peers, запуск/отмена/смена сети | Прогресс корректен, старый job stale, нет ложного вывода offline по ICMP |",
       "status": "partial",
       "evidence": [
+        "native/engine-netbird/deferred.go",
+        "native/engine-netbird/report_epoch_test.go",
         "docs/netbird-diagnostic-lifecycle.md",
         "native/engine-netbird/diagnostic_cache_test.go",
         "native/engine-netbird/diagnostics_test.go",
@@ -3470,7 +3474,7 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt"
       ],
-      "remainingScope": "Native, Android and CLI checks cover explicit cancellation, stale job IDs, bounded workers and partial coverage. Live provider roster coverage and handover acceptance remain separate."
+      "remainingScope": "Native, Android and CLI checks cover explicit cancellation, stale job IDs, bounded workers and partial coverage. Same-owner network changes additionally require the cache and stability regression gates. Live provider roster coverage and physical handover acceptance remain open."
     },
     {
       "id": "AC17",

@@ -34,6 +34,10 @@ TRANSPORT_REQUIRED.update(
     for transport in ('tls', 'https') for case in ('valid', 'wrong-host'))
 
 REQUIRED = {
+    'TestDiagnosticEpochRetiresRunningPageAndAcceptsNewJob',
+    'TestDiagnosticEpochDropsBlockedSDKReadAndKeepsSampler',
+    'TestDiagnosticEpochRejectsPublicationsDuringOverlappingUpdates',
+    'TestDiagnosticEpochControlStabilityRestartsBetweenTicks',
     'TestQueuedDiagnosticRejectsChangedNetworkBeforeRoster',
     'TestQueuedDiagnosticCannotBorrowReplacementOwner',
     'TestQueuedDiagnosticRejectsExpiredLeaseBeforeRoster',

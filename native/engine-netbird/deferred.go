@@ -29,6 +29,8 @@ type Deferred struct {
 	adapter.Outbound
 	mu             sync.RWMutex
 	current        *Outbound
+	reportEpoch    uint64 // guarded by mu, including final sampler publication
+	reportUpdates  int    // overlapping physical updates keep both caches fenced
 	makePeer       func() (*Outbound, error)
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -44,6 +46,31 @@ type Deferred struct {
 	startupTimeout time.Duration
 	cleanupTimeout time.Duration
 }
+
+// The sampler owns this timer. Even an update completed entirely between
+// ticks starts a new interval. Unknown or dropped samples never advance it.
+type controlSample struct {
+	epoch     uint64
+	connected bool
+}
+
+type controlStability struct {
+	epoch uint64
+	since time.Time
+}
+
+func (s *controlStability) observe(sample controlSample, now time.Time) bool {
+	if !sample.connected {
+		s.since = time.Time{}
+		return false
+	}
+	if s.since.IsZero() || s.epoch != sample.epoch {
+		s.epoch = sample.epoch
+		s.since = now
+	}
+	return now.Sub(s.since) >= 30*time.Second
+}
+
 type retryState struct {
 	Attempt int   `json:"attempt"`
 	Next    int64 `json:"next_at_ms"`
@@ -128,12 +155,25 @@ func (d *Deferred) ListenPacket(ctx context.Context, address M.Socksaddr) (net.P
 	return peer.ListenPacket(ctx, address)
 }
 func (d *Deferred) InterfaceUpdated() {
-	d.mu.RLock()
+	d.mu.Lock()
 	peer := d.current
-	d.mu.RUnlock()
-	if peer != nil {
-		peer.InterfaceUpdated()
+	if peer == nil {
+		d.mu.Unlock()
+		return
 	}
+	// The outbound can survive a handover. Retire both cached pages and the
+	// fallback header before waiting for its job lock or the underlay reset.
+	d.reportUpdates++
+	d.header.Store(connectionHeader{Mode: reportMode(d.options.ConnectionMode), ConnectionUnknown: true})
+	d.resetReportViewsLocked()
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.reportEpoch++
+		d.reportUpdates--
+		d.mu.Unlock()
+	}()
+	peer.InterfaceUpdated()
 }
 func stopBounded(peer *Outbound, timeout time.Duration) error {
 	result := make(chan error, 1)
@@ -236,33 +276,19 @@ func (d *Deferred) run() {
 			go func() {
 				ticker := time.NewTicker(5 * time.Second)
 				defer ticker.Stop()
-				stableSince := time.Time{}
+				var stability controlStability
 				for {
-					if !d.reportOwnerCurrent(peer) {
+					report, current := d.sampleConnectionReport(peer)
+					if !current {
 						return
 					}
-					report := runtimeStatusFor(peer)
-					if !d.publishConnectionReport(peer, report) {
-						return
-					}
-					var snapshot struct {
-						Management bool `json:"management_connected"`
-						Signal     bool `json:"signal_connected"`
-					}
-					if json.Unmarshal([]byte(report), &snapshot) == nil && snapshot.Management && snapshot.Signal {
-						if stableSince.IsZero() {
-							stableSince = time.Now()
+					if stability.observe(report, time.Now()) && retry.Attempt > 0 {
+						retry = retryState{}
+						if writeRetry(path, retry) != nil {
+							d.set("NeedsAction", "state_unavailable", retry)
+							return
 						}
-						if retry.Attempt > 0 && time.Since(stableSince) >= 30*time.Second {
-							retry = retryState{}
-							if writeRetry(path, retry) != nil {
-								d.set("NeedsAction", "state_unavailable", retry)
-								return
-							}
-							d.set("Started", "control_session_stable", retry)
-						}
-					} else {
-						stableSince = time.Time{}
+						d.set("Started", "control_session_stable", retry)
 					}
 					select {
 					case <-d.ctx.Done():
@@ -380,32 +406,11 @@ func (d *Deferred) sampleDiagnostics(peer localDiagnosticSource, interval time.D
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if d.ctx.Err() != nil {
-			return
-		}
 		owner, _ := peer.(*Outbound)
-		if owner != nil && !d.reportOwnerCurrent(owner) {
+		epoch, current := d.beginReport(owner)
+		if !current || !d.publishDiagnosticReport(owner, epoch, peer.diagnosticsSnapshot()) {
 			return
 		}
-		local := peer.diagnosticsSnapshot()
-		// Stop may have arrived while waiting for the short local job lock.
-		if d.ctx.Err() != nil {
-			return
-		}
-		if len(local) > reportSectionBytes {
-			selection := reportSelection{}
-			if owner, ok := peer.(*Outbound); ok {
-				selection = owner.reportViews().Diagnostics
-			}
-			local = marshal(unknownDiagnostics(selection, false))
-		}
-		d.mu.RLock()
-		if d.ctx.Err() != nil || owner != nil && d.current != owner {
-			d.mu.RUnlock()
-			return
-		}
-		d.diagnostics.Store(local)
-		d.mu.RUnlock()
 		select {
 		case <-d.ctx.Done():
 			return

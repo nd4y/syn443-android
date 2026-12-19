@@ -69,3 +69,19 @@ The Compose test holds an artificial provider call across the two-second
 boundary, replaces the job and network, and checks rejection, queued and
 cancelled states. It does not establish a device latency bound under concurrent
 diagnostics, telemetry, search and handover.
+
+### Network epoch of cached reports (AC16, NB-06)
+
+A network change can keep the same NetBird outbound. On native interface
+notification the host retires the cached peer page, its fallback connection
+header and the job page before the outbound cancels the old job. Both samplers
+capture an epoch before reading and recheck it when publishing. Reports
+collected across a change or during overlapping updates are discarded. No
+report lock is held while reading the SDK or cancelling the job.
+
+The next scheduled poll may show the previous job as stale history. Its job ID
+cannot cancel work in the new network. Only a fresh connection sample can
+start the new 30-second control stability interval, even if the entire change
+happened between two polls. Sampling cadence, worker counts and retry policy
+are unchanged. The native boundary is the interface notification. Delivery on
+a physical network switch and live provider roster coverage remain open.
