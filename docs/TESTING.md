@@ -900,3 +900,13 @@ relay counts and bounded diagnostic continuations distinguish partial
 observations from complete checks. No peer address enters hosted fixtures
 from a device. Real Cloud, private routes and mobile handover require
 separate operator acceptance.
+
+### DNS baseline for the network acknowledgement test
+
+The independent test UID sends two DNS queries on separate sockets within
+one provider call. It checks the VPN before, between and after the queries.
+Both replies must be correct, only one upstream exchange is allowed and
+the owner, generation and network epoch must stay fixed. A failed first
+query ends the sample. There is no retry, warm-up or deadline extension.
+Distinct assertion lines identify the failed phase in sanitized CI output.
+The post-handover query still needs a fresh answer before the old TTL ends.

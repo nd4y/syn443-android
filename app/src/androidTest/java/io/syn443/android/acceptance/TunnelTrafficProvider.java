@@ -41,7 +41,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
 
     @SuppressWarnings("deprecation")
     @Override public Bundle call(String method, String arg, Bundle extras) {
-        boolean handover = "handoverInitial".equals(method) || "handoverChanged".equals(method);
+        boolean baseline = "handoverInitialPair".equals(method);
+        boolean handover = baseline || "handoverChanged".equals(method);
         if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover)
                 || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches("[a-f0-9]{16}")
@@ -70,7 +71,16 @@ public final class TunnelTrafficProvider extends ContentProvider {
             }
             stage = "dns_a";
             if (handover) {
-                String answer = dns(arg, 1, "handoverChanged".equals(method));
+                // One IPC, two independent unbound sockets. A failed initial
+                // sample is terminal. Never turn the cache check into a retry.
+                String answer = dns(arg, 1, !baseline);
+                if (baseline && "ok".equals(answer)) {
+                    stage = "between";
+                    if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                    stage = "repeat";
+                    answer = dns(arg, 1, false);
+                    if ("timeout".equals(answer)) answer = "repeat_timeout";
+                }
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 result.putString("result", arg + "_" + answer);
