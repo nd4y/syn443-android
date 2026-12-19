@@ -28,7 +28,6 @@ import (
 	"github.com/sagernet/sing-box/protocol/group"
 	proxyhttp "github.com/sagernet/sing-box/protocol/http"
 	"github.com/sagernet/sing-box/protocol/socks"
-	proxyssh "github.com/sagernet/sing-box/protocol/ssh"
 	"github.com/sagernet/sing-box/protocol/vless"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
@@ -60,7 +59,7 @@ func wireNetworkBoxWithResolver(t *testing.T, listeners, nodes []map[string]any,
 	proxyhttp.RegisterOutbound(registry)
 	socks.RegisterOutbound(registry)
 	vless.RegisterOutbound(registry)
-	proxyssh.RegisterOutbound(registry)
+	registerPinnedSSHOutbound(registry)
 	group.RegisterSelector(registry)
 	group.RegisterURLTest(registry)
 	netbird.RegisterOutbound(registry)
@@ -108,7 +107,12 @@ type wireFixture struct {
 
 func listenWire(t *testing.T, handle func(net.Conn)) *wireFixture {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	return listenTCPWire(t, "tcp", "127.0.0.1:0", handle)
+}
+
+func listenTCPWire(t *testing.T, network, address string, handle func(net.Conn)) *wireFixture {
+	t.Helper()
+	listener, err := net.Listen(network, address)
 	if err != nil {
 		t.Fatal(err)
 	}

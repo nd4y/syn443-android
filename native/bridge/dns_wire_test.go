@@ -22,19 +22,33 @@ import (
 	"github.com/sagernet/sing/service"
 )
 
-func dnsAnswerWire(raw []byte, calls *atomic.Int32) ([]byte, error) {
+func dnsAnswerWire(raw []byte, calls *atomic.Int32, qtype uint16) ([]byte, error) {
+	// Count even unexpected questions so that a wrong-family fallback is visible.
+	calls.Add(1)
 	query := new(mdns.Msg)
-	if query.Unpack(raw) != nil || len(query.Question) != 1 || query.Question[0].Name != "probe.example.invalid." || query.Question[0].Qtype != mdns.TypeA {
+	if query.Unpack(raw) != nil || len(query.Question) != 1 || query.Question[0].Name != "probe.example.invalid." || query.Question[0].Qtype != qtype || query.Question[0].Qclass != mdns.ClassINET {
 		return nil, errors.New("unexpected synthetic DNS question")
 	}
-	calls.Add(1)
 	reply := new(mdns.Msg)
 	reply.SetReply(query)
-	reply.Answer = []mdns.RR{&mdns.A{Hdr: mdns.RR_Header{Name: query.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 30}, A: net.IPv4(198, 51, 100, 9)}}
+	header := mdns.RR_Header{Name: query.Question[0].Name, Rrtype: qtype, Class: mdns.ClassINET, Ttl: 30}
+	switch qtype {
+	case mdns.TypeA:
+		reply.Answer = []mdns.RR{&mdns.A{Hdr: header, A: net.IPv4(198, 51, 100, 9)}}
+	case mdns.TypeAAAA:
+		reply.Answer = []mdns.RR{&mdns.AAAA{Hdr: header, AAAA: net.ParseIP("2001:db8::9")}}
+	default:
+		return nil, errors.New("unexpected DNS fixture type")
+	}
 	return reply.Pack()
 }
 
 func dnsWire(t *testing.T, transport string) (map[string]any, *atomic.Int32) {
+	t.Helper()
+	return dnsQuestionWire(t, transport, mdns.TypeA)
+}
+
+func dnsQuestionWire(t *testing.T, transport string, qtype uint16) (map[string]any, *atomic.Int32) {
 	t.Helper()
 	certificate, _, keyPair := wireTLS(t)
 	calls := &atomic.Int32{}
@@ -52,7 +66,7 @@ func dnsWire(t *testing.T, transport string) (map[string]any, *atomic.Int32) {
 			if err != nil {
 				return
 			}
-			reply, err := dnsAnswerWire(raw, calls)
+			reply, err := dnsAnswerWire(raw, calls, qtype)
 			if err != nil {
 				return
 			}
@@ -113,7 +127,7 @@ func dnsWire(t *testing.T, transport string) (map[string]any, *atomic.Int32) {
 				writer.WriteHeader(400)
 				return
 			}
-			answer, err := dnsAnswerWire(raw, calls)
+			answer, err := dnsAnswerWire(raw, calls, qtype)
 			if err != nil {
 				writer.WriteHeader(400)
 				return
@@ -183,7 +197,7 @@ func dnsWire(t *testing.T, transport string) (map[string]any, *atomic.Int32) {
 			if _, err = io.ReadFull(stream, raw); err != nil {
 				return
 			}
-			answer, err := dnsAnswerWire(raw, calls)
+			answer, err := dnsAnswerWire(raw, calls, qtype)
 			if err != nil {
 				return
 			}

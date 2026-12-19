@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +18,12 @@ import (
 
 func udpEchoWire(t *testing.T) (*net.UDPConn, *atomic.Int32) {
 	t.Helper()
-	socket, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return udpEchoAtWire(t, "udp4", net.IPv4(127, 0, 0, 1))
+}
+
+func udpEchoAtWire(t *testing.T, network string, ip net.IP) (*net.UDPConn, *atomic.Int32) {
+	t.Helper()
+	socket, e := net.ListenUDP(network, &net.UDPAddr{IP: ip})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -141,7 +147,11 @@ func udpPayloadWire(proxy adapter.Outbound, destination *net.UDPAddr) error {
 	if e != nil {
 		return e
 	}
-	defer packets.Close()
+	closePackets := sync.OnceFunc(func() { _ = packets.Close() })
+	defer closePackets()
+	// A packet connection over XHTTP can ignore deadlines on the stream.
+	stop := context.AfterFunc(ctx, closePackets)
+	defer stop()
 	_ = packets.SetDeadline(time.Now().Add(2 * time.Second))
 	message := []byte("syn443-udp-wire")
 	if _, e = packets.WriteTo(message, destination); e != nil {

@@ -839,3 +839,26 @@ They do not test issuer availability or schedule a physical background job.
 The handover contention test also starts a report before two mandatory check
 dispatches. It follows cancelled peer work and a late upload completion across
 network epochs. Virtual time and explicit queues make the ordering repeatable.
+
+## Transport matrix and NetBird views
+
+The native job requires 82 additional Go run/pass pairs in each of the ordinary
+and race streams. They cover the client/server XHTTP mode combinations on h2
+and h3, blocked UDP, a four-hop SSH key route, invalid SSH configuration,
+IPv6 TCP and UDP payloads over VLESS, AAAA answers over six DNS transports
+and authenticated DNS over SSH. IPv6 destinations use loopback. The outer
+links are IPv4. These fixtures cannot establish physical carrier support.
+
+`TransportPathsTest` checks preflight before Android opens an engine.
+Every selectable branch is visited. Route depth counts proxy hops separately
+from selector nesting. A TCP entry can carry a VLESS datagram inside h2.
+HTTP/3 requires a UDP entry. The SSH adapter accepts only pinned servers and
+inline credentials. The server key is never learned from a connection.
+
+Direct NetBird permits a 2 to 30 second `direct_ice_timeout_seconds` setting.
+Omission preserves eight seconds. This setting belongs to one direct lease.
+It cannot enable a direct fallback from a VLESS underlay. Peer ICE types,
+relay counts and bounded diagnostic continuations distinguish partial
+observations from complete checks. No peer address enters hosted fixtures
+from a device. Real Cloud, private routes and mobile handover require
+separate operator acceptance.

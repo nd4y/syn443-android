@@ -177,6 +177,77 @@ func TestReportViewPeersPageRealRosterWithoutWholeSliceRetention(t *testing.T) {
 }
 
 func TestReportViewDiagnosticTargetsAndCoverageRemainBounded(t *testing.T) {
+	t.Run("explicitContinuationUsesFreshAddressesAndResetsOnHandover", func(t *testing.T) {
+		p := &reportTestPeer{snapshot: reportRoster(1027)}
+		for i := range p.snapshot.Peers {
+			// Already in SDK address order. The fake accepts documentation IPv6.
+			p.snapshot.Peers[i].IP = fmt.Sprintf("2001:db8::%04x", i+1)
+		}
+		o := reportOwner(t, p)
+		run := func() diagnosticReport {
+			StartDiagnostics()
+			reportWait(t, func() bool { o.diagMu.Lock(); defer o.diagMu.Unlock(); return !o.diagBusy })
+			return reportRead(t, o)
+		}
+		first := run()
+		if !first.HasMore || first.View.Start != 0 || first.Coverage.Checked != 1024 || p.probeCalls.Load() != 1024 {
+			t.Fatal("first batch failed or launched another batch automatically")
+		}
+		// Remove two earlier peers including the old boundary, rename the next.
+		peers := p.snapshot.Peers
+		p.snapshot.Peers = append(peers[1:1023:1023], peers[1024:]...)
+		p.snapshot.Peers[1022].FQDN = "renamed.example.invalid"
+		next := run()
+		if next.HasMore || next.View.Start != 1022 || next.State != "partial" ||
+			next.Coverage != (reportCoverage{1025, 3, 3, 1022, 1022}) || len(next.Results) != 3 ||
+			next.Results[0].FQDN != "renamed.example.invalid" || next.Results[0].IP != peers[1024].IP ||
+			p.probeCalls.Load() != 1027 {
+			t.Fatal("fresh tail skipped, repeated, or counted under an earlier snapshot")
+		}
+		if !RequestView(reportViewRequest("peers", 63, "tail")) {
+			t.Fatal("tail page rejected")
+		}
+		var conn connectionReport
+		if !decodeReport(RuntimeStatus(), &conn) || !validConnectionReport(conn) || conn.View.Page != 0 ||
+			conn.View.Start != 1022 || conn.View.Request != "tail" || len(conn.Peers) != 3 ||
+			conn.Peers[0].IP != next.Results[0].IP || p.probeCalls.Load() != 1027 {
+			t.Fatal("tail connection page or read-only ownership lost")
+		}
+		if !run().HasMore {
+			t.Fatal("a finished batch sequence failed to wrap")
+		}
+		o.InterfaceUpdated()
+		if stale := reportRead(t, o); !stale.Stale || stale.HasMore {
+			t.Fatal("epoch retained an old continuation")
+		}
+		if reset := run(); reset.View.Start != 0 || reset.Coverage.Checked != 1024 {
+			t.Fatal("old cursor crossed a network boundary")
+		}
+	})
+	t.Run("interruptedDispatchLeavesQueuedPeersForNextExplicitJob", func(t *testing.T) {
+		p := &reportTestPeer{snapshot: reportRoster(8)}
+		o := reportOwner(t, p)
+		o.job = DiagnosticJob{id: "fixture", State: "running", total: 8, planned: 8}
+		for i, peer := range p.snapshot.Peers {
+			state := "queued"
+			if i < 4 {
+				state = "checking"
+			}
+			o.job.Results = append(o.job.Results, ProbeResult{State: state, IP: peer.IP, IPValid: true})
+		}
+		o.diagMu.Lock()
+		o.finishInterruptedDiagnostic("fixture", context.DeadlineExceeded)
+		o.diagMu.Unlock()
+		if before := reportRead(t, o); !before.HasMore || before.Coverage.Checked != 0 || p.probeCalls.Load() != 0 {
+			t.Fatal("interruption fabricated a result or spawned traffic")
+		}
+		StartDiagnostics()
+		reportWait(t, func() bool { o.diagMu.Lock(); defer o.diagMu.Unlock(); return !o.diagBusy })
+		if current := reportRead(t, o); current.View.Start != 4 || current.HasMore || current.Coverage.Checked != 4 ||
+			p.probeCalls.Load() != 4 || current.Results[0].IP != p.snapshot.Peers[4].IP {
+			t.Fatal("queued tail starved behind interrupted probes")
+		}
+	})
 	p := &reportTestPeer{snapshot: reportRoster(1025)}
 	entered := make(chan struct{}, 4)
 	release := make(chan struct{})
@@ -223,6 +294,22 @@ func TestReportViewDiagnosticTargetsAndCoverageRemainBounded(t *testing.T) {
 }
 
 func TestReportViewPartialCancelledAndInvalidTargetsNeverClaimComplete(t *testing.T) {
+	t.Run("revokedOrUnsentDoesNotCountAsNoReply", func(t *testing.T) {
+		p := &reportTestPeer{snapshot: reportRoster(1), probeFn: func(context.Context, string) (time.Duration, error) {
+			return 0, embed.ErrProbeNotSent
+		}}
+		o := reportOwner(t, p)
+		StartDiagnostics()
+		reportWait(t, func() bool { o.diagMu.Lock(); defer o.diagMu.Unlock(); return !o.diagBusy })
+		r := reportRead(t, o)
+		if r.State != "partial" || r.HasMore || r.Results[0].State != "not_sent" || r.Coverage.Checked != 0 || r.Coverage.Unprobed != 1 {
+			t.Fatal("unsent request reported as ICMP evidence")
+		}
+		r.Coverage.Checked, r.Coverage.Unprobed = 1, 0
+		if validDiagnosticReport(r) {
+			t.Fatal("contradictory checked count accepted")
+		}
+	})
 	for _, invalid := range []bool{false, true} {
 		t.Run(fmt.Sprint(invalid), func(t *testing.T) {
 			p := &reportTestPeer{snapshot: reportRoster(2), probeFn: func(context.Context, string) (time.Duration, error) { return 0, errors.New("synthetic no reply") }}
@@ -252,6 +339,35 @@ func TestReportViewPartialCancelledAndInvalidTargetsNeverClaimComplete(t *testin
 }
 
 func TestReportViewUTF8IdentifiersAndNumericBoundsAreOwned(t *testing.T) {
+	t.Run("relayAndTypedIceAreSeparateFromTransport", func(t *testing.T) {
+		p := &reportTestPeer{snapshot: reportRoster(3)}
+		o := reportOwner(t, p)
+		s := p.snapshot
+		s.RelayServers, s.RelayConnected = 3, 1
+		for i := range s.Peers {
+			s.Peers[i].LocalICE, s.Peers[i].RemoteICE = "host", "prflx"
+			s.Peers[i].LastHandshake = time.Unix(1700000000, 0)
+			s.Peers[i].BytesTx, s.Peers[i].BytesRx = 100, 200
+		}
+		s.Peers[1].Relayed, s.Peers[2].State = true, "connecting"
+		report := projectConnection(o, s, reportSelection{})
+		if !validConnectionReport(report) || report.Mode != "direct" || report.RelayServers != 3 || report.RelayConnected != 1 ||
+			report.Peers[0].RemoteICE != "prflx" || !report.Peers[0].StatsValid || report.Peers[0].BytesTx != 100 ||
+			report.Peers[0].BytesRx != 200 || report.Peers[0].LastHandshake.IsZero() || !report.Peers[1].Relayed ||
+			report.Peers[1].RemoteICE != "" || report.Peers[2].LocalICE != "" {
+			t.Fatal("peer path was inferred from transport or stale ICE")
+		}
+		s.Peers[0].RemoteICE = "unexpected.example.invalid"
+		s.StatsUnavailable = true
+		report = projectConnection(o, s, reportSelection{})
+		if report.Peers[0].StatsValid || strings.Contains(marshal(report), "unexpected") || !validConnectionReport(report) {
+			t.Fatal("untrusted candidate or unavailable counters exposed")
+		}
+		report.RelayConnected = 4
+		if validConnectionReport(report) {
+			t.Fatal("impossible relay counts accepted")
+		}
+	})
 	message := "session startup: connection refused [redacted]"
 	state := boundedModule(moduleState{Mode: "direct", Failure: message})
 	if state.Failure != message || state.FailureTruncated {

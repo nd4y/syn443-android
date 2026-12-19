@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import io.syn443.recovery.RouteEvidence
 import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,25 +10,42 @@ internal object NetBirdPresentation {
     private val diagnosticId = Regex("[0-9a-f]{32}")
     internal fun validDiagnosticId(value: String) = value.length == 32 && diagnosticId.matches(value)
     data class Row(val fqdn: String?, val ip: String?, val state: String,
-        val relayed: Boolean?, val rttMs: Long?, val truncated: Boolean) {
+        val relayed: Boolean?, val rttMs: Long?, val truncated: Boolean,
+        val localIce: String?, val remoteIce: String?, val handshake: Instant?, val sent: Long?, val received: Long?) {
+        val peerPath: String get() = when {
+            state != "connected" || relayed == null -> "путь н/д"
+            relayed -> "relay"
+            else -> "P2P · ICE ${localIce ?: "н/д"} → ${remoteIce ?: "н/д"}"
+        }
+        val probeLabel: String get() = when (state) {
+            "reply" -> "есть ответ" + (rttMs?.let { " · $it мс" } ?: "")
+            "no_reply" -> "нет ответа ICMP"
+            "not_sent" -> "не проверен (запрос не отправлен)"
+            "invalid_target" -> "не проверен (неверный адрес)"
+            "limit" -> "не проверен (лимит)"
+            "cancelled" -> "проверка прервана"
+            "checking" -> "идёт проверка"
+            "queued" -> "в очереди"
+            else -> "результат неизвестен"
+        }
         override fun toString() = "NetBirdRow([redacted])"
     }
     data class View(val page: Int, val total: Int, val retained: Int, val shown: Int,
-        val omitted: Int, val pages: Int, val request: String) {
+        val omitted: Int, val pages: Int, val request: String, val start: Int) {
         override fun toString() = "NetBirdView([redacted])"
     }
     data class Section(val rows: List<Row>, val view: View?, val reported: Int?) {
         override fun toString() = "NetBirdSection([redacted])"
     }
     data class Coverage(val total: Int, val planned: Int, val checked: Int, val unprobed: Int, val omitted: Int) {
-        val complete: Boolean get() = checked == total && planned == total && unprobed == 0 && omitted == 0
+        val complete: Boolean get() = total > 0 && checked == total && planned == total && unprobed == 0 && omitted == 0
         override fun toString() = "NetBirdCoverage([redacted])"
     }
     data class Report(val active: Boolean?, val phase: String, val mode: String?, val proxy: String?,
         val management: Boolean?, val signal: Boolean?, val canDiagnose: Boolean, val stale: Boolean,
         val reason: String?, val failure: String?, val peers: Section, val diagnostics: Section,
         val diagnosticState: String, val coverage: Coverage?, val diagnosticStale: Boolean?, val failureTruncated: Boolean? = null,
-        val cancellableJob: String? = null) {
+        val cancellableJob: String? = null, val relayStatus: String? = null, val hasMore: Boolean = false) {
         val connection: String get() = "Cloud: ${management?.toString() ?: "н/д"}; signal: ${signal?.toString() ?: "н/д"}"
         val transport: String get() = when (mode) {
             "direct" -> "Подключение напрямую; relay используется как резерв"
@@ -38,7 +56,7 @@ internal object NetBirdPresentation {
             "preparing" -> "Получение списка пиров"
             "no_peers" -> if (coverage?.total == 0) "Нет пиров для проверки. После подключения список может ещё обновляться." else "Нет данных о пирах для проверки"
             "running" -> "Выполняется"
-            "completed" -> if (coverage?.complete == true) "Завершена" else "Завершена; полный охват не подтверждён"
+            "completed" -> if (diagnosticStale == false && coverage?.complete == true) "Завершена" else "Завершена; полный охват не подтверждён"
             "partial" -> "Частичная"
             "cancelled" -> "Отменена"
             "unavailable" -> "Недоступна"
@@ -65,10 +83,39 @@ internal object NetBirdPresentation {
         is Long -> value.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
         else -> null
     }
+    private fun boundedLong(owner: JSONObject?, field: String): Long? = when (val value = owner?.opt(field)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }?.takeIf { it in 0L..9_007_199_254_740_991L }
+
+    // Only the controller's separate, scoped route observation can confirm
+    // the assigned target. Peer echoes, control and relay are independent.
+    fun resourceStatus(health: JSONObject?): String {
+        val unknown = "нет свежей проверки"
+        val routes = health?.optJSONArray("routes") ?: return unknown
+        if (routes.length() !in 1..64) return unknown
+        val row = (0 until routes.length()).mapNotNull { routes.optJSONObject(it) }
+            .singleOrNull { it.opt("type") == "netbird" } ?: return unknown
+        if (row.opt("configured") == false) return "проверка не назначена"
+        if (row.opt("configured") != true) return unknown
+        if (row.opt("checkPending") == true || row.opt("state") == "checking") return "идёт проверка"
+        val age = boundedLong(row, "ageMs") ?: return unknown
+        if (age > RouteEvidence.DEFAULT_TTL_MS) return unknown
+        return when (row.opt("state")) {
+            "working" -> "проверка пройдена"
+            "failed" -> "проверка не пройдена"
+            "incomplete" -> "проверка не завершена"
+            else -> unknown
+        }
+    }
+
     private fun view(owner: JSONObject?, length: Int?): View? {
         if (owner?.has("metadata_unknown") == true && bool(owner, "metadata_unknown") != false) return null
         val value = owner?.opt("view") as? JSONObject ?: return null
-        if (value.keys().asSequence().toSet() != setOf("page", "page_size", "total", "retained", "shown", "omitted", "pages", "request")) return null
+        val fields = value.keys().asSequence().toSet()
+        if (fields - "start" != setOf("page", "page_size", "total", "retained", "shown", "omitted", "pages", "request")) return null
+        val start = if ("start" in fields) count(value, "start") ?: return null else 0
         val page = count(value, "page") ?: return null
         if (count(value, "page_size") != 16) return null
         val total = count(value, "total") ?: return null
@@ -77,23 +124,38 @@ internal object NetBirdPresentation {
         val omitted = count(value, "omitted") ?: return null
         val pages = count(value, "pages") ?: return null
         val request = text(value.opt("request"), 64)?.takeIf { it.all { char -> char.code in 32..126 } } ?: return null
+        if ("start" in fields && (start > total || start != 0 && start == total || retained != minOf(1024, total - start))) return null
         if (retained > 1024 || retained > total || omitted != total - retained || pages != (retained + 15) / 16 ||
             page !in 0..63 || (pages == 0 && page != 0) || (pages > 0 && page >= pages) ||
             shown != minOf(16, maxOf(0, retained - page * 16)) || shown != length || shown > 16) return null
-        return View(page, total, retained, shown, omitted, pages, request)
+        return View(page, total, retained, shown, omitted, pages, request, start)
     }
-    private fun section(owner: JSONObject?, name: String, diagnostics: Boolean): Section {
+    private fun section(owner: JSONObject?, name: String, diagnostics: Boolean, nowWallMs: Long): Section {
         val values = owner?.opt(name) as? JSONArray
         val rows = ArrayList<Row>(16)
         if (values != null) for (index in 0 until minOf(16, values.length())) {
             val row = values.opt(index) as? JSONObject
-            val known = if (diagnostics) setOf("queued", "checking", "reply", "no_reply", "cancelled", "invalid_target", "limit")
+            val known = if (diagnostics) setOf("queued", "checking", "reply", "no_reply", "cancelled", "invalid_target", "limit", "not_sent")
                 else setOf("connected", "connecting", "disconnected")
             val state = (row?.opt("state") as? String)?.takeIf { it in known } ?: "неизвестно"
-            val rtt = if (state == "reply") count(row, "rtt_ms")?.takeIf { it <= 30_000 }?.toLong() else null
+            val rtt = if (state == "reply") count(row, "rtt_ms")?.takeIf { it <= 12_000 }?.toLong() else null
             val ip = if (row?.has("ip_valid") == true && bool(row, "ip_valid") != true) null else text(row?.opt("ip"), 64)?.takeIf { it.isNotEmpty() }
+            val relayed = if (!diagnostics && state == "connected") bool(row, "relayed") else null
+            fun ice(field: String) = if (relayed == false) text(row?.opt(field), 5)?.takeIf {
+                it in setOf("host", "srflx", "prflx", "relay")
+            } else null
+            val statsAvailable = !diagnostics &&
+                (owner?.has("stats_unavailable") != true || bool(owner, "stats_unavailable") == false) &&
+                (row?.has("stats_valid") != true || bool(row, "stats_valid") == true)
+            val stats = row.takeIf { statsAvailable }
+            val handshake = text(stats?.opt("last_handshake"), 64)?.let {
+                runCatching { Instant.parse(it) }.getOrNull()?.takeIf { instant ->
+                    instant > Instant.EPOCH && instant <= Instant.ofEpochMilli(nowWallMs)
+                }
+            }
             rows += Row(text(row?.opt("fqdn"), 96)?.takeIf { it.isNotEmpty() }, ip, state,
-                bool(row, "relayed"), rtt, bool(row, "fqdn_truncated") == true)
+                relayed, rtt, bool(row, "fqdn_truncated") == true, ice("local_ice"), ice("remote_ice"),
+                handshake, boundedLong(stats, "bytes_tx"), boundedLong(stats, "bytes_rx"))
         }
         val validRows = values != null && values.length() <= 16 && (0 until values.length()).all { values.opt(it) is JSONObject }
         return Section(java.util.Collections.unmodifiableList(rows), if (validRows) view(owner, values?.length()) else null, values?.length())
@@ -117,8 +179,8 @@ internal object NetBirdPresentation {
         val state = overlay.opt("peer_state") as? JSONObject
         val connectionUnknown = state?.has("connection_unknown") == true && bool(state, "connection_unknown") != false
         val diagnostics = overlay.opt("diagnostics") as? JSONObject
-        val peers = section(state, "peers", false)
-        val results = section(diagnostics, "results", true)
+        val peers = section(state, "peers", false, nowWallMs)
+        val results = section(diagnostics, "results", true, nowWallMs)
         val modeRaw = if (overlay.has("mode")) overlay.opt("mode") else state?.opt("mode")
         val mode = (modeRaw as? String)?.takeIf { it in setOf("direct", "vless") }?.takeUnless {
             state?.has("mode") == true && state.opt("mode") != it
@@ -129,14 +191,26 @@ internal object NetBirdPresentation {
         val phase = text(overlay.opt("phase"), 48)?.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]{0,47}")) } ?: "неизвестно"
         val reason = text(overlay.opt("reason"), 64)?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) }
         val failure = text(overlay.opt("last_failure"), 512)?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }
+        val servers = count(state, "relay_servers")
+        val connected = count(state, "relay_connected")
+        val relay = if (!connectionUnknown && servers != null && servers > 0 && connected != null && connected <= servers)
+            "подключено $connected из $servers" else null
+        val progress = coverage(diagnostics, results.view)?.takeIf { coverage ->
+            val checkedRows = results.rows.count { it.state == "reply" || it.state == "no_reply" }
+            val unseen = (results.view?.retained ?: 0) - results.rows.size
+            coverage.checked - checkedRows in 0..unseen
+        }
         return Report(bool(overlay, "active"), phase, mode, text(state?.opt("selected_proxy"), 96)?.takeIf { it.isNotEmpty() },
             if (connectionUnknown) null else bool(state, "management_connected"),
             if (connectionUnknown) null else bool(state, "signal_connected"),
             !connectionUnknown && bool(overlay, "active") == true && bool(state, "active") == true, stale, reason, failure, peers, results,
             (diagnostics?.opt("state") as? String)?.takeIf { it in setOf("preparing", "no_peers", "running", "completed", "partial", "cancelled", "unavailable") } ?: "unknown",
-            coverage(diagnostics, results.view), bool(diagnostics, "stale"), bool(overlay, "last_failure_truncated"),
+            progress, bool(diagnostics, "stale"), bool(overlay, "last_failure_truncated"),
             (diagnostics?.opt("job_id") as? String)?.takeIf { validDiagnosticId(it) &&
                 bool(overlay, "active") == true && bool(diagnostics, "stale") == false &&
-                diagnostics?.optString("state") in setOf("preparing", "running") })
+                diagnostics?.optString("state") in setOf("preparing", "running") },
+            relayStatus = relay,
+            hasMore = progress != null && progress.unprobed > 0 && diagnostics?.opt("state") == "partial" &&
+                bool(diagnostics, "stale") == false && bool(diagnostics, "has_more") == true)
     }
 }

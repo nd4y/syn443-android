@@ -104,6 +104,7 @@ object EngineConfig {
         }
         val final = value.optJSONObject("route")?.optString("final").orEmpty()
         require(final.isEmpty() || final in tags)
+        TransportPaths.validate(value)
         RouteSnapshot.validate(value)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)

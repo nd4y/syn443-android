@@ -3,6 +3,36 @@ import json
 from pathlib import Path
 import sys
 
+TRANSPORT_REQUIRED = {
+    'TestRegisteredXHTTPClientServerMatrix',
+    'TestRegisteredXHTTPBlockedUDPDoesNotRetryOnTCP',
+    'TestRegisteredSSHKeyThroughXHTTP',
+    'TestRegisteredSSHRejectsUnsafeConfiguration',
+    'TestRegisteredVLESSIPv6Loopback',
+    'TestRegisteredDNSAAAA',
+    'TestRegisteredDNSAAAAThroughSSH',
+}
+_XHTTP_MODES = ('auto', 'packet-up', 'stream-up', 'stream-one')
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredXHTTPClientServerMatrix/{version}/{client}/{server}'
+    for version in ('h2', 'h3') for client in _XHTTP_MODES for server in _XHTTP_MODES)
+TRANSPORT_REQUIRED.update('TestRegisteredSSHKeyThroughXHTTP/' + case for case in (
+    'plain', 'encrypted', 'rotated-pin', 'wrong-key', 'wrong-host', 'wrong-uuid', 'denied-destination'))
+TRANSPORT_REQUIRED.update('TestRegisteredSSHRejectsUnsafeConfiguration/' + case for case in (
+    'missing-pin', 'empty-pin', 'blank-pin', 'invalid-pin', 'multiline-pin',
+    'too-many-pins', 'oversized-pin', 'local-key', 'invalid-key', 'wrong-passphrase'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredVLESSIPv6Loopback/{transport}/{network}/{case}'
+    for transport in ('tls', 'xhttp-h2', 'xhttp-h3') for network in ('tcp', 'udp')
+    for case in ('valid', 'wrong-uuid'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredDNSAAAA/{transport}/{case}'
+    for transport in ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
+    for case in (('valid',) if transport in ('udp', 'tcp') else ('valid', 'wrong-trust-root')))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredDNSAAAAThroughSSH/{transport}/{case}'
+    for transport in ('tls', 'https') for case in ('valid', 'wrong-host'))
+
 REQUIRED = {
     'TestQueuedDiagnosticRejectsChangedNetworkBeforeRoster',
     'TestQueuedDiagnosticCannotBorrowReplacementOwner',
@@ -115,6 +145,7 @@ def verify(lines, required=REQUIRED, expected_package='io.syn443/engine-netbird'
 if __name__ == '__main__':
     modes = {
         (): (REQUIRED, 'io.syn443/engine-netbird'),
+        ('--transport-matrix',): (TRANSPORT_REQUIRED, 'io.syn443/bridge'),
         ('--path-candidates',): (PATH_REQUIRED, 'io.syn443/bridge'),
         ('--route-graph',): ({'TestPublicCandidateSeparatesDeclaredExitFromGroupIntent'}, 'io.syn443/routegraph'),
         ('--assigned-route',): (ASSIGNED_REQUIRED, 'io.syn443/bridge'),

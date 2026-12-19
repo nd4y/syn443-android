@@ -1,9 +1,9 @@
 diff --git a/client/embed/diagnostics.go b/client/embed/diagnostics.go
 new file mode 100644
-index 0000000..a02d152
+index 0000000..ed1e1ed
 --- /dev/null
 +++ b/client/embed/diagnostics.go
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,164 @@
 +package embed
 +
 +import (
@@ -13,6 +13,7 @@ index 0000000..a02d152
 +	"errors"
 +	"net"
 +	"sort"
++	"strings"
 +	"time"
 +
 +	"github.com/netbirdio/netbird/client/internal/stdnet"
@@ -25,6 +26,9 @@ index 0000000..a02d152
 +type ConnectionSnapshot struct {
 +	ManagementConnected bool           `json:"management_connected"`
 +	SignalConnected     bool           `json:"signal_connected"`
++	RelayServers        int            `json:"relay_servers"`
++	RelayConnected      int            `json:"relay_connected"`
++	StatsUnavailable    bool           `json:"stats_unavailable"`
 +	IP                  string         `json:"ip"`
 +	FQDN                string         `json:"fqdn"`
 +	Peers               []PeerSnapshot `json:"peers"`
@@ -34,16 +38,28 @@ index 0000000..a02d152
 +	FQDN          string    `json:"fqdn"`
 +	State         string    `json:"state"`
 +	Relayed       bool      `json:"relayed"`
++	LocalICE      string    `json:"local_ice"`
++	RemoteICE     string    `json:"remote_ice"`
 +	LastHandshake time.Time `json:"last_handshake"`
 +	BytesTx       int64     `json:"bytes_tx"`
 +	BytesRx       int64     `json:"bytes_rx"`
 +}
 +
 +func (c *Client) ConnectionSnapshot() ConnectionSnapshot {
-+	_ = c.recorder.RefreshWireGuardStats()
++	statsErr := c.recorder.RefreshWireGuardStats()
 +	s := c.recorder.GetFullStatus()
 +	result := ConnectionSnapshot{ManagementConnected: s.ManagementState.Connected, SignalConnected: s.SignalState.Connected,
 +		IP: s.LocalPeerState.IP, FQDN: s.LocalPeerState.FQDN, Peers: make([]PeerSnapshot, 0, len(s.Peers))}
++	result.StatsUnavailable = statsErr != nil
++	for _, server := range s.Relays {
++		// The recorder also carries STUN and TURN probes. Never export URLs.
++		if strings.HasPrefix(server.URI, "rel://") || strings.HasPrefix(server.URI, "rels://") {
++			result.RelayServers++
++			if server.Err == nil {
++				result.RelayConnected++
++			}
++		}
++	}
 +	for _, p := range s.Peers {
 +		state := "disconnected"
 +		if p.ConnStatus == 1 {
@@ -53,30 +69,50 @@ index 0000000..a02d152
 +			state = "connected"
 +		}
 +		result.Peers = append(result.Peers, PeerSnapshot{IP: p.IP, FQDN: p.FQDN, State: state, Relayed: p.Relayed,
++			LocalICE: p.LocalIceCandidateType, RemoteICE: p.RemoteIceCandidateType,
 +			LastHandshake: p.LastWireguardHandshake, BytesTx: p.BytesTx, BytesRx: p.BytesRx})
 +	}
 +	sort.Slice(result.Peers, func(i, j int) bool {
-+		return result.Peers[i].FQDN+result.Peers[i].IP < result.Peers[j].FQDN+result.Peers[j].IP
++		// A diagnostic continuation uses the last address, independent of
++		// renames or insertions before it. Unusable targets sort last.
++		left, right := result.Peers[i], result.Peers[j]
++		a, b := DiagnosticOrder(left.IP), DiagnosticOrder(right.IP)
++		if a != b {
++			return a < b
++		}
++		return left.FQDN < right.FQDN
 +	})
 +	return result
 +}
++
++func DiagnosticOrder(address string) string {
++	if len(address) > 64 || net.ParseIP(address) == nil {
++		return "\xff"
++	}
++	return address
++}
++
++// ErrProbeNotSent means no ICMP request was transmitted.
++var ErrProbeNotSent = errors.New("peer probe not sent")
 +
 +// ProbePeer sends one ICMP echo inside the userspace WireGuard tunnel. Only
 +// authorized recorder peers are accepted, never arbitrary diagnostic targets.
 +func (c *Client) ProbePeer(ctx context.Context, address string) (time.Duration, error) {
 +	allowed := false
-+	for _, p := range c.ConnectionSnapshot().Peers {
++	// Recheck the fresh authorized roster, including idle peers, without
++	// refreshing WireGuard statistics or sorting every peer for each echo.
++	for _, p := range c.recorder.GetFullStatus().Peers {
 +		if p.IP == address {
 +			allowed = true
 +			break
 +		}
 +	}
-+	if !allowed || net.ParseIP(address).To4() == nil {
-+		return 0, errors.New("not an authorized IPv4 peer")
++	if !allowed || net.ParseIP(address).To4() == nil || ctx.Err() != nil {
++		return 0, ErrProbeNotSent
 +	}
 +	conn, err := c.DialContext(ctx, "ping4", address)
 +	if err != nil {
-+		return 0, err
++		return 0, ErrProbeNotSent
 +	}
 +	defer conn.Close()
 +	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -86,22 +122,22 @@ index 0000000..a02d152
 +		deadline = d
 +	}
 +	if err = conn.SetDeadline(deadline); err != nil {
-+		return 0, err
++		return 0, ErrProbeNotSent
 +	}
 +	nonce := make([]byte, 24)
 +	if _, err = rand.Read(nonce); err != nil {
-+		return 0, err
++		return 0, ErrProbeNotSent
 +	}
 +	id := int(binary.BigEndian.Uint16(nonce[:2]))
 +	seq := int(binary.BigEndian.Uint16(nonce[2:4]))
 +	request := icmp.Message{Type: ipv4.ICMPTypeEcho, Body: &icmp.Echo{ID: id, Seq: seq, Data: nonce}}
 +	wire, err := request.Marshal(nil)
 +	if err != nil {
-+		return 0, err
++		return 0, ErrProbeNotSent
 +	}
 +	started := time.Now()
 +	if _, err = conn.Write(wire); err != nil {
-+		return 0, err
++		return 0, ErrProbeNotSent
 +	}
 +	buffer := make([]byte, 1500)
 +	for {
@@ -213,7 +249,7 @@ index 208e718..0690f69 100644
  	"github.com/netbirdio/netbird/shared/management/domain"
  	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
  	"github.com/netbirdio/netbird/util/capture"
-@@ -56,11 +57,20 @@ type Client struct {
+@@ -56,11 +57,22 @@ type Client struct {
  	recorder   *peer.Status
  	// inMemoryState is set when no StatePath was given in netstack mode,
  	// where the client changes nothing on the host that needs restoring.
@@ -221,6 +257,7 @@ index 208e718..0690f69 100644
 +	inMemoryState   bool
 +	underlayDialer  underlay.Dialer
 +	directResolver  func(context.Context, string) ([]net.IPAddr, error)
++	directICESeconds int
 +	releaseUnderlay func()
  }
  
@@ -232,10 +269,11 @@ index 208e718..0690f69 100644
 +	UnderlayDialer underlay.Dialer
 +	// DirectResolver explicitly enables physical networking with Android socket protection.
 +	DirectResolver func(context.Context, string) ([]net.IPAddr, error)
++	DirectICESeconds int
  	// DeviceName is this peer's name in the network
  	DeviceName string
  	// SetupKey is used for authentication
-@@ -156,7 +166,7 @@ func (opts *Options) validateCredentials() error {
+@@ -156,7 +168,7 @@ func (opts *Options) validateCredentials() error {
  		credentialsProvided++
  	}
  
@@ -244,7 +282,7 @@ index 208e718..0690f69 100644
  		return fmt.Errorf("one of SetupKey, JWTToken, or PrivateKey must be provided")
  	}
  	if credentialsProvided > 1 {
-@@ -167,7 +177,12 @@ func (opts *Options) validateCredentials() error {
+@@ -167,7 +179,12 @@ func (opts *Options) validateCredentials() error {
  }
  
  // New creates a new netbird embedded client.
@@ -257,7 +295,7 @@ index 208e718..0690f69 100644
  	if err := opts.validateCredentials(); err != nil {
  		return nil, err
  	}
-@@ -241,6 +256,16 @@ func New(opts Options) (*Client, error) {
+@@ -241,6 +258,16 @@ func New(opts Options) (*Client, error) {
  	// MDM policy explicitly so a forced ManagementURL / PSK / other
  	// managed key takes effect on this embedded engine instance.
  	config.ApplyMDMPolicy(mdm.NewLoader(nil).Load())
@@ -274,7 +312,7 @@ index 208e718..0690f69 100644
  
  	if opts.PrivateKey != "" {
  		config.PrivateKey = opts.PrivateKey
-@@ -263,11 +288,13 @@ func New(opts Options) (*Client, error) {
+@@ -263,11 +290,14 @@ func New(opts Options) (*Client, error) {
  	}
  
  	return &Client{
@@ -286,6 +324,7 @@ index 208e718..0690f69 100644
 +		deviceName:     opts.DeviceName,
 +		underlayDialer: opts.UnderlayDialer,
 +		directResolver: opts.DirectResolver,
++		directICESeconds: opts.DirectICESeconds,
 +		setupKey:       opts.SetupKey,
 +		jwtToken:       opts.JWTToken,
 +		config:         config,
@@ -293,7 +332,7 @@ index 208e718..0690f69 100644
  		// Without a path the default would be the installed agent's state
  		// file, which this client must neither read nor overwrite.
  		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
-@@ -276,13 +303,38 @@ func New(opts Options) (*Client, error) {
+@@ -276,13 +306,38 @@ func New(opts Options) (*Client, error) {
  
  // Start begins client operation and blocks until the engine has been started successfully or a startup error occurs.
  // Pass a context with a deadline to limit the time spent waiting for the engine to start.
@@ -317,7 +356,7 @@ index 208e718..0690f69 100644
 +		if c.underlayDialer != nil {
 +			release, err = underlay.Acquire(c.underlayDialer)
 +		} else {
-+			release, err = underlay.AcquireDirect(c.directResolver)
++			release, err = underlay.AcquireDirectWithTimeout(c.directResolver, c.directICESeconds)
 +		}
 +		if err != nil {
 +			return err
@@ -333,7 +372,7 @@ index 208e718..0690f69 100644
  	ctx, cancel := context.WithCancel(internal.CtxInitState(context.Background()))
  	defer func() {
  		if c.connect == nil {
-@@ -293,13 +345,17 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -293,13 +348,17 @@ func (c *Client) Start(startCtx context.Context) error {
  	// nolint:staticcheck
  	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, c.deviceName)
  
@@ -353,7 +392,7 @@ index 208e718..0690f69 100644
  		return fmt.Errorf("login: %w", err)
  	}
  	var connectOpts []internal.ConnectClientOption
-@@ -359,8 +415,14 @@ func (c *Client) Stop(ctx context.Context) error {
+@@ -359,8 +418,14 @@ func (c *Client) Stop(ctx context.Context) error {
  
  	done := make(chan error, 1)
  	connect := c.connect
@@ -969,7 +1008,7 @@ index 6942078..387c951 100644
 +		w.relayLock.Unlock()
 +		go func() {
 +			active := func() bool { w.conn.mu.Lock(); defer w.conn.mu.Unlock(); return w.conn.isICEActive() }
-+			if !waitDirectFallback(w.peerCtx, 8*time.Second, w.directLost, active) {
++			if !waitDirectFallback(w.peerCtx, time.Duration(underlay.DirectICESeconds())*time.Second, w.directLost, active) {
 +				return
 +			}
 +			w.relayLock.Lock()
@@ -1325,7 +1364,7 @@ new file mode 100644
 index 0000000..5e8d754
 --- /dev/null
 +++ b/client/underlay/direct_test.go
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,76 @@
 +package underlay
 +
 +import (
@@ -1356,6 +1395,24 @@ index 0000000..5e8d754
 +		t.Fatal("direct stole proxy lease", err)
 +	}
 +	release()
++	for _, n := range []int{-1, 1, 31} {
++		if release, err := AcquireDirectWithTimeout(resolver, n); err == nil || release != nil || !Enabled() {
++			t.Fatal("invalid direct wait acquired a lease")
++		}
++	}
++	for _, n := range []int{2, 8, 30} {
++		stop, err := AcquireDirectWithTimeout(resolver, n)
++		if err != nil || !DirectEnabled() || DirectICESeconds() != n {
++			t.Fatal("direct wait did not bind to its lease")
++		}
++		if _, err := AcquireDirectWithTimeout(resolver, 5); !errors.Is(err, ErrInUse) || DirectICESeconds() != n {
++			t.Fatal("second owner changed active direct wait")
++		}
++		stop()
++		if DirectICESeconds() != 8 || !Enabled() {
++			t.Fatal("direct wait leaked across leases")
++		}
++	}
 +	direct, err := AcquireDirect(resolver)
 +	if err != nil {
 +		t.Fatal(err)
@@ -1389,7 +1446,7 @@ new file mode 100644
 index 0000000..927ef56
 --- /dev/null
 +++ b/client/underlay/underlay.go
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,138 @@
 +// Package underlay provides the process-wide transport boundary for embedded clients.
 +package underlay
 +
@@ -1415,6 +1472,7 @@ index 0000000..927ef56
 +		strict   bool
 +		active   bool
 +		resolver func(context.Context, string) ([]net.IPAddr, error)
++		directSeconds int
 +	}
 +)
 +
@@ -1464,12 +1522,14 @@ index 0000000..927ef56
 +	if ip := net.ParseIP(host); ip != nil {
 +		return []net.IPAddr{{IP: ip}}, nil
 +	}
-+	if Enabled() {
++	// Read strict and resolver under one lock. Release must never turn a
++	// pending protected lookup into an unprotected default-resolver call.
++	state.RLock()
++	strict, resolver := state.strict, state.resolver
++	state.RUnlock()
++	if strict {
 +		return nil, ErrDirectBlocked
 +	}
-+	state.RLock()
-+	resolver := state.resolver
-+	state.RUnlock()
 +	if resolver != nil {
 +		return resolver(ctx, host)
 +	}
@@ -1479,6 +1539,23 @@ index 0000000..927ef56
 +// AcquireDirect explicitly owns protected physical networking. Release blocks late
 +// callbacks; changing modes requires the previous engine to have completely stopped.
 +func AcquireDirect(resolver func(context.Context, string) ([]net.IPAddr, error)) (func(), error) {
++	return AcquireDirectWithTimeout(resolver, 0)
++}
++
++// The timeout belongs to the physical lease. Proxy startup never inherits it.
++func DirectICESeconds() int {
++	state.RLock()
++	defer state.RUnlock()
++	if state.directSeconds == 0 {
++		return 8
++	}
++	return state.directSeconds
++}
++
++func AcquireDirectWithTimeout(resolver func(context.Context, string) ([]net.IPAddr, error), seconds int) (func(), error) {
++	if seconds != 0 && (seconds < 2 || seconds > 30) {
++		return nil, errors.New("invalid direct ICE timeout")
++	}
 +	if resolver == nil {
 +		return nil, errors.New("direct networking requires a physical resolver")
 +	}
@@ -1490,6 +1567,7 @@ index 0000000..927ef56
 +	state.active = true
 +	state.strict = false
 +	state.resolver = resolver
++	state.directSeconds = seconds
 +	var once sync.Once
 +	return func() {
 +		once.Do(func() {
@@ -1498,6 +1576,7 @@ index 0000000..927ef56
 +			state.active = false
 +			state.strict = true
 +			state.resolver = nil
++			state.directSeconds = 0
 +		})
 +	}, nil
 +}

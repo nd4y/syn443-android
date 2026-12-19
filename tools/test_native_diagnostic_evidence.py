@@ -9,6 +9,19 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
     def rows(self, names=REQUIRED, terminal='pass', package='io.syn443/engine-netbird'):
         return [json.dumps({'Action': action, 'Package': package, 'Test': name}) for name in sorted(names) for action in ('run', terminal)]
 
+    def test_transport_matrix_cannot_omit_leaf_or_replace_package(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        rows = self.rows(names, package=package)
+        self.assertEqual(82, verify(rows, names, package))
+        for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
+                    self.rows(names, terminal='skip', package=package)):
+            with self.assertRaises(AssertionError):
+                verify(bad, names, package)
+        script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
+        for stream in ('native-tests', 'native-race-tests'):
+            self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
+
     def test_requires_all_real_start_and_pass_records(self):
         self.assertEqual(12, verify(self.rows()))
 

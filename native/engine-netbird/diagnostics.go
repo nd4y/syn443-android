@@ -81,14 +81,16 @@ type ProbeResult struct {
 	FQDNTruncated bool   `json:"fqdn_truncated"`
 }
 type DiagnosticJob struct {
-	Stale          bool          `json:"stale"`
-	State          string        `json:"state"`
-	Started        time.Time     `json:"started,omitempty"`
-	Finished       time.Time     `json:"finished,omitempty"`
-	Results        []ProbeResult `json:"results"`
-	id             string
-	total, planned int
-	unknown        bool
+	Stale                 bool          `json:"stale"`
+	State                 string        `json:"state"`
+	Started               time.Time     `json:"started,omitempty"`
+	Finished              time.Time     `json:"finished,omitempty"`
+	Results               []ProbeResult `json:"results"`
+	id                    string
+	total, planned, start int
+	tailPending           bool
+	nextAfter             string // One owned address, scoped to this outbound and network epoch.
+	unknown               bool
 }
 
 func activeOutbound() *Outbound {
@@ -238,7 +240,11 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 	snapshotDeadline := started.Add(min(limit, totalLimit))
 	snapshotContext, snapshotCancel := context.WithDeadline(o.ctx, snapshotDeadline)
 	o.diagCancel = snapshotCancel
-	o.job = DiagnosticJob{id: id, State: "preparing", Started: started, Results: []ProbeResult{}, unknown: true}
+	after := ""
+	if !o.job.Stale {
+		after = o.job.nextAfter
+	}
+	o.job = DiagnosticJob{id: id, nextAfter: after, State: "preparing", Started: started, Results: []ProbeResult{}, unknown: true}
 	o.diagMu.Unlock()
 	stopSnapshotWatch := context.AfterFunc(snapshotContext, func() {
 		o.diagMu.Lock()
@@ -302,6 +308,7 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 	// connection is already up. Zero attempted probes is not a completed health
 	// check; make this condition explicit and allow a fresh subsequent request.
 	if len(snapshot.Peers) == 0 {
+		o.setRosterWindow("")
 		now := time.Now()
 		o.job = DiagnosticJob{State: "no_peers", Started: now, Finished: now, Results: []ProbeResult{}}
 		o.diagMu.Unlock()
@@ -319,11 +326,16 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 		index int
 		ip    string
 	}
-	retained := min(len(snapshot.Peers), ReportRetainedLimit)
+	start := rosterStart(snapshot.Peers, after)
+	if start == 0 {
+		after = ""
+	}
+	o.setRosterWindow(after)
+	retained := min(len(snapshot.Peers)-start, ReportRetainedLimit)
 	results := make([]ProbeResult, retained)
 	targets := make([]target, 0, retained)
 	for i := 0; i < retained; i++ {
-		peer := snapshot.Peers[i]
+		peer := snapshot.Peers[start+i]
 		ip, valid := reportIP(peer.IP)
 		fqdn, truncated := reportFQDN(peer.FQDN)
 		state := "invalid_target"
@@ -335,7 +347,15 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 	}
 	ctx, cancel := context.WithDeadline(o.ctx, deadline)
 	o.diagCancel = cancel
-	o.job = DiagnosticJob{id: id, State: "running", Started: started, Results: results, total: len(snapshot.Peers), planned: len(targets)}
+	// Reserve some time for dispatch. Even a roster of silent peers should
+	// get a turn, while small jobs keep their normal per-peer timeout.
+	if waves := (len(targets) + 3) / 4; waves > 1 {
+		peerLimit = min(peerLimit, time.Until(deadline)/time.Duration(waves+1))
+	}
+	end := start + retained
+	o.job = DiagnosticJob{id: id, start: start, State: "running", Started: started, Results: results,
+		total: len(snapshot.Peers), planned: len(targets),
+		tailPending: end < len(snapshot.Peers) && embed.DiagnosticOrder(snapshot.Peers[end].IP) != "\xff"}
 	snapshot.Peers = nil
 	handedOff = true
 	o.diagMu.Unlock()
@@ -377,6 +397,8 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 							state, rtt = "reply", elapsed
 						} else if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 							state = "cancelled"
+						} else if errors.Is(err, embed.ErrProbeNotSent) {
+							state = "not_sent"
 						}
 					}
 					o.diagMu.Lock()
@@ -408,6 +430,7 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 			o.job.State = "completed"
 			if report.MetadataUnknown || report.Coverage.Checked != report.Coverage.Total || report.Coverage.Planned != report.Coverage.Total || report.Coverage.Omitted != 0 {
 				o.job.State = "partial"
+				o.advanceDiagnosticWindow()
 			}
 			o.job.Finished = time.Now()
 		}
@@ -416,6 +439,41 @@ func (o *Outbound) startDiagnosticJob(reservedEpoch *uint64, afterSnapshot func(
 		o.diagMu.Unlock()
 	}()
 	return o.diagnosticsSnapshot()
+}
+
+// Caller holds diagMu. Paging stays read-only and preserves the cursor.
+// Never carry the previous batch's selected page into a different window.
+func (o *Outbound) setRosterWindow(after string) {
+	o.viewMu.Lock()
+	defer o.viewMu.Unlock()
+	if o.views.Peers.after != after {
+		o.views.Peers = reportSelection{after: after}
+		o.views.Diagnostics = reportSelection{}
+	}
+}
+
+// Keep the last dispatched address only. A deadline may interrupt calls:
+// they remain explicitly unprobed, and cannot starve the tail indefinitely.
+// Never combine coverage across jobs or automatically start another batch.
+func (o *Outbound) advanceDiagnosticWindow() {
+	if o.job.Stale {
+		return
+	}
+	pending := o.job.tailPending
+	for i := len(o.job.Results) - 1; i >= 0; i-- {
+		row := o.job.Results[i]
+		if !row.IPValid {
+			continue
+		}
+		if row.State == "queued" || row.State == "cancelled" {
+			pending = true
+			continue
+		}
+		if pending {
+			o.job.nextAfter = row.IP
+		}
+		return
+	}
 }
 
 // Caller holds diagMu. Preserve completed observations and the original finish
@@ -427,6 +485,7 @@ func (o *Outbound) finishInterruptedDiagnostic(id string, cause error) {
 	o.job.State = "cancelled"
 	if errors.Is(cause, context.DeadlineExceeded) {
 		o.job.State = "partial"
+		o.advanceDiagnosticWindow()
 	}
 	for i := range o.job.Results {
 		row := &o.job.Results[i]

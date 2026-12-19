@@ -12,7 +12,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import kotlinx.coroutines.delay
@@ -29,6 +28,7 @@ internal fun NetBirdControls(
     overlay: JSONObject,
     cancel: NetBirdCancellation.Action? = null,
     start: NetBirdStart.Action? = null,
+    routeHealth: JSONObject? = null,
     command: (String, String?) -> Unit,
 ) {
     if (overlay.opt("configuredInRunningProfile") == false && overlay.opt("active") != true) {
@@ -71,6 +71,9 @@ internal fun NetBirdControls(
         else if (!model.active) Text("Модуль NetBird не активен")
         Text(model.transport, Modifier.testTag("netbird-transport"))
         Text(model.connection, Modifier.testTag("netbird-connection"))
+        Text("Серверы relay · ${model.relayStatus ?: "н/д"}", Modifier.testTag("netbird-relay"))
+        Text("Назначенная цель NetBird · ${NetBirdPresentation.resourceStatus(routeHealth)}",
+            Modifier.testTag("netbird-assigned-target"))
         if (model.stale) Text("Статус NetBird устарел или ещё не получен")
         model.reason?.let { Text("NetBird: $it") }
         model.failure?.let { Text("Ошибка NetBird: $it") }
@@ -80,19 +83,28 @@ internal fun NetBirdControls(
         }
         NetBirdSection("peers", "Пиры", model.peers, peerPending != null, peerTimeout,
             { page -> request("peers", page) })
-        Text("Наличие пира не подтверждает доступность приложения.")
+        Text("Путь пира показан отдельно от способа подключения NetBird. Для ICE указаны локальный и удалённый типы кандидатов.")
         for ((index, row) in model.peers.rows.withIndex()) {
-            Text("${row.fqdn ?: "н/д"} ${row.ip ?: "н/д"}: ${row.state}, " + when (row.relayed) {
-                true -> "relay"
-                false -> "direct/ожидание"
-                null -> "путь н/д"
-            } + if (row.truncated) " (имя сокращено)" else "", Modifier.testTag("netbird-peer-$index"),
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            val state = when (row.state) {
+                "connected" -> "подключён"
+                "connecting" -> "подключается"
+                "disconnected" -> "нет соединения"
+                else -> "состояние неизвестно"
+            }
+            val name = (row.fqdn ?: "н/д") + if (row.truncated) " (имя сокращено)" else ""
+            Text("$name · ${row.ip ?: "н/д"}\n$state · ${row.peerPath}\n" +
+                "Рукопожатие · ${row.handshake ?: "н/д"}\n" +
+                "Отправлено ${row.sent ?: "н/д"} Б · получено ${row.received ?: "н/д"} Б",
+                Modifier.testTag("netbird-peer-$index"))
+        }
+        if (model.hasMore) {
+            Text("Следующий запуск продолжит проверку по обновлённому списку. Охват показан для текущего задания.",
+                Modifier.testTag("netbird-continue"))
         }
         val canRequest = model.canDiagnose && model.cancellableJob == null
         Button(onClick = { if (canRequest) start?.submit?.invoke() },
             enabled = canRequest && start?.enabled == true,
-            modifier = Modifier.testTag("netbird-diagnose")) { Text("Проверить пиры NetBird") }
+            modifier = Modifier.testTag("netbird-diagnose")) { Text(if (model.hasMore) "Продолжить проверку пиров" else "Проверить пиры NetBird") }
         if (canRequest) {
             val notice = if (start == null) NetBirdStart.Notice.NO_OWNER else start.notice
             notice?.let {
@@ -109,6 +121,8 @@ internal fun NetBirdControls(
         }
         Text("Проверка пиров: ${model.diagnosticLabel}", Modifier.testTag("netbird-diagnostic-state"))
         if (model.diagnosticStale == true) Text("Результат проверки относится к предыдущей сети")
+        Text("Отсутствие ответа ICMP не означает, что пир выключен. Ответ пира не подтверждает доступность приложения.",
+            Modifier.testTag("netbird-icmp-note"))
         val coverage = model.coverage
         Text(if (coverage == null) "Охват проверки неизвестен" else
             "Проверено ${coverage.checked} из ${coverage.total}; запланировано ${coverage.planned}; не проверено ${coverage.unprobed}; вне кэша ${coverage.omitted}",
@@ -116,9 +130,8 @@ internal fun NetBirdControls(
         NetBirdSection("diagnostics", "Результаты", model.diagnostics, diagnosticPending != null, diagnosticTimeout,
             { page -> request("diagnostics", page) })
         for ((index, row) in model.diagnostics.rows.withIndex()) {
-            Text("${row.fqdn ?: "н/д"}: ${if (row.state == "limit") "не проверен (лимит)" else row.state}, ${row.rttMs?.toString() ?: "н/д"} мс" +
-                if (row.truncated) " (имя сокращено)" else "", Modifier.testTag("netbird-result-$index"),
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            val name = (row.fqdn ?: "н/д") + if (row.truncated) " (имя сокращено)" else ""
+            Text("$name · ${row.ip ?: "н/д"}\n${row.probeLabel}", Modifier.testTag("netbird-result-$index"))
         }
     }
 }
@@ -131,6 +144,10 @@ private fun NetBirdSection(section: String, title: String, value: NetBirdPresent
         "$title: ${view.total}; показано ${view.shown}; в памяти ${view.retained}; вне кэша ${view.omitted}"
     Text(counts, Modifier.testTag("netbird-$section-counts"))
     if (view == null && value.reported != null) Text("Получено строк: ${value.reported}; вывод ограничен 16 строками. Метаданные страниц не подтверждены.")
+    if (view != null && view.total > view.retained && view.retained > 0) {
+        Text("В этой части списка · ${view.start + 1}-${view.start + view.retained} из ${view.total}",
+            Modifier.testTag("netbird-$section-window"))
+    }
     if (view != null) Text("Страница ${if (view.pages == 0) 0 else view.page + 1} из ${view.pages}")
     Row {
         TextButton(onClick = { request(checkNotNull(view).page - 1) },
