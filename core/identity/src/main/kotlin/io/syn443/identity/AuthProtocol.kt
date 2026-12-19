@@ -17,6 +17,9 @@ import java.util.concurrent.atomic.AtomicReference
 enum class AuthFailure { CANCELLED, TRANSPORT, INVALID_REPLY, ACCESS_DENIED, REAUTHENTICATE, SESSION_EXPIRED,
     REFRESH_REPLAY_EXPIRED, CONFLICT, PENDING, THROTTLED, UNAVAILABLE, CHAT_UPLOAD_INCOMPLETE }
 class AuthException(val reason:AuthFailure, val retryAfterSeconds: Int? = null):Exception(reason.name) {
+    /** Scheduling hint for the same journaled refresh only. Grants no authority. */
+    var transientRefresh: Boolean = false
+        internal set
     /** Local diagnostics only. Authorization still uses the existing reason. */
     var observedRefreshRefusal: Boolean = false
         internal set
@@ -383,6 +386,20 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                 else if(enrollmentRefreshUntilMs!=null)runCatching { json(reply)["code"]?.text() }.getOrNull() else null
             if(reply.status==401 && attempt==0 && authorizationCode=="use_dpop_nonce") {
                 currentNonce=challenge(reply);continue
+            }
+            if (enrollmentRefreshUntilMs != null) {
+                // Two nonce challenges exhaust this exchange. Only an unambiguous
+                // challenge can schedule the same operation on a later poll.
+                val challengedAgain = attempt == 1 && authorizationCode == "use_dpop_nonce" &&
+                    runCatching {
+                        challenge(reply)
+                        json(reply).size == 1
+                    }.getOrDefault(false)
+                if (challengedAgain || reply.status in setOf(502, 503, 504)) {
+                    throw AuthException(AuthFailure.UNAVAILABLE).also {
+                        it.transientRefresh = "retry-after" !in reply.headers
+                    }
+                }
             }
             // Only this exact Go http.Error response proves that send found no
             // prior receipt and rejected the attachment set before publication.

@@ -102,14 +102,14 @@ class LoginController private constructor(private val context:android.app.Applic
     private class RefreshPath(val handle: Long, val generation: Long)
     private class InterruptedRefresh(
         val login: LoginIntent, val epoch: Long, val fence: Any, val startedMs: Long,
-        val failedBeforeWrite: RefreshPath? = null,
+        val reason: AuthFailure, val failedBeforeWrite: RefreshPath? = null,
     )
     @Volatile private var interruptedRefresh: InterruptedRefresh? = null
     private fun interruptedRefreshFor(s: LoginIntent) = interruptedRefresh?.takeIf {
         it.login == s && it.epoch == commandEpoch && cancelledGeneration != s.generation && journal.ownsDiagnosticFence(it.fence)
     }
     private fun loginFailure(s: LoginIntent): String =
-        if (interruptedRefreshFor(s) != null) AuthFailure.TRANSPORT.name else error
+        interruptedRefreshFor(s)?.reason?.name ?: error
     @Volatile private var browser:Pair<Long,String>?=null
     @Volatile private var cached:Pair<LoginIntent,LoginPayload>?=null
     private data class OverlayAuthority(val epoch:Long,val generation:Long,val time:TrustedTime,
@@ -1877,7 +1877,7 @@ class LoginController private constructor(private val context:android.app.Applic
         // Never accelerate a rejected, throttled or initial enrollment request.
         val interrupted = interruptedRefreshFor(s)?.takeIf {
             !force && s.operationBoot>=0 && s.operationBoot==boot() && s.operationElapsedMs>=0 &&
-                s.operationElapsedMs<=now && pollUsablePolicy(s.phase.name,AuthFailure.TRANSPORT.name,assignedRuntime.status(s))
+                s.operationElapsedMs<=now && pollUsablePolicy(s.phase.name,it.reason.name,assignedRuntime.status(s))
         }
         val path = if (interrupted != null && visibleGeneration == null && networkHandle != null &&
             networkHandle > 0 && vpnGeneration != null && vpnGeneration > 0) RefreshPath(networkHandle, vpnGeneration) else null
@@ -2438,9 +2438,10 @@ class LoginController private constructor(private val context:android.app.Applic
                     val s = login
                     if (s.phase == LoginPhase.REFRESHING && s.hasCachedPolicyPhase() && epoch == commandEpoch &&
                         epoch == workerEpoch && cancelledGeneration != s.generation && journal.ownsDiagnosticFence(fence)) {
-                        if (error.reason == AuthFailure.TRANSPORT && ownsRequest()) {
-                            interruptedRefresh = InterruptedRefresh(s, epoch, fence, startedMs,
-                                if (retryBeforeWrite != null) retryPath else null)
+                        val transport = error.reason == AuthFailure.TRANSPORT
+                        if ((transport || error.transientRefresh) && ownsRequest()) {
+                            interruptedRefresh = InterruptedRefresh(s, epoch, fence, startedMs, error.reason,
+                                if (transport && retryBeforeWrite != null) retryPath else null)
                         } else if (error.reason == AuthFailure.CANCELLED && !ownsRequest() && interruptedRefresh == null) {
                             // Cancellation before admission did not spend the shared retry.
                             // Preserve its timestamp and identity. Never mint a new one here.
