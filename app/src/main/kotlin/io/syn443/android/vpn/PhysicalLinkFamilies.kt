@@ -38,10 +38,14 @@ internal data class PhysicalLinkFamilies(
 internal data class PhysicalLinkReport(
     val epoch: Long, val transport: PhysicalTransport, val families: PhysicalLinkFamilies,
     private val androidValidated: Boolean? = null, private val metered: Boolean? = null,
+    private val netBirdOverlap: Boolean = false,
 ) {
     // Capture flags with the selected epoch. Never retain the Network handle.
     constructor(epoch: Long, network: PhysicalCandidate, families: PhysicalLinkFamilies) :
         this(epoch, network.transport, families, network.validated, network.metered)
+
+    fun withOverlay(routes: NetBirdWifiRoutes?, local: NetBirdWifiRoutes?) =
+        copy(netBirdOverlap = transport == PhysicalTransport.WIFI && routes?.overlaps(local) == true)
 
     fun forStatus(networkEpoch: Long): JSONObject? {
         if (epoch != networkEpoch) return null
@@ -51,6 +55,7 @@ internal data class PhysicalLinkReport(
         if (transport == PhysicalTransport.WIFI) {
             androidValidated?.let { link.put("androidValidated", it) }
             metered?.let { link.put("metered", it) }
+            if (netBirdOverlap) link.put("netBirdWifiOverlap", true)
         }
         return link
     }

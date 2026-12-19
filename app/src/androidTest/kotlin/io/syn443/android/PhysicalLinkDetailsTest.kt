@@ -94,6 +94,18 @@ class PhysicalLinkDetailsTest {
         compose.onNodeWithTag("physical-link-ipv6").assertDoesNotExist()
         compose.onNodeWithTag("physical-link-pending").assertExists()
     }
+    @Test fun overlayOverlapOnlyAppearsForCurrentWifiAndBooleanEvidence() {
+        fun link(transport: String, value: Any) = JSONObject().put("transport", transport).put("netBirdWifiOverlap", value)
+        val current = mutableStateOf<JSONObject?>(link("WIFI", true))
+        compose.setContent { Column { PhysicalLinkDetails(current.value) } }
+        val warning = compose.onNodeWithTag("physical-netbird-overlap")
+        warning.assertTextContains("NetBird и Wi-Fi", substring = true)
+        for (changed in listOf(link("CELLULAR", true), link("WIFI", "true"), link("WIFI", false), null)) {
+            compose.runOnIdle { current.value = changed }
+            warning.assertDoesNotExist()
+        }
+    }
+
     @Test fun homeProofStatusRequiresCurrentWiFiObservation() {
         val current=mutableStateOf<org.json.JSONObject?>(org.json.JSONObject().put("transport","WIFI").put("homeProof","verified"))
         compose.setContent { Column { PhysicalLinkDetails(current.value) } }

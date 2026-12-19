@@ -12,6 +12,7 @@ internal object TransportPaths {
         val vlessExit: Boolean = false,
         val hops: Int = 0,
         val levels: Int = 0,
+        val netBirdExit: Boolean = false,
     )
 
     private fun JSONObject.text(key: String): String =
@@ -46,7 +47,7 @@ internal object TransportPaths {
         require(if (udp) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
     }
 
-    fun validate(config: JSONObject) {
+    fun validate(config: JSONObject): Set<String> {
         val nodes = config.getJSONArray("outbounds")
         val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
         val visiting = mutableSetOf<String>()
@@ -67,7 +68,8 @@ internal object TransportPaths {
                 require(node.text("default").let { it.isEmpty() || it in members })
                 val branches = members.map { visit(it, depth + 1) }
                 Path(branches.all { it.tcp }, branches.all { it.udp }, branches.all { it.ipv6 },
-                    branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels })
+                    branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels },
+                    netBirdExit = branches.any { it.netBirdExit })
             } else {
                 val prefix = if (detour.isEmpty()) Path() else visit(detour, depth + 1)
                 var hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
@@ -86,7 +88,7 @@ internal object TransportPaths {
                             require(direct && seconds is Int && seconds in 2..30) { "invalid_direct_ice_timeout" }
                         }
                         require(if (direct) detour.isEmpty() else prefix.vlessExit && prefix.tcp) { "unsafe_overlay_path" }
-                        Path(ipv6 = false)
+                        Path(ipv6 = false, netBirdExit = true)
                     }
                     "vless" -> {
                         val transport = node.optJSONObject("transport")
@@ -183,5 +185,6 @@ internal object TransportPaths {
                 }
             }
         }
+        return cache.filterValues { it.netBirdExit }.keys.toSet()
     }
 }
