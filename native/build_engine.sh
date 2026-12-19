@@ -98,9 +98,16 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
       github.com/sagernet/sing-box/transport/v2rayxhttp \
       github.com/sagernet/sing-box/common/xray/buf \
       github.com/sagernet/sing-box/dns \
+      github.com/sagernet/sing-box/protocol/ssh \
       github.com/sagernet/sing-box/protocol/group \
       github.com/sagernet/sing-box/common/dialer | tee "$work/native-patched-race-tests.jsonl"
     python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-patched-race-tests.jsonl" --nested-grpc
+    jq -es '[.[] | select(.Package == "github.com/sagernet/sing-box/transport/v2rayxhttp" and
+      .Test == "TestSYN443CancelledDownloadWakesMissingUpload" and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
+    for test in TestSYN443SSHHandshakeCancellation TestSYN443SSHClientLifecycle; do
+      jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/ssh" and
+        .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
+    done
     go test -json -race -count=1 -timeout=90s -tags=with_gvisor,with_utls,with_quic \
       -run '^TestHTTPSTransport(DoesNotRetryCanceledCaller|RetriesInterruptedInternalDial)$' \
       github.com/sagernet/sing-box/dns/transport | tee "$work/doh-race-tests.jsonl"

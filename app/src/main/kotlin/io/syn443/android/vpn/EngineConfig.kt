@@ -86,7 +86,7 @@ object EngineConfig {
             require(type in supported || adaptive != null && type == "syn443-adaptive")
             require(item.getString("tag").toByteArray(Charsets.UTF_8).size in 1..256 && tags.add(item.getString("tag")))
             if (type == "ssh") {
-                // The embedded SSH engine accepts any server key when no pin is supplied.
+                // Require an explicit server pin before the policy reaches the engine.
                 // It parses the actual public key before dialing. Do not accept a missing or
                 // empty list here, regardless of whether the config was imported or assigned.
                 val pins = item.opt("host_key")

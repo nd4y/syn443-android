@@ -172,7 +172,13 @@ internal object TransportPaths {
                 val networks = rule.list("network")
                 if ("udp" in networks) require(path.udp) { "route_udp_unavailable" }
                 if ("tcp" in networks) require(path.tcp) { "route_tcp_unavailable" }
-                if (rule.opt("ip_version") == 6 || rule.list("ip_cidr").any { ':' in it }) {
+                val prefixes = rule.list("ip_cidr")
+                // Legacy overlay guards reserve both address families together.
+                // Keep the original CIDRs routed to the same closed adapter.
+                // Dropping one could expose it to the public default route.
+                val reserved = !rule.has("ip_version") && byTag[tag]?.opt("type") == "netbird" &&
+                    prefixes.any { ':' !in it && '.' in it } && prefixes.any { ':' in it }
+                if (!reserved && (rule.opt("ip_version") == 6 || prefixes.any { ':' in it })) {
                     require(path.ipv6) { "route_ipv6_unavailable" }
                 }
             }

@@ -13,7 +13,7 @@ import (
 	"github.com/sagernet/sing-box/protocol/ssh"
 )
 
-// The pinned SSH constructor accepts any server when the pin list is empty.
+// Enforce the required host pin at construction, before the first dial.
 // Use the same typed options for ordinary routes and the private path registry,
 // but never let a supplied profile ask the engine to open a local key file.
 func registerPinnedSSHOutbound(registry *outbound.Registry) {

@@ -271,6 +271,9 @@ func (o *Outbound) getClient() (peerClient, error) {
 }
 
 func (o *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	if destination.Addr.Is6() && !destination.Addr.Is4In6() {
+		return nil, errOverlayIPv6
+	}
 	network = N.NetworkName(network)
 	if network != N.NetworkTCP && network != N.NetworkUDP {
 		return nil, fmt.Errorf("netbird does not support network %s", network)
@@ -282,7 +285,10 @@ func (o *Outbound) DialContext(ctx context.Context, network string, destination 
 	return client.DialContext(ctx, network, destination.String())
 }
 
-func (o *Outbound) ListenPacket(ctx context.Context, _ M.Socksaddr) (net.PacketConn, error) {
+func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	if destination.Addr.Is6() && !destination.Addr.Is4In6() {
+		return nil, errOverlayIPv6
+	}
 	client, err := o.getClient()
 	if err != nil {
 		return nil, err

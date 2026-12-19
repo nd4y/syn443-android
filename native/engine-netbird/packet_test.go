@@ -6,6 +6,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 type resolverFunc func(context.Context, string) ([]net.IP, error)
@@ -43,7 +45,7 @@ func TestPacketResolvesOnlyInsideOverlay(t *testing.T) {
 		if name != "private.invalid" {
 			t.Fatal(name)
 		}
-		return []net.IP{net.ParseIP("198.51.100.7")}, nil
+		return []net.IP{net.ParseIP("2001:db8::1"), net.ParseIP("198.51.100.7")}, nil
 	})}
 	defer c.Close()
 	if _, err := c.WriteTo([]byte("DNS"), namedAddr("private.invalid:53")); err != nil {
@@ -62,6 +64,24 @@ func TestPacketResolutionFailureDoesNotSend(t *testing.T) {
 	defer c.Close()
 	if _, err := c.WriteTo([]byte("DNS"), namedAddr("private.invalid:53")); !errors.Is(err, want) {
 		t.Fatal(err)
+	}
+	c.resolver = resolverFunc(func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{nil, net.ParseIP("2001:db8::1")}, nil
+	})
+	for _, addr := range []string{"private.invalid:53", "[2001:db8::1]:53"} {
+		if _, err := c.WriteTo([]byte("DNS"), namedAddr(addr)); !errors.Is(err, errOverlayIPv6) {
+			t.Fatal("IPv6-only overlay target was not rejected")
+		}
+	}
+	var overlay Outbound
+	addr := M.ParseSocksaddr("[2001:db8::1]:53")
+	for _, network := range []string{"tcp", "udp"} {
+		if _, err := overlay.DialContext(ctx, network, addr); !errors.Is(err, errOverlayIPv6) {
+			t.Fatal("IPv6 destination reached the disabled adapter")
+		}
+	}
+	if _, err := overlay.ListenPacket(ctx, addr); !errors.Is(err, errOverlayIPv6) {
+		t.Fatal("IPv6 association reached the disabled adapter")
 	}
 	if raw.writes != 0 {
 		t.Fatal("sent after lookup failure")
