@@ -2119,3 +2119,12 @@ if mode == "emulator":
     methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
     assert len(methods) == len(set(methods)) == len(ASSIGNED_ROUTE_BRIDGE_REQUIRED) and set(methods) == ASSIGNED_ROUTE_BRIDGE_REQUIRED, "Assigned route bridge source inventory drift"
     assert {(owner, method) for method in ASSIGNED_ROUTE_BRIDGE_REQUIRED} <= set(identities), "Missing private assigned route bridge outcome"
+
+if mode == 'emulator':
+    transport_paths = {
+        ('io.syn443.android.TransportPathsTest', 'allBranchesRespectFourHopLimitIncludingSharedSuffixes'),
+        ('io.syn443.android.TransportPathsTest', 'dnsAndPayloadUseCarrierCapabilitiesWithoutDirectFallback'),
+        ('io.syn443.android.TransportPathsTest', 'relayAndPhysicalUnderlayAreNotInterchangeable'),
+        ('io.syn443.android.TransportPathsTest', 'explicitRoutesBlockUnsupportedPacketsAndLocalKeyFiles'),
+    }
+    assert transport_paths <= set(identities), 'Missing mandatory Android transport path checks'

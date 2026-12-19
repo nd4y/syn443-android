@@ -711,15 +711,26 @@
     {
       "id": "PROTO-01",
       "text": "Каждый профиль и цепочка объявляют возможности TCP/UDP, IPv4/IPv6, DNS через путь, типы транспорта и поддерживаемые параметры. Невыполнимые комбинации отвергаются до публикации. Для не поддержанного UDP указывается block либо явный отдельный маршрут; скрытый выход напрямую запрещён.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "native/bridge/ipv6_wire_test.go",
+        "native/bridge/xhttp_ssh_matrix_wire_test.go",
+        "native/bridge/ssh_outbound.go"
+      ]
     },
     {
       "id": "PROTO-02",
       "text": "Кандидаты маршрутов формируются из ориентированного графа разрешённых подключений. Конкретная цепочка - простой путь без циклов, с ограничением глубины, первоначально четыре proxy-перехода. Разрешённые комбинации задаются политикой и capabilities; каталог не обязан заранее перечислять каждую цепочку. UI показывает порядок входов и фактический конечный выход. Запрещены ссылки на себя, обход через защищённый служебный сокет и DNS-зависимость от ещё не поднятого пути.",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
-        "docs/private-path-construction.md"
+        "docs/private-path-construction.md",
+        "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "native/bridge/ipv6_wire_test.go",
+        "native/bridge/xhttp_ssh_matrix_wire_test.go",
+        "native/bridge/ssh_outbound.go"
       ]
     },
     {
@@ -729,7 +740,12 @@
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
-        "tools/check_test_evidence.py"
+        "tools/check_test_evidence.py",
+        "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "native/bridge/ipv6_wire_test.go",
+        "native/bridge/xhttp_ssh_matrix_wire_test.go",
+        "native/bridge/ssh_outbound.go"
       ],
       "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open."
     },
@@ -748,7 +764,10 @@
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedOverlayProvisioner.kt",
         "native/engine-netbird/managed_state_test.go",
-        "docs/overlay-credential-retry.md"
+        "docs/overlay-credential-retry.md",
+        "native/patches/netbird.patch",
+        "native/engine-netbird/options.go",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
       ],
       "implementationScope": "Addressed managed overlay delivery, Keystore grant erasure and strict native sealed-key ownership. New expiry-to-keyless-reconciliation and local activation retry fixes have pending Actions acceptance.",
       "remainingScope": "Managed issuer/resource integration, provider peer reconciliation, complete UI and exact physical Cloud/keyless-recovery acceptance remain open."
@@ -761,7 +780,10 @@
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedOverlayProvisioner.kt",
-        "native/engine-netbird/managed_state_test.go"
+        "native/engine-netbird/managed_state_test.go",
+        "native/patches/netbird.patch",
+        "native/engine-netbird/options.go",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
       ],
       "implementationScope": "Addressed managed overlay delivery, Keystore grant erasure and strict native sealed-key ownership. New expiry-to-keyless-reconciliation and local activation retry fixes have pending Actions acceptance.",
       "remainingScope": "Managed issuer/resource integration, provider peer reconciliation, complete UI and exact physical Cloud/keyless-recovery acceptance remain open."
@@ -796,7 +818,11 @@
       "evidence": [
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/overlay-credential-retry.md",
-        "docs/netbird-report-views.md"
+        "docs/netbird-report-views.md",
+        "native/engine-netbird/report_view.go",
+        "native/engine-netbird/diagnostics.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt"
       ],
       "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. Paging a report does not start a probe.",
       "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Full ICE detail, last-handshake/traffic presentation and assigned-resource availability, real large-roster checks, plus exact new Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
@@ -3286,8 +3312,14 @@
     {
       "id": "AC08",
       "specRow": " Каждый заявленный протокол и транспорт | TCP/DNS/TLS/UDP только по заявленной матрице, unsupported не теряется молча |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "native/bridge/ipv6_wire_test.go",
+        "native/bridge/xhttp_ssh_matrix_wire_test.go",
+        "native/bridge/ssh_outbound.go"
+      ]
     },
     {
       "id": "AC09",
@@ -3361,7 +3393,10 @@
         "native/check_hosted_netbird_direct.sh",
         "native/netbird-hosted/overlay_direct_test.go",
         "native/netbird-hosted/overlay_wire_test.go",
-        "docs/TESTING.md"
+        "docs/TESTING.md",
+        "native/patches/netbird.patch",
+        "native/engine-netbird/options.go",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
       ],
       "implementationScope": "Hosted native run 46430609453 verified initial direct P2P and delivery over the authenticated local relay after controlled direct link loss while preserving management, live processes and overlay identity. Its isolated emergency VLESS fixture verified the selected upstream and no hidden direct fallback after the local VLESS entrance closed.",
       "remainingScope": "The same-peer return to P2P phase with the shortened fixture monitor interval requires new hosted evidence. Real Cloud provisioning, default-interval recovery timing, and physical Android Wi-Fi and restricted LTE acceptance remain open."
@@ -3373,7 +3408,10 @@
       "evidence": [
         "native/bridge/split_dns_wire_test.go",
         "native/bridge/dns_wire_test.go",
-        "native/engine-netbird/dns_test.go"
+        "native/engine-netbird/dns_test.go",
+        "native/patches/netbird.patch",
+        "native/engine-netbird/options.go",
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
       ],
       "implementationScope": "The embedded DNS router sends internal requests only to the assigned test resolver. Loopback witnesses check application delivery through an HTTP proxy, A/AAAA, NXDOMAIN, SERVFAIL, silence, unrelated public names and recovery.",
       "remainingScope": "Physical managed-overlay DNS and application acceptance; bootstrap, FakeIP exclusions and device fail policy coverage remain separate."
@@ -3386,7 +3424,11 @@
         "docs/netbird-diagnostic-lifecycle.md",
         "native/engine-netbird/diagnostic_cache_test.go",
         "native/engine-netbird/diagnostics_test.go",
-        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdPagingUiTest.kt",
+        "native/engine-netbird/report_view.go",
+        "native/engine-netbird/diagnostics.go",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt"
       ],
       "remainingScope": "Native, Android and CLI checks cover explicit cancellation, stale job IDs, bounded workers and partial coverage. Live provider roster coverage and handover acceptance remain separate."
     },

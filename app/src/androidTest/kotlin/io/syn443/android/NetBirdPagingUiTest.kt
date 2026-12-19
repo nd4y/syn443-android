@@ -445,7 +445,16 @@ class NetBirdPagingUiTest {
     }
 
     @Test fun peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests() = withRestoredClock {
-        val value = mutableStateOf(NetBirdReportFixture.overlay(total = 1024))
+        val value = mutableStateOf(NetBirdReportFixture.overlay(total = 1027).also { overlay ->
+            val peers = overlay.getJSONObject("peer_state").put("relay_connected", 1).put("relay_servers", 2)
+            peers.getJSONObject("view").put("start", 0)
+            peers.getJSONArray("peers").getJSONObject(0).put("local_ice", "host").put("remote_ice", "srflx")
+                .put("last_handshake", "2020-01-01T00:00:00Z").put("bytes_tx", 23).put("bytes_rx", 41)
+            peers.getJSONArray("peers").getJSONObject(1).put("relayed", true)
+            val diagnostics = overlay.getJSONObject("diagnostics").put("has_more", true)
+            diagnostics.getJSONObject("view").put("start", 0)
+            diagnostics.getJSONArray("results").getJSONObject(0).put("state", "no_reply")
+        })
         val commands = CopyOnWriteArrayList<Pair<String, String?>>()
         val requested = CountDownLatch(1)
         val visible = mutableStateOf(true)
@@ -473,6 +482,18 @@ class NetBirdPagingUiTest {
         } }
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("netbird-relay").assertTextContains("подключено 1 из 2", substring = true)
+        compose.onNodeWithTag("netbird-peer-0").assertTextContains("P2P · ICE host → srflx", substring = true)
+            .assertTextContains("2020-01-01T00:00:00Z", substring = true)
+            .assertTextContains("Отправлено 23 Б · получено 41 Б", substring = true)
+        compose.onNodeWithTag("netbird-peer-1").assertTextContains("подключён · relay", substring = true)
+        compose.onNodeWithTag("netbird-assigned-target").assertTextContains("нет свежей проверки", substring = true)
+        compose.onNodeWithTag("netbird-result-0").assertTextContains("нет ответа ICMP", substring = true)
+        compose.onNodeWithTag("netbird-icmp-note").assertTextContains("не означает", substring = true)
+        compose.onNodeWithTag("netbird-continue").assertExists()
+        compose.onNodeWithTag("netbird-diagnostics-window").assertTextContains("1-1024 из 1027", substring = true)
+        compose.onNodeWithTag("netbird-diagnose").assertTextContains("Продолжить проверку пиров")
+        compose.runOnIdle { assertTrue(commands.isEmpty()) }
         compose.onNodeWithTag("netbird-peer-16").assertDoesNotExist()
         compose.onNodeWithTag("netbird-result-16").assertDoesNotExist()
         compose.onNodeWithTag("netbird-peers-prev").assertIsNotEnabled()

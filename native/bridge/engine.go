@@ -28,7 +28,6 @@ import (
 	"github.com/sagernet/sing-box/protocol/group"
 	"github.com/sagernet/sing-box/protocol/http"
 	"github.com/sagernet/sing-box/protocol/socks"
-	"github.com/sagernet/sing-box/protocol/ssh"
 	tunin "github.com/sagernet/sing-box/protocol/tun"
 	"github.com/sagernet/sing-box/protocol/vless"
 	tun "github.com/sagernet/sing-tun"
@@ -82,7 +81,7 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 	http.RegisterOutbound(or)
 	socks.RegisterOutbound(or)
 	vless.RegisterOutbound(or)
-	ssh.RegisterOutbound(or)
+	registerPinnedSSHOutbound(or)
 	group.RegisterSelector(or)
 	group.RegisterURLTest(or)
 	netbird.RegisterOutbound(or)

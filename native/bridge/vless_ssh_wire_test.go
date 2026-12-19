@@ -75,52 +75,67 @@ func wirePort(t *testing.T) int {
 }
 func vlessWire(t *testing.T, transport string) (map[string]any, *box.Box) {
 	t.Helper()
+	switch transport {
+	case "tls":
+		return vlessTransportWire(t, []string{"h2", "http/1.1"}, nil, nil)
+	case "ws", "grpc":
+		options := map[string]any{"type": "ws", "path": "/fixture"}
+		if transport == "grpc" {
+			options = map[string]any{"type": "grpc", "service_name": "fixture"}
+		}
+		return vlessTransportWire(t, []string{"h2", "http/1.1"}, options, options)
+	case "xhttp-h2":
+		return xhttpWire(t, "h2", "stream-one", "stream-one")
+	case "xhttp-h3":
+		return xhttpWire(t, "h3", "stream-one", "stream-one")
+	case "xhttp-packet-up":
+		return xhttpWire(t, "h2", "packet-up", "packet-up")
+	case "xhttp-auto":
+		return xhttpWire(t, "h2", "auto", "auto")
+	case "xhttp-stream-up":
+		return xhttpWire(t, "h2", "stream-up", "stream-up")
+	default:
+		t.Fatal("unknown fixture transport")
+		return nil, nil
+	}
+}
+
+func xhttpWire(t *testing.T, version, clientMode, serverMode string) (map[string]any, *box.Box) {
+	t.Helper()
+	options := func(mode string) map[string]any {
+		return map[string]any{"type": "xhttp", "mode": mode, "path": "/fixture", "sc_min_posts_interval_ms": 0}
+	}
+	return vlessTransportWire(t, []string{version}, options(clientMode), options(serverMode))
+}
+
+func vlessTransportWire(t *testing.T, alpn []string, clientOptions, serverOptions map[string]any) (map[string]any, *box.Box) {
+	t.Helper()
 	cert, key, _ := wireTLS(t)
 	uuid := wireUUID(t)
-	port := wirePort(t)
-	alpn := []string{"h2", "http/1.1"}
-	if transport == "xhttp-h3" {
-		alpn = []string{"h3"}
+	var port int
+	if alpn[0] == "h3" {
+		// h3 uses only UDP. A free TCP port might already be a live UDP socket.
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		port = socket.LocalAddr().(*net.UDPAddr).Port
+		if err = socket.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		port = wirePort(t)
 	}
 	in := map[string]any{"type": "vless", "tag": "wire-in", "listen": "127.0.0.1", "listen_port": port, "users": []any{map[string]any{"name": "fixture", "uuid": uuid}}, "tls": map[string]any{"enabled": true, "certificate": []string{cert}, "key": []string{key}, "alpn": alpn}}
 	out := map[string]any{"type": "vless", "tag": "exit", "server": "127.0.0.1", "server_port": port, "uuid": uuid, "tls": map[string]any{"enabled": true, "server_name": "wire.example.invalid", "certificate": []string{cert}, "alpn": alpn}}
-	var options map[string]any
-	switch transport {
-	case "tls":
-	case "ws":
-		options = map[string]any{"type": "ws", "path": "/fixture"}
-	case "grpc":
-		options = map[string]any{"type": "grpc", "service_name": "fixture"}
-	case "xhttp-h2":
-		options = map[string]any{"type": "xhttp", "mode": "stream-one", "path": "/fixture"}
-		in["tls"].(map[string]any)["alpn"] = []string{"h2"}
-		out["tls"].(map[string]any)["alpn"] = []string{"h2"}
-	case "xhttp-h3":
-		options = map[string]any{"type": "xhttp", "mode": "stream-one", "path": "/fixture"}
-	case "xhttp-packet-up":
-		options = map[string]any{"type": "xhttp", "mode": "packet-up", "path": "/fixture", "sc_min_posts_interval_ms": 0}
-		in["tls"].(map[string]any)["alpn"] = []string{"h2"}
-		out["tls"].(map[string]any)["alpn"] = []string{"h2"}
-	case "xhttp-auto":
-		// The pinned client resolves auto to packet-up for ordinary TLS.
-		// Keep synthetic upload pacing deterministic, as in the packet-up case.
-		options = map[string]any{"type": "xhttp", "mode": "auto", "path": "/fixture", "sc_min_posts_interval_ms": 0}
-		in["tls"].(map[string]any)["alpn"] = []string{"h2"}
-		out["tls"].(map[string]any)["alpn"] = []string{"h2"}
-	case "xhttp-stream-up":
-		options = map[string]any{"type": "xhttp", "mode": "stream-up", "path": "/fixture"}
-		in["tls"].(map[string]any)["alpn"] = []string{"h2"}
-		out["tls"].(map[string]any)["alpn"] = []string{"h2"}
-	default:
-		t.Fatal("unknown fixture transport")
-	}
-	if options != nil {
-		in["transport"] = options
-		out["transport"] = options
+	if clientOptions != nil {
+		in["transport"] = serverOptions
+		out["transport"] = clientOptions
 	}
 	server := wireConfiguredBox(t, []map[string]any{in}, []map[string]any{{"type": "direct", "tag": "direct"}})
 	return out, server
 }
+
 func TestRegisteredVLESSTLSTransportsActualPayloadAndDetour(t *testing.T) {
 	for _, transport := range []string{"tls", "ws", "grpc", "xhttp-h2", "xhttp-h3", "xhttp-packet-up", "xhttp-auto", "xhttp-stream-up"} {
 		t.Run(transport, func(t *testing.T) {
@@ -216,6 +231,17 @@ func TestRegisteredVLESSBadUUIDAndTLSIdentityCannotDialTargetDirectly(t *testing
 
 func sshWire(t *testing.T, destination string) (*wireFixture, string) {
 	t.Helper()
+	config := &ssh.ServerConfig{PasswordCallback: func(metadata ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+		if metadata.User() != "fixture" || string(password) != "fixture-pass" {
+			return nil, errors.New("denied")
+		}
+		return nil, nil
+	}}
+	return sshForwardWire(t, destination, config)
+}
+
+func sshForwardWire(t *testing.T, destination string, config *ssh.ServerConfig) (*wireFixture, string) {
+	t.Helper()
 	_, private, e := ed25519.GenerateKey(rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -224,12 +250,6 @@ func sshWire(t *testing.T, destination string) (*wireFixture, string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	config := &ssh.ServerConfig{PasswordCallback: func(metadata ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-		if metadata.User() != "fixture" || string(password) != "fixture-pass" {
-			return nil, errors.New("denied")
-		}
-		return nil, nil
-	}}
 	config.AddHostKey(signer)
 	fixture := listenWire(t, func(c net.Conn) {
 		connection, channels, requests, e := ssh.NewServerConn(c, config)
@@ -242,6 +262,7 @@ func sshWire(t *testing.T, destination string) (*wireFixture, string) {
 		defer workers.Wait()
 		for request := range channels {
 			if request.ChannelType() != "direct-tcpip" {
+				t.Error("SSH client requested a non-forwarding channel")
 				_ = request.Reject(ssh.UnknownChannelType, "unsupported")
 				continue
 			}

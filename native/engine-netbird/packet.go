@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var errOverlayIPv6 = fmt.Errorf("netbird: IPv6 is disabled on this overlay")
+
 type overlayResolver interface {
 	LookupIP(context.Context, string) ([]net.IP, error)
 }
@@ -40,7 +42,17 @@ func (c *packetConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		if len(ips) == 0 {
 			return 0, fmt.Errorf("netbird: no overlay address for %s", host)
 		}
-		ip = ips[0]
+		// The embedded overlay is IPv4-only. An AAAA record may precede
+		// the usable A record. Never pass a nil or IPv6 peer to the socket.
+		for _, candidate := range ips {
+			if candidate.To4() != nil {
+				ip = candidate
+				break
+			}
+		}
+	}
+	if ip.To4() == nil {
+		return 0, errOverlayIPv6
 	}
 	return c.PacketConn.WriteTo(p, &net.UDPAddr{IP: ip, Port: int(port)})
 }

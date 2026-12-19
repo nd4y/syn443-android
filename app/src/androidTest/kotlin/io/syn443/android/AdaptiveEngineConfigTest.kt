@@ -222,6 +222,16 @@ class AdaptiveEngineConfigTest {
         prefix.getJSONObject("route").put("final", "after-two")
         EngineConfig.validate(prefix.toString())
         reject(JSONObject(prefix.toString()).also { extra(it, "after-three", "after-two") })
+        // Only the download depends on the two managed hops. Its full path
+        // can reach four proxies but cannot bootstrap DNS or add a fifth.
+        val download = JSONObject().put("server", "192.0.2.12").put("server_port", 443).put("detour", "after-one")
+        extra(prefix, "split", "direct").put("transport", JSONObject().put("type", "xhttp")
+            .put("mode", "packet-up").put("download", download))
+        EngineConfig.validate(prefix.toString())
+        val resolver = JSONObject().put("type", "https").put("server", "192.0.2.13").put("detour", "split")
+        reject(JSONObject(prefix.toString()).put("dns", JSONObject().put("servers", JSONArray().put(resolver))))
+        download.put("detour", "after-two")
+        reject(prefix)
         reject(setting().also { extra(it, "cycle", "cycle") })
         reject(setting().also { extra(it, "missing", "unknown") })
         val selector = setting().also { it.getJSONArray("outbounds").put(JSONObject().put("type", "selector").put("tag", "manual").put("outbounds", JSONArray().put("managed-inside")).put("default", "managed-inside")) }

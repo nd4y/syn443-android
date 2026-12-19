@@ -5265,6 +5265,144 @@ index 0000000..e0ad51b
 +		t.Fatal("gRPC Close waits forever for its reader after outer stream failure")
 +	}
 +}
+diff --git a/transport/v2rayxhttp/server.go b/transport/v2rayxhttp/server.go
+--- a/transport/v2rayxhttp/server.go
++++ b/transport/v2rayxhttp/server.go
+@@ -101,6 +101,7 @@
+ 
+ type Server struct {
+ 	ctx         context.Context
++	shutdown    context.CancelFunc
+ 	logger      logger.ContextLogger
+ 	tlsConfig   tls.ServerConfig
+ 	quicConfig  *quic.Config
+@@ -123,8 +124,10 @@
+ 		return nil, err
+ 	}
+ 	options.Mode = mode
++	ctx, shutdown := context.WithCancel(ctx)
+ 	server := &Server{
+ 		ctx:       ctx,
++		shutdown:  shutdown,
+ 		logger:    logger,
+ 		tlsConfig: tlsConfig,
+ 		handler:   handler,
+@@ -457,11 +460,19 @@
+ 		}
+ 		if sessionId != "" {
+ 			conn.reader = currentSession.uploadQueue
++			// A split download can wait for its first upload inside the synchronous
++			// protocol handshake. Cancellation must wake that read before the
++			// handler returns, including when a rejected POST never supplied data.
++			stop := context.AfterFunc(request.Context(), func() { closeSilently(currentSession.uploadQueue) })
++			defer stop()
++			stopServer := context.AfterFunc(s.ctx, func() { closeSilently(currentSession.uploadQueue) })
++			defer stopServer()
+ 		}
+ 		s.handler.NewConnectionEx(request.Context(), &conn, sHttp.SourceAddress(request), M.Socksaddr{}, func(it error) {})
+ 		select {
+ 		case <-request.Context().Done():
+ 		case <-httpSC.Wait():
++		case <-s.ctx.Done():
+ 		}
+ 		closeSilently(&conn)
+ 	} else {
+@@ -505,6 +516,11 @@
+ }
+ 
+ func (s *Server) Close() error {
++	// HTTP/3 shutdown waits for handlers. Cancel the queue even when
++	// the underlying request has not yet observed a stream reset.
++	if s.shutdown != nil {
++		s.shutdown()
++	}
+ 	var closers []any
+ 	if s.enableTCP {
+ 		closers = append(closers, s.httpServer)
+diff --git a/transport/v2rayxhttp/syn443_download_cancel_test.go b/transport/v2rayxhttp/syn443_download_cancel_test.go
+new file mode 100644
+--- /dev/null
++++ b/transport/v2rayxhttp/syn443_download_cancel_test.go
+@@ -0,0 +1,79 @@
++package xhttp
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type syn443HandshakeReader struct {
++	entered chan net.Conn
++	result  chan error
++}
++
++func (h *syn443HandshakeReader) NewConnectionEx(_ context.Context, conn net.Conn, _, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++	h.entered <- conn
++	var header [1]byte
++	_, err := io.ReadFull(conn, header[:])
++	h.result <- err
++}
++
++func TestSYN443CancelledDownloadWakesMissingUpload(t *testing.T) {
++	var options option.V2RayXHTTPOptions
++	if err := options.UnmarshalJSON([]byte("{\"path\":\"/fixture\",\"mode\":\"stream-one\"}")); err != nil {
++		t.Fatal(err)
++	}
++	h := &syn443HandshakeReader{entered: make(chan net.Conn, 1), result: make(chan error, 1)}
++	server, err := NewServer(t.Context(), log.NewNOPFactory().Logger(), options, nil, h)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++
++	// The GET has claimed a session, disabling the orphan reaper. A refused
++	// POST leaves the synchronous protocol header reader waiting on an empty queue.
++	ctx, cancel := context.WithCancel(t.Context())
++	defer cancel()
++	const session = "fixture-session"
++	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://wire.example.invalid"+options.GetNormalizedPath(), nil)
++	FillStreamRequest(req, session, "", &options.V2RayXHTTPBaseOptions)
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		server.ServeHTTP(httptest.NewRecorder(), req)
++	}()
++	var conn net.Conn
++	select {
++	case conn = <-h.entered:
++	case <-done:
++		t.Fatal("download did not reach the handshake reader")
++	case <-time.After(time.Second):
++		t.Fatal("handshake reader did not start")
++	}
++	defer conn.Close()
++	if _, ok := server.sessions.Load(session); !ok {
++		t.Fatal("missing active upload queue")
++	}
++	cancel()
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("cancelled download retained a synchronous handshake reader")
++	}
++	if err := <-h.result; !errors.Is(err, io.EOF) {
++		t.Fatal("cancelled upload queue did not return EOF", err)
++	}
++	if _, ok := server.sessions.Load(session); ok {
++		t.Fatal("cancelled download retained session state")
++	}
++}
 diff --git a/transport/v2rayxhttp/syn443_queue_lifecycle_test.go b/transport/v2rayxhttp/syn443_queue_lifecycle_test.go
 new file mode 100644
 index 0000000..90adafa
@@ -6520,3 +6658,558 @@ diff --git a/dns/client_extension.go b/dns/client_extension.go
  	if len(response4) == 0 && len(response6) == 0 {
  		return nil, nil, returnError
  	}
+diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
+--- a/protocol/ssh/outbound.go
++++ b/protocol/ssh/outbound.go
+@@ -3,7 +3,7 @@
+ import (
+ 	"bytes"
+ 	"context"
+-	"encoding/base64"
++	"errors"
+ 	"math/rand"
+ 	"net"
+ 	"os"
+@@ -47,6 +47,10 @@
+ 	clientAccess      sync.Mutex
+ 	clientConn        net.Conn
+ 	client            *ssh.Client
++	clientCancel      context.CancelFunc
++	pending           *clientAttempt
++	generation        uint64
++	closed            bool
+ }
+ 
+ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.SSHOutboundOptions) (adapter.Outbound, error) {
+@@ -103,7 +107,7 @@
+ 		for _, hostKey := range options.HostKey {
+ 			key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(hostKey))
+ 			if err != nil {
+-				return nil, E.New("parse host key ", key)
++				return nil, E.New("invalid SSH host key")
+ 			}
+ 			outbound.hostKey = append(outbound.hostKey, key)
+ 		}
+@@ -121,81 +125,202 @@
+ 	return version
+ }
+ 
+-func (s *Outbound) connect() (*ssh.Client, error) {
+-	if s.client != nil {
+-		return s.client, nil
+-	}
+-
+-	s.clientAccess.Lock()
+-	defer s.clientAccess.Unlock()
+-
+-	if s.client != nil {
+-		return s.client, nil
+-	}
+-
+-	conn, err := s.dialer.DialContext(s.ctx, N.NetworkTCP, s.serverAddr)
+-	if err != nil {
++type clientAttempt struct {
++	done   chan struct{}
++	cancel context.CancelFunc
++}
++
++// Serialize creation without holding the state lock over dial or handshake.
++// Waiting callers have independent cancellation and never cross an interface reset.
++func (s *Outbound) connect(ctx context.Context) (*ssh.Client, error) {
++	s.clientAccess.Lock()
++	generation := s.generation
++	for {
++		if err := ctx.Err(); err != nil {
++			s.clientAccess.Unlock()
++			return nil, err
++		}
++		if err := s.ctx.Err(); err != nil {
++			s.clientAccess.Unlock()
++			return nil, err
++		}
++		if s.closed || generation != s.generation {
++			s.clientAccess.Unlock()
++			return nil, net.ErrClosed
++		}
++		if client := s.client; client != nil {
++			s.clientAccess.Unlock()
++			return client, nil
++		}
++		pending := s.pending
++		if pending == nil {
++			break
++		}
++		s.clientAccess.Unlock()
++		select {
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		case <-s.ctx.Done():
++			return nil, s.ctx.Err()
++		case <-pending.done:
++		}
++		s.clientAccess.Lock()
++	}
++	// Some detours keep the dial context for the whole stream. Transfer
++	// ownership to the runtime by removing only the request cancellation hook.
++	work, cancel := context.WithCancel(s.ctx)
++	attempt := &clientAttempt{done: make(chan struct{}), cancel: cancel}
++	s.pending = attempt
++	s.clientAccess.Unlock()
++
++	stopCaller := context.AfterFunc(ctx, cancel)
++	conn, client, err := s.openClient(work)
++	stopCaller()
++
++	s.clientAccess.Lock()
++	if s.pending == attempt {
++		s.pending = nil
++		close(attempt.done)
++	} else {
++		err = net.ErrClosed
++	}
++	if ctx.Err() != nil {
++		err = ctx.Err()
++	} else if s.ctx.Err() != nil {
++		err = s.ctx.Err()
++	}
++	if err == nil {
++		s.clientConn = conn
++		s.client = client
++		s.clientCancel = cancel
++	}
++	s.clientAccess.Unlock()
++	if err != nil {
++		cancel()
++		if conn != nil {
++			_ = conn.Close()
++		}
+ 		return nil, err
+ 	}
++
++	// A request's context only owns setup. The runtime owns the shared client.
++	stopClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
++	go func() {
++		_ = client.Wait()
++		stopClose()
++		cancel()
++		s.forgetClient(client)
++		_ = conn.Close()
++	}()
++	return client, nil
++}
++
++func (s *Outbound) forgetClient(client *ssh.Client) {
++	s.clientAccess.Lock()
++	if s.client == client {
++		s.client = nil
++		s.clientConn = nil
++		s.clientCancel = nil
++	}
++	s.clientAccess.Unlock()
++}
++
++var errSSHHostKey = errors.New("SSH host key mismatch")
++
++func (s *Outbound) openClient(ctx context.Context) (net.Conn, *ssh.Client, error) {
++	conn, err := s.dialer.DialContext(ctx, N.NetworkTCP, s.serverAddr)
++	if err != nil {
++		return nil, nil, err
++	}
++	// NewClientConn does not accept a context. Closing the raw stream also
++	// interrupts a blocked version exchange on transports without deadlines.
++	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+ 	config := &ssh.ClientConfig{
+ 		User:              s.user,
+ 		Auth:              s.authMethod,
+ 		ClientVersion:     s.clientVersion,
+ 		HostKeyAlgorithms: s.hostKeyAlgorithms,
+ 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+-			if len(s.hostKey) == 0 {
+-				return nil
+-			}
+ 			serverKey := key.Marshal()
+ 			for _, hostKey := range s.hostKey {
+ 				if bytes.Equal(serverKey, hostKey.Marshal()) {
+ 					return nil
+ 				}
+ 			}
+-			return E.New("host key mismatch, server send ", key.Type(), " ", base64.StdEncoding.EncodeToString(serverKey))
++			return errSSHHostKey
+ 		},
+ 	}
+ 	clientConn, chans, reqs, err := ssh.NewClientConn(conn, s.serverAddr.Addr.String(), config)
+-	if err != nil {
+-		conn.Close()
+-		return nil, E.Cause(err, "connect to ssh server")
+-	}
+-
+-	client := ssh.NewClient(clientConn, chans, reqs)
+-
+-	s.clientConn = conn
+-	s.client = client
+-
+-	go func() {
+-		client.Wait()
+-		conn.Close()
+-		s.clientAccess.Lock()
+-		s.client = nil
+-		s.clientConn = nil
+-		s.clientAccess.Unlock()
+-	}()
+-
+-	return client, nil
++	if !stop() || ctx.Err() != nil {
++		return conn, nil, ctx.Err()
++	}
++	if err != nil {
++		if errors.Is(err, errSSHHostKey) {
++			return conn, nil, errSSHHostKey
++		}
++		// A peer controls the disconnect message and may embed its server key.
++		return conn, nil, E.New("SSH handshake failed")
++	}
++	return conn, ssh.NewClient(clientConn, chans, reqs), nil
++}
++
++func (s *Outbound) reset(permanent bool) error {
++	s.clientAccess.Lock()
++	s.generation++
++	s.closed = s.closed || permanent
++	pending := s.pending
++	s.pending = nil
++	if pending != nil {
++		close(pending.done)
++	}
++	conn, cancel := s.clientConn, s.clientCancel
++	s.clientCancel = nil
++	s.clientConn = nil
++	s.client = nil
++	s.clientAccess.Unlock()
++
++	if pending != nil {
++		pending.cancel()
++	}
++	if cancel != nil {
++		cancel()
++	}
++	return common.Close(conn)
+ }
+ 
+ func (s *Outbound) InterfaceUpdated() {
+-	common.Close(s.clientConn)
++	_ = s.reset(false)
+ }
+ 
+ func (s *Outbound) Close() error {
+-	return common.Close(s.clientConn)
++	return s.reset(true)
+ }
+ 
+ func (s *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+-	client, err := s.connect()
++	client, err := s.connect(ctx)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	conn, err := client.Dial(network, destination.String())
+-	if err != nil {
+-		return nil, err
+-	}
+-	return &chanConnWrapper{Conn: conn}, nil
++	conn, err := client.DialContext(ctx, network, destination.String())
++	s.clientAccess.Lock()
++	current := s.client == client
++	s.clientAccess.Unlock()
++	switch {
++	case ctx.Err() != nil:
++		err = ctx.Err()
++	case s.ctx.Err() != nil:
++		err = s.ctx.Err()
++	case !current:
++		err = net.ErrClosed
++	case err != nil:
++		err = E.New("SSH forwarding failed")
++	default:
++		return &chanConnWrapper{Conn: conn}, nil
++	}
++	if conn != nil {
++		_ = conn.Close()
++	}
++	return nil, err
+ }
+ 
+ func (s *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+diff --git a/protocol/ssh/outbound_syn443_test.go b/protocol/ssh/outbound_syn443_test.go
+new file mode 100644
+--- /dev/null
++++ b/protocol/ssh/outbound_syn443_test.go
+@@ -0,0 +1,269 @@
++package ssh
++
++import (
++	"context"
++	"crypto/ed25519"
++	"crypto/rand"
++	"errors"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"golang.org/x/crypto/ssh"
++)
++
++type syn443SSHDialer struct {
++	N.Dialer
++	dial func(context.Context) (net.Conn, error)
++}
++
++func (d syn443SSHDialer) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	return d.dial(ctx)
++}
++
++type syn443SSHBlocked struct {
++	net.Conn
++	once    sync.Once
++	writing chan struct{}
++}
++
++func (c *syn443SSHBlocked) Write(data []byte) (int, error) {
++	c.once.Do(func() { close(c.writing) })
++	return c.Conn.Write(data)
++}
++
++type syn443SSHWaiting struct {
++	context.Context
++	once    sync.Once
++	waiting chan struct{}
++}
++
++func (c *syn443SSHWaiting) Done() <-chan struct{} {
++	c.once.Do(func() { close(c.waiting) })
++	return c.Context.Done()
++}
++
++func TestSYN443SSHHandshakeCancellation(t *testing.T) {
++	for _, mode := range []string{"dial", "caller", "runtime", "interface", "close"} {
++		t.Run(mode, func(t *testing.T) {
++			bound, stop := context.WithTimeout(t.Context(), 5*time.Second)
++			defer stop()
++			runtimeCtx, cancelRuntime := context.WithCancel(bound)
++			defer cancelRuntime()
++			caller, cancel := context.WithCancel(bound)
++			defer cancel()
++			client, server := net.Pipe()
++			defer server.Close()
++			defer client.Close()
++			entered := make(chan struct{})
++			var dials atomic.Int32
++			s := &Outbound{ctx: runtimeCtx, dialer: syn443SSHDialer{dial: func(ctx context.Context) (net.Conn, error) {
++				if dials.Add(1) != 1 {
++					return nil, errors.New("duplicate handshake")
++				}
++				if mode == "dial" {
++					close(entered)
++					<-ctx.Done()
++					return nil, ctx.Err()
++				}
++				// No server read. Even the SSH version write must be interruptible.
++				return &syn443SSHBlocked{Conn: client, writing: entered}, nil
++			}}}
++			defer s.Close()
++			run := func(ctx context.Context) <-chan error {
++				done := make(chan error, 1)
++				go func() { _, err := s.connect(ctx); done <- err }()
++				return done
++			}
++			wait := func(done <-chan error, want error) {
++				t.Helper()
++				select {
++				case err := <-done:
++					if !errors.Is(err, want) {
++						t.Fatal("unexpected cancellation result", err)
++					}
++				case <-bound.Done():
++					t.Fatal("SSH operation ignored cancellation")
++				}
++			}
++			first := run(caller)
++			select {
++			case <-entered:
++			case <-bound.Done():
++				t.Fatal("SSH operation never started")
++			}
++			waitingCtx, cancelWaiting := context.WithCancel(bound)
++			defer cancelWaiting()
++			waiter := &syn443SSHWaiting{Context: waitingCtx, waiting: make(chan struct{})}
++			second := run(waiter)
++			select {
++			case <-waiter.waiting:
++			case <-bound.Done():
++				t.Fatal("concurrent dial blocked on state lock")
++			}
++			cancelWaiting()
++			wait(second, context.Canceled)
++			select {
++			case <-first:
++				t.Fatal("waiting caller interrupted owner")
++			default:
++			}
++			want := context.Canceled
++			switch mode {
++			case "runtime":
++				cancelRuntime()
++			case "interface":
++				s.InterfaceUpdated()
++				want = net.ErrClosed
++			case "close":
++				_ = s.Close()
++				want = net.ErrClosed
++			default:
++				cancel()
++			}
++			wait(first, want)
++			if dials.Load() != 1 {
++				t.Fatal("duplicate SSH transport")
++			}
++		})
++	}
++}
++
++func TestSYN443SSHClientLifecycle(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	_, key, err := ed25519.GenerateKey(rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	signer, err := ssh.NewSignerFromKey(key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	config := &ssh.ServerConfig{NoClientAuth: true}
++	config.AddHostKey(signer)
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	incoming := make(chan ssh.NewChannel)
++	go func() {
++		for {
++			raw, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			go func(conn net.Conn) {
++				defer conn.Close()
++				session, channels, requests, err := ssh.NewServerConn(conn, config)
++				if err != nil {
++					return
++				}
++				defer session.Close()
++				go ssh.DiscardRequests(requests)
++				for ch := range channels {
++					select {
++					case incoming <- ch:
++					case <-ctx.Done():
++						return
++					}
++				}
++			}(raw)
++		}
++	}()
++	address := listener.Addr().String()
++	var dials atomic.Int32
++	transports := make(chan context.Context, 4)
++	dialer := syn443SSHDialer{dial: func(ctx context.Context) (net.Conn, error) {
++		transports <- ctx
++		dials.Add(1)
++		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
++	}}
++	s := &Outbound{ctx: ctx, dialer: dialer, serverAddr: M.ParseSocksaddr(address), user: "fixture", hostKey: []ssh.PublicKey{signer.PublicKey()}}
++	defer s.Close()
++	owner, end := context.WithCancel(ctx)
++	first, err := s.connect(owner)
++	end()
++	if err != nil {
++		t.Fatal(err)
++	}
++	stream := <-transports
++	if stream.Err() != nil {
++		t.Fatal("handshake completion cancelled streaming detour")
++	}
++	if reused, err := s.connect(ctx); err != nil || reused != first || dials.Load() != 1 {
++		t.Fatal("request lifetime leaked into cached transport", err)
++	}
++	// Hold a forwarding request open. Cancelling this channel must preserve
++	// the authenticated transport and leave the next caller a usable client.
++	request, stopRequest := context.WithCancel(ctx)
++	defer stopRequest()
++	done := make(chan error, 1)
++	go func() {
++		conn, err := s.DialContext(request, "tcp", M.ParseSocksaddr("example.invalid:443"))
++		if conn != nil {
++			_ = conn.Close()
++		}
++		done <- err
++	}()
++	var ch ssh.NewChannel
++	select {
++	case ch = <-incoming:
++	case <-ctx.Done():
++		t.Fatal("missing channel request")
++	}
++	stopRequest()
++	select {
++	case err := <-done:
++		if !errors.Is(err, context.Canceled) {
++			t.Fatal("wrong channel cancellation", err)
++		}
++	case <-ctx.Done():
++		t.Fatal("forwarding dial waited for peer")
++	}
++	if err := ch.Reject(ssh.Prohibited, "fixture"); err != nil {
++		t.Fatal("request cancellation closed transport", err)
++	}
++	if reused, err := s.connect(ctx); err != nil || reused != first || dials.Load() != 1 {
++		t.Fatal("cancelled channel evicted client", err)
++	}
++
++	s.InterfaceUpdated()
++	if stream.Err() == nil {
++		t.Fatal("detour context outlived its interface")
++	}
++	second, err := s.connect(ctx)
++	if err != nil || second == first || dials.Load() != 2 {
++		t.Fatal("interface reset did not replace transport", err)
++	}
++	// Replay the old Wait callback after its successor is published.
++	s.forgetClient(first)
++	if current, err := s.connect(ctx); err != nil || current != second || dials.Load() != 2 {
++		t.Fatal("old Wait erased new client", err)
++	}
++	_ = s.Close()
++	s.InterfaceUpdated()
++	if _, err := s.connect(ctx); !errors.Is(err, net.ErrClosed) || dials.Load() != 2 {
++		t.Fatal("closed outbound reopened", err)
++	}
++
++	// A failed pin check must not echo the peer's key or type in diagnostics.
++	_, other, err := ed25519.GenerateKey(rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	mismatch, err := ssh.NewPublicKey(other.Public())
++	if err != nil {
++		t.Fatal(err)
++	}
++	denied := &Outbound{ctx: ctx, dialer: dialer, serverAddr: M.ParseSocksaddr(address), user: "fixture", hostKey: []ssh.PublicKey{mismatch}}
++	defer denied.Close()
++	if _, err := denied.connect(ctx); err == nil || err.Error() != "SSH host key mismatch" && err.Error() != "SSH handshake failed" {
++		t.Fatal("host pin accepted or returned remote data")
++	}
++}

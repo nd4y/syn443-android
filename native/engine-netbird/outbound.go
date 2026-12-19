@@ -74,6 +74,9 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 	if options.ConnectionMode != "direct" && options.ConnectionMode != "vless" {
 		return nil, errors.New("invalid NetBird connection mode")
 	}
+	if n := options.DirectICESeconds; n != 0 && (n < 2 || n > 30 || options.ConnectionMode != "direct") {
+		return nil, errors.New("invalid NetBird direct ICE timeout")
+	}
 	if options.ConnectionMode == "direct" && options.Detour != "" {
 		return nil, errors.New("direct NetBird cannot have a detour")
 	}
@@ -213,6 +216,7 @@ func (o *Outbound) Start(stage adapter.StartStage) error {
 	if o.options.ConnectionMode == "direct" {
 		opts.UnderlayDialer = nil
 		opts.DirectResolver = PhysicalResolver
+		opts.DirectICESeconds = o.options.DirectICESeconds
 	}
 	client, err := o.newClient(opts)
 	if err != nil {
@@ -267,6 +271,9 @@ func (o *Outbound) getClient() (peerClient, error) {
 }
 
 func (o *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	if destination.Addr.Is6() && !destination.Addr.Is4In6() {
+		return nil, errOverlayIPv6
+	}
 	network = N.NetworkName(network)
 	if network != N.NetworkTCP && network != N.NetworkUDP {
 		return nil, fmt.Errorf("netbird does not support network %s", network)
@@ -278,7 +285,10 @@ func (o *Outbound) DialContext(ctx context.Context, network string, destination 
 	return client.DialContext(ctx, network, destination.String())
 }
 
-func (o *Outbound) ListenPacket(ctx context.Context, _ M.Socksaddr) (net.PacketConn, error) {
+func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	if destination.Addr.Is6() && !destination.Addr.Is4In6() {
+		return nil, errOverlayIPv6
+	}
 	client, err := o.getClient()
 	if err != nil {
 		return nil, err
@@ -294,6 +304,7 @@ func (o *Outbound) ListenPacket(ctx context.Context, _ M.Socksaddr) (net.PacketC
 func (o *Outbound) InterfaceUpdated() {
 	o.diagMu.Lock()
 	o.diagEpoch++
+	o.setRosterWindow("")
 	if len(o.job.Results) > 0 || !o.job.Started.IsZero() {
 		o.job.Stale = true
 	}

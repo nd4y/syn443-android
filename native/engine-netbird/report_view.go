@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,9 +24,11 @@ const (
 type reportSelection struct {
 	Page    int
 	Request string
+	after   string // Private cursor from an admitted job, never from the UI.
 }
 type reportSelections struct{ Peers, Diagnostics reportSelection }
 type reportView struct {
+	Start    int    `json:"start"`
 	Page     int    `json:"page"`
 	PageSize int    `json:"page_size"`
 	Total    int    `json:"total"`
@@ -43,6 +46,9 @@ type reportCoverage struct {
 	Omitted  int `json:"omitted"`
 }
 type connectionHeader struct {
+	RelayServers        int       `json:"relay_servers"`
+	RelayConnected      int       `json:"relay_connected"`
+	StatsUnavailable    bool      `json:"stats_unavailable"`
 	Active              bool      `json:"active"`
 	Mode                string    `json:"mode"`
 	Tag                 string    `json:"tag"`
@@ -58,6 +64,9 @@ type connectionHeader struct {
 	ConnectionUnknown   bool      `json:"connection_unknown"`
 }
 type reportPeer struct {
+	LocalICE      string    `json:"local_ice"`
+	RemoteICE     string    `json:"remote_ice"`
+	StatsValid    bool      `json:"stats_valid"`
 	IP            string    `json:"ip"`
 	IPValid       bool      `json:"ip_valid"`
 	FQDN          string    `json:"fqdn"`
@@ -75,6 +84,7 @@ type connectionReport struct {
 	MetadataUnknown bool         `json:"metadata_unknown"`
 }
 type diagnosticReport struct {
+	HasMore         bool           `json:"has_more"`
 	JobID           string         `json:"job_id,omitempty"`
 	Stale           bool           `json:"stale"`
 	State           string         `json:"state"`
@@ -165,8 +175,9 @@ func RequestView(raw string) bool {
 	}
 	o.viewMu.Lock()
 	defer o.viewMu.Unlock()
-	selection := reportSelection{page, strings.Clone(request)}
+	selection := reportSelection{Page: page, Request: strings.Clone(request)}
 	if section == "peers" {
+		selection.after = o.views.Peers.after
 		o.views.Peers = selection
 	} else {
 		o.views.Diagnostics = selection
@@ -179,21 +190,39 @@ func (o *Outbound) reportViews() reportSelections {
 	defer o.viewMu.Unlock()
 	return o.views
 }
+
+// The SDK orders peers by address, keeping invalid addresses last. A fresh
+// snapshot can lose a peer, gain one or rename it between two explicit jobs.
+// Seek past the previous address, never blindly reuse an old ordinal.
+func rosterStart(peers []embed.PeerSnapshot, after string) int {
+	if after == "" {
+		return 0
+	}
+	pos := sort.Search(len(peers), func(i int) bool { return embed.DiagnosticOrder(peers[i].IP) > after })
+	if pos == len(peers) || embed.DiagnosticOrder(peers[pos].IP) == "\xff" {
+		return 0
+	}
+	return pos
+}
+
 func makeReportView(total int, selection reportSelection) (reportView, bool) {
-	if total < 0 || total > reportMaximumTotal || selection.Page < 0 || selection.Page > 63 || (selection.Request != "" && !reportRequestID(selection.Request)) {
+	return makeWindowView(total, 0, selection)
+}
+func makeWindowView(total, start int, selection reportSelection) (reportView, bool) {
+	if start < 0 || (start != 0 && start >= total) || total < 0 || total > reportMaximumTotal || selection.Page < 0 || selection.Page > 63 || (selection.Request != "" && !reportRequestID(selection.Request)) {
 		return reportView{}, false
 	}
-	retained := min(total, ReportRetainedLimit)
+	retained := min(total-start, ReportRetainedLimit)
 	pages := (retained + ReportPageSize - 1) / ReportPageSize
 	page := 0
 	if pages > 0 {
 		page = min(selection.Page, pages-1)
 	}
 	shown := min(ReportPageSize, retained-page*ReportPageSize)
-	return reportView{page, ReportPageSize, total, retained, shown, total - retained, pages, strings.Clone(selection.Request)}, true
+	return reportView{start, page, ReportPageSize, total, retained, shown, total - retained, pages, strings.Clone(selection.Request)}, true
 }
 func (v reportView) valid(rows int) bool {
-	want, ok := makeReportView(v.Total, reportSelection{v.Page, v.Request})
+	want, ok := makeWindowView(v.Total, v.Start, reportSelection{Page: v.Page, Request: v.Request})
 	return ok && v == want && rows == v.Shown
 }
 
@@ -264,6 +293,13 @@ func reportMode(raw string) string {
 	}
 	return "unknown"
 }
+func reportICE(raw string) string {
+	switch raw {
+	case "host", "srflx", "prflx", "relay":
+		return strings.Clone(raw)
+	}
+	return ""
+}
 func reportPeerState(raw string) string {
 	switch raw {
 	case "connected", "connecting", "disconnected":
@@ -273,7 +309,7 @@ func reportPeerState(raw string) string {
 }
 func reportResultState(raw string) string {
 	switch raw {
-	case "queued", "checking", "reply", "no_reply", "cancelled", "invalid_target":
+	case "queued", "checking", "reply", "no_reply", "cancelled", "invalid_target", "not_sent":
 		return strings.Clone(raw)
 	}
 	return "unknown"
@@ -294,8 +330,12 @@ func reportLabel(raw string) (string, bool) {
 }
 
 func projectConnection(o *Outbound, snapshot embed.ConnectionSnapshot, selection reportSelection) connectionReport {
-	view, ok := makeReportView(len(snapshot.Peers), selection)
+	view, ok := makeWindowView(len(snapshot.Peers), rosterStart(snapshot.Peers, selection.after), selection)
 	header := connectionHeader{Active: true, Mode: reportMode(o.options.ConnectionMode), Sampled: reportTime(time.Now()), ManagementConnected: snapshot.ManagementConnected, SignalConnected: snapshot.SignalConnected}
+	header.StatsUnavailable = snapshot.StatsUnavailable
+	if snapshot.RelayServers >= 0 && snapshot.RelayServers <= reportMaximumTotal && snapshot.RelayConnected >= 0 && snapshot.RelayConnected <= snapshot.RelayServers {
+		header.RelayServers, header.RelayConnected = snapshot.RelayServers, snapshot.RelayConnected
+	}
 	header.IP, header.IPValid = reportIP(snapshot.IP)
 	header.FQDN, header.FQDNTruncated = reportFQDN(snapshot.FQDN)
 	unknown := !ok
@@ -338,10 +378,17 @@ func projectConnection(o *Outbound, snapshot embed.ConnectionSnapshot, selection
 		return result
 	}
 	for i := view.Page * ReportPageSize; i < view.Page*ReportPageSize+view.Shown; i++ {
-		p := snapshot.Peers[i]
+		p := snapshot.Peers[view.Start+i]
 		ip, valid := reportIP(p.IP)
 		fqdn, truncated := reportFQDN(p.FQDN)
-		result.Peers = append(result.Peers, reportPeer{ip, valid, fqdn, truncated, reportPeerState(p.State), p.Relayed, reportTime(p.LastHandshake), reportNumber(p.BytesTx), reportNumber(p.BytesRx)})
+		peer := reportPeer{IP: ip, IPValid: valid, FQDN: fqdn, FQDNTruncated: truncated,
+			State: reportPeerState(p.State), Relayed: p.Relayed,
+			LastHandshake: reportTime(p.LastHandshake), BytesTx: reportNumber(p.BytesTx), BytesRx: reportNumber(p.BytesRx)}
+		peer.StatsValid = !snapshot.StatsUnavailable && peer.BytesTx == p.BytesTx && peer.BytesRx == p.BytesRx
+		if peer.State == "connected" && !peer.Relayed {
+			peer.LocalICE, peer.RemoteICE = reportICE(p.LocalICE), reportICE(p.RemoteICE)
+		}
+		result.Peers = append(result.Peers, peer)
 	}
 	return result
 }
@@ -363,7 +410,7 @@ func (o *Outbound) diagnosticReportLocked() diagnosticReport {
 		r.Finished = reportTime(o.job.Finished)
 		return r
 	}
-	view, ok := makeReportView(o.job.total, selection)
+	view, ok := makeWindowView(o.job.total, o.job.start, selection)
 	if len(o.job.Results) > ReportRetainedLimit || !ok || len(o.job.Results) != view.Retained || o.job.planned < 0 || o.job.planned > view.Retained {
 		return unknownDiagnostics(selection, o.job.Stale)
 	}
@@ -385,7 +432,7 @@ func (o *Outbound) diagnosticReportLocked() diagnosticReport {
 	if state == "completed" && (coverage.Total == 0 || coverage.Checked != coverage.Total || coverage.Planned != coverage.Total || coverage.Omitted != 0) {
 		state = "partial"
 	}
-	result := diagnosticReport{JobID: jobID, Stale: o.job.Stale, State: state, Started: reportTime(o.job.Started), Finished: reportTime(o.job.Finished), Results: make([]ProbeResult, 0, view.Shown), View: view, Coverage: coverage}
+	result := diagnosticReport{HasMore: state == "partial" && !o.job.Stale && o.job.nextAfter != "", JobID: jobID, Stale: o.job.Stale, State: state, Started: reportTime(o.job.Started), Finished: reportTime(o.job.Finished), Results: make([]ProbeResult, 0, view.Shown), View: view, Coverage: coverage}
 	for i := view.Page * ReportPageSize; i < view.Page*ReportPageSize+view.Shown; i++ {
 		r := o.job.Results[i]
 		r.IP, r.IPValid = reportIP(r.IP)
@@ -496,17 +543,17 @@ func reportObjectKeys(path string, peer bool, seen map[string]bool) bool {
 	switch path {
 	case "":
 		if peer {
-			required = []string{"active", "mode", "tag", "proxy_group", "selected_proxy", "sampled_at", "management_connected", "signal_connected", "ip", "ip_valid", "fqdn", "fqdn_truncated", "connection_unknown", "peers", "view", "metadata_unknown"}
+			required = []string{"relay_servers", "relay_connected", "stats_unavailable", "active", "mode", "tag", "proxy_group", "selected_proxy", "sampled_at", "management_connected", "signal_connected", "ip", "ip_valid", "fqdn", "fqdn_truncated", "connection_unknown", "peers", "view", "metadata_unknown"}
 		} else {
-			required = []string{"stale", "state", "started", "finished", "results", "view", "coverage", "metadata_unknown"}
+			required = []string{"has_more", "stale", "state", "started", "finished", "results", "view", "coverage", "metadata_unknown"}
 			optional = []string{"job_id"}
 		}
 	case "view":
-		required = []string{"page", "page_size", "total", "retained", "shown", "omitted", "pages", "request"}
+		required = []string{"start", "page", "page_size", "total", "retained", "shown", "omitted", "pages", "request"}
 	case "coverage":
 		required = []string{"total", "planned", "checked", "unprobed", "omitted"}
 	case "peers[]":
-		required = []string{"ip", "ip_valid", "fqdn", "fqdn_truncated", "state", "relayed", "last_handshake", "bytes_tx", "bytes_rx"}
+		required = []string{"local_ice", "remote_ice", "stats_valid", "ip", "ip_valid", "fqdn", "fqdn_truncated", "state", "relayed", "last_handshake", "bytes_tx", "bytes_rx"}
 	case "results[]":
 		required = []string{"ip", "fqdn", "state", "ip_valid", "fqdn_truncated"}
 		optional = []string{"rtt_ms"}
@@ -536,6 +583,9 @@ func reportObjectKeys(path string, peer bool, seen map[string]bool) bool {
 	return true
 }
 func validConnectionReport(r connectionReport) bool {
+	if r.RelayServers < 0 || r.RelayServers > reportMaximumTotal || r.RelayConnected < 0 || r.RelayConnected > r.RelayServers {
+		return false
+	}
 	if !r.View.valid(len(r.Peers)) || r.Peers == nil || r.Mode != reportMode(r.Mode) || len(r.FQDN) > 96 || !utf8.ValidString(r.FQDN) || len(r.Tag) > 96 || len(r.ProxyGroup) > 96 || len(r.SelectedProxy) > 96 || !r.Sampled.Equal(reportTime(r.Sampled)) {
 		return false
 	}
@@ -543,6 +593,10 @@ func validConnectionReport(r connectionReport) bool {
 		return false
 	}
 	for _, p := range r.Peers {
+		if p.StatsValid && r.StatsUnavailable || p.LocalICE != reportICE(p.LocalICE) || p.RemoteICE != reportICE(p.RemoteICE) ||
+			(p.Relayed || p.State != "connected") && (p.LocalICE != "" || p.RemoteICE != "") {
+			return false
+		}
 		if len(p.FQDN) > 96 || !utf8.ValidString(p.FQDN) || p.State != reportPeerState(p.State) || p.BytesTx != reportNumber(p.BytesTx) || p.BytesRx != reportNumber(p.BytesRx) || !p.LastHandshake.Equal(reportTime(p.LastHandshake)) {
 			return false
 		}
@@ -553,6 +607,9 @@ func validConnectionReport(r connectionReport) bool {
 	return true
 }
 func validDiagnosticReport(r diagnosticReport) bool {
+	if r.HasMore && (r.Stale || r.State != "partial" || r.MetadataUnknown || r.Coverage.Unprobed <= 0) {
+		return false
+	}
 	if r.JobID != "" && (!validDiagnosticID(r.JobID) || r.Stale || (r.State != "preparing" && r.State != "running")) {
 		return false
 	}
@@ -566,7 +623,11 @@ func validDiagnosticReport(r diagnosticReport) bool {
 	if r.State == "completed" && (c.Total == 0 || c.Checked != c.Total || c.Planned != c.Total || c.Unprobed != 0 || c.Omitted != 0) {
 		return false
 	}
+	shownChecked := 0
 	for _, p := range r.Results {
+		if p.State == "reply" || p.State == "no_reply" {
+			shownChecked++
+		}
 		if len(p.FQDN) > 96 || !utf8.ValidString(p.FQDN) || p.State != reportResultState(p.State) || p.RTTMillis < 0 || p.RTTMillis > 12000 {
 			return false
 		}
@@ -577,7 +638,7 @@ func validDiagnosticReport(r diagnosticReport) bool {
 			return false
 		}
 	}
-	return true
+	return shownChecked <= c.Checked && c.Checked-shownChecked <= r.View.Retained-r.View.Shown
 }
 
 func boundedHeader(h connectionHeader) connectionHeader {

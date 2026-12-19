@@ -71,7 +71,67 @@ class NetBirdReportTest {
         }
     }
 
+    private fun verifyPeerFactsAndResourceEvidence() {
+        val overlay = NetBirdReportFixture.overlay(total = 3)
+        val state = overlay.getJSONObject("peer_state").put("relay_servers", 2).put("relay_connected", 1)
+            .put("stats_unavailable", false)
+        val peers = state.getJSONArray("peers")
+        val instant = Instant.ofEpochMilli(NetBirdReportFixture.NOW - 1)
+        val peer = peers.getJSONObject(0).put("local_ice", "host").put("remote_ice", "prflx")
+            .put("last_handshake", instant.toString()).put("stats_valid", true)
+            .put("bytes_tx", 9_007_199_254_740_991L).put("bytes_rx", 0)
+        peers.getJSONObject(1).put("relayed", true).put("remote_ice", "host")
+        peers.getJSONObject(2).put("state", "connecting")
+        val report = read(overlay)
+        assertEquals("подключено 1 из 2", report.relayStatus)
+        val rows = report.peers.rows
+        assertEquals("P2P · ICE host → prflx", rows[0].peerPath)
+        assertEquals(instant, rows[0].handshake)
+        assertEquals(9_007_199_254_740_991L, rows[0].sent)
+        assertEquals(0L, rows[0].received)
+        assertEquals("relay", rows[1].peerPath)
+        assertNull(rows[1].remoteIce)
+        assertEquals("путь н/д", rows[2].peerPath)
+        state.put("relay_connected", 3)
+        peer.put("local_ice", "invalid.example.invalid").put("remote_ice", "x")
+        assertNull(read(overlay).relayStatus)
+        assertNull(read(overlay).peers.rows[0].localIce)
+        assertNull(read(overlay).peers.rows[0].remoteIce)
+        for (bad in listOf(-1L, 1.0, "1", true, JSONObject.NULL, 9_007_199_254_740_992L)) {
+            peer.put("bytes_tx", bad)
+            assertNull(read(overlay).peers.rows[0].sent)
+        }
+        for (bad in listOf("0001-01-01T00:00:00Z", "bad", instant.plusMillis(2).toString(), 0)) {
+            peer.put("last_handshake", bad)
+            assertNull(read(overlay).peers.rows[0].handshake)
+        }
+        state.put("stats_unavailable", true)
+        peer.put("bytes_tx", 12).put("last_handshake", instant.toString())
+        val unavailable = read(overlay).peers.rows[0]
+        assertNull(unavailable.sent)
+        assertNull(unavailable.received)
+        assertNull(unavailable.handshake)
+
+        val row = JSONObject().put("type", "netbird").put("configured", true).put("ageMs", 0)
+            .put("state", "working").put("checkPending", false)
+        val health = JSONObject().put("routes", JSONArray().put(row))
+        fun status() = NetBirdPresentation.resourceStatus(health)
+        assertEquals("проверка пройдена", status())
+        row.put("state", "failed")
+        assertEquals("проверка не пройдена", status())
+        row.put("state", "working").put("ageMs", io.syn443.recovery.RouteEvidence.DEFAULT_TTL_MS + 1)
+        assertEquals("нет свежей проверки", status())
+        row.put("ageMs", 0).put("type", "direct")
+        assertEquals("нет свежей проверки", status())
+        row.put("type", "netbird").put("configured", false)
+        assertEquals("проверка не назначена", status())
+        row.put("configured", true)
+        health.getJSONArray("routes").put(row)
+        assertEquals("нет свежей проверки", status())
+    }
+
     @Test fun knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels() {
+        verifyPeerFactsAndResourceEvidence()
         val value = NetBirdReportFixture.overlay(total = 2)
         val direct = read(value)
         assertEquals("Cloud: true; signal: true", direct.connection)
@@ -135,6 +195,34 @@ class NetBirdReportTest {
     }
 
     @Test fun completedPartialCancelledAndUnknownCoverageNeverClaimAllChecked() {
+        val tail = NetBirdReportFixture.overlay(total = 1027, retained = 3)
+        val batch = tail.getJSONObject("diagnostics")
+        val window = batch.getJSONObject("view").put("start", 1024)
+        val row = batch.getJSONArray("results").getJSONObject(0).put("state", "no_reply")
+        assertEquals(1024, read(tail).diagnostics.view?.start)
+        assertEquals("нет ответа ICMP", read(tail).diagnostics.rows.first().probeLabel)
+        assertNull(read(tail).diagnostics.rows.first().rttMs)
+        assertFalse(read(tail).hasMore)
+        assertEquals("Частичная", read(tail).diagnosticLabel)
+        row.put("state", "not_sent")
+        assertNull(read(tail).coverage)
+        batch.getJSONObject("coverage").put("checked", 2).put("unprobed", 1025)
+        assertEquals(2, read(tail).coverage?.checked)
+        assertTrue(read(tail).diagnostics.rows.first().probeLabel.contains("не отправлен"))
+        for (bad in listOf(-1, 1023, 1025, 1027, "1024", true, JSONObject.NULL)) {
+            window.put("start", bad)
+            assertNull(read(tail).diagnostics.view)
+            assertNull(read(tail).coverage)
+        }
+        val prefix = NetBirdReportFixture.overlay(total = 1027)
+        val continuation = prefix.getJSONObject("diagnostics").put("has_more", true)
+        continuation.getJSONObject("view").put("start", 0)
+        assertTrue(read(prefix).hasMore)
+        continuation.put("stale", true)
+        assertFalse(read(prefix).hasMore)
+        continuation.put("stale", false).put("has_more", "true")
+        assertFalse(read(prefix).hasMore)
+        assertNotEquals("Завершена", read(NetBirdReportFixture.overlay(total = 0)).diagnosticLabel)
         assertEquals("Завершена", read(NetBirdReportFixture.overlay(total = 2)).diagnosticLabel)
         val value = NetBirdReportFixture.overlay(total = 100, retained = 80)
         val diagnostics = value.getJSONObject("diagnostics")

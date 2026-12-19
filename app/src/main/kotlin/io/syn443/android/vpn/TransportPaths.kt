@@ -1,0 +1,187 @@
+package io.syn443.android.vpn
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Static transport constraints only. Never grant a route or infer actual reachability. */
+internal object TransportPaths {
+    private data class Path(
+        val tcp: Boolean = true,
+        val udp: Boolean = true,
+        val ipv6: Boolean = true,
+        val vlessExit: Boolean = false,
+        val hops: Int = 0,
+        val levels: Int = 0,
+    )
+
+    private fun JSONObject.text(key: String): String =
+        if (has(key)) get(key) as? String ?: error("invalid_transport_field") else ""
+
+    private fun JSONObject.list(key: String): List<String> = when (val value = opt(key)) {
+        null -> emptyList()
+        is String -> listOf(value)
+        is JSONArray -> (0 until value.length()).map { value.get(it) as? String ?: error("invalid_transport_list") }
+        else -> error("invalid_transport_list")
+    }
+
+    // Native option decoding also accepts case-insensitive field matches.
+    private fun JSONObject.canonical(vararg fields: String) {
+        for (key in keys()) require(fields.none { key != it && key.equals(it, ignoreCase = true) }) {
+            "ambiguous_transport_field"
+        }
+    }
+
+    // Pinned XHTTP chooses the HTTP version independently for each direction.
+    // REALITY always uses h2. Ordinary TLS looks only at the first ALPN token.
+    private fun usesHTTP3(endpoint: JSONObject): Boolean {
+        val tls = endpoint.optJSONObject("tls") ?: return false
+        tls.canonical("alpn", "enabled", "reality")
+        val reality = tls.optJSONObject("reality")
+        reality?.canonical("enabled")
+        return tls.opt("enabled") == true && reality?.opt("enabled") != true &&
+            tls.list("alpn").firstOrNull() == "h3"
+    }
+
+    private fun requireCarrier(prefix: Path, udp: Boolean) {
+        require(if (udp) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
+    }
+
+    fun validate(config: JSONObject) {
+        val nodes = config.getJSONArray("outbounds")
+        val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
+        val visiting = mutableSetOf<String>()
+        val cache = mutableMapOf<String, Path>()
+        fun visit(tag: String, depth: Int): Path {
+            require(depth <= 16) { "transport_graph_depth" }
+            cache[tag]?.let { require(depth + it.levels <= 16) { "transport_graph_depth" }; return it }
+            require(visiting.add(tag)) { "transport_cycle" }
+            val node = requireNotNull(byTag[tag]) { "missing_transport" }
+            node.canonical("tag", "detour", "outbounds", "default", "connection_mode", "network",
+                "server", "version", "transport", "tls", "direct_ice_timeout_seconds", "private_key_path")
+            val type = node.text("type")
+            val detour = node.text("detour")
+            val path = if (type == "selector" || type == "urltest") {
+                require(detour.isEmpty())
+                val members = node.list("outbounds")
+                require(members.isNotEmpty() && members.size == members.toSet().size)
+                require(node.text("default").let { it.isEmpty() || it in members })
+                val branches = members.map { visit(it, depth + 1) }
+                Path(branches.all { it.tcp }, branches.all { it.udp }, branches.all { it.ipv6 },
+                    branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels })
+            } else {
+                val prefix = if (detour.isEmpty()) Path() else visit(detour, depth + 1)
+                var hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
+                require(hops <= 4) { "transport_hop_limit" }
+                var levels = if (detour.isEmpty()) 0 else prefix.levels + 1
+                if (':' in node.text("server")) require(prefix.ipv6) { "ipv6_entry_unavailable" }
+                val networks = node.list("network")
+                fun allows(kind: String) = networks.isEmpty() || networks == listOf("") || kind in networks
+                val result = when (type) {
+                    "direct" -> prefix.copy(vlessExit = false)
+                    "syn443-adaptive" -> Path(udp = false)
+                    "netbird" -> {
+                        val direct = node.optString("connection_mode", "direct") == "direct"
+                        if (node.has("direct_ice_timeout_seconds")) {
+                            val seconds = node.get("direct_ice_timeout_seconds")
+                            require(direct && seconds is Int && seconds in 2..30) { "invalid_direct_ice_timeout" }
+                        }
+                        require(if (direct) detour.isEmpty() else prefix.vlessExit && prefix.tcp) { "unsafe_overlay_path" }
+                        Path(ipv6 = false)
+                    }
+                    "vless" -> {
+                        val transport = node.optJSONObject("transport")
+                        transport?.canonical("type")
+                        val xhttp = transport?.takeIf { it.text("type") == "xhttp" }
+                        // VLESS can carry UDP payloads over a TCP carrier.
+                        val h3 = usesHTTP3(node) && xhttp != null
+                        requireCarrier(prefix, h3)
+                        xhttp?.canonical("mode", "download")
+                        if (xhttp != null && !xhttp.isNull("download")) {
+                            // The pinned parser discards a download supplied with stream-one.
+                            require(xhttp.text("mode").trim() != "stream-one") { "xhttp_download_ignored" }
+                            val download = requireNotNull(xhttp.optJSONObject("download")) { "invalid_xhttp_download" }
+                            download.canonical("detour", "server", "server_port", "tls", "mode")
+                            val address = download.text("server")
+                            val port = download.opt("server_port")
+                            require(address.isNotBlank() && port is Int && port in 1..65535) { "invalid_xhttp_download" }
+                            // Only the dialer is inherited. An explicit tag replaces that
+                            // prefix, so count the longer branch, never their sum.
+                            val alternate = download.text("detour")
+                            val down = if (alternate.isEmpty()) prefix else visit(alternate, depth + 1)
+                            if (alternate.isNotEmpty()) {
+                                hops = maxOf(hops, 1 + down.hops)
+                                levels = maxOf(levels, 1 + down.levels)
+                                require(hops <= 4) { "transport_hop_limit" }
+                            }
+                            if (':' in address) require(down.ipv6) { "ipv6_entry_unavailable" }
+                            requireCarrier(down, usesHTTP3(download))
+                        }
+                        Path(tcp = allows("tcp"), udp = allows("udp"), vlessExit = true)
+                    }
+                    "socks" -> {
+                        require(prefix.tcp) { "socks_control_unavailable" }
+                        val v5 = node.text("version") in setOf("", "5")
+                        Path(tcp = allows("tcp"), udp = v5 && prefix.udp && allows("udp"), ipv6 = v5)
+                    }
+                    "http", "ssh" -> {
+                        require(prefix.tcp) { "tcp_entry_unavailable" }
+                        if (type == "ssh") require(!node.has("private_key_path")) { "ssh_inline_key_required" }
+                        Path(udp = false)
+                    }
+                    else -> error("invalid_transport")
+                }
+                result.copy(hops = hops, levels = levels)
+            }
+            require(depth + path.levels <= 16) { "transport_graph_depth" }
+            visiting.remove(tag)
+            cache[tag] = path
+            return path
+        }
+        byTag.keys.forEach { visit(it, 0) }
+        val dns = config.optJSONObject("dns")
+        dns?.canonical("servers")
+        dns?.optJSONArray("servers")?.let { servers ->
+            for (index in 0 until servers.length()) {
+                val server = servers.getJSONObject(index)
+                server.canonical("type", "detour", "server")
+                val tag = server.text("detour")
+                if (tag.isEmpty()) continue
+                val path = visit(tag, 0)
+                when (server.text("type")) {
+                    "udp", "quic", "h3" -> require(path.udp) { "dns_udp_unavailable" }
+                    "tcp", "tls", "https" -> require(path.tcp) { "dns_tcp_unavailable" }
+                }
+                if (':' in server.text("server")) require(path.ipv6) { "dns_ipv6_unavailable" }
+            }
+        }
+        // Only constrain explicit transport-specific routes. A general TCP-only
+        // exit can still be used with UDP blocked by the engine.
+        val route = config.optJSONObject("route")
+        route?.canonical("rules")
+        route?.optJSONArray("rules")?.let { rules ->
+            for (index in 0 until rules.length()) {
+                val rule = rules.getJSONObject(index)
+                rule.canonical("action", "outbound", "network", "ip_version", "ip_cidr", "invert", "type")
+                if (rule.text("action") !in setOf("", "route")) continue
+                val tag = rule.text("outbound")
+                if (tag.isEmpty()) continue
+                val path = visit(tag, 0)
+                // Negation applies to the whole match. A negated UDP predicate
+                // does not require a UDP exit, and logical rules need their own evaluation.
+                if (rule.opt("invert") == true || rule.opt("type") == "logical") continue
+                val networks = rule.list("network")
+                if ("udp" in networks) require(path.udp) { "route_udp_unavailable" }
+                if ("tcp" in networks) require(path.tcp) { "route_tcp_unavailable" }
+                val prefixes = rule.list("ip_cidr")
+                // Legacy overlay guards reserve both address families together.
+                // Keep the original CIDRs routed to the same closed adapter.
+                // Dropping one could expose it to the public default route.
+                val reserved = !rule.has("ip_version") && byTag[tag]?.opt("type") == "netbird" &&
+                    prefixes.any { ':' !in it && '.' in it } && prefixes.any { ':' in it }
+                if (!reserved && (rule.opt("ip_version") == 6 || prefixes.any { ':' in it })) {
+                    require(path.ipv6) { "route_ipv6_unavailable" }
+                }
+            }
+        }
+    }
+}

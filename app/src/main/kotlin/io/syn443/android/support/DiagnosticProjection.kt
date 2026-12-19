@@ -36,7 +36,7 @@ object DiagnosticProjection {
     private val outcomes = Outcome.entries.map { it.name }.toSet()
     private val dnsKinds = io.syn443.health.DnsResult.entries.map { it.name }.toSet()
     private val peerStates = setOf("connected", "connecting", "disconnected", "unknown")
-    private val resultStates = setOf("queued", "checking", "reply", "no_reply", "cancelled", "invalid_target", "unknown", "limit")
+    private val resultStates = setOf("queued", "checking", "reply", "no_reply", "not_sent", "cancelled", "invalid_target", "unknown", "limit")
     private val diagnosticStates = setOf("idle", "preparing", "running", "completed", "partial", "cancelled", "unavailable", "no_peers")
 
     fun project(state: JSONObject, overlay: JSONObject?, checks: JSONObject?, exits: JSONObject?,

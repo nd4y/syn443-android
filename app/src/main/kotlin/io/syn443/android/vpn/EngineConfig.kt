@@ -86,7 +86,7 @@ object EngineConfig {
             require(type in supported || adaptive != null && type == "syn443-adaptive")
             require(item.getString("tag").toByteArray(Charsets.UTF_8).size in 1..256 && tags.add(item.getString("tag")))
             if (type == "ssh") {
-                // The embedded SSH engine accepts any server key when no pin is supplied.
+                // Require an explicit server pin before the policy reaches the engine.
                 // It parses the actual public key before dialing. Do not accept a missing or
                 // empty list here, regardless of whether the config was imported or assigned.
                 val pins = item.opt("host_key")
@@ -104,6 +104,7 @@ object EngineConfig {
         }
         val final = value.optJSONObject("route")?.optString("final").orEmpty()
         require(final.isEmpty() || final in tags)
+        TransportPaths.validate(value)
         RouteSnapshot.validate(value)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
@@ -170,6 +171,12 @@ object EngineConfig {
             if (node.has("detour")) {
                 require(node.get("detour") is String)
                 node.getString("detour").takeIf(String::isNotEmpty)?.let(result::add)
+            }
+            // TransportPaths validates the leg itself. Count its managed prefix
+            // here too, where the graph supplies the actual private hop limit.
+            if (node.getString("type") == "vless") {
+                node.optJSONObject("transport")?.takeIf { it.optString("type") == "xhttp" }
+                    ?.optJSONObject("download")?.optString("detour")?.takeIf(String::isNotEmpty)?.let(result::add)
             }
             if (node.has("outbounds")) {
                 require(node.getString("type") == "selector")
