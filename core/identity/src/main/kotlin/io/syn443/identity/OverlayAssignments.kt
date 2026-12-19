@@ -30,9 +30,9 @@ object OverlayAssignments {
             require("managed" in fields && "management_url" in fields)
             return true
         }
-        val normalized = type.trim().lowercase()
-        require(normalized.isNotEmpty() && !normalized.startsWith("overlay.") &&
-            OverlayProviderType.fromOperatorName(normalized) == null && "managed" !in fields)
+        val normalized = type.trim()
+        require(normalized.isNotEmpty() && !normalized.startsWith("overlay.", ignoreCase = true) &&
+            OverlayProviderType.entries.none { normalized.equals(it.operatorName, ignoreCase = true) } && "managed" !in fields)
         return false
     }
 

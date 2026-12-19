@@ -44,7 +44,7 @@ class OverlayAssignmentsTest {
     }
 
     @Test fun reservedProviderNamesAndAliasedLocalFieldsCannotBypassAssignmentChecks() {
-        for (alias in listOf("", " ", "NETBIRD", "netbird ", "overlay.netbird", "tailscale", "zerotier",
+        for (alias in listOf("", " ", "NETBIRD", "netbird ", "overlay.netbird", "tailscale", "zerotier", "tail\u017Fcale", " OVERLAY.NetBird ",
             "overlay.tailscale", "overlay.zerotier", "overlay.unknown")) {
             val proposed = JsonObject(outbound() + ("type" to JsonPrimitive(alias)))
             for (other in listOf(proposed, JsonObject(proposed - "managed"))) {
@@ -53,7 +53,7 @@ class OverlayAssignmentsTest {
             }
         }
         assertThrows(IllegalArgumentException::class.java) { resolve(policy(duplicateField = true)) }
-        for (name in listOf("Type", "MANAGED", "Management_URL", "Setup_Key", "State_Directory", "MANAGED_NAMESPACE",
+        for (name in listOf("Type", "MANAGED", "Management_URL", "\u017Fetup_key", "\u017Ftate_directory", "Setup_Key", "State_Directory", "MANAGED_NAMESPACE",
             "Credential_Pending", "RECOVER_EXISTING", "providerType", "identityRef", "engineRef", "providerConfig")) {
             val substituted = JsonObject(outbound() + (name to JsonPrimitive("unknown")))
             val failure = assertThrows(IllegalArgumentException::class.java) { resolve(policy(listOf(substituted))) }
