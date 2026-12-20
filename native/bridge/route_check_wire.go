@@ -59,6 +59,8 @@ func (c *routeCheck) UnmarshalJSON(raw []byte) error {
 			result.ExpectedExitClass = value
 		case "http_method":
 			result.HTTPMethod = value
+		case "expected_body_sha256":
+			result.ExpectedBodySHA256 = value
 		default:
 			return errPrivatePath
 		}
@@ -70,7 +72,8 @@ func (c *routeCheck) UnmarshalJSON(raw []byte) error {
 	if _, err = d.Token(); err != io.EOF || !seen["method"] || !seen["target"] ||
 		seen["expected_ip"] != (result.Method == "https_exit_ip") ||
 		seen["http_method"] != (result.Method == "https_status") || seen["expected_status"] != (result.Method == "https_status") ||
-		seen["expected_exit_class"] != (result.Method == "https_exit_country") || !validRouteCheck(result) {
+		seen["expected_exit_class"] != (result.Method == "https_exit_country") ||
+		seen["expected_body_sha256"] != (result.Method == "https_body") || !validRouteCheck(result) {
 		return errPrivatePath
 	}
 	*c = result

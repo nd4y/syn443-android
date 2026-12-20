@@ -44,6 +44,8 @@ object Assignments {
                 require(CapabilityNegotiation.hasDetectorAvailability(payload.advertisedCapabilities))
             if (Policy.ROUTE_XHTTP_XMUX in it.payload.requiredCapabilities)
                 require(Policy.ROUTE_XHTTP_XMUX in payload.advertisedCapabilities.orEmpty())
+            if (Policy.ROUTE_HTTPS_BODY in it.payload.requiredCapabilities)
+                require(Policy.ROUTE_HTTPS_BODY in payload.advertisedCapabilities.orEmpty())
             require(it.payload.operation=="configure")
         }
     }

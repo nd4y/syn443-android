@@ -160,9 +160,28 @@ class AssignmentsTest {
         invalid { Assignments.receive(staged, reentered, restored, PolicyReply(signed(xmuxPolicy().copy(revision = 2)), time), 1, 1000) }
     }
 
+    @Test fun bodyProofRequiresConfirmedDeviceAvailability() {
+        val digest = Policy.hash("synthetic answer")
+        val config = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},
+            "route_checks":[{"outbound":"direct","required":true,"checks":[{"method":"https_body",
+            "target":"https://probe.example.invalid/","expected_body_sha256":"$digest"}]}]}"""
+        val proof = policy().copy(requiredCapabilities = IdentityOperation.requiredCapabilities +
+            listOf("route.health.v1", Policy.ROUTE_HTTPS_BODY), engineConfigB64 = Identity.encode(config.toByteArray()),
+            contentHash = Policy.hash(config))
+        val reply = PolicyReply(signed(proof), time)
+        invalid { Assignments.receive(AssignmentState(), login, payload, reply, 1, 1000) }
+        for (extra in listOf(emptyList(), listOf(Policy.CELLULAR_DETECTION))) {
+            val before = payload.copy(advertisedCapabilities = (IdentityOperation.xmuxCapabilities + extra).sorted())
+            invalid { Assignments.receive(AssignmentState(), login, before, reply, 1, 1000) }
+            val approved = payload.copy(advertisedCapabilities = (IdentityOperation.supportedCapabilities + extra).sorted())
+            val staged = Assignments.receive(AssignmentState(), login, approved, reply, 1, 1000)
+            assertEquals(reply.envelope, staged.journal.candidate)
+        }
+    }
+
     @Test fun legacySignedXmuxAcceptsFullEighteenButPartialDetectorAvailabilityStaysClosed() {
         val detector = CapabilityNegotiation.CELLULAR_DETECTION
-        val base = CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities)
+        val base = CapabilityNegotiation.canonical(IdentityOperation.xmuxCapabilities)
         assertEquals(17, base.size)
         val full = payload.copy(advertisedCapabilities=CapabilityNegotiation.canonical(base + detector))
         val partial = payload.copy(advertisedCapabilities=CapabilityNegotiation.canonical(base - Policy.ROUTE_XHTTP_XMUX + detector))

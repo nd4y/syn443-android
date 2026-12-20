@@ -130,6 +130,7 @@ object Policy {
     const val CELLULAR_DETECTION = CellularDetectionPolicy.CAPABILITY
     const val HOME_WIFI_PROOF = "network.home-proof.v1"
     const val ROUTE_HTTPS_STATUS = "route.https-status.v1"
+    const val ROUTE_HTTPS_BODY = "route.https-body.v1"
     const val ROUTE_CHECK_PLAN = "route.check-plan.v2"
     const val DECISION_BUNDLE = "decision.bundle.v1"
     const val ROUTE_DECISION = "route.decision.v1"
@@ -138,7 +139,7 @@ object Policy {
     const val BASELINE_ALGORITHM = "m1-local-v1"
     const val CONFIRMED_ALGORITHM = "m4-confirmed-v1"
     const val ADAPTIVE_ALGORITHM = "m4-graph-tcp-v1"
-    val capabilities = setOf("engine-config.v1", "policy.es256.v1", "policy.keybound.v2", "tun.lease.v1", "netbird.direct", "netbird.vless", "overlay.credentials.v1", "route.health.v1", "route.failover.v1", RESERVE_PROBE_COOLDOWN, ROUTE_EXIT_IP, ROUTE_EXIT_COUNTRY, ROUTE_DECISION, DECISION_BUNDLE, ROUTE_ADAPTIVE_TCP, ROUTE_CHECK_PLAN, ROUTE_HTTPS_STATUS, HOME_WIFI_PROOF, NETWORK_MODE_SELECTION, ROUTE_XHTTP_XMUX, CELLULAR_DETECTION)
+    val capabilities = setOf("engine-config.v1", "policy.es256.v1", "policy.keybound.v2", "tun.lease.v1", "netbird.direct", "netbird.vless", "overlay.credentials.v1", "route.health.v1", "route.failover.v1", RESERVE_PROBE_COOLDOWN, ROUTE_EXIT_IP, ROUTE_EXIT_COUNTRY, ROUTE_DECISION, DECISION_BUNDLE, ROUTE_ADAPTIVE_TCP, ROUTE_CHECK_PLAN, ROUTE_HTTPS_STATUS, ROUTE_HTTPS_BODY, HOME_WIFI_PROOF, NETWORK_MODE_SELECTION, ROUTE_XHTTP_XMUX, CELLULAR_DETECTION)
     fun hash(raw: String): String = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     fun decode64(value: String): ByteArray {
         require(value.matches(Regex("[A-Za-z0-9_-]+")))
@@ -252,10 +253,12 @@ object Policy {
         val hasExitCheck = routeChecks.hasMethod("https_exit_ip")
         val hasCountryCheck = routeChecks.hasMethod("https_exit_country")
         val hasStatusCheck = routeChecks.hasMethod("https_status")
+        val hasBodyCheck = routeChecks.hasMethod("https_body")
         require(hasExitCheck == (ROUTE_EXIT_IP in p.requiredCapabilities))
         require(hasCountryCheck == (ROUTE_EXIT_COUNTRY in p.requiredCapabilities))
         require(hasStatusCheck == (ROUTE_HTTPS_STATUS in p.requiredCapabilities))
-        if (hasExitCheck || hasCountryCheck || hasStatusCheck) require(p.schemaVersion == 2 && p.operation == "configure" && "route.health.v1" in p.requiredCapabilities)
+        require(hasBodyCheck == (ROUTE_HTTPS_BODY in p.requiredCapabilities))
+        if (hasExitCheck || hasCountryCheck || hasStatusCheck || hasBodyCheck) require(p.schemaVersion == 2 && p.operation == "configure" && "route.health.v1" in p.requiredCapabilities)
         if(RESERVE_PROBE_COOLDOWN in p.requiredCapabilities) {
             require(p.schemaVersion==2 && p.operation=="configure" &&
                 p.requiredCapabilities.containsAll(setOf("route.health.v1","route.failover.v1")))

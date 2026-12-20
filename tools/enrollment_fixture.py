@@ -52,7 +52,8 @@ class CapabilityHead:
 
     @staticmethod
     def normalize(values):
-        assert isinstance(values, list) and 3 <= len(values) <= 17
+        assert isinstance(values, list) and 3 <= len(values) <= 18
+        assert 'network.cellular-detection.v1' not in values
         assert all(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name) for name in values)
         assert len(set(values)) == len(values)
         assert {'engine-config.v1', 'tun.lease.v1', 'policy.keybound.v2'}.issubset(values)
@@ -223,7 +224,8 @@ class Fixture:
             return self.receive_diagnostic_counters(method,path,headers,body,thumb,session)
         if parsed.path=='/v1/device/capabilities':
             assert session['accessUntilMs']>int(time.time()*1000)
-            hint={'X-SYN443-Device-Capability-Schema':'18/15'} if method=='GET' else {}
+            opted_in = headers.get_all('X-SYN443-Accept-HTTPS-Body', []) == ['1'] if method == 'GET' else False
+            hint={'X-SYN443-Device-Capability-Schema':'19/16' if opted_in else '18/15'} if method=='GET' else {}
             return 200,self.capability_heads[thumb].respond(method,body),hint
         if parsed.path=='/v1/device/revoke':self.sessions.pop(thumb);return 204,None,{}
         if parsed.path=='/v1/device/telemetry':

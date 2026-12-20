@@ -62,7 +62,7 @@ object RouteSnapshot {
     private var codes = emptyMap<String,String>()
     private var timings = emptyMap<String,Long>()
     private var durations = emptyMap<String,RouteProbeDurations>()
-    private val applicationMethods = setOf("https_204", "https_status", "https_exit_ip", "https_exit_country", "ssh_banner")
+    private val applicationMethods = setOf("https_204", "https_status", "https_body", "https_exit_ip", "https_exit_country", "ssh_banner")
     private fun Row.hasSingleApplicationCheck() =
         profile == null && checks.length() == 1 && checks.getJSONObject(0).getString("method") in applicationMethods
     private var receipts = emptyMap<String,String>()
@@ -143,8 +143,8 @@ object RouteSnapshot {
     private var requestedMeasurement: FailoverMeasurementBinding? = null
     private var confirmingFailure=false
     private var skippedMeteredReserves=false
-    private val methods=setOf("tcp","tls","https_204","ssh_banner","https_exit_ip","https_exit_country","https_status")
-    private val tlsMethods=setOf("tls","https_204","https_exit_ip","https_exit_country","https_status")
+    private val tlsMethods=setOf("tls","https_204","https_exit_ip","https_exit_country","https_status","https_body")
+    private val methods=tlsMethods + setOf("tcp","ssh_banner")
     private val ipv4Literal=Regex("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}")
     private val ipv6Literal=Regex("[0-9a-fA-F:.]{2,45}")
     private var measuredPaths=emptyMap<String,JSONArray>()
@@ -191,10 +191,12 @@ object RouteSnapshot {
                     "https_exit_ip" -> setOf("method","target","expected_ip")
                     "https_exit_country" -> setOf("method","target","expected_exit_class")
                     "https_status" -> setOf("method","target","http_method","expected_status")
+                    "https_body" -> setOf("method","target","expected_body_sha256")
                     else -> setOf("method","target")
                 }
                 require(check.keys().asSequence().toSet()==fields)
                 if(method=="https_exit_ip")require(validExitIP(check.get("expected_ip")))
+                if(method=="https_body") RouteCheckProfile.validateHTTPSBody(io.syn443.policy.Canonical.parse(check.toString()))
                 if(method=="https_exit_country")require(check.get("expected_exit_class") in setOf("RU","NON_RU"))
                 if(method=="https_status") {
                     require(check.get("http_method") in setOf("GET", "HEAD"))
@@ -215,7 +217,7 @@ object RouteSnapshot {
     }
     @Synchronized fun configure(raw:String?, hash:String) {
         val config=JSONObject(raw ?: """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}""")
-        if(raw!=null && RouteCheckPlans.hasProfiles(config))io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
+        if(raw!=null && RouteCheckPlans.requiresStrictInspection(config))io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
         if(revision==hash && rows.isNotEmpty()) return
         validate(config)
         failover=ManagedFailoverPlan.read(config)

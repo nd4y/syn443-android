@@ -54,7 +54,7 @@ object EngineConfig {
             value(0); require(reader.peek() == android.util.JsonToken.END_DOCUMENT)
         }
         val value = JSONObject(raw)
-        if (RouteCheckPlans.hasProfiles(value)) io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
+        if (RouteCheckPlans.requiresStrictInspection(value)) io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
         require(value.keys().asSequence().all { it in setOf("outbounds", "dns", "route", "route_checks", "route_failover", "adaptive_routes", "home_proof", "network_mode", "cellular_detection") }) { "unsupported root field" }
         if (value.has("cellular_detection")) {
             require(value.has("adaptive_routes"))

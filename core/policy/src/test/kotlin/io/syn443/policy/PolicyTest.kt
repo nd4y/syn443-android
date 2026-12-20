@@ -278,6 +278,39 @@ class PolicyTest {
             requiredCapabilities = configured.requiredCapabilities - "policy.keybound.v2"))) }
     }
 
+    @Test fun bodyProofNeedsAnIndependentSignedCapability() {
+        val digest = Policy.hash("synthetic body")
+        val body = """{"method":"https_body","target":"https://probe.example.invalid/","expected_body_sha256":"$digest"}"""
+        val status = """{"method":"https_status","target":"https://probe.example.invalid/","http_method":"HEAD","expected_status":200}"""
+        fun candidate(checks: String, vararg caps: String): Payload {
+            val engine = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},
+                "route_checks":[{"outbound":"direct","required":true,$checks}]}"""
+            val base = payload()
+            return base.copy(schemaVersion = 2, keyThumbprint = enc(ByteArray(32) { 7 }),
+                requiredCapabilities = base.requiredCapabilities + listOf("policy.keybound.v2", "route.health.v1") + caps,
+                engineConfigB64 = enc(engine.toByteArray()), contentHash = Policy.hash(engine))
+        }
+        val proof = candidate(""""checks":[$body]""", Policy.ROUTE_HTTPS_BODY)
+        val named = candidate(""""profile":{"schemaVersion":2,"id":"availability","revision":1,"deadlineMs":4000,
+            "leaves":[{"id":"service","check":$body}],"gates":["service"],"stages":[]}""",
+            Policy.ROUTE_CHECK_PLAN, Policy.ROUTE_HTTPS_BODY)
+        val both = candidate(""""checks":[$body,$status]""", Policy.ROUTE_HTTPS_BODY, Policy.ROUTE_HTTPS_STATUS)
+        val onlyStatus = candidate(""""checks":[$status]""", Policy.ROUTE_HTTPS_STATUS)
+        for (valid in listOf(proof, named, both, onlyStatus)) {
+            assertEquals(valid, verify(sign(valid)).payload)
+            val caps = valid.requiredCapabilities
+            for (cap in listOf(Policy.ROUTE_HTTPS_BODY, Policy.ROUTE_HTTPS_STATUS)) {
+                val changed = if (cap in caps) caps - cap else caps + cap
+                invalid { verify(sign(valid.copy(requiredCapabilities = changed))) }
+            }
+        }
+        invalid { verify(sign(proof.copy(operation = "release"))) }
+        invalid { verify(sign(proof.copy(requiredCapabilities = proof.requiredCapabilities - "route.health.v1"))) }
+        invalid { verify(sign(proof.copy(schemaVersion = 1, keyThumbprint = "",
+            requiredCapabilities = proof.requiredCapabilities - "policy.keybound.v2"))) }
+        invalid { verify(sign(named.copy(requiredCapabilities = named.requiredCapabilities - Policy.ROUTE_CHECK_PLAN))) }
+    }
+
     @Test fun exitCheckRequiresMatchingCapabilityOnKeyBoundConfiguration() {
         val baseline = payload()
         val engine = """{"outbounds":[{"type":"direct","tag":"direct"}],"route_checks":[{"outbound":"direct","checks":[{"method":"https_exit_ip","target":"https://health.example.invalid/address","expected_ip":"192.0.2.9"}]}]}"""

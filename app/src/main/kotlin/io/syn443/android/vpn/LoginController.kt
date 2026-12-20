@@ -1292,9 +1292,10 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun protect(s:LoginIntent,payload:LoginPayload,beforeStoppedCommit:((LoginIntent)->Unit)?=null,
         next:(String)->LoginIntent):LoginIntent {
         val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val bodyProof=io.syn443.policy.Policy.ROUTE_HTTPS_BODY
         val detector=CapabilityNegotiation.CELLULAR_DETECTION
         val capabilities=payload.advertisedCapabilities
-        val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector})
+        val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector || it==bodyProof})
         return journal.prepare(s,projected.encode()).use {prepared->
             fun commitPrepared() = synchronized(commands) {
                 current(s)
@@ -1303,7 +1304,8 @@ class LoginController private constructor(private val context:android.app.Applic
                 journal.commit(s,target,prepared).also {
                     val xmuxConfirmed=xmux in capabilities.orEmpty() && journal.retainAdaptiveXMux(it)
                     val detectorConfirmed=detector in capabilities.orEmpty() && journal.retainCellularDetection(it)
-                    cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed)
+                    val bodyConfirmed=bodyProof in capabilities.orEmpty() && journal.retainHTTPSBody(it)
+                    cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed,bodyConfirmed)
                 }
             }
             if(beforeStoppedCommit==null)commitPrepared() else state().serialized {
@@ -1314,12 +1316,14 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun committedPayload(s:LoginIntent):LoginPayload =
         checkNotNull(cached?.takeIf {it.first==s}).second
 
-    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean):LoginPayload {
+    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean,bodyProof:Boolean):LoginPayload {
         val available=advertisedCapabilities ?: return this
         val confirmed=buildList {
             addAll(available)
             val xmuxName=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
             if(xmux && xmuxName !in available)add(xmuxName)
+            val bodyName=io.syn443.policy.Policy.ROUTE_HTTPS_BODY
+            if(bodyProof && bodyName !in available)add(bodyName)
             if(detector)add(CapabilityNegotiation.CELLULAR_DETECTION)
         }
         return if(confirmed==available)this
@@ -1330,7 +1334,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val stored=LoginPayload.decode(journal.readProtected(s),s)
         require(Identity.thumbprint(DeviceKey.open(s.keyAlias).publicKey)==s.thumbprint)
         val restored=if(stored.advertisedCapabilities==null)stored else stored.withCapabilityApprovals(
-            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s)).requireBound(s)
+            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s),journal.hasHTTPSBody(s)).requireBound(s)
         synchronized(commands) {current(s);cached=s to restored}
         return restored
     }
@@ -1548,8 +1552,10 @@ class LoginController private constructor(private val context:android.app.Applic
             reauthenticate(s)
             throw AuthException(AuthFailure.ACCESS_DENIED)
         }
+        // An exact same-key enrollment replay can include the existing detector approval.
+        // Only the new device session can confirm it for a policy read.
         val sessionPayload=LoginPayload(p.bootstrap,session=reply,registration=p.registration,
-            advertisedCapabilities=CapabilityNegotiation.canonical(operation.enrollmentCapabilities()))
+            advertisedCapabilities=CapabilityNegotiation.canonical(operation.enrollmentCapabilities()-CapabilityNegotiation.CELLULAR_DETECTION))
         val registered=protect(s,sessionPayload) {hash->LoginRecovery.enrolled(s,s.generation,reply,hash)}
         val (ready,payload)=observeDeviceCapabilities(registered,committedPayload(registered),protocol,scope)
         fetchAssignment(ready,payload,protocol,scope)
@@ -1563,7 +1569,9 @@ class LoginController private constructor(private val context:android.app.Applic
             stillCurrent = { synchronized(commands) { runCatching { current(s) }.isSuccess } },
             retain = { approved -> synchronized(commands) {
                 current(s)
-                if (!journal.hasAdaptiveXMux(s) || !journal.retainCellularDetection(s) || !journal.hasCellularDetection(s)) false
+                if (!journal.hasAdaptiveXMux(s) ||
+                    (io.syn443.policy.Policy.ROUTE_HTTPS_BODY in approved && !journal.hasHTTPSBody(s) &&
+                        !journal.retainHTTPSBody(s)) || !journal.retainCellularDetection(s) || !journal.hasCellularDetection(s)) false
                 else {
                     p = p.copy(advertisedCapabilities = approved).requireBound(s)
                     cached = s to p

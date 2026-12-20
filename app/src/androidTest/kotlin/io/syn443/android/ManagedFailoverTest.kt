@@ -43,6 +43,38 @@ class ManagedFailoverTest {
             rows.getJSONObject(i).getJSONArray("checks").getJSONObject(0)
                 .put("method", "https_204").put("target", "https://home.example.invalid/generate_204")
         }
+        assertSharedTargetFailure(engine)
+    }
+
+    @Test fun bodyProofBindsEverySelectorMemberAndRedactsDiagnostics() {
+        val engine = JSONObject(config)
+        val rows = engine.getJSONArray("route_checks")
+        val digest = Policy.hash("synthetic body")
+        val target = "https://probe.example.invalid/availability"
+        for (i in 0 until rows.length()) {
+            rows.getJSONObject(i).getJSONArray("checks").getJSONObject(0)
+                .put("method", "https_body").put("target", target).put("expected_body_sha256", digest)
+        }
+        assertSharedTargetFailure(engine, digest)
+        val member = rows.getJSONObject(1).getJSONArray("checks").getJSONObject(0)
+        member.put("expected_body_sha256", Policy.hash("different response"))
+        RouteSnapshot.validate(engine) // Individually valid but no longer the selector's check.
+        assertTrue(runCatching { EngineConfig.validate(engine.toString()) }.isFailure)
+        member.put("expected_body_sha256", digest).put("target", target + "/different")
+        assertTrue(runCatching { EngineConfig.validate(engine.toString()) }.isFailure)
+        member.put("target", target)
+        for (change in listOf("expected_body_sha256" to JSONObject.NULL, "expected_body_sha256" to "",
+                "expected_body_sha256" to digest.uppercase(), "http_method" to "GET", "expected_status" to 200,
+                "expected_ip" to JSONObject.NULL, "target" to "http://probe.example.invalid/")) {
+            val original = member.opt(change.first)
+            member.put(change.first, change.second)
+            assertTrue(runCatching { RouteSnapshot.validate(engine) }.isFailure)
+            assertTrue(runCatching { EngineConfig.validate(engine.toString()) }.isFailure)
+            if (original == null) member.remove(change.first) else member.put(change.first, original)
+        }
+    }
+
+    private fun assertSharedTargetFailure(engine: JSONObject, digest: String? = null) {
         val raw = engine.toString()
         EngineConfig.validate(raw)
         val scope = RouteScope(10, 20, 30, "synthetic-shared-check-target", Policy.hash(raw))
@@ -52,6 +84,12 @@ class ManagedFailoverTest {
         fun batch(reservePassed: Boolean) {
             val request = JSONObject(checkNotNull(RouteSnapshot.request(scope, force = true, deferCoolingReserves = true)))
             val routes = request.getJSONArray("routes")
+            if (digest != null) for (index in 0 until routes.length()) {
+                val check = routes.getJSONObject(index).getJSONArray("checks").getJSONObject(0)
+                assertEquals("https_body", check.getString("method"))
+                assertEquals(digest, check.getString("expected_body_sha256"))
+                assertEquals(3, check.length())
+            }
             val requested = (0 until routes.length()).map { routes.getJSONObject(it).getString("id") }.toSet()
             assertTrue("Required selector and the reserve must be checked", requested.containsAll(listOf("route-2", "route-3")))
             if (!reservePassed) {
@@ -75,6 +113,11 @@ class ManagedFailoverTest {
                 assertNull(RouteSnapshot.failoverAdvice(scope, trackReserveFailures = true, algorithm = algorithm))
                 assertFalse(RouteSnapshot.confirmingFailover(scope))
                 val health = RouteSnapshot.read(true, true, scope)
+                if (digest != null) {
+                    assertFalse(health.toString().contains(digest))
+                    assertFalse(health.toString().contains("probe.example.invalid"))
+                    assertFalse(health.toString().contains("expected_body_sha256"))
+                }
                 assertFalse(health.getBoolean("requiredReady"))
                 val routes = health.getJSONArray("routes")
                 assertEquals("http_response_mismatch", routes.getJSONObject(2).getString("reason"))

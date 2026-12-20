@@ -80,6 +80,34 @@ if mode == "emulator":
     minimum += len(large_text)
     assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 
+HTTPS_BODY_REQUIRED = {
+    "policy": [
+        ("io.syn443.policy.HttpsBodyCheckTest", "exactBodyProofIsStrictForLegacyAndNamedChecks"),
+        ("io.syn443.policy.PolicyTest", "bodyProofNeedsAnIndependentSignedCapability"),
+    ],
+    "identity": [
+        ("io.syn443.identity.AssignmentsTest", "bodyProofRequiresConfirmedDeviceAvailability"),
+        ("io.syn443.identity.CapabilityNegotiationTest", "bodyProofExtendsApprovedInventoryWithoutGrantingDetection"),
+        ("io.syn443.identity.AuthProtocolTest", "httpsBodyOptInAndProposalsRespectServerSchemaAndDetectorApproval"),
+    ],
+    "emulator": [
+        ("io.syn443.android.ManagedFailoverTest", "bodyProofBindsEverySelectorMemberAndRedactsDiagnostics"),
+        ("io.syn443.android.LoginControllerTest", "bodyApprovalRestoresIndependentlyOfLegacyCredentials"),
+        ("io.syn443.android.LoginControllerTest", "activeBodyPolicyWaitsForConfirmedCapabilityAfterReceiptDamage"),
+    ],
+}
+if mode in HTTPS_BODY_REQUIRED:
+    required = set(HTTPS_BODY_REQUIRED[mode])
+    assert len(required) == len(HTTPS_BODY_REQUIRED[mode]) == {"policy": 2, "identity": 3, "emulator": 2}[mode]
+    assert required <= set(identities), ("Missing HTTPS body verification outcomes", sorted(required - set(identities)))
+    source = root / ("app/src/androidTest/kotlin" if mode == "emulator" else f"core/{mode}/src/test/kotlin")
+    for owner, method in required:
+        path = source / (owner.replace(".", "/") + ".kt")
+        methods = re.findall(r"@Test\s+fun\s+(\w+)", path.read_text(encoding="utf-8"))
+        assert methods.count(method) == 1, ("HTTPS body test source inventory drift", owner, method)
+    minimum += len(required)
+    assert len(identities) >= minimum, ("Missing additive HTTPS body evidence", mode, minimum)
+
 
 SUPPORT_STATUS_ENROLLED_REQUIRED = (
     "io.syn443.android.EnrolledVpn", "enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt")

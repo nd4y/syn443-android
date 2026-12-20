@@ -8,8 +8,8 @@ device-session fence before appending a strictly additive capability version.
 Deploy the control-plane schema, roles and publisher before this APK.
 
 Adaptive XHTTP multiplexing adds `route.xhttp.xmux.v1`, bringing the
-maximum enrollment and upgrade declaration to 17 entries and the maximum
-additive head version to 14. Present declarations retain their original
+original XMUX declaration to 17 entries with an additive head version
+limit of 14 in that release. Present declarations retain their original
 request body and version. The signed policy still permits up to 16 required
 capabilities. A device accepts an adaptive XMUX policy only after its approved
 capability snapshot has been durably recorded. Classic XHTTP assignments
@@ -23,7 +23,8 @@ their original bytes.
 
 An enrolled device proposes the 17th capability after a successful authenticated
 `GET /v1/device/capabilities` returns exactly one
-`X-SYN443-Device-Capability-Schema: 18/15` value. An absent, unknown or duplicated
+`X-SYN443-Device-Capability-Schema: 18/15` value. A `19/16` response also
+enables the HTTPS body proposal. An absent, unknown or duplicated
 value limits proposals to the compatible 16 entries. The device can still read
 its classic signed policy and recognize an exact already-approved XMUX snapshot.
 The header describes the server schema. It gives no approval, changes no
@@ -76,3 +77,20 @@ negotiation core and four controller/Keystore/restart cases on API29/35/37.
 These gates do not establish real-server or physical Xperia acceptance. Full
 settings provisioning, new-user defaults, key rotation and final M2/M3 acceptance
 remain separate requirements.
+
+## Exact response approval
+
+This APK sends a single `X-SYN443-Accept-HTTPS-Body: 1` on authenticated
+device capability and policy reads. New enrollments start with 16 names.
+A `19/16` capability response permits proposing `route.https-body.v1`
+alongside XMUX. The request preserves existing cellular detection approval.
+It cannot introduce detection. Independent approval can extend a stored
+inventory to 19 names and 16 revisions. Policies still require at most 16
+capabilities. Each body check must have its matching signed capability.
+
+A separate encrypted receipt tracks the approval against the current login.
+Loss of this receipt requires another authenticated observation before a
+body-dependent policy can run. Credentials remain usable. An older APK can
+reject the new snapshot even after a compatible assignment replaces the
+body-dependent one. Verify rollback compatibility before any downgrade.
+Deploy compatible Control Plane readers and migrate the database first.

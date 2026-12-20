@@ -166,11 +166,13 @@ class OverlayEnrollmentTest {
         assertTrue(io.syn443.policy.Policy.ROUTE_CHECK_PLAN in routeCapabilities)
         assertTrue(IdentityOperation.supportedCapabilities.containsAll(routeCapabilities))
         val xmux = io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val bodyProof = io.syn443.policy.Policy.ROUTE_HTTPS_BODY
         for (body in listOf(enroll.body, claim.body)) {
             val advertised = Identity.objectJSON(body).getValue("capabilities") as kotlinx.serialization.json.JsonArray
             val names = advertised.map { (it as kotlinx.serialization.json.JsonPrimitive).content }
-            assertTrue(names.containsAll(routeCapabilities - xmux))
+            assertTrue(names.containsAll(routeCapabilities - xmux - bodyProof))
             assertFalse(xmux in names)
+            assertFalse(bodyProof in names)
         }
         val old=kotlinx.serialization.json.JsonArray(IdentityOperation.requiredCapabilities.map{ kotlinx.serialization.json.JsonPrimitive(it) })
         val oldEnrollBody=Canonical.encode(kotlinx.serialization.json.JsonObject(Identity.objectJSON(enroll.body)+("capabilities" to old)))
