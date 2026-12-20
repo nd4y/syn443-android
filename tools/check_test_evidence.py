@@ -311,6 +311,10 @@ if mode=="emulator":
     } <= set(identities), "Missing signed home Wi-Fi proof outcomes"
     assert ("io.syn443.android.ChatUiTest", "existingChatAcceptsIncidentEntryAndDismissalSurvivesRecreation") in identities
     assert ("io.syn443.android.LoginControllerTest", "assignedActivationPersistsBeforeUseAndCommitsAcrossControllerRestart") in identities
+    assert all(identities.count(("io.syn443.android.LoginControllerTest", name)) == 1 for name in (
+        "missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
+        "replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart",
+    )), "Missing or duplicate device-key loss results"
     assert ("io.syn443.android.LoginControllerTest", "signedImplicitDirectCandidateCannotReplaceTheLastGoodPolicy") in identities
     assert {("io.syn443.android.OfflineSupportIncidentTest", name) for name in (
         "snapshotOnlyContainsClosedFactsAndDropsObsoleteEngineEvidence",
@@ -787,6 +791,8 @@ if mode=="emulator":
         "androidPhysicalBindingDoesNotChangeProcessDefaultNetwork"}
     required |= {"managedOverlayWithoutItsCredentialNamespaceCannotBecomeARuntimeCandidate", "assignedRuntimeViewIsWorkerPreparedAndCannotOutliveLogout"}
     required |= {"assignedActivationPersistsBeforeUseAndCommitsAcrossControllerRestart",
+        "missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
+        "replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart",
         "assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
         "preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly",
         "preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial",
