@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 )
 
 const route204HeaderLimit = 8193
@@ -36,11 +37,5 @@ func readHTTPS204Response(conn io.Reader, req *http.Request) string {
 
 func probeHTTPS204Response(parent, ctx context.Context, conn io.Reader, req *http.Request) (string, bool) {
 	code := readHTTPS204Response(conn, req)
-	if parent.Err() != nil {
-		return "cancelled", false
-	}
-	if ctx.Err() != nil {
-		return "check_timeout", false
-	}
-	return code, true
+	return finishHTTPSProof(parent, ctx, code, time.Now())
 }
