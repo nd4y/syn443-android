@@ -59,6 +59,20 @@ requests advertise the module; immutable older three-capability retry bodies sta
 unchanged. Updating capabilities of an already registered server device remains
 separate work and cannot be inferred from the new factory.
 
+## Emergency VLESS paths
+
+On startup and before each management, signal or relay dial, the adapter
+checks the resolved VLESS path. Every leaf must advertise TCP payload
+support. A selector cannot validate a group by presenting only its current
+member. A UDP-only or unknown capability blocks the entire dial until the
+configured group is usable again. The adapter never repairs such a group
+by dialing its destination directly.
+
+The ordinary and race jobs both exercise a capability change in an inactive
+member, including recovery and the exact number of outbound calls. These
+tests cover the adapter boundary. They do not establish automatic selection
+of a different policy or live access to an external provider.
+
 ## Worker preparation and protected grants
 
 LoginController derives the binding from its current verified assignment and

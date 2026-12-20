@@ -790,6 +790,10 @@
       "text": "В ограниченной сети при разрешённой автоматике включается отдельный проверенный вариант NetBird через VLESS. Внешние соединения этого варианта должны идти через выбранный VLESS путь без скрытого direct bootstrap; неподдержанные UDP-пути не обходят прокси. В UI явно различаются direct/through VLESS и P2P/relay. Это разные свойства соединения.",
       "status": "partial",
       "evidence": [
+        "docs/managed-overlay.md#emergency-vless-paths",
+        "native/engine-netbird/vless_detour.go",
+        "native/engine-netbird/vless_detour_test.go",
+        "tools/check_native_diagnostic_evidence.py",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedOverlayProvisioner.kt",
@@ -3440,6 +3444,10 @@
       "specRow": " NetBird direct, недоступное P2P, restricted/VLESS | P2P сначала, relay только по условиям fallback, identity сохранена, фактический путь виден |",
       "status": "partial",
       "evidence": [
+        "docs/managed-overlay.md#emergency-vless-paths",
+        "native/engine-netbird/vless_detour.go",
+        "native/engine-netbird/vless_detour_test.go",
+        "tools/check_native_diagnostic_evidence.py",
         "native/check_hosted_netbird_direct.sh",
         "native/netbird-hosted/overlay_direct_test.go",
         "native/netbird-hosted/overlay_wire_test.go",

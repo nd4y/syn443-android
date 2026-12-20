@@ -23,7 +23,15 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(16, verify(self.rows()))
+        self.assertEqual(24, verify(self.rows()))
+
+    def test_every_vless_transport_branch_has_its_own_outcome(self):
+        cases = {name for name in REQUIRED if name.startswith('TestVLESSDetour')}
+        self.assertEqual(8, len(cases))
+        for name in cases:
+            for result in ([], self.rows({name}, terminal='skip'), self.rows({name}, terminal='fail')):
+                with self.subTest(name=name), self.assertRaises(AssertionError):
+                    verify(self.rows(REQUIRED - {name}) + result)
 
     def test_epoch_evidence_requires_every_handover_case(self):
         root = Path(__file__).resolve().parents[1]
