@@ -102,7 +102,7 @@ class RouteCheckPlanTest {
         val udp = config().also { value ->
             value.getJSONArray("outbounds").getJSONObject(0).put("type", "vless").put("network", "udp")
         }
-        for (value in listOf(adaptive, legacy, udp)) {
+        for (value in listOf(adaptive, legacy)) {
             val raw = value.toString()
             val active = assignedPublication(raw)
             val scope = RouteScope(1, 2, 3, "synthetic-unsupported-assigned", active.payload.contentHash)
@@ -112,6 +112,21 @@ class RouteCheckPlanTest {
             assertTrue(ref.matchesActivePolicy(active, "assigned-device", assignedKey, assignedNow, assignedNow))
             assertNull(RouteSnapshot.resolveAssignedRoute(scope, ref, active, "assigned-device", assignedKey, assignedNow, assignedNow))
         }
+        // A signed reference cannot install a TCP plan on a UDP-only exit.
+        // Rejection now happens before the snapshot can acquire ownership.
+        val previous = configure()
+        val before = RouteSnapshot.readAt(true, true, previous, 5_000).toString()
+        val raw = udp.toString()
+        val active = assignedPublication(raw)
+        val scope = previous.copy(config = active.payload.contentHash)
+        val ref = assignedReference(scope.config)
+        assertTrue(ref.matchesActivePolicy(active, "assigned-device", assignedKey, assignedNow, assignedNow))
+        val rejected = assertThrows(IllegalArgumentException::class.java) {
+            RouteSnapshot.configure(raw, scope.config)
+        }
+        assertEquals("check_tcp_unavailable", rejected.message)
+        assertNull(RouteSnapshot.resolveAssignedRoute(scope, ref, active, "assigned-device", assignedKey, assignedNow, assignedNow))
+        assertEquals(before, RouteSnapshot.readAt(true, true, previous, 5_000).toString())
     }
 
     @Test fun onlyFreshMatchedCountryEvidenceIsShownForTheCurrentMeasuredPath() {
@@ -231,15 +246,21 @@ class RouteCheckPlanTest {
         val plan = row(value).put("required", false)
         val profile = plan.getJSONObject("profile")
         val second = profile.getJSONArray("leaves").getJSONObject(1).getJSONObject("check")
-        fun rejected() {
+        fun rejected(reason: String = "check_ipv6_unavailable") {
             val raw = value.toString()
             val assigned = assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(raw) }
-            assertEquals("check_ipv6_unavailable", assigned.message)
+            assertEquals(reason, assigned.message)
             val restored = assertThrows(IllegalArgumentException::class.java) {
                 RouteSnapshot.configure(raw, Policy.hash(raw))
             }
-            assertEquals("check_ipv6_unavailable", restored.message)
+            assertEquals(reason, restored.message)
         }
+        node.put("version", "5").put("network", "udp")
+        rejected("check_tcp_unavailable")
+        node.put("network", JSONArray().put("udp").put("tcp"))
+        EngineConfig.validateAssigned(value.toString())
+        node.remove("network")
+        node.put("version", "4a")
         second.put("target", "[2001:db8::1]:443")
         rejected() // any with one IPv4-capable alternative
         profile.put("stages", JSONArray("""[{"quorum":{"k":1,"of":[{"leaf":"a"},{"leaf":"b"}]}}]"""))

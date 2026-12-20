@@ -129,7 +129,7 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 		return nil, errors.New("invalid engine configuration")
 	}
 	routes := newRouteRunner(ctx, nil)
-	routes.ipv6 = routeConfig.ipv6
+	routes.exits = routeConfig.exits
 	routes.nodes = map[string]routeNode{}
 	routes.selectors = map[string]map[string]bool{}
 	for i, node := range routeConfig.Outbounds {

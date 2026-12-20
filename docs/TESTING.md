@@ -928,3 +928,42 @@ Online. A confirmation does not restart the VPN or replay application data.
 [API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
 uploaded its report before cancellation at 90 minutes. The larger job
 budget allows cleanup. The instrumentation and network deadlines are unchanged.
+
+### AC19 diagnostic exports
+
+In [main run 50585817338](https://github.com/nd4y/syn443-android/actions/runs/50585817338)
+all 11 DiagnosticProjectionTest methods passed on each of API 29, 35 and 37.
+The same class passed on a physical API 34 handset with build 202. The test
+injects synthetic markers into nested objects, URL paths, service names and
+crash details. It checks the ordinary logs response and reads every entry of
+the generated diagnostic ZIP. No user logs or credentials enter the fixtures.
+Remote delivery and permission to collect data require separate checks.
+
+### TCP requirements for route checks
+
+Every current route check opens a TCP stream. Admission checks every reachable
+exit for a plan, including optional checks, V2 profiles and direct wrappers.
+The native runner repeats the check before dispatch. The payload protocol is
+independent of the carrier. A TCP probe on VLESS over HTTP/3 can use a UDP
+hop, but a datagram-only exit cannot serve that probe. The native ordinary
+and race reports must contain the three TCP and two address-family tests.
+These checks cover configuration errors only. They do not measure live DNS
+or establish any transport's availability during a mobile handover.
+
+### Returning to a primary after TLS failures
+
+After a verified TCP reserve has taken over, expiry of the initial 30 seconds
+used to put the previous primary's old latency back into contention. The
+selector now prefers a fresh reserve for at most one further scan interval.
+During that interval a new scheduled scan can reinstate the primary by
+observing HTTP 204 on the original target. It uses the ordinary request.
+A scan queued before the cooldown ended, a different target, a cancelled
+request and HTTP 200 cannot supply that confirmation. The last usable path
+remains eligible. Network changes discard the confirmation state.
+
+The race report must include both the success and network-reset cases in
+TestURLTestReserveTCPStatus. These exercise selection and state lifetime.
+AC12 still requires independent physical measurements. The build 202
+single-device rapid sequence recovered after 20 switches, but the longer
+campaign stopped during its first return to Wi-Fi after repeated TLS EOF.
+That failed series supplies no p95 and does not establish the cause of the EOF.

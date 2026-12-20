@@ -54,6 +54,10 @@ go mod tidy
 go get github.com/sagernet/gomobile/bind@v0.1.12
 gofmt -w ./*.go
 check_selector_sessions() {
+    for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Action == "pass")
         | .Test | select(. == "TestVerifiedSelectorSwitchKeepsExistingTrafficAndRejectsStaleProof"
                       or . == "TestUDPSelectorKeepsOpenAssociationUntilCloseAndUsesCurrentExitOnReopen")]
@@ -123,7 +127,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     for test in TestURLTestResetSkipsQueuedTCPProbes TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{replied,queued-eof} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
-    for test in TestURLTestInvalidatesPreviousNetwork TestURLTestWaitingSelectionUsesNewGeneration TestURLTestInFlightSuccess TestURLTestInFlightSuccess/{tcp,udp,packet}/{handover,cancel,close,current}; do
+    for test in TestURLTestReserveTCPStatus/{success,network-reset} TestURLTestInvalidatesPreviousNetwork TestURLTestWaitingSelectionUsesNewGeneration TestURLTestInFlightSuccess TestURLTestInFlightSuccess/{tcp,udp,packet}/{handover,cancel,close,current}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
     for test in TestRootTCPRefusalRequiresActualAssignedPhysicalConnect TestRootTCPRefusalIsSuppressedAfterSuccessfulRootFallback; do

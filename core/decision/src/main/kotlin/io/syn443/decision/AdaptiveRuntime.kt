@@ -13,6 +13,7 @@ class AdaptiveRuntime private constructor(
     private val graphRaw: ByteArray,
     private val profiles: Map<String, ByteArray>,
     private val ipv4Only: Set<String>,
+    private val nonTcp: Set<String>,
     private val tags: Map<String, String>,
     private val wire: ByteArray,
     val hash: String,
@@ -24,6 +25,10 @@ class AdaptiveRuntime private constructor(
     fun hasIPv4OnlyExit(groupID: String, tag: String): Boolean {
         require(tags[groupID] == tag) { "invalid_adaptive_group" }
         return graph.hasReachableExit(groupID, ipv4Only)
+    }
+    fun hasNonTcpExit(groupID: String, tag: String): Boolean {
+        require(tags[groupID] == tag) { "invalid_adaptive_group" }
+        return graph.hasReachableExit(groupID, nonTcp)
     }
     /** Contains credentials. Keep this buffer out of logs, telemetry and public DTOs. */
     fun canonicalWire(): ByteArray = wire.copyOf()
@@ -47,12 +52,20 @@ class AdaptiveRuntime private constructor(
                 val catalogue = readCatalogue(root.getValue("catalogueB64"), budget)
                 val owned = linkedMapOf<String, ByteArray>()
                 val ipv4Only = mutableSetOf<String>()
+                val nonTcp = mutableSetOf<String>()
                 val identities = mutableSetOf<String>()
                 var size = 0
                 for ((id, value) in catalogue.toSortedMap()) {
                     require(hopID.matches(id))
                     val node = value.objectValue()
                     validateProfile(id, node)
+                    // Only VLESS accepts an explicit payload network in the private catalogue.
+                    node["network"]?.let { network ->
+                        val networks = if (network is AdaptiveArray) network.values.map { it.stringValue() }
+                            else listOf(network.stringValue())
+                        require(networks.all { it == "tcp" || it == "udp" })
+                        if (networks.isNotEmpty() && "tcp" !in networks) nonTcp.add(id)
+                    }
                     if (node.getValue("type").stringValue() == "socks" &&
                         node["version"]?.stringValue().orEmpty() in setOf("4", "4a")) ipv4Only.add(id)
                     val profile = AdaptiveCanonical.bytes(AdaptiveObject(node))
@@ -80,7 +93,7 @@ class AdaptiveRuntime private constructor(
                     "groups" to AdaptiveObject(tags.mapValues { AdaptiveString(it.value) }),
                 )))
                 require(canonical.size <= MAX_WIRE_BYTES)
-                return AdaptiveRuntime(graph, canonicalGraph, owned, ipv4Only.toSet(), tags.toMap(), canonical, digest(canonical))
+                return AdaptiveRuntime(graph, canonicalGraph, owned, ipv4Only.toSet(), nonTcp.toSet(), tags.toMap(), canonical, digest(canonical))
             } catch (_: Exception) {
                 throw IllegalArgumentException("invalid_adaptive_runtime")
             }

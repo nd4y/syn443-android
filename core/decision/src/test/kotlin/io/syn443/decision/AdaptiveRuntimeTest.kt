@@ -73,6 +73,20 @@ class AdaptiveRuntimeTest {
         assertEquals(value.hash, other.hash)
         assertArrayEquals(expected, other.canonicalWire())
         assertFalse(value.hasIPv4OnlyExit("inside", "managed-inside"))
+        assertFalse(value.hasNonTcpExit("inside", "managed-inside"))
+        assertThrows(IllegalArgumentException::class.java) { value.hasNonTcpExit("inside", "wrong-tag") }
+        for ((networks, limited) in listOf("\"udp\"" to true, "[\"udp\"]" to true, "\"tcp\"" to false,
+            "[\"udp\",\"tcp\"]" to false, "[]" to false)) {
+            val rawProfile = profile(type = "vless", fields = ",\"network\":$networks")
+            val decoded = AdaptiveRuntime.decode(wire(withProfile(fixture(), rawProfile)))
+            assertEquals(limited, decoded.hasNonTcpExit("inside", "managed-inside"))
+        }
+        for (invalid in listOf("true", "\"udp,tcp\"", "[\"tcp\",1]", "[\"invalid\"]")) {
+            val rawProfile = profile(type = "vless", fields = ",\"network\":$invalid")
+            assertThrows(IllegalArgumentException::class.java) {
+                AdaptiveRuntime.decode(wire(withProfile(fixture(), rawProfile)))
+            }
+        }
         assertThrows(IllegalArgumentException::class.java) { value.hasIPv4OnlyExit("inside", "wrong-tag") }
         for (version in listOf(null, "", "5", "4", "4a")) {
             val fields = version?.let { ",\"version\":\"$it\"" }.orEmpty()
