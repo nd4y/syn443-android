@@ -401,6 +401,10 @@ if mode=="policy":
         "exitCheckRequiresMatchingCapabilityOnKeyBoundConfiguration",
         "countryCheckRequiresItsOwnBoundCapabilityAndCannotReuseIpAuthority",
         "independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal",
+        "signedDecisionLoopIsRejectedBeforeStaging",
+        "signedDecisionForbiddenActionIsRejectedBeforeStaging",
+        "signedDecisionExecutableModuleIsRejectedBeforeStaging",
+        "forgedDecisionSignatureInsideValidPolicyIsRejectedBeforeStaging",
         "decisionRevisionMustMatchKeyBoundFailoverCapability",
     }} <= {(c.get("classname"),c.get("name")) for c in cases}, "Required signed managed-policy verifier case missing"
 if mode=="health":

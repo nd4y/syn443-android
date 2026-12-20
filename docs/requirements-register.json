@@ -3902,6 +3902,11 @@
         "core/policy/src/main/kotlin/io/syn443/policy/VerifiedFailoverProgram.kt",
         "core/policy/src/main/kotlin/io/syn443/policy/RouteCheckProfile.kt",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionLoopIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionForbiddenActionIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionExecutableModuleIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#forgedDecisionSignatureInsideValidPolicyIsRejectedBeforeStaging",
+        "tools/run_enrolled_vpn.py#rejected_program_updates",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#decisionRevisionMustMatchKeyBoundFailoverCapability",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#sevenNodeDepthFourProgramAndExactIntegerEndpointsStayBounded",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#duplicateDefinitionsReferencesAndUnknownOrUnusedLeavesCannotInflateQuorum"
