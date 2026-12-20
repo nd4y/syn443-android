@@ -9,6 +9,7 @@ import (
 // Both declarations and predicates originate in the same signed engine config.
 type adaptiveRuntimeInput struct {
 	wire        *privateAdaptiveWire
+	routes      routeProbeConfig
 	plans       map[string][]routeCheck
 	programs    map[string]*routeCheckProgram
 	scope, mode string
@@ -93,21 +94,17 @@ func adaptiveRuntimeConfig(raw, control string) ([]byte, *adaptiveRuntimeInput, 
 	if err != nil || len(checksRaw) > 24000 {
 		return nil, nil, errPrivatePath
 	}
-	var checks []struct {
-		Outbound string             `json:"outbound"`
-		Required bool               `json:"required"`
-		Checks   []routeCheck       `json:"checks"`
-		Profile  *routeCheckProfile `json:"profile"`
-	}
+	var routes routeProbeConfig
 	// The raw member preflight precedes typed bool/string zero-value collapse.
 	checkValues, ok := root["route_checks"].([]any)
-	if !ok || len(checkValues) > 16 || json.Unmarshal(checksRaw, &checks) != nil {
+	if !ok || len(checkValues) > 16 || json.Unmarshal(checksRaw, &routes.Checks) != nil ||
+		json.Unmarshal(presence["outbounds"], &routes.Outbounds) != nil || !routes.admit(wire) {
 		return nil, nil, errPrivatePath
 	}
 	seen := map[string]bool{}
 	plans := map[string][]routeCheck{}
 	programs := map[string]*routeCheckProgram{}
-	for i, check := range checks {
+	for i, check := range routes.Checks {
 		item, ok := checkValues[i].(map[string]any)
 		if !ok || len(item) < 2 || len(item) > 3 || tags[check.Outbound] == nil || seen[check.Outbound] {
 			return nil, nil, errPrivatePath
@@ -204,7 +201,7 @@ func adaptiveRuntimeConfig(raw, control string) ([]byte, *adaptiveRuntimeInput, 
 	if err != nil {
 		return nil, nil, errPrivatePath
 	}
-	return clean, &adaptiveRuntimeInput{wire: wire, plans: plans, programs: programs, scope: scope, mode: mode}, nil
+	return clean, &adaptiveRuntimeInput{wire: wire, routes: routes, plans: plans, programs: programs, scope: scope, mode: mode}, nil
 }
 
 func copyAdaptiveSeen(source map[string]bool) map[string]bool {

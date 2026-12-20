@@ -6,14 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"net"
-	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -211,7 +207,7 @@ func (p *routeCheckProfile) UnmarshalJSON(raw []byte) error {
 			return errPrivatePath
 		}
 		var check routeCheck
-		if json.Unmarshal(value["check"], &check) != nil || !validV2ProfileCheck(check) {
+		if json.Unmarshal(value["check"], &check) != nil {
 			return errPrivatePath
 		}
 		definition, e := json.Marshal(check)
@@ -286,41 +282,6 @@ func (p *routeCheckProfile) UnmarshalJSON(raw []byte) error {
 }
 
 // V2 target contract matches the compiler without changing legacy primitives.
-func validV2ProfileCheck(check routeCheck) bool {
-	if !validRouteCheck(check) || strings.ContainsAny(check.Target, "\\#") || strings.IndexFunc(check.Target, func(r rune) bool { return r <= 32 || r > 126 }) >= 0 {
-		return false
-	}
-	host := func(value string) bool {
-		if address, err := netip.ParseAddr(value); err == nil {
-			return address.Zone() == ""
-		}
-		if len(value) < 1 || len(value) > 253 || value != strings.ToLower(value) || strings.HasSuffix(value, ".") {
-			return false
-		}
-		for _, label := range strings.Split(value, ".") {
-			if len(label) < 1 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-				return false
-			}
-			for _, r := range label {
-				if r != '-' && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
-					return false
-				}
-			}
-		}
-		return true
-	}
-	port := func(value string) bool {
-		return len(value) >= 1 && len(value) <= 5 && strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) < 0 && validRoutePort(value)
-	}
-	if check.Method == "tcp" || check.Method == "ssh_banner" {
-		h, p, err := net.SplitHostPort(check.Target)
-		return err == nil && host(h) && port(p)
-	}
-	u, err := url.Parse(check.Target)
-	return err == nil && u.Scheme == "https" && u.User == nil && u.Opaque == "" && !strings.HasSuffix(u.Host, ":") && host(u.Hostname()) && (u.Port() == "" || port(u.Port())) &&
-		(check.Method != "https_exit_country" || (u.Path == "" || u.Path == "/") && u.RawPath == "" && u.RawQuery == "" && !u.ForceQuery)
-}
-
 type routeCheckProgram struct {
 	checks  []routeCheck
 	profile *routeCheckProfile

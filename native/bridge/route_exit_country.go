@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -21,18 +20,6 @@ const exitCountryFramedBodyLimit = 2048
 // Current ISO 3166-1 alpha-2 assignments. CLDR IsCountry also accepts historical
 // and non-ISO regions; those cannot prove a public RU/NON_RU exit classification.
 const exitCountryISO = " AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW "
-
-func validExitCountryTarget(c routeCheck) bool {
-	if c.ExpectedExitClass != "RU" && c.ExpectedExitClass != "NON_RU" || c.ExpectedIP != "" ||
-		strings.IndexFunc(c.Target, func(r rune) bool { return r <= 32 || r > 126 }) >= 0 {
-		return false
-	}
-	u, err := url.Parse(c.Target)
-	return err == nil && u.Scheme == "https" && u.Opaque == "" && u.Hostname() != "" && u.User == nil &&
-		!strings.ContainsAny(c.Target, "#\\") && !strings.HasSuffix(u.Host, ":") &&
-		(u.Port() == "" || validRoutePort(u.Port())) && (u.Path == "" || u.Path == "/") &&
-		u.RawPath == "" && u.RawQuery == "" && !u.ForceQuery
-}
 
 func validExitCountry(raw string) bool {
 	if len(raw) != 2 || raw[0] < 'A' || raw[0] > 'Z' || raw[1] < 'A' || raw[1] > 'Z' ||

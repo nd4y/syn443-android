@@ -72,6 +72,12 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 	if len(approvedProfiles) > 0 && adaptiveInput == nil && routeSelection != "" {
 		return nil, errors.New("profile selector ownership unsupported")
 	}
+	var routeConfig routeProbeConfig
+	if adaptiveInput != nil {
+		routeConfig = adaptiveInput.routes
+	} else if json.Unmarshal([]byte(config), &routeConfig) != nil || !routeConfig.admit(nil) {
+		return nil, errors.New("invalid route probe configuration")
+	}
 	netbird.DiagnosticsAllowed = guard.allowed
 	installOverlayPlatform(protector)
 	ir := inbound.NewRegistry()
@@ -123,16 +129,7 @@ func NewRuntime(config, routeSelection string, fd int32, protector Protector, na
 		return nil, errors.New("invalid engine configuration")
 	}
 	routes := newRouteRunner(ctx, nil)
-	var routeConfig struct {
-		Outbounds []struct {
-			Tag       string   `json:"tag"`
-			Detour    string   `json:"detour"`
-			Kind      string   `json:"type"`
-			Members   []string `json:"outbounds"`
-			Interrupt bool     `json:"interrupt_exist_connections"`
-		} `json:"outbounds"`
-	}
-	_ = json.Unmarshal([]byte(config), &routeConfig)
+	routes.ipv6 = routeConfig.ipv6
 	routes.nodes = map[string]routeNode{}
 	routes.selectors = map[string]map[string]bool{}
 	for i, node := range routeConfig.Outbounds {

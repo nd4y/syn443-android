@@ -681,8 +681,11 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }} finally {publishSearch()}
     }
     fun tickBudgeted(now:Long,unmetered:Boolean,allowExplore:Boolean,isCurrent:()->Boolean,
-        handoff:(String,Long)->Boolean) {
-        try {tickCurrent(now,unmetered,allowExplore,isCurrent) {command,latest->
+        handoff:(String,Long)->Boolean) =
+        tickBudgeted(now,unmetered,allowExplore,isCurrent,{unmetered && allowExplore},handoff)
+    fun tickBudgeted(now:Long,unmetered:Boolean,allowExplore:Boolean,isCurrent:()->Boolean,
+        stillAllowed:()->Boolean,handoff:(String,Long)->Boolean) {
+        try {tickCurrent(now,unmetered,allowExplore,isCurrent,stillAllowed) {command,latest->
             handoff(AdaptiveHandoff.frame(command,latest),latest)
         }} finally {publishSearch()}
     }
@@ -694,13 +697,13 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val manual=manualCheck?.takeIf {routine && it.group==id}
         val explore=manual==null && routine && now-group.measuredAt<=120_000 && !group.forceCheck && unmetered && allowExplore && now>=group.exploreAt
         val recheck=group.current?.takeIf {group.forceCheck || !explore && !group.recheckFailed && (group.urgentRecheck || now-group.measuredAt>=maintenanceCadence)}
-        val comparison=group.improvementPath?.takeIf {!group.urgentRecheck && !group.forceCheck && now-group.measuredAt<=120_000}
+        val comparison=group.improvementPath?.takeIf {unmetered && allowExplore && !group.urgentRecheck && !group.forceCheck && now-group.measuredAt<=120_000}
         val preferred=if(manual!=null)group.current else comparison ?: recheck
         return GroupChoice(routine,manual,explore,preferred,manual==null && comparison==null && recheck!=null)
     }
 
     private fun tickCurrent(now:Long,unmetered:Boolean,allowExplore:Boolean,isCurrent:()->Boolean,
-        handoff:(JSONObject,Long)->Boolean) {
+        stillAllowed:()->Boolean={unmetered && allowExplore}, handoff:(JSONObject,Long)->Boolean) {
         val current= context ?: return
         if(retireOwner || !advanceClock(now))return
         if(drainingSince?.let {now-it>35_000}==true) {retireOwner=true;return}
@@ -720,12 +723,16 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             order.forEach {markSearch(it,AdaptiveSearchState.BUDGET_WAIT)}
             return
         }
+        // Follow-up samples of a faster reserve are optional too. A constrained
+        // interval must not carry a promotion streak into the next free window.
+        val optional = unmetered && allowExplore
+        if (!optional) groups.values.forEach { it.clearImprovement() }
         val rotated=order.drop(groupCursor)+order.take(groupCursor)
         val due=rotated.filter {id->val g=groups.getValue(id)
             val recovery=g.current==null || g.recheckFailed || g.urgentRecheck
             val manual=manualCheck?.group==id
             (manual || now>=g.nextAt) && (recovery || budget.canStart(now,routine=true)) &&
-            (manual || recovery || g.forceCheck || now-g.measuredAt>=maintenanceCadence || unmetered && allowExplore && now>=g.exploreAt || g.improvementPath!=null)}
+            (manual || recovery || g.forceCheck || now-g.measuredAt>=maintenanceCadence || optional && (now>=g.exploreAt || g.improvementPath!=null))}
         if(due.isEmpty())return
         // Recovery I/O precedes routine I/O, but a group that consumed only a
         // CPU quantum must let every other due group try before competing
@@ -811,8 +818,11 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         group.onlyFenced=false
         attempt++
         val request=UUID.randomUUID().toString()
+        // Storage may grant a start after the network or power budget changes.
+        val optionalStart = routine && manual == null && !choice.incumbentRecheck
         val admission=PendingAdmission(request,groupID,candidate,attempt,now,current,routeScope,mode,nativeEpoch,nativeScope,
-            boundPolicy?.leaseDeadlineElapsed,explore,frontierCandidate,manual,isCurrent,handoff)
+            boundPolicy?.leaseDeadlineElapsed,explore,frontierCandidate,manual,
+            { isCurrent() && (!optionalStart || stillAllowed()) },handoff)
         pendingAdmission=admission
         markSearch(groupID,AdaptiveSearchState.BUDGET_WAIT)
         val queued=try {budget.request(now,routine) {result->

@@ -5,6 +5,7 @@ import io.syn443.android.vpn.ManagedAdaptiveRoutes
 import io.syn443.android.vpn.AdaptivePolicyBinding
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.android.vpn.adaptiveNetworkMode
+import io.syn443.android.vpn.allowOptionalRouteProbe
 import io.syn443.decision.Decision
 import io.syn443.decision.NetworkMode
 import io.syn443.policy.Policy
@@ -892,6 +893,38 @@ class ManagedAdaptiveRoutesTest {
     }
 
     @Test fun healthyMeteredModesConfirmCurrentWithoutExploration() {
+        for (capacity in listOf(Int.MIN_VALUE, -1, 0, 24, 25, 100, 101)) {
+            assertEquals(capacity in 25..100, allowOptionalRouteProbe(false, false, capacity))
+            assertFalse(allowOptionalRouteProbe(true, false, capacity))
+            assertFalse(allowOptionalRouteProbe(false, true, capacity))
+        }
+        // Even a reserve with two faster measurements needs fresh permission
+        // for its third sample. Incumbent maintenance must not be delayed.
+        for ((unmetered, power) in listOf(false to true, true to false)) {
+            Harness(config()).use { h ->
+                val current = prepareHealthy(h)
+                for (at in listOf(301000L, 306000L)) {
+                    val reserve = checkNotNull(h.tick(at))
+                    assertNotEquals(hopsOf(current), hopsOf(reserve))
+                    assertEquals("discard", h.measured(reserve, at, 40).getString("command"))
+                    h.report(h.result(reserve, "discarded", latency = 40, selected = true), at)
+                }
+                val check = checkNotNull(h.tick(311000, unmetered, power))
+                assertEquals(hopsOf(current), hopsOf(check))
+                h.selected(check, 311000, 100)
+                assertNull(h.tick(316000))
+            }
+        }
+        Harness(config()).use { h ->
+            val current = prepareHealthy(h)
+            var checked = false
+            h.controller.tickBudgeted(301000, true, true, { true }, { checked = true; false }) { _, _ ->
+                fail("optional probe dispatched after its power budget expired")
+                false
+            }
+            assertTrue(checked)
+            assertEquals(hopsOf(current), hopsOf(checkNotNull(h.tick(311000, true, false))))
+        }
         for ((mode, unmetered, explore) in listOf(Triple(NetworkMode.CELLULAR, false, true), Triple(NetworkMode.CELLULAR_RESTRICTED, false, true), Triple(NetworkMode.WIFI, true, false))) {
             Harness(config(), mode).use { h ->
                 h.ready(); val first = checkNotNull(h.tick(1000, unmetered, explore)); h.selected(first, 1000, 100)

@@ -69,6 +69,59 @@ class RouteGraph private constructor(
         }
     }
 
+    /** Whether a simple, declared path in any allowed underlay can end at a given profile. */
+    internal fun hasReachableExit(groupID: String, terminals: Set<String>): Boolean {
+        val group = groups.getValue(groupID)
+        if (terminals.isEmpty()) return false
+        // Decoding verifies that every edge's features are available on both its hops.
+        val links = edges.filter { it.features.containsAll(group.features) }
+        for (templateID in group.templates) {
+            val slots = templates.getValue(templateID).slots
+            val exits = slots.last().filterTo(mutableSetOf()) {
+                it in terminals && hopByID.getValue(it).declaresExit(group.intent)
+            }
+            if (exits.isEmpty()) continue
+            val entries = slots.first().filterTo(mutableSetOf()) {
+                val hop = hopByID.getValue(it)
+                hop.entryModes.isNotEmpty() && hop.features.containsAll(group.features)
+            }
+            if (entries.isEmpty()) continue
+            if (slots.size == 1) {
+                if (entries.any(exits::contains)) return true
+                continue
+            }
+            if (slots.size == 2) {
+                if (links.any { it.from in entries && it.to in exits }) return true
+                continue
+            }
+
+            // Join around one middle hop or a middle edge, without expanding the slot product.
+            // Edges are unique and never self-loops. At most the other middle hop and the
+            // opposite endpoint can disqualify a witness, so three per side suffice.
+            val heads = mutableMapOf<String, MutableList<String>>()
+            val tails = mutableMapOf<String, MutableList<String>>()
+            for ((from, to) in links) {
+                if (from in entries && to in slots[1]) {
+                    val head = heads.getOrPut(to) { mutableListOf() }
+                    if (head.size < 3) head.add(from)
+                }
+                if (to in exits && from in slots[slots.lastIndex - 1]) {
+                    val tail = tails.getOrPut(from) { mutableListOf() }
+                    if (tail.size < 3) tail.add(to)
+                }
+            }
+            fun joins(left: String, right: String): Boolean {
+                val head = heads[left] ?: return false
+                val tail = tails[right] ?: return false
+                return head.any { entry -> entry != right && tail.any { exit -> exit != left && exit != entry } }
+            }
+            if (slots.size == 3) {
+                if (heads.keys.any { joins(it, it) }) return true
+            } else if (links.any { joins(it.from, it.to) }) return true
+        }
+        return false
+    }
+
     fun frontier(
         groupID: String, context: Context, mode: NetworkMode, warmHints: List<List<String>>,
         createdAtMs: Long, ttlMs: Long,

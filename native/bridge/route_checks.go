@@ -79,6 +79,7 @@ type routeRunner struct {
 	assigned       *AssignedRouteCheck
 	ownerEpoch     atomic.Uint64
 	report         routeReport
+	ipv6           routeProbeFamilies
 	nodes          map[string]routeNode       // Immutable once a runtime starts.
 	selectors      map[string]map[string]bool // Membership of noninterrupting selectors.
 	selectionGroup string
@@ -171,7 +172,7 @@ func (r *routeRunner) configureSelection(raw string) bool {
 	for _, path := range selection.Paths {
 		// V2 selector failover needs a separately pinned selector generation.
 		// A changing selector can never assemble a profile from mixed paths.
-		if path.Profile != nil {
+		if path.Profile != nil || !r.ipv6.permits(path.Outbound, path.Checks, nil) {
 			return false
 		}
 		if !members[path.Outbound] || path.ID != r.nodes[path.Outbound].ID || len(r.fixedPath(path.Outbound)) == 0 {
@@ -341,12 +342,81 @@ func validRouteRequest(q routeRequest) bool {
 	}
 	return count <= 64
 }
+
+// Use the same signed URI grammar for legacy probes, V2 leaves and direct dispatch.
+func routeTargetHost(value string, bracketed bool) bool {
+	ip, e := netip.ParseAddr(value)
+	if e == nil {
+		return ip.Zone() == "" && ip.Is6() == bracketed
+	}
+	if bracketed || len(value) < 1 || len(value) > 253 || value != strings.ToLower(value) || strings.HasSuffix(value, ".") {
+		return false
+	}
+	labels := strings.Split(value, ".")
+	for _, l := range labels {
+		if len(l) < 1 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, r := range l {
+			if r != '-' && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+				return false
+			}
+		}
+	}
+	// Android URI requires an alphabetic start for the final DNS label
+	// of a dotted name. Its IPv4 parser also accepts zero-padded octets.
+	if len(labels) == 1 || labels[len(labels)-1][0] >= 'a' {
+		return true
+	}
+	if len(labels) != 4 {
+		return false
+	}
+	for _, label := range labels {
+		if _, err := strconv.ParseUint(label, 10, 8); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func validRoutePort(value string) bool {
+	n, e := strconv.Atoi(value)
+	return e == nil && n > 0 && n <= 65535 && len(value) <= 5 && strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) < 0
+}
+
+func routeHTTPSTarget(raw string, rootOnly bool) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || !routeTargetHost(u.Hostname(), strings.HasPrefix(u.Host, "[")) ||
+		strings.HasSuffix(u.Host, ":") || u.Port() != "" && !validRoutePort(u.Port()) {
+		return false
+	}
+	// net/url folds the scheme and escapes invalid path characters on
+	// output. Android parses the original signed bytes, so inspect those.
+	suffix, ok := strings.CutPrefix(raw, "https://"+u.Host)
+	if !ok {
+		return false
+	}
+	if rootOnly {
+		return suffix == "" || suffix == "/"
+	}
+	// validRouteCheck already limits the input to printable ASCII. Java URI
+	// permits literal brackets in a query, but not in the path.
+	path, query, _ := strings.Cut(suffix, "?")
+	if strings.ContainsAny(suffix, "\"#<>\\^`{|}") || strings.ContainsAny(path, "[]") {
+		return false
+	}
+	// Parse checks escapes in the path but leaves the query untouched.
+	_, err = url.QueryUnescape(query)
+	return err == nil
+}
+
 func validRouteCheck(c routeCheck) bool {
-	if len(c.Target) < 1 || len(c.Target) > 2048 {
+	raw := c.Target
+	if len(raw) < 1 || len(raw) > 2048 || strings.IndexFunc(raw, func(r rune) bool { return r <= 32 || r > 126 }) >= 0 {
 		return false
 	}
 	if c.Method == "https_status" {
-		if (c.HTTPMethod != http.MethodGet && c.HTTPMethod != http.MethodHead) || c.ExpectedStatus < 200 || c.ExpectedStatus > 599 {
+		if (c.HTTPMethod != "GET" && c.HTTPMethod != "HEAD") || c.ExpectedStatus < 200 || c.ExpectedStatus > 599 {
 			return false
 		}
 	} else if c.HTTPMethod != "" || c.ExpectedStatus != 0 {
@@ -360,20 +430,21 @@ func validRouteCheck(c routeCheck) bool {
 		return false
 	}
 	if c.Method == "https_exit_country" {
-		return validExitCountryTarget(c)
-	}
-	if c.ExpectedExitClass != "" {
+		if c.ExpectedExitClass != "RU" && c.ExpectedExitClass != "NON_RU" {
+			return false
+		}
+	} else if c.ExpectedExitClass != "" {
 		return false
 	}
 	switch c.Method {
 	case "tcp", "ssh_banner":
-		host, port, err := net.SplitHostPort(c.Target)
-		return err == nil && host != "" && validRoutePort(port) && !strings.ContainsAny(host, " /\\\r\n\t")
-	case "tls", "https_204", "https_exit_ip", "https_status":
-		u, err := url.Parse(c.Target)
-		return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && (u.Port() == "" || validRoutePort(u.Port()))
+		h, p, e := net.SplitHostPort(raw)
+		return e == nil && routeTargetHost(h, strings.HasPrefix(raw, "[")) && validRoutePort(p)
+	case "tls", "https_204", "https_exit_ip", "https_exit_country", "https_status":
+		return routeHTTPSTarget(raw, c.Method == "https_exit_country")
+	default:
+		return false
 	}
-	return false
 }
 
 func routeExitIP(raw string) (netip.Addr, bool) {
@@ -382,10 +453,6 @@ func routeExitIP(raw string) (netip.Addr, bool) {
 	}
 	address, err := netip.ParseAddr(raw)
 	return address, err == nil && address.Zone() == "" && !address.Is4In6()
-}
-func validRoutePort(port string) bool {
-	n, e := strconv.ParseUint(port, 10, 16)
-	return e == nil && n > 0
 }
 func (r *routeRunner) start(raw string) bool {
 	if len(raw) > 32768 {
@@ -403,6 +470,9 @@ func (r *routeRunner) start(raw string) bool {
 // Ordinary and assigned checks share the same worker slot and drain boundary.
 func (r *routeRunner) startPlans(q routeRequest, assigned *AssignedRouteCheck) bool {
 	for _, p := range q.Routes {
+		if !r.ipv6.permits(p.Outbound, p.Checks, p.Profile) {
+			return false
+		}
 		if _, ok := r.lookup(p.Outbound); !ok {
 			return false
 		}
