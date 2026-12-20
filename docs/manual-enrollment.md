@@ -53,7 +53,7 @@ evidence described in [the acceptance note](manual-enrollment-acceptance.md).
 Later changes need their own exact-source verification.
 This implementation is not evidence that all M2/M3 requirements are complete.
 
-The scanner uses ZXing core 3.5.4 and the camera preview from
+The scanner uses ZXing core 3.6.0 and the camera preview from
 [ZXing Android Embedded 4.3.0](https://github.com/journeyapps/zxing-android-embedded/tree/v4.3.0).
 
 The closed invitation-openapi.json contract is byte-identical to control plane.

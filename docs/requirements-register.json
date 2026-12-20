@@ -875,16 +875,16 @@
     {
       "id": "OVL-03",
       "text": "Типы overlay.tailscale, overlay.zerotier и дальнейшие провайдеры предусмотрены как точки расширения. Их backend-коннекторы, auth flow, локальные движки/SDK, экраны специфичных настроек, телеметрия протокола, работающие профили и end-to-end испытания не реализуются в 1.0. Нет требования включить их бинарники в первоначальный APK.",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/managed-overlay.md#provider-binding-in-version-1",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt",
+        "docs/implementation-status.md#probe-budget-and-reserved-providers"
       ],
-      "implementationScope": "Tailscale and ZeroTier are planned identifiers with no v1 engine binding. Their existing status queries return not_implemented without sampling NetBird.",
-      "remainingScope": "Pending exact Android and paired server acceptance. Neither provider requires a runtime integration in v1."
+      "implementationScope": "Tailscale and ZeroTier are planned identifiers with no v1 engine binding. Their existing status queries return not_implemented without sampling NetBird."
     },
     {
       "id": "OVL-04",
@@ -3805,7 +3805,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#otherPhysicalTransportStartsIndependentAdaptiveSearchAndRetiresWifiProof",
         "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#downgradeScopeModeAndBootCannotBorrowStableExecutionOrReviveOwner"
       ],
-      "implementationScope": "Route memory tests exercise timed quarantine, one controlled retry, fresh proof and reset of a configuration failure after a revision change. Transport and owner changes invalidate old measurements. A failed cellular profile succeeding on Wi-Fi and a real credential rotation on the same device remain open."
+      "implementationScope": "Tests cover contextual quarantine, controlled retry, stale completions and invalidation on a changed network, credential or endpoint. Same-device rotations under live traffic remain separate."
     },
     {
       "id": "AC46",
@@ -3855,7 +3855,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#healthyMeteredModesConfirmCurrentWithoutExploration"
       ],
-      "implementationScope": "For otherwise equal candidates, the decision tests prefer lower handshake and backup costs over lower latency. Android rejects a faster extra hop for a healthy shared exit and limits exploration on metered cellular modes. Idle, low battery and physical energy consumption across these choices remain unverified."
+      "implementationScope": "The controller limits optional exploration under power and network constraints. Tests include budget changes after two faster reserve samples and while waiting for a result. Physical energy measurements remain open."
     },
     {
       "id": "AC50",
@@ -3924,13 +3924,16 @@
     {
       "id": "AC55",
       "specRow": " Routine probe budget исчерпан во время потери основного пути | Recovery reserve ограниченно используется, расход учтён; затем search incomplete, нет скрытых безлимитных повторов |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesFairnessTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveSearchStatusTest.kt",
-        "core/decision/src/test/kotlin/io/syn443/decision/AdaptiveProbeBudgetTest.kt"
+        "core/decision/src/test/kotlin/io/syn443/decision/AdaptiveProbeBudgetTest.kt",
+        "docs/implementation-status.md#probe-budget-and-reserved-providers",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveRecoveryAdmissionTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/HandoverContentionTest.kt"
       ],
-      "remainingScope": "Tested routine and recovery admission across a minute boundary, rolling-hour debt, coordinator replacement and a waiting search with no current evidence. Combined recovery contention with overlay checks and device power measurements remains open."
+      "implementationScope": "After routine exhaustion, the shared budget accounts for bounded recovery, retained debt across owner changes, contention with peer checks and continuation after expiry. Device battery life is evaluated separately under AC13."
     },
     {
       "id": "AC56",
@@ -3949,8 +3952,13 @@
     {
       "id": "AC57",
       "specRow": " Разные проверки домашнего/RU/NON_RU и произвольных иных маршрутов | Targets/методы задаются данными, нет жёсткой привязки к 2ip/gstatic; интерфейсы server/client/ADB согласованы |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/policy/src/test/resources/portable-probe-targets.json",
+        "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt",
+        "native/bridge/route_check_wire_test.go"
+      ],
+      "implementationScope": "Shared target fixtures for named hosts, TCP, SSH, TLS and HTTPS in the managed policy decoder and the native bridge. End-to-end editing, ADB and device execution remain open."
     },
     {
       "id": "AC58",
