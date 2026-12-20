@@ -14,6 +14,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/option"
 )
 
 type reportTestPeer struct {
@@ -440,7 +441,7 @@ func TestReportViewRequiresConfirmedVLESSSelection(t *testing.T) {
 	snapshot := reportRoster(17)
 	snapshot.RelayServers, snapshot.RelayConnected = 2, 1
 	snapshot.Peers[16].BytesRx = 42
-	owner := &Outbound{options: OutboundOptions{ConnectionMode: "vless", Detour: "pool"}}
+	owner := &Outbound{options: OutboundOptions{ConnectionMode: "vless", DialerOptions: option.DialerOptions{Detour: "pool"}}}
 	check := func(want string) {
 		t.Helper()
 		r := projectConnection(owner, snapshot, reportSelection{Page: 1, Request: "page-two"})
@@ -510,7 +511,7 @@ func TestReportViewBoundsVLESSSelectionDepth(t *testing.T) {
 			}
 			next = tag
 		}
-		o := &Outbound{manager: graphManager{nodes: nodes}, options: OutboundOptions{ConnectionMode: "vless", Detour: next}}
+		o := &Outbound{manager: graphManager{nodes: nodes}, options: OutboundOptions{ConnectionMode: "vless", DialerOptions: option.DialerOptions{Detour: next}}}
 		r := projectConnection(o, reportRoster(1), reportSelection{})
 		want := "leaf"
 		if depth > 16 {
