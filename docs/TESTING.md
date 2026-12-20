@@ -949,3 +949,21 @@ hop, but a datagram-only exit cannot serve that probe. The native ordinary
 and race reports must contain the three TCP and two address-family tests.
 These checks cover configuration errors only. They do not measure live DNS
 or establish any transport's availability during a mobile handover.
+
+### Returning to a primary after TLS failures
+
+After a verified TCP reserve has taken over, expiry of the initial 30 seconds
+used to put the previous primary's old latency back into contention. The
+selector now prefers a fresh reserve for at most one further scan interval.
+During that interval a new scheduled scan can reinstate the primary by
+observing HTTP 204 on the original target. It uses the ordinary request.
+A scan queued before the cooldown ended, a different target, a cancelled
+request and HTTP 200 cannot supply that confirmation. The last usable path
+remains eligible. Network changes discard the confirmation state.
+
+The race report must include both the success and network-reset cases in
+TestURLTestReserveTCPStatus. These exercise selection and state lifetime.
+AC12 still requires independent physical measurements. The build 202
+single-device rapid sequence recovered after 20 switches, but the longer
+campaign stopped during its first return to Wi-Fi after repeated TLS EOF.
+That failed series supplies no p95 and does not establish the cause of the EOF.

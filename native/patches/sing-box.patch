@@ -609,7 +609,7 @@ index 0000000..cadc436
 diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
 --- a/common/urltest/urltest.go
 +++ b/common/urltest/urltest.go
-@@ -80,4 +80,16 @@
+@@ -76,4 +76,23 @@
  func URLTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err error) {
 +	return urlTestWithStatus(ctx, link, detour, nil)
 +}
@@ -617,16 +617,23 @@ diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
 +// URLTest204 reuses the normal one-connection probe, including its TLS
 +// settings and redirect policy, but requires a fresh, exact 204 response.
 +func URLTest204(ctx context.Context, link string, detour N.Dialer) bool {
++	_, confirmed, _ := URLTestWith204(ctx, link, detour)
++	return confirmed
++}
++
++// URLTestWith204 reports the exact status predicate alongside the usual
++// latency and error, without a second request or a change to shared history.
++func URLTestWith204(ctx context.Context, link string, detour N.Dialer) (uint16, bool, error) {
 +	var status int
-+	_, err := urlTestWithStatus(ctx, link, detour, &status)
-+	return err == nil && ctx.Err() == nil && status == http.StatusNoContent
++	t, err := urlTestWithStatus(ctx, link, detour, &status)
++	return t, err == nil && ctx.Err() == nil && status == http.StatusNoContent, err
 +}
 +
 +func urlTestWithStatus(ctx context.Context, link string, detour N.Dialer, status *int) (t uint16, err error) {
  	if link == "" {
  		link = "https://www.gstatic.com/generate_204"
  	}
-@@ -126,8 +138,11 @@
+@@ -124,8 +143,11 @@
  	resp, err := client.Do(req.WithContext(ctx))
  	if err != nil {
  		return
@@ -1231,7 +1238,7 @@ index 0000000..8f2d0e6
 +	}
 +}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..b76ee3d 100644
+index 730040f..ecc27ec 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
 @@ -39,6 +39,8 @@ type URLTest struct {
@@ -1498,7 +1505,7 @@ index 730040f..b76ee3d 100644
 +func (g *URLTestGroup) selectLocked(network string) (adapter.Outbound, bool) {
 +	if network == N.NetworkTCP && g.tcpRecheck.skip != nil {
 +		now := time.Now()
-+		if now.Before(g.tcpRecheck.until) {
++		if g.keepTCPExclusionLocked(now) {
 +			if reserve := g.tcpReserveLocked(g.tcpRecheck.skip, now); reserve != nil {
 +				return reserve, true
 +			}
@@ -1575,7 +1582,7 @@ index 730040f..b76ee3d 100644
  	checked := make(map[string]bool)
  	var resultAccess sync.Mutex
  	for _, detour := range g.outbounds {
-@@ -377,55 +493,95 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -377,55 +493,102 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  		if checked[realTag] {
  			continue
  		}
@@ -1626,10 +1633,14 @@ index 730040f..b76ee3d 100644
 +				defer cancel()
 +				var t uint16
 +				var err error
++				var recovered bool
++				link := g.link
 +				if network == N.NetworkUDP {
 +					t, err = urltest.UDPTest(testCtx, g.udpLink, p)
++				} else if scan.recoveryTag != "" && realTag == scan.recoveryTag {
++					t, recovered, err = urltest.URLTestWith204(testCtx, link, p)
 +				} else {
-+					t, err = urltest.URLTest(testCtx, g.link, p)
++					t, err = urltest.URLTest(testCtx, link, p)
 +				}
 +				g.selectionAccess.Lock()
 +				defer g.selectionAccess.Unlock()
@@ -1647,6 +1658,9 @@ index 730040f..b76ee3d 100644
 +					})
 +					resultAccess.Lock()
 +					if network == N.NetworkTCP {
++						if recovered && testCtx.Err() == nil {
++							g.confirmPrimaryLocked(scan, realTag, link)
++						}
 +						g.offerTCPReserveLocked(scan)
 +						result[tag] = t
 +					}
@@ -1702,10 +1716,10 @@ index 730040f..b76ee3d 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..a959ceb
+index 0000000..a9b474c
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,479 @@
 +package group
 +
 +import (
@@ -1743,6 +1757,8 @@ index 0000000..a959ceb
 +	ctx        context.Context
 +	cancel     context.CancelFunc
 +	stopClose  func() bool
++	// Captured at admission, never attached to an already running scan.
++	recoveryTag string
 +	// Only a signed hint admitted while the scan has no spare can subscribe.
 +	// Both fields are protected by selectionAccess.
 +	waiting   *pendingTCPReserve
@@ -1760,6 +1776,9 @@ index 0000000..a959ceb
 +	}
 +	checkCtx, cancel := context.WithCancel(ctx)
 +	scan := &urlTestScan{generation: g.generation.Load(), ctx: checkCtx, cancel: cancel}
++	if r := &g.tcpRecheck; r.skip != nil && r.proof != "" && !time.Now().Before(r.until) {
++		scan.recoveryTag = r.skip.Tag()
++	}
 +	scan.stopClose = context.AfterFunc(g.probeCtx, cancel)
 +	g.activeProbe = scan
 +	g.checking.Store(true)
@@ -1785,8 +1804,8 @@ index 0000000..a959ceb
 +				g.retireEarlyLocked()
 +			}
 +			g.selectedOutboundTCP = outbound
-+			if !time.Now().Before(g.tcpRecheck.until) {
-+				g.tcpRecheck.skip = nil
++			if !g.keepTCPExclusionLocked(time.Now()) {
++				g.tcpRecheck.skip, g.tcpRecheck.proof = nil, ""
 +			}
 +		} else if network == N.NetworkUDP && g.selectedOutboundUDP == nil {
 +			g.selectedOutboundUDP = outbound
@@ -1865,7 +1884,7 @@ index 0000000..a959ceb
 +	g.retireEarlyLocked()
 +	g.tcpRecheck.early = nil
 +	g.tcpRecheck.issued = false
-+	g.tcpRecheck.skip = nil
++	g.tcpRecheck.skip, g.tcpRecheck.proof = nil, ""
 +	if g.activeProbe != nil {
 +		g.activeProbe.cancel()
 +		g.activeProbe = nil
@@ -1903,6 +1922,30 @@ index 0000000..a959ceb
 +	cancel  context.CancelFunc
 +	skip    adapter.Outbound
 +	until   time.Time
++	proof   string
++}
++
++// After a verified switch the old primary's latency alone cannot reinstate
++// it. Keep preferring a fresh reserve for at most one ordinary scan interval
++// after cooldown. selectLocked still permits a last usable primary.
++func (g *URLTestGroup) keepTCPExclusionLocked(now time.Time) bool {
++	r := &g.tcpRecheck
++	return r.skip != nil && (now.Before(r.until) || r.proof != "" && now.Sub(r.until) < g.interval)
++}
++
++// Only a new post-cooldown scan can supply a 204 on the original target.
++// Releasing the preference does not refund a hint or disturb open streams.
++func (g *URLTestGroup) confirmPrimaryLocked(scan *urlTestScan, tag, link string) {
++	r := &g.tcpRecheck
++	if scan == nil || scan != g.activeProbe || scan.ctx.Err() != nil || g.probeCtx.Err() != nil ||
++		scan.generation != g.generation.Load() || scan.recoveryTag != tag || link != g.link ||
++		r.skip == nil || r.skip.Tag() != tag || r.proof == "" {
++		return
++	}
++	digest := sha256.Sum256([]byte(link))
++	if hex.EncodeToString(digest[:]) == r.proof {
++		r.skip, r.proof = nil, ""
++	}
 +}
 +
 +func (g *URLTestGroup) freshTCPLocked(member adapter.Outbound, now time.Time) *adapter.URLTestHistory {
@@ -2150,7 +2193,7 @@ index 0000000..a959ceb
 +			return
 +		}
 +		g.retireEarlyLocked()
-+		r.skip, r.until = member, now.Add(30*time.Second)
++		r.skip, r.until, r.proof = member, now.Add(30*time.Second), expectedLinkSHA256
 +		// Keep shared history, existing connections and UDP untouched.
 +		g.selectedOutboundTCP = next
 +	}()
@@ -2812,10 +2855,10 @@ index 0000000..085834a
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..27659a9
+index 0000000..82531c5
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1219 @@
+@@ -0,0 +1,1333 @@
 +package group
 +
 +import (
@@ -3853,15 +3896,129 @@ index 0000000..27659a9
 +				}
 +			}
 +			if scenario == "success" {
-+				g.selectionAccess.Lock()
-+				g.tcpRecheck.until = time.Now()
-+				g.selectionAccess.Unlock()
-+				winner, _, ok := g.selectVerified(N.NetworkTCP)
-+				if !ok || winner.Tag() != "a" {
-+					t.Fatal("temporary exclusion persisted")
-+				}
++				checkVerifiedTCPReturn(t, s, digest)
 +			}
 +		})
++	}
++	t.Run("network-reset", checkVerifiedTCPReset)
++}
++
++func checkVerifiedTCPReturn(t *testing.T, s *URLTest, digest string) {
++	t.Helper()
++	g := s.group
++	want := func(tag string) {
++		t.Helper()
++		for i := 0; i < 2; i++ {
++			winner, _, ok := g.selectVerified(N.NetworkTCP)
++			if !ok || winner.Tag() != tag || s.Now() != tag {
++				t.Fatalf("expected %s on dial %d", tag, i)
++			}
++		}
++	}
++	// This scan is already queued during cooldown. Completing it later
++	// cannot authorize the primary, even when its response is a 204.
++	old := g.reserveScan(context.Background())
++	if old == nil || old.recoveryTag != "" {
++		t.Fatal("scan admitted during cooldown can restore the primary")
++	}
++	g.selectionAccess.Lock()
++	g.tcpRecheck.until = time.Now().Add(-time.Second)
++	expires := g.tcpRecheck.until.Add(g.interval)
++	bounded := g.keepTCPExclusionLocked(expires.Add(-time.Nanosecond)) && !g.keepTCPExclusionLocked(expires)
++	g.selectionAccess.Unlock()
++	if !bounded {
++		t.Fatal("exclusion must have a finite deadline")
++	}
++	want("b") // the old fast latency must not win after 30 seconds
++	reserve := g.history.LoadURLTestHistory("b")
++	g.history.DeleteURLTestHistory("b")
++	want("a") // never strand the last usable route
++	g.history.StoreURLTestHistory("b", reserve)
++	want("b")
++	var calls atomic.Int32
++	var reply string
++	g.outbounds[0].(*healthOutbound).dial = func(context.Context) (net.Conn, error) {
++		calls.Add(1)
++		client, server := net.Pipe()
++		status := reply
++		go func() {
++			defer server.Close()
++			if _, err := http.ReadRequest(bufio.NewReader(server)); err == nil {
++				_, _ = io.WriteString(server, "HTTP/1.1 "+status+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
++			}
++		}()
++		return client, nil
++	}
++	g.outbounds[1].(*healthOutbound).dial = healthyPipe
++	link := g.link
++	for index, event := range []string{"old", "wrong-status", "other-link", "recovered"} {
++		reply = "204 No Content"
++		g.link = link
++		if event == "wrong-status" {
++			reply = "200 OK"
++		}
++		if event == "other-link" {
++			g.link = "http://other.invalid/"
++		}
++		scan := old
++		if event != "old" {
++			scan = g.reserveScan(context.Background())
++			if scan == nil || scan.recoveryTag != "a" {
++				t.Fatal("missed post-cooldown scan")
++			}
++		}
++		result, err := g.runURLTest(scan, true)
++		if err != nil || len(result) != 2 || calls.Load() != int32(index+1) {
++			t.Fatal("normal scan lost a result or duplicated a probe")
++		}
++		// Make latency ordering deterministic without changing either receipt time.
++		for name, delay := range map[string]uint16{"a": 1, "b": 101} {
++			history := *g.history.LoadURLTestHistory(name)
++			history.Delay = delay
++			g.history.StoreURLTestHistory(name, &history)
++		}
++		g.performUpdateCheck()
++		if event != "recovered" {
++			want("b")
++			continue
++		}
++		want("a")
++		if s.RecheckReserveTCP(digest) || s.NowUDP() != "a" {
++			t.Fatal("restoration refunded a hint or changed UDP")
++		}
++	}
++}
++
++func checkVerifiedTCPReset(t *testing.T) {
++	s, digest := newReserveTest(t, healthyPipe)
++	g := s.group
++	if !s.RecheckReserveTCP(digest) {
++		t.Fatal("expected a reserve check")
++	}
++	finishTCPRecheck(t, g)
++	g.outbounds[0].(*healthOutbound).dial = healthyPipe
++	g.selectionAccess.Lock()
++	g.tcpRecheck.until = time.Now().Add(-time.Second)
++	g.selectionAccess.Unlock()
++	scan := g.reserveScan(context.Background())
++	if scan == nil || scan.recoveryTag != "a" {
++		t.Fatal("expected a confirmation candidate")
++	}
++	defer scan.stopClose()
++	scan.cancel()
++	g.selectionAccess.Lock()
++	g.confirmPrimaryLocked(scan, "a", g.link)
++	kept := g.tcpRecheck.skip != nil && g.tcpRecheck.proof == digest
++	g.selectionAccess.Unlock()
++	if !kept {
++		t.Fatal("canceled scan confirmed recovery")
++	}
++	g.invalidateNetwork()
++	finishCheck(t, g)
++	g.selectionAccess.RLock()
++	defer g.selectionAccess.RUnlock()
++	if g.tcpRecheck.skip != nil || g.tcpRecheck.proof != "" || g.tcpRecheck.next.IsZero() {
++		t.Fatal("network reset retained old evidence or cleared the global rate limit")
 +	}
 +}
 +
