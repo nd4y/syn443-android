@@ -300,6 +300,8 @@ if mode=="emulator":
     assert {("io.syn443.android.NetBirdWifiRoutesTest", name) for name in (
         "renderedOverlayFollowsSelectorsAndKeepsHostAndSubnetBoundaries",
         "earlierUnconditionalRoutesShieldOnlyTheCoveredDestinations",
+        "logicalDestinationsCombineByChildAndPreservePriority",
+        "incompleteLogicalRulesCannotHideOverlapOrExceedTheSharedBudget",
         "boundedProjectionOmitsInvalidAndUnobservedDestinations",
         "epochAndTransportFenceTheRedactedWarning",
     )} <= set(identities), "Missing NetBird Wi-Fi route overlap outcomes"
@@ -1014,6 +1016,7 @@ if mode in ADAPTIVE_REQUIRED:
         ])
     if mode == 'jvm':
         ADAPTIVE_REQUIRED[mode].append(('io.syn443.decision.AdaptiveRuntimeTest', 'xmuxPresenceScanCoversEveryProfileWithinCommonBounds'))
+        ADAPTIVE_REQUIRED[mode].append(('io.syn443.decision.AdaptiveRuntimeTest', 'sshPinsMustFitOneAuthorizedKeyPerEntry'))
     if mode == 'emulator':
         ADAPTIVE_REQUIRED[mode].extend([
             ('io.syn443.android.AdaptiveEngineConfigTest', 'adaptiveXhttpXmuxPreservesCanonicalNativeOptions'),

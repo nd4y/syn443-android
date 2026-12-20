@@ -853,8 +853,8 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdWifiRoutes.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdWifiRoutesTest.kt"
       ],
-      "implementationScope": "Direct-first SDK/strict VLESS detour, local identity and bounded roster/probes. Android compares explicit NetBird IPv4 destinations with the selected Wi-Fi subnets before dispatch and on link changes.",
-      "remainingScope": "Managed credentials and retirement, live assignments, logical and dynamic rules, split DNS failures, real Wi-Fi overlap and the cellular matrix remain open."
+      "implementationScope": "Direct-first SDK/strict VLESS detour, local identity and bounded roster/probes. Android checks explicit IPv4 destinations including single-level AND and OR groups of IPv4 prefixes against Wi-Fi before dispatch and on link changes.",
+      "remainingScope": "Managed credentials and retirement, live assignments, mixed or nested logical rules, dynamic routes, split DNS failures, real Wi-Fi overlap and the cellular matrix remain open."
     },
     {
       "id": "OVL-01",

@@ -2855,10 +2855,10 @@ index 0000000..085834a
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..82531c5
+index 0000000..2e3256f
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1333 @@
+@@ -0,0 +1,1388 @@
 +package group
 +
 +import (
@@ -3901,6 +3901,61 @@ index 0000000..82531c5
 +		})
 +	}
 +	t.Run("network-reset", checkVerifiedTCPReset)
++}
++
++func TestURLTestReserveTCPScheduled(t *testing.T) {
++	var primary, reserve atomic.Int32
++	s, digest := newReserveTest(t, func(ctx context.Context) (net.Conn, error) {
++		reserve.Add(1)
++		return healthyPipe(ctx)
++	})
++	g := s.group
++	if !s.RecheckReserveTCP(digest) {
++		t.Fatal("expected a reserve check")
++	}
++	finishTCPRecheck(t, g)
++	g.outbounds[0].(*healthOutbound).dial = func(ctx context.Context) (net.Conn, error) {
++		primary.Add(1)
++		return healthyPipe(ctx)
++	}
++	g.selectionAccess.Lock()
++	g.tcpRecheck.until = time.Now().Add(-time.Second)
++	g.selectionAccess.Unlock()
++
++	// The first ordinary scan after cooldown must respect both fresh entries.
++	// Cached latency alone cannot confirm a return to the faster primary.
++	before := *g.history.LoadURLTestHistory("a")
++	result, err := g.urlTest(context.Background(), false)
++	if err != nil || len(result) != 0 || primary.Load() != 0 || reserve.Load() != 1 || s.Now() != "b" {
++		t.Fatal("ordinary scan probed fresh history or restored an unconfirmed primary")
++	}
++	if h := g.history.LoadURLTestHistory("a"); h == nil || !h.Time.Equal(before.Time) || h.Delay != before.Delay {
++		t.Fatal("skipped primary acquired new evidence")
++	}
++
++	// Expire only A. Its single scheduled 204 must release the preference
++	// without another B dial, even with the budget for hints already spent.
++	before.Time = time.Now().Add(-g.interval)
++	g.history.StoreURLTestHistory("a", &before)
++	result, err = g.urlTest(context.Background(), false)
++	if _, ok := result["a"]; err != nil || !ok || len(result) != 1 || primary.Load() != 1 || reserve.Load() != 1 {
++		t.Fatal("ordinary scan did not recheck just the expired primary")
++	}
++	g.selectionAccess.RLock()
++	released := g.tcpRecheck.skip == nil && g.tcpRecheck.proof == "" && g.tcpRecheck.issued
++	g.selectionAccess.RUnlock()
++	h := g.history.LoadURLTestHistory("a")
++	if !released || h == nil || !h.Time.After(before.Time) {
++		t.Fatal("fresh 204 failed to release the preference or refunded the hint")
++	}
++	// Remove scheduler jitter from latency ranking, keeping the measured time.
++	measured := *h
++	measured.Delay = 1
++	g.history.StoreURLTestHistory("a", &measured)
++	g.performUpdateCheck()
++	if s.Now() != "a" || s.NowUDP() != "a" {
++		t.Fatal("recovered primary not eligible or UDP selection changed")
++	}
 +}
 +
 +func checkVerifiedTCPReturn(t *testing.T, s *URLTest, digest string) {
