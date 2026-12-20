@@ -595,6 +595,102 @@ class VpnLifecycleTest {
         assertEquals(1, ipv6ApplicationRequests.get())
         assertEquals(2, ipv4ApplicationRequests.get())
     }
+    @Test fun unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid() {
+        // Three independent zones. Only the unavailable one uses the NetBird SDK.
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        val loopback = InetAddresses.parseNumericAddress("127.0.0.1")
+        val publicDns = DatagramSocket(0, loopback)
+        val insideDns = DatagramSocket(0, loopback)
+        val assigned = ServerSocket(0, 1, loopback)
+        val receipts = ConcurrentHashMap.newKeySet<String>()
+        val fixtures = Executors.newFixedThreadPool(3)
+        fun listen(socket: DatagramSocket, zone: String) = fixtures.submit {
+            try {
+                while (!socket.isClosed) {
+                    val packet = DatagramPacket(ByteArray(1500), 1500)
+                    socket.receive(packet)
+                    val type = TunnelTrafficProvider.prepareReply(packet, "$token.$zone")
+                    if (type != 0) {
+                        receipts.add("$zone-$type")
+                        socket.send(packet)
+                    } else if (String(packet.data, 0, packet.length, Charsets.ISO_8859_1).contains(token, ignoreCase = true)) {
+                        // Count a leak even if the unexpected packet is malformed or has another QTYPE.
+                        receipts.add("misrouted-$zone")
+                        // A leaked overlay question would also receive a usable answer.
+                        if (TunnelTrafficProvider.prepareReply(packet, "$token.overlay") != 0) socket.send(packet)
+                    }
+                }
+            } catch (failure: SocketException) {
+                if (!socket.isClosed) throw failure
+            }
+        }
+        val publicWorker = listen(publicDns, "outside")
+        val insideWorker = listen(insideDns, "inside")
+        val httpWorker = fixtures.submit {
+            assigned.accept().use { socket ->
+                socket.soTimeout = 3_000
+                val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                assertTrue(reader.readLine()?.startsWith("CONNECT 192.0.2.19:80 HTTP/1.") == true)
+                while (!reader.readLine().isNullOrEmpty()) { }
+                val output = socket.getOutputStream()
+                output.write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray())
+                output.flush()
+                assertEquals("GET /ac15/$token HTTP/1.1", reader.readLine())
+                assertEquals("Host: $token.inside.example.invalid", reader.readLine())
+                assertEquals("Connection: close", reader.readLine())
+                assertEquals("", reader.readLine())
+                receipts.add("assigned-http")
+                output.write("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n$token".toByteArray())
+                output.flush()
+            }
+        }
+        try {
+            val config = """{"outbounds":[
+                {"type":"http","tag":"test-proxy","server":"127.0.0.1","server_port":${server.localPort}},
+                {"type":"http","tag":"assigned-proxy","server":"127.0.0.1","server_port":${assigned.localPort}},
+                {"type":"netbird","tag":"overlay","management_url":"https://127.0.0.1","setup_key":"","state_directory":"/rejected-import-path"}],
+                "dns":{"servers":[
+                    {"type":"udp","tag":"public","server":"127.0.0.1","server_port":${publicDns.localPort}},
+                    {"type":"udp","tag":"private","server":"127.0.0.1","server_port":${insideDns.localPort}},
+                    {"type":"netbird","tag":"overlay-dns","outbound":"overlay"}],
+                    "rules":[{"domain_suffix":["overlay.example.invalid"],"action":"route","server":"overlay-dns"},
+                             {"domain_suffix":["inside.example.invalid"],"action":"route","server":"private"}],
+                    "final":"public"},
+                "route":{"rules":[{"ip_cidr":["192.0.2.19/32"],"outbound":"assigned-proxy"}],"final":"test-proxy"}}"""
+            call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
+            connect()
+            await { status().optJSONObject("netbird")?.optString("reason") == "enrollment_required" }
+            awaitOwnedDefaultRoutes()
+            val native = checkNotNull(pid())
+            val generation = status().getLong("generation")
+            awaitHandoverBaseline(native, generation, token)
+            val epoch = status().getLong("networkEpoch")
+            val command = "content call --uri content://io.syn443.android.test.traffic --method"
+            val result = shell("$command splitDns --arg $token").toString(Charsets.UTF_8)
+            val failureStage = Regex("result=invalid_([a-z_]{1,20})").find(result)?.groupValues?.get(1) ?: "unknown"
+            assertTrue("Split DNS or assigned payload failed at $failureStage", "result=${token}_split_ok" in result)
+            httpWorker.get(2, TimeUnit.SECONDS)
+            val after = status()
+            assertEquals(generation, after.getLong("generation"))
+            assertEquals(epoch, after.getLong("networkEpoch"))
+            assertEquals("Online", after.getString("phase"))
+            assertEquals("enrollment_required", after.getJSONObject("netbird").getString("reason"))
+            assertEquals(native, pid())
+            // Keep both resolvers listening until this owner can send no more packets.
+            call("disconnect")
+            await { stoppedForFixture() }
+        } finally {
+            assigned.close()
+            publicDns.close()
+            insideDns.close()
+            fixtures.shutdownNow()
+            assertTrue("Split fixture workers did not retire", fixtures.awaitTermination(4, TimeUnit.SECONDS))
+        }
+        publicWorker.get(1, TimeUnit.SECONDS)
+        insideWorker.get(1, TimeUnit.SECONDS)
+        assertEquals(setOf("outside-1", "outside-28", "inside-1", "assigned-http"), receipts)
+    }
+
     @Test fun unavailableOptionalOverlayDoesNotBlockVpnOrLeakPrivateRoute() {
         // Prove the default proxy would serve both exact destinations if a rule fell through.
         connect()
@@ -1020,28 +1116,41 @@ class VpnLifecycleTest {
             val started = android.os.SystemClock.elapsedRealtime()
             val baselineEpoch = status().getLong("networkEpoch")
             val baselineAnswer = handoverTraffic("handoverInitialPair", token)
-            assertFalse(worker.isDone)
-            // CI exposes only source lines. Keep these checks separate.
-            assertNotEquals("invalid_uid", baselineAnswer)
-            assertNotEquals("invalid_before", baselineAnswer)
-            assertNotEquals("invalid_dns_a", baselineAnswer)
-            assertNotEquals("invalid_between", baselineAnswer)
-            assertNotEquals("invalid_repeat", baselineAnswer)
-            assertNotEquals("invalid_after", baselineAnswer)
-            assertNotEquals("invalid", baselineAnswer)
-            assertTrue("No datagram received", received.get() > 0)
-            assertTrue("No matching A question", receipts.get() > 0)
-            assertNotEquals("timeout", baselineAnswer)
-            assertNotEquals("repeat_timeout", baselineAnswer)
-            assertEquals("ok", baselineAnswer)
-            await(2_000) { sent.get() > 0 }
-            assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())
-            assertEquals(1, sent.get())
-            assertEquals(tunnel, connectivity.activeNetwork)
-            assertEquals(owner, pid())
-            val afterPair = status()
-            assertEquals(generation, afterPair.getLong("generation"))
-            assertEquals(baselineEpoch, afterPair.getLong("networkEpoch"))
+            try {
+                assertFalse(worker.isDone)
+                assertNotEquals("invalid_uid", baselineAnswer)
+                assertNotEquals("invalid_before", baselineAnswer)
+                assertNotEquals("invalid_dns_a", baselineAnswer)
+                assertNotEquals("invalid_between", baselineAnswer)
+                assertNotEquals("invalid_repeat", baselineAnswer)
+                assertNotEquals("invalid_after", baselineAnswer)
+                assertNotEquals("invalid", baselineAnswer)
+                assertTrue("No datagram received", received.get() > 0)
+                assertTrue("No matching A question", receipts.get() > 0)
+                assertNotEquals("timeout", baselineAnswer)
+                assertNotEquals("repeat_timeout", baselineAnswer)
+                assertEquals("ok", baselineAnswer)
+                await(2_000) { sent.get() > 0 }
+                assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())
+                assertEquals(1, sent.get())
+                assertEquals(tunnel, connectivity.activeNetwork)
+                assertEquals(owner, pid())
+                val afterPair = status()
+                assertEquals(generation, afterPair.getLong("generation"))
+                assertEquals(baselineEpoch, afterPair.getLong("networkEpoch"))
+            } catch (failure: AssertionError) {
+                // Observe only after failure. Each digit is 0, 1 or at least 2.
+                val udp = listOf(received.get(), receipts.get(), sent.get()).joinToString("") { it.coerceAtMost(2).toString() }
+                val same = runCatching {
+                    val current = status()
+                    listOf(owner == pid(), generation == current.getLong("generation"),
+                        baselineEpoch == current.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
+                        current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
+                }.getOrDefault("unknown")
+                // Keep the original assertion line for the CI parser. No DNS data or identifiers.
+                throw AssertionError("SYN443_HANDOVER_V1 phase=baseline result=$baselineAnswer udp=$udp same=$same", failure)
+                    .apply { stackTrace = failure.stackTrace }
+            }
             call("test-native-start", "ready-missing")
             val waiting = reconnectWithReadyNetworkLookupFault()
             changed.set(true)

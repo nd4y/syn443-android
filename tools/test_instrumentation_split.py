@@ -14,7 +14,7 @@ from run_packaged_instrumentation import (
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
-LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(24)}
+LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(25)}
 EXPECTED = frozenset({OTHER} | LIFECYCLE)
 
 
@@ -47,9 +47,10 @@ def source(root, name, methods):
 class InstrumentationSplitTest(unittest.TestCase):
     def test_current_source_inventory_covers_every_identity_and_exact_lifecycle_class(self):
         observed = source_inventory(Path(__file__).resolve().parents[1])
-        self.assertEqual(24, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertEqual(25, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
         self.assertIn((LIFECYCLE_CLASS, "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"), observed)
         self.assertIn((LIFECYCLE_CLASS, "retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
+        self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
 
     def test_simple_source_inventory_matches_all_methods_without_discovery_or_dummy_passes(self):

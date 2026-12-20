@@ -3476,9 +3476,11 @@
         "native/engine-netbird/dns_test.go",
         "native/patches/netbird.patch",
         "native/engine-netbird/options.go",
-        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java"
       ],
-      "implementationScope": "The embedded DNS router sends internal requests only to the assigned test resolver. Loopback witnesses check application delivery through an HTTP proxy, A/AAAA, NXDOMAIN, SERVFAIL, silence, unrelated public names and recovery.",
+      "implementationScope": "The embedded DNS router sends internal requests only to the assigned test resolver. Loopback witnesses check application delivery through an HTTP proxy, A/AAAA, NXDOMAIN, SERVFAIL, silence, unrelated public names and recovery. A separate UID checks public DNS controls around unavailable NetBird A/AAAA lookups and retrieves an HTTP marker at an address from an isolated assigned resolver. Successful managed overlay delivery remains open.",
       "remainingScope": "Physical managed-overlay DNS and application acceptance; bootstrap, FakeIP exclusions and device fail policy coverage remain separate."
     },
     {
@@ -3537,9 +3539,10 @@
         "native/bridge/route_selection_wire_test.go",
         "native/bridge/socks_udp_wire_test.go",
         "native/build_engine.sh",
-        "docs/implementation-status.md#bidirectional-tcp-and-udp-switches"
+        "docs/implementation-status.md#bidirectional-tcp-and-udp-switches",
+        "native/bridge/switch_recovery_wire_test.go"
       ],
-      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit.",
+      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit. Concurrent streams and datagrams use sequence IDs, independent target counters, explicit refusal of a closed exit and recovery via a selected reserve. Real handover under sustained load remains open.",
       "remainingScope": "Run the same accounting under sustained concurrent TUN load on actual networks. Include interruptions during physical handover and failed recovery."
     },
     {

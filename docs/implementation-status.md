@@ -807,6 +807,24 @@ the selected listener closed. Unexpected delivery or use of another exit
 fails the test. These bounded loopback cases run in normal and race builds.
 Physical TUN handover and sustained load remain separate AC20 checks.
 
+A concurrent native case holds numbered echoes across two selector changes.
+Two TCP and two UDP flows start on each visit to a path. The fixture then
+closes the listeners and active connections of the selected path with frames
+outstanding. It accounts for received, disrupted and refused requests and
+requires recovery only after explicit selection of the reserve. Independent
+target and proxy observations detect unexpected deliveries. Normal and race
+runs must each execute the case once.
+
+## Split DNS over the Android tunnel
+
+The AC15 instrumentation case sends requests from a separate app UID.
+It verifies working public A and AAAA lookups around two private lookups
+while the NetBird service lacks registration. A public resolver trap must
+observe neither private request. A separate assigned test resolver returns
+the address used for a challenge-bound HTTP exchange. This positive path
+checks DNS-to-HTTP delivery through the tunnel. A provisioned overlay must
+still demonstrate the same delivery on a real network.
+
 ## Probe budget and reserved providers
 
 [AC55 checks](https://github.com/nd4y/syn443-android/actions/runs/50508301497)

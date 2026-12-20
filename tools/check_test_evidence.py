@@ -874,6 +874,15 @@ SLOW_ENGINE_STOP_REQUIRED = {
 if mode in SLOW_ENGINE_STOP_REQUIRED:
     assert set(SLOW_ENGINE_STOP_REQUIRED[mode]) <= set(identities), "Missing slow engine stop outcomes"
 
+SPLIT_DNS_TUN_REQUIRED = {
+    'emulator': [('io.syn443.android.VpnLifecycleTest',
+                  'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')],
+}
+if mode in SPLIT_DNS_TUN_REQUIRED:
+    assert set(SPLIT_DNS_TUN_REQUIRED[mode]) <= set(identities), "Missing split DNS and assigned HTTP device evidence"
+    minimum += 1
+    assert len(identities) >= minimum, "Missing additive split DNS device outcome"
+
 RETAINED_TUN_REQUIRED = {
     'emulator': [
         ('io.syn443.android.VpnLifecycleTest', 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid'),

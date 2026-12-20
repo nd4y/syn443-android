@@ -14,6 +14,7 @@ from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
     AC21_IDENTITY, ac21_checkpoint,
+    HANDOVER_IDENTITY, handover_checkpoint,
     deadline_failure, parse_run, verify_apks,
     main,
 )
@@ -43,6 +44,45 @@ class PackagedInstrumentationTest(unittest.TestCase):
         if code:
             self.assertEqual(f'AndroidJUnitRunner status {code}', suite[1][0].get('message'))
         return log.getvalue().splitlines()
+
+    def test_handover_baseline_reports_only_bounded_outcomes_and_original_line(self):
+        owner, method = HANDOVER_IDENTITY
+        self.assertEqual(('io.syn443.android.VpnLifecycleTest',
+                          'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent'), HANDOVER_IDENTITY)
+        for result in ('ready', 'ok', 'timeout', 'repeat_timeout', 'stale', 'invalid', 'invalid_uid',
+                       'invalid_before', 'invalid_dns_a', 'invalid_between', 'invalid_repeat', 'invalid_after'):
+            head = f'java.lang.AssertionError: SYN443_HANDOVER_V1 phase=baseline result={result} udp=210 same=10111'
+            self.assertEqual((result, '210', '10111'), handover_checkpoint(head))
+            self.assertEqual((result, '000', 'unknown'), handover_checkpoint(
+                head.replace('210', '000').replace('10111', 'unknown')))
+        head = 'java.lang.AssertionError: SYN443_HANDOVER_V1 phase=baseline result=timeout udp=000 same=11111'
+        stack = f'{head}\n    at {owner}.{method}(VpnLifecycleTest.kt:1032)\nCaused by: private-token'
+        for code, category in ((-2, 'failure'), (-1, 'error')):
+            self.assertEqual(self._ac21_report(stack, HANDOVER_IDENTITY, code), [
+                f'{category}: {owner}.{method}', 'Test failure category: assertion', 'Test source line: 1032',
+                'Handover baseline: result=timeout, received/matched/sent=000, same-owner/generation/epoch/tunnel/online=11111',
+            ])
+
+    def test_handover_baseline_rejects_injected_duplicate_foreign_and_nonfailure_evidence(self):
+        owner, method = HANDOVER_IDENTITY
+        head = 'java.lang.AssertionError: SYN443_HANDOVER_V1 phase=baseline result=timeout udp=000 same=11111'
+        for invalid in (head + ' private-token', 'private-token ' + head, head + '\n', head + ' ',
+                        head.replace('baseline', 'changed'), head.replace('timeout', 'invalid_private-token'),
+                        head.replace('000', '003'), head.replace('000', '0000'), head.replace('11111', '1012'),
+                        head.replace('11111', 'private-token')):
+            self.assertIsNone(handover_checkpoint(invalid))
+        for stack, identity, code in (
+            (head + ' private-token', HANDOVER_IDENTITY, -2),
+            ('private-token\n    Suppressed: ' + head, HANDOVER_IDENTITY, -2),
+            (head + '\nINSTRUMENTATION_STATUS: stack=' + head, HANDOVER_IDENTITY, -2),
+            ('private-token\nINSTRUMENTATION_STATUS: stack=' + head, HANDOVER_IDENTITY, -2),
+            (head + '\nINSTRUMENTATION_STATUS: stack=private-token', HANDOVER_IDENTITY, -2),
+            (head, (owner, 'secondCase'), -2), (head, ('io.syn443.android.ExampleTest', method), -2),
+            (head, AC21_IDENTITY, -2), (head, HANDOVER_IDENTITY, 0),
+            (head, HANDOVER_IDENTITY, -3), (head, HANDOVER_IDENTITY, -4),
+        ):
+            lines = self._ac21_report(stack, identity, code)
+            self.assertFalse(any('Handover baseline:' in line or 'private-token' in line for line in lines))
 
     def test_ac21_exact_outcomes_and_local_frames(self):
         owner, method = AC21_IDENTITY

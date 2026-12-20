@@ -9,7 +9,7 @@ import zipfile
 from unittest.mock import patch
 
 from run_route_lifecycle import exchange_through_proxy
-from protected_upgrade_inputs import PRE_XMUX_COMMIT, REPOSITORY, read_members, select_rollback_runs, select_runs
+from protected_upgrade_inputs import PRE_XMUX_COMMIT, REPOSITORY, artifact_transport_failure, read_members, select_rollback_runs, select_runs
 
 
 class ProtectedUpgradeTest(unittest.TestCase):
@@ -85,6 +85,26 @@ class ProtectedUpgradeTest(unittest.TestCase):
             read_members(work, receipt, members, 4096)
             self.assertEqual(dest.read_bytes(), b"synthetic fixture")
 
+    def test_artifact_diagnostics_never_include_the_signed_address_and_refuse_permanent_errors(self):
+        for raw, retry in [
+            (b"gh: Bad Gateway (HTTP 502)", True),
+            (b"gh: HTTP 504", True),
+            (b"gh: unexpected EOF", True),
+            (b"read tcp: connection reset by peer", True),
+            (b"net/http: TLS handshake timeout", True),
+            (b"gh: HTTP 401", False),
+            (b"gh: Forbidden (HTTP 403)", False),
+            (b"gh: HTTP 404", False),
+            (b"gh: HTTP 429", False),
+            (b"gh: HTTP 503\ngh: HTTP 403", False),
+            (b"gh: HTTP 403: unexpected EOF", False),
+            (b"gh: certificate signed by unknown authority", False),
+            (b"unclassified", False),
+        ]:
+            message, actual = artifact_transport_failure(b"fixture-location: " + raw + b"\n")
+            self.assertNotIn("fixture-location", message)
+            self.assertEqual(retry, actual, raw)
+
     def test_transient_actions_failure_retries_only_the_same_artifact_and_preserves_its_digest(self):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
@@ -92,14 +112,16 @@ class ProtectedUpgradeTest(unittest.TestCase):
         raw = data.getvalue()
         receipt = {"id": 17, "expired": False, "size_in_bytes": len(raw),
                    "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
-        for statuses, succeed in (((503, 502, 200), True), ((403,), False), ((503, 503, 503), False)):
+        for statuses, succeed in (((503, 502, 200), True), ((403,), False), ((503, 503, 503), False),
+                                  (("unexpected EOF", "connection reset by peer", 200), True)):
             responses = iter(statuses)
             def download(command, *, stdout, **kwargs):
                 self.assertEqual(command, ["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/17/zip"])
                 status = next(responses)
                 if status != 200:
                     stdout.write(b"partial previous download")
-                    raise subprocess.CalledProcessError(1, command, stderr=f"gh: HTTP {status}\n".encode())
+                    detail = "HTTP " + str(status) if isinstance(status, int) else status
+                    raise subprocess.CalledProcessError(1, command, stderr=f"gh: {detail}\n".encode())
                 stdout.write(raw)
 
             with self.subTest(statuses=statuses), tempfile.TemporaryDirectory() as tmp, \
