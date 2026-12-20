@@ -705,8 +705,9 @@ generation, and counts acknowledgement attempts before rejecting an
 incorrect revision or envelope hash. The final valid revision must
 activate a changed configuration and acknowledge it.
 
-For AC57 the route lifecycle fixture terminates three synthetic targets
-on two local proxies. Two SSH banner checks use different addresses and
+For AC57 the route lifecycle driver loads the [delivery fixture](../tools/testdata/route-check-delivery.json)
+and terminates three synthetic targets on two local proxies. The proxy
+allowlist is independent of the input. Two SSH banner checks use different addresses and
 ports. A TCP check traverses a selector. A targeted ADB check must
 recover the failed optional route with one additional connection to its
 own target and none to the other two. This checks the Android payload

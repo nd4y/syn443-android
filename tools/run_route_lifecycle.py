@@ -305,10 +305,8 @@ def main():
     config={'outbounds':[{'type':'http','tag':'working','server':'127.0.0.1','server_port':int(ports[0])},
                          {'type':'http','tag':'optional','server':'127.0.0.1','server_port':int(ports[1])},
                          {'type':'selector','tag':'balanced','outbounds':['working','optional'],'default':'working'}],
-            'route':{'final':'working'},'route_checks':[
-                {'outbound':'working','required':True,'checks':[{'method':'ssh_banner','target':'192.0.2.9:22'}]},
-                {'outbound':'optional','checks':[{'method':'ssh_banner','target':'198.51.100.7:2222'}]},
-                {'outbound':'balanced','checks':[{'method':'tcp','target':'192.0.2.11:8443'}]}]}
+            'route':{'final':'working'},
+            'route_checks':json.loads((ROOT/'tools/testdata/route-check-delivery.json').read_bytes())}
     raw=json.dumps(config);case=None;pin_set=False;policy_set=False
     def forward():
         for port in ports:adb('reverse','tcp:'+port,'tcp:'+port)
