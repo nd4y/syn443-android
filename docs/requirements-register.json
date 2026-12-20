@@ -3347,7 +3347,7 @@
         "tools/run_enrolled_vpn.py",
         "tools/check_test_evidence.py"
       ],
-      "remainingScope": "The enrolled emulator scenario serves four invalid or stale policy responses to an active session, checks subsequent proxy traffic and then issues a valid revision. Protected three-API evidence and the physical acceptance boundary are recorded separately."
+      "remainingScope": "The enrolled emulator scenario serves five invalid or stale policy responses, requires an independent payload after each and a new acknowledgement only for an authorized change. Verify all three APIs and keep physical handover acceptance separate."
     },
     {
       "id": "AC07",
@@ -3810,16 +3810,18 @@
     {
       "id": "AC45",
       "specRow": " Профиль отказал на LTE, затем работает на Wi-Fi; credentials/spec changed | Негативный cache контекстен, корректно инвалидируется/перепроверяется; постоянного глобального исключения нет |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/decision/src/main/kotlin/io/syn443/decision/RouteHealthMemory.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#pathFailuresQuarantineThenDemandFreshEvidence",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#authorizationFailureWaitsForContextAndRejectsLateCompletion",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptivePathContinuityTest.kt#changedTokenOwnerModeAndPolicyRejectNegativeCarry",
+        "docs/TESTING.md#contextual-negative-history",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#otherPhysicalTransportStartsIndependentAdaptiveSearchAndRetiresWifiProof",
         "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#downgradeScopeModeAndBootCannotBorrowStableExecutionOrReviveOwner"
       ],
-      "implementationScope": "Tests cover contextual quarantine, controlled retry, stale completions and invalidation on a changed network, credential or endpoint. Same-device rotations under live traffic remain separate."
+      "implementationScope": "AC45 verified on the JVM and API 29, 35 and 37 in Actions 50640177433. A synthetic restricted-cellular failure does not block the same path on Wi-Fi. A changed password or endpoint port requires fresh evidence and rejects late results. Physical handover timing remains separate under AC12."
     },
     {
       "id": "AC46",

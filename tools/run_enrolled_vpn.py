@@ -90,14 +90,15 @@ def stopped_rollback_recovered(controller,generation):
         state['policy']['phase']=='rolled_back' and state['policy'].get('activeRevision')==1 and
         not call('auth-status')['busy'])
 
-def known_start_response(proxy):
-    """Read the app UID's reply with stdin open. Timestamp bytes before process cleanup."""
+def known_start_response(proxy, *, package=PACKAGE):
+    """Read a fresh proxy challenge from a test UID. Timestamp before cleanup."""
+    assert package in (PACKAGE, PACKAGE + '.test')
     challenge = secrets.token_hex(16).encode("ascii")
     request = b"GET /syn443-start/" + challenge + b" HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n"
     expected = b"HTTP/1.1 204 No Content\r\nX-Syn443-Start: " + challenge + b"\r\nConnection: close\r\n\r\n"
     proxy.start_challenge = challenge
     try:
-        args = ["adb", "-e", "shell", "-T", "run-as", PACKAGE, "toybox", "nc", "-w", "5", "203.0.113.10", "80"]
+        args = ["adb", "-e", "shell", "-T", "run-as", package, "toybox", "nc", "-w", "5", "203.0.113.10", "80"]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as client:
             try:
                 client.stdin.write(request)
@@ -602,6 +603,14 @@ def check_rejected_policies(fixture, proxy, generation):
     """Deliver each negative AC06 example over the normal, authenticated policy endpoint."""
     from policy_fixture import b64
 
+    # The separate test APK has INTERNET and shares neither the VPN owner's
+    # UID nor its sockets. A periodic proxy health request cannot answer the
+    # fresh challenge read by that client.
+    peer = PACKAGE + '.test'
+    owner_uid, peer_uid = (int(adb('shell', 'run-as', package, 'id', '-u').strip())
+                           for package in (PACKAGE, peer))
+    assert owner_uid >= 10000 and peer_uid >= 10000 and peer_uid != owner_uid
+
     def committed(revision):
         return committed_online(call('status'), revision)
 
@@ -622,13 +631,19 @@ def check_rejected_policies(fixture, proxy, generation):
     thumb, = fixture.sessions
     device = fixture.sessions[thumb]['deviceId']
     first = fixture.envelopes[(thumb, 1)]
+    await_condition(lambda: (thumb, 1) in fixture.activation_reports, 45)
+    first_attempts = fixture.activation_attempts[(thumb, 1)]
     fixture.revision = 2
     refresh_until(lambda: committed(2))
     engine = pid(':engine')
     activation = call('status')['policy']['activationGeneration']
     assert engine
 
-    next_policy = fixture.publisher.sign(fixture.config, revision=3, key_thumbprint=thumb)
+    # Unlike revision 2's lease-only renewal, revision 3 must actually apply
+    # and acknowledge a changed configuration. Keep the same proxy endpoint.
+    changed = copy.deepcopy(fixture.config)
+    changed['outbounds'][0]['tag'] = changed['route']['final'] = 'next-proxy'
+    next_policy = fixture.publisher.sign(changed, revision=3, key_thumbprint=thumb)
     header_text, payload_text, signature = next_policy.split('.')
     header = json.loads(decode(header_text))
     payload = json.loads(decode(payload_text))
@@ -641,7 +656,7 @@ def check_rejected_policies(fixture, proxy, generation):
                 first, fixture.publisher.signed_document(header, unsupported)]
 
     # A valid outer signature cannot retarget the separately signed decision program.
-    comparison = dict(fixture.config, route_failover={})
+    comparison = dict(changed, route_failover={})
     with_program = fixture.publisher.sign(comparison, revision=3, key_thumbprint=thumb,
         extra_capabilities=('route.health.v1', 'route.failover.v1'),
         decision_program={'revision': 7, 'confirmations': 4, 'minSwitchIntervalMs': 120000})
@@ -654,6 +669,7 @@ def check_rejected_policies(fixture, proxy, generation):
     # The current policy remains valid for the whole exercise. Each example is
     # served to this session, and a new successful proxy exchange must follow it.
     fixture.policy_example = examples[0]
+    fixture.config = changed
     fixture.revision = 3
     for example in examples:
         deliveries = fixture.example_deliveries.get(example, 0)
@@ -662,14 +678,24 @@ def check_rejected_policies(fixture, proxy, generation):
         assert committed(2)
         received_before = proxy.progress
         await_condition(lambda: proxy.progress > received_before, 100)
+        known_start_response(proxy, package=peer)
         assert committed(2) and pid(':engine') == engine
         assert call('status')['policy']['activationGeneration'] == activation
         assert fixture.registrations == 1 and set(fixture.sessions) == {thumb}
         assert fixture.sessions[thumb]['deviceId'] == device and call('auth-status')['generation'] == generation
         assert (thumb, 3) not in fixture.activation_reports
+        assert (thumb, 3) not in fixture.activation_attempts
+        assert fixture.activation_attempts[(thumb, 1)] == first_attempts
 
     fixture.policy_example = None
     refresh_until(lambda: committed(3))
+    await_condition(lambda: (thumb, 3) in fixture.activation_reports, 45)
+    report = fixture.activation_reports[(thumb, 3)]
+    assert report['outcome'] == 'committed' and report['activePolicyRevision'] == 3
+    assert report['activationGeneration'] == call('status')['policy']['activationGeneration'] > activation
+    assert fixture.activation_attempts[(thumb, 3)] > 0
+    known_start_response(proxy, package=peer)
+    assert committed(3)
     assert fixture.registrations == 1 and fixture.sessions[thumb]['deviceId'] == device
     assert call('auth-status')['generation'] == generation
 

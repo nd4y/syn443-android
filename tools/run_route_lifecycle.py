@@ -43,10 +43,36 @@ class RouteProxy(socketserver.BaseRequestHandler):
                 Proxy.headers(stream)
                 self.request.sendall(b'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n' if self.server.health_ok else b'HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n')
                 self.server.progress+=1
-        elif line.startswith(b'CONNECT 192.0.2.9:22 '):
-            self.server.route_probes+=1;self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
-            time.sleep(self.server.delay)
-            self.request.sendall(b'SSH-2.0-synthetic\r\n' if self.server.ssh_ok else b'wrong-protocol\r\n')
+        else:
+            self.route_probe(line)
+
+    def route_probe(self, line):
+        if line.startswith(b'CONNECT 192.0.2.9:22 '):
+            self.ssh_banner()
+
+    def ssh_banner(self):
+        self.server.route_probes += 1
+        self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+        time.sleep(self.server.delay)
+        self.request.sendall(b'SSH-2.0-synthetic\r\n' if self.server.ssh_ok else b'wrong-protocol\r\n')
+
+
+class LifecycleRouteProxy(RouteProxy):
+    # Keep the enrolled VPN fixtures on their original single SSH destination.
+    # These CONNECTs terminate here. No destination is resolved or forwarded.
+    targets = (b'CONNECT 192.0.2.9:22 ', b'CONNECT 198.51.100.7:2222 ', b'CONNECT 192.0.2.11:8443 ')
+
+    def route_probe(self, line):
+        for index, prefix in enumerate(self.targets):
+            if line.startswith(prefix):
+                with self.server.progress_lock:
+                    self.server.target_counts[index] += 1
+                if index == 2:
+                    # TCP success without a banner. Treating all three probes as SSH would fail.
+                    self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                else:
+                    self.ssh_banner()
+                return
 
 
 
@@ -90,6 +116,49 @@ def completed_route_batch():
     assert report.get('running') is False and report.get('requiredReady') is True, 'Route batch has no completion proof'
     assert rows[2].get('measuredPath')==['route-3','route-1'], 'Selector probe did not traverse its actual selected outbound'
     return True
+
+
+def check_selected_route(device, servers):
+    def counts():
+        with servers[0].progress_lock, servers[1].progress_lock:
+            return tuple(tuple(server.target_counts) for server in servers)
+
+    # Run immediately after a complete batch. Its terminal observations can
+    # survive a manual request, so neither a command ACK nor an idle read is proof.
+    baseline = device.call('routes-status')
+    stamp = baseline.get('checkContext')
+    assert isinstance(stamp, str) and stamp and baseline['running'] is False
+    selected = baseline['routes'][1]
+    assert selected['id'] == 'route-2' and selected['individualCheck'] is True
+    assert selected['state'] == 'failed' and selected['reason'] == 'ssh_banner_mismatch'
+    first, second = counts()
+    assert first[0] > 0 and first[1] == 0 and first[2] > 0, 'Primary proxy received the wrong targets'
+    assert second[0] == second[2] == 0 and second[1] > 0, 'Optional proxy received the wrong targets'
+
+    def recovered():
+        report = device.call('routes-status')
+        assert report.get('checkContext') == stamp, 'Route ownership changed during the check'
+        rows = report['routes']
+        assert [r['id'] for r in rows] == ['route-1', 'route-2', 'route-3']
+        assert rows[0]['checkPending'] is False and rows[2]['checkPending'] is False
+        if report['running'] is True or rows[1]['state'] != 'working':
+            return False
+        assert report['running'] is False and report['requiredReady'] is True and rows[1]['checkPending'] is False
+        assert rows[0]['state'] == rows[2]['state'] == 'working'
+        assert rows[1]['reason'] == 'ok' and rows[1]['measuredPath'] == ['route-2']
+        age = rows[1]['ageMs']
+        assert type(age) is int and 0 <= age <= 35_000
+        assert counts() == (first, (0, second[1] + 1, 0)), 'Expected a single probe to the selected target'
+        return True
+
+    # A manual start resets the ordinary 60 s interval. Observe through the
+    # existing 35 s deadline, without sleeping into the next periodic batch.
+    try:
+        servers[1].ssh_ok = True
+        device.call('routes-check', 'route-2')
+        await_condition(recovered, 35)
+    finally:
+        servers[1].ssh_ok = False
 
 
 def wifi_loss_recovery(proxy):
@@ -227,9 +296,10 @@ def main():
     assert adb('shell','getprop','ro.hardware').decode().strip() in ('ranchu','goldfish')
     suite=ET.Element('testsuite',name='SYN443 route and Android lifecycle')
     out=ROOT/'app/build/outputs/androidTest-results/external/TEST-route-lifecycle.xml'
-    servers=[Server(('127.0.0.1',0),RouteProxy) for _ in range(2)]
+    servers=[Server(('127.0.0.1',0),LifecycleRouteProxy) for _ in range(2)]
     for index,server in enumerate(servers):
         server.ssh_ok=index==0;server.route_probes=0;server.delay=0;server.health_ok=True
+        server.target_counts = [0, 0, 0]
         threading.Thread(target=server.serve_forever,daemon=True).start()
     ports=[str(s.server_address[1]) for s in servers]
     config={'outbounds':[{'type':'http','tag':'working','server':'127.0.0.1','server_port':int(ports[0])},
@@ -237,8 +307,8 @@ def main():
                          {'type':'selector','tag':'balanced','outbounds':['working','optional'],'default':'working'}],
             'route':{'final':'working'},'route_checks':[
                 {'outbound':'working','required':True,'checks':[{'method':'ssh_banner','target':'192.0.2.9:22'}]},
-                {'outbound':'optional','checks':[{'method':'ssh_banner','target':'192.0.2.9:22'}]},
-                {'outbound':'balanced','checks':[{'method':'ssh_banner','target':'192.0.2.9:22'}]}]}
+                {'outbound':'optional','checks':[{'method':'ssh_banner','target':'198.51.100.7:2222'}]},
+                {'outbound':'balanced','checks':[{'method':'tcp','target':'192.0.2.11:8443'}]}]}
     raw=json.dumps(config);case=None;pin_set=False;policy_set=False
     def forward():
         for port in ports:adb('reverse','tcp:'+port,'tcp:'+port)
@@ -285,6 +355,10 @@ def main():
         except AssertionError:pass
         else:raise AssertionError('Unknown route command was accepted')
         assert pid(':controller')==controller and call('status')['phase']=='Online'
+        print(case.get('name')+': passed',flush=True)
+
+        case=new_case('adbRouteCheckTargetsOnlyTheSelectedOutbound')
+        check_selected_route(device, servers)
         print(case.get('name')+': passed',flush=True)
 
         case=new_case('requiredRouteFailureDegradesWithoutRestartAndRecovers')
