@@ -1716,10 +1716,10 @@ index 730040f..ecc27ec 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..a9b474c
+index 0000000..00ca735
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,490 @@
 +package group
 +
 +import (
@@ -1735,6 +1735,17 @@ index 0000000..a9b474c
 +	E "github.com/sagernet/sing/common/exceptions"
 +	N "github.com/sagernet/sing/common/network"
 +)
++
++// NowTCP reports only a selected stream path. Now can fall back to a
++// packet-only selection while the network is changing.
++func (s *URLTest) NowTCP() string {
++	if s.group != nil {
++		if selected := s.group.selected(N.NetworkTCP); selected != nil {
++			return selected.Tag()
++		}
++	}
++	return ""
++}
 +
 +func (g *URLTestGroup) selected(network string) adapter.Outbound {
 +	g.selectionAccess.RLock()
@@ -2855,10 +2866,10 @@ index 0000000..085834a
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..82531c5
+index 0000000..0e4ab26
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1333 @@
+@@ -0,0 +1,1354 @@
 +package group
 +
 +import (
@@ -3531,6 +3542,27 @@ index 0000000..82531c5
 +		case <-time.After(2 * time.Second):
 +			t.Fatal("TCP recheck did not finish")
 +		}
++	}
++}
++
++func TestURLTestReportsOnlySelectedTCP(t *testing.T) {
++	if new(URLTest).NowTCP() != "" {
++		t.Fatal("unbound group reported a stream path")
++	}
++	s := newTCPRecheckGroup(t, unavailable)
++	g := s.group
++	g.selectionAccess.Lock()
++	g.selectedOutboundTCP = nil
++	g.selectedOutboundUDP = g.outbounds[0]
++	g.selectionAccess.Unlock()
++	if s.Now() != "a" || s.NowUDP() != "a" || s.NowTCP() != "" {
++		t.Fatal("packet selection leaked into stream report")
++	}
++	g.selectionAccess.Lock()
++	g.selectedOutboundTCP = g.outbounds[1]
++	g.selectionAccess.Unlock()
++	if s.NowTCP() != "b" || s.NowUDP() != "a" {
++		t.Fatal("stream and packet reports did not stay independent")
 +	}
 +}
 +

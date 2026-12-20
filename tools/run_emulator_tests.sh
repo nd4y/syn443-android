@@ -53,7 +53,7 @@ publish_support_bundle_report() {
 print_netbird_test_progress() {
   # Only fixed synthetic source identities/phases may reach the public log.
   # These lifecycle markers cannot replace the actual JUnit outcome evidence.
-  local report='io\.syn443\.android\.NetBirdReportTest#(unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless|knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels|pagedPeerCountsDistinguishDisplayedRetainedAndOmittedRows|completedPartialCancelledAndUnknownCoverageNeverClaimAllChecked|malformedPagesFieldsUtf8AndOverLimitPayloadsFailBounded)'
+  local report='io\.syn443\.android\.NetBirdReportTest#(selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence|unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless|knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels|pagedPeerCountsDistinguishDisplayedRetainedAndOmittedRows|completedPartialCancelledAndUnknownCoverageNeverClaimAllChecked|malformedPagesFieldsUtf8AndOverLimitPayloadsFailBounded)'
   local paging='io\.syn443\.android\.NetBirdPagingUiTest#(onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands|peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests)'
   local bridge='io\.syn443\.android\.NetBirdViewBridgeTest#nativeViewBridgeExistsAndInactiveQueryStartsNoEngineOrProbe'
   printf '\n=== Synthetic NetBird test progress (diagnostics only) ===\n'

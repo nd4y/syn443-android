@@ -1802,6 +1802,7 @@ OVERLAY_REPORT_REQUIRED = {
         'screenSeparatesHistoricalResultsFromCurrentPageWithoutRequests',
     },
     'io.syn443.android.NetBirdReportTest': {
+        'selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence',
         'unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless',
         'knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels',
         'pagedPeerCountsDistinguishDisplayedRetainedAndOmittedRows',
@@ -1830,7 +1831,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 23 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 24 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)

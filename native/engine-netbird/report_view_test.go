@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/netbirdio/netbird/client/embed"
+	"github.com/sagernet/sing-box/adapter"
 )
 
 type reportTestPeer struct {
@@ -418,6 +419,106 @@ func TestReportViewUTF8IdentifiersAndNumericBoundsAreOwned(t *testing.T) {
 	bounded := projectConnection(o, p.snapshot, reportSelection{})
 	if !bounded.MetadataUnknown || bounded.ProxyGroup != "" || bounded.SelectedProxy != "" || len(marshal(bounded)) > reportSectionBytes {
 		t.Fatal("oversized display tag escaped its owned bound")
+	}
+}
+
+type reportTestSelector struct {
+	graphGroup
+	current string
+}
+
+func (g reportTestSelector) Now() string { return g.current }
+
+type reportTestURLGroup struct {
+	reportTestSelector
+	tcp string
+}
+
+func (g reportTestURLGroup) NowTCP() string { return g.tcp }
+
+func TestReportViewRequiresConfirmedVLESSSelection(t *testing.T) {
+	snapshot := reportRoster(17)
+	snapshot.RelayServers, snapshot.RelayConnected = 2, 1
+	snapshot.Peers[16].BytesRx = 42
+	owner := &Outbound{options: OutboundOptions{ConnectionMode: "vless", Detour: "pool"}}
+	check := func(want string) {
+		t.Helper()
+		r := projectConnection(owner, snapshot, reportSelection{Page: 1, Request: "page-two"})
+		if r.SelectedProxy != want || r.ProxyGroup != owner.options.Detour || r.Mode != reportMode(owner.options.ConnectionMode) {
+			t.Fatalf("inaccurate upstream selection, got %q, want %q", r.SelectedProxy, want)
+		}
+		if !validConnectionReport(r) || r.MetadataUnknown || r.ConnectionUnknown || !r.Active ||
+			!r.ManagementConnected || !r.SignalConnected || r.RelayServers != 2 || r.RelayConnected != 1 ||
+			r.View.Request != "page-two" || r.View.Page != 1 || r.View.Total != 17 || len(r.Peers) != 1 ||
+			r.Peers[0].IP != snapshot.Peers[16].IP || r.Peers[0].BytesRx != 42 {
+			t.Fatal("missing proxy evidence erased the peer page or independent status")
+		}
+	}
+	check("") // No manager.
+	nodes := map[string]adapter.Outbound{}
+	owner.manager = graphManager{nodes: nodes}
+	check("") // No detour.
+	leaf := graphOutbound{kind: "vless", networks: []string{"tcp"}}
+	nodes["pool"] = leaf
+	check("pool")
+	nodes["pool"] = reportTestSelector{
+		graphGroup: graphGroup{graphOutbound: graphOutbound{kind: "selector"}, members: []string{"timed", "other"}},
+		current:    "timed",
+	}
+	nodes["other"] = leaf
+	check("") // Selected branch removed.
+	timed := &reportTestURLGroup{
+		reportTestSelector: reportTestSelector{
+			graphGroup: graphGroup{graphOutbound: graphOutbound{kind: "urltest"}, members: []string{"tcp-exit", "udp-choice"}},
+			current:    "udp-choice",
+		},
+		tcp: "tcp-exit",
+	}
+	nodes["timed"], nodes["tcp-exit"], nodes["udp-choice"] = timed, leaf, leaf
+	check("tcp-exit") // Now() and NowTCP() disagree.
+	timed.tcp = ""
+	check("") // Now() alone cannot establish a TCP selection.
+	nodes["timed"] = timed.reportTestSelector
+	check("") // No NowTCP method.
+	nodes["timed"] = timed
+	timed.tcp = "other"
+	check("") // Valid sibling, not a member of this group.
+	timed.tcp = "tcp-exit"
+	nodes["other"] = graphOutbound{kind: "vless", networks: []string{"udp"}}
+	check("") // The dialer would reject this unselected branch.
+	nodes["other"] = leaf
+	for _, invalid := range []adapter.Outbound{nil, graphOutbound{kind: "direct"}, graphOutbound{kind: "http"},
+		graphOutbound{kind: "vless", networks: []string{"udp"}}, nodes["pool"]} {
+		nodes["tcp-exit"] = invalid
+		check("") // Missing, non-VLESS, datagram-only, or cyclic member.
+	}
+	nodes["tcp-exit"] = leaf
+	check("tcp-exit")
+	owner.options.ConnectionMode = "direct"
+	check("")
+}
+
+func TestReportViewBoundsVLESSSelectionDepth(t *testing.T) {
+	for _, depth := range []int{16, 17} {
+		nodes := map[string]adapter.Outbound{"leaf": graphOutbound{kind: "vless", networks: []string{"tcp"}}}
+		next := "leaf"
+		for i := 0; i < depth; i++ {
+			tag := fmt.Sprintf("group-%d", i)
+			nodes[tag] = reportTestSelector{
+				graphGroup: graphGroup{graphOutbound: graphOutbound{kind: "selector"}, members: []string{next}},
+				current:    next,
+			}
+			next = tag
+		}
+		o := &Outbound{manager: graphManager{nodes: nodes}, options: OutboundOptions{ConnectionMode: "vless", Detour: next}}
+		r := projectConnection(o, reportRoster(1), reportSelection{})
+		want := "leaf"
+		if depth > 16 {
+			want = ""
+		}
+		if r.SelectedProxy != want || r.ProxyGroup != next || len(r.Peers) != 1 || r.MetadataUnknown {
+			t.Fatalf("unexpected selection at depth %d", depth)
+		}
 	}
 }
 

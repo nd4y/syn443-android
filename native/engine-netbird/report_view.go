@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/netbirdio/netbird/client/embed"
+	"github.com/sagernet/sing-box/adapter"
 )
 
 const (
@@ -329,6 +331,80 @@ func reportLabel(raw string) (string, bool) {
 	return v, true
 }
 
+// Capture the same outbound objects that pass the dialer's VLESS/TCP
+// validation. A report must not follow a later lookup to a different leaf.
+type reportProxyGraph struct {
+	adapter.OutboundManager
+	nodes   map[string]adapter.Outbound
+	lookups int
+}
+
+func (g *reportProxyGraph) Outbound(tag string) (adapter.Outbound, bool) {
+	// EngineConfig accepts at most 64 outbounds with distinct group members.
+	// Bound both the retained nodes and the work for repeated references.
+	g.lookups++
+	if g.lookups > 1+64*64 || tag == "" || len(tag) > 256 {
+		return nil, false
+	}
+	if node := g.nodes[tag]; node != nil {
+		return node, true
+	}
+	if len(g.nodes) >= 64 {
+		return nil, false
+	}
+	node, ok := g.OutboundManager.Outbound(tag)
+	if !ok || node == nil {
+		return nil, false
+	}
+	g.nodes[tag] = node
+	return node, true
+}
+
+func reportSelectedProxy(manager adapter.OutboundManager, tag string) string {
+	if manager == nil || strings.TrimSpace(tag) == "" {
+		return ""
+	}
+	graph := &reportProxyGraph{OutboundManager: manager, nodes: make(map[string]adapter.Outbound)}
+	if _, err := validatedVLESSDetour(graph, tag); err != nil {
+		return ""
+	}
+	// Follow only declared selections. The configured detour and intermediate
+	// group tags are not substitutes for the currently selected proxy.
+	for depth := 0; depth <= 16; depth++ {
+		node := graph.nodes[tag]
+		if node == nil {
+			return ""
+		}
+		var selected string
+		switch node.Type() {
+		case "vless":
+			return tag
+		case "selector":
+			group, ok := node.(interface{ Now() string })
+			if !ok {
+				return ""
+			}
+			selected = group.Now()
+		case "urltest":
+			// URLTest.Now() can fall back to UDP when TCP has no winner.
+			group, ok := node.(interface{ NowTCP() string })
+			if !ok {
+				return ""
+			}
+			selected = group.NowTCP()
+		default:
+			return ""
+		}
+		group, ok := node.(interface{ All() []string })
+		next, valid := reportLabel(selected)
+		if !ok || !valid || strings.TrimSpace(next) == "" || !slices.Contains(group.All(), next) {
+			return ""
+		}
+		tag = next
+	}
+	return ""
+}
+
 func projectConnection(o *Outbound, snapshot embed.ConnectionSnapshot, selection reportSelection) connectionReport {
 	view, ok := makeWindowView(len(snapshot.Peers), rosterStart(snapshot.Peers, selection.after), selection)
 	header := connectionHeader{Active: true, Mode: reportMode(o.options.ConnectionMode), Sampled: reportTime(time.Now()), ManagementConnected: snapshot.ManagementConnected, SignalConnected: snapshot.SignalConnected}
@@ -344,32 +420,9 @@ func projectConnection(o *Outbound, snapshot embed.ConnectionSnapshot, selection
 	unknown = unknown || !good
 	header.ProxyGroup, good = reportLabel(o.options.Detour)
 	unknown = unknown || !good
-	selected := o.options.Detour
-	selected, good = reportLabel(selected)
-	unknown = unknown || !good
-	if header.Mode == "direct" {
-		selected = ""
-	} else if o.manager != nil {
-		seen := map[string]bool{}
-		for selected != "" && !seen[selected] && len(seen) < 64 {
-			seen[selected] = true
-			out, found := o.manager.Outbound(selected)
-			if !found {
-				break
-			}
-			group, isGroup := out.(interface{ Now() string })
-			if !isGroup {
-				break
-			}
-			selected, good = reportLabel(group.Now())
-			if !good {
-				unknown = true
-				break
-			}
-		}
+	if header.Mode == "vless" && good {
+		header.SelectedProxy = reportSelectedProxy(o.manager, header.ProxyGroup)
 	}
-	header.SelectedProxy, good = reportLabel(selected)
-	unknown = unknown || !good
 	if !ok {
 		view, _ = makeReportView(0, selection)
 	}

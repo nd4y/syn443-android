@@ -244,7 +244,13 @@ internal object NetBirdPresentation {
                 (it.state == "reply" || it.state == "no_reply") && it.ip == null
             }
         }
-        return Report(bool(overlay, "active"), phase, mode, text(state?.opt("selected_proxy"), 96)?.takeIf { it.isNotEmpty() },
+        // The configured detour can outlive both the selected leaf and its network.
+        // Keep the mode visible while waiting for a current, unambiguous selection.
+        val currentProxy = if (mode == "vless" && state != null && state.opt("mode") == mode &&
+            bool(overlay, "active") == true && bool(state, "active") == true && !stale && !connectionUnknown) {
+            text(state.opt("selected_proxy"), 96)?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+        } else null
+        return Report(bool(overlay, "active"), phase, mode, currentProxy,
             if (connectionUnknown) null else bool(state, "management_connected"),
             if (connectionUnknown) null else bool(state, "signal_connected"),
             !connectionUnknown && bool(overlay, "active") == true && bool(state, "active") == true, stale, reason, failure, peers, results,

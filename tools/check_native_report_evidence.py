@@ -8,6 +8,8 @@ from check_native_protocol_evidence import _tokens, _function, _unique_object, _
 MODULE = 'io.syn443/engine-netbird'
 BRIDGE = 'io.syn443/bridge'
 MODULE_ROOTS = frozenset({
+    'TestReportViewRequiresConfirmedVLESSSelection',
+    'TestReportViewBoundsVLESSSelectionDepth',
     'TestReportViewStrictRequestsCannotMutateOwnerOrCallSDK',
     'TestReportViewPeersPageRealRosterWithoutWholeSliceRetention',
     'TestReportViewDiagnosticTargetsAndCoverageRemainBounded',
