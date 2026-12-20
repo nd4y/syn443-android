@@ -201,6 +201,15 @@ Publication requires the device capability `route.https-status.v1` together with
 
 HTTPS status, strict 204, exit IP and exit country checks evaluate the final HTTP response. Each permits up to four informational responses on its assigned connection within the existing time and byte budgets. An HTTP 101 protocol switch ends the exchange.
 
+## Confirming an empty response
+
+For `https_204` the client asks the peer to close the connection. A successful
+response needs complete headers, no transfer coding or trailers, at most one
+zero Content-Length, no encoding other than identity and an actual end of
+stream with no body. Up to four informational responses may precede it.
+The original deadline covers the final read. Unexpected bytes, cancellation
+and an endpoint keeping the connection open cannot prove success.
+
 ## Exact HTTPS content checks
 
 Use `https_body` for a fixed response that should never display a login page or
@@ -217,7 +226,8 @@ profile leaf accept this form. The selected path must pass trusted TLS, a GET
 without redirects, HTTP 200 and an exact digest match. The response needs one
 Content-Length from 1 through 4096 bytes, identity encoding and no transfer
 coding or trailers. Headers share an 8192-byte budget across interim and final
-responses. The existing deadline covers the body as well. Extra predicates,
+responses. The same deadline covers both the body and the final check
+for a clean end of stream. Extra bytes invalidate the proof. Extra predicates,
 unknown fields, missing or uppercase digests fail validation.
 
 The signed policy requires independent approval of `route.https-body.v1`.

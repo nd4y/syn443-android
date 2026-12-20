@@ -955,6 +955,9 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	if c.Method == "https_body" {
 		return probeHTTPSBodyResponse(parent, ctx, secure, req, c.ExpectedBodySHA256)
 	}
+	if c.Method == "https_204" {
+		return probeHTTPS204Response(parent, ctx, secure, req)
+	}
 	// The status-only probe keeps its existing 8 KiB header limit. The other
 	// probes share one 8193-byte allowance for all headers and the small body.
 	limit := int64(8193)
@@ -1003,9 +1006,5 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		}
 		return "ok", true
 	}
-	length := response.Header.Get("Content-Length")
-	if response.StatusCode != 204 || response.ContentLength > 0 || len(response.TransferEncoding) > 0 || (length != "" && length != "0") {
-		return "http_response_mismatch", true
-	}
-	return "ok", true
+	return "unsupported", false
 }

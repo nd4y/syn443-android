@@ -120,7 +120,7 @@ class NetworkProbe(private val synthetic: Boolean = false,
                     scope.enter(Stage.REQUEST)
                     transport.getOutputStream().write("GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
                     scope.enter(Stage.RESPONSE)
-                    status204(transport.getInputStream())
+                    status204(transport.getInputStream(), scope)
                 }
                 else -> false
             }
@@ -128,17 +128,26 @@ class NetworkProbe(private val synthetic: Boolean = false,
     }
 }
 
-internal fun status204(input: java.io.InputStream): Boolean {
+internal fun status204(input: java.io.InputStream, scope: ProbeScope? = null): Boolean {
     var remaining = 16_384
-    fun line(): String {
-        val result = StringBuilder()
-        while (remaining-- > 0) {
-            val value = input.read(); if (value < 0) throw java.io.EOFException()
-            if (value == 10) { require(result.endsWith("\r")); return result.dropLast(1).toString() }
-            require(value == 13 || value in 32..126); result.append(value.toChar())
-        }
-        throw IllegalArgumentException("header_limit")
+    fun headerByte(): Int {
+        require(remaining-- > 0) { "header_limit" }
+        return input.read().also { if (it < 0) throw java.io.EOFException() }
     }
+    fun line(): String {
+        scope?.requireActive()
+        val result = StringBuilder()
+        while (true) {
+            val value = headerByte()
+            if (value == 13) {
+                require(headerByte() == 10)
+                return result.toString()
+            }
+            require(value in 32..126)
+            result.append(value.toChar())
+        }
+    }
+    val fieldName = Regex("[!#$%&'*+.^_`|~a-zA-Z0-9-]+")
     val final204 = Regex("HTTP/1\\.[01] 204(?: .*)?")
     val informational = Regex("HTTP/1\\.1 1[0-9]{2}(?: .*)?")
     var interimResponses = 0
@@ -153,14 +162,35 @@ internal fun status204(input: java.io.InputStream): Boolean {
             }
             interimResponses++
         }
-        // RFC 9112 6.3: 1xx and 204 end at their complete header block, without
-        // content. Keep the original header rules and one shared 16 KiB budget
-        // across every block; neither interim responses nor headers reset it.
+        // One shared 16 KiB budget covers every block. Allow a single explicit
+        // zero length for compatibility with existing probe endpoints.
+        var hasLength = false
+        var hasEncoding = false
         while (true) {
             val header = line()
             if (header.isEmpty()) break
-            require(header.indexOf(':') > 0)
+            val colon = header.indexOf(':')
+            require(colon > 0 && fieldName.matches(header.substring(0, colon)))
+            val value = header.substring(colon + 1).trim(' ')
+            when (header.substring(0, colon).lowercase(java.util.Locale.ROOT)) {
+                "transfer-encoding", "trailer" -> return false
+                "content-length" -> {
+                    if (hasLength || value != "0") return false
+                    hasLength = true
+                }
+                "content-encoding" -> {
+                    if (hasEncoding || !value.equals("identity", ignoreCase = true)) return false
+                    hasEncoding = true
+                }
+            }
         }
-        if (isFinal204) return true
+        if (isFinal204) {
+            // We requested Connection: close. Require an actual EOF under the
+            // same CheckJob deadline, even when the peer claims a zero length.
+            scope?.requireActive()
+            val eof = input.read() == -1
+            scope?.requireActive()
+            return eof
+        }
     }
 }

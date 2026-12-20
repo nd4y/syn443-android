@@ -81,6 +81,11 @@ if mode == "emulator":
     assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 
 HTTPS_BODY_REQUIRED = {
+    "health": [
+        ("io.syn443.health.ChecksTest", "empty204RejectsAmbiguousFramingAndAnyTrailingByte"),
+        ("io.syn443.health.ChecksTest", "empty204NeedsObservedEofWithinTheOriginalScope"),
+        ("io.syn443.health.TlsTest", "tls204RequiresEmptyClosedResponseWithoutRetry"),
+    ],
     "policy": [
         ("io.syn443.policy.HttpsBodyCheckTest", "exactBodyProofIsStrictForLegacyAndNamedChecks"),
         ("io.syn443.policy.PolicyTest", "bodyProofNeedsAnIndependentSignedCapability"),
@@ -98,7 +103,7 @@ HTTPS_BODY_REQUIRED = {
 }
 if mode in HTTPS_BODY_REQUIRED:
     required = set(HTTPS_BODY_REQUIRED[mode])
-    assert len(required) == len(HTTPS_BODY_REQUIRED[mode]) == {"policy": 2, "identity": 3, "emulator": 2}[mode]
+    assert len(required) == len(HTTPS_BODY_REQUIRED[mode]) == {"policy": 2, "identity": 3, "emulator": 3, "health": 3}[mode]
     assert required <= set(identities), ("Missing HTTPS body verification outcomes", sorted(required - set(identities)))
     source = root / ("app/src/androidTest/kotlin" if mode == "emulator" else f"core/{mode}/src/test/kotlin")
     for owner, method in required:

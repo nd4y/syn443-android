@@ -1927,9 +1927,12 @@
       "evidence": [
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "native/bridge/route_https_body_test.go",
-        "core/policy/src/test/kotlin/io/syn443/policy/HttpsBodyCheckTest.kt"
+        "core/policy/src/test/kotlin/io/syn443/policy/HttpsBodyCheckTest.kt",
+        "native/bridge/route_https_204_test.go",
+        "core/health/src/test/kotlin/io/syn443/health/ChecksTest.kt",
+        "core/health/src/test/kotlin/io/syn443/health/TlsTest.kt"
       ],
-      "implementationScope": "Per-outbound TCP/SSH/TLS/HTTPS all-of profiles and bounded scoped status/check/cancel. The optional HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads before returning success.",
+      "implementationScope": "Per-outbound TCP/SSH/TLS/HTTPS all-of profiles and bounded scoped status/check/cancel. The optional HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads before returning success. The HTTPS 204 checks require an empty response through EOF under the original deadline.",
       "remainingScope": "Full traffic-rule plans, any/quorum/stages, exit attribution and profile editor."
     },
     {
@@ -4010,9 +4013,12 @@
         "native/bridge/route_checks_test.go",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt",
         "native/bridge/route_https_body_test.go",
-        "core/policy/src/test/kotlin/io/syn443/policy/HttpsBodyCheckTest.kt"
+        "core/policy/src/test/kotlin/io/syn443/policy/HttpsBodyCheckTest.kt",
+        "native/bridge/route_https_204_test.go",
+        "core/health/src/test/kotlin/io/syn443/health/ChecksTest.kt",
+        "core/health/src/test/kotlin/io/syn443/health/TlsTest.kt"
       ],
-      "implementationScope": "Unexpected HTTP replies fail verification. An all-path failure at the shared check target cannot move a VPN path into cooldown or permit a switch. A fresh verified alternative allows failover after the configured number of comparisons. Physical carrier/captive portal validation remains open. The optional HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads before returning success."
+      "implementationScope": "Unexpected HTTP replies fail verification. An all-path failure at the shared check target cannot move a VPN path into cooldown or permit a switch. A fresh verified alternative allows failover after the configured number of comparisons. Physical carrier/captive portal validation remains open. The optional HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads before returning success. The HTTPS 204 checks require an empty response through EOF under the original deadline."
     },
     {
       "id": "AC61",

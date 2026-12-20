@@ -20,8 +20,9 @@ func validHTTPSBodyDigest(raw string) bool {
 
 // http.ReadResponse may discard duplicate Content-Length fields with equal
 // values. Inspect the original header lines before trusting its framing.
-func validHTTPSBodyFraming(header string, response *http.Response) bool {
-	if response.ContentLength < 1 || response.ContentLength > httpsBodyLimit || len(response.TransferEncoding) != 0 {
+func validHTTPSProofFraming(header string, response *http.Response, empty bool) bool {
+	if len(response.TransferEncoding) != 0 || empty && response.ContentLength != 0 ||
+		!empty && (response.ContentLength < 1 || response.ContentLength > httpsBodyLimit) {
 		return false
 	}
 	lengths, encodings := 0, 0
@@ -37,7 +38,8 @@ func validHTTPSBodyFraming(header string, response *http.Response) bool {
 		switch {
 		case strings.EqualFold(key, "Content-Length"):
 			lengths++
-			if value == "" || strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+			if lengths != 1 || empty && value != "0" ||
+				value == "" || strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 				return false
 			}
 		case strings.EqualFold(key, "Content-Encoding"):
@@ -49,7 +51,42 @@ func validHTTPSBodyFraming(header string, response *http.Response) bool {
 			return false
 		}
 	}
-	return lengths == 1
+	return empty || lengths == 1
+}
+
+func readRawRouteHeader(reader *bufio.Reader, req *http.Request) (string, *http.Response, error) {
+	var block strings.Builder
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil || !strings.HasSuffix(line, "\r\n") {
+			return "", nil, io.ErrUnexpectedEOF
+		}
+		block.WriteString(line)
+		if line == "\r\n" {
+			break
+		}
+	}
+	header := block.String()
+	// Parse only this isolated block. The parsed body's reader has no
+	// connection to the actual body or the next response block.
+	response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(header)), req)
+	return header, response, err
+}
+
+// An EOF from an exhausted LimitedReader is not evidence. Callers reserve
+// one extra wire byte beyond the declared body, accounting for prefetch.
+func confirmHTTPSProofEOF(reader *bufio.Reader, limited *io.LimitedReader) string {
+	if reader.Buffered() == 0 && limited.N == 0 {
+		return "response_failed"
+	}
+	_, err := reader.ReadByte()
+	if err == nil {
+		return "http_response_mismatch"
+	}
+	if err != io.EOF || limited.N == 0 {
+		return "response_failed"
+	}
+	return "ok"
 }
 
 func readHTTPSBodyResponse(conn io.Reader, req *http.Request, expected string) string {
@@ -58,33 +95,22 @@ func readHTTPSBodyResponse(conn io.Reader, req *http.Request, expected string) s
 	limited := &io.LimitedReader{R: conn, N: routeStatusHeaderLimit}
 	reader := bufio.NewReaderSize(limited, 1024)
 	for n := 0; n <= maxRouteInformationalResponses; n++ {
-		var block strings.Builder
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil || !strings.HasSuffix(line, "\r\n") {
-				return "response_failed"
-			}
-			block.WriteString(line)
-			if line == "\r\n" {
-				break
-			}
-		}
-		header := block.String()
-		// Parse only this isolated block. The parsed response's body reader
-		// has no connection to the actual body or the next response block.
-		response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(header)), req)
+		header, response, err := readRawRouteHeader(reader, req)
 		if err != nil {
 			return "response_failed"
 		}
 		if interimRouteStatus(response.StatusCode) {
+			if !validHTTPSProofFraming(header, response, true) {
+				return "http_response_mismatch"
+			}
 			continue
 		}
-		if response.StatusCode != http.StatusOK || !validHTTPSBodyFraming(header, response) {
+		if response.StatusCode != http.StatusOK || !validHTTPSProofFraming(header, response, false) {
 			return "http_response_mismatch"
 		}
-		// Grant only the remaining declared bytes, excluding any prefetched
-		// body. The connection's original deadline continues to apply.
-		limited.N = max(0, response.ContentLength-int64(reader.Buffered()))
+		// Grant the remaining declared bytes plus one byte to detect any
+		// trailing content. Both reads share the original connection deadline.
+		limited.N = max(0, response.ContentLength+1-int64(reader.Buffered()))
 		body := make([]byte, int(response.ContentLength))
 		if _, err = io.ReadFull(reader, body); err != nil {
 			return "response_failed"
@@ -93,7 +119,7 @@ func readHTTPSBodyResponse(conn io.Reader, req *http.Request, expected string) s
 		if hex.EncodeToString(actual[:]) != expected {
 			return "http_response_mismatch"
 		}
-		return "ok"
+		return confirmHTTPSProofEOF(reader, limited)
 	}
 	return "response_failed"
 }

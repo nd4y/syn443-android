@@ -75,6 +75,26 @@ class TlsTest {
         }
     }
     @Test fun validTlsAndComplete204HeadersPass() { assertEquals(Outcome.PASS, request()) }
+    @Test fun tls204RequiresEmptyClosedResponseWithoutRetry() {
+        val headers = "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n"
+        val addresses = listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1"))
+        for ((suffix, expected) in listOf(
+            "Content-Encoding: identity\r\n\r\n" to Outcome.PASS,
+            "\r\nx" to Outcome.FAIL,
+            "Transfer-Encoding: chunked\r\n\r\n" to Outcome.FAIL,
+            "Trailer: X-End\r\n\r\n" to Outcome.FAIL,
+        )) {
+            val sockets = AtomicInteger()
+            val requests = AtomicInteger()
+            assertEquals(expected, request(response = headers + suffix, addresses = addresses, created = sockets,
+                requests = requests, retryClosedHandshake = true, observe = {
+                    assertEquals(Stage.RESPONSE, it.stage)
+                    assertFalse(it.handshakeRetried)
+                }))
+            assertEquals(1, sockets.get())
+            assertEquals(1, requests.get())
+        }
+    }
     @Test fun informationalTlsHeadersBeforeFinal204Pass() {
         assertEquals(Outcome.PASS, request(response = "HTTP/1.1 103 Early Hints\r\nLink: </health>; rel=preload\r\n\r\n" +
             "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))

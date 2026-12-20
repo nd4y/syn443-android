@@ -46,11 +46,20 @@ class CoverageEvidenceTest(unittest.TestCase):
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
                 self.assertEqual(1, re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8')).count(method))
-            exec(gate, {'mode': mode, 'identities': cases})
+            context = {'mode': mode, 'minimum': 0, 'root': root, 're': re}
+            exec(gate, {**context, 'identities': cases})
             for case in cases:
                 for observed in (cases - {case}, cases - {case} | {('foreign.' + case[0], case[1])}):
                     with self.assertRaisesRegex(AssertionError, message):
-                        exec(gate, {'mode': mode, 'identities': observed})
+                        exec(gate, {**context, 'identities': observed})
+
+    def test_https_proofs_require_every_named_health_policy_identity_and_device_case(self):
+        self.assert_named_outcome_gate('HTTPS_BODY_REQUIRED', [
+            ('health', 3, 'core/health/src/test/kotlin/io/syn443/health'),
+            ('policy', 2, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing HTTPS body verification outcomes')
 
     def test_local_trial_requires_real_verifier_recovery_and_journal_evidence(self):
         self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [

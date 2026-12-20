@@ -200,6 +200,8 @@ func TestHTTPSBodyRejectsInvalidFramingAndBounds(t *testing.T) {
 		{"shared header budget", strings.Repeat(largeInterim, 2) + response(length, body), body, "response_failed"},
 		{"too many interim blocks", strings.Repeat(interim, maxRouteInformationalResponses+1) + response(length, body), body, "response_failed"},
 		{"interim cannot replace final status", interim + "HTTP/1.1 302 Found\r\n" + length + "\r\n" + body, body, "http_response_mismatch"},
+		{"interim invalid length", "HTTP/1.1 103 Early Hints\r\nContent-Length: 5\r\n\r\n" + response(length, body), body, "http_response_mismatch"},
+		{"interim invalid encoding", "HTTP/1.1 103 Early Hints\r\nContent-Encoding: gzip\r\n\r\n" + response(length, body), body, "http_response_mismatch"},
 		{"missing length", response("", body), body, "http_response_mismatch"},
 		{"same duplicate length", response(length+"content-length: "+strconv.Itoa(len(body))+"\r\n", body), body, "http_response_mismatch"},
 		{"conflicting duplicate length", response(length+"Content-Length: 1\r\n", body), body, "response_failed"},
@@ -212,6 +214,9 @@ func TestHTTPSBodyRejectsInvalidFramingAndBounds(t *testing.T) {
 		{"empty encoding", response(length+"Content-Encoding:\r\n", body), body, "http_response_mismatch"},
 		{"duplicate identity", response(length+"Content-Encoding: identity\r\nContent-Encoding: identity\r\n", body), body, "http_response_mismatch"},
 		{"stacked encoding", response(length+"Content-Encoding: identity, gzip\r\n", body), body, "http_response_mismatch"},
+		{"extra byte after declared body", response(length, body+"x"), body, "http_response_mismatch"},
+		{"extra byte after maximum body", response("Content-Length: 4096\r\n", maxBody+"x"), maxBody, "http_response_mismatch"},
+		{"exact header budget with trailing byte", response("X-Pad: "+strings.Repeat("a", headerPad)+"\r\n"+length, body+"x"), body, "http_response_mismatch"},
 		{"truncated body", response(length, body[:len(body)-1]), body, "response_failed"},
 		{"truncated headers", "HTTP/1.1 200 OK\r\n" + length, body, "response_failed"},
 	} {
