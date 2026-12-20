@@ -93,7 +93,8 @@ internal object TransportPaths {
                     "syn443-adaptive" -> Path(
                         tcp = !runtime.hasNonTcpExit(node.text("group"), tag),
                         udp = false,
-                        ipv6Probe = !runtime.hasIPv4OnlyExit(node.text("group"), tag),
+                        // Routes, detours and probes must all fit every reachable exit.
+                        ipv6 = !runtime.hasIPv4OnlyExit(node.text("group"), tag),
                     )
                     "netbird" -> {
                         val direct = node.optString("connection_mode", "direct") == "direct"
@@ -193,7 +194,12 @@ internal object TransportPaths {
                 } else networks
                 if ("udp" in required) require(path.udp) { "route_udp_unavailable" }
                 if ("tcp" in required) require(path.tcp) { "route_tcp_unavailable" }
-                if (invert == true) continue
+                if (invert == true) {
+                    // !(ip_version == 4 && ...) includes IPv6. A complemented
+                    // CIDR alone does not identify a single address family.
+                    if (rule.opt("ip_version") == 4) require(path.ipv6) { "route_ipv6_unavailable" }
+                    continue
+                }
                 val prefixes = rule.list("ip_cidr")
                 // Legacy overlay guards reserve both address families together.
                 // Keep the original CIDRs routed to the same closed adapter.

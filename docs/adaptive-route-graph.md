@@ -116,3 +116,19 @@ contents. The added cases cover all four modes, RU/NON_RU sharing, INTERNAL/null
 denial, missing TCP, unknown/group/lowercase classes and closed ambiguous inputs.
 New Go/Kotlin tests and existing shared conformance suites require GitHub Actions
 acceptance; editing files and recomputing public hashes is not execution evidence.
+
+## Address families of managed exits
+
+An adaptive group can carry an explicit IPv6 destination only if every
+reachable terminal in the group supports IPv6. A selector or balancer
+inherits the intersection of its branches. A possible SOCKS4 or SOCKS4a
+exit makes that path IPv4-only. A SOCKS4 prefix reaching a dual-stack
+exit over IPv4 is still usable. A disconnected node or a terminal from
+another group does not restrict the selected path.
+
+Android applies this rule to literal IPv6 entries, DNS transports, explicit
+IP families, positive IPv6 prefixes and probe destinations. An inverted
+IPv4 family predicate also requires IPv6. The complement of an arbitrary
+CIDR is not treated as a single IP family. These admission checks complement
+the dual default routes on the VPN interface. They do not prove external
+network reachability.

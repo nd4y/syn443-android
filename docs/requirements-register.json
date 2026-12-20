@@ -748,9 +748,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt"
       ],
-      "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open."
+      "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open."
     },
     {
       "id": "PROTO-04",

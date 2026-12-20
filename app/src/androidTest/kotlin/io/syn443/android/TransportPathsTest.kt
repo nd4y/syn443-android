@@ -281,6 +281,30 @@ class TransportPathsTest {
         valid(root)
     }
 
+    @Test fun invertedIpVersionChecksTheOppositeFamilyWithoutGuessingCidrScope() {
+        val rule = JSONObject().put("action", "route").put("invert", true)
+        val root = config(
+            hop("v4", "socks").put("version", "4a"), hop("dual", "socks").put("version", "5"),
+            hop("via", "direct", "v4"), group("inner", "dual", "via"),
+            group("outer", "dual", "inner").put("type", "urltest"),
+        ).put("route", JSONObject().put("rules", JSONArray().put(rule)))
+        for (tag in listOf("v4", "via", "outer")) {
+            rule.put("outbound", tag).put("ip_version", 4)
+            denied(root, "route_ipv6_unavailable")
+            rule.put("ip_version", 6)
+            valid(root)
+        }
+        rule.put("outbound", "dual").put("ip_version", 4)
+        valid(root)
+        rule.remove("ip_version")
+        rule.put("outbound", "v4").put("ip_cidr", "192.0.2.0/24")
+        valid(root)
+        rule.put("ip_cidr", "2001:db8::/32")
+        valid(root)
+        rule.put("invert", false)
+        denied(root, "route_ipv6_unavailable")
+    }
+
     private fun invertedNetworkRoutes() {
         val ssh = hop("entry", "ssh")
         val exit = hop("exit", "vless", "entry").put("network", "udp")

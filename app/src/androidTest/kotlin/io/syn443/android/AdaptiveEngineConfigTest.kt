@@ -93,16 +93,61 @@ class AdaptiveEngineConfigTest {
         ipv6ChecksMustFitReachableAdaptiveExits()
     }
 
-    private fun ipv6ChecksMustFitReachableAdaptiveExits() {
-        fun withSocks(version: String, chain: Boolean = false, prefix: Boolean = false): JSONObject {
-            val config = setting(2, chain = chain)
-            val catalogue = payload(config, "catalogueB64")
-            catalogue.getJSONObject(if (prefix) "hop-000" else "hop-001")
-                .put("type", "socks").put("version", version)
-            if (prefix) catalogue.getJSONObject("hop-001").put("type", "vless").put("uuid", uuid)
-            payload(config, "catalogueB64", catalogue)
-            return config
+    private fun withSocks(version: String, chain: Boolean = false, prefix: Boolean = false): JSONObject {
+        val config = setting(2, chain = chain)
+        val catalogue = payload(config, "catalogueB64")
+        catalogue.getJSONObject(if (prefix) "hop-000" else "hop-001")
+            .put("type", "socks").put("version", version)
+        if (prefix) catalogue.getJSONObject("hop-001").put("type", "vless").put("uuid", uuid)
+        payload(config, "catalogueB64", catalogue)
+        return config
+    }
+
+    @Test fun adaptiveIpv6RoutesAndDetoursRequireEveryReachableExit() {
+        fun verify(config: JSONObject, tag: String, supportsIpv6: Boolean) {
+            fun expect(reason: String) {
+                if (supportsIpv6) {
+                    EngineConfig.validateAssigned(config.toString())
+                    return
+                }
+                reject(config)
+                val failure = assertThrows(IllegalArgumentException::class.java) { RouteSnapshot.validate(config) }
+                assertEquals(reason, failure.message)
+            }
+            val nodes = config.getJSONArray("outbounds")
+            if (tag == "outer") {
+                for ((selector, branch) in listOf("inner" to "managed-inside", "outer" to "inner")) {
+                    nodes.put(JSONObject().put("type", "selector").put("tag", selector).put("default", "direct")
+                        .put("outbounds", JSONArray().put("direct").put(branch)))
+                }
+            }
+            val rule = JSONObject().put("outbound", tag).put("ip_version", 4)
+            config.getJSONObject("route").put("rules", JSONArray().put(rule))
+            EngineConfig.validateAssigned(config.toString())
+            rule.put("ip_version", 6)
+            expect("route_ipv6_unavailable")
+            rule.remove("ip_version")
+            rule.put("ip_cidr", JSONArray().put("2001:db8::/32"))
+            expect("route_ipv6_unavailable")
+            rule.put("ip_cidr", "192.0.2.0/24")
+            val next = profile("next", 8443).put("detour", tag)
+            nodes.put(next)
+            EngineConfig.validateAssigned(config.toString())
+            next.put("server", "2001:db8::1")
+            expect("ipv6_entry_unavailable")
         }
+        for (version in listOf("4", "4a", "5")) {
+            verify(withSocks(version), "managed-inside", version == "5")
+            verify(withSocks(version, chain = true), "outer", version == "5")
+        }
+        // An IPv4-only hop can still carry a connection to a dual-stack exit over IPv4.
+        verify(withSocks("4a", chain = true, prefix = true), "outer", true)
+        val disconnected = withSocks("4", chain = true)
+        payload(disconnected, "graphB64", payload(disconnected, "graphB64").put("edges", JSONArray()))
+        verify(disconnected, "managed-inside", true)
+    }
+
+    private fun ipv6ChecksMustFitReachableAdaptiveExits() {
         fun row(config: JSONObject) = config.getJSONArray("route_checks").getJSONObject(0)
         fun ipv6(config: JSONObject) {
             row(config).getJSONArray("checks").getJSONObject(0).put("target", "[2001:db8::1]:443")
