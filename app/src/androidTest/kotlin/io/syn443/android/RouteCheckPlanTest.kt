@@ -222,6 +222,39 @@ class RouteCheckPlanTest {
         assertEquals("tcp", admitted.getJSONObject("profile").getJSONArray("leaves")
             .getJSONObject(0).getJSONObject("check").getString("method"))
         assertFalse(RouteSnapshot.read(true, true, scope).getBoolean("requiredReady"))
+        ipv6TargetsMustFitEveryRunnableLeaf()
+    }
+
+    private fun ipv6TargetsMustFitEveryRunnableLeaf() {
+        val value = config()
+        val node = value.getJSONArray("outbounds").getJSONObject(0).put("type", "socks").put("version", "4a")
+        val plan = row(value).put("required", false)
+        val profile = plan.getJSONObject("profile")
+        val second = profile.getJSONArray("leaves").getJSONObject(1).getJSONObject("check")
+        fun rejected() {
+            val raw = value.toString()
+            val assigned = assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(raw) }
+            assertEquals("check_ipv6_unavailable", assigned.message)
+            val restored = assertThrows(IllegalArgumentException::class.java) {
+                RouteSnapshot.configure(raw, Policy.hash(raw))
+            }
+            assertEquals("check_ipv6_unavailable", restored.message)
+        }
+        second.put("target", "[2001:db8::1]:443")
+        rejected() // any with one IPv4-capable alternative
+        profile.put("stages", JSONArray("""[{"quorum":{"k":1,"of":[{"leaf":"a"},{"leaf":"b"}]}}]"""))
+        second.put("method", "ssh_banner").put("target", "[::ffff:192.0.2.1]:22")
+        rejected()
+        plan.put("required", true)
+        profile.put("gates", JSONArray().put("b")).put("stages", JSONArray("""[{"leaf":"a"}]"""))
+        second.put("method", "tls").put("target", "https://[2001:db8::1]/")
+        rejected()
+        second.put("method", "https_exit_ip").put("expected_ip", "2001:db8::2")
+            .put("target", "https://a.example.invalid:443/ip:6?q=2001:db8::1")
+        EngineConfig.validateAssigned(value.toString())
+        second.put("target", "https://[2001:db8::1]/")
+        node.put("version", "5")
+        EngineConfig.validateAssigned(value.toString())
     }
 
     @Test fun countrySuccessCannotValidateAReportWithAnUnmetRequiredStage() {

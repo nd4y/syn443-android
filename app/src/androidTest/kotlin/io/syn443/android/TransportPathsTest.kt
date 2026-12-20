@@ -195,5 +195,89 @@ class TransportPathsTest {
         valid(root)
         root.getJSONObject("route").put("Rules", JSONArray())
         denied(root, "ambiguous_transport_field")
+
+        invertedNetworkRoutes()
+        probeTargetsUseTheExitAddressFamily()
+    }
+
+    private fun probeTargetsUseTheExitAddressFamily() {
+        val entry = hop("entry", "socks").put("version", "4a")
+        val exit = hop("exit", "vless", "entry").put("server", "192.0.2.2")
+        val check = JSONObject().put("method", "tcp").put("target", "[2001:db8::1]:443")
+        val checks = JSONArray().put(JSONObject().put("method", "tcp").put("target", "a.example.invalid:443")).put(check)
+        val plan = JSONObject().put("outbound", "entry").put("checks", checks)
+        val root = config(entry, exit, hop("mesh", "netbird"), hop("http", "http"), hop("ssh", "ssh"),
+            hop("local", "direct"), group("mixed", "exit", "entry").put("default", "exit"),
+            group("outer", "exit", "mixed").put("type", "urltest"))
+            .put("route_checks", JSONArray().put(plan))
+        denied(root, "check_ipv6_unavailable")
+        for (required in listOf(true, false)) {
+            plan.put("required", required)
+            for (tag in listOf("entry", "mesh", "mixed", "outer")) {
+                plan.put("outbound", tag)
+                denied(root, "check_ipv6_unavailable")
+            }
+        }
+        for (tag in listOf("exit", "local", "http", "ssh")) valid(root.also { plan.put("outbound", tag) })
+        plan.put("outbound", "entry")
+        entry.put("version", "4")
+        for ((method, target) in listOf(
+            "ssh_banner" to "[::ffff:192.0.2.1]:22", "tls" to "https://[2001:db8::1]:8443/",
+            "https_204" to "https://[::1]/check",
+        )) {
+            check.put("method", method).put("target", target)
+            denied(root, "check_ipv6_unavailable")
+        }
+        check.put("method", "https_exit_ip").put("expected_ip", "2001:db8::2")
+            .put("target", "https://address.example.invalid:443/ip:6?q=2001:db8::1")
+        valid(root)
+        check.put("target", "https://192.0.2.1:443/")
+        valid(root)
+        check.put("target", "https://[2001:db8::1]/")
+        denied(root, "check_ipv6_unavailable")
+        entry.put("version", "5")
+        valid(root)
+        plan.put("outbound", "outer")
+        valid(root)
+    }
+
+    private fun invertedNetworkRoutes() {
+        val ssh = hop("entry", "ssh")
+        val exit = hop("exit", "vless", "entry").put("network", "udp")
+            .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))
+        val rule = JSONObject().put("action", "route").put("invert", true)
+        val root = config(ssh, exit, hop("both", "vless"), group("pool", "entry", "both"))
+            .put("route", JSONObject().put("rules", JSONArray().put(rule)))
+
+        for (value in listOf("tcp", JSONArray().put("tcp"), JSONArray().put("tcp").put("tcp"))) {
+            rule.put("network", value).put("outbound", "entry")
+            denied(root, "route_udp_unavailable")
+            rule.put("outbound", "pool")
+            denied(root, "route_udp_unavailable")
+            rule.put("outbound", "exit")
+            valid(root)
+        }
+        for (value in listOf("udp", JSONArray().put("udp"), JSONArray().put("udp").put("udp"))) {
+            rule.put("network", value).put("outbound", "exit")
+            denied(root, "route_tcp_unavailable")
+            rule.put("outbound", "pool")
+            valid(root)
+        }
+        for (value in listOf(JSONArray(), JSONArray().put("tcp").put("udp"), JSONArray().put("udp").put("tcp"))) {
+            rule.put("network", value).put("outbound", "entry")
+            valid(root)
+            rule.put("outbound", "exit")
+            valid(root)
+        }
+
+        rule.remove("network")
+        rule.put("ip_version", 6).put("outbound", "entry")
+        valid(root)
+        rule.put("network", "tcp")
+        denied(root, "route_udp_unavailable")
+        rule.put("invert", "true")
+        denied(root, "invalid_route_invert")
+        rule.put("invert", 1)
+        denied(root, "invalid_route_invert")
     }
 }

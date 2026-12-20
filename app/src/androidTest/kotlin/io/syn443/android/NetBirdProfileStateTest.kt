@@ -36,8 +36,12 @@ class NetBirdProfileStateTest {
             assertEquals(provider, observed.getString("provider"))
             assertEquals("not_implemented", observed.getString("implementation"))
         }
-        assertTrue(runCatching { OverlayProviderHealth.read("other") { error("unexpected snapshot read") } }
-            .exceptionOrNull() is IllegalArgumentException)
+        for (name in listOf("other", "", "NETBIRD", "overlay.netbird", "overlay.tailscale", "overlay.zerotier")) {
+            assertFalse(OverlayProviderHealth.supports(name))
+            assertThrows(IllegalArgumentException::class.java) {
+                OverlayProviderHealth.read(name) { error("unexpected snapshot read") }
+            }
+        }
     }
 
     @Test fun overlayControlTransportRequiresMatchingNetBirdEvidenceAndNeverClaimsAPeerPath() {

@@ -11,7 +11,7 @@ class RouteCheckProfile private constructor(
     private val encoded: String, private val leaves: List<Leaf>, private val gates: Set<String>,
     private val stages: List<Condition>,
 ) {
-    private data class Leaf(val id: String, val method: String, val exit: String, val check: String)
+    private data class Leaf(val id: String, val method: String, val exit: String, val check: String, val ipv6Target: Boolean)
     private sealed interface Condition {
         fun satisfiedBy(passed: Set<String>): Boolean
 
@@ -49,6 +49,8 @@ class RouteCheckProfile private constructor(
         .filter { it.method == "https_exit_country" && it.id in passed }
         .map { it.exit }.distinct().singleOrNull()
     fun methods(): Set<String> = leaves.map { it.method }.toSet()
+    /** Every leaf can be dialed, even when another alternative could satisfy its stage. */
+    fun hasIPv6Target(): Boolean = leaves.any { it.ipv6Target }
     fun requireIntent(intent: String) {
         require(intent in setOf("RU", "NON_RU", "INTERNAL"))
         val countries = leaves.filter { it.method == "https_exit_country" }
@@ -122,7 +124,7 @@ class RouteCheckProfile private constructor(
             val exit = if (method == "https_exit_country") text(raw["expected_exit_class"]) else ""
             if (method == "https_exit_country") require(exit in setOf("RU", "NON_RU") &&
                 (uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") && uri.rawQuery == null)
-            return Leaf("", method, exit, Canonical.encode(raw))
+            return Leaf("", method, exit, Canonical.encode(raw), ':' in uri.host)
         }
         internal fun validateHTTPSStatus(check: JsonElement) {
             require(primitive(check).method == "https_status")

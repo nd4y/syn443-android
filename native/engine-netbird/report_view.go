@@ -691,13 +691,53 @@ func boundedStartupCodes(raw []string) []string {
 	return result
 }
 
-// These samplers belong to one captured Outbound. A replacement must not inherit
-// its page requests, cached diagnostics or a late SDK result.
-func (d *Deferred) reportOwnerCurrent(owner *Outbound) bool {
+// Both samplers capture the interface epoch before the potentially blocking
+// read. Only publication is serialized with interface changes. A dropped
+// sample must not stop a surviving owner's sampler or create a retry loop.
+func (d *Deferred) beginReport(owner *Outbound) (uint64, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.current == owner
+	return d.reportEpoch, d.ctx.Err() == nil && (owner == nil || d.current == owner)
 }
+
+func (d *Deferred) publishDiagnosticReport(owner *Outbound, epoch uint64, raw string) bool {
+	if len(raw) > reportSectionBytes {
+		selection := reportSelection{}
+		if owner != nil {
+			selection = owner.reportViews().Diagnostics
+		}
+		raw = marshal(unknownDiagnostics(selection, false))
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.ctx.Err() != nil || owner != nil && d.current != owner {
+		return false
+	}
+	if d.reportUpdates == 0 && epoch == d.reportEpoch {
+		d.diagnostics.Store(raw)
+	}
+	return true
+}
+
+// Avoid a blocking SDK read known in advance to be unusable. The publication
+// guard still covers updates that start while the SDK call is in progress.
+func (d *Deferred) reportEpochReady(owner *Outbound, epoch uint64) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.reportUpdates == 0 && d.reportEpoch == epoch && d.current == owner && d.ctx.Err() == nil
+}
+
+func (d *Deferred) sampleConnectionReport(owner *Outbound) (controlSample, bool) {
+	epoch, current := d.beginReport(owner)
+	if !current {
+		return controlSample{}, false
+	}
+	if !d.reportEpochReady(owner, epoch) {
+		return controlSample{}, true
+	}
+	return d.publishConnectionReport(owner, epoch, runtimeStatusFor(owner))
+}
+
 func (d *Deferred) resetReportViewsLocked() {
 	header := d.boundedHeader()
 	header.ConnectionUnknown = true
@@ -705,7 +745,9 @@ func (d *Deferred) resetReportViewsLocked() {
 	d.report.Store(marshal(unknownConnection(header, reportSelection{})))
 	d.diagnostics.Store(marshal(unknownDiagnostics(reportSelection{}, true)))
 }
-func (d *Deferred) publishConnectionReport(owner *Outbound, raw string) bool {
+
+// Return only evidence eligible for the control-session stability timer.
+func (d *Deferred) publishConnectionReport(owner *Outbound, epoch uint64, raw string) (controlSample, bool) {
 	var owned connectionReport
 	valid := decodeReport(raw, &owned) && validConnectionReport(owned)
 	if !valid {
@@ -714,16 +756,20 @@ func (d *Deferred) publishConnectionReport(owner *Outbound, raw string) bool {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.current != owner || d.ctx.Err() != nil {
-		return false
+		return controlSample{}, false
+	}
+	if d.reportUpdates != 0 || epoch != d.reportEpoch {
+		return controlSample{}, true
 	}
 	owner.mu.RLock()
 	defer owner.mu.RUnlock()
 	if owner.closed {
-		return false
-	}
-	if valid && !owned.ConnectionUnknown {
-		d.header.Store(owned.connectionHeader)
+		return controlSample{}, false
 	}
 	d.report.Store(raw)
-	return true
+	if !valid || owned.ConnectionUnknown {
+		return controlSample{}, true
+	}
+	d.header.Store(owned.connectionHeader)
+	return controlSample{epoch: epoch, connected: owned.ManagementConnected && owned.SignalConnected}, true
 }

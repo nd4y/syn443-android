@@ -190,6 +190,7 @@ if mode=="recovery":
     assert {("io.syn443.recovery.RequiredHealthBackoffTest", name) for name in {
         "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
         "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
+        "reserveWakePreservesBackoffSpacingAndPeriodicDeadline",
         "capabilityWakeUsesLaterOfProbeGapAndExistingBackoff",
         "capabilityWakeDoesNotReplaceOrdinaryTickOrRenewAllowance",
     }} <= set(identities), "Required separate health backoff cases missing"
@@ -569,6 +570,15 @@ if mode=="identity":
     assert {("io.syn443.identity.OverlayEnrollmentTest",name) for name in {"grantReplacementKeepsIdentityButRequiresErasureAndANewAddressedReference","confirmedIdentityCannotDiscardItsGrantToSilentlyRegisterAgain"}} <= {(c.get("classname"),c.get("name")) for c in cases}, "Required grant replacement cases missing"
     overlay_required={('io.syn443.identity.OverlayEnrollmentTest', 'pendingAuthorityCannotSwitchAccountKeyDeviceEpochReferenceOrGeneration'), ('io.syn443.identity.OverlayAssignmentsTest', 'unmanagedInlineSecretPathUnknownFieldsAndDuplicateIdentityAreRejected'), ('io.syn443.identity.OverlayAssignmentsTest', 'assignedIdentityDerivesOnlyFromLocalScopeAndSignedMetadata'), ('io.syn443.identity.OverlayEnrollmentTest', 'cancellationWithdrawsEveryPhaseAndCannotBeReactivated'), ('io.syn443.identity.OverlayEnrollmentTest', 'durableFlowRetainsOperationAndErasesBeforeAcknowledgment'), ('io.syn443.identity.OverlayEnrollmentTest', 'boundedOperationsAndCorruptJournalAreRejected'), ('io.syn443.identity.AuthProtocolTest', 'overlayCannotAcceptUnsignedSecretCrossScopeOrFalseConsumption'), ('io.syn443.identity.AuthProtocolTest', 'addressedOverlayDeliveryBindsProofBodySessionAndIndependentEnvelope')}
     assert overlay_required <= {(c.get("classname"),c.get("name")) for c in cases}, "Required addressed overlay state/protocol cases missing"
+    overlay_binding_cases = {
+        ("io.syn443.identity.ManagedOverlayTest", "sharedServerAndClientNamespaceVectorsAgree"),
+        ("io.syn443.identity.ManagedOverlayTest", "futureProvidersAndForeignEnginesCannotAdoptAnExistingIdentity"),
+        ("io.syn443.identity.ManagedOverlayTest", "namespaceSeparatesEveryAuthorityAndNeverAliasesOperatorOrPhysicalNetworkState"),
+        ("io.syn443.identity.ManagedOverlayTest", "malformedNamespacesFutureProvidersAndAmbiguousManagementOriginsFailClosed"),
+        ("io.syn443.identity.OverlayAssignmentsTest", "oneAssignedNetworkOnlyEvenWhenTheSecondHasAnotherProviderOrNetwork"),
+        ("io.syn443.identity.OverlayAssignmentsTest", "reservedProviderNamesAndAliasedLocalFieldsCannotBypassAssignmentChecks"),
+    }
+    assert overlay_binding_cases <= set(identities), "Missing typed overlay binding outcomes"
     assert {"manualClaimConfirmationAndCompletionConvergeOnNormalBoundSession",
         "sameProtectedPendingCanResumeAndThenUseExistingLoginPolicyLifecycle",
         "stateSubstitutionClockRollbackAndNumericCoercionFailClosed",
@@ -1785,6 +1795,12 @@ OVERLAY_REPORT_REQUIRED = {
     'io.syn443.android.HandoverContentionTest': {
         'cancelledPeerAndRouteStartsKeepTheirDebtAndLeaveRecoveryCapacity',
     },
+    'io.syn443.android.NetBirdProbeEvidenceTest': {
+        'visibleOutcomesDoNotExtrapolateBetweenPagesOrChunks',
+        'malformedOrRetiredJobsNeverPublishCurrentReplyTotals',
+        'finishTimeBelongsToTheJobAndRequiresOrderedPlausibleTimestamps',
+        'screenSeparatesHistoricalResultsFromCurrentPageWithoutRequests',
+    },
     'io.syn443.android.NetBirdReportTest': {
         'unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless',
         'knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels',
@@ -1814,7 +1830,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 19 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 23 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)

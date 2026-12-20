@@ -15,6 +15,28 @@ The controller derives profile presence from the configuration of the running
 engine for the same VPN intent generation. An unavailable or conflicting
 observation leaves the field unknown.
 
+## Peer probe results on Android
+
+The total checked count includes replies and unanswered ICMP requests. The
+Android panel separates those outcomes from rows without a result. It labels
+the breakdown as a whole-roster summary only when the visible rows cover the
+entire roster. Otherwise the displayed range includes the current page offset
+and the start of the retained window. Results from other pages or jobs are
+never inferred. The assigned resource has its own route check.
+
+An unknown or retired network, a controller snapshot older than 25 seconds,
+contradictory coverage or unknown row states suppress the breakdown. A stale
+running job cannot claim current progress. The UI displays a terminal job's
+own finish time in the handset time zone with its UTC offset when both
+timestamps are ordered, plausible and present. A newly received report can
+still describe an old job. Refreshing the list never refreshes its finish time.
+No new command, poll or provider request is needed.
+
+The emulator gate requires four NetBirdProbeEvidenceTest cases covering
+partial and complete rosters, continuation offsets, age boundaries, malformed
+data, timestamp order and the transition to stale results in the dark UI.
+Live Cloud and physical network acceptance remain separate.
+
 ## Owned memory and coverage
 
 Our connection projection contains at most16 peer rows. The diagnostic job

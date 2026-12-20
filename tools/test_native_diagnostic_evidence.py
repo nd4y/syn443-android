@@ -23,7 +23,20 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(12, verify(self.rows()))
+        self.assertEqual(16, verify(self.rows()))
+
+    def test_epoch_evidence_requires_every_handover_case(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'native/engine-netbird/report_epoch_test.go').read_text(encoding='utf-8')
+        names = re.findall(r'^func (TestDiagnosticEpoch\w+)\(', source, re.MULTILINE)
+        self.assertEqual(4, len(names))
+        self.assertEqual(set(names), {name for name in REQUIRED if name.startswith('TestDiagnosticEpoch')})
+        for name in names:
+            for extra in ([], self.rows({name}, package='io.syn443/bridge'), self.rows({name}, terminal='skip'),
+                          self.rows({name}, terminal='fail')):
+                with self.subTest(name=name, record=extra):
+                    with self.assertRaises(AssertionError):
+                        verify(self.rows(REQUIRED - {name}) + extra)
 
     def test_queued_diagnostics_require_exact_outcomes_in_both_native_streams(self):
         root = Path(__file__).resolve().parents[1]

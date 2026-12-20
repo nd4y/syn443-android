@@ -927,12 +927,12 @@ class VpnLifecycleTest {
     }
 
     private fun handoverTraffic(method: String, token: String): String {
-        require(method in setOf("ready", "handoverInitial", "handoverChanged"))
+        require(method in setOf("ready", "handoverInitialPair", "handoverChanged"))
         require(token.matches(Regex("[a-f0-9]{16}")))
         val output = shell("content call --uri content://io.syn443.android.test.traffic --method $method --arg $token")
             .toString(Charsets.UTF_8)
-        return Regex("result=${token}_(ready|ok|timeout|stale)\\b").find(output)?.groupValues?.get(1)
-            ?: Regex("result=(invalid_(?:uid|before|dns_a|after))\\b").find(output)?.groupValues?.get(1) ?: "invalid"
+        return Regex("result=${token}_(ready|ok|timeout|repeat_timeout|stale)\\b").find(output)?.groupValues?.get(1)
+            ?: Regex("result=(invalid_(?:uid|before|dns_a|between|repeat|after))\\b").find(output)?.groupValues?.get(1) ?: "invalid"
     }
 
     // Online can precede the initial native interface reset. Require the actual
@@ -1018,16 +1018,30 @@ class VpnLifecycleTest {
             // Exercise unbound UDP sockets in a separate app UID. Keep failures
             // distinguishable by line in sanitized CI without logging DNS data.
             val started = android.os.SystemClock.elapsedRealtime()
-            val baselineAnswer = handoverTraffic("handoverInitial", token)
+            val baselineEpoch = status().getLong("networkEpoch")
+            val baselineAnswer = handoverTraffic("handoverInitialPair", token)
             assertFalse(worker.isDone)
-            assertFalse("Invalid fixture route or response", baselineAnswer.startsWith("invalid"))
+            // CI exposes only source lines. Keep these checks separate.
+            assertNotEquals("invalid_uid", baselineAnswer)
+            assertNotEquals("invalid_before", baselineAnswer)
+            assertNotEquals("invalid_dns_a", baselineAnswer)
+            assertNotEquals("invalid_between", baselineAnswer)
+            assertNotEquals("invalid_repeat", baselineAnswer)
+            assertNotEquals("invalid_after", baselineAnswer)
+            assertNotEquals("invalid", baselineAnswer)
             assertTrue("No datagram received", received.get() > 0)
             assertTrue("No matching A question", receipts.get() > 0)
+            assertNotEquals("timeout", baselineAnswer)
+            assertNotEquals("repeat_timeout", baselineAnswer)
             assertEquals("ok", baselineAnswer)
             await(2_000) { sent.get() > 0 }
-            val beforeRepeat = receipts.get()
-            assertEquals("ok", handoverTraffic("handoverInitial", token))
-            assertEquals("The baseline must be cached", beforeRepeat, receipts.get())
+            assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())
+            assertEquals(1, sent.get())
+            assertEquals(tunnel, connectivity.activeNetwork)
+            assertEquals(owner, pid())
+            val afterPair = status()
+            assertEquals(generation, afterPair.getLong("generation"))
+            assertEquals(baselineEpoch, afterPair.getLong("networkEpoch"))
             call("test-native-start", "ready-missing")
             val waiting = reconnectWithReadyNetworkLookupFault()
             changed.set(true)

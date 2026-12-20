@@ -159,8 +159,12 @@ object RouteSnapshot {
         return runCatching { (InetAddresses.parseNumericAddress(value) is Inet6Address) == ipv6 }.getOrDefault(false)
     }
 
-    fun validate(config: JSONObject) {
+    fun validate(config: JSONObject) = validate(config, null)
+    internal fun validate(config: JSONObject, paths: TransportPaths.Capabilities?) {
         if(!config.has("route_checks"))return
+        // configure() can restore a snapshot independently of EngineConfig.
+        // Only an IPv6 literal requires the transport graph on this path.
+        val capabilities by lazy(LazyThreadSafetyMode.NONE) { paths ?: TransportPaths.validate(config) }
         val settings=config.getJSONArray("route_checks")
         require(settings.length()<=16)
         require(settings.toString().toByteArray(Charsets.UTF_8).size<=24_000)
@@ -170,9 +174,14 @@ object RouteSnapshot {
         for(i in 0 until settings.length()) {
             val item=settings.getJSONObject(i)
             require(item.keys().asSequence().all {it in setOf("outbound","required","checks","profile")})
-            require(item.getString("outbound") in tags && seen.add(item.getString("outbound")))
+            val tag = item.getString("outbound")
+            require(tag in tags && seen.add(tag))
             if(item.has("required")) require(item.get("required") is Boolean)
-            if(RouteCheckPlans.profile(item)!=null)continue
+            val profile = RouteCheckPlans.profile(item)
+            if (profile != null) {
+                if (profile.hasIPv6Target()) require(tag in capabilities.ipv6Tags) { "check_ipv6_unavailable" }
+                continue
+            }
             val checks=item.getJSONArray("checks");require(checks.length() in 1..4)
             for(j in 0 until checks.length()) {
                 val check=checks.getJSONObject(j)
@@ -193,7 +202,9 @@ object RouteSnapshot {
                 }
                 require(method in methods && target.length in 1..2048)
                 val uri=if(method in tlsMethods) URI(target) else URI("tcp://$target")
-                require(uri.host!=null && uri.userInfo==null && uri.fragment==null)
+                val host = requireNotNull(uri.host)
+                require(uri.userInfo==null && uri.fragment==null)
+                if (':' in host) require(tag in capabilities.ipv6Tags) { "check_ipv6_unavailable" }
                 require(if(method in tlsMethods) uri.scheme=="https" && (uri.port==-1 || uri.port in 1..65535) else uri.port in 1..65535 && uri.rawPath.isNullOrEmpty() && uri.query==null)
                 if(method=="https_exit_country")require((uri.rawPath.isNullOrEmpty() || uri.rawPath=="/") && uri.rawQuery==null &&
                     target.all {it.code in 33..126} && '\\' !in target && '#' !in target && !uri.rawAuthority.endsWith(":"))

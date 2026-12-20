@@ -546,7 +546,7 @@ func TestReportViewDeferredFallbackPreservesCriticalConnectionHeader(t *testing.
 	d.resetReportViewsLocked()
 	d.current = newOwner
 	d.mu.Unlock()
-	if d.publishConnectionReport(o, peerJSON) {
+	if _, current := d.publishConnectionReport(o, 0, peerJSON); current {
 		t.Fatal("old owner published after replacement")
 	}
 	var after struct {

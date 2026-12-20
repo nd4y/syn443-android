@@ -1,13 +1,12 @@
 package io.syn443.android.vpn
 
 import android.content.Context
+import io.syn443.identity.OverlayProviderType
 import org.json.JSONObject
 
 /** A provider-wide control connection does not establish a data path to any particular peer. */
 internal object OverlayProviderHealth {
-    private val providers = setOf("netbird", "tailscale", "zerotier")
-
-    fun supports(provider: String?) = provider != null && provider in providers
+    fun supports(provider: String?) = OverlayProviderType.fromOperatorName(provider) != null
 
     fun live(context: Context, provider: String): JSONObject = read(provider) {
         val state = LifecycleAccess.engineStatus(context, StateStore.get(context).read())
@@ -22,9 +21,9 @@ internal object OverlayProviderHealth {
     }
 
     fun read(provider: String, snapshot: () -> JSONObject): JSONObject {
-        require(supports(provider))
+        val type = requireNotNull(OverlayProviderType.fromOperatorName(provider))
         val result = JSONObject().put("schemaVersion", 1).put("provider", provider)
-        if (provider != "netbird") return result.put("implementation", "not_implemented")
+        if (!type.implemented) return result.put("implementation", "not_implemented")
 
         val overlay = snapshot()
         val configured = overlay.opt("configuredInRunningProfile") as? Boolean

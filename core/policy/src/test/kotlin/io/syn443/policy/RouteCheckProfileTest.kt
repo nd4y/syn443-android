@@ -128,8 +128,13 @@ class RouteCheckProfileTest {
             rejected {RouteCheckProfile.decode(profile(security+","+leaf("b")))}
         }
         val ipv6=leaf("a","https_exit_ip","https://[2001:db8::1]:443/address",",\"expected_ip\":\"2001:db8::2\"")
-        RouteCheckProfile.decode(profile(ipv6,"[\"a\"]","[]")).requireIntent("INTERNAL")
-        RouteCheckProfile.decode(profile(ipv6.replace("[2001:db8::1]","[::ffff:192.0.2.1]"),"[\"a\"]","[]"))
+        val literal = RouteCheckProfile.decode(profile(ipv6,"[\"a\"]","[]"))
+        literal.requireIntent("INTERNAL")
+        assertTrue(literal.hasIPv6Target())
+        assertTrue(RouteCheckProfile.decode(literal.wireJson()).hasIPv6Target())
+        assertTrue(RouteCheckProfile.decode(profile(ipv6.replace("[2001:db8::1]","[::ffff:192.0.2.1]"),"[\"a\"]","[]")).hasIPv6Target())
+        val dns = ipv6.replace("[2001:db8::1]:443/address", "a.example.invalid:443/ip:6?q=2001:db8::1")
+        assertFalse(RouteCheckProfile.decode(profile(dns,"[\"a\"]","[]")).hasIPv6Target())
         for(ip in listOf("::ffff:192.0.2.1","fe80::1%eth0","999.1.1.1","192.0.2.01")) rejected {
             RouteCheckProfile.decode(profile(ipv6.replace("2001:db8::2",ip),"[\"a\"]","[]"))
         }
