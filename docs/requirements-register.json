@@ -757,6 +757,7 @@
       "text": "Первая версия поддерживает один активный NetBird account/network на устройстве. Общая модель должна различать providerType, resourceId, networkId и локальную идентичность overlay, не делая NetBird единственным допустимым архитектурным типом. Одновременные overlay-сети, несколько NetBird сетей, Tailscale/ZeroTier и межсетевое объединение не входят в реализацию 1.0.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "docs/managed-overlay.md#provider-binding-in-version-1",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/ManagedOverlay.kt",
@@ -894,6 +895,11 @@
       "text": "Нет предположения, что API интеграция означает наличие туннеля: для будущего провайдера отдельно потребуются server adapter и совместимый embedded Android engine/adapter. Нужны capability negotiation, проверка лицензии, ресурсов, сетевого стека и взаимодействия с единым VpnService до включения реализации.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "docs/managed-overlay.md#packaged-overlay-engines",
+        "tools/check_apk.py",
+        "tools/check_native.py",
+        "tools/test_overlay_engine_inventory.py",
         "docs/managed-overlay.md#provider-binding-in-version-1",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayAssignments.kt",
@@ -3773,6 +3779,11 @@
       "specRow": " Запросы на planned panel/overlay типы и неподдержанную цепочку | Структурированный not_implemented/unsupported, нет upstream запроса, бинарника или ложного Connected; реальная интеграция x-ui/3x-ui/Tailscale/ZeroTier не требуется |",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "docs/managed-overlay.md#packaged-overlay-engines",
+        "tools/check_apk.py",
+        "tools/check_native.py",
+        "tools/test_overlay_engine_inventory.py",
         "docs/managed-overlay.md#provider-binding-in-version-1",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",

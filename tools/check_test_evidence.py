@@ -2145,6 +2145,8 @@ if mode == "emulator":
 
 if mode == 'emulator':
     transport_paths = {
+        ('io.syn443.android.TransportPathsTest', 'engineRejectsASecondNetBirdNetworkEvenBehindASelector'),
+        ('io.syn443.android.TransportPathsTest', 'engineRejectsPlannedOverlayProvidersWithOrWithoutManagedMetadata'),
         ('io.syn443.android.TransportPathsTest', 'allBranchesRespectFourHopLimitIncludingSharedSuffixes'),
         ('io.syn443.android.TransportPathsTest', 'dnsAndPayloadUseCarrierCapabilitiesWithoutDirectFallback'),
         ('io.syn443.android.TransportPathsTest', 'relayAndPhysicalUnderlayAreNotInterchangeable'),
