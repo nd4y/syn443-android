@@ -362,6 +362,9 @@ class RouteSnapshotTest {
         val syntheticPublicPin = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea"
         val invalid = listOf(null, JSONObject.NULL, "", " \t", 12, org.json.JSONArray(),
             org.json.JSONArray().put(syntheticPublicPin).put(JSONObject.NULL),
+            "$syntheticPublicPin\n$syntheticPublicPin", "\u0085",
+            org.json.JSONArray().put(syntheticPublicPin).put("$syntheticPublicPin\r$syntheticPublicPin"),
+            "é".repeat(4096) + "\n",
             org.json.JSONArray(List(17) { syntheticPublicPin }), "x".repeat(8193), "x\u0000y")
         for (pins in invalid) {
             ssh.put("host_key", pins)
@@ -370,7 +373,8 @@ class RouteSnapshotTest {
                 assertEquals("ssh_host_key_required", assertThrows(IllegalArgumentException::class.java) { admit(raw) }.message)
             }
         }
-        for (pins in listOf(syntheticPublicPin, org.json.JSONArray().put(syntheticPublicPin))) {
+        for (pins in listOf(syntheticPublicPin, "$syntheticPublicPin\r\n", org.json.JSONArray().put(syntheticPublicPin),
+            org.json.JSONArray(List(16) { "$syntheticPublicPin\n" }))) {
             ssh.put("host_key", pins)
             val raw = config.toString()
             EngineConfig.validate(raw)

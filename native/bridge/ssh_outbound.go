@@ -20,6 +20,16 @@ func registerPinnedSSHOutbound(registry *outbound.Registry) {
 	outbound.Register[option.SSHOutboundOptions](registry, C.TypeSSH, newPinnedSSHOutbound)
 }
 
+// The authorized key parser can skip or ignore later lines. Allow only
+// one entry per pin, including an optional terminal newline.
+func validSSHHostPin(pin string) bool {
+	if len(pin) > 8192 {
+		return false
+	}
+	line := strings.TrimSpace(pin)
+	return line != "" && !strings.ContainsAny(line, "\x00\r\n")
+}
+
 func newPinnedSSHOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.SSHOutboundOptions) (adapter.Outbound, error) {
 	if options.PrivateKeyPath != "" {
 		return nil, errors.New("SSH private key path prohibited")
@@ -28,10 +38,7 @@ func newPinnedSSHOutbound(ctx context.Context, router adapter.Router, logger log
 		return nil, errors.New("SSH host key required")
 	}
 	for _, pin := range options.HostKey {
-		// One authorized key per element. The parser accepts a terminal newline
-		// and otherwise silently skips or ignores additional lines.
-		line := strings.TrimSpace(pin)
-		if line == "" || len(pin) > 8192 || strings.ContainsAny(line, "\x00\r\n") {
+		if !validSSHHostPin(pin) {
 			return nil, errors.New("invalid SSH host key")
 		}
 	}

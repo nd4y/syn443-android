@@ -861,13 +861,32 @@ Earlier unconditional CIDR routes can cover all or part of a later prefix.
 A conditional route through another outbound cannot exclude every app and
 port. The warning indicates possible overlap, not the actual selected exit.
 The projected input is bounded to 4096 explicit prefixes. Absence of a
-warning cannot certify disjoint routes. Dynamic SDK routes, domain-only,
-negated and logical rules, and IPv6 are outside this comparison.
+warning cannot certify disjoint routes. A single layer of AND or OR may
+combine plain IPv4 destination predicates. Overlap within one child
+counts once in an AND. All children share the same prefix limit with
+ordinary rules. Unsupported groups are skipped as a whole so partial
+matches cannot mask later mesh destinations. Dynamic SDK routes,
+domain-only, inverted, nested and mixed predicates and IPv6 remain outside
+this comparison.
 
 The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning case
 in PhysicalLinkDetailsTest. They cover priority, adjacent subnets, the
 prefix limit, stale epochs, rendering parity and redaction. Acceptance on
 a physical network with overlapping assignments is a separate check.
+
+## SSH host pins and scheduled recovery
+
+AC08 and PROTO-01 require the private catalogue, JVM parser and Android
+configuration to agree on one to sixteen SSH host keys. Each entry may
+contain up to 8192 UTF-8 bytes before trimming. The tests cover empty
+entries, extra lines, a final CRLF, NUL, type errors and the byte and
+entry limits. Multiline private keys remain valid. The SSH engine still
+parses the actual keys before connecting.
+
+For AC12 the race job also checks an ordinary scheduled scan without
+forcing a probe. A fresh sample must stay cached. Once the primary
+expires, exactly one new request must confirm it with HTTP 204. This
+test provides no physical handover timing.
 
 ## Transport matrix and NetBird views
 

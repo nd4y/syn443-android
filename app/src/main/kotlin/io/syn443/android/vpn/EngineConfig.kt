@@ -93,9 +93,8 @@ object EngineConfig {
                 // empty list here, regardless of whether the config was imported or assigned.
                 val pins = item.opt("host_key")
                 require(item.keys().asSequence().none { it != "host_key" && it.equals("host_key", ignoreCase = true) } && when (pins) {
-                    is String -> validSshPin(pins)
-                    is JSONArray -> pins.length() in 1..16 &&
-                        (0 until pins.length()).all { validSshPin(pins.opt(it)) }
+                    is String -> AdaptiveRuntime.validSshHostPin(pins)
+                    is JSONArray -> validSshPins(pins)
                     else -> false
                 }) { "ssh_host_key_required" }
             }
@@ -279,8 +278,7 @@ object EngineConfig {
         if (type == "socks") require(text(node, "version", 8192) in setOf("", "5", "4", "4a"))
         if (type == "ssh") {
             text(node, "user", 256, true)
-            require(node.get("host_key") is JSONArray)
-            strings(node.get("host_key"), 8192)
+            require(validSshPins(node.getJSONArray("host_key")))
             if (text(node, "password", 8192).isEmpty()) strings(node.get("private_key"), 65536)
             for (key in listOf("private_key", "host_key_algorithms")) if (node.has(key)) strings(node.get(key), 65536)
         }
@@ -350,8 +348,11 @@ object EngineConfig {
         if (xmux.has("h_keep_alive_period")) integer(xmux, "h_keep_alive_period", Int.MIN_VALUE.toLong(), maximum)
     }
 
-    private fun validSshPin(pin: Any?): Boolean = pin is String && pin.isNotBlank() &&
-        '\u0000' !in pin && pin.toByteArray(Charsets.UTF_8).size <= 8192
+    private fun validSshPins(pins: JSONArray): Boolean =
+        pins.length() in 1..16 && (0 until pins.length()).all {
+            val pin = pins.opt(it)
+            pin is String && AdaptiveRuntime.validSshHostPin(pin)
+        }
 
     /** Overlay state must acquire an account namespace before managed enrollment advertises it. */
     fun validateAssigned(raw:String) = validateAssigned(raw,null)

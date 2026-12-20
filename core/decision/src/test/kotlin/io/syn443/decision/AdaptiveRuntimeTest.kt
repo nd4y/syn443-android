@@ -183,6 +183,25 @@ class AdaptiveRuntimeTest {
         )) assertEquals(1, AdaptiveRuntime.decode(wire(withProfile(single, raw))).catalogueIDs().size)
     }
 
+    @Test fun sshPinsMustFitOneAuthorizedKeyPerEntry() {
+        val input = fixture()
+        val pin = JsonPrimitive("ssh-ed25519 synthetic-host-key\r\n")
+        val limit = "é".repeat(4096)
+        fun ssh(pins: JsonElement) = profile(type = "ssh", fields =
+            ",\"host_key\":$pins,\"private_key\":\"fixture\\nfixture\",\"user\":\"fixture\"")
+        for (pins in listOf(JsonArray(List(16) { pin }), JsonArray(listOf(JsonPrimitive(limit))))) {
+            val raw = ssh(pins)
+            val runtime = AdaptiveRuntime.decode(wire(withProfile(input, raw)))
+            assertArrayEquals(raw.toByteArray(), runtime.catalogueProfiles().getValue("hop-000"))
+        }
+        for (pins in listOf(pin, JsonArray(emptyList()), JsonArray(List(17) { pin }),
+            JsonArray(listOf(pin, JsonPrimitive(42))), JsonArray(listOf(pin, JsonPrimitive("\u0085"))),
+            JsonArray(listOf(JsonPrimitive("first\u0000second"))), JsonArray(listOf(JsonPrimitive("first\rsecond"))),
+            JsonArray(listOf(pin, JsonPrimitive("first\nsecond"))), JsonArray(listOf(JsonPrimitive(limit + "\n"))))) {
+            reject(wire(withProfile(input, ssh(pins))))
+        }
+    }
+
     @Test fun goCanonicalStringsAndNumberLexemesArePreserved() {
         val input = fixture()
         val escaped = "\\u003c\\u003e\\u0026\\u2028\\u2029\\b\\f\\n\\r\\t\\u0000\\\"\\\\/"

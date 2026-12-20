@@ -142,6 +142,15 @@ class AdaptiveRuntime private constructor(
             }
         }
 
+        /** Match the native SSH constructor before either catalogue or static admission.
+         * Bound the original UTF-8 bytes. Trimming is for validation only: it matches
+         * Go strings.TrimSpace, including U+0085, and permits a trailing CRLF. */
+        fun validSshHostPin(pin: String): Boolean {
+            if (pin.length !in 1..8192 || pin.toByteArray(Charsets.UTF_8).size > 8192) return false
+            val line = pin.trim { Character.isSpaceChar(it) || it in '\t'..'\r' || it == '\u0085' }
+            return line.isNotEmpty() && line.none { it == '\u0000' || it == '\r' || it == '\n' }
+        }
+
         private fun validateProfile(id: String, node: Map<String, AdaptiveValue>) {
             val type = node["type"]?.stringValue()
             val fields = "type tag server server_port " + when (type) {
@@ -167,7 +176,10 @@ class AdaptiveRuntime private constructor(
                     }
                 }
             }
-            if (type == "ssh") require((node["host_key"] as? AdaptiveArray)?.values?.isNotEmpty() == true)
+            if (type == "ssh") {
+                val pins = (node.getValue("host_key") as AdaptiveArray).values
+                require(pins.size in 1..16 && pins.all { validSshHostPin(it.stringValue()) })
+            }
         }
     }
 }

@@ -151,8 +151,16 @@ func privateCatalogueNode(id string, node map[string]any) bool {
 	}
 	if kind == "ssh" {
 		keys, ok := node["host_key"].([]any)
-		if !ok || len(keys) < 1 {
+		if !ok || len(keys) < 1 || len(keys) > 16 {
 			return false
+		}
+		// Keep the same shape as newPinnedSSHOutbound, before a catalogue
+		// becomes selectable. An inline private key can still span lines.
+		for _, value := range keys {
+			pin, ok := value.(string)
+			if !ok || !validSSHHostPin(pin) {
+				return false
+			}
 		}
 	}
 	return true

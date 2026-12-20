@@ -87,6 +87,7 @@ PATH_REQUIRED = {
     'TestPrivateCatalogueOwnsNormalizedProfilesAndRuntimeFactory',
     'TestPrivateCatalogueXHTTPXMUXCarriesPayloadThroughDeclaredChain',
     'TestPrivateCatalogueRejectsNoncanonicalUnsafeAndSubstitutedOptions',
+    'TestPrivateCatalogueSSHHostPinBoundaries',
     'TestPrivateCatalogueBoundsContextAndFreshTypedConstruction',
     'TestPrivatePoolWorkBudgetCannotPublishLateOrCancelPublishedOwners',
     'TestRouteExitCountryStrictTargetsAndJSON',

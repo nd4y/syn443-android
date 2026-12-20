@@ -76,7 +76,7 @@ class AdaptiveEngineConfigTest {
             .put("transport", JSONObject().put("type", "xhttp").put("host", "cover.example.invalid").put("path", "/transport").put("mode", "packet-up")
                 .put("headers", JSONObject().put("X-Fixture", "bounded")))
         catalogue.getJSONObject("hop-003").put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass")
-            .put("host_key", JSONArray().put("ssh-ed25519 synthetic-public-host-key"))
+            .put("host_key", JSONArray().put("ssh-ed25519 synthetic-public-host-key").put("ssh-ed25519 rotated-fixture\r\n"))
         payload(config, "catalogueB64", catalogue)
         EngineConfig.validate(config.toString())
         EngineConfig.validateAssigned(config.toString())
@@ -256,6 +256,8 @@ class AdaptiveEngineConfigTest {
             { it.put("type", "socks").put("version", "6") },
             { it.put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass").put("host_key", JSONArray().put(" ")) },
             { it.put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass").put("host_key", JSONArray().put(123)) },
+            { it.put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass")
+                .put("host_key", JSONArray().put("fixture").put("first\nsecond")) },
             { it.put("type", "ssh").put("user", "fixture").put("host_key", JSONArray().put("fixture-pin")) },
             { it.put("type", "netbird") },
         )
