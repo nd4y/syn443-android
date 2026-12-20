@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const httpsBodyLimit = 4096
@@ -126,10 +127,19 @@ func readHTTPSBodyResponse(conn io.Reader, req *http.Request, expected string) s
 
 func probeHTTPSBodyResponse(parent, ctx context.Context, conn io.Reader, req *http.Request, expected string) (string, bool) {
 	code := readHTTPSBodyResponse(conn, req, expected)
-	if parent.Err() != nil {
+	return finishHTTPSProof(parent, ctx, code, time.Now())
+}
+
+// A socket deadline can fire before the context timer publishes Err.
+// A late read cannot prove success or count as a completed path failure.
+func finishHTTPSProof(parent, ctx context.Context, code string, observed time.Time) (string, bool) {
+	parentDeadline, parentBounded := parent.Deadline()
+	probeDeadline, probeBounded := ctx.Deadline()
+	probeDone := ctx.Err() != nil || probeBounded && !observed.Before(probeDeadline)
+	if parent.Err() != nil || parentBounded && !observed.Before(parentDeadline) {
 		return "cancelled", false
 	}
-	if ctx.Err() != nil {
+	if probeDone {
 		return "check_timeout", false
 	}
 	return code, true

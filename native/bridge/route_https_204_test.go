@@ -60,6 +60,26 @@ func TestHTTPS204RequiresEmptyUnencodedResponseAndBoundedHeaders(t *testing.T) {
 	}
 }
 
+func TestHTTPSResponseCannotOutrunContextDeadline(t *testing.T) {
+	// Exercise the boundary while both real timers are still pending.
+	start := time.Now()
+	parent, cancelParent := context.WithDeadline(context.Background(), start.Add(2*time.Hour))
+	defer cancelParent()
+	ctx, cancel := context.WithDeadline(parent, start.Add(time.Hour))
+	defer cancel()
+	for _, code := range []string{"ok", "response_failed", "http_response_mismatch"} {
+		if got, complete := finishHTTPSProof(parent, ctx, code, start.Add(time.Hour-time.Nanosecond)); !complete || got != code {
+			t.Fatal("in-budget observation changed", got, complete)
+		}
+		if got, complete := finishHTTPSProof(parent, ctx, code, start.Add(time.Hour)); complete || got != "check_timeout" {
+			t.Fatal("probe timer race accepted a late observation", got, complete)
+		}
+		if got, complete := finishHTTPSProof(parent, ctx, code, start.Add(2*time.Hour)); complete || got != "cancelled" {
+			t.Fatal("parent deadline did not take priority", got, complete)
+		}
+	}
+}
+
 func TestHTTPS204TailReadKeepsOriginalDeadline(t *testing.T) {
 	for _, cancelOnHeaders := range []bool{false, true} {
 		name := "original deadline"
@@ -97,7 +117,7 @@ func TestHTTPS204TailReadKeepsOriginalDeadline(t *testing.T) {
 			check := routeCheck{Method: "https_204", Target: service.URL}
 			code, complete := probeRouteWithRoots(parent, routeTestDial, check, roots)
 			if code != "cancelled" || complete {
-				t.Fatal("unterminated 204 became positive evidence")
+				t.Fatalf("late 204 must be cancelled: code=%s complete=%t", code, complete)
 			}
 			select {
 			case <-started:
