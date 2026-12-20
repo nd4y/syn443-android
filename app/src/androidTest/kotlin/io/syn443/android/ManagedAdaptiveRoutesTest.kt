@@ -925,6 +925,35 @@ class ManagedAdaptiveRoutesTest {
             assertTrue(checked)
             assertEquals(hopsOf(current), hopsOf(checkNotNull(h.tick(311000, true, false))))
         }
+        for (interruption in listOf("admission", "waiting", "report")) {
+            Harness(config()).use { h ->
+                val current = prepareHealthy(h)
+                for (at in listOf(301000L, 306000L)) {
+                    val reserve = checkNotNull(h.tick(at))
+                    assertEquals("discard", h.measured(reserve, at, 40).getString("command"))
+                    h.report(h.result(reserve, "discarded", latency = 40, selected = true), at)
+                }
+                var allowed = interruption != "admission"
+                var submitted: JSONObject? = null
+                h.controller.tickBudgeted(311000, true, true, { true }, { allowed }) { raw, _ ->
+                    submitted = JSONObject(JSONObject(raw).getString("commandJson"))
+                    true
+                }
+                if (interruption == "admission") {
+                    assertNull(submitted)
+                } else {
+                    val third = checkNotNull(submitted)
+                    if (interruption == "waiting") assertNull(h.tick(312000, false, false))
+                    if (interruption == "report") allowed = false
+                    assertEquals("discard", h.measured(third, 313000, 40).getString("command"))
+                    h.report(h.result(third, "discarded", latency = 40, selected = true), 313000)
+                }
+                val next = checkNotNull(h.tick(317000))
+                assertEquals(hopsOf(current), hopsOf(next))
+                h.selected(next, 317000)
+                assertNull(h.tick(322000))
+            }
+        }
         for ((mode, unmetered, explore) in listOf(Triple(NetworkMode.CELLULAR, false, true), Triple(NetworkMode.CELLULAR_RESTRICTED, false, true), Triple(NetworkMode.WIFI, true, false))) {
             Harness(config(), mode).use { h ->
                 h.ready(); val first = checkNotNull(h.tick(1000, unmetered, explore)); h.selected(first, 1000, 100)
