@@ -197,6 +197,48 @@ class TransportPathsTest {
         denied(root, "ambiguous_transport_field")
 
         invertedNetworkRoutes()
+        probeTargetsUseTheExitAddressFamily()
+    }
+
+    private fun probeTargetsUseTheExitAddressFamily() {
+        val entry = hop("entry", "socks").put("version", "4a")
+        val exit = hop("exit", "vless", "entry").put("server", "192.0.2.2")
+        val check = JSONObject().put("method", "tcp").put("target", "[2001:db8::1]:443")
+        val checks = JSONArray().put(JSONObject().put("method", "tcp").put("target", "a.example.invalid:443")).put(check)
+        val plan = JSONObject().put("outbound", "entry").put("checks", checks)
+        val root = config(entry, exit, hop("mesh", "netbird"), hop("http", "http"), hop("ssh", "ssh"),
+            hop("local", "direct"), group("mixed", "exit", "entry").put("default", "exit"),
+            group("outer", "exit", "mixed").put("type", "urltest"))
+            .put("route_checks", JSONArray().put(plan))
+        denied(root, "check_ipv6_unavailable")
+        for (required in listOf(true, false)) {
+            plan.put("required", required)
+            for (tag in listOf("entry", "mesh", "mixed", "outer")) {
+                plan.put("outbound", tag)
+                denied(root, "check_ipv6_unavailable")
+            }
+        }
+        for (tag in listOf("exit", "local", "http", "ssh")) valid(root.also { plan.put("outbound", tag) })
+        plan.put("outbound", "entry")
+        entry.put("version", "4")
+        for ((method, target) in listOf(
+            "ssh_banner" to "[::ffff:192.0.2.1]:22", "tls" to "https://[2001:db8::1]:8443/",
+            "https_204" to "https://[::1]/check",
+        )) {
+            check.put("method", method).put("target", target)
+            denied(root, "check_ipv6_unavailable")
+        }
+        check.put("method", "https_exit_ip").put("expected_ip", "2001:db8::2")
+            .put("target", "https://address.example.invalid:443/ip:6?q=2001:db8::1")
+        valid(root)
+        check.put("target", "https://192.0.2.1:443/")
+        valid(root)
+        check.put("target", "https://[2001:db8::1]/")
+        denied(root, "check_ipv6_unavailable")
+        entry.put("version", "5")
+        valid(root)
+        plan.put("outbound", "outer")
+        valid(root)
     }
 
     private fun invertedNetworkRoutes() {

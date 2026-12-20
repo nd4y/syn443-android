@@ -47,7 +47,9 @@ internal object TransportPaths {
         require(if (udp) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
     }
 
-    fun validate(config: JSONObject): Set<String> {
+    class Capabilities(val overlayTags: Set<String>, val ipv6Tags: Set<String>)
+
+    fun validate(config: JSONObject): Capabilities {
         val nodes = config.getJSONArray("outbounds")
         val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
         val visiting = mutableSetOf<String>()
@@ -191,6 +193,6 @@ internal object TransportPaths {
                 }
             }
         }
-        return cache.filterValues { it.netBirdExit }.keys.toSet()
+        return Capabilities(cache.filterValues { it.netBirdExit }.keys.toSet(), cache.filterValues { it.ipv6 }.keys.toSet())
     }
 }

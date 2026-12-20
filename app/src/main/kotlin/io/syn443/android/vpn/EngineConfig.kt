@@ -107,11 +107,11 @@ object EngineConfig {
         }
         val final = value.optJSONObject("route")?.optString("final").orEmpty()
         require(final.isEmpty() || final in tags)
-        val overlayTags = TransportPaths.validate(value)
-        RouteSnapshot.validate(value)
+        val paths = TransportPaths.validate(value)
+        RouteSnapshot.validate(value, paths)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
-        return overlayTags
+        return paths.overlayTags
     }
     private fun utf8Bytes(value: String): Int = java.nio.charset.StandardCharsets.UTF_8.newEncoder()
         .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
