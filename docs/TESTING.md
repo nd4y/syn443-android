@@ -928,3 +928,24 @@ Online. A confirmation does not restart the VPN or replay application data.
 [API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
 uploaded its report before cancellation at 90 minutes. The larger job
 budget allows cleanup. The instrumentation and network deadlines are unchanged.
+
+### AC19 diagnostic exports
+
+In [main run 50585817338](https://github.com/nd4y/syn443-android/actions/runs/50585817338)
+all 11 DiagnosticProjectionTest methods passed on each of API 29, 35 and 37.
+The same class passed on a physical API 34 handset with build 202. The test
+injects synthetic markers into nested objects, URL paths, service names and
+crash details. It checks the ordinary logs response and reads every entry of
+the generated diagnostic ZIP. No user logs or credentials enter the fixtures.
+Remote delivery and permission to collect data require separate checks.
+
+### TCP requirements for route checks
+
+Every current route check opens a TCP stream. Admission checks every reachable
+exit for a plan, including optional checks, V2 profiles and direct wrappers.
+The native runner repeats the check before dispatch. The payload protocol is
+independent of the carrier. A TCP probe on VLESS over HTTP/3 can use a UDP
+hop, but a datagram-only exit cannot serve that probe. The native ordinary
+and race reports must contain the three TCP and two address-family tests.
+These checks cover configuration errors only. They do not measure live DNS
+or establish any transport's availability during a mobile handover.

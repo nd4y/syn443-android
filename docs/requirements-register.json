@@ -715,6 +715,9 @@
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
+        "native/bridge/route_probe_family.go",
+        "native/bridge/route_probe_family_test.go",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
         "native/bridge/ssh_outbound.go"
@@ -3358,6 +3361,9 @@
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/TransportPaths.kt",
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/RouteCheckPlanTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/AdaptiveRuntimeTest.kt",
+        "native/bridge/route_probe_family_test.go",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
         "native/bridge/ssh_outbound.go"
@@ -3497,8 +3503,14 @@
     {
       "id": "AC19",
       "specRow": " Секреты во вложенном JSON, URL paths, serviceName и crash text | Обычные логи/бандл не содержат тестовых секретов |",
-      "status": "planned",
-      "evidence": []
+      "status": "verified",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/support/DiagnosticProjection.kt",
+        "app/src/main/kotlin/io/syn443/android/support/DiagnosticArchive.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/DiagnosticProjectionTest.kt",
+        "docs/TESTING.md#ac19-diagnostic-exports"
+      ],
+      "implementationScope": "Synthetic markers checked in the local logs response and every ZIP entry. Remote collection and consent have separate acceptance cases."
     },
     {
       "id": "AC20",

@@ -49,7 +49,7 @@ internal object TransportPaths {
         require(if (udp) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
     }
 
-    class Capabilities(val overlayTags: Set<String>, val ipv6Tags: Set<String>)
+    class Capabilities(val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>)
 
     fun validate(config: JSONObject, adaptive: AdaptiveRuntime? = null): Capabilities {
         val runtime by lazy(LazyThreadSafetyMode.NONE) {
@@ -84,10 +84,17 @@ internal object TransportPaths {
                 var levels = if (detour.isEmpty()) 0 else prefix.levels + 1
                 if (':' in node.text("server")) require(prefix.ipv6) { "ipv6_entry_unavailable" }
                 val networks = node.list("network")
-                fun allows(kind: String) = networks.isEmpty() || networks == listOf("") || kind in networks
+                if (type == "vless" || type == "socks") {
+                    require(networks.all { it == "tcp" || it == "udp" }) { "invalid_payload_network" }
+                }
+                fun allows(kind: String) = networks.isEmpty() || kind in networks
                 val result = when (type) {
                     "direct" -> prefix.copy(vlessExit = false)
-                    "syn443-adaptive" -> Path(udp = false, ipv6Probe = !runtime.hasIPv4OnlyExit(node.text("group"), tag))
+                    "syn443-adaptive" -> Path(
+                        tcp = !runtime.hasNonTcpExit(node.text("group"), tag),
+                        udp = false,
+                        ipv6Probe = !runtime.hasIPv4OnlyExit(node.text("group"), tag),
+                    )
                     "netbird" -> {
                         val direct = node.optString("connection_mode", "direct") == "direct"
                         if (node.has("direct_ice_timeout_seconds")) {
@@ -198,6 +205,10 @@ internal object TransportPaths {
                 }
             }
         }
-        return Capabilities(cache.filterValues { it.netBirdExit }.keys.toSet(), cache.filterValues { it.ipv6Probe }.keys.toSet())
+        return Capabilities(
+            cache.filterValues { it.netBirdExit }.keys.toSet(),
+            cache.filterValues { it.ipv6Probe }.keys.toSet(),
+            cache.filterValues { it.tcp }.keys.toSet(),
+        )
     }
 }

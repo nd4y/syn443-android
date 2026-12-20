@@ -198,6 +198,46 @@ class TransportPathsTest {
 
         invertedNetworkRoutes()
         probeTargetsUseTheExitAddressFamily()
+        probesNeedTcpPayloadAtEveryExit()
+    }
+
+    private fun probesNeedTcpPayloadAtEveryExit() {
+        val vless = hop("packets", "vless").put("network", "udp")
+            .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))
+        val socks = hop("socks", "socks").put("version", "5").put("network", JSONArray().put("udp"))
+        val probe = JSONObject().put("method", "tcp").put("target", "192.0.2.9:443")
+        val row = JSONObject().put("checks", JSONArray().put(probe))
+        val root = config(vless, socks, hop("local", "direct"), hop("wrap", "direct", "socks"),
+            group("pool", "local", "packets").put("default", "local"),
+            group("auto", "local", "pool").put("type", "urltest"))
+        valid(root)
+        root.put("route_checks", JSONArray().put(row))
+        for ((method, target) in listOf("tcp" to "192.0.2.9:443", "ssh_banner" to "host.example.invalid:22",
+            "https_204" to "https://probe.example.invalid/")) {
+            probe.put("method", method).put("target", target)
+            for (tag in listOf("packets", "socks", "wrap", "pool", "auto")) {
+                row.put("outbound", tag).put("required", tag != "socks")
+                denied(root, "check_tcp_unavailable")
+            }
+            valid(root.also { row.put("outbound", "local") })
+        }
+        // HTTP/3 uses UDP on its carrier, but the final VLESS payload can be TCP.
+        val exit = hop("over-h3", "vless", "packets").put("network", "tcp")
+            .put("transport", JSONObject().put("type", "xhttp"))
+            .put("tls", JSONObject().put("enabled", true).put("alpn", "h3"))
+        root.getJSONArray("outbounds").put(exit)
+        row.put("outbound", "over-h3")
+        valid(root)
+        vless.put("network", JSONArray().put("udp").put("tcp"))
+        row.put("outbound", "auto")
+        valid(root)
+        socks.put("network", JSONArray())
+        row.put("outbound", "wrap")
+        valid(root)
+        for (bad in listOf("", "tcp,udp", JSONArray().put("tcp").put("other"))) {
+            socks.put("network", bad)
+            denied(root, "invalid_payload_network")
+        }
     }
 
     private fun probeTargetsUseTheExitAddressFamily() {

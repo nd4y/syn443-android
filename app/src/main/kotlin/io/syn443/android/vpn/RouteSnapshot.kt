@@ -163,7 +163,7 @@ object RouteSnapshot {
     internal fun validate(config: JSONObject, paths: TransportPaths.Capabilities?) {
         if(!config.has("route_checks"))return
         // configure() can restore a snapshot independently of EngineConfig.
-        // Only an IPv6 literal requires the transport graph on this path.
+        // Every current method opens a TCP stream, including TLS and SSH banner checks.
         val capabilities by lazy(LazyThreadSafetyMode.NONE) { paths ?: TransportPaths.validate(config) }
         val settings=config.getJSONArray("route_checks")
         require(settings.length()<=16)
@@ -176,6 +176,7 @@ object RouteSnapshot {
             require(item.keys().asSequence().all {it in setOf("outbound","required","checks","profile")})
             val tag = item.getString("outbound")
             require(tag in tags && seen.add(tag))
+            require(tag in capabilities.tcpTags) { "check_tcp_unavailable" }
             if(item.has("required")) require(item.get("required") is Boolean)
             val profile = RouteCheckPlans.profile(item)
             if (profile != null) {

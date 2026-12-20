@@ -76,17 +76,17 @@ func TestProbeFamilyPreflightGuardsStaticAndDirectDispatch(t *testing.T) {
 	v6 := routeCheck{Method: "tcp", Target: "[2001:db8::9]:443"}
 	for _, c := range []routeCheck{v6, {Method: "tls", Target: "https://[2001:db8::9]:443/"},
 		{Method: "https_status", Target: "https://[2001:db8::9]/status", HTTPMethod: "GET", ExpectedStatus: 200}} {
-		if !validRouteCheck(c) || !cfg.ipv6.permits("exit", []routeCheck{c}, nil) || !cfg.ipv6.permits("default", []routeCheck{c}, nil) {
+		if !validRouteCheck(c) || !cfg.exits.permits("exit", []routeCheck{c}, nil) || !cfg.exits.permits("default", []routeCheck{c}, nil) {
 			t.Fatal("compatible concrete target rejected")
 		}
 		for _, tag := range []string{"legacy", "mesh", "wrap", "pool", "outer"} {
-			if cfg.ipv6.permits(tag, []routeCheck{v4, c}, nil) {
+			if cfg.exits.permits(tag, []routeCheck{v4, c}, nil) {
 				t.Fatal("unavailable IPv6 exit accepted")
 			}
 		}
 	}
 	domain := routeCheck{Method: "https_exit_ip", Target: "https://a.example.invalid:443/ip:6?q=2001:db8::9", ExpectedIP: "2001:db8::1"}
-	if !validRouteCheck(domain) || !cfg.ipv6.permits("legacy", []routeCheck{domain, v4}, nil) {
+	if !validRouteCheck(domain) || !cfg.exits.permits("legacy", []routeCheck{domain, v4}, nil) {
 		t.Fatal("non-host IPv6 text constrained the dial")
 	}
 	profile := checkPlanProgram(t, []routeCheck{v6}, []string{"l0"}, []routeCheckExpr{}).profile
@@ -104,7 +104,7 @@ func TestProbeFamilyPreflightGuardsStaticAndDirectDispatch(t *testing.T) {
 		t.Fatal("incompatible request reached outbound lookup")
 		return nil, false
 	})
-	r.ipv6 = cfg.ipv6
+	r.exits = cfg.exits
 	for _, plan := range []routePlan{
 		{ID: "route-1", Outbound: "legacy", Checks: []routeCheck{v6}},
 		{ID: "route-1", Outbound: "legacy", Profile: profile},
@@ -126,5 +126,122 @@ func TestProbeFamilyPreflightGuardsStaticAndDirectDispatch(t *testing.T) {
 	selection.Paths[0].Checks = []routeCheck{v4}
 	if !r.configureSelection(string(privateAdaptiveMarshal(t, selection))) {
 		t.Fatal("compatible selection plan rejected")
+	}
+}
+
+func TestProbeTCPPayloadNetworks(t *testing.T) {
+	check := routeCheck{Method: "ssh_banner", Target: "192.0.2.9:22"}
+	for _, kind := range []string{"socks", "vless"} {
+		for _, tc := range []struct {
+			raw  string
+			want bool
+		}{
+			{"", true}, {`[]`, true}, {`"tcp"`, true}, {`["tcp"]`, true}, {`["udp","tcp"]`, true},
+			{`"udp"`, false}, {`["udp"]`, false}, {`["udp","udp"]`, false},
+			{`["tcp","other"]`, false}, {`true`, false}, {`null`, false},
+		} {
+			node := probeOutbound{Tag: "exit", Kind: kind, Network: json.RawMessage(tc.raw)}
+			cfg := routeProbeConfig{Outbounds: []probeOutbound{node}}
+			if !cfg.admit(nil) || cfg.exits.permits("exit", []routeCheck{check}, nil) != tc.want {
+				t.Fatalf("unexpected TCP eligibility for %s with network %s", kind, tc.raw)
+			}
+		}
+	}
+}
+
+func TestProbeTCPPreflightAndLateDispatch(t *testing.T) {
+	raw := []byte(`{"outbounds":[
+		{"tag":"datagrams","type":"socks","version":"5","network":["udp"]},
+		{"tag":"stream","type":"vless","network":"tcp","detour":"datagrams",
+		 "transport":{"type":"xhttp"},"tls":{"enabled":true,"alpn":["h3"]}},
+		{"tag":"wrap","type":"direct","detour":"datagrams"},
+		{"tag":"mixed","type":"selector","outbounds":["stream","datagrams"]},
+		{"tag":"outer","type":"urltest","outbounds":["mixed","stream"]},
+		{"tag":"v4","type":"socks","version":"4a"},
+		{"tag":"mesh","type":"netbird"},
+		{"tag":"compatible","type":"selector","outbounds":["v4","stream"]}
+	]}`)
+	var cfg routeProbeConfig
+	if json.Unmarshal(raw, &cfg) != nil || !cfg.admit(nil) {
+		t.Fatal("unprobed datagram payload must remain available")
+	}
+	v4 := routeCheck{Method: "tcp", Target: "192.0.2.9:443"}
+	v6 := routeCheck{Method: "tls", Target: "https://[2001:db8::9]/"}
+	profile := checkPlanProgram(t, []routeCheck{v4}, []string{"l0"}, []routeCheckExpr{}).profile
+	// UDP is the h3 carrier. It does not restrict TCP payloads on the VLESS exit.
+	if !cfg.exits.permits("stream", []routeCheck{v6}, profile) {
+		t.Fatal("carrier incorrectly constrained the exit")
+	}
+	for _, tag := range []string{"compatible", "v4", "mesh"} {
+		if !cfg.exits.permits(tag, nil, profile) || cfg.exits.permits(tag, []routeCheck{v6}, nil) {
+			t.Fatal("TCP and IPv6 capabilities were conflated")
+		}
+	}
+	r := newRouteRunner(context.Background(), func(string) (adapter.Outbound, bool) {
+		t.Fatal("incompatible TCP request reached outbound lookup")
+		return nil, false
+	})
+	r.exits = cfg.exits
+	for _, tag := range []string{"datagrams", "wrap", "mixed", "outer"} {
+		for _, plan := range []routePlan{
+			{ID: "route-1", Outbound: tag, Checks: []routeCheck{v4}},
+			{ID: "route-1", Outbound: tag, Profile: profile},
+		} {
+			q := routeRequest{Request: "probe", Routes: []routePlan{plan}}
+			if !validRouteRequest(q) || r.start(string(privateAdaptiveMarshal(t, q))) || r.busy {
+				t.Fatalf("late TCP request not blocked on %s", tag)
+			}
+		}
+	}
+	r.nodes = map[string]routeNode{"datagrams": {ID: "route-1", Kind: "socks"}, "stream": {ID: "route-2", Kind: "vless", Detour: "datagrams"}}
+	r.selectors = map[string]map[string]bool{"mixed": {"datagrams": true, "stream": true}}
+	selection := routeSelectionPlan{Selector: "mixed", Paths: []routePlan{
+		{ID: "route-1", Outbound: "datagrams", Checks: []routeCheck{v4}},
+		{ID: "route-2", Outbound: "stream", Checks: []routeCheck{v4}},
+	}}
+	if r.configureSelection(string(privateAdaptiveMarshal(t, selection))) || r.selectionGroup != "" {
+		t.Fatal("TCP selection plan accepted datagram-only candidate")
+	}
+	for _, plan := range []map[string]any{
+		{"outbound": "datagrams", "checks": []routeCheck{v4}},
+		{"outbound": "datagrams", "required": false, "profile": profile},
+	} {
+		root := privateAdaptiveObject(t, raw)
+		root["route_checks"] = []any{plan}
+		p := &checkPlanNoPlatform{}
+		if instance, err := NewRuntime(string(privateAdaptiveMarshal(t, root)), "", 0, p, "fixture", 1, bootMillis()+60_000); instance != nil || err == nil ||
+			err.Error() != "invalid route probe configuration" || p.calls.Load() != 0 {
+			t.Fatal("incompatible TCP plan reached SDK construction")
+		}
+	}
+}
+
+func TestProbeTCPAdaptiveReachableExit(t *testing.T) {
+	raw, _, control := adaptiveRuntimeTestConfig(t, 2)
+	root := privateAdaptiveObject(t, raw)
+	graph, catalogue, groups := privateAdaptiveWireFixture(t, 2)
+	profiles := privateAdaptiveObject(t, catalogue)
+	node := profiles["hop-000"].(map[string]any)
+	node["type"], node["network"] = "vless", "udp"
+	render := func() []byte {
+		root["adaptive_routes"] = json.RawMessage(privateAdaptiveEncode(t, graph, privateAdaptiveMarshal(t, profiles), groups))
+		return privateAdaptiveMarshal(t, root)
+	}
+	rejectAdaptiveRuntimeConfig(t, render(), control)
+	row := root["route_checks"].([]any)[0].(map[string]any)
+	delete(row, "checks")
+	row["profile"] = checkPlanProgram(t, []routeCheck{{Method: "tcp", Target: "192.0.2.9:443"}}, []string{"l0"}, []routeCheckExpr{}).profile
+	rejectAdaptiveRuntimeConfig(t, render(), control)
+	node["network"] = "tcp"
+	if _, input, err := adaptiveRuntimeConfig(string(render()), control); err != nil || input == nil {
+		t.Fatal("compatible adaptive TCP profile rejected")
+	}
+	// An unselected catalogue entry does not constrain a different exit.
+	node["network"] = "udp"
+	doc := privateAdaptiveObject(t, graph)
+	doc["templates"].([]any)[0].(map[string]any)["slots"] = [][]string{{"hop-001"}}
+	graph = privateAdaptiveMarshal(t, doc)
+	if _, input, err := adaptiveRuntimeConfig(string(render()), control); err != nil || input == nil {
+		t.Fatal("unreachable exit incorrectly constrained the group")
 	}
 }

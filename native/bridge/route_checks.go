@@ -79,7 +79,7 @@ type routeRunner struct {
 	assigned       *AssignedRouteCheck
 	ownerEpoch     atomic.Uint64
 	report         routeReport
-	ipv6           routeProbeFamilies
+	exits          routeProbeExits
 	nodes          map[string]routeNode       // Immutable once a runtime starts.
 	selectors      map[string]map[string]bool // Membership of noninterrupting selectors.
 	selectionGroup string
@@ -172,7 +172,7 @@ func (r *routeRunner) configureSelection(raw string) bool {
 	for _, path := range selection.Paths {
 		// V2 selector failover needs a separately pinned selector generation.
 		// A changing selector can never assemble a profile from mixed paths.
-		if path.Profile != nil || !r.ipv6.permits(path.Outbound, path.Checks, nil) {
+		if path.Profile != nil || !r.exits.permits(path.Outbound, path.Checks, nil) {
 			return false
 		}
 		if !members[path.Outbound] || path.ID != r.nodes[path.Outbound].ID || len(r.fixedPath(path.Outbound)) == 0 {
@@ -470,7 +470,7 @@ func (r *routeRunner) start(raw string) bool {
 // Ordinary and assigned checks share the same worker slot and drain boundary.
 func (r *routeRunner) startPlans(q routeRequest, assigned *AssignedRouteCheck) bool {
 	for _, p := range q.Routes {
-		if !r.ipv6.permits(p.Outbound, p.Checks, p.Profile) {
+		if !r.exits.permits(p.Outbound, p.Checks, p.Profile) {
 			return false
 		}
 		if _, ok := r.lookup(p.Outbound); !ok {

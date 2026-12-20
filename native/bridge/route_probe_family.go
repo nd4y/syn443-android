@@ -5,6 +5,9 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
+
+	"github.com/sagernet/sing-box/option"
 )
 
 // Only the dial target dictates the required address family. A domain can
@@ -23,10 +26,20 @@ func checkNeedsIPv6(c routeCheck) bool {
 	return err == nil && addr.Is6()
 }
 
-type routeProbeFamilies map[string]bool // true when every possible exit supports IPv6
+type routeProbeExit struct {
+	tcp, ipv6 bool
+}
 
-func (f routeProbeFamilies) permits(tag string, checks []routeCheck, profile *routeCheckProfile) bool {
-	if f[tag] {
+type routeProbeExits map[string]routeProbeExit
+
+func (exits routeProbeExits) permits(tag string, checks []routeCheck, profile *routeCheckProfile) bool {
+	// Every current method dials a TCP stream, even for an IPv4 target.
+	// A standalone runner without a bound config retains its IPv4-only gate.
+	exit := exits[tag]
+	if exits != nil && !exit.tcp {
+		return false
+	}
+	if exit.ipv6 {
 		return true
 	}
 	for _, c := range checks {
@@ -46,12 +59,13 @@ func (f routeProbeFamilies) permits(tag string, checks []routeCheck, profile *ro
 }
 
 type probeOutbound struct {
-	Tag       string   `json:"tag"`
-	Detour    string   `json:"detour"`
-	Kind      string   `json:"type"`
-	Version   string   `json:"version"`
-	Members   []string `json:"outbounds"`
-	Interrupt bool     `json:"interrupt_exist_connections"`
+	Tag       string          `json:"tag"`
+	Detour    string          `json:"detour"`
+	Kind      string          `json:"type"`
+	Version   string          `json:"version"`
+	Network   json.RawMessage `json:"network,omitempty"`
+	Members   []string        `json:"outbounds"`
+	Interrupt bool            `json:"interrupt_exist_connections"`
 }
 
 type routeProbeConfig struct {
@@ -62,10 +76,21 @@ type routeProbeConfig struct {
 		Checks   []routeCheck       `json:"checks"`
 		Profile  *routeCheckProfile `json:"profile"`
 	} `json:"route_checks"`
-	ipv6 routeProbeFamilies
+	exits routeProbeExits
 }
 
 func (n probeOutbound) socksV5() bool { return n.Version == "" || n.Version == "5" }
+
+// Only SOCKS and VLESS expose the engine's payload network option. The
+// network used to reach the server (e.g. XHTTP over h3) is independent.
+func (n probeOutbound) allowsTCP() bool {
+	if (n.Kind != "socks" && n.Kind != "vless") || len(n.Network) == 0 {
+		return true
+	}
+	var networks option.NetworkList
+	return string(n.Network) != "null" && json.Unmarshal(n.Network, &networks) == nil &&
+		slices.Contains(networks.Build(), "tcp")
+}
 
 // Resolve once at preflight. The query runner must enforce the same bound
 // for later requests from the host, including a changed legacy check target.
@@ -74,64 +99,71 @@ func (cfg *routeProbeConfig) admit(wire *privateAdaptiveWire) bool {
 	for _, node := range cfg.Outbounds {
 		nodes[node.Tag] = node
 	}
-	ipv6 := routeProbeFamilies{}
+	exits := routeProbeExits{}
 	if wire != nil {
-		limited := map[string]bool{}
+		ipv4Only, noTCP := map[string]bool{}, map[string]bool{}
 		for id, raw := range wire.catalogue {
 			var node probeOutbound
 			if json.Unmarshal(raw, &node) != nil {
 				return false
 			}
 			if node.Kind == "socks" && !node.socksV5() {
-				limited[id] = true
+				ipv4Only[id] = true
+			}
+			if !node.allowsTCP() {
+				noTCP[id] = true
 			}
 		}
 		for group, tag := range wire.groups {
-			ipv6[tag] = !wire.graph.HasReachableExit(group, limited)
+			exits[tag] = routeProbeExit{
+				tcp:  !wire.graph.HasReachableExit(group, noTCP),
+				ipv6: !wire.graph.HasReachableExit(group, ipv4Only),
+			}
 		}
 	}
-	// Only a direct wrapper and a selector inherit the exit family. A
-	// detour to a proxy's IPv4 server is not the proxy's final destination.
-	var supports func(string) bool
-	supports = func(tag string) bool {
-		if known, done := ipv6[tag]; done {
+	// Only direct wrappers and groups inherit the payload capabilities
+	// of their dependencies. Intersect all possible group choices.
+	var resolve func(string) routeProbeExit
+	resolve = func(tag string) routeProbeExit {
+		if known, done := exits[tag]; done {
 			return known
 		}
-		ipv6[tag] = false
+		exits[tag] = routeProbeExit{} // An unresolved cycle cannot prove support.
 		node := nodes[tag]
+		exit := routeProbeExit{tcp: node.allowsTCP(), ipv6: true}
 		switch node.Kind {
 		case "selector", "urltest":
 			if len(node.Members) == 0 {
-				return false
+				return routeProbeExit{}
 			}
 			for _, child := range node.Members {
-				if !supports(child) {
-					return false
-				}
+				member := resolve(child)
+				exit.tcp = exit.tcp && member.tcp
+				exit.ipv6 = exit.ipv6 && member.ipv6
 			}
 		case "direct":
-			if node.Detour != "" && !supports(node.Detour) {
-				return false
+			if node.Detour != "" {
+				exit = resolve(node.Detour)
 			}
 		case "socks":
-			if !node.socksV5() {
-				return false
-			}
+			exit.ipv6 = node.socksV5()
+		case "netbird":
+			exit.ipv6 = false
 		case "http", "ssh", "vless":
 		default:
-			return false
+			return routeProbeExit{}
 		}
-		ipv6[tag] = true
-		return true
+		exits[tag] = exit
+		return exit
 	}
 	for tag := range nodes {
-		supports(tag)
+		resolve(tag)
 	}
 	for _, row := range cfg.Checks {
-		if !ipv6.permits(row.Outbound, row.Checks, row.Profile) {
+		if !exits.permits(row.Outbound, row.Checks, row.Profile) {
 			return false
 		}
 	}
-	cfg.ipv6 = ipv6
+	cfg.exits = exits
 	return true
 }
