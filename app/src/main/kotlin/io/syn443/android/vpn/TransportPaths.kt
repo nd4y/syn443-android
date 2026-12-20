@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import io.syn443.decision.AdaptiveRuntime
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,6 +14,7 @@ internal object TransportPaths {
         val hops: Int = 0,
         val levels: Int = 0,
         val netBirdExit: Boolean = false,
+        val ipv6Probe: Boolean = ipv6,
     )
 
     private fun JSONObject.text(key: String): String =
@@ -49,7 +51,10 @@ internal object TransportPaths {
 
     class Capabilities(val overlayTags: Set<String>, val ipv6Tags: Set<String>)
 
-    fun validate(config: JSONObject): Capabilities {
+    fun validate(config: JSONObject, adaptive: AdaptiveRuntime? = null): Capabilities {
+        val runtime by lazy(LazyThreadSafetyMode.NONE) {
+            adaptive ?: AdaptiveRuntime.decode(config.getJSONObject("adaptive_routes").toString().toByteArray(Charsets.UTF_8))
+        }
         val nodes = config.getJSONArray("outbounds")
         val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
         val visiting = mutableSetOf<String>()
@@ -71,7 +76,7 @@ internal object TransportPaths {
                 val branches = members.map { visit(it, depth + 1) }
                 Path(branches.all { it.tcp }, branches.all { it.udp }, branches.all { it.ipv6 },
                     branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels },
-                    netBirdExit = branches.any { it.netBirdExit })
+                    netBirdExit = branches.any { it.netBirdExit }, ipv6Probe = branches.all { it.ipv6Probe })
             } else {
                 val prefix = if (detour.isEmpty()) Path() else visit(detour, depth + 1)
                 var hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
@@ -82,7 +87,7 @@ internal object TransportPaths {
                 fun allows(kind: String) = networks.isEmpty() || networks == listOf("") || kind in networks
                 val result = when (type) {
                     "direct" -> prefix.copy(vlessExit = false)
-                    "syn443-adaptive" -> Path(udp = false)
+                    "syn443-adaptive" -> Path(udp = false, ipv6Probe = !runtime.hasIPv4OnlyExit(node.text("group"), tag))
                     "netbird" -> {
                         val direct = node.optString("connection_mode", "direct") == "direct"
                         if (node.has("direct_ice_timeout_seconds")) {
@@ -193,6 +198,6 @@ internal object TransportPaths {
                 }
             }
         }
-        return Capabilities(cache.filterValues { it.netBirdExit }.keys.toSet(), cache.filterValues { it.ipv6 }.keys.toSet())
+        return Capabilities(cache.filterValues { it.netBirdExit }.keys.toSet(), cache.filterValues { it.ipv6Probe }.keys.toSet())
     }
 }

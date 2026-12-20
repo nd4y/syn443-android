@@ -72,6 +72,15 @@ class AdaptiveRuntimeTest {
         val other = AdaptiveRuntime.decode(" \n".toByteArray() + wire(formatted) + "\t\r\n".toByteArray())
         assertEquals(value.hash, other.hash)
         assertArrayEquals(expected, other.canonicalWire())
+        assertFalse(value.hasIPv4OnlyExit("inside", "managed-inside"))
+        assertThrows(IllegalArgumentException::class.java) { value.hasIPv4OnlyExit("inside", "wrong-tag") }
+        for (version in listOf(null, "", "5", "4", "4a")) {
+            val fields = version?.let { ",\"version\":\"$it\"" }.orEmpty()
+            val bytes = wire(withProfile(fixture(), profile(type = "socks", fields = fields)))
+            val decoded = AdaptiveRuntime.decode(bytes)
+            assertEquals(version == "4" || version == "4a", decoded.hasIPv4OnlyExit("inside", "managed-inside"))
+            assertArrayEquals(bytes, decoded.canonicalWire())
+        }
     }
 
     @Test fun strictShapeAndCanonicalBase64CannotBeCoerced() {

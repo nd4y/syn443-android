@@ -12,6 +12,7 @@ class AdaptiveRuntime private constructor(
     val graph: RouteGraph,
     private val graphRaw: ByteArray,
     private val profiles: Map<String, ByteArray>,
+    private val ipv4Only: Set<String>,
     private val tags: Map<String, String>,
     private val wire: ByteArray,
     val hash: String,
@@ -20,6 +21,10 @@ class AdaptiveRuntime private constructor(
     fun catalogueProfiles(): Map<String, ByteArray> = profiles.mapValues { it.value.copyOf() }
     fun catalogueIDs(): List<String> = profiles.keys.sorted()
     fun groupTags(): Map<String, String> = tags.toMap()
+    fun hasIPv4OnlyExit(groupID: String, tag: String): Boolean {
+        require(tags[groupID] == tag) { "invalid_adaptive_group" }
+        return graph.hasReachableExit(groupID, ipv4Only)
+    }
     /** Contains credentials. Keep this buffer out of logs, telemetry and public DTOs. */
     fun canonicalWire(): ByteArray = wire.copyOf()
     override fun toString(): String = "AdaptiveRuntime([redacted])"
@@ -41,12 +46,15 @@ class AdaptiveRuntime private constructor(
                 val graphInput = unbase64(root.getValue("graphB64"))
                 val catalogue = readCatalogue(root.getValue("catalogueB64"), budget)
                 val owned = linkedMapOf<String, ByteArray>()
+                val ipv4Only = mutableSetOf<String>()
                 val identities = mutableSetOf<String>()
                 var size = 0
                 for ((id, value) in catalogue.toSortedMap()) {
                     require(hopID.matches(id))
                     val node = value.objectValue()
                     validateProfile(id, node)
+                    if (node.getValue("type").stringValue() == "socks" &&
+                        node["version"]?.stringValue().orEmpty() in setOf("4", "4a")) ipv4Only.add(id)
                     val profile = AdaptiveCanonical.bytes(AdaptiveObject(node))
                     require(profile.size in 1..65536)
                     size += id.length + profile.size
@@ -72,7 +80,7 @@ class AdaptiveRuntime private constructor(
                     "groups" to AdaptiveObject(tags.mapValues { AdaptiveString(it.value) }),
                 )))
                 require(canonical.size <= MAX_WIRE_BYTES)
-                return AdaptiveRuntime(graph, canonicalGraph, owned, tags.toMap(), canonical, digest(canonical))
+                return AdaptiveRuntime(graph, canonicalGraph, owned, ipv4Only.toSet(), tags.toMap(), canonical, digest(canonical))
             } catch (_: Exception) {
                 throw IllegalArgumentException("invalid_adaptive_runtime")
             }

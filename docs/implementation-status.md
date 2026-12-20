@@ -806,3 +806,21 @@ the target after each echo. Both protocols have a final negative check with
 the selected listener closed. Unexpected delivery or use of another exit
 fails the test. These bounded loopback cases run in normal and race builds.
 Physical TUN handover and sustained load remain separate AC20 checks.
+
+## Probe budget and reserved providers
+
+[AC55 checks](https://github.com/nd4y/syn443-android/actions/runs/50508301497)
+include three JVM cases and five cases on each of API 29, 35 and 37.
+With 16 healthy groups, 96 routine starts left capacity for the failed
+incumbent and a reserve. A second scenario counted a cancelled peer check
+against the same rolling limit. Once all eight minute slots were occupied,
+the search waited for the oldest charge to expire and resumed at the next
+candidate. Owner replacement preserved the 128-start hourly ceiling.
+Device power measurements remain part of AC13.
+
+[OVL-03 Android evidence](https://github.com/nd4y/syn443-android/actions/runs/50557911977)
+and [paired server evidence](https://github.com/nd4y/syn443-control-plane/actions/runs/50561721668)
+cover the two reserved overlay names. Tailscale and ZeroTier cannot use
+an existing NetBird identity. On all three Android API levels, the provider
+query reported their availability without reading the NetBird snapshot.
+Only the extension boundary is included in version 1.

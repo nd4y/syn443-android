@@ -171,6 +171,25 @@ class RouteCheckProfileTest {
         for(raw in listOf("{", """{"route_checks":[$row""", """{"route_checks":[$row]}trailing""")) rejected {RouteCheckProfiles.inspectEngine(raw)}
     }
     @Test fun profileByteCostAndUnsafePrimitiveTargetsFailBeforeRuntimeConstruction() {
+        val cases = checkNotNull(javaClass.getResourceAsStream("/portable-probe-targets.json")).bufferedReader().use {
+            Json.parseToJsonElement(it.readText()).jsonObject
+        }
+        for ((name, count) in mapOf("valid" to 12, "invalid" to 21)) {
+            val checks = cases.getValue(name).jsonArray
+            assertEquals(count, checks.size)
+            checks.forEachIndexed { index, check ->
+                val wire = profile("""{"id":"a","check":$check}""", """["a"]""", "[]")
+                val result = runCatching { RouteCheckProfile.decode(wire) }
+                if (name == "valid") {
+                    val saved = Json.parseToJsonElement(result.getOrThrow().wireJson()).jsonObject
+                    assertEquals(check, saved.getValue("leaves").jsonArray.single().jsonObject.getValue("check"))
+                } else {
+                    val error = result.exceptionOrNull()
+                    assertTrue("invalid target $index", error is IllegalArgumentException ||
+                        error is IllegalStateException || error is java.net.URISyntaxException)
+                }
+            }
+        }
         rejected {RouteCheckProfile.decode(" ".repeat(24001)+profile())}
         rejected {RouteCheckProfile.decode(profile().replace("a.example","a\uD800.example"))}
         rejected {RouteCheckProfiles.inspectEngine("""{"route_checks":[${" ".repeat(24001)}{"outbound":"entry","required":true,"profile":${profile()}}]}""")}

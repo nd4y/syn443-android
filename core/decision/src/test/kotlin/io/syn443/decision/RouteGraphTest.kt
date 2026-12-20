@@ -13,6 +13,9 @@ class RouteGraphTest {
         assertEquals(ExitClass.RU, graph.groupInfo("ru")?.intent)
         assertEquals(ExitClass.NON_RU, graph.groupInfo("foreign")?.intent)
         assertEquals(ExitClass.privateRoute, graph.groupInfo("inside")?.intent)
+        assertTrue(graph.hasReachableExit("ru", setOf("public")))
+        assertTrue(graph.hasReachableExit("foreign", setOf("public")))
+        assertFalse(graph.hasReachableExit("inside", setOf("public")))
         for (mode in NetworkMode.entries) {
             assertTrue(graph.isDeclaredPath("ru", mode, listOf("public")))
             assertTrue(graph.isDeclaredPath("foreign", mode, listOf("public")))
@@ -97,6 +100,39 @@ class RouteGraphTest {
             }
             assertNull(graph.upperBound("missing"))
         }
+        reachableExitsRequireASimplePathInOneTemplate()
+    }
+
+    private fun reachableExitsRequireASimplePathInOneTemplate() {
+        val ids = listOf("a", "b", "c", "d")
+        fun reaches(slots: String, terminals: String = "a", blocked: String = "", noEntry: String = ""): Boolean {
+            val hops = ids.joinToString(",") { id ->
+                val modes = if (id == noEntry) "[]" else """["CELLULAR_RESTRICTED"]"""
+                """{"id":"$id","entryModes":$modes,"exitClass":"INTERNAL","features":["TCP","IPV4"]}"""
+            }
+            val links = ids.flatMap { from ->
+                ids.filter { it != from }.map { to ->
+                    val features = if (from + to == blocked) """["TCP"]""" else """["TCP","IPV4"]"""
+                    """{"from":"$from","to":"$to","features":$features}"""
+                }
+            }.joinToString(",")
+            val wire = """{"schemaVersion":1,"hops":[$hops],"edges":[$links],
+                "templates":[{"id":"one","slots":[$slots]}],
+                "groups":[{"id":"inside","intent":"INTERNAL","features":["TCP","IPV4"],"templates":["one"]}]}"""
+            return RouteGraph.decode(wire.toByteArray(), ids).hasReachableExit("inside", terminals.map { it.toString() }.toSet())
+        }
+        assertTrue(reaches("""["a","b"]"""))
+        assertFalse(reaches("""["a","b"]""", noEntry = "a"))
+        assertFalse(reaches("""["a"]""", terminals = ""))
+        assertTrue(reaches("""["b"],["a"]"""))
+        assertFalse(reaches("""["b"],["a"]""", blocked = "ba"))
+        assertFalse(reaches("""["a"],["b"],["a"]"""))
+        assertTrue(reaches("""["a","d"],["b"],["a"]"""))
+        assertFalse(reaches("""["d"],["b"],["c"],["a"]""", blocked = "bc"))
+        assertFalse(reaches("""["a","c"],["b"],["c"],["a","b"]""", "ab"))
+        // Each of the first two witnesses collides with another hop. The third works.
+        assertTrue(reaches("""["a","c","d"],["b"],["c"],["a"]"""))
+        assertTrue(reaches("""["a"],["b"],["c"],["a","b","d"]""", "abd"))
     }
 
     @Test fun sharedMalformedGraphsNeverAcquirePartialAuthority() {

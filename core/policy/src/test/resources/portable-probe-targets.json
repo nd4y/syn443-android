@@ -1,0 +1,39 @@
+{
+  "valid": [
+    {"method": "tcp", "target": "home:22"},
+    {"method": "tcp", "target": "7:443"},
+    {"method": "ssh_banner", "target": "2nd-lab.example.invalid:00022"},
+    {"method": "tcp", "target": "192.0.2.1:65535"},
+    {"method": "tcp", "target": "192.0.002.1:443"},
+    {"method": "ssh_banner", "target": "[::ffff:192.0.2.1]:22"},
+    {"method": "tls", "target": "https://[2001:DB8::1]:443/address"},
+    {"method": "https_exit_ip", "target": "https://a.example.invalid:443/ip:6?q=2001:db8::1", "expected_ip": "2001:db8::2"},
+    {"method": "https_204", "target": "https://probe.example.invalid/a%7Cb?key[]=a%2Fb&next=?"},
+    {"method": "https_status", "target": "https://probe.example.invalid/?a=%2F", "http_method": "GET", "expected_status": 200},
+    {"method": "https_exit_country", "target": "https://[2001:db8::1]/", "expected_exit_class": "RU"},
+    {"method": "https_exit_country", "target": "https://country.example.invalid:8443", "expected_exit_class": "NON_RU"}
+  ],
+  "invalid": [
+    {"method": "tcp", "target": "[example.invalid]:443"},
+    {"method": "ssh_banner", "target": "[192.0.2.1]:22"},
+    {"method": "tcp", "target": "example.123:443"},
+    {"method": "tcp", "target": "a.2nd:443"},
+    {"method": "tcp", "target": "192.0.2.256:443"},
+    {"method": "tcp", "target": "example.invalid:000443"},
+    {"method": "ssh_banner", "target": "[fe80::1%eth0]:22"},
+    {"method": "tls", "target": "HTTPS://probe.example.invalid/"},
+    {"method": "tls", "target": "https://[example.invalid]/"},
+    {"method": "tls", "target": "https://[192.0.2.1]/"},
+    {"method": "tls", "target": "https://[fe80::1%25eth0]/"},
+    {"method": "tls", "target": "https://example.123/"},
+    {"method": "https_status", "target": "https://probe.example.invalid/a|b", "http_method": "HEAD", "expected_status": 204},
+    {"method": "https_204", "target": "https://probe.example.invalid/a[b]"},
+    {"method": "https_204", "target": "https://probe.example.invalid/a\\b"},
+    {"method": "https_204", "target": "https://probe.example.invalid/?a=%zz"},
+    {"method": "https_204", "target": "https://probe.example.invalid/?a=%"},
+    {"method": "https_204", "target": "https://probe.example.invalid/?a={b}"},
+    {"method": "https_exit_ip", "target": "https://probe.example.invalid/#", "expected_ip": "192.0.2.1"},
+    {"method": "https_exit_country", "target": "https://country.example.invalid/%2f", "expected_exit_class": "RU"},
+    {"method": "https_exit_country", "target": "https://country.example.invalid/?", "expected_exit_class": "RU"}
+  ]
+}

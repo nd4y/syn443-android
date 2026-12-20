@@ -2,8 +2,30 @@ package bridge
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 )
+
+func TestPortableRouteTargetsMatchPolicyDecoder(t *testing.T) {
+	raw, err := os.ReadFile("testdata/portable-probe-targets.json")
+	var vectors struct{ Valid, Invalid []json.RawMessage }
+	if err != nil || json.Unmarshal(raw, &vectors) != nil || len(vectors.Valid) != 12 || len(vectors.Invalid) != 21 {
+		t.Fatal("missing portable target vectors")
+	}
+	for index, item := range append(vectors.Valid, vectors.Invalid...) {
+		accept := index < len(vectors.Valid)
+		var check routeCheck
+		var profile routeCheckProfile
+		envelope := append([]byte(`{"schemaVersion":2,"id":"probe","revision":1,"deadlineMs":1000,"leaves":[{"id":"a","check":`), item...)
+		envelope = append(envelope, `}],"gates":["a"],"stages":[]}`...)
+		if (json.Unmarshal(item, &check) == nil) != accept || (json.Unmarshal(envelope, &profile) == nil) != accept {
+			t.Fatalf("target decision differed for case %d", index)
+		}
+		if accept && (len(profile.Leaves) != 1 || profile.Leaves[0].Check != check) {
+			t.Fatalf("V2 changed the signed target at case %d", index)
+		}
+	}
+}
 
 func TestRouteCheckWireCannotDiscardDuplicateCaseOrForeignPredicates(t *testing.T) {
 	for _, raw := range []string{

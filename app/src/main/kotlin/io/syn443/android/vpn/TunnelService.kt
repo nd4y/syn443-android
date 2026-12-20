@@ -54,6 +54,9 @@ internal fun admitDeferredFirstTunnel(
     isolationRequired: Boolean, engineHash: String?, activePermit: (String?) -> Boolean,
 ): Boolean = (engineHash == null && isolationRequired) || activePermit(engineHash)
 
+internal fun allowOptionalRouteProbe(idle: Boolean, powerSave: Boolean, battery: Int): Boolean =
+    !idle && !powerSave && battery in 25..100
+
 /** Sole TUN owner, durable intent reconciler and native-process watchdog. Never loads Go. */
 class TunnelService : VpnService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -282,8 +285,14 @@ class TunnelService : VpnService() {
         modeReport=view.withAutomaticCellularDeadline(appliedDetectorExpiry)
         routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
         if(force)routes.force()
-        val power=getSystemService(android.os.PowerManager::class.java)
-        val battery=getSystemService(android.os.BatteryManager::class.java).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        // Missing or stale battery information must not disable mandatory recovery.
+        fun canExplore(): Boolean = runCatching {
+            if (probeContext?.network?.metered != false) return@runCatching false
+            val power = getSystemService(android.os.PowerManager::class.java)
+            val battery = getSystemService(android.os.BatteryManager::class.java)
+                .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            allowOptionalRouteProbe(power.isDeviceIdleMode, power.isPowerSaveMode, battery)
+        }.getOrDefault(false)
         val current={
             runCatching {
                 !destroyed && !retiring && ready && adaptiveRoutes===routes && token==session &&
@@ -303,7 +312,7 @@ class TunnelService : VpnService() {
         }
         startDueMixedCheck(mixed, now, current)
         routes.tickBudgeted(SystemClock.elapsedRealtime(),probeContext?.network?.metered==false,
-            !power.isPowerSaveMode && battery in 25..100,current) {command,latest->
+            canExplore(),current,::canExplore) {command,latest->
             // Storage admission can finish after this callback's service,
             // policy, network or native owner has been replaced. Never borrow
             // a later token to dispatch an old coordinator's command.

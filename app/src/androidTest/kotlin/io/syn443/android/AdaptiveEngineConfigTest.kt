@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.EngineConfig
+import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.decision.AdaptiveRuntime
 import java.io.File
 import java.util.Base64
@@ -89,6 +90,62 @@ class AdaptiveEngineConfigTest {
         assertEquals("5m", rendered.getJSONArray("inbounds").getJSONObject(0).getString("udp_timeout"))
         assertTrue(rendered.getJSONObject("log").getBoolean("disabled"))
         assertEquals(raw, config.toString())
+        ipv6ChecksMustFitReachableAdaptiveExits()
+    }
+
+    private fun ipv6ChecksMustFitReachableAdaptiveExits() {
+        fun withSocks(version: String, chain: Boolean = false, prefix: Boolean = false): JSONObject {
+            val config = setting(2, chain = chain)
+            val catalogue = payload(config, "catalogueB64")
+            catalogue.getJSONObject(if (prefix) "hop-000" else "hop-001")
+                .put("type", "socks").put("version", version)
+            if (prefix) catalogue.getJSONObject("hop-001").put("type", "vless").put("uuid", uuid)
+            payload(config, "catalogueB64", catalogue)
+            return config
+        }
+        fun row(config: JSONObject) = config.getJSONArray("route_checks").getJSONObject(0)
+        fun ipv6(config: JSONObject) {
+            row(config).getJSONArray("checks").getJSONObject(0).put("target", "[2001:db8::1]:443")
+        }
+        fun denied(config: JSONObject) {
+            reject(config)
+            val assigned = assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(config.toString()) }
+            assertEquals("invalid_adaptive_engine_config", assigned.message)
+            val restored = assertThrows(IllegalArgumentException::class.java) { RouteSnapshot.validate(config) }
+            assertEquals("check_ipv6_unavailable", restored.message)
+        }
+        for (version in listOf("4", "4a", "5")) {
+            val mixed = withSocks(version)
+            EngineConfig.validateAssigned(mixed.toString())
+            ipv6(mixed)
+            if (version == "5") EngineConfig.validateAssigned(mixed.toString()) else denied(mixed)
+
+            val selector = withSocks(version)
+            selector.getJSONArray("outbounds").put(JSONObject().put("type", "selector").put("tag", "manual")
+                .put("outbounds", JSONArray().put("direct").put("managed-inside")))
+            val alternative = JSONObject(row(selector).toString()).put("outbound", "manual").put("required", false)
+            alternative.getJSONArray("checks").getJSONObject(0).put("target", "[::ffff:192.0.2.1]:22")
+            selector.getJSONArray("route_checks").put(alternative)
+            if (version == "5") EngineConfig.validateAssigned(selector.toString()) else denied(selector)
+
+            val plan = withSocks(version, chain = true)
+            row(plan).remove("checks")
+            row(plan).put("required", false).put("profile", JSONObject("""{
+                "schemaVersion":2,"id":"connectivity","revision":1,"deadlineMs":12000,
+                "leaves":[{"id":"a","check":{"method":"tcp","target":"a.example.invalid:443"}},
+                          {"id":"b","check":{"method":"tcp","target":"[2001:db8::1]:443"}}],
+                "gates":[],"stages":[{"any":[{"leaf":"a"},{"leaf":"b"}]}]}"""))
+            if (version == "5") EngineConfig.validateAssigned(plan.toString()) else denied(plan)
+        }
+        // The carrier reaches an IPv4 VLESS server. Only the exit handles the probe target.
+        val chain = withSocks("4a", chain = true, prefix = true)
+        ipv6(chain)
+        EngineConfig.validateAssigned(chain.toString())
+        val disconnected = withSocks("4", chain = true)
+        val graph = payload(disconnected, "graphB64").put("edges", JSONArray())
+        payload(disconnected, "graphB64", graph)
+        ipv6(disconnected)
+        EngineConfig.validateAssigned(disconnected.toString())
     }
 
     @Test fun adaptiveXhttpXmuxPreservesCanonicalNativeOptions() {

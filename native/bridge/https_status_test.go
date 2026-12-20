@@ -21,7 +21,7 @@ func TestHTTPSStatusSharedWireAndPortability(t *testing.T) {
 	}
 	for _, example := range vectors.Valid {
 		var check routeCheck
-		if json.Unmarshal(example, &check) != nil || !validV2ProfileCheck(check) {
+		if json.Unmarshal(example, &check) != nil || !validRouteCheck(check) {
 			t.Fatal("valid check rejected")
 		}
 		wire, err := json.Marshal(check)
