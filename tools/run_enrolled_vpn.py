@@ -13,7 +13,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, Fixture, decode
-from emulator_policy_ui import tap, tree
+from emulator_policy_ui import classified_focus_snapshot, tap, tree
 from run_vpn_process_faults import ROOT, PACKAGE, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
 from known_start_slo import SAMPLES, StartupCampaign
@@ -911,12 +911,94 @@ def check_rejected_policies(fixture, proxy, generation):
     assert call('auth-status')['generation'] == generation
 
 
+_MAIN_COMPONENT = (PACKAGE.encode(), b'io.syn443.android.MainActivity')
+_AVD_LAUNCHERS = {
+    (b'com.android.launcher3', b'com.android.launcher3.Launcher'),
+    (b'com.android.launcher3', b'com.android.launcher3.uioverrides.QuickstepLauncher'),
+    (b'com.google.android.apps.nexuslauncher', b'com.google.android.apps.nexuslauncher.NexusLauncherActivity'),
+}
+
+
+def _component(package, activity):
+    return package, package + activity if activity.startswith(b'.') else activity
+
+
+def _require_diagnostic_avd():
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci' or
+            adb('emu', 'avd', 'name').splitlines() != [b'syn443-ci', b'OK'] or
+            adb('shell', 'getprop', 'ro.hardware').strip() not in (b'ranchu', b'goldfish')):
+        raise AssertionError('Disposable CI emulator required for diagnostics')
+
+
+def _diagnostic_focus():
+    """Only retain the window identity for known u0 components. Never log window titles."""
+    try:
+        raw = adb('shell', 'dumpsys', 'window', 'displays', timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return 'focus_unavailable', None
+    snapshot = classified_focus_snapshot(raw)
+    if snapshot['focusCount'] != 1 or snapshot['category'] != 'unrecognized':
+        return snapshot['category'], None
+    if re.search(rb'\bm(?:KeyguardShowing|AodShowing|KeyguardGoingAway)=true\b', raw):
+        return 'keyguard', None
+    focus = re.search(rb'(?m)^\s*mCurrentFocus=([^\r\n]+)', raw)[1].strip()
+    if re.fullmatch(rb'Window\{[a-f0-9]+ u0 (?:NotificationShade|StatusBar)\}', focus):
+        return 'system_ui', None
+    match = re.fullmatch(rb'Window\{([a-f0-9]+) u0 ([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)\}', focus)
+    if not match:
+        return 'unknown_window', None
+    component = _component(match[2], match[3])
+    if component == _MAIN_COMPONENT:
+        return 'app_main', (match[1], component)
+    if component in _AVD_LAUNCHERS:
+        return 'launcher', (match[1], component)
+    if match[2] in (b'com.android.permissioncontroller', b'com.google.android.permissioncontroller',
+                    b'com.android.packageinstaller'):
+        return 'permission_ui', None
+    if match[2] == b'com.android.systemui':
+        return 'system_ui', None
+    return ('app_other' if match[2] == PACKAGE.encode() else 'other_app'), None
+
+
+def _confirmed_launcher(root, window):
+    """The instrumentation task may finish on Home. Never cover a prompt or dismiss a lock."""
+    _, component = window
+    if component not in _AVD_LAUNCHERS or {n.get('package') for n in root.iter('node')} != {component[0].decode()}:
+        return False
+    try:
+        raw = adb('shell', 'dumpsys', 'activity', 'activities', timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if len(raw) > 1_048_576 or re.findall(rb'\bmKeyguardShowing=(\S+)', raw) != [b'false']:
+        return False
+    if re.search(rb'\bm(?:AodShowing|KeyguardGoingAway)=true\b', raw):
+        return False
+    resumed = set(re.findall(rb'(?m)^[ \t]*(?:topResumedActivity=|mResumedActivity:)[ \t]*([^\r\n]+)', raw))
+    if len(resumed) != 1:
+        return False
+    active = re.fullmatch(rb'ActivityRecord\{-?[a-f0-9]+ u0 ([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+) t\d+\}',
+                          resumed.pop().strip())
+    return bool(active and _component(active[1], active[2]) == component and _diagnostic_focus() == ('launcher', window))
+
+
+def _start_diagnostic_home(*, restore=None):
+    _require_diagnostic_avd()
+    if restore is not None and not _confirmed_launcher(*restore):
+        return
+    result = adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+    if re.findall(rb'(?m)^Status:[ \t]*([^\r\n]*)', result) != [b'ok']:
+        raise AssertionError('Diagnostic home launch not acknowledged')
+
+
 def diagnostic_entry(root, width, height):
     """Return the app control or a finite observation and a safe scroll direction."""
     roots = root.findall('node')
-    if not roots or any(node.get('package') != PACKAGE for node in roots):
-        return None, 'other_window', None
-    nodes = [node for node in root.iter('node') if node.get('package') == PACKAGE]
+    if not roots:
+        return None, 'empty_root', None
+    nodes = list(root.iter('node'))
+    packages = {node.get('package') for node in nodes}
+    if packages != {PACKAGE}:
+        return None, 'foreign_root' if len(packages) == 1 else 'mixed_root', None
     labels = [node for node in nodes if 'Диагностический архив' in (node.get('text'), node.get('content-desc'))]
     if not labels:
         # Home places the archive before the account actions and VPN details.
@@ -968,17 +1050,28 @@ def tap_diagnostics_once(width, height):
     """Six observations as before. Never replay a tap, including a lost acknowledgement."""
     assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
     assert width > 0 and height > 0
+    _require_diagnostic_avd()
     previous = direction = None
+    may_restore = True
     reversed_once = False
     observations = []
     for index in range(6):
-        button, state, move = diagnostic_entry(tree(), width, height)
+        root = tree()
+        button, state, move = diagnostic_entry(root, width, height)
+        focus, window = _diagnostic_focus()
+        if focus != 'app_main':
+            previous = None
+            observations.append(state + '/' + focus)
+            if may_restore and focus == 'launcher' and index < 4:
+                _start_diagnostic_home(restore=(root, window))
+            may_restore = False
+            continue
         observations.append(state)
-        bounds = button.get('bounds') if button is not None else None
-        if bounds is not None and bounds == previous:
+        target = (window, button.get('bounds')) if button is not None else None
+        if target is not None and target == previous:
             tap(button)
             return
-        previous = bounds
+        previous = target
         if move is None or index == 5:
             continue
         if direction and direction != move:
@@ -991,6 +1084,7 @@ def tap_diagnostics_once(width, height):
         start, end = (height*3//5, height*2//5) if fine else (height*3//4, height//3)
         if move == 'up':
             start, end = end, start
+        may_restore = False
         adb('shell','input','swipe',str(width//2),str(start),str(width//2),str(end),'320')
     raise AssertionError('Diagnostic entry not stable: ' + ','.join(observations))
 
@@ -1083,7 +1177,7 @@ def enrolled_support_status(fixture, proxy, generation):
     session, = fixture.sessions.values()
     binding_before = session['deviceId'], session['generation']
     progress, probes = proxy.progress, proxy.route_probes
-    adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
+    _start_diagnostic_home()
     def requests(offers, results):
         assert fixture.support_status_requests == {OFFER_PATH: offers, RESULT_PATH: results}
     dimensions = re.findall(r'(\d+)x(\d+)', adb('shell','wm','size').decode())
@@ -1173,7 +1267,7 @@ def enrolled_support_reconnect(fixture, proxy, generation):
     session, = fixture.sessions.values()
     session_before = dict(session)
     progress, probes = proxy.progress, proxy.route_probes
-    adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
+    _start_diagnostic_home()
     dimensions = re.findall(r'(\d+)x(\d+)', adb('shell','wm','size').decode())
     assert dimensions, 'disposable emulator display dimensions unavailable'
     width, height = map(int, dimensions[-1])
@@ -1343,7 +1437,10 @@ def main():
             assert proxy.progress>before
             await_condition(vpn_stopped)
             return result
-        adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
+        if diagnostic:
+            _start_diagnostic_home()
+        else:
+            adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
         before=proxy.progress
         if single_tap:
             tap_connect_once()

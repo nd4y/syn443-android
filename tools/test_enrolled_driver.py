@@ -100,6 +100,9 @@ class DiagnosticEntryTest(unittest.TestCase):
         self.tree = stack.enter_context(patch('run_enrolled_vpn.tree'))
         self.tap = stack.enter_context(patch('run_enrolled_vpn.tap'))
         self.adb = stack.enter_context(patch('run_enrolled_vpn.adb'))
+        stack.enter_context(patch.object(driver, '_require_diagnostic_avd'))
+        self.main = ('app_main', (b'abc', driver._MAIN_COMPONENT))
+        self.focus = stack.enter_context(patch.object(driver, '_diagnostic_focus', return_value=self.main))
 
     @staticmethod
     def screen(bounds='[40,720][500,800]', *, anchor=None, package=PACKAGE, child=False):
@@ -196,6 +199,144 @@ class DiagnosticEntryTest(unittest.TestCase):
             tap_diagnostics_once(1080, 1920)
         self.tree.assert_not_called()
         self.adb.assert_not_called()
+        self.tap.assert_not_called()
+
+    def test_new_window_or_interrupted_focus_requires_two_fresh_samples(self):
+        self.tree.return_value = self.screen()
+        replacement = ('app_main', (b'cab', driver._MAIN_COMPONENT))
+        self.focus.side_effect = [self.main, replacement, ('permission_ui', None), replacement, replacement]
+        tap_diagnostics_once(1080, 1920)
+        self.assertEqual(5, self.tree.call_count)
+        self.tap.assert_called_once()
+        self.adb.assert_not_called()
+
+    def test_foreign_focus_blocks_both_swipe_and_tap_even_with_a_stale_home_tree(self):
+        self.tree.side_effect = [self.screen(), self.screen(), self.screen(anchor='VPN включён')] * 2
+        self.focus.side_effect = [self.main, ('other_app', None), ('permission_ui', None)] * 2
+        with self.assertRaisesRegex(AssertionError, 'other_app.*permission_ui'):
+            tap_diagnostics_once(1080, 1920)
+        self.tap.assert_not_called()
+        self.adb.assert_not_called()
+
+
+class DiagnosticForegroundTest(unittest.TestCase):
+    main = b'  mCurrentFocus=Window{a01 u0 io.syn443.android/.MainActivity}\n'
+    launcher = b'  mCurrentFocus=Window{b02 u0 com.android.launcher3/.uioverrides.QuickstepLauncher}\n'
+    resumed = (b'  topResumedActivity=ActivityRecord{1a u0 com.android.launcher3/'
+               b'com.android.launcher3.uioverrides.QuickstepLauncher t2}\n  mKeyguardShowing=false\n')
+    start = ('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}))
+        self.tree = stack.enter_context(patch.object(driver, 'tree'))
+        self.tap = stack.enter_context(patch.object(driver, 'tap'))
+        self.adb = stack.enter_context(patch.object(driver, 'adb', side_effect=self.reply))
+        self.home_tree = DiagnosticEntryTest.screen()
+        self.launcher_tree = DiagnosticEntryTest.screen(package='com.android.launcher3')
+        self.responses = {
+            ('emu', 'avd', 'name'): b'syn443-ci\nOK\n',
+            ('shell', 'getprop', 'ro.hardware'): b'ranchu\n',
+            ('shell', 'dumpsys', 'activity', 'activities'): self.resumed,
+            self.start: b'Status: ok\n',
+        }
+        self.focus = iter(())
+
+    def reply(self, *args, **kwargs):
+        if args == ('shell', 'dumpsys', 'window', 'displays'):
+            return next(self.focus)
+        return self.responses[args]
+
+    def starts(self):
+        return sum(item.args == self.start for item in self.adb.call_args_list)
+
+    def test_start_requires_disposable_avd_and_exact_acknowledgement(self):
+        for key in (('emu', 'avd', 'name'), ('shell', 'getprop', 'ro.hardware')):
+            with patch.dict(self.responses, {key: b'private'}), self.assertRaises(AssertionError):
+                driver._start_diagnostic_home()
+        self.assertEqual(0, self.starts())
+        driver._start_diagnostic_home()
+        self.assertEqual(1, self.starts())
+        for raw in (b'private', b'Status: timeout\n', b'Status: ok\nStatus: ok\n'):
+            with patch.dict(self.responses, {self.start: raw}), self.assertRaises(AssertionError) as error:
+                driver._start_diagnostic_home()
+            self.assertNotIn('private', str(error.exception))
+        self.assertEqual(4, self.starts())
+
+    def test_only_one_verified_launcher_restore_before_two_stable_home_samples(self):
+        full = self.main.replace(b'/.MainActivity', b'/io.syn443.android.MainActivity')
+        self.focus = iter([self.launcher, self.launcher, self.launcher, self.main, full])
+        self.tree.side_effect = [self.launcher_tree, self.launcher_tree, self.home_tree, self.home_tree]
+        tap_diagnostics_once(1080, 1920)
+        self.assertEqual(1, self.starts())
+        self.assertEqual(4, self.tree.call_count)
+        self.tap.assert_called_once_with(self.home_tree[0][0])
+
+    def test_legacy_resumed_activity_and_full_nexus_launcher_component(self):
+        package = 'com.google.android.apps.nexuslauncher'
+        component = package.encode() + b'/.NexusLauncherActivity'
+        launcher = b'mCurrentFocus=Window{abc u0 ' + component + b'}\n'
+        activity = (b'mResumedActivity: ActivityRecord{c01 u0 ' + package.encode() + b'/' +
+                    package.encode() + b'.NexusLauncherActivity t1}\nmKeyguardShowing=false\n')
+        self.responses[('shell', 'dumpsys', 'activity', 'activities')] = activity
+        self.focus = iter([launcher, launcher, self.main, self.main])
+        self.tree.side_effect = [DiagnosticEntryTest.screen(package=package), self.home_tree, self.home_tree]
+        tap_diagnostics_once(1080, 1920)
+        self.assertEqual(1, self.starts())
+        self.tap.assert_called_once()
+
+    def test_timeout_or_ambiguous_root_never_authorizes_a_gesture(self):
+        mixed = copy.deepcopy(self.home_tree)
+        mixed.append(self.launcher_tree[0])
+        self.tree.side_effect = [mixed, ET.Element('hierarchy'), self.home_tree] * 2
+        self.focus = iter([self.main, self.main, self.main] * 2)
+        with self.assertRaisesRegex(AssertionError, 'mixed_root,empty_root,visible'):
+            tap_diagnostics_once(1080, 1920)
+        self.tap.assert_not_called()
+        self.adb.side_effect = subprocess.TimeoutExpired('private', 3)
+        self.assertEqual(('focus_unavailable', None), driver._diagnostic_focus())
+
+    def test_launcher_cannot_restore_after_swipe_or_foreign_window(self):
+        for first in (self.main, b'mCurrentFocus=null\n'):
+            self.adb.reset_mock()
+            self.focus = iter([first] + [self.launcher] * 5)
+            self.tree.side_effect = [DiagnosticEntryTest.screen(anchor='VPN включён')] + [self.launcher_tree] * 5
+            with patch.dict(self.responses, {('shell','input','swipe','540','1440','540','640','320'): b''}):
+                with self.assertRaisesRegex(AssertionError, 'launcher'):
+                    tap_diagnostics_once(1080, 1920)
+            self.assertEqual(0, self.starts())
+            self.tap.assert_not_called()
+
+    def test_launcher_needs_matching_resumed_activity_unlocked_state_tree_and_final_focus(self):
+        activity = ('shell', 'dumpsys', 'activity', 'activities')
+        self.focus = iter([self.launcher])
+        focus, window = driver._diagnostic_focus()
+        self.assertEqual('launcher', focus)
+        for raw in (self.resumed.replace(b'false', b'true'), self.resumed.splitlines()[0],
+                    self.resumed.replace(b'u0 ', b'u10 '), self.resumed.replace(b'QuickstepLauncher', b'private'),
+                    self.resumed + b'mResumedActivity: private\n', self.resumed + b'mAodShowing=true\n'):
+            with patch.dict(self.responses, {activity: raw}):
+                driver._start_diagnostic_home(restore=(self.launcher_tree, window))
+        driver._start_diagnostic_home(restore=(self.home_tree, window))
+        self.focus = iter([self.main, self.launcher.replace(b'b02', b'b03')])
+        for _ in range(2):
+            driver._start_diagnostic_home(restore=(self.launcher_tree, window))
+        self.assertEqual(0, self.starts())
+
+    def test_blocked_window_evidence_contains_only_fixed_categories(self):
+        self.tree.return_value = self.home_tree
+        self.focus = iter([self.main.replace(b'u0', b'u9'), self.main + self.main,
+                           self.main + b'mKeyguardShowing=true\n',
+                           b'mCurrentFocus=Window{abc u0 com.android.permissioncontroller/.private}\n',
+                           self.main.replace(b'MainActivity', b'private'),
+                           b'mCurrentFocus=Window{abc u0 Application Not Responding: private}\n'])
+        with self.assertRaises(AssertionError) as error:
+            tap_diagnostics_once(1080, 1920)
+        self.assertNotIn('private', str(error.exception))
+        for category in ('unknown_window', 'ambiguous', 'keyguard', 'permission_ui', 'app_other', 'foreign_anr'):
+            self.assertIn(category, str(error.exception))
+        self.assertEqual(0, self.starts())
         self.tap.assert_not_called()
 
 
