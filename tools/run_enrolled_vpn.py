@@ -638,7 +638,9 @@ def _issuer_tunnel(revision):
     state = call('status')
     assert committed_online(state, revision) and state['desiredOn'] is True
     assert all(type(state[key]) is int and state[key] > 0 for key in ('generation', 'networkEpoch'))
-    links = adb('shell', 'ip', 'link', 'show', timeout=8)
+    # Android allows the default read-only listing even on builds where
+    # the explicit 'show' operation is denied to the shell.
+    links = adb('shell', 'ip', 'link', timeout=8)
     rows = re.findall(rb'(?m)^([1-9][0-9]*): (tun[0-9]+)(?:@[^:\s]+)?: <([^>\r\n]+)>', links)
     assert len(rows) == 1 and b'UP' in rows[0][2].split(b',')
     return state['generation'], state['networkEpoch'], rows[0][:2]

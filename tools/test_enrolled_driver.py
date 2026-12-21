@@ -848,6 +848,10 @@ class StoppedControllerRecoveryTest(unittest.TestCase):
                     driver._issuer_tunnel(1)
             links.return_value = up
             self.assertEqual(driver._issuer_tunnel(1), (7, 3, (b'42', b'tun0')))
+            links.assert_called_with('shell', 'ip', 'link', timeout=8)
+            links.side_effect = PermissionError('denied')
+            with self.assertRaises(PermissionError):
+                driver._issuer_tunnel(1)
 
     def test_queue_pressure_requires_rejected_full_batch_and_an_exact_observation_after_stop(self):
         from unittest.mock import call
