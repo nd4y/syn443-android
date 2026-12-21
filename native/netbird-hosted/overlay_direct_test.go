@@ -201,7 +201,94 @@ func directFixtureSYN443(t *testing.T, ctx context.Context, side directSide, ca 
 		t.Fatal("fresh nonce did not complete with the restored direct transport active")
 	}
 	writeDirectMarker(t, "a.returned")
+	waitDirect(t, ctx, "runner did not confirm restored P2P", func() bool { return hasDirectMarker("cycle.start") })
+	requireStoppedOverlay(t, box.Close)
+	cycleDirectSender(t, ctx, side, ca, endpoint)
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
+}
+
+func requireStoppedOverlay(t *testing.T, closeBox func() error) {
+	t.Helper()
+	// wireBox also registers a best-effort cleanup. Only the first, explicit
+	// close can establish that this SDK released its owner before replacement.
+	if closeBox() != nil || netbird.DeferredStatus() != `{"active":false,"phase":"Off"}` {
+		t.Fatal("previous NetBird SDK shutdown was not confirmed")
+	}
+}
+
+func cycleDirectSender(t *testing.T, ctx context.Context, side directSide, ca *x509.CertPool, endpoint netip.AddrPort) {
+	t.Helper()
+	// The loopback VLESS server resolves the original management and relay
+	// hostname via A's isolated /etc/hosts. Direct mode keeps directFixtureDNS.
+	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", directControlHost)
+	if err != nil || len(addresses) != 1 || addresses[0].Unmap().String() != directControlIPA {
+		t.Fatal("VLESS fixture control name did not resolve to A's owned control endpoint")
+	}
+	entry, server := vlessWire(t, "tls")
+	port, ok := entry["server_port"].(int)
+	if !ok || port <= 0 || port > 65535 || entry["server"] != "127.0.0.1" || entry["tag"] != "exit" {
+		t.Fatal("invalid local VLESS server fixture")
+	}
+	ingress := newHostedIngress(t, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)))
+	entry["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+	// A's existing SDK profile is the only available credential in either
+	// replacement. Do not recreate the profile or supply another setup key.
+	emergency := wireBox(t, entry, map[string]any{
+		"type": "netbird", "tag": "mesh", "connection_mode": "vless", "detour": "exit",
+		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": directProfileDir,
+	})
+	mesh, ok := emergency.Outbound().Outbound("mesh")
+	if !ok {
+		t.Fatal("VLESS-backed NetBird outbound is missing")
+	}
+	waitDirect(t, ctx, "same peer did not connect through the VLESS relay", func() bool {
+		return hasDirectMarker("b.cycle-vless-ready") && hostedRelayPeer(endpoint.Addr())
+	})
+	before := ingress.forwarded.Load()
+	if before == 0 || !hostedProbe(ctx, mesh, endpoint, 1) || ingress.forwarded.Load() <= before || !hostedRelayPeer(endpoint.Addr()) {
+		t.Fatal("fourth delivery lacks a fresh nonce, VLESS ingress or relay evidence")
+	}
+	writeDirectMarker(t, "a.cycle-vless")
+	waitDirect(t, ctx, "receiver did not confirm the fourth delivery", func() bool { return hasDirectMarker("b.cycle-vless") })
+
+	// Keep the P2P bridge and upstream management available. Closing only the
+	// VLESS entrance must prevent a new delivery, even on this healthy link.
+	ingress.close()
+	waitDirect(t, ctx, "VLESS entrance did not drain", func() bool {
+		ingress.mu.Lock()
+		defer ingress.mu.Unlock()
+		return ingress.closed && len(ingress.active) == 0
+	})
+	drained := ingress.forwarded.Load()
+	if !directUDPProbe(side.peerDirectIP) || !hostedManagementAt(ctx, ca, directControlAddress) {
+		t.Fatal("control or direct bridge became unavailable during VLESS isolation")
+	}
+	if hostedProbe(ctx, mesh, endpoint, 1) || ctx.Err() != nil {
+		t.Fatal("closed VLESS entrance did not prevent a new overlay delivery")
+	}
+	writeDirectMarker(t, "a.cycle-blocked")
+	waitDirect(t, ctx, "receiver did not confirm VLESS isolation", func() bool { return hasDirectMarker("b.cycle-blocked") })
+	requireStoppedOverlay(t, emergency.Close)
+	if server.Close() != nil {
+		t.Fatal("local VLESS server did not stop")
+	}
+
+	restored := wireBox(t, map[string]any{
+		"type": "netbird", "tag": "mesh", "connection_mode": "direct",
+		"management_url": directControlURL, "hostname": "direct-fixture-a", "state_directory": directProfileDir,
+	})
+	direct, ok := restored.Outbound().Outbound("mesh")
+	if !ok {
+		t.Fatal("restored direct NetBird outbound is missing")
+	}
+	waitDirect(t, ctx, "original peer did not return to P2P after VLESS shutdown", func() bool {
+		return hasDirectMarker("b.cycle-direct-ready") && hostedPeerTransport(endpoint.Addr(), "direct", "", false)
+	})
+	if !hostedProbe(ctx, direct, endpoint, 1) || !hostedPeerTransport(endpoint.Addr(), "direct", "", false) ||
+		ingress.forwarded.Load() != drained {
+		t.Fatal("fifth delivery did not complete over direct P2P with VLESS closed")
+	}
+	writeDirectMarker(t, "a.cycle-direct")
 }
 
 func directFixtureDNS(raw []byte) ([]byte, error) {
@@ -313,7 +400,41 @@ func directFixtureReceiver(t *testing.T, ctx context.Context, side directSide, c
 		return true
 	})
 	writeDirectMarker(t, "b.returned")
+	waitDirect(t, ctx, "runner did not confirm restored P2P", func() bool { return hasDirectMarker("cycle.start") })
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-vless", 4, true)
+	waitDirect(t, ctx, "sender did not check closed VLESS entrance", func() bool { return hasDirectMarker("a.cycle-blocked") })
+	if !directUDPProbe(side.peerDirectIP) || !hostedManagementAt(ctx, ca, directControlAddress) ||
+		hostedDeliveryCount(directFixtureState, 1) != 4 {
+		t.Fatal("closed VLESS entrance changed reachability or allowed an extra delivery")
+	}
+	writeDirectMarker(t, "b.cycle-blocked")
+	requireCycleDelivery(t, ctx, client, side, original, "cycle-direct", 5, false)
 	waitDirect(t, ctx, "runner did not verify that the peers stayed live", func() bool { return hasDirectMarker("runner.done") })
+}
+
+func requireCycleDelivery(t *testing.T, ctx context.Context, client *embed.Client, side directSide, original directIdentity, phase string, deliveries int, relayed bool) {
+	t.Helper()
+	// A newly restarted sender may not have sent its first WireGuard payload
+	// yet. Require both connected peers before allowing the single nonce, then
+	// require the handshake, counters and owned endpoints in the full proof.
+	waitDirect(t, ctx, "receiver did not see the original peer on the selected transport", func() bool {
+		status, err := client.Status()
+		if err != nil || !status.ManagementState.Connected || !status.SignalState.Connected || len(status.Peers) != 1 {
+			return false
+		}
+		peer := status.Peers[0]
+		id := directIdentity{status.LocalPeerState.PubKey, peer.PubKey, status.LocalPeerState.IP, peer.IP}
+		return id == original && peer.ConnStatus == embed.PeerStatusConnected && peer.Relayed == relayed &&
+			hostedDeliveryCount(directFixtureState, 1) == deliveries-1
+	})
+	writeDirectMarker(t, "b."+phase+"-ready")
+	stage := directProofStages(t, phase)
+	waitDirect(t, ctx, "receiver did not verify the next delivery with unchanged identity", func() bool {
+		id, ok := directReceiverProof(client, side, phase, deliveries, relayed, stage)
+		return ok && id == original
+	})
+	stage("identity-unchanged")
+	writeDirectMarker(t, "b."+phase)
 }
 
 func recordDirectDiagnostic(t *testing.T, marker string) {

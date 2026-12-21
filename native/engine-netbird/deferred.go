@@ -35,6 +35,7 @@ type Deferred struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	done           chan struct{}
+	closeErr       error // written only by run, read only after done closes
 	once           sync.Once
 	state          atomic.Value
 	report         atomic.Value
@@ -91,6 +92,8 @@ var deferredPeer struct {
 	current *Deferred
 }
 
+var errCleanupUnconfirmed = errors.New("netbird cleanup_unconfirmed")
+
 func NewDeferredOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options OutboundOptions) (adapter.Outbound, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	makePeer := func() (*Outbound, error) {
@@ -119,6 +122,13 @@ func NewDeferredOutbound(ctx context.Context, router adapter.Router, logger log.
 	return d, nil
 }
 func (d *Deferred) set(phase, reason string, retry retryState) {
+	// The stability sampler may finish a checkpoint write after shutdown.
+	// Never let it replace a terminal cleanup failure.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.state.Load().(moduleState).Reason == "cleanup_unconfirmed" {
+		return
+	}
 	d.state.Store(moduleState{Active: true, Phase: phase, Reason: reason, Mode: d.options.ConnectionMode, Retry: retry, Sampled: time.Now().UnixMilli(), Failure: d.failure.Load().(string)})
 }
 func (d *Deferred) Start(stage adapter.StartStage) error {
@@ -298,15 +308,26 @@ func (d *Deferred) run() {
 				}
 			}()
 			<-d.ctx.Done()
-			_ = stopBounded(peer, d.cleanupTimeout)
+		} else {
+			d.startupCodes.Store(peer.startup.snapshot())
+		}
+		if stopBounded(peer, d.cleanupTimeout) != nil {
+			// Preserve the original owner and its locks. A second Close cannot
+			// establish that an earlier Stop finished or safely reuse its keys.
+			d.closeErr = errCleanupUnconfirmed
+			d.failure.Store("")
+			d.mu.Lock()
+			d.header.Store(connectionHeader{Mode: reportMode(d.options.ConnectionMode), ConnectionUnknown: true})
+			d.resetReportViewsLocked()
+			d.mu.Unlock()
+			// The sampler owns retry after a successful start.
+			d.set("NeedsAction", "cleanup_unconfirmed", d.state.Load().(moduleState).Retry)
+			return
+		}
+		if err == nil {
 			return
 		}
 		d.failure.Store(redactStartupFailure(err, d.options.SetupKey))
-		d.startupCodes.Store(peer.startup.snapshot())
-		if stopBounded(peer, d.cleanupTimeout) != nil {
-			d.set("NeedsAction", "cleanup_unconfirmed", retry)
-			return
-		}
 		d.mu.Lock()
 		d.current = nil
 		d.mu.Unlock()
@@ -393,6 +414,14 @@ func (d *Deferred) Close() error {
 	d.once.Do(func() { close(d.done) })
 	select {
 	case <-d.done:
+		if d.closeErr != nil {
+			return d.closeErr
+		}
+		deferredPeer.Lock()
+		if deferredPeer.current == d {
+			deferredPeer.current = nil
+		}
+		deferredPeer.Unlock()
 		return nil
 	case <-time.After(d.cleanupTimeout + time.Second):
 		return errors.New("overlay stop deadline")

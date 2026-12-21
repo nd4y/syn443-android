@@ -30,18 +30,18 @@ emit_direct_diagnostics() {
     )
     for kind in unavailable host srflx prflx relay other; do
         markers+=("b.diag-local-candidate-$kind" "b.diag-remote-candidate-$kind")
-        for phase in p2p return-ready returned; do
+        for phase in p2p return-ready returned cycle-direct; do
             markers+=("b.diag-proof-$phase-local-candidate-$kind" "b.diag-proof-$phase-remote-candidate-$kind")
         done
     done
     for kind in unparseable shared-bridge mapped-shared-bridge control-bridge outside-owned-bridges; do
-        for phase in p2p return-ready returned; do
+        for phase in p2p return-ready returned cycle-direct; do
             markers+=("b.diag-proof-$phase-local-endpoint-$kind" "b.diag-proof-$phase-remote-endpoint-$kind")
         done
     done
     markers+=("b.diag-proof-p2p-shared-bridge-endpoints"
         "b.diag-proof-return-ready-shared-bridge-endpoints" "b.diag-proof-returned-shared-bridge-endpoints")
-    for phase in p2p relay returned; do
+    for phase in p2p relay returned cycle-vless cycle-direct; do
         for stage in sender-ready exact-deliveries status control-connected single-peer transport \
             handshake bidirectional-bytes owned-endpoints identity-valid; do
             markers+=("b.diag-proof-$phase-$stage")
@@ -54,6 +54,9 @@ emit_direct_diagnostics() {
     done
     markers+=("a.after-restoration" "b.after-restoration" "b.returned-ready"
         "b.diag-proof-relay-identity-unchanged" "b.diag-proof-returned-identity-unchanged")
+    markers+=(b.cycle-vless-ready a.cycle-vless b.cycle-vless a.cycle-blocked b.cycle-blocked
+        b.cycle-direct-ready a.cycle-direct b.cycle-direct b.diag-proof-cycle-direct-shared-bridge-endpoints
+        b.diag-proof-cycle-vless-identity-unchanged b.diag-proof-cycle-direct-identity-unchanged)
     for marker in "${markers[@]}"; do
         if [[ -f "$scratch/exchange/$marker" && ! -L "$scratch/exchange/$marker" ]] &&
             [[ "$(head -c 3 "$scratch/exchange/$marker")" == ok ]]; then
@@ -266,6 +269,17 @@ release_phase direct.restored
 wait_direct_proof after-restoration 12
 wait_direct_proof returned 60
 [[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
+# Only A replaces its SDK. Keep the same live control server, receiver, P2P
+# bridge and process identities through the VLESS outage and return to Direct.
+release_phase cycle.start
+wait_direct_proof cycle-vless
+wait_direct_proof cycle-blocked
+wait_direct_proof cycle-direct
+topology "$server_id" "$control_a" "$control_b"
+topology "$peer_a" "$control_a" "$direct_bridge"
+topology "$peer_b" "$control_b" "$direct_bridge"
+[[ "$(running_actor "$server_id")" == "$server_actor" && "$(running_actor "$peer_a")" == "$a_actor" && "$(running_actor "$peer_b")" == "$b_actor" ]]
 release_phase runner.done
 [[ "$(timeout 30s docker wait "$peer_a")" == 0 && "$(timeout 30s docker wait "$peer_b")" == 0 ]]
 printf 'TestHostedNetBirdDirectBridge/same_peers_return_to_p2p_after_restore PASS\n'
+printf 'TestHostedNetBirdDirectBridge/same_identity_direct_vless_direct_no_fallback PASS\n'
