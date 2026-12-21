@@ -2690,7 +2690,87 @@ class LoginControllerTest {
     @Test fun replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart() =
         verifyRegisteredKeyLoss(replace=true)
 
-    private fun verifyRegisteredKeyLoss(replace:Boolean)=fixture {f->
+    @Test fun missingRegisteredKeyRequiresExplicitLogoutAndFreshOwnerEnrollmentBeforePolicy() =
+        verifyRegisteredKeyLoss(replace=false) { f, old ->
+            val oldAuthorization = f.server.authorization.toUri()
+            val oldSession = f.server.sessions.getValue(old.thumbprint)
+            val oldPolicy = checkNotNull(f.journal.readAssignment(old)?.journal?.active)
+            val start = f.server.paths.size
+            f.controller.cancel(); f.idle()
+            val signedOut = f.journal.snapshot()
+            assertEquals(LoginPhase.SIGNED_OUT, signedOut.phase)
+            assertTrue(signedOut.deviceId.isEmpty() && signedOut.keyAlias.isEmpty() && signedOut.policyHash.isEmpty())
+            assertTrue(signedOut.tombstones == listOf(RegistrationTombstone(old.ownerTag, old.thumbprint)))
+            assertTrue(f.server.activeKeys == setOf(old.thumbprint))
+            assertEquals(start, f.server.paths.size)
+            val directory = File(context.noBackupFilesDir, "login/${f.namespace}")
+            assertFalse(File(directory, "protected.bin").exists())
+            assertFalse(File(directory, "assignment.bin").exists())
+
+            f.restart()
+            f.server.policyReady = false
+            val callback = f.begin()
+            val browser = f.journal.snapshot()
+            assertEquals(LoginPhase.BROWSER, browser.phase)
+            assertTrue(browser.generation > old.generation && browser.deviceId.isEmpty())
+            assertTrue(browser.keyAlias != old.keyAlias && browser.thumbprint != old.thumbprint)
+            assertTrue(browser.thumbprint == Identity.thumbprint(DeviceKey.open(browser.keyAlias).publicKey))
+            assertTrue(browser.tombstones == signedOut.tombstones)
+            assertFalse(f.controller.allowsConnect())
+            val authorization = f.server.authorization.toUri()
+            for (name in listOf("state", "nonce", "code_challenge")) {
+                assertTrue(checkNotNull(authorization.getQueryParameter(name)) != checkNotNull(oldAuthorization.getQueryParameter(name)))
+            }
+            assertTrue(f.server.activeKeys == setOf(old.thumbprint))
+            assertEquals(1, f.server.enrollBodies.size)
+            f.controller.callback(callback); f.idle()
+            val pending = f.journal.snapshot()
+            assertEquals(LoginPhase.PROVISIONING, pending.phase)
+            assertTrue(pending.ownerTag == old.ownerTag && pending.tombstones.isEmpty())
+            assertTrue(pending.thumbprint == browser.thumbprint && pending.keyAlias == browser.keyAlias)
+            assertTrue(pending.deviceId.isNotEmpty() && pending.deviceId != old.deviceId)
+            assertTrue(f.server.activeKeys == setOf(pending.thumbprint))
+            assertEquals(2, f.server.enrollBodies.size)
+            val calls = f.server.paths.drop(start)
+            val exchange = calls.indexOfFirst { it.endsWith("/protocol/openid-connect/token") }
+            val cleanup = calls.indexOf("/v1/identity/devices/revoke")
+            val enroll = calls.indexOf("/v1/devices/enroll")
+            assertTrue(exchange >= 0 && exchange < cleanup && cleanup < enroll && enroll < calls.indexOf("/v1/device/policy"))
+            assertEquals(1, calls.count { it == "/v1/identity/devices/revoke" })
+            val fresh = checkNotNull(LoginPayload.decode(f.journal.readProtected(pending), pending).session).session
+            assertTrue(fresh.deviceId == pending.deviceId && fresh == f.server.sessions.getValue(pending.thumbprint))
+            val previousValues = setOf(oldSession.accessToken, oldSession.refreshToken, oldSession.nonce)
+            val newValues = setOf(fresh.accessToken, fresh.refreshToken, fresh.nonce)
+            assertTrue(newValues.size == 3 && newValues.none { it in previousValues })
+            assertTrue(pending.policyHash.isEmpty())
+            assertNull(f.journal.readAssignment(pending))
+            assertFalse(f.controller.allowsConnect())
+
+            f.server.policyReady = true
+            f.controller.retry(pending.generation); f.idle()
+            assertEquals(LoginPhase.POLICY_CACHED, f.journal.snapshot().phase)
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            f.restart()
+            val restored = f.journal.snapshot()
+            assertTrue(restored.thumbprint == pending.thumbprint && restored.deviceId == pending.deviceId)
+            assertTrue(restored.tombstones.isEmpty() && f.server.activeKeys == setOf(pending.thumbprint))
+            assertThrows(IllegalStateException::class.java) { DeviceKey.open(old.keyAlias) }
+            assertEquals(2, f.server.enrollBodies.size)
+            val state = checkNotNull(f.journal.readAssignment(restored))
+            assertEquals("committed", state.journal.phase)
+            val clock = checkNotNull(state.time)
+            val at = clock.window(clock.boot, SystemClock.elapsedRealtime()).upperMs
+            val active = checkNotNull(state.journal.active)
+            val roots = f.server.bootstrap.roots
+            Policy.verifyBound(active, roots, restored.deviceId, restored.thumbprint, at)
+            assertThrows(IllegalArgumentException::class.java) { Policy.verifyBound(oldPolicy, roots, restored.deviceId, restored.thumbprint, at) }
+            assertThrows(IllegalArgumentException::class.java) { Policy.verifyBound(active, roots, restored.deviceId, old.thumbprint, at) }
+            assertTrue(f.controller.allowsConnect())
+        }
+
+    private fun verifyRegisteredKeyLoss(replace:Boolean, afterLoss:((Fixture, LoginIntent)->Unit)?=null)=fixture {f->
         // Own a newly allocated AndroidKeyStore entry. Never select a deletion target from disk.
         val initial=f.journal.snapshot()
         check(f.namespace.startsWith("test-") && initial.phase==LoginPhase.SIGNED_OUT && initial.keyAlias.isEmpty())
@@ -2744,6 +2824,7 @@ class LoginControllerTest {
             assertTrue(f.controller.startReauthentication(before.generation,before.revision));f.idle()
         }
         assertFenced()
+        afterLoss?.invoke(f,before)
     }
     @Test fun repeatKeycloakLoginKeepsDevicePolicyAndFencesPreviousResults()=fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()

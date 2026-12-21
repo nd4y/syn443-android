@@ -2,6 +2,20 @@
 
 The server accepting a request and the client receiving its response are different events. An enrollment can consume a device slot even if the phone loses the response, closes the browser, crashes or logs out. A client must not create a new key and silently abandon every earlier registration. It also must not retain logged-out private credentials merely to perform future cleanup.
 
+## Device session rotation
+
+A device session has separate access, refresh and nonce values. The client
+rejects a reply that repeats one value in two roles. An accepted rotation
+must replace all three values. Reusing an old value for a different purpose
+also rejects the reply. The device ID and absolute refresh deadline stay
+fixed as the generation advances.
+
+A lost response does not by itself prove that the server rejected a request.
+On a retry of the same operation, the nonce challenge may already reflect
+the new generation. The comparison therefore uses the previous saved session.
+The intermediate challenge is used only for signing. Session rotation never extends the signed
+offline policy deadline.
+
 ## Owner-authenticated cleanup
 
 `POST /v1/identity/devices/revoke` accepts a fresh pinned OIDC/DPoP identity, `requestId` and one to sixteen unique public-key thumbprints. The new proof key must match `cnf.jkt`; the nonce, method, URI, time, replay and exact raw-body hash checks remain required. The caller proves ownership through the issuer/subject pair, not a supplied owner ID, email, device ID or old key. A lost old key is not required.

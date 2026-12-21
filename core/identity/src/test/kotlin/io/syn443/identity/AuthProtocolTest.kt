@@ -65,6 +65,7 @@ class AuthProtocolTest {
         val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
         val denied = listOf(
             json(401, """{"code":"identity_invalid"}""") to AuthFailure.REAUTHENTICATE,
+            json(401, """{"code":"session_reuse"}""") to AuthFailure.REAUTHENTICATE,
             json(403) to AuthFailure.ACCESS_DENIED,
             json(409, """{"code":"reauthentication_required"}""") to AuthFailure.REAUTHENTICATE,
         )
@@ -1194,6 +1195,73 @@ class AuthProtocolTest {
         error(AuthFailure.SESSION_EXPIRED) {f.client.refresh(refresh,previous,IdentityScope())}
         assertEquals(requests,f.requests.size)
     }
+    @Test fun deviceSessionRejectsCollisionsBetweenAccessRefreshAndNonce() {
+        val f = Fixture()
+        val enrollment = IdentityOperation.enroll(pub)
+        val previous = f.current()
+        fun collisions(s: DeviceSession) = listOf(
+            s.copy(refreshToken = s.accessToken),
+            s.copy(nonce = s.accessToken),
+            s.copy(nonce = s.refreshToken),
+        )
+        for (bad in collisions(session())) {
+            f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(bad)) }
+            error(AuthFailure.INVALID_REPLY) { f.client.enroll(enrollment, f.user(), IdentityScope()) }
+            invalid { f.current(bad) }
+        }
+        for (bad in collisions(session(1))) {
+            f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(bad)) }
+            error(AuthFailure.INVALID_REPLY) { f.client.refresh(IdentityOperation.refresh(), previous, IdentityScope()) }
+        }
+        assertEquals(6, f.requests.size)
+    }
+
+    @Test fun refreshRejectsAnyPreviousCredentialInEveryNewSessionRole() {
+        val f = Fixture()
+        val previous = f.current()
+        val old = previous.session
+        val next = session(1)
+        for (value in listOf(old.accessToken, old.refreshToken, old.nonce)) {
+            for (bad in listOf(next.copy(accessToken = value), next.copy(refreshToken = value), next.copy(nonce = value))) {
+                f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(bad)) }
+                error(AuthFailure.INVALID_REPLY) { f.client.refresh(IdentityOperation.refresh(), previous, IdentityScope()) }
+            }
+        }
+        assertEquals(9, f.requests.size)
+        f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(next)) }
+        assertEquals(next, f.client.refresh(IdentityOperation.refresh(), previous, IdentityScope()).session)
+    }
+
+    @Test fun refreshReplayAcceptsChallengeNonceMatchingTheAlreadyRotatedSession() {
+        val f = Fixture()
+        val previous = f.current()
+        val next = session(1)
+        val operation = IdentityOperation.refresh()
+        var calls = 0
+        f.handler = { _, _, headers, body, _, _ ->
+            assertArrayEquals(operation.body.toByteArray(), body)
+            assertEquals("DPoP " + previous.session.refreshToken, headers["Authorization"])
+            val nonce = proofClaims(headers).getValue("nonce").jsonPrimitive.content
+            when (++calls) {
+                1 -> {
+                    assertEquals(previous.session.nonce, nonce)
+                    throw DeliveryException(DeliveryFailure.TRANSPORT)
+                }
+                2 -> {
+                    assertEquals(previous.session.nonce, nonce)
+                    json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to next.nonce))
+                }
+                else -> {
+                    assertEquals(next.nonce, nonce)
+                    json(text = sessionWire(next))
+                }
+            }
+        }
+        error(AuthFailure.TRANSPORT) { f.client.refresh(operation, previous, IdentityScope()) }
+        assertEquals(next, f.client.refresh(operation, previous, IdentityScope()).session)
+        assertEquals(3, calls)
+    }
+
     @Test fun refreshAtTheConservativeDeadlineRequiresLoginWithoutSendingTheToken() {
         val f=Fixture()
         val deadline=f.time().upperMs

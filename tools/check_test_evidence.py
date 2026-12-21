@@ -371,6 +371,7 @@ if mode=="emulator":
     assert all(identities.count(("io.syn443.android.LoginControllerTest", name)) == 1 for name in (
         "missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
         "replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart",
+        "missingRegisteredKeyRequiresExplicitLogoutAndFreshOwnerEnrollmentBeforePolicy",
     )), "Missing or duplicate device-key loss results"
     assert ("io.syn443.android.LoginControllerTest", "signedImplicitDirectCandidateCannotReplaceTheLastGoodPolicy") in identities
     assert {("io.syn443.android.OfflineSupportIncidentTest", name) for name in (
@@ -580,6 +581,9 @@ if mode=="identity":
         'substitutedOrCancelledLogoutRefreshCannotReachRevocation'}}
     assert logout_required <= {(c.get('classname'),c.get('name')) for c in cases}, 'Required expired-access logout cases missing'
     enrollment_refresh_required = {('io.syn443.identity.AuthProtocolTest', name) for name in {
+        'deviceSessionRejectsCollisionsBetweenAccessRefreshAndNonce',
+        'refreshRejectsAnyPreviousCredentialInEveryNewSessionRole',
+        'refreshReplayAcceptsChallengeNonceMatchingTheAlreadyRotatedSession',
         'enrollmentRefreshProofFitsBothDeployedVerifierEdgesWithUnixRoundingAndDelay',
         'enrollmentRefreshRejectsUnboundedServerTimeBeforeSendingCredentials',
         'enrollmentRefreshNonceRetryRecomputesIssuedTimeAndPreservesRequestBytes',
@@ -874,6 +878,7 @@ if mode=="emulator":
     required |= {"assignedActivationPersistsBeforeUseAndCommitsAcrossControllerRestart",
         "missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
         "replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart",
+        "missingRegisteredKeyRequiresExplicitLogoutAndFreshOwnerEnrollmentBeforePolicy",
         "assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
         "preparedRollbackPreflightRequiresTheExactActiveLeaseAndStaysReadOnly",
         "preparedRollbackPreflightCannotConfirmAnActiveLeaseShorterThanTheTrial",
