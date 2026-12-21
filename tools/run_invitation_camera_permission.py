@@ -1,6 +1,7 @@
 """Exercise the system camera prompt on a fresh, disposable Actions emulator."""
 import os
 import re
+import secrets
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -264,23 +265,34 @@ def visible_owner(nodes):
     return 'other'
 
 
+def display_state():
+    # Keep the disposable emulator and shell caller checks in both processes.
+    # A fresh marker binds the finite reply to this observation.
+    marker = secrets.token_hex(8)
+    try:
+        raw = adb('shell', 'content', 'call', '--uri', 'content://' + PACKAGE + '.test.traffic',
+                  '--method', 'enrollmentDisplay', '--arg', marker, timeout=4).strip()
+    except (OSError, subprocess.SubprocessError):
+        return 'unavailable'
+    for state in ('awake', 'asleep', 'off', 'locked'):
+        if raw == ('Result: Bundle[{result=' + marker + '_' + state + '}]').encode('ascii'):
+            return state
+    return 'unavailable'
+
+
 def await_launcher(deadline):
     last = None
     category = 'unavailable'
     while time.monotonic() < deadline:
-        try:
-            power = adb('shell', 'dumpsys', 'power', timeout=3)
-        except (OSError, subprocess.SubprocessError):
-            power = b''
-        if (len(power) <= 1_048_576 and
-                set(re.findall(rb'(?m)^[ \t]*mWakefulness=([^\r\n]*)', power)) == {b'Awake'}):
+        status = display_state()
+        if status == 'awake':
             category, window = focused_window()
             if category == 'launcher' and window is not None and window == last and time.monotonic() < deadline:
                 return
             last = window if category == 'launcher' else None
         else:
             last = None
-            category = 'not_awake'
+            category = 'display_' + status
         time.sleep(.3)
     raise AssertionError('Enrollment display not ready: ' + category)
 

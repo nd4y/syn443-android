@@ -153,14 +153,40 @@ class CameraPermissionTest(unittest.TestCase):
             with patch.object(camera, 'adb', side_effect=[activity, report]):
                 self.assertIsNone(camera.focused_window()[1])
 
+    def test_display_reply_must_be_fresh_exact_and_from_test_apk(self):
+        key = 'a' * 16
+        with patch.object(camera.secrets, 'token_hex', return_value=key):
+            for state in ('awake', 'asleep', 'off', 'locked'):
+                reply = ('Result: Bundle[{result=' + key + '_' + state + '}]').encode()
+                with patch.object(camera, 'adb', return_value=reply) as query:
+                    self.assertEqual(state, camera.display_state())
+                    query.assert_called_once_with('shell', 'content', 'call', '--uri',
+                        'content://io.syn443.android.test.traffic', '--method', 'enrollmentDisplay',
+                        '--arg', key, timeout=4)
+            for bad in (b'', b'Result: Bundle[{result=0123456789abcdef_awake}]',
+                        b'Result: Bundle[{result=aaaaaaaaaaaaaaaa_awake, extra=true}]',
+                        b'Result: Bundle[{result=aaaaaaaaaaaaaaaa_unknown}]',
+                        b'Result: Bundle[{result=invalid_display}]'):
+                with patch.object(camera, 'adb', return_value=bad):
+                    self.assertEqual('unavailable', camera.display_state())
+            with patch.object(camera, 'adb', side_effect=subprocess.TimeoutExpired('test', 4)):
+                self.assertEqual('unavailable', camera.display_state())
+
+    def test_unconfirmed_primary_display_cannot_launch_enrollment(self):
+        for state in ('asleep', 'off', 'locked', 'unavailable'):
+            with patch.object(camera, 'display_state', return_value=state), self.assertRaisesRegex(
+                    AssertionError, 'display_' + state):
+                camera.start_enrollment(self.now + 1)
+
     def test_enrollment_waits_for_a_stable_awake_launcher_and_requires_exact_acknowledgment(self):
         launcher = 'launcher', ('com.android.launcher3', 'com.android.launcher3.Launcher', b'1')
-        with patch.object(camera, 'adb', side_effect=[b'mWakefulness=Asleep'] + [b'mWakefulness=Awake'] * 3 +
-                          [b'Status: ok\r\n']) as adb, \
+        with patch.object(camera, 'display_state', side_effect=['asleep'] + ['awake'] * 3) as displays, \
+                patch.object(camera, 'adb', return_value=b'Status: ok\r\n') as adb, \
                 patch.object(camera, 'focused_window', side_effect=[('keyguard', None), launcher, launcher]):
             camera.start_enrollment(45)
             self.assertEqual(('shell', 'am', 'start', '-W'), adb.call_args.args[:4])
-            self.assertEqual(5, adb.call_count)
+            self.assertEqual(4, displays.call_count)
+            self.assertEqual(1, adb.call_count)
         for reply, category in ((b'Status: timeout\n', 'activity_timeout'),
                                 (b'Status: private-token', 'unknown_status'),
                                 (b'private-token', 'missing_status'),
@@ -191,10 +217,10 @@ class CameraPermissionTest(unittest.TestCase):
     def test_locked_or_unrecognized_display_does_not_start_enrollment(self):
         for category in ('keyguard', 'ambiguous', 'foreign', 'permission', 'unknown'):
             with patch.object(camera, 'focused_window', return_value=(category, None)), \
-                    patch.object(camera, 'adb', return_value=b'mWakefulness=Awake') as adb, \
+                    patch.object(camera, 'display_state', return_value='awake') as state, \
                     self.assertRaisesRegex(AssertionError, 'display not ready'):
                 camera.start_enrollment(self.now + 1)
-            self.assertTrue(all(c.args == ('shell', 'dumpsys', 'power') for c in adb.call_args_list))
+            self.assertGreater(state.call_count, 0)
 
     @staticmethod
     def prompt(owner='com.android.permissioncontroller'):

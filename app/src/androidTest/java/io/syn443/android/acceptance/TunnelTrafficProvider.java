@@ -1,12 +1,14 @@
 package io.syn443.android.acceptance;
 
 import android.Manifest;
+import android.app.KeyguardManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.hardware.display.DisplayManager;
 import android.net.ConnectivityManager;
 import android.net.InetAddresses;
 import android.net.LinkProperties;
@@ -16,8 +18,10 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.Display;
 
 import java.io.BufferedReader;
 import java.io.DataInputStream;
@@ -52,7 +56,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
         boolean handover = baseline || "handoverChanged".equals(method);
         boolean split = "splitDns".equals(method);
         boolean signed = "signed-probe".equals(method);
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed)
+        boolean display = "enrollmentDisplay".equals(method);
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !display)
                 || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches(signed ? "[a-f0-9]{32}" : "[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
@@ -70,6 +75,24 @@ public final class TunnelTrafficProvider extends ContentProvider {
                     || (target.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0
                     || context.checkSelfPermission(Manifest.permission.DUMP) != PackageManager.PERMISSION_DENIED) {
                 throw new SecurityException();
+            }
+            if (display) {
+                // The test APK observes the default display without starting
+                // the enrollment app or opening a network connection.
+                stage = "display";
+                PowerManager power = context.getSystemService(PowerManager.class);
+                KeyguardManager lock = context.getSystemService(KeyguardManager.class);
+                DisplayManager screens = context.getSystemService(DisplayManager.class);
+                if (power == null || lock == null || screens == null) throw new IOException();
+                Display primary = screens.getDisplay(Display.DEFAULT_DISPLAY);
+                if (primary == null || !primary.isValid()) throw new IOException();
+                String state;
+                if (!power.isInteractive()) state = "asleep";
+                else if (primary.getState() != Display.STATE_ON) state = "off";
+                else if (lock.isKeyguardLocked() || lock.isDeviceLocked()) state = "locked";
+                else state = "awake";
+                result.putString("result", arg + "_" + state);
+                return result;
             }
             ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
             stage = "before";
