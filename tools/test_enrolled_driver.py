@@ -7,7 +7,114 @@ import unittest
 from unittest.mock import patch
 from run_enrolled_vpn import stopped_rollback_recovered, failure_summary, logout, committed_online, enrolled_management_outage, prepare_emulator_wifi, operator_mode_candidates
 from run_vpn_process_faults import ControlUnavailable
-from run_enrolled_vpn import PACKAGE, tap_connect_once, verify_outage_queue
+from run_enrolled_vpn import PACKAGE, tap_connect_once, tap_diagnostics_once, verify_outage_queue
+
+
+class DiagnosticEntryTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}))
+        self.tree = stack.enter_context(patch('run_enrolled_vpn.tree'))
+        self.tap = stack.enter_context(patch('run_enrolled_vpn.tap'))
+        self.adb = stack.enter_context(patch('run_enrolled_vpn.adb'))
+
+    @staticmethod
+    def screen(bounds='[40,720][500,800]', *, anchor=None, package=PACKAGE, child=False):
+        root = ET.Element('hierarchy')
+        home = ET.SubElement(root, 'node', package=package, text='private fixture')
+        if anchor is not None:
+            ET.SubElement(home, 'node', package=package, text=anchor)
+        else:
+            button = ET.SubElement(home, 'node', package=package, bounds=bounds, enabled='true', clickable='true')
+            if child:
+                ET.SubElement(button, 'node', package=package, text='Диагностический архив', clickable='false')
+            else:
+                button.set('content-desc', 'Диагностический архив')
+        return root
+
+    def test_one_stable_clickable_parent_after_layout_shift_and_one_direction_correction(self):
+        final = self.screen(child=True)
+        self.tree.side_effect = [self.screen(package='other'), self.screen(anchor='VPN включён'),
+                                 self.screen(anchor='Маршруты и диагностика'), self.screen('[40,650][500,730]', child=True),
+                                 self.screen(child=True), final]
+        tap_diagnostics_once(1080, 1920)
+        self.assertEqual(6, self.tree.call_count)
+        self.tap.assert_called_once_with(final[0][0])
+        down, up = [item.args for item in self.adb.call_args_list]
+        self.assertEqual(down[:3], ('shell', 'input', 'swipe'))
+        self.assertEqual(up[:3], down[:3])
+        self.assertGreater(int(down[4]), int(down[6]))
+        self.assertLess(int(up[4]), int(up[6]))
+        self.assertLess(int(up[6])-int(up[4]), int(down[4])-int(down[6]))
+
+    def test_account_controls_below_archive_move_back_towards_the_header(self):
+        for label in ('Вход в SYN443', 'Выйти и отвязать устройство', 'Привязать по приглашению или QR',
+                      'Чат с администратором', 'Обновление приложения'):
+            with self.subTest(label=label):
+                self.adb.reset_mock()
+                self.tap.reset_mock()
+                final = self.screen()
+                self.tree.side_effect = [self.screen(anchor=label), self.screen(), final]
+                tap_diagnostics_once(1080, 1920)
+                self.adb.assert_called_once()
+                args = self.adb.call_args.args
+                self.assertLess(int(args[4]), int(args[6]))
+                self.tap.assert_called_once_with(final[0][0])
+
+    def test_clipped_entry_is_centered_before_one_tap_and_lost_ack_is_not_replayed(self):
+        final = self.screen()
+        self.tree.side_effect = [self.screen('[40,1830][500,1832]'), self.screen(), final]
+        self.tap.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            tap_diagnostics_once(1080, 1920)
+        self.assertEqual(3, self.tree.call_count)
+        self.tap.assert_called_once_with(final[0][0])
+        self.adb.assert_called_once()
+        self.assertGreater(int(self.adb.call_args.args[4]), int(self.adb.call_args.args[6]))
+
+    def test_navigation_is_bounded_and_never_taps_a_moving_button(self):
+        self.tree.side_effect = [self.screen('[40,65][500,70]'), self.screen(anchor='VPN выключен'),
+                                 self.screen(anchor='Маршруты и диагностика')]
+        with self.assertRaisesRegex(AssertionError, 'clipped_top,before_entry,past_entry'):
+            tap_diagnostics_once(1080, 1920)
+        self.assertEqual(self.adb.call_count, 2)
+        self.tap.assert_not_called()
+        self.tree.side_effect = [self.screen(f'[40,{700+n}][500,{780+n}]') for n in range(6)]
+        with self.assertRaisesRegex(AssertionError, 'not stable'):
+            tap_diagnostics_once(1080, 1920)
+        self.tap.assert_not_called()
+
+    def test_foreign_hidden_disabled_ambiguous_and_invalid_targets_do_not_receive_input(self):
+        screens = [self.screen(package='private.other'), self.screen(anchor='private fixture'),
+                   self.screen('private bounds'), self.screen('[40,700][500,702]'),
+                   self.screen('[40,700][40,780]'), self.screen('[40,700][1500,780]')]
+        for index, attribute, value in ((0, 'package', 'private.other'), (0, 'enabled', 'false'),
+                                        (1, 'visible-to-user', 'false'), (0, 'clickable', 'false')):
+            screen = self.screen(child=True)
+            (screen[0][0] if index == 0 else screen[0][0][0]).set(attribute, value)
+            screens.append(screen)
+        duplicate = self.screen()
+        duplicate[0].append(copy.deepcopy(duplicate[0][0]))
+        screens.append(duplicate)
+        for index, screen in enumerate(screens):
+            with self.subTest(index=index):
+                self.tree.reset_mock()
+                self.tree.return_value = screen
+                with self.assertRaises(AssertionError) as failed:
+                    tap_diagnostics_once(1080, 1920)
+                self.assertNotIn('private', str(failed.exception))
+                self.assertNotIn('bounds=', str(failed.exception))
+                self.assertEqual(6, self.tree.call_count)
+                self.tap.assert_not_called()
+                self.adb.assert_not_called()
+
+    def test_wrong_environment_does_not_read_or_operate_the_screen(self):
+        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'false'}), self.assertRaises(AssertionError):
+            tap_diagnostics_once(1080, 1920)
+        self.tree.assert_not_called()
+        self.adb.assert_not_called()
+        self.tap.assert_not_called()
 
 
 class SignedPolicyReadinessTest(unittest.TestCase):

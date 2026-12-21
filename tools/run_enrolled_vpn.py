@@ -870,6 +870,90 @@ def check_rejected_policies(fixture, proxy, generation):
     assert call('auth-status')['generation'] == generation
 
 
+def diagnostic_entry(root, width, height):
+    """Return the app control or a finite observation and a safe scroll direction."""
+    roots = root.findall('node')
+    if not roots or any(node.get('package') != PACKAGE for node in roots):
+        return None, 'other_window', None
+    nodes = [node for node in root.iter('node') if node.get('package') == PACKAGE]
+    labels = [node for node in nodes if 'Диагностический архив' in (node.get('text'), node.get('content-desc'))]
+    if not labels:
+        # Home places the archive before the account actions and VPN details.
+        # A layout change can move the entry back above the current viewport.
+        visible = {node.get('text') for node in nodes if node.get('visible-to-user') != 'false'}
+        if visible & {'Вход в SYN443', 'Выйти и отвязать устройство', 'Привязать по приглашению или QR',
+                      'Чат с администратором', 'Обновление приложения',
+                      'Маршруты и диагностика', 'Скрыть диагностику',
+                      'Модель маршрутизации для разработчиков', 'Скрыть модель маршрутизации'}:
+            return None, 'past_entry', 'up'
+        if visible & {'Secure Your Network', 'VPN включён', 'VPN выключен', 'Сообщить о проблеме'}:
+            return None, 'before_entry', 'down'
+        return None, 'unrecognized_screen', None
+
+    parents = {child: parent for parent in root.iter('node') for child in parent}
+    buttons = set()
+    for label in labels:
+        current, button = label, None
+        while current is not None:
+            if (current.get('package') != PACKAGE or current.get('enabled') == 'false'
+                    or current.get('visible-to-user') == 'false'):
+                return None, 'inactive', None
+            if button is None and current.get('clickable') == 'true':
+                button = current
+            current = parents.get(current)
+        if button is None or button.get('enabled') != 'true':
+            return None, 'not_actionable', None
+        buttons.add(button)
+    if len(buttons) != 1:
+        return None, 'ambiguous', None
+    button, = buttons
+    bounds = re.fullmatch(r'\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]', button.get('bounds', ''))
+    if not bounds:
+        return None, 'invalid_bounds', None
+    left, top, right, bottom = map(int, bounds.groups())
+    minimum = max(8, min(width, height) // 32)
+    if not (0 <= left < right <= width and right-left >= minimum and top < bottom and bottom-top <= height//3):
+        return None, 'invalid_bounds', None
+    if top < minimum or bottom-top < minimum and top < height//5:
+        return None, 'clipped_top', 'up'
+    if bottom > height-minimum or bottom-top < minimum and bottom > height*4//5:
+        return None, 'clipped_bottom', 'down'
+    if bottom-top < minimum:
+        return None, 'too_small', None
+    return button, 'visible', None
+
+
+def tap_diagnostics_once(width, height):
+    """Six observations as before. Never replay a tap, including a lost acknowledgement."""
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
+    assert width > 0 and height > 0
+    previous = direction = None
+    reversed_once = False
+    observations = []
+    for index in range(6):
+        button, state, move = diagnostic_entry(tree(), width, height)
+        observations.append(state)
+        bounds = button.get('bounds') if button is not None else None
+        if bounds is not None and bounds == previous:
+            tap(button)
+            return
+        previous = bounds
+        if move is None or index == 5:
+            continue
+        if direction and direction != move:
+            if reversed_once:
+                break
+            reversed_once = True
+        direction = move
+        # Short gestures near an edge avoid flinging past the entry a second time.
+        fine = reversed_once or state != 'before_entry'
+        start, end = (height*3//5, height*2//5) if fine else (height*3//4, height//3)
+        if move == 'up':
+            start, end = end, start
+        adb('shell','input','swipe',str(width//2),str(start),str(width//2),str(end),'320')
+    raise AssertionError('Diagnostic entry not stable: ' + ','.join(observations))
+
+
 def enrolled_diagnostic_window(fixture, proxy, generation):
     assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
     assert fixture.diagnostic_enabled and fixture.diagnostic_plain_pulls > 0
@@ -903,7 +987,7 @@ def enrolled_diagnostic_window(fixture, proxy, generation):
                 scroll(down)
         raise AssertionError('enrolled diagnostics control not visible: '+label)
 
-    tap(locate('Диагностический архив'))
+    tap_diagnostics_once(width, height)
     tap(locate('Проверить запрос'))
     locate('Подтвердить согласие')
     assert fixture.diagnostic_offers == 1 and fixture.diagnostic_uploads == 0
@@ -984,7 +1068,7 @@ def enrolled_support_status(fixture, proxy, generation):
                 scroll(down)
         raise AssertionError('enrolled status control not visible: '+label)
 
-    tap(locate('Диагностический архив'))
+    tap_diagnostics_once(width, height)
     # Navigation and passive display must not look up or submit a command.
     button = locate('Проверить запрос статуса')
     requests(0, 0)
@@ -1074,7 +1158,7 @@ def enrolled_support_reconnect(fixture, proxy, generation):
                 adb('shell','input','swipe',str(width//2),str(height*3//4),str(width//2),str(height//3),'320')
         raise AssertionError('enrolled reconnect control not visible: '+label)
 
-    tap(locate('Диагностический архив'))
+    tap_diagnostics_once(width, height)
     button = locate('Проверить предложения')
     requests(0, 0)
     tap(button)
