@@ -170,6 +170,22 @@ class InstrumentationSplitTest(unittest.TestCase):
                 self.assertEqual(1, len(calls))
                 self.assertFalse((root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml').exists())
 
+    def test_reinstall_restores_vpn_permissions_before_external_ui_cases(self):
+        shell = Path(__file__).with_name('run_emulator_tests.sh').read_text()
+        setup, after = shell.split('prepare_vpn_permissions() {', 1)
+        self.assertIn('python3 tools/run_invitation_camera_permission.py', setup)
+        self.assertIn('test "${SYN443_CI_AVD:-}" = syn443-ci', setup)
+        permissions, rest = after.split('\n}\n', 1)
+        self.assertIn('adb -e shell appops set io.syn443.android ACTIVATE_VPN allow', permissions)
+        self.assertIn('if [ "$emulator_sdk" -ge 33 ]; then\n'
+                      '    adb -e shell pm grant io.syn443.android android.permission.POST_NOTIFICATIONS\n'
+                      '  fi', permissions)
+        self.assertTrue(rest.startswith('prepare_vpn_permissions\n'))
+        fresh = rest.split('install_fresh_vpn_fixture() {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('adb -e uninstall io.syn443.android\n', fresh)
+        self.assertIn('adb -e install -r', fresh)
+        self.assertGreater(fresh.index('prepare_vpn_permissions'), fresh.rindex('adb -e install -r'))
+
     def test_job_cleanup_margin_preserves_lifecycle_deadline_and_required_apis(self):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(600, LIFECYCLE_SECONDS)
