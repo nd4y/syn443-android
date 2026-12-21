@@ -17,6 +17,7 @@ CATEGORIES = (
 )
 RUNTIME_ROOTS = (
     'TestCheckPlanV2MetadataCannotDowngradeOrMutateApprovedProfiles',
+    'TestCheckPlanV2HTTPSBodyKeepsLongQueryThroughProfileCopies',
     'TestCheckPlanV2OrdinaryRequiresExactApprovedConcreteProgram',
     'TestCheckPlanV2VariablePathsAndMissingLeaseCannotDispatch',
     'TestCheckPlanV2AdmissionCountsAllDeclaredAlternativeLeaves',
@@ -74,7 +75,7 @@ def fixture_cases(raw, copied):
             required.add(root + '/' + name)
     for root, (_variable, leaves) in SUBCASES.items():
         required.update(root + '/' + leaf for leaf in leaves)
-    assert len(required) == 128, 'Check-plan evidence inventory drift'
+    assert len(required) == 129, 'Check-plan evidence inventory drift'
     return frozenset(required)
 
 
