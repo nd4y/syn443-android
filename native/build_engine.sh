@@ -33,6 +33,7 @@ for name,source in lock['sources'].items():
         if test.returncode==0: subprocess.run(['git','-C',str(target),'apply','-'],input=compat,check=True)
         else: subprocess.run(['git','-C',str(target),'apply','--reverse','--check','-'],input=compat,check=True)
 PY
+python3 "$root/tools/check_netbird_notices.py" "$work/netbird"
 mkdir -p "$work/bridge"
 gofmt -w "$root"/native/bridge/*.go "$root"/native/engine-netbird/*.go
 cp -R "$root/native/engine-netbird" "$work/"
