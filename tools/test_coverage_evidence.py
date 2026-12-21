@@ -55,7 +55,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_split_dns_requires_the_distinct_device_uid_case(self):
         self.assert_named_outcome_gate('SPLIT_DNS_TUN_REQUIRED', [
-            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing split DNS and assigned HTTP device evidence')
 
     def test_adaptive_ipv6_requires_both_exact_device_cases(self):

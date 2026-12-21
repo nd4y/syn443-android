@@ -912,7 +912,7 @@ SPLIT_DNS_TUN_REQUIRED = {
 }
 if mode in SPLIT_DNS_TUN_REQUIRED:
     assert set(SPLIT_DNS_TUN_REQUIRED[mode]) <= set(identities), "Missing split DNS and assigned HTTP device evidence"
-    minimum += 1
+    minimum += 3
     assert len(identities) >= minimum, "Missing additive split DNS device outcome"
 
 RETAINED_TUN_REQUIRED = {
