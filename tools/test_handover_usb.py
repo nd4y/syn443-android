@@ -200,6 +200,54 @@ class UsbTest(unittest.TestCase):
         self.assertTrue(usb.physical("WIFI"))
         self.assertIsNone(usb.owned())
 
+    def test_owned_for_requires_one_fresh_frame_with_usable_wifi_and_shell_owner(self):
+        usb = UsbReader(SERIAL)
+        self.adb.reset_mock()
+        valid = snapshot(self.answers)
+        self.assertEqual(usb.owned_for("WIFI"), OwnedTun(5, 10042, "tun7", ROUTES, 3, "WIFI"))
+        # A separate connectivity read would still show a validated default.
+        self.answers[SNAPSHOT] = valid.replace(WIFI, WIFI.replace("&VALIDATED", ""))
+        self.assertIsNone(usb.owned_for("WIFI"))
+        self.answers[SNAPSHOT] = valid.replace("network{5}", "network{6}")
+        self.assertEqual(usb.owned_for("WIFI").net_id, 6)
+        command = ["adb", "-t", "42", "shell", SNAPSHOT]
+        self.assertEqual([item.args[0] for item in self.adb.call_args_list], [command] * 3)
+        for invalid in (valid.replace("uid:10042", "uid:10043"),
+                        valid.replace(OWNER, OWNER.replace("0-2000", "0-1999")),
+                        valid.replace(VPN, VPN.replace("10042", "10043")),
+                        valid.replace("UnderlyingNetworks: [3]", "UnderlyingNetworks: [3, 4]")):
+            self.answers[SNAPSHOT] = invalid
+            self.assertIsNone(usb.owned_for("WIFI"))
+        self.answers[SNAPSHOT] = valid[:-1]
+        with self.assertRaisesRegex(ValueError, "^adb$"):
+            usb.owned_for("WIFI")
+        for transport in ("VPN", "LTE", "", None):
+            with self.assertRaisesRegex(ValueError, "^transport$"):
+                usb.owned_for(transport)
+
+    def test_owned_for_cellular_rechecks_radio_and_matching_default_underlay(self):
+        usb = UsbReader(SERIAL)
+        self.assertIsNone(usb.owned_for("CELLULAR"))
+        mobile = VPN.replace("[3]", "[4]").replace("VPN|WIFI", "CELLULAR|VPN")
+        self.answers[CONNECTIVITY] = networks(5, WIFI, CELL, mobile)
+        self.assertIsNone(usb.owned_for("WIFI"))
+        self.adb.reset_mock()
+        for radio in ("LTE,Unknown", "LTE+,LTE"):
+            self.answers[RADIO] = radio
+            self.assertEqual(usb.owned_for("CELLULAR"), OwnedTun(5, 10042, "tun7", ROUTES, 4, "CELLULAR"))
+        self.assertEqual([item.args[0][4:] for item in self.adb.call_args_list],
+                         [["getprop", "gsm.network.type"], [SNAPSHOT]] * 2)
+        for radio in ("LTE,NR", "UNKNOWN", "", "NR", "LTE_CA"):
+            self.answers[RADIO] = radio
+            self.assertIsNone(usb.owned_for("CELLULAR"))
+        self.answers[RADIO] = "LTE"
+        for invalid in (networks(4, WIFI, CELL, VPN), networks(3, WIFI, CELL, mobile),
+                        networks(4, WIFI, CELL.replace("INTERNET", "MMS"), mobile),
+                        networks(4, WIFI, CELL.replace("NOT_VPN", "VALIDATED"), mobile)):
+            self.answers[CONNECTIVITY] = invalid
+            self.assertIsNone(usb.owned_for("CELLULAR"))
+        self.assertEqual(self.curl, [])
+
     def test_one_checked_shell_per_fresh_owner_snapshot(self):
         usb = UsbReader(SERIAL)
         self.adb.reset_mock()

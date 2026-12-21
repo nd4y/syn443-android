@@ -52,7 +52,11 @@ ID, owning UID and interface across that request. The VPN must also name
 one connected underlying network of the expected type. Its ID must remain
 stable and agree with the physical default when Android reports one. A
 usable LTE default starts the clock even if the VPN still points at Wi-Fi.
-Changing either network requires a fresh probe on the original clock. The owner UID must match the
+Before and after each request the observer uses a fresh Android connectivity
+snapshot to check both ownership and physical readiness. Separate snapshots
+could describe different networks during a switch. The final physical check
+after reading the policy is independent. Changing either network requires a
+fresh probe on the original clock. The owner UID must match the
 baseline across the entire run. This demonstrates routing of that request. It cannot
 prove the remote exit country or the path of traffic from every other app.
 

@@ -77,9 +77,10 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                          revision=revision, expected_config=expected_config)
             if not ready(before, **guard):
                 return None
-            owner = reader.owned()
-            if (not owner or owner.transport != target or not reader.physical(target)
-                    or elapsed(clock, start) >= RECOVERY_MS):
+            # VPN ownership and the usable underlying link must agree in one
+            # snapshot on each side. Never reuse the initial link observation.
+            owner = reader.owned_for(target)
+            if not owner or owner.transport != target or elapsed(clock, start) >= RECOVERY_MS:
                 return None
             # A new VPN network may be created during recovery, but the
             # package identity must still match the initial successful probe.
@@ -88,7 +89,7 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             require(owner.uid == owner_uid)
             outcome = reader.probe()
             response_ms = elapsed(clock, start)
-            end_owner = reader.owned()
+            end_owner = reader.owned_for(target)
             after, auth = checked_controls()
             if end_owner is None or end_owner.identity != owner.identity:
                 return None

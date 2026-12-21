@@ -60,6 +60,9 @@ class Device:
         return OwnedTun(self.net_id, self.uid, "tun1", str(IPv4Address(0)) + "/0 -> tun1 mtu 1400",
                         self.underlay_id, self.transport)
 
+    def owned_for(self, transport):
+        return self.owned() if self.physical(transport) else None
+
     def probe(self):
         self.attempts += 1
         self.ns += 1_000_000
@@ -176,6 +179,40 @@ class CampaignTest(unittest.TestCase):
         phone.owned = lambda: actual()._replace(transport="CELLULAR")
         self.assertFalse(phone.run()["sloPassed"])
         self.assertEqual(phone.attempts, 0)
+
+    def test_joint_snapshot_cannot_be_substituted_by_a_separate_ready_network(self):
+        for reject in (3, 4):  # Before or after the first cellular HTTPS exchange.
+            with self.subTest(snapshot=reject):
+                phone = Device()
+                calls = []
+
+                def sample(target):
+                    calls.append((target, phone.attempts))
+                    if len(calls) == reject:
+                        return None
+                    return Device.owned_for(phone, target)
+
+                phone.owned_for = sample
+                report = phone.run()
+                self.assertTrue(report["sloPassed"])
+                self.assertEqual(3 if reject == 3 else 4, phone.attempts)
+                self.assertEqual(651 if reject == 3 else 652, report["rows"][0]["elapsedMs"])
+                self.assertEqual([("WIFI", 0), ("WIFI", 1), ("CELLULAR", 1)], calls[:3])
+                self.assertEqual([("WIFI", phone.attempts - 1), ("WIFI", phone.attempts)], calls[-2:])
+
+    def test_joint_snapshot_failure_does_not_retry_with_independent_owner_reads(self):
+        phone = Device()
+
+        def reject(target):
+            if target == "CELLULAR":
+                raise ValueError("invalid snapshot")
+            return Device.owned_for(phone, target)
+
+        phone.owned_for = reject
+        report = phone.run()
+        self.assertEqual("failed", report["rows"][0]["outcome"])
+        self.assertEqual(1, phone.attempts)
+        self.assertFalse(report["sloPassed"])
 
     def test_network_changed_during_probe_retries_with_original_clock(self):
         phone = Device()
