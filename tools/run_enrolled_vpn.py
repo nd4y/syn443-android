@@ -769,6 +769,43 @@ def enrolled_operator_mode(fixture):
             reserve.server_close()
 
 
+def signed_probe_response(proxy, *, package, stage):
+    """One test-APK socket through the current VPN, plus the proxy's matching send."""
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
+            or package != PACKAGE + '.test' or type(stage) is not str or stage not in (
+                'baseline', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed')):
+        raise ValueError('Invalid signed-policy probe context')
+    token = secrets.token_hex(16)
+    challenge = token.encode('ascii')
+    witness = _StartReply(b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge + b'\r\nConnection: close\r\n\r\n')
+    proxy.start_witness = witness
+    proxy.start_challenge = challenge
+    try:
+        # The provider enforces an 8 s socket deadline. Allow bounded IPC startup
+        # and teardown, but never replay the call after an uncertain delivery.
+        try:
+            raw = adb('shell', 'content', 'call', '--uri', 'content://' + package + '.traffic',
+                      '--method', 'signed-probe', '--arg', token, timeout=15).strip()
+        except subprocess.TimeoutExpired:
+            reason = 'adb_timeout'
+        except (OSError, subprocess.CalledProcessError):
+            reason = 'adb_failed'
+        else:
+            if raw == b'Result: Bundle[{result=' + challenge + b'_ok}]':
+                # The device can consume a local write just before sendall returns.
+                if witness.written.wait(1) and not witness.failed.is_set():
+                    return
+                reason = 'missing_proxy_send'
+            else:
+                failure = re.fullmatch(
+                    rb'Result: Bundle\[\{result=invalid_(uid|before|connect|write|read|reply|after|timeout)\}\]', raw)
+                reason = failure[1].decode('ascii') if failure else 'invalid_receipt'
+        raise AssertionError(f'Signed policy probe failed (stage={stage}, proxy={witness.snapshot()}, reason={reason})')
+    finally:
+        proxy.start_challenge = None
+        proxy.start_witness = None
+
+
 def check_rejected_policies(fixture, proxy, generation):
     """Deliver each negative AC06 example over the normal, authenticated policy endpoint."""
     from policy_fixture import b64
@@ -808,6 +845,9 @@ def check_rejected_policies(fixture, proxy, generation):
     engine = pid(':engine')
     activation = call('status')['policy']['activationGeneration']
     assert engine
+    signed_probe_response(proxy, package=peer, stage='baseline')
+    assert committed(2) and pid(':engine') == engine
+    assert call('status')['policy']['activationGeneration'] == activation
 
     # Unlike revision 2's lease-only renewal, revision 3 must actually apply
     # and acknowledge a changed configuration. Keep the same proxy endpoint.
@@ -848,7 +888,7 @@ def check_rejected_policies(fixture, proxy, generation):
         assert committed(2)
         received_before = proxy.progress
         await_condition(lambda: proxy.progress > received_before, 100)
-        known_start_response(proxy, package=peer, stage=stage)
+        signed_probe_response(proxy, package=peer, stage=stage)
         assert committed(2) and pid(':engine') == engine
         assert call('status')['policy']['activationGeneration'] == activation
         assert fixture.registrations == 1 and set(fixture.sessions) == {thumb}
@@ -864,7 +904,7 @@ def check_rejected_policies(fixture, proxy, generation):
     assert report['outcome'] == 'committed' and report['activePolicyRevision'] == 3
     assert report['activationGeneration'] == call('status')['policy']['activationGeneration'] > activation
     assert fixture.activation_attempts[(thumb, 3)] > 0
-    known_start_response(proxy, package=peer, stage='committed')
+    signed_probe_response(proxy, package=peer, stage='committed')
     assert committed(3)
     assert fixture.registrations == 1 and fixture.sessions[thumb]['deviceId'] == device
     assert call('auth-status')['generation'] == generation

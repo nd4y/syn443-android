@@ -1,13 +1,95 @@
 import copy
 import os
+import subprocess
 import xml.etree.ElementTree as ET
 from contextlib import ExitStack
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import run_enrolled_vpn as driver
 from run_enrolled_vpn import stopped_rollback_recovered, failure_summary, logout, committed_online, enrolled_management_outage, prepare_emulator_wifi, operator_mode_candidates
 from run_vpn_process_faults import ControlUnavailable
 from run_enrolled_vpn import PACKAGE, tap_connect_once, tap_diagnostics_once, verify_outage_queue
+
+
+class SignedProbeTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}))
+        self.proxy = SimpleNamespace()
+        self.peer = PACKAGE + '.test'
+        self.token = 'ab' * 16
+        self.raw = self.token.encode('ascii')
+        self.ok = b'Result: Bundle[{result=' + self.raw + b'_ok}]\n'
+        self.expected = b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + self.raw + b'\r\nConnection: close\r\n\r\n'
+        stack.enter_context(patch.object(driver.secrets, 'token_hex', return_value=self.token))
+        self.call = stack.enter_context(patch.object(driver, 'adb'))
+
+    def trial(self, reply, *, send='exact'):
+        def provider(*args, **kwargs):
+            self.assertEqual(self.raw, self.proxy.start_challenge)
+            witness = self.proxy.start_witness
+            self.assertEqual(self.expected, witness.expected)
+            self.assertEqual('unseen', witness.snapshot())
+            def write(data):
+                if send == 'broken':
+                    raise OSError()
+            stream = SimpleNamespace(settimeout=None, makefile=None, sendall=write)
+            socket = driver._ObservedReplySocket(stream, witness)
+            try:
+                socket.sendall(self.expected if send != 'health' else b'HTTP/1.1 204 No Content\r\n\r\n')
+            except OSError:
+                self.assertEqual('broken', send)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        self.call.reset_mock()
+        self.call.side_effect = provider
+        try:
+            driver.signed_probe_response(self.proxy, package=self.peer, stage='signature')
+        finally:
+            self.call.assert_called_once_with('shell', 'content', 'call', '--uri', 'content://' + self.peer + '.traffic',
+                                              '--method', 'signed-probe', '--arg', self.token, timeout=15)
+            self.assertIsNone(self.proxy.start_challenge)
+            self.assertIsNone(self.proxy.start_witness)
+
+    def test_only_the_exact_peer_receipt_plus_matching_proxy_send_is_accepted(self):
+        self.trial(self.ok)
+        for send in ('health', 'broken'):
+            with self.subTest(send=send), patch.object(driver.threading.Event, 'wait', return_value=False) as wait, \
+                    self.assertRaisesRegex(AssertionError, 'reason=missing_proxy_send'):
+                try:
+                    self.trial(self.ok, send=send)
+                finally:
+                    wait.assert_called_once_with(1)
+        for raw in (b'', self.ok.replace(self.raw, b'cd' * 16), self.ok + self.ok,
+                    self.ok.replace(b'_ok', b'_ready'), self.ok + b'private data'):
+            with self.assertRaisesRegex(AssertionError, 'reason=invalid_receipt'):
+                self.trial(raw)
+
+    def test_provider_failure_and_ambiguous_delivery_do_not_replay_or_expose_payloads(self):
+        for stage in ('uid', 'before', 'connect', 'write', 'read', 'reply', 'after', 'timeout'):
+            with self.assertRaisesRegex(AssertionError, f'reason={stage}\\)'):
+                self.trial(f'Result: Bundle[{{result=invalid_{stage}}}]'.encode())
+        for cause, reply in (('adb_timeout', subprocess.TimeoutExpired(self.token, 15)),
+                             ('adb_failed', subprocess.CalledProcessError(1, self.token)),
+                             ('adb_failed', OSError(self.token)),
+                             ('invalid_receipt', b'Result: Bundle[{result=invalid_' + self.raw + b'}]')):
+            with self.assertRaises(AssertionError) as failure:
+                self.trial(reply)
+            self.assertEqual(str(failure.exception), f'Signed policy probe failed (stage=signature, proxy=sent, reason={cause})')
+            self.assertIsNone(failure.exception.__context__)
+
+    def test_reject_non_fixture_uid_stage_or_environment_without_dispatch(self):
+        for package, stage in ((PACKAGE, 'baseline'), (self.peer, 'signature\nextra')):
+            with self.assertRaises(ValueError):
+                driver.signed_probe_response(self.proxy, package=package, stage=stage)
+        with patch.dict(os.environ, {'SYN443_CI_AVD': 'other'}), self.assertRaises(ValueError):
+            driver.signed_probe_response(self.proxy, package=self.peer, stage='baseline')
+        self.call.assert_not_called()
+        self.assertFalse(vars(self.proxy))
 
 
 class DiagnosticEntryTest(unittest.TestCase):

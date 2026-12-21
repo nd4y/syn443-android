@@ -137,7 +137,7 @@ class EnrolledResponseTest(unittest.TestCase):
             else:
                 revision = fixture.revision
                 if revision == 3:
-                    self.assertEqual(5, len(stages))
+                    self.assertEqual(6, len(stages))
                     fixture.activation_attempts['owner', 3] = 1
                     fixture.activation_reports['owner', 3] = dict(
                         outcome='committed', activePolicyRevision=3, activationGeneration=3)
@@ -154,13 +154,13 @@ class EnrolledResponseTest(unittest.TestCase):
             self.assertIs(server, proxy)
             self.assertEqual(driver.PACKAGE + '.test', package)
             self.assertEqual(3 if stage == 'committed' else 2, revision)
-            self.assertEqual(min(5, len(stages) + 1), proxy.progress)
+            self.assertEqual(min(5, len(stages)), proxy.progress)
             self.assertEqual(proxy.progress, len(fixture.example_deliveries))
             stages.append(stage)
 
         with patch.object(driver, 'adb', side_effect=[b'10001', b'10002']), \
                 patch.object(driver, 'call', side_effect=control), patch.object(driver, 'pid', return_value='same'), \
                 patch.object(driver, 'await_condition', side_effect=wait), \
-                patch.object(driver, 'known_start_response', side_effect=application):
+                patch.object(driver, 'signed_probe_response', side_effect=application):
             driver.check_rejected_policies(fixture, proxy, 1)
-        self.assertEqual(['signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed'], stages)
+        self.assertEqual(['baseline', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed'], stages)
