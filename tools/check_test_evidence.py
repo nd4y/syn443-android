@@ -236,6 +236,7 @@ if mode=="recovery":
         "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
         "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
         "reserveWakePreservesBackoffSpacingAndPeriodicDeadline",
+        "cellularConfirmationUsesOnlyAnOrdinaryTickWithinBackoffBounds",
         "reserveWakeChargesDeliveryAndNativeTimeOnceOnTheUptimeClock",
         "capabilityWakeUsesLaterOfProbeGapAndExistingBackoff",
         "capabilityWakeDoesNotReplaceOrdinaryTickOrRenewAllowance",
@@ -660,6 +661,7 @@ if mode=="emulator":
     assert ('io.syn443.android.LoginControllerTest','activationDeliveryUsesDurableDecisionAndCannotChangeLoginOnFailure') in {
         (c.get('classname'),c.get('name')) for c in cases}, 'Required Android activation reporting case missing'
     assert {('io.syn443.android.PolicyCheckSnapshotTest',name) for name in {
+        'reserveAdmissionIsCurrentSingleUseAndNeverAHealthSuccess',
         'handshakeRetryIsVisibleOnlyInCurrentInternetChecks',
         'diagnosticsArePositionalBoundedAndReturnedAsIndependentCopies',
         'changedOwnerIntentNetworkActivationOrStoppedVpnCannotRelabelEvidenceAsCurrent',
@@ -686,6 +688,9 @@ if mode=="emulator":
         "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
         "onlyAFreshSuccessfulRequiredResponseCanArmEarlyStreams",
         "earlyStreamAuthorityExpiresWithTheAppliedNetwork",
+        "cellularConfirmationNeedsTheSameVerifiedTargetAndNoNativeAdmission",
+        "cellularConfirmationRejectsChangedOwnersAndNonEofResults",
+        "cellularConfirmationIsSingleUseAndRateLimitedAcrossPaths",
         "pairedTlsEofCanOnlyRequestOneFreshVerifiedReserve",
         "twoDistinctCurrentFailuresRequestOnlyTheAppliedPath",
         "successMixedIncompleteOrUnsafeResultsBreakTheSeries",

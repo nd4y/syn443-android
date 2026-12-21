@@ -29,6 +29,10 @@ class RequiredHealthBackoff {
         return nowMs + wait
     }
 
+    /** Reuse an existing controller tick. Never wake the device or compete with a due ordinary probe. */
+    fun cellularConfirmationDue(previousStart: Long, nowMs: Long): Boolean =
+        interruptedWakeAt(previousStart, nowMs) == nowMs
+
     /**
      * The one-way IPC can reach the native worker at the end of its delivery
      * window. Only then does the four-second comparison clock start. Anchor

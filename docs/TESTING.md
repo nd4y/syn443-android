@@ -988,6 +988,23 @@ If the check would run at or after the ordinary tick it creates no extra
 wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.
 
+A passive stream hint must leave all four seconds for the native check
+inside its 25-second window. A late hint cannot consume the attempt, even
+when a background scan owns the pending result. An explicit request is
+independent of that passive deadline. The current internet sample exposes
+reserveAdmission only for an explicit paired-EOF comparison. Accepted or
+declined is the native decision, not a switch or a successful HTTPS check.
+A missing, stale or mismatched reply leaves the decision unknown. Neither
+the receipt nor its correlation key is included in passive exports.
+
+If the cellular owner has already spent its comparison allowance, a paired
+EOF after a recent success on that same target can use an existing controller
+tick for one ordinary confirmation. No new timer or native request is created.
+The minimum spacing, health backoff and 30-second rate limit still apply.
+An admitted comparison retains its full delivery and execution window even
+if the cellular Binder call throws. These paths require physical testing
+before attributing a recovery to a specific cause.
+
 [API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
 uploaded its report before cancellation at 90 minutes. The larger job
 budget allows cleanup. The instrumentation and network deadlines are unchanged.

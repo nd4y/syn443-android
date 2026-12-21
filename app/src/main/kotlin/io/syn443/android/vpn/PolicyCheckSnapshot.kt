@@ -17,8 +17,14 @@ internal class PolicyCheckSnapshot(
     // Kept outside the serialized sample used by passive support exports.
     private class CurrentTls(val failure: TlsFailureDetail?, val retried: Boolean, val repeatedTlsEof: Boolean)
     private var tlsDetails: List<CurrentTls> = emptyList()
+    // The native network epoch can differ from the Android capabilities epoch.
+    // Keep the correlation key out of all JSON, including debug replies.
+    internal class ReserveRequest(val owner: NetworkApplyTiming.Owner, val issuedAt: Long)
+    private var request: ReserveRequest? = null
+    private var admission: Boolean? = null
     private var ownerCurrent = false
-    @Synchronized fun record(batch: Batch, intent: Long, network: Long, activation: Long) {
+    @Synchronized fun record(batch: Batch, intent: Long, network: Long, activation: Long,
+        reserve: ReserveRequest? = null) {
         require(intent >= 0 && network >= 0 && activation >= 0)
         require(batch.observations.size in 1..8 && batch.observations.map { it.outcome } == batch.outcomes)
         sample = JSONObject().put("sampledElapsedMs", clock()).put("intentGeneration", intent)
@@ -34,10 +40,22 @@ internal class PolicyCheckSnapshot(
             CurrentTls(it.tlsDetail, includeHandshakeRetry && it.handshakeRetried,
                 includeHandshakeRetry && it.repeatedTlsEof)
         }
+        request = reserve?.takeIf {
+            it.owner.generation == intent && batch.complete && tlsDetails.singleOrNull()?.repeatedTlsEof == true
+        }
+        admission = null
         ownerCurrent = true
+    }
+    @Synchronized fun reserveAdmission(owner: NetworkApplyTiming.Owner, issuedAt: Long, admitted: Boolean) {
+        val pending = request ?: return
+        if (!ownerCurrent || admission != null || pending.owner != owner || pending.issuedAt != issuedAt ||
+            !FinalTcpRecheck.freshResponse(issuedAt, clock())) return
+        admission = admitted
     }
     @Synchronized fun invalidate() {
         ownerCurrent = false
+        request = null
+        admission = null
         tlsDetails = emptyList()
     }
     /** Historical export only. No caller-supplied authority can mark it current. */
@@ -60,6 +78,11 @@ internal class PolicyCheckSnapshot(
                 detail.failure?.let { row.put("tlsDetail", it.name) }
                 if (detail.retried) row.put("handshakeRetried", true)
                 if (detail.repeatedTlsEof) row.put("repeatedTlsEof", true)
+                if (request != null) row.put("reserveAdmission", when (admission) {
+                    true -> "accepted"
+                    false -> "declined"
+                    null -> "unknown"
+                })
             }
         }
         return JSONObject().put("schemaVersion", 1).put("current", current).put("ageMs", age?.takeIf { it >= 0 } ?: JSONObject.NULL)

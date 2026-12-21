@@ -35,6 +35,99 @@ class FinalTcpRecheckTest {
         route: RouteScope = scope, count: Int = 1, debug: Boolean = false, activating: Boolean = false,
     ) = capture(route, state, path, count, debug, activating)
 
+    private val cellular = wifi.copy(transport = PhysicalTransport.CELLULAR, validated = false)
+    private val pass204 = batch(CheckObservation(Outcome.PASS, stage = Stage.RESPONSE))
+    private val doubleEof = batch(eof.copy(handshakeRetried = true, repeatedTlsEof = true))
+    private val target = io.syn443.policy.Check("internet", "https_204", "https://probe.example.org/path")
+    private val digest = FinalTcpRecheck.reserveProof(listOf(target))
+    private val changed = FinalTcpRecheck.reserveProof(listOf(target.copy(target = target.target + "/other")))
+
+    private fun chargedGate() = gate().apply {
+        val current = checkNotNull(owner(cellular))
+        assertEquals(native, admit(current, current, 1_000, doubleEof, 1_500, digest))
+    }
+
+    @Test fun cellularConfirmationNeedsTheSameVerifiedTargetAndNoNativeAdmission() {
+        val gate = gate()
+        val current = checkNotNull(gate.owner(cellular))
+        assertEquals(native, gate.arm(current, current, pass204, digest, 1_000))
+        // A Binder exception after admission cannot offer an earlier check or another IPC.
+        assertEquals(native, gate.admit(current, current, 10_000, doubleEof, 11_000, digest, true))
+        assertFalse(gate.cellularPending)
+        assertFalse(gate.consumeCellular(current, digest, 15_000))
+        assertNull(gate.admit(current, current, 20_000, doubleEof, 21_000, digest, true))
+        assertFalse(gate.cellularPending)
+        // A fresh pass refreshes only the proof. The native arm remains spent.
+        assertNull(gate.arm(current, current, pass204, digest, 25_000))
+        assertNull(gate.admit(current, current, 30_000, doubleEof, 31_000, digest, true))
+        assertTrue(gate.cellularDue(35_000))
+        assertFalse(gate.consumeCellular(current, changed, 35_000))
+        assertFalse(gate.consumeCellular(current, digest, 35_000))
+    }
+
+    @Test fun cellularConfirmationRejectsChangedOwnersAndNonEofResults() {
+        val current = checkNotNull(gate().owner(cellular))
+        for (other in listOf(null, gate().owner(), current.copy(scope = scope.copy(network = 6)),
+                current.copy(scope = scope.copy(config = "b".repeat(64))),
+                current.copy(assignment = ticket.copy(receipt = "renewed")),
+                current.copy(assignment = ticket.copy(reauthRevision = 2)),
+                current.copy(applied = native.copy(session = "next")))) {
+            val gate = chargedGate()
+            gate.arm(current, current, pass204, digest, 5_000)
+            assertNull(gate.admit(other, other, 10_000, doubleEof, 11_000, digest, true))
+            assertFalse(gate.cellularPending)
+            gate.arm(current, current, pass204, digest, 15_000)
+            assertNull(gate.admit(current, current, 20_000, doubleEof, 21_000, digest, true))
+            assertTrue(gate.cellularPending)
+            assertFalse(gate.consumeCellular(other, digest, 25_000))
+        }
+        for (outcome in listOf(batch(eof), batch(eof.copy(handshakeRetried = true)), batch(timeout),
+                batch(CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST)),
+                batch(CheckObservation(Outcome.CANCELLED)), batch(eof, eof))) {
+            val gate = chargedGate()
+            gate.arm(current, current, pass204, digest, 5_000)
+            assertNull(gate.admit(current, current, 10_000, outcome, 11_000, digest, true))
+            assertFalse(gate.cellularPending)
+        }
+        for (case in listOf("no_success", "wifi", "stale", "changed", "unhealthy", "revoked")) {
+            val gate = chargedGate()
+            val owner = if (case == "wifi") gate.owner() else current
+            if (case != "no_success") gate.arm(owner, owner, pass204, digest, 5_000)
+            if (case == "revoked") gate.resetSeries()
+            val start = if (case == "stale") 40_000L else 10_000L
+            assertNull(gate.admit(owner, owner, start, doubleEof, start + 1_000,
+                if (case == "changed") changed else digest, case != "unhealthy"))
+            assertFalse(case, gate.cellularPending)
+        }
+    }
+
+    @Test fun cellularConfirmationIsSingleUseAndRateLimitedAcrossPaths() {
+        val gate = chargedGate()
+        val first = checkNotNull(gate.owner(cellular))
+        gate.arm(first, first, pass204, digest, 5_000)
+        assertNull(gate.admit(first, first, 10_000, doubleEof, 11_000, digest, true))
+        assertTrue(gate.consumeCellular(first, digest, 15_000))
+        assertFalse(gate.consumeCellular(first, digest, 15_001))
+        gate.pathChanged()
+        val next = native.copy(epoch = 6)
+        gate.pathApplied(next)
+        val second = checkNotNull(gate.owner(cellular, route = scope.copy(network = 6)))
+        assertEquals(next, gate.admit(second, second, 32_000, doubleEof, 32_500, digest))
+        gate.arm(second, second, pass204, digest, 35_000)
+        assertNull(gate.admit(second, second, 39_000, doubleEof, 40_000, digest, true))
+        assertFalse(gate.cellularDue(44_999))
+        assertTrue(gate.consumeCellular(second, digest, 45_000))
+        gate.arm(second, second, pass204, digest, 67_000)
+        assertNull(gate.admit(second, second, 70_000, doubleEof, 71_000, digest, true))
+        assertTrue(gate.cellularDue(79_999))
+        assertFalse(gate.cellularDue(80_000))
+        assertFalse(gate.consumeCellular(second, digest, 131_000))
+        gate.arm(second, second, pass204, digest, 135_000)
+        assertNull(gate.admit(second, second, 140_000, doubleEof, 141_000, digest, true))
+        gate.pathChanged()
+        assertFalse(gate.consumeCellular(second, digest, 145_000))
+    }
+
     @Test fun startupProofCannotOvertakeANewerPathOrAuthorizeStaleWork() {
         val gate = FinalTcpRecheck()
         gate.started("engine", 1, 4, 5, true)

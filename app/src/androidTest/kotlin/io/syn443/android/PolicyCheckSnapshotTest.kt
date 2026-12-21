@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import io.syn443.android.vpn.NetworkApplyTiming
 import io.syn443.android.vpn.PolicyCheckSnapshot
 import io.syn443.android.vpn.internetCheckFailures
 import io.syn443.health.*
@@ -78,6 +79,66 @@ class PolicyCheckSnapshotTest {
         clock = 31_001L
         assertTrue(internetCheckFailures(state.read(1, 2, 3, true)).isEmpty())
     }
+    @Test fun reserveAdmissionIsCurrentSingleUseAndNeverAHealthSuccess() {
+        var clock = 1_000L
+        val state = PolicyCheckSnapshot(includeHandshakeRetry = true) { clock }
+        val owner = NetworkApplyTiming.Owner("session-marker", 1L, 7L)
+        val request = PolicyCheckSnapshot.ReserveRequest(owner, clock)
+        val eof = CheckObservation(Outcome.FAIL, Failure.EOF, Stage.TLS,
+            tlsDetail = TlsFailureDetail.EOF, transientTlsTransport = true,
+            handshakeRetried = true, repeatedTlsEof = true)
+        val failed = Batch(listOf(Outcome.FAIL), listOf(eof))
+        fun current() = state.read(1, 2, 3, true)
+        fun row() = current().getJSONObject("lastBatch").getJSONArray("checks").getJSONObject(0)
+        fun absent(view: org.json.JSONObject) {
+            assertFalse(view.toString().contains("reserveAdmission"))
+            assertFalse(view.toString().contains(owner.session))
+        }
+        state.record(failed, 1, 2, 3, request)
+        for (other in listOf(owner.copy(session = "previous"), owner.copy(generation = 2), owner.copy(epoch = 2)))
+            state.reserveAdmission(other, 1_000, true)
+        state.reserveAdmission(owner, 999, true)
+        clock = 999
+        state.reserveAdmission(owner, 1_000, true)
+        assertEquals("unknown", row().getString("reserveAdmission"))
+        clock = 3_000
+        state.reserveAdmission(owner, 1_000, true)
+        state.reserveAdmission(owner, 1_000, false)
+        assertEquals("accepted", row().getString("reserveAdmission"))
+        assertEquals("FAIL", row().getString("outcome"))
+        assertFalse(current().toString().contains(owner.session))
+        absent(state.passiveSnapshot())
+        absent(state.read(1, 7, 3, true))
+        absent(state.read(1, 2, 4, true))
+        absent(state.read(1, 2, 3, false))
+
+        state.record(failed, 1, 2, 3, PolicyCheckSnapshot.ReserveRequest(owner, clock))
+        state.reserveAdmission(owner, 1_000, true)
+        state.reserveAdmission(owner, 3_000, false)
+        state.reserveAdmission(owner, 3_000, true)
+        assertEquals("declined", row().getString("reserveAdmission"))
+        assertEquals("FAIL", row().getString("outcome"))
+        state.invalidate()
+        state.reserveAdmission(owner, 3_000, true)
+        absent(current())
+
+        state.record(failed, 1, 2, 3, PolicyCheckSnapshot.ReserveRequest(owner, clock))
+        clock = 5_001
+        state.reserveAdmission(owner, 3_000, false)
+        assertEquals("unknown", row().getString("reserveAdmission"))
+        clock = 33_001
+        absent(current())
+        state.record(failed, 1, 2, 3)
+        state.reserveAdmission(owner, 3_000, true)
+        absent(current())
+        state.record(batch, 1, 2, 3, request)
+        absent(current())
+        val ordinary = PolicyCheckSnapshot { clock }
+        ordinary.record(failed, 1, 2, 3, request)
+        ordinary.reserveAdmission(owner, 1_000, true)
+        absent(ordinary.read(1, 2, 3, true))
+    }
+
     @Test fun handshakeRetryIsVisibleOnlyInCurrentInternetChecks() {
         var clock = 1_000L
         val internet = PolicyCheckSnapshot(includeHandshakeRetry = true) { clock }
