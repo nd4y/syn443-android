@@ -216,15 +216,18 @@ def dns_checkpoint(identity, stack_head):
     # Never emit exception messages, queries, addresses, names or process IDs.
     if identity == AC15_IDENTITY:
         match = re.fullmatch(
-            r'java\.lang\.AssertionError: SYN443_AC15_V([12]) stage='
+            r'java\.lang\.AssertionError: SYN443_AC15_V([123]) stage='
             r'(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|inside_dns_timeout|inside_http_timeout|'
             r'overlay_aaaa|public_aaaa|public_aaaa_timeout|after|unknown) receipts=([01]{7}) same=([01]{5}|unknown)'
-            r'(?: named=([01]{3}) sent=([01]{3}) sockets=([nrx]{5}|unknown) overlay=([dtx]{2}|unknown))?',
+            r'(?: named=([01]{3}) sent=([01]{3}) sockets=([nrx]{5}|unknown) overlay=([dtx]{2}|unknown))?'
+            r'(?: sender=(stable|changed|no_vpn|no_dns|no_routes|unknown) bgBefore=([01]{2}) bgAfter=([01]{2}))?',
             stack_head,
         )
         if not match:
             return None
-        version, stage, bits, same, named, sent, sockets, overlay = match.groups()
+        version, stage, bits, same, named, sent, sockets, overlay, sender, before, after = match.groups()
+        if (version == '3') != (sender is not None):
+            return None
         if version == '1':
             return (stage, bits, same) if named is None else None
         if named is None or not valid_udp_sockets(sockets, 5):
@@ -245,7 +248,15 @@ def dns_checkpoint(identity, stack_head):
                                             (answer == 'x' and sockets[i+1] != 'x')
                                             for i, answer in zip((1, 3), overlay)):
                 return None
-        return stage, bits, same, named, sent, sockets, overlay
+        trace = stage, bits, same, named, sent, sockets, overlay
+        if version == '2':
+            return trace
+        # No sender-side owner exists until the initial tunnel check succeeds.
+        if stage in ('uid', 'before', 'unknown') and sender != 'unknown':
+            return None
+        if bits[0] == '0' and '1' in named + bits[1:6] + before + after:
+            return None
+        return trace + (sender, before, after)
     elif identity == HANDOVER_IDENTITY:
         match = re.fullmatch(
             r'java\.lang\.AssertionError: SYN443_HANDOVER_CHANGED_V([12]) '
@@ -401,8 +412,11 @@ def parse_run(output, *, timed_out=False, timing=None):
                 if (classname, method) == AC15_IDENTITY:
                     extra = ''
                     if trace:
-                        named, sent, sockets, overlay = trace
+                        named, sent, sockets, overlay, *link = trace
                         extra = f', named={named}, sent={sent}, sockets={sockets}, overlay={overlay}'
+                        if link:
+                            sender, before, after = link
+                            extra += f', sender={sender}, bgBefore={before}, bgAfter={after}'
                     print(f'AC15 DNS checkpoint: stage={outcome}, receipts={bits}, same={same}{extra}')
                 else:
                     extra = f', named={trace[0]}, sockets={trace[1]}' if trace else ''

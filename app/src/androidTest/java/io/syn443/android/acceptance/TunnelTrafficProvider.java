@@ -67,6 +67,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
         long caller = Binder.clearCallingIdentity();
         Bundle result = new Bundle();
         DnsTrace trace = new DnsTrace(split ? 5 : handover && !baseline ? 1 : 2);
+        ConnectivityManager connectivity = null;
+        Network vpn = null;
         String stage = "uid";
         try {
             Context context = getContext();
@@ -95,9 +97,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 result.putString("result", arg + "_" + state);
                 return result;
             }
-            ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+            connectivity = context.getSystemService(ConnectivityManager.class);
             stage = "before";
-            Network vpn = requireTunnel(connectivity);
+            vpn = requireTunnel(connectivity);
             if (signed) {
                 if (SystemClock.elapsedRealtime() >= deadline) {
                     result.putString("result", "invalid_timeout_before");
@@ -179,6 +181,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
         } catch (Exception failure) {
             // A setup, route, I/O or parsing failure cannot stand in for a timed-out probe.
             result.putString("result", "invalid_" + stage);
+            if (split && vpn != null) result.putString("udpOwner", splitFailureLink(connectivity, vpn));
         } finally {
             Binder.restoreCallingIdentity(caller);
             if (split || handover || "sample".equals(method)) trace.publish(result, split);
@@ -191,14 +194,36 @@ public final class TunnelTrafficProvider extends ContentProvider {
         NetworkCapabilities caps = connectivity.getNetworkCapabilities(active);
         LinkProperties link = connectivity.getLinkProperties(active);
         if (active == null || caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || link == null
-                || !link.getDnsServers().contains(InetAddresses.parseNumericAddress(VPN_DNS))
-                || !link.getLinkAddresses().stream().anyMatch(a ->
-                    a.getAddress().equals(InetAddresses.parseNumericAddress("fd00:443::1")))
-                || !link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet4Address)
-                || !link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet6Address)) {
+                || !link.getDnsServers().contains(InetAddresses.parseNumericAddress(VPN_DNS)) || !hasTunnelRoutes(link)) {
             throw new IOException();
         }
         return active;
+    }
+
+    private static boolean hasTunnelRoutes(LinkProperties link) {
+        return link.getLinkAddresses().stream().anyMatch(a ->
+                a.getAddress().equals(InetAddresses.parseNumericAddress("fd00:443::1")))
+                && link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet4Address)
+                && link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet6Address);
+    }
+
+    // Failure-only snapshot in the sending UID. No network probe or retry. A
+    // failed observation must never replace the original traffic failure.
+    private static String splitFailureLink(ConnectivityManager connectivity, Network expected) {
+        try {
+            Network active = connectivity.getActiveNetwork();
+            if (active == null) return "no_vpn";
+            if (!expected.equals(active)) return "changed";
+            NetworkCapabilities caps = connectivity.getNetworkCapabilities(active);
+            if (caps == null) return "unknown";
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return "no_vpn";
+            LinkProperties link = connectivity.getLinkProperties(active);
+            if (link == null) return "unknown";
+            if (!link.getDnsServers().contains(InetAddresses.parseNumericAddress(VPN_DNS))) return "no_dns";
+            return hasTunnelRoutes(link) ? "stable" : "no_routes";
+        } catch (RuntimeException unavailable) {
+            return "unknown";
+        }
     }
 
     private static int signedRemaining(long deadline) throws SocketTimeoutException {

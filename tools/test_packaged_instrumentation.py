@@ -82,6 +82,10 @@ class PackagedInstrumentationTest(unittest.TestCase):
              'named=000 sent=000 sockets=nxxxx overlay=xx',
              'AC15 DNS checkpoint: stage=dns_a_timeout, receipts=0000000, same=11111, '
              'named=000, sent=000, sockets=nxxxx, overlay=xx'),
+            (AC15_IDENTITY, 'SYN443_AC15_V3 stage=dns_a_timeout receipts=1000000 same=11111 '
+             'named=000 sent=000 sockets=nxxxx overlay=xx sender=no_dns bgBefore=10 bgAfter=01',
+             'AC15 DNS checkpoint: stage=dns_a_timeout, receipts=1000000, same=11111, '
+             'named=000, sent=000, sockets=nxxxx, overlay=xx, sender=no_dns, bgBefore=10, bgAfter=01'),
             (AC21_IDENTITY, 'SYN443_AC21_V3 phase=restored step=provider result=ok_timeout_ok receipts=111 '
              'apply=stable a=sent aaaa=pending named=11 sockets=nn',
              'AC21 checkpoint: phase=restored, step=provider, result=ok_timeout_ok, receipts=111, '
@@ -109,6 +113,35 @@ class PackagedInstrumentationTest(unittest.TestCase):
             ):
                 report = self._ac21_report(invalid, case, status)
                 self.assertFalse(any('sockets=' in line or 'private-value' in line for line in report))
+
+    def test_split_dns_sender_and_background_are_closed_and_only_extend_version_three(self):
+        head = ('java.lang.AssertionError: SYN443_AC15_V3 stage=dns_a_timeout receipts=1000000 same=11111 '
+                'named=000 sent=000 sockets=nxxxx overlay=xx')
+        for sender in ('stable', 'changed', 'no_vpn', 'no_dns', 'no_routes', 'unknown'):
+            with self.subTest(sender=sender):
+                row = head + f' sender={sender} bgBefore=01 bgAfter=11'
+                self.assertEqual(dns_checkpoint(AC15_IDENTITY, row),
+                                 ('dns_a_timeout', '1000000', '11111', '000', '000', 'nxxxx', 'xx',
+                                  sender, '01', '11'))
+        row = head + ' sender=stable bgBefore=10 bgAfter=00'
+        early = row.replace('dns_a_timeout', 'before').replace('nxxxx', 'xxxxx')
+        self.assertIsNotNone(dns_checkpoint(AC15_IDENTITY, early.replace('stable', 'unknown')))
+        none = row.replace('1000000', '0000000').replace('bgBefore=10', 'bgBefore=00')
+        self.assertIsNotNone(dns_checkpoint(AC15_IDENTITY, none))
+        for bad in (
+            head, early, early.replace('stage=before', 'stage=uid'), row.replace('V3', 'V2'),
+            row.replace('V3', 'V1'), row.replace('V3', 'V4'), row.replace('stable', 'private-value'),
+            row.replace('bgBefore=10', 'bgBefore=2'), row.replace('bgAfter=00', 'bgAfter=000'),
+            row.replace('bgBefore=10', 'bgBefore=private-value'), row.partition(' bgAfter=')[0],
+            row.replace(' sender=stable', ''), row.replace(' bgBefore=10', ''),
+            row.replace(' named=000 sent=000 sockets=nxxxx overlay=xx', ''),
+            row + ' sender=changed', row + ' bgAfter=00', row.replace('nxxxx', 'nnxxx'),
+            none.replace('bgBefore=00', 'bgBefore=01'), none.replace('bgAfter=00', 'bgAfter=10'),
+            none.replace('named=000', 'named=100'), none.replace('0000000', '0000010'),
+        ):
+            self.assertIsNone(dns_checkpoint(AC15_IDENTITY, bad))
+            self.assertFalse(any('sender=' in line or 'private-value' in line
+                                 for line in self._ac21_report(bad, AC15_IDENTITY)))
 
     def test_udp_checkpoints_reject_mixed_versions_and_impossible_receipts(self):
         head = 'java.lang.AssertionError: '
@@ -153,10 +186,30 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertEqual(['udpSockets', 'udpOverlay'], re.findall(r'reply\.putString\("(\w+)"', trace))
         self.assertNotRegex(trace, r'\bstatic\s+(?:final\s+)?int\[\]|\.putInt|\.putLong|\.toString\(')
         tests = (root / 'kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
-        for marker in ('SYN443_AC21_V3', 'SYN443_AC15_V2', 'SYN443_HANDOVER_V2', 'SYN443_HANDOVER_CHANGED_V2'):
+        for marker in ('SYN443_AC21_V3', 'SYN443_AC15_V3', 'SYN443_HANDOVER_V2', 'SYN443_HANDOVER_CHANGED_V2'):
             self.assertEqual(1, tests.count(marker))
         self.assertEqual(1, tests.count('shell("$command splitDns --arg $token")'))
         self.assertIn('assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())', tests)
+
+    def test_split_dns_owner_is_observed_only_after_failure_without_a_probe(self):
+        root = Path(__file__).resolve().parent.parent / 'app/src/androidTest'
+        source = (root / 'java/io/syn443/android/acceptance/TunnelTrafficProvider.java').read_text(encoding='utf-8')
+        self.assertEqual(1, source.count('splitFailureLink(connectivity, vpn)'))
+        refusal = source.split('result.putString("result", "invalid_" + stage);', 1)[1].split('} finally {', 1)[0]
+        self.assertIn('if (split && vpn != null) result.putString("udpOwner", splitFailureLink(connectivity, vpn));',
+                      refusal)
+        observation = source.split('private static String splitFailureLink(', 1)[1].split('\n    }', 1)[0]
+        for read in ('getActiveNetwork()', 'getNetworkCapabilities(active)', 'getLinkProperties(active)'):
+            self.assertEqual(1, observation.count('connectivity.' + read))
+        self.assertIn('catch (RuntimeException unavailable)', observation)
+        self.assertEqual({'stable', 'changed', 'no_vpn', 'no_dns', 'no_routes', 'unknown'},
+                         set(re.findall(r'"([a-z_]+)"', observation)))
+        self.assertNotRegex(observation, r'\b(?:dns|send|connect|receive|sleep|while|for)\s*\(|new .*Socket')
+        fixture = (root / 'kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
+        self.assertEqual(1, fixture.count('splitStarted.set(true)'))
+        self.assertLess(fixture.index('splitStarted.set(true)'), fixture.index('shell("$command splitDns --arg $token")'))
+        self.assertIn('val afterDispatch = splitStarted.get()', fixture)
+        self.assertIn('background.add("$zone-$afterDispatch")', fixture)
 
     def test_handover_baseline_reports_only_bounded_outcomes_and_original_line(self):
         owner, method = HANDOVER_IDENTITY

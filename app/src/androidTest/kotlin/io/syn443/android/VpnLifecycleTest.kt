@@ -670,12 +670,15 @@ class VpnLifecycleTest {
         val arrivals = ConcurrentHashMap.newKeySet<String>()
         val replies = ConcurrentHashMap.newKeySet<String>()
         val received = AtomicBoolean()
+        val splitStarted = AtomicBoolean()
+        val background = ConcurrentHashMap.newKeySet<String>()
         val fixtures = Executors.newFixedThreadPool(3)
         fun listen(socket: DatagramSocket, zone: String) = fixtures.submit {
             try {
                 while (!socket.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     socket.receive(packet)
+                    val afterDispatch = splitStarted.get()
                     received.set(true)
                     val observed = TunnelTrafficProvider.fixtureQuestion(packet, "$token.$zone")
                     if (observed != 0) arrivals.add("$zone-$observed")
@@ -689,6 +692,9 @@ class VpnLifecycleTest {
                         receipts.add("misrouted-$zone")
                         // A leaked overlay question would also receive a usable answer.
                         if (TunnelTrafficProvider.prepareReply(packet, "$token.overlay") != 0) socket.send(packet)
+                    } else if (observed == 0) {
+                        // Only note unrelated traffic, never the question or the sender.
+                        background.add("$zone-$afterDispatch")
                     }
                 }
             } catch (failure: SocketException) {
@@ -738,6 +744,7 @@ class VpnLifecycleTest {
             val tunnel = checkNotNull(connectivity.activeNetwork)
             val epoch = awaitHandoverBaseline(native, generation, token)
             val command = "content call --uri content://io.syn443.android.test.traffic --method"
+            splitStarted.set(true)
             val result = try {
                 shell("$command splitDns --arg $token").toString(Charsets.UTF_8)
             } catch (_: Exception) {
@@ -752,20 +759,30 @@ class VpnLifecycleTest {
                 // manufacture a sent-without-match diagnostic across these reads.
                 val questions = listOf("outside-1", "inside-1", "outside-28")
                 val sent = questions.joinToString("") { if (it in replies) "1" else "0" }
-                val bits = listOf(received.get(), "outside-1" in receipts, "inside-1" in receipts,
-                    "assigned-http" in receipts, "outside-28" in receipts, receipts.any { it.startsWith("misrouted-") },
-                    publicWorker.isDone || insideWorker.isDone).joinToString("") { if (it) "1" else "0" }
+                val matched = listOf("outside-1" in receipts, "inside-1" in receipts,
+                    "assigned-http" in receipts, "outside-28" in receipts, receipts.any { it.startsWith("misrouted-") })
                 val named = questions.joinToString("") { if (it in arrivals) "1" else "0" }
+                // Public, private. The boundary is dispatch of the provider call, not arrival at the TUN.
+                fun unrelated(after: Boolean) = listOf("outside", "inside").joinToString("") {
+                    if ("$it-$after" in background) "1" else "0"
+                }
+                val bgBefore = unrelated(false)
+                val bgAfter = unrelated(true)
+                val bits = (listOf(received.get()) + matched + (publicWorker.isDone || insideWorker.isDone))
+                    .joinToString("") { if (it) "1" else "0" }
                 val sockets = udpTrace(result, 5)
                 val overlay = udpTrace(result, 2, overlay = true)
+                val sender = Regex("""(?:^|[\[{, ])udpOwner=(stable|changed|no_vpn|no_dns|no_routes|unknown)(?=[,\]} ]|$)""")
+                    .findAll(result).singleOrNull()?.groupValues?.get(1) ?: "unknown"
                 val same = runCatching {
                     val current = status()
                     listOf(native == pid(), generation == current.getLong("generation"),
                         epoch == current.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
                         current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
                 }.getOrDefault("unknown")
-                fail("SYN443_AC15_V2 stage=$stage receipts=$bits same=$same " +
-                    "named=$named sent=$sent sockets=$sockets overlay=$overlay")
+                fail("SYN443_AC15_V3 stage=$stage receipts=$bits same=$same " +
+                    "named=$named sent=$sent sockets=$sockets overlay=$overlay " +
+                    "sender=$sender bgBefore=$bgBefore bgAfter=$bgAfter")
             }
             httpWorker.get(2, TimeUnit.SECONDS)
             val after = status()
