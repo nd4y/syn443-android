@@ -21,5 +21,14 @@ applies approved selections. When the server advertises support, a version 2
 lease can carry validators for an existing working snapshot. A provider 304
 returns metadata without a profile body. Quota and fixed provider error statuses
 also travel inside the proof; provider error bodies and headers are never sent.
-Older servers retain the original full-body exchange. Physical acceptance and
-device fetch in other network contexts remain open.
+
+For a zero-byte 200 or a 204, v2 reports the provider status, an explicit
+`empty: true` and the optional quota header. The proof covers this metadata.
+The device sends no replacement bytes or validators. The worker checks for
+expiry and exhausted quota before reporting an empty subscription. A 304
+remains a separate response that requires a previous usable snapshot.
+
+Deploy the updated worker and enrollment API before enabling this client.
+Earlier v2 servers reject the new empty frame and leave the existing snapshot
+unchanged. The original v1 exchange still requires a nonempty body. Physical
+acceptance and device fetch in other network contexts remain open.

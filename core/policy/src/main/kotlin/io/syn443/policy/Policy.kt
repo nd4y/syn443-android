@@ -15,7 +15,21 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
 @Serializable data class Check(val id: String, val type: String, val target: String, val port: Int = 0,
-    val expected: String = "", val required: Boolean = true)
+    val expected: String = "", val required: Boolean = true) {
+    fun https204Uri(): URI {
+        require(type == "https_204" && port == 0 && expected.isEmpty())
+        require(target.length <= 2048 && target.all { it.code in 32..126 })
+        val uri = try { URI(target) } catch (_: java.net.URISyntaxException) {
+            throw IllegalArgumentException("invalid_https_target")
+        }
+        require(uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.userInfo == null && uri.fragment == null)
+        // URI reports -1 for both an absent port and a trailing colon.
+        // Colons inside an IPv6 literal are part of the host.
+        val explicitPort = ':' in uri.rawAuthority.substringAfterLast(']')
+        require(if (explicitPort) uri.port in 1..65535 else uri.port == -1)
+        return uri
+    }
+}
 @Serializable data class Gate(val timeoutSeconds: Int, val allowDegraded: Boolean, val checks: List<Check>)
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable data class Payload(val schemaVersion: Int, val revision: Long, val securityEpoch: Long,
@@ -269,7 +283,7 @@ object Policy {
         g.checks.forEach { c ->
             require(c.id.matches(Regex("[a-zA-Z0-9_-]{1,48}")))
             when (c.type) {
-                "https_204" -> { val uri = URI(c.target); require(c.target.length <= 2048 && c.target.all { it.code in 32..126 } && uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.userInfo == null && uri.fragment == null && c.port == 0 && c.expected == "") }
+                "https_204" -> c.https204Uri()
                 "tcp_banner" -> { require(c.target.matches(Regex("[a-zA-Z0-9.:-]{1,253}")) && c.port in 1..65535 && c.expected.length in 1..64 && c.expected.all { it.code in 32..126 }) }
                 else -> error("unsupported_check")
             }

@@ -262,6 +262,45 @@ class AuthProtocolTest {
         assertEquals(listOf(DeviceSubscription.CONDITIONAL_CLAIM_PATH,DeviceSubscription.CONDITIONAL_RESULT_PATH,
             DeviceSubscription.CONDITIONAL_CLAIM_PATH,DeviceSubscription.CLAIM_PATH),seen)
     }
+    @Test fun emptyProviderResultsSignOnlyTheStatusMarkerAndOptionalQuota() {
+        val f=Fixture();val session=f.current();val scope=IdentityScope()
+        val lease=DeviceSubscription.Lease(Identity.random(),Identity.random(),now/1000+60,listOf("wifi"),
+            SubscriptionCredential("https://source.example.invalid/list"))
+        val claim=DeviceSubscription.Claim(lease,true,session.time,conditional=true)
+        val validators=mapOf("etag" to listOf("\"unused\""),"last-modified" to listOf("Wed, 21 Oct 2015 07:28:00 GMT"))
+        val quota="upload=1; download=2; total=3; expire=1"
+        var sent=0
+        for(status in listOf(200,204))for(includeQuota in listOf(true,false)) {
+            val providerHeaders=if(includeQuota)validators+("subscription-userinfo" to listOf(quota)) else validators
+            f.handler={method,url,headers,body,_,_->
+                assertEquals("POST",method)
+                assertEquals(b.apiOrigin+DeviceSubscription.CONDITIONAL_RESULT_PATH,url)
+                val raw=checkNotNull(body)
+                val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+                assertEquals(Identity.hash(raw),proof.getValue("req_hash").jsonPrimitive.content)
+                val expected=Canonical.encode(buildJsonObject {
+                    put("empty",true);put("status",status)
+                    if(includeQuota)put("quota",quota)
+                }).toByteArray()
+                val prefix=(lease.jobId+"\n"+lease.lease+"\n").toByteArray()+byteArrayOf(0,83,52,52,51,2)
+                assertArrayEquals(prefix+byteArrayOf(0,expected.size.toByte())+expected,raw)
+                sent++
+                json(204,text="")
+            }
+            val empty=Reply(status,providerHeaders,byteArrayOf())
+            f.client.submitSubscriptionResult(claim,empty,session,scope)
+            error(AuthFailure.INVALID_REPLY) {f.client.submitSubscriptionResult(claim.copy(conditional=false),empty,session,scope)}
+        }
+        val invalid=listOf(Reply(204,emptyMap(),byteArrayOf(1)),Reply(304,emptyMap(),byteArrayOf()),
+            Reply(200,mapOf("subscription-userinfo" to listOf("x".repeat(1025))),byteArrayOf()),
+            Reply(204,mapOf("subscription-userinfo" to listOf("expire=1\n")),byteArrayOf()))
+        for(reply in invalid)error(AuthFailure.INVALID_REPLY) {f.client.submitSubscriptionResult(claim,reply,session,scope)}
+        assertEquals(4,sent)
+        val one=lease.conditionalFrame(Reply(200,mapOf("etag" to validators.getValue("etag")),byteArrayOf(1)))
+        assertEquals(1,one.last().toInt())
+        val metadata=Identity.objectJSON(one.copyOfRange(96,one.size-1).decodeToString())
+        assertEquals(setOf("etag","status"),metadata.keys)
+    }
     @Test fun activationReportBindsBodyToCurrentDeviceProofAndSupportsOlderServers() {
         val f=Fixture();val current=f.current()
         val report=DeviceActivationReport(1,2,Identity.random(),3,"rolled_back",1)

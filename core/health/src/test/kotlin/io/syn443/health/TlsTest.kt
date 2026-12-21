@@ -50,15 +50,19 @@ class TlsTest {
         response: String = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
         addresses: List<InetAddress>? = null, created: AtomicInteger? = null,
         verifyPeer: ((String, X509Certificate) -> Boolean)? = null, requests: AtomicInteger? = null,
-        retryClosedHandshake: Boolean = false, observe: (CheckObservation) -> Unit = {}): Outcome {
+        retryClosedHandshake: Boolean = false, requestTarget: String = "/?check=1",
+        observe: (CheckObservation) -> Unit = {}): Outcome {
         val server = serverContext.serverSocketFactory.createServerSocket(0, 4, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
         val serving = worker.submit { runCatching {
             server.accept().use { socket ->
                 socket.soTimeout = 2_000
                 val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
-                if (input.readLine().isNullOrEmpty()) return@use
+                val requestLine = input.readLine()
+                if (requestLine.isNullOrEmpty()) return@use
                 requests?.incrementAndGet()
+                if (requestLine != "GET $requestTarget HTTP/1.1") return@use
+                if (input.readLine() != "Host: $host:${server.localPort}") return@use
                 while (!input.readLine().isNullOrEmpty()) { /* bounded by socket timeout */ }
                 socket.getOutputStream().write(response.toByteArray(Charsets.US_ASCII))
             }
@@ -68,13 +72,27 @@ class TlsTest {
                 val probe = NetworkProbe(tls=if(trusted)trustedFactory else null,
                     resolve={addresses ?: InetAddress.getAllByName(it).toList()},socketFactory={created?.incrementAndGet();Socket()},
                     verifyPeer = verifyPeer, retryClosedHandshake = retryClosedHandshake)
-                CheckJob(pool, probe).run(listOf(Check("tls", "https_204", "https://$host:${server.localPort}/?check=1"))).observations.single().also(observe).outcome
+                CheckJob(pool, probe).run(listOf(Check("tls", "https_204", "https://$host:${server.localPort}$requestTarget"))).observations.single().also(observe).outcome
             }
         } finally {
             server.close(); serving.get(4, TimeUnit.SECONDS); worker.shutdownNow()
         }
     }
     @Test fun validTlsAndComplete204HeadersPass() { assertEquals(Outcome.PASS, request()) }
+    @Test fun activationPreservesExplicitAuthorityAndEscapedPathAndQuery() {
+        assertEquals(Outcome.PASS, request(requestTarget = "/probe%2Fraw?check=a%2Bb&check=two+values"))
+    }
+    @Test fun invalidActivationPortsNeverReachDnsOrSocketCreation() {
+        val probe = NetworkProbe(resolve = { error("unexpected DNS") }, socketFactory = { error("unexpected socket") })
+        for (host in listOf("probe.example.invalid", "[2001:db8::7]")) {
+            for (suffix in listOf(":", ":0", ":00000", ":65536", ":9999999999", ":-1", ":80:443")) {
+                val scope = ProbeScope()
+                val check = Check("tls", "https_204", "https://$host$suffix/check")
+                assertThrows(IllegalArgumentException::class.java) { probe.run(check, scope) }
+                assertEquals(Stage.QUEUED, scope.stage)
+            }
+        }
+    }
     @Test fun tls204RequiresEmptyClosedResponseWithoutRetry() {
         val headers = "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n"
         val addresses = listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1"))

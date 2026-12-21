@@ -107,17 +107,17 @@ class NetworkProbe(private val synthetic: Boolean = false,
                     received.contentEquals(expected)
                 }
                 "https_204" -> {
+                    val target = check.https204Uri()
                     val fake = synthetic && check.target == "https://health.example.org/generate_204"
-                    val uri = URI(if (fake) "http://203.0.113.10/generate_204" else check.target)
-                    require(uri.scheme == "https" || fake)
-                    val port = if (uri.port > 0) uri.port else if (fake) 80 else 443
+                    val uri = if (fake) URI("http://203.0.113.10/generate_204") else target
+                    val port = if (fake) 80 else if (uri.port == -1) 443 else uri.port
                     val connected = connect(uri.host, port, scope, secure = !fake,
                         requiredHttps = check.required && !synthetic)
                     socket = connected.raw
                     val transport = connected.transport
                     scope.requireActive()
                     val path = (uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
-                    val host = uri.host + if (uri.port > 0) ":${uri.port}" else ""
+                    val host = uri.rawAuthority
                     scope.enter(Stage.REQUEST)
                     transport.getOutputStream().write("GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
                     scope.enter(Stage.RESPONSE)

@@ -309,7 +309,16 @@ internal fun response(input:InputStream,maxBody:Int,allowGzip:Boolean=false,befo
     // A conditional provider 304 may advertise the representation's length.
     // It still ends at the header terminator and the connection is not reused.
     if(status==304 && allowGzip)return result
-    if(status==204 || status==304) {if(encoding!=null || count!=null && count!=0)throw DeliveryException(DeliveryFailure.PROTOCOL);return result}
+    if(status==204 || status==304) {
+        if(encoding!=null || count!=null && count!=0)throw DeliveryException(DeliveryFailure.PROTOCOL)
+        // Subscription GETs request Connection: close. Before reporting a provider
+        // 204 as empty, reject undeclared bytes under the same absolute deadline.
+        if(status==204 && allowGzip) {
+            beforeRead()
+            if(input.read()!=-1)throw DeliveryException(DeliveryFailure.PROTOCOL)
+        }
+        return result
+    }
     if(encoding!=null) {
         var chunks=0
         while(true) {

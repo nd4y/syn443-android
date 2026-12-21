@@ -444,6 +444,7 @@ if mode=="emulator":
     } <= {(c.get("classname"),c.get("name")) for c in cases}, "Required technical telemetry device cases missing"
 if mode=="policy":
     assert {("io.syn443.policy.PolicyTest",name) for name in {
+        "signedActivationRejectsInvalidPortsAndPreservesExactTargets",
         "signedManagedOverlayCapabilityRetainsKeySignatureExpiryAndUnknownFeatureFences",
         "managedRouteChecksKeepTheirSignedBindingAndCapability",
         "reserveCooldownRequiresBoundConfigurationAndHasAnIndependentRollbackFingerprint",
@@ -473,6 +474,8 @@ if mode=="health":
         'unexpectedConnectionFailureClosesOnlyItsSocketAndNeverStartsAnAlternative'}}
     required.add(('io.syn443.health.TlsTest','certificateFailureDoesNotTryAnotherAddressOrWeakenTrust'))
     required.update(('io.syn443.health.TlsTest', name) for name in {
+        'activationPreservesExplicitAuthorityAndEscapedPathAndQuery',
+        'invalidActivationPortsNeverReachDnsOrSocketCreation',
         'closedHandshakeRetriesOnceOnTheSameAddressBeforeOneHttpRequest',
         'closedHandshakeUsesTheNextAddressFromOneLookupAndHonorsTheSocketLimit',
         'repeatedOrDisabledHandshakeClosureCannotOpenAnotherSocket',
@@ -545,6 +548,8 @@ if mode=="identity":
     assert {('io.syn443.identity.AuthProtocolTest','administrationHintIsBoundedAndOlderServersDenyNavigation'),
         ('io.syn443.identity.AuthProtocolTest','sourceFetchUploadBindsTheCompleteBinaryFrameToTheDeviceProof'),
         ('io.syn443.identity.AuthProtocolTest','conditionalSourceLeaseSignsMetadataAndFallsBackOnOldServers'),
+        ('io.syn443.identity.AuthProtocolTest','emptyProviderResultsSignOnlyTheStatusMarkerAndOptionalQuota'),
+        ('io.syn443.identity.BoundedHttpTest','emptyProviderTlsReportsExpiryAndRejectsPayloadOnNoContent'),
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsPreservesQueryAndBoundsDecodedGzip'),
         ('io.syn443.identity.BoundedHttpTest','conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming'),
         ('io.syn443.identity.SubscriptionDownloadTest','privateAddressesRequireExplicitScopeAndNeverAllowMetadataOrLoopback'),

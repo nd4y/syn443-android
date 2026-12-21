@@ -54,6 +54,24 @@ class PolicyTest {
         val tooMany=v.copy(payload=v.payload.copy(activation=Gate(30,false,List(9){checks.first()})))
         invalid {Policy.internetChecks(true,tooMany,v.payload.contentHash)}
     }
+    @Test fun signedActivationRejectsInvalidPortsAndPreservesExactTargets() {
+        val path = "/probe%2Fraw?check=a%2Bb&check=two+values"
+        fun signed(target: String) = sign(payload().copy(
+            activation = Gate(30, false, listOf(Check("internet", "https_204", target)))
+        ))
+        for (host in listOf("probe.example.invalid", "[2001:db8::7]")) {
+            for (suffix in listOf("", ":1", ":443", ":8443", ":65535")) {
+                val target = "https://$host$suffix$path"
+                val validated = verify(signed(target)).payload.activation.checks.single()
+                assertEquals(target, validated.target)
+                assertEquals(host + suffix, validated.https204Uri().rawAuthority)
+            }
+            for (suffix in listOf(":", ":0", ":00000", ":65536", ":9999999999", ":-1", ":80:443")) {
+                val raw = signed("https://$host$suffix$path")
+                invalid { verify(raw) }
+            }
+        }
+    }
     @Test fun unmanagedHealthHasExplicitProductionAndEmulatorDefaults() {
         assertEquals("https://www.gstatic.com/generate_204",Policy.internetChecks(false,null,"").single().target)
         assertEquals("https://health.example.org/generate_204",Policy.internetChecks(false,null,"",true).single().target)

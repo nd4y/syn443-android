@@ -21,7 +21,7 @@ object DeviceSubscription {
     private val identifier=Regex("[A-Za-z0-9_-]{43}")
     private val modes=setOf("home_wifi","wifi","cellular_restricted","cellular")
     private val magic=byteArrayOf(0,'S'.code.toByte(),'4'.code.toByte(),'4'.code.toByte(),'3'.code.toByte(),2)
-    internal fun resultLimit(path:String):Int?=when(path) {
+    fun resultLimit(path:String):Int?=when(path) {
         RESULT_PATH -> MAX_FRAME
         CONDITIONAL_RESULT_PATH -> CONDITIONAL_FRAME
         else -> null
@@ -63,16 +63,20 @@ object DeviceSubscription {
         }
         internal fun conditionalFrame(reply:Reply):ByteArray {
             validate()
-            val success=reply.status==200 || reply.status==304
-            require(reply.status==200 && reply.body.size in 1..MAX_BODY ||
-                reply.status==304 && reply.body.isEmpty() && validators!=null ||
-                reply.status in setOf(401,403,404,410,429) || reply.status in 500..599)
-            val tag=if(success)reply.single("etag")?.takeIf {DeviceSubscription.etag(it)} else null
-            val modified=if(success)reply.single("last-modified")?.let {DeviceSubscription.date(it)} else null
-            val quota=if(success)reply.single("subscription-userinfo") else null
+            val empty=(reply.status==200 || reply.status==204) && reply.body.isEmpty()
+            val payload=reply.status==200 && reply.body.size in 1..MAX_BODY
+            val unchanged=reply.status==304 && reply.body.isEmpty() && validators!=null
+            val cacheable=payload || unchanged
+            require(empty || cacheable || reply.status in setOf(401,403,404,410,429) || reply.status in 500..599)
+            // A missing representation can still confirm expiry or exhausted quota.
+            // Never attach its cache validators to the last working snapshot.
+            val tag=if(cacheable)reply.single("etag")?.takeIf {DeviceSubscription.etag(it)} else null
+            val modified=if(cacheable)reply.single("last-modified")?.let {DeviceSubscription.date(it)} else null
+            val quota=if(cacheable || empty)reply.single("subscription-userinfo") else null
             require(quota==null || quota.length<=1024 && quota.all {it.code in 32..126})
             val metadata=Canonical.encode(buildJsonObject {
                 put("status",reply.status)
+                if(empty)put("empty",true)
                 tag?.let {put("etag",it)}
                 modified?.let {put("lastModified",it)}
                 quota?.let {put("quota",it)}
@@ -81,7 +85,7 @@ object DeviceSubscription {
                 require(metadata.size in 1..METADATA_LIMIT)
                 val size=byteArrayOf((metadata.size ushr 8).toByte(),metadata.size.toByte())
                 val frame=prefix()+magic+size+metadata
-                return if(reply.status==200)frame+reply.body else frame
+                return if(payload)frame+reply.body else frame
             } finally {metadata.fill(0)}
         }
     }

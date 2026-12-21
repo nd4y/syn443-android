@@ -55,6 +55,14 @@ class LoginController private constructor(private val context:android.app.Applic
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
+        internal fun physicalRequestLimit(method:String,path:String):Int = when {
+            path==DiagnosticCounterDelivery.PATH -> DiagnosticCounterDelivery.MAX_BYTES
+            path=="/v1/chat/uploads/part" -> 360_448
+            path.startsWith("/v1/chat/") -> 32_768
+            method=="POST" -> DeviceSubscription.resultLimit(path) ?: 8192
+            else -> 8192
+        }
+
         internal fun isolatedForTest(context:Context,namespace:String,exchange:IdentityExchange,beforeQueue:(()->Unit)?=null,
             anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
             beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,
@@ -1477,7 +1485,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val requestLimit=when (supportPath) {
             ForegroundSupportKind.STATUS -> SupportStatusDelivery.MAX_DOCUMENT_BYTES
             ForegroundSupportKind.RECONNECT -> SupportReconnectDelivery.MAX_DOCUMENT_BYTES
-            null -> if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
+            null -> physicalRequestLimit(method,uri.path)
         }
         http.exchange(method,url,headers,body,child,timeoutMs=if(counterUpload)4_500 else 20_000,
             maxBody=maxBody,factory=tls(b,uri),route=route,maxRequestBody=requestLimit)
