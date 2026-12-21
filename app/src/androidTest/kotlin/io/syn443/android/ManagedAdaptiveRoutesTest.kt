@@ -1427,6 +1427,136 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    private fun targetConfig(named: Boolean = false, mixed: Boolean = false, required: Boolean = true,
+                             multiple: Boolean = false, choices: Int = 3): String {
+        val raw = JSONObject(config(choices = choices))
+        val rows = raw.getJSONArray("route_checks")
+        val row = rows.getJSONObject(0).put("required", required)
+        fun check(path: String) = JSONObject().put("method", "https_204")
+            .put("target", "https://common-target.example.invalid/$path")
+        if (named) {
+            row.remove("checks")
+            row.put("profile", JSONObject().put("schemaVersion", 2).put("id", "target").put("revision", 3)
+                .put("deadlineMs", 8_000).put("leaves", JSONArray().put(JSONObject().put("id", "one").put("check", check("one"))))
+                .put("gates", JSONArray().put("one")).put("stages", JSONArray()))
+        } else {
+            val checks = JSONArray().put(check("one"))
+            if (multiple) checks.put(check("two"))
+            row.put("checks", checks)
+        }
+        if (mixed) {
+            raw.getJSONArray("outbounds").put(JSONObject().put("type", "direct").put("tag", "static"))
+            rows.put(JSONObject().put("outbound", "static").put("required", true).put("checks", JSONArray().put(check("two"))))
+        }
+        return raw.toString()
+    }
+
+    private fun targetReport(code: String): JSONObject {
+        val outcome = if (code == "ok") "TRUE" else "FALSE"
+        return JSONObject().put("id", "target").put("revision", 3).put("outcome", outcome)
+            .put("leaves", JSONArray().put(JSONObject().put("id", "one").put("outcome", outcome).put("code", code)))
+    }
+
+    private fun Harness.targetFailure(probe: JSONObject, now: Long, code: String, plan: JSONObject? = null) {
+        report(result(probe, "check_failed", selected = true).put("checkCompletedBootMs", now)
+            .put("checkCode", code).put("checkPlan", plan), now)
+    }
+
+    private fun compareTargetFailures(raw: String, first: String, second: String, shared: Boolean,
+                                      named: Boolean = false, mixed: Boolean = false,
+                                      secondPlan: JSONObject? = if (named) targetReport(second) else null) {
+        Harness(raw).use { h ->
+            fun verify(probe: JSONObject, now: Long) {
+                h.report(h.result(probe, "verified", 500).put("checkPlan", if (named) targetReport("ok") else null), now)
+                assertEquals("commit", h.commands.last().getString("command"))
+                assertEquals(probe.getString("request"), h.commands.last().getString("request"))
+            }
+            h.ready()
+            val initial = checkNotNull(h.tick(1_000))
+            verify(initial, 1_000)
+            h.report(h.result(initial, "selected", 500, selected = true), 1_000)
+            val a = checkNotNull(h.tick(61_000, false, false))
+            assertEquals(hopsOf(initial), hopsOf(a))
+            h.targetFailure(a, 61_000, first, if (named) targetReport(first) else null)
+            val b = checkNotNull(h.tick(66_000, false, false))
+            h.targetFailure(b, 66_000, second, secondPlan)
+            val row = h.view().getJSONArray("routes").getJSONObject(0)
+            assertEquals("failed", row.getString("state"))
+            assertEquals(first, row.getString("reason"))
+            assertFalse(h.view().toString().contains("common-target.example.invalid"))
+            assertTrue(h.historicalFailures.isEmpty())
+            assertNull(h.tick(70_999, false, false))
+            val c = checkNotNull(h.tick(71_000, false, false))
+            assertEquals(3, setOf(hopsOf(a), hopsOf(b), hopsOf(c)).size)
+            verify(c, 71_000)
+            assertEquals("failed", h.view().getJSONArray("routes").getJSONObject(0).getString("state"))
+            assertTrue(h.historicalFailures.isEmpty())
+            h.report(h.result(c, "selected", 500, selected = true), 71_001)
+            val view = h.view()
+            assertEquals("working", view.getJSONArray("routes").getJSONObject(0).getString("state"))
+            if (view.getJSONArray("routes").getJSONObject(0).getBoolean("required")) {
+                assertEquals(!mixed, view.getBoolean("requiredReady"))
+            }
+            assertEquals(if (shared) emptyList<Long>() else listOf(61_000L), h.historicalFailures)
+        }
+    }
+
+    @Test fun sharedHttpsFailureKeepsVerifiedRecoveryWithoutPathPenalty() {
+        for (code in listOf("http_response_mismatch", "response_failed", "tls_failed")) {
+            compareTargetFailures(targetConfig(), code, code, shared = true)
+            compareTargetFailures(targetConfig(named = true), code, code, shared = true, named = true)
+        }
+        val body = JSONObject(targetConfig())
+        body.getJSONArray("route_checks").getJSONObject(0).getJSONArray("checks").getJSONObject(0)
+            .put("method", "https_body").put("expected_body_sha256", Policy.hash("expected"))
+        compareTargetFailures(body.toString(), "http_response_mismatch", "http_response_mismatch", shared = true)
+        compareTargetFailures(targetConfig(mixed = true), "http_response_mismatch", "http_response_mismatch",
+            shared = true, mixed = true)
+    }
+
+    @Test fun sharedHttpsFailureRequiresOneMatchingTargetAndCause() {
+        val code = "http_response_mismatch"
+        compareTargetFailures(targetConfig(), code, "tls_failed", shared = false)
+        compareTargetFailures(targetConfig(multiple = true), code, code, shared = false)
+        compareTargetFailures(targetConfig(required = false), code, code, shared = false)
+        compareTargetFailures(targetConfig(), code, code, shared = false, secondPlan = targetReport(code))
+        compareTargetFailures(targetConfig(), "dial_failed", "dial_failed", shared = false)
+        for (plan in listOf(null, targetReport(code).put("revision", 4), targetReport("tls_failed"), targetReport("ok"))) {
+            compareTargetFailures(targetConfig(named = true), code, code, shared = false, named = true, secondPlan = plan)
+        }
+    }
+
+    @Test fun sharedHttpsFailureDoesNotMaskANewIncumbentFailure() {
+        Harness(targetConfig()).use { h ->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)), 1_000)
+            h.targetFailure(checkNotNull(h.tick(61_000)), 61_000, "tls_failed")
+            h.targetFailure(checkNotNull(h.tick(66_000)), 66_000, "tls_failed")
+            // The second observation does not extend the first one's recovery window.
+            val late = checkNotNull(h.tick(91_001))
+            assertEquals("discard", h.measured(late, 91_001, 500).getString("command"))
+            assertFalse(h.view().getBoolean("requiredReady"))
+            assertTrue(h.historicalFailures.isEmpty())
+        }
+        Harness(targetConfig(choices = 2)).use { h ->
+            h.ready()
+            val initial = checkNotNull(h.tick(1_000))
+            h.selected(initial, 1_000)
+            h.targetFailure(checkNotNull(h.tick(61_000)), 61_000, "tls_failed")
+            h.targetFailure(checkNotNull(h.tick(66_000)), 66_000, "tls_failed")
+            assertFalse(h.view().getBoolean("requiredReady"))
+            // A new measurement, even with the same code, needs its own comparison.
+            val again = checkNotNull(h.tick(71_000))
+            assertEquals(hopsOf(initial), hopsOf(again))
+            h.targetFailure(again, 71_000, "tls_failed")
+            val reserve = checkNotNull(h.tick(76_000))
+            assertNotEquals(hopsOf(initial), hopsOf(reserve))
+            h.selected(reserve, 76_000, 500)
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertEquals(listOf(71_000L), h.historicalFailures)
+        }
+    }
+
     @Test fun currentCheckFailureRequiresFreshBoundReplacementAndMonotonicTime() {
         fun failed(h:Harness,probe:JSONObject,now:Long,code:String="dial_failed",selected:Boolean=true,completed:Any?=now) =
             h.report(h.result(probe,"check_failed",selected=selected).put("checkCode",code).put("checkCompletedBootMs",completed),now)

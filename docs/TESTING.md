@@ -238,6 +238,20 @@ closed projection, wrong recipient/time/shape rejection and foreground/session
 cancellation. The new facts class retains the 90% class gate. These additive
 named gates do not change historical floors or establish live/physical acceptance.
 
+### Shared HTTPS failures on adaptive routes
+
+For AC47 and AC60, two distinct paths can fail the same mandatory check
+before a third path recovers. When the sole target and typed TLS or HTTP
+failure agree, the earlier result cannot identify one faulty path.
+Preserve the failed route state until a verified replacement is selected.
+Do not write the first failure to that path's history on later selection.
+A subsequent fresh measurement of the incumbent starts a new comparison.
+The original recovery deadline stays fixed. Tests cover legacy checks,
+single-leaf versioned reports, additional required routes, mixed errors,
+multiple targets, stale reports and a subsequent independent failure.
+These comparisons do not identify a common DNS resolver or demonstrate
+that any particular proxy caused a failure on a physical network.
+
 ### Device subscription HTML quarantine
 
 A nonempty HTTP 200 labelled text/html cannot supply profiles or cache

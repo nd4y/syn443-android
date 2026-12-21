@@ -25,7 +25,7 @@ import java.util.UUID
 internal class ManagedAdaptiveRoutes private constructor(private val wire:AdaptiveRuntime,private val priorityTag:String,
     private val budget:AdaptiveStartAdmission) {
     private data class CurrentFailure(val path:PlannedPath,val attempt:Long,val completedAt:Long,val nativeEpoch:Long,val nativeScope:String,
-        val pathAttributable:Boolean)
+        val pathAttributable:Boolean,val checkCode:String,val target:RouteSnapshot.AdaptiveTarget?)
     private class ManualCheck(val ticket:String,val group:String,val pathId:String,val expiresAt:Long,
         val revision:Long?=null,val onFinish:((String)->Unit)?=null,
         val latestStart:Long=Decision.MAX_TIME)
@@ -627,15 +627,28 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             if(code=="exit_mismatch")recordFailure(work.group, work.path, work.attempt, work.startedAt, now)
             if(group.improvementPath?.id==work.path.id)group.clearImprovement()
             if(group.current?.id==work.path.id && !raw.optBoolean("groupSelected"))group.current=null
+            val target=if(code=="check_failed" && !retryExpired && freshForActivation && dnsCause==null &&
+                raw.opt("receipt")=="" && raw.opt("groupSelected")==true && !raw.has("ingressFailure"))
+                RouteSnapshot.adaptiveFailureTarget(currentScope,wire.groupTags().getValue(work.group),raw) else null
             if(group.current?.id==work.path.id) {
                 group.urgentRecheck=false
                 group.recheckFailed=code!="probe_unavailable"
                 // A DNS observation may justify trying and committing a verified
                 // alternative but does not locate a failed proxy or resolver.
                 group.failure=if(code=="check_failed" && !ingressFailure && (dnsCause==null || freshDnsCause!=null))
-                    CurrentFailure(work.path,work.attempt,checkedAt,nativeEpoch,nativeScope,pathAttributable=dnsCause==null) else null
+                    CurrentFailure(work.path,work.attempt,checkedAt,nativeEpoch,nativeScope,
+                        dnsCause==null,raw.getString("checkCode"),target) else null
                 if(code=="check_failed") {group.clearImprovement()}
             } else if(group.current==null) {group.failure=null;group.recheckFailed=false}
+            else if(target!=null) {
+                // Two paths failed the same mandatory endpoint. Keep the original
+                // recovery window, but a later success cannot single out the first
+                // path. A fresh incumbent measurement starts its own comparison.
+                recoveryFailure(group,work,now)?.takeIf {
+                    it.pathAttributable && it.target===target && it.checkCode==raw.opt("checkCode") &&
+                        it.completedAt>=group.activationStarted && it.path.hops!=work.path.hops
+                }?.let { group.failure=it.copy(pathAttributable=false) }
+            }
             group.nextAt=now+5000
             if(freshForActivation && (group.current==null || group.current?.id==work.path.id)) {
                 group.search=AdaptiveSearchState.SEARCH_INCOMPLETE

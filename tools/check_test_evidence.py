@@ -1122,6 +1122,9 @@ if mode in ADAPTIVE_REQUIRED:
         ADAPTIVE_REQUIRED[mode].append(('io.syn443.android.ManagedAdaptiveRoutesTest', 'otherPhysicalTransportStartsIndependentAdaptiveSearchAndRetiresWifiProof'))
         ADAPTIVE_REQUIRED[mode].extend([
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'delayedSelectionKeepsTheProbeTimeForStatusAndMaintenance'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureKeepsVerifiedRecoveryWithoutPathPenalty'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureRequiresOneMatchingTargetAndCause'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureDoesNotMaskANewIncumbentFailure'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'malformedCompletionCannotSelectAndOlderReceiptsAgeFromStart'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'manualGroupRecheckKeepsOtherHealthyGroupsOnTheirOriginalCadence'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork'),
