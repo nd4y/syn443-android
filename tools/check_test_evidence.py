@@ -953,6 +953,25 @@ MANAGED_NETWORK_MODE_REQUIRED = {
 if mode in MANAGED_NETWORK_MODE_REQUIRED:
     assert set(MANAGED_NETWORK_MODE_REQUIRED[mode]) <= set(identities), "Missing managed network mode outcomes"
 
+RESTRICTED_NETBIRD_REQUIRED = {
+    'policy': [
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedRestrictedNetBirdRequiresExactCapabilitiesWithoutEnablingAdmission'),
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'onlyOneManagedDirectNodeCanNameTheRestrictedPath'),
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'bothTagsAndSignedIdentityHaveExactTypesAndBounds'),
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'rawMarkerCannotHideBehindAliasesDuplicatesOrForeignObjects'),
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'legacyEnginesKeepTheirOwnLimitsAndMarkerValuesAreNotFields'),
+    ],
+    'emulator': [
+        ('io.syn443.android.TransportPathsTest', 'restrictedNetBirdChecksEveryVlessExitAndKeepsDirectPolicyIntact'),
+        ('io.syn443.android.TransportPathsTest', 'restrictedNetBirdRejectsLocalMixedAndAliasedAssignments'),
+        ('io.syn443.android.TransportPathsTest', 'restrictedNetBirdCountsCachedDepthAndFourHopBudgetIncludingDownload'),
+        ('io.syn443.android.TransportPathsTest', 'restrictedNetBirdRejectsAdaptivePrefixesIncludingSplitDownload'),
+        ('io.syn443.android.TransportPathsTest', 'restrictedNetBirdCannotImportOrLaunchAsDirectEvenWithCurrentMaterial'),
+    ],
+}
+if mode in RESTRICTED_NETBIRD_REQUIRED:
+    assert set(RESTRICTED_NETBIRD_REQUIRED[mode]) <= set(identities), 'Missing negotiated NetBird detour outcomes'
+
 CELLULAR_DETECTION_REQUIRED = {
     'policy': [
         ('io.syn443.policy.CellularDetectionPolicyTest', 'goGrantPreservesIndependentTargetsAndDefensiveMetadata'),

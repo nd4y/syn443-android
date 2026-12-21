@@ -52,6 +52,50 @@ class AdaptivePolicyTest {
     private val cellularGrant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
     private fun cellularEngine(grant: String = cellularGrant) = engine().dropLast(1) + ",\"cellular_detection\":" + grant + "}"
 
+    @Test fun signedRestrictedNetBirdRequiresExactCapabilitiesWithoutEnablingAdmission() {
+        val reference = enc(ByteArray(32) { 3 })
+        val managed = """{"overlayId":"mesh","networkId":"inside","resourceId":"fixture","identityEpoch":1,"setupReference":"$reference","setupVersion":1}"""
+        val entry = """{"type":"vless","tag":"Exit_1","server":"192.0.2.7","server_port":443,"uuid":"00000000-0000-4000-8000-000000000001"}"""
+        fun config(mode: String, extra: String): String {
+            val node = """{"type":"netbird","tag":"Mesh","connection_mode":"$mode","management_url":"https://mesh.example.invalid","managed":$managed$extra}"""
+            return engine(outer = "$entry,$node").dropLast(1) + ",\"cellular_detection\":" + cellularGrant + "}"
+        }
+        val ordinary = config("direct", "")
+        val fixed = config("vless", ",\"detour\":\"Exit_1\"")
+        val marked = config("direct", ",\"restricted_detour\":\"Exit_1\"")
+        val base = payload(ordinary)
+        val prerequisites = listOf("netbird.direct", "netbird.vless",
+            "overlay.credentials.v1", Policy.CELLULAR_DETECTION)
+        val existing = base.requiredCapabilities + prerequisites
+        val previous = base.copy(requiredCapabilities = existing)
+        for (raw in listOf(ordinary, fixed)) {
+            val verified = verify(withEngine(previous, raw))
+            assertEquals(raw, verified.engineConfig)
+            assertNull(verified.restrictedNetBird)
+        }
+        val capability = Policy.NETBIRD_RESTRICTED
+        val candidate = withEngine(previous, marked).copy(requiredCapabilities = existing + capability)
+        val plan = requireNotNull(Policy.restrictedNetBirdPlan(candidate, marked))
+        assertEquals("Mesh", plan.overlayTag)
+        assertEquals("Exit_1", plan.restrictedDetour)
+        for (missing in prerequisites + capability) {
+            rejected { Policy.restrictedNetBirdPlan(candidate.copy(requiredCapabilities = candidate.requiredCapabilities - missing), marked) }
+        }
+        for (wrong in listOf(candidate.copy(operation = "release"), candidate.copy(schemaVersion = 1),
+            candidate.copy(algorithmRevision = Policy.BASELINE_ALGORITHM))) {
+            rejected { Policy.restrictedNetBirdPlan(wrong, marked) }
+        }
+        rejected { Policy.restrictedNetBirdPlan(withEngine(candidate, ordinary), ordinary) }
+        // Parsing valid metadata must not negotiate a feature before native enforcement.
+        assertFalse(capability in Policy.capabilities)
+        rejected { verify(candidate) }
+        rejected { verify(withEngine(previous, marked)) }
+        rejected { verify(previous.copy(requiredCapabilities = existing + capability)) }
+        rejected { verify(previous.copy(requiredCapabilities = existing + "netbird.restricted.v2")) }
+        rejected { verify(withEngine(previous, marked.replace("restricted_detour", "Restricted_Detour"))) }
+        rejected { verify(withEngine(previous, marked).copy(contentHash = previous.contentHash)) }
+    }
+
     @Test fun signedCellularGrantRequiresExactCapabilityAndAdaptiveConfigure() {
         val marker = Policy.CELLULAR_DETECTION
         val base = payload()

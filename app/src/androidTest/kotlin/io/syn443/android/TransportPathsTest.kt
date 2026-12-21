@@ -1,7 +1,13 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.EngineConfig
+import io.syn443.android.vpn.OverlayRuntimeMaterial
+import io.syn443.android.vpn.TransportPaths
 import io.syn443.identity.Identity
+import io.syn443.identity.OverlayAddress
+import io.syn443.identity.OverlayCredentialBinding
+import io.syn443.identity.TimeWindow
+import io.syn443.policy.Policy
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -171,6 +177,143 @@ class TransportPathsTest {
         .put("managed", JSONObject().put("overlayId", tag).put("resourceId", "fixture")
             .put("networkId", network).put("identityEpoch", 1)
             .put("setupReference", Identity.hash(network.toByteArray())).put("setupVersion", 1))
+
+    private fun restrictedMesh(via: String) = managedMesh("Mesh", "tenant")
+        .put("connection_mode", "direct").put("restricted_detour", via)
+
+    private fun graphDenied(root: JSONObject, reason: String? = null) {
+        val failure = assertThrows(IllegalArgumentException::class.java) { TransportPaths.validate(root) }
+        if (reason != null) assertEquals(reason, failure.message)
+    }
+
+    @Test fun restrictedNetBirdChecksEveryVlessExitAndKeepsDirectPolicyIntact() {
+        val mesh = restrictedMesh("Choice").put("direct_ice_timeout_seconds", 8).put("hostname", "fixture")
+        val pool = group("pool", "first", "second").put("type", "urltest")
+        val second = hop("second", "vless").put("network", "tcp")
+        val root = config(mesh, group("Choice", "pool"), pool, hop("first", "vless"), second)
+        val original = root.toString()
+        val paths = TransportPaths.validate(root)
+        assertEquals(setOf("Mesh"), paths.overlayTags)
+        assertTrue("Mesh" in paths.tcpTags && "Mesh" !in paths.ipv6Tags)
+        assertEquals(original, root.toString())
+        second.put("network", "udp")
+        graphDenied(root, "unsafe_overlay_path")
+        second.remove("network")
+        for (type in listOf("http", "direct", "socks")) {
+            second.put("type", type)
+            graphDenied(root, "unsafe_overlay_path")
+        }
+        second.put("type", "vless")
+        mesh.put("restricted_detour", "missing")
+        graphDenied(root, "missing_transport")
+        mesh.put("restricted_detour", "Choice")
+        second.put("detour", "Mesh")
+        graphDenied(root, "transport_cycle")
+    }
+
+    @Test fun restrictedNetBirdRejectsLocalMixedAndAliasedAssignments() {
+        val exit = hop("Exit", "vless")
+        val mesh = restrictedMesh("Exit")
+        TransportPaths.validate(config(mesh, exit))
+        for (field in listOf("managed", "connection_mode", "management_url")) {
+            graphDenied(config(restrictedMesh("Exit").also { it.remove(field) }, exit))
+        }
+        for ((field, value) in listOf("type" to "vless", "connection_mode" to "vless", "detour" to "",
+            "detour" to "Exit", "Managed" to mesh.getJSONObject("managed"), "Connection_Mode" to "direct",
+            "Type" to "netbird", "restricted_Detour" to "Exit", "managed" to JSONObject.NULL,
+            "managed" to JSONObject(), "restricted_detour" to 1, "restricted_detour" to JSONObject.NULL)) {
+            graphDenied(config(restrictedMesh("Exit").put(field, value), exit))
+        }
+        for (tag in listOf("", " ", "direct", "syn443_owned", "x".repeat(65))) {
+            graphDenied(config(restrictedMesh(tag), hop(tag, "vless")))
+            graphDenied(config(restrictedMesh("Exit").put("tag", tag), exit))
+        }
+        val bound = "V".repeat(64)
+        TransportPaths.validate(config(restrictedMesh(bound), hop(bound, "vless")))
+        val alias = restrictedMesh("Exit").also { it.remove("restricted_detour") }.put("Restricted_Detour", "Exit")
+        graphDenied(config(alias, exit), "ambiguous_transport_field")
+        denied(config(alias, exit), "restricted_overlay_unavailable")
+        graphDenied(config(mesh, exit, hop("Exit", "direct")), "duplicate_transport")
+        graphDenied(config(mesh, exit, managedMesh("other", "tenant")), "one NetBird identity per native process")
+    }
+
+    @Test fun restrictedNetBirdCountsCachedDepthAndFourHopBudgetIncludingDownload() {
+        val mesh = restrictedMesh("Exit")
+        val down = JSONObject().put("server", "download.example.invalid").put("server_port", 443).put("detour", "two")
+        val exit = hop("Exit", "vless").put("transport", JSONObject().put("type", "xhttp")
+            .put("mode", "stream-up").put("download", down))
+        val root = config(hop("one", "http"), hop("two", "socks", "one"), hop("three", "http", "two"), exit, mesh)
+        TransportPaths.validate(root)
+        down.put("detour", "three")
+        graphDenied(root, "transport_hop_limit")
+        down.put("detour", "Mesh")
+        graphDenied(root, "transport_cycle")
+        down.put("detour", "two")
+        root.getJSONArray("outbounds").put(hop("extra", "http", "Mesh"))
+        graphDenied(root, "transport_hop_limit")
+
+        val levels = config(hop("level0", "vless"))
+        val nodes = levels.getJSONArray("outbounds")
+        for (i in 1..16) nodes.put(group("level$i", "level${i - 1}"))
+        nodes.put(mesh.put("restricted_detour", "level15"))
+        TransportPaths.validate(levels)
+        mesh.put("restricted_detour", "level16")
+        graphDenied(levels, "transport_graph_depth")
+    }
+
+    @Test fun restrictedNetBirdRejectsAdaptivePrefixesIncludingSplitDownload() {
+        val root = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = 1))
+        val down = JSONObject().put("server", "download.example.invalid").put("server_port", 443)
+        val exit = hop("Exit", "vless").put("transport", JSONObject().put("type", "xhttp")
+            .put("mode", "stream-up").put("download", down))
+        val mesh = restrictedMesh("Exit")
+        root.getJSONArray("outbounds").put(hop("fixed", "http"))
+            .put(group("pool", "fixed", "managed-00")).put(exit).put(mesh)
+        TransportPaths.validate(root)
+        exit.put("detour", "pool")
+        graphDenied(root, "unsafe_overlay_path")
+        exit.remove("detour")
+        down.put("detour", "pool")
+        graphDenied(root, "unsafe_overlay_path")
+        down.remove("detour")
+        mesh.put("restricted_detour", "managed-00")
+        graphDenied(root, "unsafe_overlay_path")
+    }
+
+    @Test fun restrictedNetBirdCannotImportOrLaunchAsDirectEvenWithCurrentMaterial() {
+        val mesh = restrictedMesh("Exit")
+        val root = config(mesh, hop("Exit", "vless"))
+        val state = java.io.File("/synthetic/state")
+        val digest = Identity.hash("tenant".toByteArray())
+        val address = OverlayAddress("fixture", digest, "device-12345", "Mesh", "netbird", "fixture",
+            "tenant", 1, mesh.getString("management_url"))
+        val binding = OverlayCredentialBinding(address, digest, digest, 1, 0, 10_000)
+        fun material(raw: String) = OverlayRuntimeMaterial(binding, Policy.hash(raw), 4, digest, null,
+            { true }, { TimeWindow(1_000, 1_000) })
+        val raw = root.toString()
+        TransportPaths.validate(root)
+        denied(root, "restricted_overlay_unavailable")
+        assertThrows(IllegalArgumentException::class.java) { EngineConfig.render(raw, state) }
+        val local = hop("local", "netbird").put("management_url", mesh.getString("management_url"))
+            .put("restricted_detour", "Exit")
+        denied(config(local, hop("Exit", "vless")), "restricted_overlay_unavailable")
+        local.remove("restricted_detour")
+        local.put("unexpected", JSONObject().put("restricted_detour", "Exit"))
+        denied(config(local, hop("Exit", "vless")), "restricted_overlay_unavailable")
+        material(raw).use {
+            assertTrue(it.available())
+            assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(raw, it) }
+            assertThrows(IllegalArgumentException::class.java) { EngineConfig.renderManaged(raw, state, it) }
+        }
+        // A separately authorized direct-only policy still renders with the same identity.
+        mesh.remove("restricted_detour")
+        val direct = root.toString()
+        material(direct).use {
+            EngineConfig.validateAssigned(direct, it)
+            val rendered = JSONObject(EngineConfig.renderManaged(direct, state, it)).getJSONArray("outbounds")
+            assertEquals("direct", rendered.getJSONObject(0).getString("connection_mode"))
+        }
+    }
 
     @Test fun engineRejectsASecondNetBirdNetworkEvenBehindASelector() {
         val a = managedMesh("mesh-a", "tenant-a")

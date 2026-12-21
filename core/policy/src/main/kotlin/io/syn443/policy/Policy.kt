@@ -40,7 +40,7 @@ import java.util.Base64
     @EncodeDefault(EncodeDefault.Mode.NEVER) val keyThumbprint: String = "",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val decisionBundle: String = "")
 data class Verified(val envelope: String, val payload: Payload, val engineConfig: String, val homeProof:HomeWiFiProof?=null, val modeSelection:NetworkModePolicy?=null, val decisionProgram: VerifiedFailoverProgram? = null,
-    val cellularDetection: CellularDetectionPolicy? = null)
+    val cellularDetection: CellularDetectionPolicy? = null, val restrictedNetBird: RestrictedNetBirdPolicy? = null)
 enum class Preparation { WAIT, REVOKE_OWNER, BEGIN_WITHOUT_BASELINE, CHECK_BASELINE }
 @Serializable data class Journal(val phase: String = "idle", val desired: String? = null,
     val active: String? = null, val lastGood: String? = null, val candidate: String? = null,
@@ -142,6 +142,9 @@ object Policy {
     const val ROUTE_EXIT_COUNTRY = "route.exit-country.v1"
     const val NETWORK_MODE_SELECTION = "network.mode-selection.v1"
     const val CELLULAR_DETECTION = CellularDetectionPolicy.CAPABILITY
+    // Parsed for contract tests only until the runtime can enforce both paths.
+    // Deliberately excluded from capabilities and therefore from admission.
+    const val NETBIRD_RESTRICTED = RestrictedNetBirdPolicy.CAPABILITY
     const val HOME_WIFI_PROOF = "network.home-proof.v1"
     const val ROUTE_HTTPS_STATUS = "route.https-status.v1"
     const val ROUTE_HTTPS_BODY = "route.https-body.v1"
@@ -202,6 +205,19 @@ object Policy {
         val text = utf8(decode64(parts[1])); val element = Canonical.parse(text); require(Canonical.encode(element) == text)
         return element.jsonObject
     }
+    internal fun restrictedNetBirdPlan(payload: Payload, engine: String): RestrictedNetBirdPolicy? {
+        val plan = RestrictedNetBirdPolicy.fromEngine(engine)
+        val required = payload.requiredCapabilities
+        require((plan != null) == (NETBIRD_RESTRICTED in required))
+        if (plan != null) {
+            require(payload.schemaVersion == 2 && payload.operation == "configure" &&
+                payload.algorithmRevision == ADAPTIVE_ALGORITHM &&
+                required.containsAll(setOf("netbird.direct", "netbird.vless", "overlay.credentials.v1",
+                    CELLULAR_DETECTION, ROUTE_ADAPTIVE_TCP, ROUTE_DECISION, "route.health.v1", "policy.keybound.v2")))
+        }
+        return plan
+    }
+
     fun verify(raw: String, keys: Map<String, String>, device: String, now: Long): Verified {
         val element = signedDocument(raw, keys, "syn443-policy+jws", 524_288)
         val objectValue=element.jsonObject
@@ -246,6 +262,7 @@ object Policy {
             requireNotNull(CellularDetectionPolicy.fromEngine(engine)) else null
         require((cellularDetection != null) == (CELLULAR_DETECTION in p.requiredCapabilities))
         if (cellularDetection != null) require(adaptiveVariant && p.schemaVersion == 2 && p.operation == "configure")
+        val restrictedNetBird = restrictedNetBirdPlan(p, engine)
         if (adaptiveVariant) {
             require(p.schemaVersion == 2 && p.operation == "configure" &&
                 "route.health.v1" in p.requiredCapabilities &&
@@ -295,7 +312,7 @@ object Policy {
                 ROUTE_DECISION in p.requiredCapabilities)
             VerifiedFailoverProgram.verify(p, keys, now)
         } else null
-        return Verified(raw, p, engine, homeProof, modeSelection, program, cellularDetection)
+        return Verified(raw, p, engine, homeProof, modeSelection, program, cellularDetection, restrictedNetBird)
     }
     fun verifyBound(raw:String,keys:Map<String,String>,device:String,ownThumbprint:String,now:Long):Verified =
         verify(raw,keys,device,now).also {require(it.payload.schemaVersion==2 && it.payload.keyThumbprint==ownThumbprint)}

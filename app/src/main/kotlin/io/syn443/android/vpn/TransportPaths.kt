@@ -1,6 +1,9 @@
 package io.syn443.android.vpn
 
 import io.syn443.decision.AdaptiveRuntime
+import io.syn443.policy.RestrictedNetBirdPolicy
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,6 +18,7 @@ internal object TransportPaths {
         val levels: Int = 0,
         val netBirdExit: Boolean = false,
         val ipv6Probe: Boolean = ipv6,
+        val usesAdaptive: Boolean = false,
     )
 
     private fun JSONObject.text(key: String): String =
@@ -206,6 +210,7 @@ internal object TransportPaths {
         }
         val nodes = config.getJSONArray("outbounds")
         val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
+        require(byTag.size == nodes.length()) { "duplicate_transport" }
         val visiting = mutableSetOf<String>()
         val cache = mutableMapOf<String, Path>()
         fun visit(tag: String, depth: Int): Path {
@@ -213,10 +218,18 @@ internal object TransportPaths {
             cache[tag]?.let { require(depth + it.levels <= 16) { "transport_graph_depth" }; return it }
             require(visiting.add(tag)) { "transport_cycle" }
             val node = requireNotNull(byTag[tag]) { "missing_transport" }
-            node.canonical("tag", "detour", "outbounds", "default", "connection_mode", "network",
+            node.canonical("type", "tag", "detour", "restricted_detour", "outbounds", "default", "connection_mode", "network",
                 "server", "version", "transport", "tls", "direct_ice_timeout_seconds", "private_key_path")
             val type = node.text("type")
-            val detour = node.text("detour")
+            // The optional branch is exclusive with an ordinary detour. Count
+            // its full span even when a caller is inspecting a direct network.
+            val restricted = node.has("restricted_detour")
+            val detour = if (restricted) {
+                require(byTag.values.count { it.opt("type") == "netbird" } == 1) {
+                    "one NetBird identity per native process"
+                }
+                RestrictedNetBirdPolicy.parseOutbound(Json.parseToJsonElement(node.toString()).jsonObject).restrictedDetour
+            } else node.text("detour")
             val path = if (type == "selector" || type == "urltest") {
                 require(detour.isEmpty())
                 // Native probeOutbound.Members is a string array even for a single member.
@@ -227,9 +240,11 @@ internal object TransportPaths {
                 val branches = members.map { visit(it, depth + 1) }
                 Path(branches.all { it.tcp }, branches.all { it.udp }, branches.all { it.ipv6 },
                     branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels },
-                    netBirdExit = branches.any { it.netBirdExit }, ipv6Probe = branches.all { it.ipv6Probe })
+                    netBirdExit = branches.any { it.netBirdExit }, ipv6Probe = branches.all { it.ipv6Probe },
+                    usesAdaptive = branches.any { it.usesAdaptive })
             } else {
                 val prefix = if (detour.isEmpty()) Path() else visit(detour, depth + 1)
+                var usesAdaptive = type == "syn443-adaptive" || prefix.usesAdaptive
                 var hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
                 require(hops <= 4) { "transport_hop_limit" }
                 var levels = if (detour.isEmpty()) 0 else prefix.levels + 1
@@ -251,7 +266,8 @@ internal object TransportPaths {
                             val seconds = node.get("direct_ice_timeout_seconds")
                             require(direct && seconds is Int && seconds in 2..30) { "invalid_direct_ice_timeout" }
                         }
-                        require(if (direct) detour.isEmpty() else prefix.vlessExit && prefix.tcp) { "unsafe_overlay_path" }
+                        require(if (direct && !restricted) detour.isEmpty()
+                            else prefix.vlessExit && prefix.tcp && !prefix.usesAdaptive) { "unsafe_overlay_path" }
                         Path(ipv6 = false, netBirdExit = true)
                     }
                     "vless", "socks", "http", "ssh" -> {
@@ -272,6 +288,7 @@ internal object TransportPaths {
                             val alternate = download.text("detour")
                             val down = if (alternate.isEmpty()) prefix else visit(alternate, depth + 1)
                             if (alternate.isNotEmpty()) {
+                                usesAdaptive = usesAdaptive || down.usesAdaptive
                                 hops = maxOf(hops, 1 + down.hops)
                                 levels = maxOf(levels, 1 + down.levels)
                                 require(hops <= 4) { "transport_hop_limit" }
@@ -283,7 +300,7 @@ internal object TransportPaths {
                     }
                     else -> error("invalid_transport")
                 }
-                result.copy(hops = hops, levels = levels)
+                result.copy(hops = hops, levels = levels, usesAdaptive = usesAdaptive)
             }
             require(depth + path.levels <= 16) { "transport_graph_depth" }
             visiting.remove(tag)

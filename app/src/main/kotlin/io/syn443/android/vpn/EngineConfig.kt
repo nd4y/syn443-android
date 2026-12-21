@@ -33,6 +33,12 @@ object EngineConfig {
                         while (reader.hasNext()) {
                             val key = reader.nextName()
                             if (depth == 0 && key.equals("adaptive_routes", ignoreCase = true)) adaptiveSeen()
+                            // Graph validity alone cannot authorize a network switch.
+                            // Reject the reserved key before a local import, projection
+                            // or SDK decoder could discard it and silently start direct.
+                            require(!key.equals("restricted_detour", ignoreCase = true)) {
+                                "restricted_overlay_unavailable"
+                            }
                             require(keys.size < 256 && keys.add(key))
                             if (tlsOptions && key.equals("insecure", ignoreCase = true)) {
                                 require(depth < 32 && reader.peek() == android.util.JsonToken.BOOLEAN && !reader.nextBoolean()) {

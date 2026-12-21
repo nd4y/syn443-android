@@ -7,6 +7,12 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_restricted_netbird_requires_signed_plan_and_graph_tests(self):
+        self.assert_named_outcome_gate('RESTRICTED_NETBIRD_REQUIRED', [
+            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing negotiated NetBird detour outcomes')
+
     def test_overlay_binding_types_and_each_identity_outcome_are_required(self):
         root = Path(__file__).resolve().parent.parent
         gradle = (root / "core/identity/build.gradle.kts").read_text(encoding="utf-8")
