@@ -3167,9 +3167,10 @@ class LoginControllerTest {
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val ticket=f.controller.assignmentTicket();val s=f.journal.snapshot()
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            assertTrue(f.controller.beginAssignment(ticket,listOf(false)))
+            assertTrue(f.controller.beginAssignment(ticket,emptyList()))
         }
         f.idle();assertEquals("applying",f.journal.readAssignment(s)!!.journal.phase)
+        assertTrue(f.journal.readAssignment(s)!!.journal.baseline.isEmpty())
         val config=f.controller.assignedRuntime.config(s)
         assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
         val committed=f.journal.readAssignment(s)!!;assertEquals("committed",committed.journal.phase)

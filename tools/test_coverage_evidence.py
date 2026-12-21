@@ -7,6 +7,12 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_measured_baseline_requires_all_policy_and_assignment_outcomes(self):
+        self.assert_named_outcome_gate('MEASURED_BASELINE_REQUIRED', [
+            ('policy', 4, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing measured activation baseline outcomes')
+
     def test_handoff_requires_every_policy_identity_and_emulator_outcome(self):
         self.assert_named_outcome_gate('HANDOFF_REQUIRED', [
             ('policy', 2, 'core/policy/src/test/kotlin/io/syn443/policy'),

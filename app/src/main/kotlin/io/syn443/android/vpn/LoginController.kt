@@ -1840,7 +1840,7 @@ class LoginController private constructor(private val context:android.app.Applic
             Assignments.confirmActive(before,s,p,ticket.receipt,ticket.activation,hash,boot(),elapsed())
         }
     internal fun beginAssignment(ticket:AssignedPolicyRuntime.Ticket,baseline:List<Boolean>):Boolean {
-        val values=baseline.toList();require(values.size in 1..8)
+        val values=baseline.toList();require(values.size <= 8) // Empty means no measured baseline.
         return transitionAssignment(ticket) {before,s,p->
             require(assignedRuntime.prepare(s,p,before).candidate!=null)
             Assignments.begin(before,s,p,values,boot(),elapsed())

@@ -972,6 +972,20 @@ RESTRICTED_NETBIRD_REQUIRED = {
 if mode in RESTRICTED_NETBIRD_REQUIRED:
     assert set(RESTRICTED_NETBIRD_REQUIRED[mode]) <= set(identities), 'Missing negotiated NetBird detour outcomes'
 
+MEASURED_BASELINE_REQUIRED = {
+    'policy': [
+        ('io.syn443.policy.PolicyTest', 'baselineOutageCanDegradeButNeverHideRegression'),
+        ('io.syn443.policy.PolicyTest', 'firstActivationCannotMistakeMissingEvidenceForAnOutage'),
+        ('io.syn443.policy.PolicyTest', 'measuredBaselineCannotCrossIntentNetworkEngineOrSignedTarget'),
+        ('io.syn443.policy.PolicyTest', 'offlineHomeCheckAllowsNonRuRecoveryButNeverANewRequiredFailure'),
+    ],
+    'identity': [
+        ('io.syn443.identity.AssignmentsTest', 'missingAndRevokedBaselinesCannotAuthorizeDegradedAssignmentOrRetry'),
+    ],
+}
+if mode in MEASURED_BASELINE_REQUIRED:
+    assert set(MEASURED_BASELINE_REQUIRED[mode]) <= set(identities), 'Missing measured activation baseline outcomes'
+
 HANDOFF_REQUIRED = {
     'policy': [
         ('io.syn443.policy.AdaptivePolicyTest', 'signedManagedAdaptiveCellularEnginePreservesFullRuleBudgetAndTerminalDrop'),

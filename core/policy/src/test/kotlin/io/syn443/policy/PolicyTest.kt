@@ -84,7 +84,7 @@ class PolicyTest {
         assertEquals("prepared", staged.phase)
         assertTrue(staged.failedSnapshots.isEmpty())
         assertEquals(Preparation.BEGIN_WITHOUT_BASELINE, Policy.preparation(true, true, false, false, false, true, true))
-        assertEquals("applying", Policy.begin(staged, listOf(false)).phase)
+        assertEquals("applying", Policy.begin(staged, emptyList()).phase)
         assertEquals(Preparation.WAIT, Policy.preparation(false, true, false, true, true, true, true))
         assertEquals(Preparation.WAIT, Policy.preparation(true, true, true, true, true, true, false))
         assertEquals(Preparation.CHECK_BASELINE, Policy.preparation(true, true, true, true, true, false, false))
@@ -443,10 +443,88 @@ class PolicyTest {
         assertEquals("rolled_back", Policy.finish(applying, next, listOf(true), false).phase)
     }
     @Test fun baselineOutageCanDegradeButNeverHideRegression() {
-        val v = verify(sign(payload().copy(activation = payload().activation.copy(allowDegraded = true))))
-        val staged = Policy.stage(Journal(), v)
+        val first = verify(sign())
+        val old = Policy.finish(Policy.begin(Policy.stage(Journal(), first), emptyList()), first, listOf(true), true)
+        val v = verify(sign(payload(2).copy(activation = payload().activation.copy(allowDegraded = true))))
+        val staged = Policy.stage(old, v)
         assertEquals("degraded", Policy.finish(Policy.begin(staged, listOf(false)), v, listOf(false), true).phase)
         assertEquals("rolled_back", Policy.finish(Policy.begin(staged, listOf(true)), v, listOf(false), true).phase)
+        assertEquals("rolled_back", Policy.finish(Policy.begin(staged, emptyList()), v, listOf(false), true).phase)
+        assertEquals("rolled_back", Policy.finish(Policy.begin(staged, listOf(false)), v, listOf(false), false).phase)
+    }
+    @Test fun firstActivationCannotMistakeMissingEvidenceForAnOutage() {
+        val v = verify(sign(payload().copy(activation = payload().activation.copy(allowDegraded = true))))
+        for (unmeasured in listOf(emptyList<Boolean>(), listOf(false))) {
+            val applying = Policy.begin(Policy.stage(Journal(), v), unmeasured)
+            assertTrue(applying.baseline.isEmpty())
+            assertFalse(Policy.allowsDegraded(applying, v, listOf(false)))
+            val rejected = Policy.finish(applying, v, listOf(false), true)
+            assertEquals("rolled_back", rejected.phase)
+            assertNull(rejected.active)
+            assertEquals(listOf(1L), rejected.failedRevisions)
+            assertEquals("committed", Policy.finish(applying, v, listOf(true), true).phase)
+        }
+    }
+    @Test fun measuredBaselineCannotCrossIntentNetworkEngineOrSignedTarget() {
+        val first = verify(sign())
+        val old = Policy.finish(Policy.begin(Policy.stage(Journal(), first), emptyList()), first, listOf(true), true)
+        val check = payload().activation.checks.single()
+        fun next(target: String) = verify(sign(payload(2).copy(activation = Gate(30, true, listOf(check.copy(target = target))))))
+        val candidate = next(check.target)
+        val other = next("https://different.example.invalid/generate_204")
+        val staged = Policy.stage(old, candidate)
+        fun capture(previous: Verified? = first, hash: String = first.payload.contentHash,
+                    proposed: Verified = candidate, results: List<Boolean> = listOf(false)) =
+            MeasuredBaseline.capture(staged, previous, hash, proposed, 7, 11, results)
+        assertNull(capture(previous = null))
+        assertNull(capture(previous = candidate))
+        assertNull(capture(hash = ""))
+        assertNull(capture(proposed = other))
+        assertNull(capture(results = emptyList()))
+        assertNull(capture(results = listOf(false, true)))
+        val mutable = mutableListOf(false)
+        val proof = checkNotNull(capture(results = mutable))
+        mutable[0] = true
+        val applying = Policy.begin(staged, proof.values)
+        assertEquals(listOf(false), applying.baseline)
+        assertTrue(proof.matches(applying, 7, 11))
+        assertFalse(proof.matches(applying, 8, 11))
+        assertFalse(proof.matches(applying, 7, 12))
+        assertFalse(proof.matches(applying.copy(active = null), 7, 11))
+        assertFalse(proof.matches(applying.copy(candidate = other.envelope), 7, 11))
+        assertFalse(proof.matches(applying.copy(activationGeneration = 8), 7, 11))
+        assertFalse(proof.matches(applying.copy(baseline = emptyList()), 7, 11))
+        assertFalse(proof.matches(staged, 7, 11))
+    }
+    @Test fun offlineHomeCheckAllowsNonRuRecoveryButNeverANewRequiredFailure() {
+        val checks = listOf(
+            Check("non_ru", "https_204", "https://outside.example.invalid/generate_204"),
+            Check("nas", "tcp_banner", "nas.example.invalid", 22, "SSH-"),
+            Check("optional", "https_204", "https://optional.example.invalid/", required = false),
+        )
+        val first = verify(sign(payload().copy(activation = Gate(30, false, checks))))
+        val old = Policy.finish(Policy.begin(Policy.stage(Journal(), first), emptyList()), first,
+            listOf(true, true, true), true)
+        val candidate = verify(sign(payload(2).copy(activation = Gate(30, true, checks))))
+        val staged = Policy.stage(old, candidate)
+        val actual = listOf(true, false, false)
+        val applying = Policy.begin(staged, listOf(false, false, true))
+        assertTrue(Policy.allowsDegraded(applying, candidate, actual))
+        val degraded = Policy.finish(applying, candidate, actual, true)
+        assertEquals("degraded", degraded.phase)
+        assertEquals(candidate.envelope, degraded.active)
+        assertEquals(first.envelope, degraded.lastGood)
+        assertTrue(degraded.failedRevisions.isEmpty())
+        assertEquals("committed", Policy.finish(applying, candidate, listOf(true, true, false), true).phase)
+        val regression = Policy.begin(staged, listOf(false, true, false))
+        assertFalse(Policy.allowsDegraded(regression, candidate, actual))
+        val rolledBack = Policy.finish(regression, candidate, actual, true)
+        assertEquals("rolled_back", rolledBack.phase)
+        assertEquals(first.envelope, rolledBack.active)
+        assertEquals(listOf(2L), rolledBack.failedRevisions)
+        invalid { Policy.stage(rolledBack, candidate) }
+        invalid { Policy.finish(rolledBack, candidate, actual, true) }
+        invalid { Policy.finish(Policy.begin(staged, listOf(false)), candidate, actual, true) }
     }
     @Test fun jcsUsesUtf16OrderingAndDoesNotEscapeHtml() {
         val raw = """{"z":"<>&","a":0,"\ud83d\ude00":1,"\ue000":2}"""

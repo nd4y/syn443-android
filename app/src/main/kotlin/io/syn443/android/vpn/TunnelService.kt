@@ -45,6 +45,7 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 import io.syn443.decision.FailoverAlgorithm
 import io.syn443.decision.NetworkMode
+import io.syn443.policy.MeasuredBaseline
 import io.syn443.policy.Payload
 import io.syn443.policy.Policy
 import io.syn443.recovery.RouteScope
@@ -66,6 +67,7 @@ class TunnelService : VpnService() {
     private lateinit var routeFailureReporter: (AssignedPolicyRuntime.Ticket, String, Long) -> Unit
     private var stopPolicyObservation:(()->Unit)?=null
     private var policyJob: PolicyChecks? = null
+    private var measuredBaseline: MeasuredBaseline? = null
     private var policyFetchRunning = false
     private var forcePolicyFetch = false
     private var lastPolicyCheck = -10_000L
@@ -978,6 +980,7 @@ class TunnelService : VpnService() {
             networkWaitReason=waiting
             network = selected
             epoch++
+            measuredBaseline = null
             if (keepInFlight && pendingReadyNetwork != null) {
                 deliveredReadyNetworkEpoch = epoch
                 // Timing belongs only to the original epoch. No sample may cross it.
@@ -2161,12 +2164,12 @@ class TunnelService : VpnService() {
     }
     private fun policyStep() {
         val current = store.checkpoint()
-        if (!current.desiredOn) { policyJob?.cancel(); return }
+        if (!current.desiredOn) { measuredBaseline = null; policyJob?.cancel(); return }
         val d = runCatching { policies.read() }.getOrElse {
             if (host != null) retire(false)
             phase("BlockedByPolicy", "policy_store_unavailable"); return
         }
-        if(!d.managed)return
+        if (!d.managed) { measuredBaseline = null; return }
         val physical = network?.takeUnless { underlayWaiting(current.generation) }
         if (d.enrolled && physical != null) {
             val now = SystemClock.uptimeMillis()
@@ -2216,6 +2219,7 @@ class TunnelService : VpnService() {
             policies.rollback("activation_deadline"); retire(false); phase("Recovering", "policy_rollback"); return
         }
         if (d.journal.phase !in setOf("prepared", "applying")) {
+            measuredBaseline = null
             if (runCatching { policies.config {null} }.isFailure) {
                 if (host != null) { terminateOwned(); retire(false) }
                 if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
@@ -2241,7 +2245,11 @@ class TunnelService : VpnService() {
                 host != null || binding || retiring, ready && !retiring, runningConfigHash != candidate.payload.contentHash,
                 Recovery.replacementReady(store.checkpoint(), System.currentTimeMillis()), unsignedBaselineAllowed = !d.enrolled)) {
                 Preparation.REVOKE_OWNER -> { terminateOwned(); retire(true); return }
-                Preparation.BEGIN_WITHOUT_BASELINE -> { policies.begin(List(candidate.payload.activation.checks.size) { false }); return }
+                Preparation.BEGIN_WITHOUT_BASELINE -> {
+                    measuredBaseline = null
+                    policies.begin(emptyList())
+                    return
+                }
                 Preparation.WAIT -> {
                     if (d.journal.active != null && !activeAuthorized) {
                         if (prepare(this) == null && !runCatching { blackhole() }.getOrDefault(true)) return
@@ -2288,7 +2296,11 @@ class TunnelService : VpnService() {
             val batch = job.run(candidate.payload.activation.checks)
             handler.post {
                 if (policyJob === job) policyJob = null
-                if (destroyed || retiring || !ready || !Recovery.current(store.checkpoint(), generation) || currentEpoch != epoch || session != token || activation != policies.read().journal.activationGeneration) return@post
+                if (!ownsReadyEngine(generation) || !Recovery.current(store.checkpoint(), generation) ||
+                    currentEpoch != epoch || session != token) return@post
+                // An async durable begin can complete while an older baseline job is still pending.
+                // Never count that job as a candidate result.
+                if (policies.read().journal != d.journal) return@post
                 PolicyChecks.record(batch,generation,currentEpoch,activation)
                 if (!batch.complete) {
                     store.event(store.read().optString("phase"), "policy_checks_" + checkNotNull(batch.incompleteOutcome).name.lowercase(java.util.Locale.ROOT), epoch)
@@ -2304,20 +2316,24 @@ class TunnelService : VpnService() {
                     return@post
                 }
                 val results = batch.values()
-                if (policies.read().journal.phase == "prepared") {
+                if (d.journal.phase == "prepared") {
                     var began = false
                     store.effectCurrent(generation) {
-                        if (policies.read().journal.activationGeneration == activation && policies.read().journal.candidate == candidate.envelope &&
+                        if (policies.read().journal == d.journal &&
                             (runningConfigHash == candidate.payload.contentHash || Recovery.replacementReady(store.checkpoint(), System.currentTimeMillis()))) {
-                            began = policies.begin(results)
+                            val previous = runCatching { policies.allowed(d.journal.active, d) }.getOrNull()
+                            val measured = MeasuredBaseline.capture(d.journal, previous, runningConfigHash,
+                                candidate, generation, currentEpoch, results)
+                            began = policies.begin(measured?.values.orEmpty())
+                            if (began) measuredBaseline = measured
                         }
                     }
                     // Enrolled begin is asynchronous: keep the baseline owner until the durable
                     // applying view wakes policyTick, which then retires it before replacement.
                     if (began && !d.enrolled && runningConfigHash != candidate.payload.contentHash) retire(true)
-                } else if (policies.read().journal.phase == "applying") {
+                } else if (d.journal.phase == "applying") {
                     // Global HTTPS is a separate gate, never proof for an individual outbound.
-                    val routeStarted=policies.read().applyDeadlineElapsed-candidate.payload.activation.timeoutSeconds*1000L
+                    val routeStarted=d.applyDeadlineElapsed-candidate.payload.activation.timeoutSeconds*1000L
                     when (RouteSnapshot.activation(routeScope() ?: return@post,routeStarted)) {
                         io.syn443.recovery.RouteActivation.WAIT -> return@post
                         io.syn443.recovery.RouteActivation.FAILED -> {
@@ -2327,11 +2343,14 @@ class TunnelService : VpnService() {
                         io.syn443.recovery.RouteActivation.READY -> Unit
                     }
                     val passed = candidate.payload.activation.checks.indices.all { !candidate.payload.activation.checks[it].required || results[it] }
-                    val regressed = candidate.payload.activation.checks.indices.any { candidate.payload.activation.checks[it].required && !results[it] && policies.read().journal.baseline[it] }
-                    if (passed || (!regressed && candidate.payload.activation.allowDegraded) || android.os.SystemClock.elapsedRealtime() >= policies.read().applyDeadlineElapsed) {
+                    val degraded = measuredBaseline?.matches(d.journal, generation, currentEpoch) == true &&
+                        Policy.allowsDegraded(d.journal, candidate, results)
+                    // A missing comparison can still be followed by a complete healthy batch.
+                    // Otherwise policyStep rolls back once at the original activation deadline.
+                    if ((passed || degraded) && android.os.SystemClock.elapsedRealtime() < d.applyDeadlineElapsed) {
                         var finished = false
                         val proofScope=routeScope() ?: return@post
-                        store.effectCurrent(generation) { if (policies.read().journal.activationGeneration == activation && policies.read().journal.candidate == candidate.envelope) {
+                        store.effectCurrent(generation) { if (policies.read().journal == d.journal) {
                             finished = policies.finish(results, true) {
                                 !destroyed && token==session && epoch==currentEpoch && Recovery.current(store.checkpoint(),generation) &&
                                     RouteSnapshot.activation(proofScope,routeStarted)==io.syn443.recovery.RouteActivation.READY
