@@ -212,7 +212,24 @@ class StateStore private constructor(private val application: Application) {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    @Synchronized fun importConfig(raw: String) {
+    class ManagedPolicyLocked : IllegalStateException()
+
+    // This branch can only reject. A binding alone (or a broken/expired journal)
+    // must not be presented to the debug shell as a confirmed active policy.
+    private fun rejectManagedWrite(raw: String, expected: String? = null, candidate: String? = null): Nothing {
+        require(!checkpoint().desiredOn && !read().optBoolean("engineActive"))
+        require(raw.toByteArray().size <= 262_144)
+        if (expected != null) {
+            require((originalConfig()?.let(::revision) ?: "none") == expected && revision(raw) == candidate)
+        }
+        EngineConfig.validate(raw)
+        val snapshot = policyStore.read()
+        require(snapshot.managed && snapshot.journal.phase == "committed")
+        require(policyStore.allowed(snapshot.journal.active, snapshot)?.payload?.operation == "configure")
+        throw ManagedPolicyLocked()
+    }
+    @Synchronized fun importConfig(raw: String, debugShell: Boolean = false) {
+        if (io.syn443.android.BuildConfig.DEBUG && debugShell && policyStore.managed()) rejectManagedWrite(raw)
         require(!policyStore.managed()) { "managed_policy_locked" }
         require(!checkpoint().desiredOn) { "stop before importing" }
         require(raw.toByteArray().size <= 262_144) { "configuration too large" }
@@ -224,7 +241,10 @@ class StateStore private constructor(private val application: Application) {
         catch (e: Exception) { config.failWrite(output); throw e }
         update { it.put("configRevision", revision(raw)) }
     }
-    @Synchronized fun localConfig(raw:String,expected:String,candidate:String,apply:Boolean):JSONObject {
+    @Synchronized fun localConfig(raw:String,expected:String,candidate:String,apply:Boolean,debugShell:Boolean=false):JSONObject {
+        if (io.syn443.android.BuildConfig.DEBUG && debugShell && apply && policyStore.managed()) {
+            rejectManagedWrite(raw, expected, candidate)
+        }
         require(!policyStore.managed() && !checkpoint().desiredOn && !read().optBoolean("engineActive"))
         val previous=originalConfig()?.let(::revision) ?: "none"
         require(previous==expected && revision(raw)==candidate)

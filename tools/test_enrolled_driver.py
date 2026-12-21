@@ -1,5 +1,8 @@
+import base64
 import copy
+import hashlib
 import io
+import json
 import os
 import subprocess
 import xml.etree.ElementTree as ET
@@ -11,6 +14,116 @@ import run_enrolled_vpn as driver
 from run_enrolled_vpn import stopped_rollback_recovered, failure_summary, logout, committed_online, enrolled_management_outage, prepare_emulator_wifi, operator_mode_candidates
 from run_vpn_process_faults import ControlUnavailable
 from run_enrolled_vpn import PACKAGE, tap_connect_once, tap_diagnostics_once, verify_outage_queue
+
+
+class ManagedWriteLockTest(unittest.TestCase):
+    def setUp(self):
+        self.config = {'outbounds': [{'type': 'direct', 'tag': 'original'}], 'route': {'final': 'original'}}
+        self.base = hashlib.sha256(json.dumps(self.config, separators=(',', ':')).encode()).hexdigest()
+        self.state = dict(phase='Off', generation=5, desiredOn=False, engineActive=False,
+                          engineStateKnown=True, configRevision=self.base,
+                          policy=dict(source='account', managed=True, phase='committed',
+                                      activeRevision=1, activationGeneration=4))
+        self.fingerprint = b'c' * 64
+        self.writes = []
+        self.staged = {}
+        self.removed = []
+        self.keep_file = False
+        self.last_reply = b'Result: Bundle[{error=managed_policy_locked, ok=false}]\n'
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(driver, 'call', return_value=self.state))
+        stack.enter_context(patch.object(driver, 'adb', side_effect=self.adb))
+        stack.enter_context(patch.object(driver.subprocess, 'run', side_effect=self.stage))
+
+    def stage(self, command, *, input, capture_output, check, timeout):
+        self.assertEqual(['adb', '-e', 'shell', '-T', 'run-as', PACKAGE, 'dd'], command[:-1])
+        self.assertRegex(command[-1], r'^of=no_backup/operator-local-config-[0-9a-f]{32}\.json$')
+        self.assertTrue(capture_output and check and timeout > 0)
+        self.staged[command[-1][3:]] = input
+
+    def adb(self, *args):
+        if args[:3] == ('shell', 'run-as', PACKAGE):
+            if args[3:] == ('sha256sum', 'no_backup/vpn-config.enc'):
+                return self.fingerprint + b'  no_backup/vpn-config.enc\n'
+            if args[3:] == ('ls', '-1', 'no_backup'):
+                return b'vpn-config.enc\n' + b''.join(k.split('/')[1].encode() + b'\n' for k in self.staged)
+            self.assertEqual(('rm', '-f'), args[3:5])
+            self.removed.append(args[5])
+            self.staged.pop(args[5], None)
+            return b''
+        self.assertEqual(('shell', 'content', 'call', '--uri', driver.URI, '--method'), args[:6])
+        self.assertEqual('--arg', args[7])
+        method, arg = args[6], args[8]
+        self.writes.append(method)
+        if method == 'import':
+            self.raw = base64.b64decode(arg, validate=True)
+            if self.raw == b'{}':
+                return b'Result: Bundle[{error=command_rejected, ok=false}]\n'
+            self.assertEqual('local-only', json.loads(self.raw)['route']['final'])
+            return b'Result: Bundle[{ok=false, error=managed_policy_locked}]\n'
+        self.assertEqual('config-apply-file', method)
+        base, digest, nonce = arg.split(':')
+        self.assertEqual(self.base, base)
+        path = 'no_backup/operator-local-config-' + nonce + '.json'
+        self.assertEqual(self.raw, self.staged[path])
+        if not self.keep_file:
+            del self.staged[path]
+        if digest == base:
+            return b'Result: Bundle[{ok=false, error=command_rejected}]\n'
+        self.assertEqual(hashlib.sha256(self.raw).hexdigest(), digest)
+        return self.last_reply
+
+    def test_confirms_distinct_valid_candidate_and_rejects_invalid_input_separately(self):
+        driver.verify_enrolled_write_lock(self.config)
+        self.assertEqual(['import', 'import', 'config-apply-file', 'config-apply-file'], self.writes)
+        self.assertEqual(2, len(set(self.removed)))
+        self.assertEqual('original', self.config['route']['final'])
+
+    def test_never_confuses_generic_errors_mixed_replies_or_success_with_a_lock(self):
+        for raw in (b'', b'PRIVATE', b'Result: Bundle[{ok=false, error=command_rejected}]',
+                    b'Result: Bundle[{ok=true, error=managed_policy_locked}]',
+                    b'Result: Bundle[{ok=false, error=managed_policy_locked, json=PRIVATE}]',
+                    self.last_reply * 2, self.last_reply + b'PRIVATE'):
+            with self.subTest(), patch.object(driver, 'adb', return_value=raw):
+                with self.assertRaisesRegex(AssertionError, '^Unexpected managed write receipt for import$'):
+                    driver._expect_write_refusal('import', 'PRIVATE', b'managed_policy_locked')
+        with patch.object(driver, 'adb', side_effect=subprocess.TimeoutExpired('PRIVATE', 1)):
+            with self.assertRaisesRegex(AssertionError, '^Managed write transport failed$'):
+                driver._expect_write_refusal('import', 'PRIVATE', b'managed_policy_locked')
+
+    def test_file_rejection_requires_exact_code_and_no_retry(self):
+        self.last_reply = b'Result: Bundle[{ok=false, error=command_rejected}]'
+        with self.assertRaisesRegex(AssertionError, 'Unexpected managed write receipt for config-apply-file'):
+            driver.verify_enrolled_write_lock(self.config)
+        self.assertEqual(2, self.writes.count('config-apply-file'))
+        self.assertEqual(2, len(self.removed))
+
+    def test_driver_cleanup_cannot_mask_a_provider_leak(self):
+        self.keep_file = True
+        with self.assertRaisesRegex(AssertionError, 'staging cleanup'):
+            driver.verify_enrolled_write_lock(self.config)
+        self.assertFalse(self.staged)
+        self.assertEqual(1, len(self.removed))
+
+    def test_stamp_rejects_wrong_assignment_or_fallback_changed_behind_managed_status(self):
+        for change in (dict(activeRevision=True), dict(activeRevision=2), dict(phase='prepared'),
+                       dict(managed=False), dict(source='legacy')):
+            with self.subTest(change=change), patch.dict(self.state['policy'], change):
+                with self.assertRaisesRegex(AssertionError, 'Stopped signed assignment'):
+                    driver.verify_enrolled_write_lock(self.config)
+        with patch.dict(self.state, configRevision='d' * 64):
+            with self.assertRaisesRegex(AssertionError, 'Stopped signed assignment'):
+                driver.verify_enrolled_write_lock(self.config)
+        self.assertFalse(self.writes)
+        original = self.adb
+        def changed(*args):
+            if 'config-apply-file' in args:
+                self.fingerprint = b'd' * 64
+            return original(*args)
+        with patch.object(driver, 'adb', side_effect=changed):
+            with self.assertRaisesRegex(AssertionError, 'Managed refusal changed'):
+                driver.verify_enrolled_write_lock(self.config)
 
 
 class SignedProbeTest(unittest.TestCase):

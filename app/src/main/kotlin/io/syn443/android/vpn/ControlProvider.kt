@@ -85,6 +85,8 @@ class ControlProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
+        val debugLocalWrite = io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&
+            (method == "import" || method == "config-apply-file") && (extras == null || extras.isEmpty)
         val requestedAt = if (method == "netbird-diagnose") android.os.SystemClock.elapsedRealtime() else 0L
         require(caller == Process.myUid() || (io.syn443.android.BuildConfig.DEBUG && caller == 2000)) { "unauthorized caller" }
         if(!LifecycleAccess.unlocked(context))return Bundle().apply {
@@ -566,7 +568,8 @@ class ControlProvider : ContentProvider() {
                         }finally {bytes.fill(0)}
                     }finally {check(!file.exists() || file.delete())}
                     val plan=store.serialized {
-                        val checked=store.localConfig(raw,fields[0],fields[1],method=="config-apply-file")
+                        val checked=store.localConfig(raw,fields[0],fields[1],method=="config-apply-file",
+                            debugShell = debugLocalWrite)
                         if(checked.getBoolean("written"))RouteSnapshot.configure(raw,fields[1])
                         checked
                     }
@@ -584,7 +587,8 @@ class ControlProvider : ContentProvider() {
                             file.readText(Charsets.UTF_8)
                         } finally { file.delete() }
                     } else Base64.decode(requireNotNull(arg), Base64.NO_WRAP).toString(Charsets.UTF_8)
-                    store.importConfig(raw)
+                    store.importConfig(raw, debugShell = debugLocalWrite &&
+                        arg == Base64.encodeToString(raw.toByteArray(), Base64.NO_WRAP))
                     RouteSnapshot.configure(raw,store.read().optString("configRevision"))
                 }
                 "connect", "disconnect", "connect-renewed" -> {
@@ -888,6 +892,11 @@ class ControlProvider : ContentProvider() {
                 for(key in listOf("alwaysOn","lockdown"))result.put(key,if(os.optBoolean("known"))os.getBoolean(key) else org.json.JSONObject.NULL)
             }
             Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+        } catch (_: StateStore.ManagedPolicyLocked) {
+            Bundle().apply {
+                putBoolean("ok", false)
+                putString("error", if (debugLocalWrite) "managed_policy_locked" else "command_rejected")
+            }
         } catch (_: ForegroundPolicyRenewalRequired) {
             Bundle().apply { putBoolean("ok", false); putString("error", "policy_refresh_requires_foreground") }
         } catch (_: Exception) {
