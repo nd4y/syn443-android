@@ -811,14 +811,23 @@
     {
       "id": "NB-03",
       "text": "Первоначальная выдача NetBird выполняется через однократное зачисление устройства или отдельную OIDC-интеграцию NetBird. Успешный вход в наш Keycloak не назначает пользователю доступ ко всем NetBird peers. Управляющий backend хранит служебный доступ к NetBird только на сервере. NetBird - первый реализуемый overlay-провайдер общего контракта OVL; его API/идентичность и формат peer не являются универсальными правилами для будущих систем.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#confirmedIdentityCannotDiscardItsGrantToSilentlyRegisterAgain",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerClaimsNamespaceBeforeFetchAndRestoresProtectedMaterialWithoutRefetch",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerRejectsSignedWrongAddressAndRetriesTheSameReservedOperation"
+      ]
     },
     {
       "id": "NB-04",
       "text": "Для автоматического зачисления предлагаются одноразовые setup keys с минимальными группами и сроком жизни. Они передаются только конкретному устройству и удаляются после использования. Обновление политики, перезапуск и смена сети не создают нового peer. [NetBird setup keys](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys).",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#interruptedRegistrationErasesSetupBeforeKeylessProbeAndNeedsNativeProof",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerNativeReceiptErasesGrantAndRecoversKeylessWhileConsumptionIsOffline",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerLogoutFencesALateCredentialAndKeepsNoRuntimeMaterial"
+      ]
     },
     {
       "id": "NB-05",
@@ -3492,7 +3501,7 @@
     {
       "id": "AC16",
       "specRow": " Проверка всех peers, запуск/отмена/смена сети | Прогресс корректен, старый job stale, нет ложного вывода offline по ICMP |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "native/engine-netbird/deferred.go",
         "native/engine-netbird/report_epoch_test.go",
@@ -3503,7 +3512,11 @@
         "native/engine-netbird/report_view.go",
         "native/engine-netbird/diagnostics.go",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
-        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/PeerStartGateTest.kt",
+        "docs/android-acceptance-network.md"
       ],
       "remainingScope": "Native, Android and CLI checks cover explicit cancellation, stale job IDs, bounded workers and partial coverage. Same-owner network changes additionally require the cache and stability regression gates. Live provider roster coverage and physical handover acceptance remain open."
     },
@@ -3839,14 +3852,17 @@
     {
       "id": "AC45",
       "specRow": " Профиль отказал на LTE, затем работает на Wi-Fi; credentials/spec changed | Негативный cache контекстен, корректно инвалидируется/перепроверяется; постоянного глобального исключения нет |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/decision/src/main/kotlin/io/syn443/decision/RouteHealthMemory.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#pathFailuresQuarantineThenDemandFreshEvidence",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#authorizationFailureWaitsForContextAndRejectsLateCompletion",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#otherPhysicalTransportStartsIndependentAdaptiveSearchAndRetiresWifiProof",
-        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#downgradeScopeModeAndBootCannotBorrowStableExecutionOrReviveOwner"
+        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#downgradeScopeModeAndBootCannotBorrowStableExecutionOrReviveOwner",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptivePathContinuityTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#contextEpochAndNewEngineFenceRejectStaleReports",
+        "docs/android-acceptance-network.md"
       ],
       "implementationScope": "Tests cover contextual quarantine, controlled retry, stale completions and invalidation on a changed network, credential or endpoint. Same-device rotations under live traffic remain separate."
     },
@@ -3915,6 +3931,11 @@
         "core/policy/src/main/kotlin/io/syn443/policy/VerifiedFailoverProgram.kt",
         "core/policy/src/main/kotlin/io/syn443/policy/RouteCheckProfile.kt",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionLoopIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionForbiddenActionIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionExecutableModuleIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#forgedDecisionSignatureInsideValidPolicyIsRejectedBeforeStaging",
+        "tools/run_enrolled_vpn.py#rejected_program_updates",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#decisionRevisionMustMatchKeyBoundFailoverCapability",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#sevenNodeDepthFourProgramAndExactIntegerEndpointsStayBounded",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#duplicateDefinitionsReferencesAndUnknownOrUnusedLeavesCannotInflateQuorum"
@@ -4121,8 +4142,13 @@
     {
       "id": "AC70",
       "specRow": " Replay device request, refresh reuse, ключ утрачен; QR claim/approve race | DPoP/key/audience/status и anti-replay проверены; approval связан с точным key, чужой claim/старыйID не регистрируются |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginJournal.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart"
+      ]
     },
     {
       "id": "AC71",

@@ -1,14 +1,46 @@
 import copy
 import os
+import xml.etree.ElementTree as ET
 from contextlib import ExitStack
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from run_enrolled_vpn import stopped_rollback_recovered, failure_summary, logout, committed_online, enrolled_management_outage, prepare_emulator_wifi, operator_mode_candidates
 from run_vpn_process_faults import ControlUnavailable
+from run_enrolled_vpn import PACKAGE, tap_connect_once
 
 
 class SignedPolicyReadinessTest(unittest.TestCase):
+    def test_connect_tap_requires_stable_unique_app_control_and_never_retries_delivery(self):
+        def screen(x=8, package=PACKAGE, duplicate=False):
+            root = ET.Element('hierarchy')
+            ET.SubElement(root, 'node', package=package, text='VPN выключен')
+            for _ in range(2 if duplicate else 1):
+                parent = ET.SubElement(root, 'node', package=package, clickable='true', enabled='true',
+                                       bounds=f'[{x},10][48,90]')
+                ET.SubElement(parent, 'node', package=package, text='Подключиться')
+            return root
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}))
+            stack.enter_context(patch('run_enrolled_vpn.adb', side_effect=[b'syn443-ci\nOK\n', b'ranchu']))
+            final = screen()
+            trees = stack.enter_context(patch('run_enrolled_vpn.tree', side_effect=[
+                screen(package='other'), screen(duplicate=True), screen(x=9), screen(), final]))
+            stack.enter_context(patch('run_enrolled_vpn.time.sleep'))
+            stack.enter_context(patch('run_enrolled_vpn.vpn_stopped', return_value=True))
+            tap = stack.enter_context(patch('run_enrolled_vpn.tap', side_effect=TimeoutError))
+            with self.assertRaises(TimeoutError):
+                tap_connect_once()
+            self.assertEqual(5, trees.call_count)
+            tap.assert_called_once_with(final[1])
+
+    def test_connect_tap_rejects_a_non_ci_environment(self):
+        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'false'}), patch('run_enrolled_vpn.adb') as adb:
+            with self.assertRaises(AssertionError):
+                tap_connect_once()
+            adb.assert_not_called()
+
     def test_operator_mode_signed_profiles_are_distinct_and_only_last_candidate_is_on_wifi(self):
         base = {'type': 'http', 'tag': 'original', 'server': '127.0.0.1', 'server_port': 14001}
         graph, catalogue, selected = operator_mode_candidates(base, 14002)

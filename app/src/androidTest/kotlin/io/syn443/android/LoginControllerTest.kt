@@ -400,7 +400,10 @@ class LoginControllerTest {
         fun idle()=until {!controller.status().getBoolean("busy")}
         fun begin():String {
             val generation=journal.snapshot().generation;controller.start(generation);idle()
-            check(controller.status().getBoolean("browserReady"));server.authorization=controller.browserUrl(generation+1)
+            return firstCallback(generation+1)
+        }
+        fun firstCallback(generation:Long):String {
+            check(controller.status().getBoolean("browserReady"));server.authorization=controller.browserUrl(generation)
             val state=checkNotNull(server.authorization.toUri().getQueryParameter("state"))
             return Identity.callback+"?"+Identity.form(mapOf("state" to state,"iss" to server.bootstrap.issuer,"code" to "synthetic-code"))
         }
@@ -2680,6 +2683,67 @@ class LoginControllerTest {
         val current=f.journal.snapshot();assertEquals(LoginPhase.NEEDS_REAUTH,current.phase)
         assertFalse(f.controller.pollProvisioning(current.generation))
         assertFalse(f.controller.allowsConnect());assertFalse(f.controller.status().getBoolean("busy"))
+    }
+    @Test fun missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart() =
+        verifyRegisteredKeyLoss(replace=false)
+
+    @Test fun replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart() =
+        verifyRegisteredKeyLoss(replace=true)
+
+    private fun verifyRegisteredKeyLoss(replace:Boolean)=fixture {f->
+        // Own a newly allocated AndroidKeyStore entry. Never select a deletion target from disk.
+        val initial=f.journal.snapshot()
+        check(f.namespace.startsWith("test-") && initial.phase==LoginPhase.SIGNED_OUT && initial.keyAlias.isEmpty())
+        val owned=DeviceKey.create()
+        val reserved=try {
+            f.journal.commit(initial,LoginRecovery.reserve(initial,initial.generation,f.server.bootstrap,owned.alias))
+        } catch(e:Throwable) {
+            owned.delete();throw e
+        }
+        // Once committed, fixture cleanup also owns the alias if an assertion fails.
+        val original=Identity.thumbprint(owned.publicKey)
+        f.controller.recover();f.idle()
+        f.server.policyReady=true;f.controller.callback(f.firstCallback(reserved.generation));f.idle()
+        val staged=f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(staged,listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(staged,listOf(true),true));f.idle()
+        assertTrue(f.controller.allowsConnect())
+        if(replace) {
+            f.server.policyStatus=409;f.server.policyProblem="reauthentication_required"
+            f.controller.retry(reserved.generation);f.idle()
+        }
+        val before=f.journal.snapshot()
+        assertEquals(if(replace) LoginPhase.NEEDS_REAUTH else LoginPhase.POLICY_CACHED,before.phase)
+        check(before.keyAlias==owned.alias && before.thumbprint==original && before.deviceId.isNotEmpty())
+        val protectedPayload=f.journal.readProtected(before)
+        val requests=f.server.paths.size
+        assertEquals(1,f.server.enrollBodies.size)
+        owned.delete()
+        val replacement=if(replace) Identity.thumbprint(DeviceKey.create(owned.alias).publicKey) else null
+        check(replacement!=original)
+
+        fun assertFenced() {
+            assertTrue(before==f.journal.snapshot())
+            assertTrue(protectedPayload==f.journal.readProtected(before))
+            val status=f.controller.status()
+            assertEquals("LOGIN_UNAVAILABLE",status.getString("reason"))
+            assertFalse(status.getBoolean("browserReady"))
+            assertFalse(f.controller.allowsConnect())
+            val policy=status.getJSONObject("assignedPolicy")
+            assertFalse(policy.getBoolean("runtimeAuthorized"))
+            assertFalse(policy.getBoolean("candidateValidated"))
+            assertEquals(requests,f.server.paths.size)
+            assertEquals(1,f.server.enrollBodies.size)
+            if(replacement==null) assertThrows(IllegalStateException::class.java){DeviceKey.open(owned.alias)}
+            else assertTrue(Identity.thumbprint(DeviceKey.open(owned.alias).publicKey)==replacement)
+        }
+        f.restart();assertFenced()
+        f.controller.retry(before.generation);f.idle();assertFenced()
+        assertThrows(IllegalArgumentException::class.java){f.controller.start(before.generation)}
+        if(replace) {
+            assertTrue(f.controller.startReauthentication(before.generation,before.revision));f.idle()
+        }
+        assertFenced()
     }
     @Test fun repeatKeycloakLoginKeepsDevicePolicyAndFencesPreviousResults()=fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
