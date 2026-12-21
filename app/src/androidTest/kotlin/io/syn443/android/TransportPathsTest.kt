@@ -1,9 +1,11 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.EngineConfig
+import io.syn443.identity.Identity
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -128,6 +130,43 @@ class TransportPathsTest {
         download.put("server_port", 443)
         transport.put("mode", " stream-one ")
         denied(split, "xhttp_download_ignored")
+    }
+
+    private fun managedMesh(tag: String, network: String) = hop(tag, "netbird")
+        .put("management_url", "https://control.example.invalid")
+        .put("managed", JSONObject().put("overlayId", tag).put("resourceId", "fixture")
+            .put("networkId", network).put("identityEpoch", 1)
+            .put("setupReference", Identity.hash(network.toByteArray())).put("setupVersion", 1))
+
+    @Test fun engineRejectsASecondNetBirdNetworkEvenBehindASelector() {
+        val a = managedMesh("mesh-a", "tenant-a")
+        val b = managedMesh("mesh-b", "tenant-b")
+        val local = hop("local", "direct")
+        for ((first, second) in listOf(a to b, b to a)) {
+            val tag = first.getString("tag")
+            valid(config(first))
+            valid(config(group("pool", "local", tag), local, first))
+            // Selecting the local route cannot defer validation of another identity.
+            val pool = group("pool", "local", tag, second.getString("tag")).put("default", "local")
+            denied(config(first, second), "one NetBird identity per native process")
+            denied(config(pool, local, first, second), "one NetBird identity per native process")
+        }
+    }
+
+    @Test fun engineRejectsPlannedOverlayProvidersWithOrWithoutManagedMetadata() {
+        val local = hop("local", "direct")
+        val pool = group("pool", "local", "mesh").put("default", "local")
+        for (managed in listOf(false, true)) {
+            val mesh = managedMesh("mesh", "tenant")
+            if (!managed) mesh.remove("managed")
+            valid(config(mesh))
+            valid(config(pool, local, mesh))
+            for (provider in listOf("tailscale", "zerotier", "overlay.tailscale", "overlay.zerotier")) {
+                val planned = JSONObject(mesh.toString()).put("type", provider)
+                assertThrows(IllegalArgumentException::class.java) { valid(config(planned)) }
+                assertThrows(IllegalArgumentException::class.java) { valid(config(pool, local, planned)) }
+            }
+        }
     }
 
     @Test fun relayAndPhysicalUnderlayAreNotInterchangeable() {
