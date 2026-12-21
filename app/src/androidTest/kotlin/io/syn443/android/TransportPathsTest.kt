@@ -19,6 +19,9 @@ class TransportPathsTest {
     private fun group(tag: String, vararg members: String) =
         hop(tag, "selector").put("outbounds", JSONArray(members.toList()))
 
+    private fun logical(mode: String, vararg children: JSONObject) =
+        JSONObject().put("type", "logical").put("mode", mode).put("rules", JSONArray(children.toList()))
+
     private fun config(vararg nodes: JSONObject) = JSONObject().put("outbounds", JSONArray(nodes.toList()))
 
     private fun valid(root: JSONObject) = EngineConfig.validate(root.toString())
@@ -260,6 +263,77 @@ class TransportPathsTest {
         invertedNetworkRoutes()
         probeTargetsUseTheExitAddressFamily()
         probesNeedTcpPayloadAtEveryExit()
+    }
+
+    @Test fun logicalRulesCheckExplicitTrafficOnTheParentExit() {
+        val tcp = JSONObject().put("network", "tcp")
+        val udp = JSONObject().put("network", JSONArray().put("udp"))
+        val v4 = JSONObject().put("ip_version", 4)
+        val v6 = JSONObject().put("ip_version", 6)
+        val domain = JSONObject().put("domain", "service.example.invalid")
+        val root = config(
+            hop("entry", "ssh"), hop("both", "vless"), group("pool", "entry", "both"),
+            hop("datagrams", "vless", "entry").put("network", "udp")
+                .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one")),
+            hop("v4", "socks").put("version", "4a"), group("mixed", "both", "v4").put("type", "urltest"),
+        )
+        fun routed(tag: String, rule: JSONObject): JSONObject {
+            val row = JSONObject(rule.toString()).put("outbound", tag)
+            return root.put("route", JSONObject().put("rules", JSONArray().put(row)))
+        }
+        val either = logical("or", tcp, udp)
+        denied(routed("pool", either), "route_udp_unavailable")
+        assertEquals("route_udp_unavailable", assertThrows(IllegalArgumentException::class.java) {
+            EngineConfig.validateAssigned(root.toString())
+        }.message)
+        valid(routed("both", either))
+        valid(routed("pool", logical("and", either, tcp)))
+        valid(routed("datagrams", logical("and", either, udp)))
+        denied(routed("datagrams", logical("or", tcp, domain)), "route_tcp_unavailable")
+        valid(routed("pool", logical("or", tcp, domain)))
+        denied(routed("pool", logical("or", udp, domain)), "route_udp_unavailable")
+        valid(routed("pool", logical("or", udp).put("action", "reject")))
+
+        // An AND can eliminate one entire branch, including its explicit
+        // requirements. Evaluating protocol and IP family independently fails here.
+        val split = logical("or", logical("and", tcp, v4), logical("and", udp, v6))
+        denied(routed("mixed", split), "route_udp_unavailable")
+        valid(routed("mixed", logical("and", split, tcp)))
+        valid(routed("pool", logical("and", split, v4)))
+        denied(routed("pool", logical("and", split, v6)), "route_udp_unavailable")
+        denied(routed("mixed", logical("or", v4, JSONObject().put("ip_cidr", "2001:db8::/32"))),
+            "route_ipv6_unavailable")
+    }
+
+    @Test fun logicalInversionAndOverlayGuardsKeepTheirScope() {
+        val root = config(hop("tcp", "http"), hop("v4", "socks").put("version", "4"),
+            hop("mesh", "netbird").put("management_url", "https://control.example.invalid"))
+        fun routed(tag: String, rule: JSONObject): JSONObject =
+            root.put("route", JSONObject().put("rules", JSONArray().put(rule.put("outbound", tag))))
+        val tcp = JSONObject().put("network", "tcp")
+        val v4 = JSONObject().put("ip_version", 4)
+        val v6 = JSONObject().put("ip_version", 6)
+        val inverted = logical("or", tcp, v4).put("invert", true)
+        denied(routed("tcp", inverted), "route_udp_unavailable")
+        denied(routed("v4", logical("or", JSONObject().put("network", "udp"), v4).put("invert", true)),
+            "route_ipv6_unavailable")
+        valid(routed("tcp", logical("or", JSONObject().put("network", "udp").put("invert", true))))
+        valid(routed("v4", logical("and", v6).put("invert", true)))
+        denied(routed("v4", logical("and", JSONObject().put("ip_version", 4).put("invert", true))),
+            "route_ipv6_unavailable")
+        val prefix4 = JSONObject().put("ip_cidr", "192.0.2.0/24")
+        val prefix6 = JSONObject().put("ip_cidr", "2001:db8::/32")
+        valid(routed("v4", logical("or", prefix6).put("invert", true)))
+        valid(routed("mesh", logical("or", prefix4, prefix6)))
+        valid(routed("mesh", logical("or", JSONObject().put("ip_cidr",
+            JSONArray().put("192.0.2.0/24").put("2001:db8::/32")))))
+        denied(routed("mesh", logical("or", prefix6)), "route_ipv6_unavailable")
+        denied(routed("mesh", logical("or", prefix4, v6)), "route_ipv6_unavailable")
+        denied(routed("v4", logical("or", prefix4, prefix6)), "route_ipv6_unavailable")
+        denied(routed("tcp", logical("or", JSONObject().put("Network", "udp"))), "ambiguous_transport_field")
+        denied(routed("tcp", logical("or", logical("and", tcp).put("invert", "false"))), "invalid_route_invert")
+        denied(routed("tcp", logical("or", logical("and"))), "invalid_logical_route")
+        denied(routed("tcp", logical("xor", tcp, v4)), "invalid_logical_route")
     }
 
     private fun probesNeedTcpPayloadAtEveryExit() {

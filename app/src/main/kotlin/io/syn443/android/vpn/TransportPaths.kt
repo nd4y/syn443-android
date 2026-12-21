@@ -49,6 +49,84 @@ internal object TransportPaths {
         require(if (udp) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
     }
 
+    // A bit for each of TCP4, TCP6, UDP4, UDP6. Keep the two explicit
+    // requirements separate from possible matches: a domain by itself
+    // doesn't request UDP or IPv6. Never expand a logical rule to DNF.
+    private const val TCP = 0b0011
+    private const val UDP = 0b1100
+    private const val V4 = 0b0101
+    private const val V6 = 0b1010
+    private const val ALL = 0b1111
+
+    private data class Traffic(val possible: Int = ALL, val networks: Int = 0, val ipv6: Int = 0) {
+        fun combine(other: Traffic, intersection: Boolean): Traffic {
+            val matches = if (intersection) possible and other.possible else possible or other.possible
+            return Traffic(matches, (networks or other.networks) and matches, (ipv6 or other.ipv6) and matches)
+        }
+    }
+
+    private val predicateFields = setOf("type", "action", "outbound", "invert", "ip_version", "network")
+    private val guardFields = setOf("type", "invert", "ip_cidr")
+
+    // Children inherit the parent's exit. Push inversion down through AND/OR
+    // so a negative child never reverses its siblings' requirements.
+    private fun logicalTraffic(rule: JSONObject, mesh: Boolean, negate: Boolean = false, depth: Int = 0): Traffic {
+        // EngineConfig bounds JSON depth to 32 and every array to 4096.
+        require(depth <= 16) { "invalid_logical_route" }
+        rule.canonical("type", "mode", "rules", "network", "ip_version", "ip_cidr", "invert")
+        val invert = rule.opt("invert")
+        require(!rule.has("invert") || invert is Boolean) { "invalid_route_invert" }
+        val negative = negate != (invert == true)
+        if (rule.opt("type") == "logical") {
+            val mode = rule.opt("mode")
+            val children = rule.optJSONArray("rules")
+            require((mode == "and" || mode == "or") && children != null && children.length() in 1..4096) {
+                "invalid_logical_route"
+            }
+            val intersection = (mode == "and") != negative
+            var result = if (intersection) Traffic() else Traffic(0)
+            var guard = mesh && !negative && !intersection
+            for (index in 0 until children.length()) {
+                val child = requireNotNull(children.optJSONObject(index)) { "invalid_logical_route" }
+                result = result.combine(logicalTraffic(child, mesh, negative, depth + 1), intersection)
+                guard = guard && child.has("ip_cidr") && child.opt("invert") != true &&
+                    child.keys().asSequence().all { it in guardFields } && child.list("ip_cidr").isNotEmpty()
+            }
+            // An OR of plain IPv4 and IPv6 CIDRs is the same closed NetBird
+            // guard as a single mixed ip_cidr list. A versioned leaf isn't.
+            return if (guard && result.possible == ALL) result.copy(ipv6 = 0) else result
+        }
+
+        val networks = rule.list("network")
+        val version = rule.opt("ip_version")
+        val hasOther = rule.keys().asSequence().any { it !in predicateFields }
+        // The complement of a port, domain or CIDR is not one transport
+        // or address family. It can keep a branch possible without making
+        // either feature mandatory.
+        var result = if (negative && !hasOther) Traffic(0) else Traffic()
+        if (networks.isNotEmpty()) {
+            val tcp = if (("tcp" in networks) != negative) TCP else 0
+            val udp = if (("udp" in networks) != negative) UDP else 0
+            val mask = tcp or udp
+            result = result.combine(Traffic(mask, networks = mask), !negative)
+        }
+        if (version == 4 || version == 6) {
+            val mask = if ((version == 6) != negative) V6 else V4
+            result = result.combine(Traffic(mask, ipv6 = mask and V6), !negative)
+        }
+        if (!negative && rule.has("ip_cidr")) {
+            val prefixes = rule.list("ip_cidr")
+            val v4 = prefixes.any { ':' !in it && '.' in it }
+            val v6 = prefixes.any { ':' in it }
+            // A domain can be an alternative to a CIDR in the same leaf.
+            val onlyPrefixes = rule.keys().asSequence().all { it == "ip_cidr" || it in predicateFields }
+            val mask = if (!onlyPrefixes || v4 == v6) ALL else if (v6) V6 else V4
+            val reserved = mesh && !rule.has("ip_version") && v4 && v6
+            result = result.combine(Traffic(mask, ipv6 = if (v6 && !reserved) V6 else 0), true)
+        }
+        return result
+    }
+
     class Capabilities(val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>)
 
     fun validate(config: JSONObject, adaptive: AdaptiveRuntime? = null): Capabilities {
@@ -185,7 +263,13 @@ internal object TransportPaths {
                 val tag = rule.text("outbound")
                 if (tag.isEmpty()) continue
                 val path = visit(tag, 0)
-                if (rule.opt("type") == "logical") continue
+                if (rule.opt("type") == "logical") {
+                    val traffic = logicalTraffic(rule, byTag[tag]?.opt("type") == "netbird")
+                    if (traffic.networks and UDP != 0) require(path.udp) { "route_udp_unavailable" }
+                    if (traffic.networks and TCP != 0) require(path.tcp) { "route_tcp_unavailable" }
+                    if (traffic.ipv6 != 0) require(path.ipv6) { "route_ipv6_unavailable" }
+                    continue
+                }
                 val invert = rule.opt("invert")
                 require(!rule.has("invert") || invert is Boolean) { "invalid_route_invert" }
                 val networks = rule.list("network")
