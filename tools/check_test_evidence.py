@@ -972,6 +972,18 @@ RESTRICTED_NETBIRD_REQUIRED = {
 if mode in RESTRICTED_NETBIRD_REQUIRED:
     assert set(RESTRICTED_NETBIRD_REQUIRED[mode]) <= set(identities), 'Missing negotiated NetBird detour outcomes'
 
+NATIVE_OWNER_REQUIRED = {
+    'host': [
+        ('io.syn443.host.NativeOwnerReceiptTest', 'onlyTheOriginalProcessInTheSameBootCanBeRetired'),
+        ('io.syn443.host.NativeOwnerReceiptTest', 'invalidOwnershipEvidenceCannotAuthorizeTermination'),
+    ],
+    'emulator': [
+        ('io.syn443.android.VpnLifecycleTest', 'controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart'),
+    ],
+}
+if mode in NATIVE_OWNER_REQUIRED:
+    assert set(NATIVE_OWNER_REQUIRED[mode]) <= set(identities), 'Missing native ownership recovery outcomes'
+
 MEASURED_BASELINE_REQUIRED = {
     'policy': [
         ('io.syn443.policy.PolicyTest', 'baselineOutageCanDegradeButNeverHideRegression'),

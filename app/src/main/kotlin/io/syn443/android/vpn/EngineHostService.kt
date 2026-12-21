@@ -199,6 +199,25 @@ class EngineHostService : Service() {
                 if (token != null) { fd.close(); platform.event(session, FAILED); return }
                 token = session; callback = platform; desiredLease = leaseDeadline
             }
+            if (io.syn443.android.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == Process.myUid() &&
+                android.os.Build.HARDWARE in setOf("ranchu", "goldfish")) {
+                // Emulator only. The stopped process holds this independent lock while it
+                // has the Binder TUN duplicate but has not attempted engine-owner.lock.
+                val probe = File(cacheDir, "test-prelock-tun-$initialGeneration")
+                if (probe.isFile) java.nio.channels.FileChannel.open(probe.toPath(),
+                    java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE).use { marker ->
+                    val guard = marker.tryLock()
+                    val stage = when {
+                        guard == null || !fd.fileDescriptor.valid() -> 3 // overlap or invalid FD
+                        marker.size() == 0L -> 1 // first delivery
+                        marker.size() == 1L -> 2 // replacement after release
+                        else -> 3
+                    }
+                    // Extend only. No retry can erase the failed third state.
+                    check(marker.write(java.nio.ByteBuffer.wrap(byteArrayOf(1)), stage - 1L) == 1)
+                    if (stage == 1) Process.sendSignal(Process.myPid(), 19)
+                }
+            }
             worker.post {
                 try {
                     val outbounds=org.json.JSONObject(config).getJSONArray("outbounds")

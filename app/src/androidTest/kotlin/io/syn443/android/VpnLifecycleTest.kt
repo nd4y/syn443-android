@@ -867,6 +867,49 @@ class VpnLifecycleTest {
         assertTrue(status().getBoolean("desiredOn"))
         assertTrue(tunnels.get() >= 2)
     }
+    @Test fun controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart() {
+        fun controller() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
+            ?.firstOrNull { it.uid == android.os.Process.myUid() && it.processName == "${context.packageName}:controller" }?.pid
+        fun stopped(id: Int) = runCatching {
+            java.io.File("/proc/$id/stat").readText().substringAfterLast(") ").startsWith("T ")
+        }.getOrDefault(false)
+        val generation = status().getLong("generation") + 1
+        val original = checkNotNull(controller())
+        val marker = java.io.File(context.cacheDir, "test-prelock-tun-$generation")
+        check(marker.createNewFile())
+        try {
+            call("connect")
+            await { marker.length() == 1L && pid()?.let { stopped(it) } == true }
+            val frozen = checkNotNull(pid())
+            awaitOwnedDefaultRoutes()
+            java.io.RandomAccessFile(marker, "r").use { assertNull(it.channel.tryLock(0L, Long.MAX_VALUE, true)) }
+            java.io.RandomAccessFile(java.io.File(context.noBackupFilesDir, "engine-owner.lock"), "rw").use {
+                checkNotNull(it.channel.tryLock()).release()
+            }
+            val pending = status()
+            assertEquals(generation, pending.getLong("generation"))
+            assertTrue(pending.getBoolean("desiredOn"))
+            assertTrue(stopped(frozen))
+            assertEquals(0, tunnels.get())
+            shell("content call --uri content://io.syn443.control --method fault-controller")
+            await {
+                controller()?.let { it != original } == true && pid()?.let { it != frozen } == true &&
+                    status().optString("phase") == "Online"
+            }
+            // The replacement must have acquired the old process's independent lock
+            // at TUN receipt. PID changes or a later successful request alone cannot prove this.
+            assertEquals(2L, marker.length())
+            val recovered = status()
+            assertTrue(recovered.getBoolean("desiredOn"))
+            assertEquals(generation, recovered.getLong("generation"))
+            assertEquals(pending.getJSONArray("heavyWallMs").length() + 1, recovered.getJSONArray("heavyWallMs").length())
+            awaitOwnedDefaultRoutes()
+            assertEquals("HTTP/1.1 204 No Content", requestFixture("203.0.113.43"))
+            assertEquals(1, ipv4ApplicationRequests.get())
+        } finally {
+            check(marker.delete() || !marker.exists())
+        }
+    }
     @Test fun closingActivityDoesNotStopVpn() {
         connect()
         scenario.close()

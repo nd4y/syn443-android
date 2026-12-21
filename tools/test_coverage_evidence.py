@@ -7,6 +7,12 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_native_owner_requires_frozen_prelock_and_receipt_outcomes(self):
+        self.assert_named_outcome_gate('NATIVE_OWNER_REQUIRED', [
+            ('host', 2, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing native ownership recovery outcomes')
+
     def test_measured_baseline_requires_all_policy_and_assignment_outcomes(self):
         self.assert_named_outcome_gate('MEASURED_BASELINE_REQUIRED', [
             ('policy', 4, 'core/policy/src/test/kotlin/io/syn443/policy'),

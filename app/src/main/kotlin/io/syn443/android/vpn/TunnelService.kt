@@ -87,7 +87,8 @@ class TunnelService : VpnService() {
     private var binding = false
     @Volatile private var token: String? = null
     private var hostPid = 0
-    private var pidIdentity: String? = null
+    private var pidIdentity: Long? = null
+    private val nativeOwnerFile by lazy { NativeOwnerFile(this) }
     private var tun: ParcelFileDescriptor? = null
     @Volatile private var ready = false
     private var lastPulse = 0L
@@ -1357,10 +1358,7 @@ class TunnelService : VpnService() {
         if (host != null || binding || retiring) return
         if (reportTransportWait(cp.generation)) return
         if (store.read().optString("phase") == "NeedsAction") return
-        if (!ownerReleased()) {
-            val orphan = getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
-                ?.firstOrNull { it.uid == Process.myUid() && it.processName == "$packageName:engine" }
-            if (orphan != null && processIdentity(orphan.pid) != null) Process.killProcess(orphan.pid)
+        if (!nativeOwnerFile.releasedBeforeBind(cp.generation, ::processIdentity)) {
             phase("Recovering", "awaiting_identity_release"); return
         }
         try {
@@ -1754,6 +1752,9 @@ class TunnelService : VpnService() {
                 appliedLeaseDeadline = deadline
                 val config = checkNotNull(pendingConfig)
                 if (!dispatchOwner.dispatch(dispatch, checkNotNull(hostToken), generation, startNetworkEpoch, epoch)) return@effectCurrent
+                check(verifiedPid())
+                nativeOwnerFile.record(hostPid, checkNotNull(pidIdentity), generation)
+                check(verifiedPid())
                 checkNotNull(host).start(checkNotNull(tun), config.engine, config.routeSelection,
                     session, underlay.name, underlay.index, deadline, generation, startNetworkEpoch, platform)
                 clearUnderlayWait()
@@ -1763,20 +1764,17 @@ class TunnelService : VpnService() {
             if (!authorized) retire(false)
         } catch (_: Exception) { failed("native_handshake_failed", generation) }
     }
-    private fun processIdentity(pid: Int): String? = runCatching {
+    private fun processIdentity(pid: Int): Long? = runCatching {
         val cmd = File("/proc/$pid/cmdline").readText().trimEnd('\u0000')
         if (cmd != "$packageName:engine") return null
         val stat = File("/proc/$pid/stat").readText().substringAfterLast(") ").split(' ')
-        "$cmd:${stat[19]}"
+        stat[19].toLong().takeIf { it > 0 }
     }.getOrNull()
     private fun verifiedPid() = hostPid > 0 && hostPid != Process.myPid() && pidIdentity != null && processIdentity(hostPid) == pidIdentity
     private fun terminateOwned() {
         if (verifiedPid()) Process.killProcess(hostPid)
-        else if (hostPid == 0) {
-            getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
-                ?.filter { it.uid == Process.myUid() && it.processName == "$packageName:engine" }
-                ?.forEach { if (processIdentity(it.pid) != null) Process.killProcess(it.pid) }
-        }
+        // An unverified bind never receives a descriptor. Let onUnbind
+        // retire it instead of terminating an arbitrary process by name.
     }
     private fun ownerReleased(): Boolean = runCatching {
         RandomAccessFile(File(noBackupFilesDir, "engine-owner.lock"), "rw").use { file ->
