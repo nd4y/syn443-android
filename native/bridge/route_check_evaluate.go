@@ -84,6 +84,11 @@ func (r routeCheckEvaluation) complete() bool {
 // replacement timers are created; the existing owner retains admission.
 func evaluateRouteCheckProfile(parent context.Context, p *routeCheckProfile, clock func() int64,
 	current func() bool, probe func(context.Context, routeCheck) routeCheckProbeResult) (result routeCheckEvaluation) {
+	return evaluateProfileWitness(parent, p, clock, current, false, probe)
+}
+
+func evaluateProfileWitness(parent context.Context, p *routeCheckProfile, clock func() int64,
+	current func() bool, preferDNS bool, probe func(context.Context, routeCheck) routeCheckProbeResult) (result routeCheckEvaluation) {
 	result = routeCheckEvaluation{report: p.emptyReport(), code: "probe_unavailable", witness: -1}
 	started := clock()
 	if parent == nil || started < 0 || started > math.MaxInt64-p.DeadlineMS {
@@ -156,6 +161,16 @@ func evaluateRouteCheckProfile(parent context.Context, p *routeCheckProfile, clo
 		}
 		return state, -1
 	}
+	// If a failed private quorum needs a DNS failure to be decisive,
+	// switching to a verified reserve cannot prove a bad proxy. Preserve
+	// the actual failing leaf as a unit. A passing child never contributes.
+	dnsWitness := func(index int) bool {
+		if !preferDNS || index < 0 {
+			return false
+		}
+		leaf := result.report.Leaves[index]
+		return privateDNSCheckCause(leaf.Code, leaf.cause) != ""
+	}
 	var expression func(routeCheckExpr) (string, int)
 	expression = func(node routeCheckExpr) (string, int) {
 		if invalid {
@@ -183,7 +198,7 @@ func evaluateRouteCheckProfile(parent context.Context, p *routeCheckProfile, clo
 			case checkUnknown:
 				unknown++
 			case checkFalse:
-				if witness < 0 {
+				if witness < 0 || (dnsWitness(observed) && !dnsWitness(witness)) {
 					witness = observed
 				}
 			}

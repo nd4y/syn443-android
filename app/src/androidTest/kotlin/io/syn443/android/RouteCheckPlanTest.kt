@@ -561,6 +561,23 @@ class RouteCheckPlanTest {
         controller.report(report.put("code","selected").put("groupSelected",true),1000,dispatch)
         assertEquals("TRUE",currentPlan().getString("outcome"))
         assertEquals("a",currentPlan().getJSONArray("leaves").getJSONObject(0).getString("id"))
+        assertTrue(snapshot(scope,1000).getBoolean("requiredReady"))
+        val tag = row(config).getString("outbound")
+        val hops = start.getJSONArray("hops").let { list -> (0 until list.length()).map(list::getString) }
+        val unmet = diagnostic("UNKNOWN").put("outcome", "TRUE")
+        for (invalid in listOf(null, diagnostic().put("revision", 2), diagnostic("UNKNOWN"), unmet)) {
+            RouteSnapshot.adaptive(scope, tag, true, "ok", 20L, hops, invalid, receipt, measuredAt = 1000L)
+            val result = snapshot(scope, 1000)
+            val route = result.getJSONArray("routes").getJSONObject(0)
+            assertFalse(result.getBoolean("requiredReady"))
+            assertEquals("incomplete", route.getString("state"))
+            assertEquals("probe_unavailable", route.getString("reason"))
+            assertEquals("UNKNOWN", route.getJSONObject("checkPlan").getString("outcome"))
+            assertTrue(route.isNull("latencyMs"))
+            assertEquals(0, route.getJSONArray("measuredPath").length())
+            RouteSnapshot.adaptive(scope, tag, true, "ok", 20L, hops, diagnostic(), receipt, measuredAt = 1000L)
+            assertTrue(snapshot(scope,1000).getBoolean("requiredReady"))
+        }
         val next=scope.copy(network=scope.network+1)
         RouteSnapshot.owner(next);controller.bind(next,NetworkMode.WIFI,2)
         controller.report(report,1001,dispatch)

@@ -3901,19 +3901,28 @@
         "core/decision/src/main/kotlin/io/syn443/decision/RouteHealthMemory.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#rootRefusalDefersSharedIngressWithoutPenalizingItsExitsOrCurrentFlows",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#sharedRootFailureRecoversAnotherSelectedGroupDespiteForcedCurrentPreference",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#sharedDnsFailureAcrossActiveGroupsDoesNotPoisonIndependentPathsAfterResolverRecovers",
+        "native/bridge/private_dns_attribution_test.go#TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof",
+        "native/bridge/private_dns_attribution_test.go#TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof",
+        "native/bridge/private_dns_attribution_test.go#TestPrivateDNSWitnessFollowsOnlyDecisiveFailures",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt#sharedHttpTargetFailureNeverQuarantinesPathsWithoutAVerifiedComparator",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#commonFailuresAndAnotherTrafficClassCannotPoisonPath"
       ],
-      "implementationScope": "Shared ingress refusal defers dependent paths without penalizing independent exits. A shared HTTP target failure needs a verified comparator before switching. Common failures and cancellations cannot poison unrelated traffic classes. End-to-end attribution of shared DNS failures across simultaneously active classes remains open."
+      "implementationScope": "Shared ingress refusal defers dependent paths without penalizing independent exits. A shared HTTP target failure needs a verified comparator before switching. A typed DNS failure in an admitted adaptive check can trigger verified recovery without counting against the original proxy.",
+      "remainingScope": "Verify the native failure reports and the two-group recovery scenario together on an installed client. A reported DNS class alone cannot identify a shared resolver."
     },
     {
       "id": "AC48",
       "specRow": " Прямой путь и цепочки при разных history/energy/latency/confidence | Жёсткие фильтры и лексикографический порядок соблюдены, стоимость/квота не подменяют безопасность или exit |",
       "status": "partial",
       "evidence": [
-        "docs/managed-adaptive-runtime.md#setup-cost-for-a-common-exit-path"
+        "docs/managed-adaptive-runtime.md#setup-cost-for-a-common-exit-path",
+        "core/decision/src/test/kotlin/io/syn443/decision/AdaptiveRuntimeTest.kt#independentSetupEstimateRequiresHomogeneousKnownTransports",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#cheaperIndependentExitNeedsThreeFreshConfirmedChecks",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#mixedTransportsUseLatencyInsteadOfInventingSetupCosts"
       ],
-      "remainingScope": "The adaptive coordinator compares extra proxy sessions for signed paths with a common exit suffix after independent stability checks. On-device radio and battery measurements remain open."
+      "implementationScope": "An established path has priority over an unstable shortcut. For a shared suffix or comparable independent transports in one group the coordinator estimates the setup cost from proxy session counts.",
+      "remainingScope": "Separate confidence ordering, direct bypass comparisons and measured radio or battery costs remain open."
     },
     {
       "id": "AC49",

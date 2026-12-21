@@ -306,20 +306,29 @@ object RouteSnapshot {
         return RouteCheckPlans.projection(value,profile,expected)
     }
     @Synchronized internal fun adaptive(scope:RouteScope,tag:String,ok:Boolean,code:String,latency:Long?,hops:List<String>,checkPlan:JSONObject?=null,receipt:String?=null,
-        measuredAt:Long=SystemClock.elapsedRealtime(),history:PathStabilityHistory.Snapshot?=null) {
+        measuredAt:Long=SystemClock.elapsedRealtime(),history:PathStabilityHistory.Snapshot?=null,cause:RouteFailureCause?=null,
+        checkCode:String?=null) {
         if(scope!=live || code !in setOf("ok","probe_unavailable","exit_mismatch","check_failed"))return
+        if(checkCode!=null && (ok || code!="check_failed" || (checkCode !in completedProbeFailures && checkCode!="exit_evidence_invalid")))return
+        if(cause!=null && (checkCode!="dial_failed" || cause !in setOf(RouteFailureCause.DNS_TIMEOUT,RouteFailureCause.DNS_NOT_FOUND,RouteFailureCause.DNS_FAILED)))return
         val row=rows.singleOrNull {it.tag==tag && it.type=="syn443-adaptive"} ?: return
+        val projection=row.profile?.let {RouteCheckPlans.projection(checkPlan,it,if(ok)"TRUE" else if(code=="probe_unavailable")"UNKNOWN" else "FALSE")}
+        // A selected path alone cannot confirm the current signed V2 predicates.
+        if (ok && row.profile != null && projection == null) {
+            selectedHistory = selectedHistory - row.id
+            recordMissingResult(row.id, scope, measuredAt, "probe_unavailable")
+            return
+        }
         selectedHistory = if (ok && code == "ok" && history != null) selectedHistory + (row.id to history)
             else selectedHistory - row.id
-        observations=observations+(row.id to RouteObservation(scope,measuredAt,ok || code=="exit_mismatch" || code=="check_failed",ok))
-        codes=codes+(row.id to code)
+        observations=observations+(row.id to RouteObservation(scope,measuredAt,ok || code=="exit_mismatch" || code=="check_failed",ok,cause))
+        codes=codes+(row.id to (checkCode ?: code))
         timings = if (latency != null && latency in 0..30_000) timings + (row.id to latency) else timings - row.id
         durations = if (ok && code == "ok" && scope.config == revision && row.hasSingleApplicationCheck() &&
             !receipt.isNullOrEmpty() && hops.size in 1..4 && latency != null && latency in 0..30_000) {
             durations + (row.id to RouteProbeDurations.append(durations[row.id], hops, receipt, measuredAt, latency))
         } else durations - row.id
         measuredPaths=measuredPaths+(row.id to JSONArray(hops.take(4)))
-        val projection=row.profile?.let {RouteCheckPlans.projection(checkPlan,it,if(ok)"TRUE" else if(code=="probe_unavailable")"UNKNOWN" else "FALSE")}
         checkPlans=if(projection!=null)checkPlans+(row.id to projection) else checkPlans-row.id
     }
     @Synchronized fun prepareActivation(scope:RouteScope,startedElapsed:Long,recheckAdaptive:(String)->Unit = {}):Boolean {
@@ -489,10 +498,10 @@ object RouteSnapshot {
         }
         return true
     }
-    /** A canceled measurement has its own timestamp but no path, duration or leaf results. */
-    private fun recordMissingResult(id: String, scope: RouteScope, now: Long) {
+    /** A canceled or unconfirmed measurement has a timestamp but no path, duration or leaf results. */
+    private fun recordMissingResult(id: String, scope: RouteScope, now: Long, reason: String = "cancelled") {
         observations = observations + (id to RouteObservation(scope, now, false, false))
-        codes = codes + (id to "cancelled")
+        codes = codes + (id to reason)
         timings = timings - id
         durations = durations - id
         measuredPaths = measuredPaths - id

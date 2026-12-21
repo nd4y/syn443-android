@@ -63,7 +63,10 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
             self.assertEqual(1, sum(line.strip() == gate for line in build.splitlines()))
 
     def test_private_candidates_require_their_own_package_and_every_real_outcome(self):
-        self.assertEqual(60, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
+        self.assertIn('TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof', PATH_REQUIRED)
+        self.assertIn('TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof', PATH_REQUIRED)
+        self.assertIn('TestPrivateDNSWitnessFollowsOnlyDecisiveFailures', PATH_REQUIRED)
+        self.assertEqual(63, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
         for rows in [self.rows(PATH_REQUIRED), self.rows(sorted(PATH_REQUIRED)[:-1], package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='skip', package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='fail', package='io.syn443/bridge')]:

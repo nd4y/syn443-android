@@ -230,6 +230,29 @@ Each comparison group retains at most five attributable outcomes per path over t
 
 For a voluntary switch, the reserve needs three consecutive fresh successful measurements and the existing hold time. A confirmed stable reserve can replace a degraded incumbent even when that reserve is slower. A sole usable path and corroborated hard failure still use the existing recovery rules. Samples belong to the current physical, policy and native execution context. Up to 64 paths retain history. The ten-minute pilot window uses elapsed time and consumes no extra background probes on its own.
 
+## DNS failures during recovery
+
+For a completed adaptive dial, a typed DNS failure can carry one of
+`dns_not_found`, `dns_timeout` or `dns_failed`. The native client captures
+the category before it discards the original error. The report contains
+no resolver address, destination or exception text. In a multi-step check,
+only the leaf that determined the failure can supply this cause.
+
+A fresh DNS failure permits checking another authorized path within the
+existing budget. A switch still requires a successful binding to that path.
+The switch does not turn the original DNS observation into a failed proxy
+session. A subsequent failed connection needs its own evidence. The client
+cannot tell from this category whether two groups used the same resolver.
+
 ## Setup cost for a common exit path
+
+The adaptive coordinator also compares independent paths within a
+single group when every hop has the same recognized session type.
+This covers HTTP, a matching SOCKS version and comparable VLESS TCP
+or WebSocket sessions. A chain with fewer sessions can replace a
+steady path only after three successful observations and the usual
+switch interval. A degraded path can still yield to a slower reserve.
+Unknown or mixed session types keep the latency thresholds. Session
+counts estimate setup work. They do not measure battery usage.
 
 When a healthy route and a candidate use the same ordered exit profiles, each extra upstream proxy adds a session to establish. The coordinator uses this structural estimate to prefer the shorter path after three independent successful checks, even if its application probe took longer. A lower latency alone cannot promote a longer prefix to that same healthy exit. Comparable paths with unknown relative setup cost keep the existing latency thresholds. Confirmed path degradation and recovery take priority. The device still requires a live native receipt from the authorized path to switch.

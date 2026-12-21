@@ -924,6 +924,17 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		if parent.Err() != nil {
 			return "cancelled", false
 		}
+		// A lazy proxy can perform its DNS lookup on the first TLS write.
+		// A typed resolver failure at that boundary is still a dial failure,
+		// not evidence of a failed TLS peer or certificate.
+		var dns *net.DNSError
+		if errors.As(err, &dns) {
+			if ctx.Err() != nil {
+				return "check_timeout", false
+			}
+			setRouteFailureCause(cause, "dial_failed", err)
+			return "dial_failed", true
+		}
 		setRouteFailureCause(cause, "tls_failed", err)
 		return "tls_failed", true
 	}

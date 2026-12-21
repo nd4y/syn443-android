@@ -1085,6 +1085,7 @@ if mode in ADAPTIVE_REQUIRED:
     if mode == 'jvm':
         ADAPTIVE_REQUIRED[mode].append(('io.syn443.decision.AdaptiveRuntimeTest', 'xmuxPresenceScanCoversEveryProfileWithinCommonBounds'))
         ADAPTIVE_REQUIRED[mode].append(('io.syn443.decision.AdaptiveRuntimeTest', 'sshPinsMustFitOneAuthorizedKeyPerEntry'))
+        ADAPTIVE_REQUIRED[mode].append(('io.syn443.decision.AdaptiveRuntimeTest', 'independentSetupEstimateRequiresHomogeneousKnownTransports'))
     if mode == 'emulator':
         ADAPTIVE_REQUIRED[mode].extend([
             ('io.syn443.android.AdaptiveEngineConfigTest', 'adaptiveXhttpXmuxPreservesCanonicalNativeOptions'),
@@ -1100,6 +1101,11 @@ if mode in ADAPTIVE_REQUIRED:
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'cancelledManualProbeKeepsTheSelectedPathAndRejectsItsLateFrames'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'rootRefusalDefersSharedIngressWithoutPenalizingItsExitsOrCurrentFlows'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedDnsFailureAcrossActiveGroupsDoesNotPoisonIndependentPathsAfterResolverRecovers'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'fasterIndependentChainDoesNotDisplaceASteadySingleProxy'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'cheaperIndependentExitNeedsThreeFreshConfirmedChecks'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'mixedTransportsUseLatencyInsteadOfInventingSetupCosts'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'degradedSingleProxyCanYieldToASlowerIndependentChain'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'genericAndMalformedIngressMetadataPreserveGenericFailureSemantics'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'duplicateRootReportCannotExtendCooldownOrCreateAHalfOpenBatch'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'oldRequestAndChangedPhysicalContextCannotInstallAnIngressFence'),

@@ -13,6 +13,7 @@ import io.syn443.decision.ProbeVerdict
 import io.syn443.decision.RouteFrontier
 import io.syn443.decision.RouteHealthMemory
 import io.syn443.policy.Policy
+import io.syn443.recovery.RouteFailureCause
 import io.syn443.recovery.RouteScope
 import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
@@ -23,7 +24,8 @@ import java.util.UUID
  * only the actual native worker's one-use receipt can commit a path. */
 internal class ManagedAdaptiveRoutes private constructor(private val wire:AdaptiveRuntime,private val priorityTag:String,
     private val budget:AdaptiveStartAdmission) {
-    private data class CurrentFailure(val path:PlannedPath,val attempt:Long,val completedAt:Long,val nativeEpoch:Long,val nativeScope:String)
+    private data class CurrentFailure(val path:PlannedPath,val attempt:Long,val completedAt:Long,val nativeEpoch:Long,val nativeScope:String,
+        val pathAttributable:Boolean)
     private class ManualCheck(val ticket:String,val group:String,val pathId:String,val expiresAt:Long)
     // A hint only orders a future probe. Its timestamp is the original native measurement.
     private data class WarmPath(val hops: List<String>, val measuredAt: Long) {
@@ -359,14 +361,17 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         return !raw.has("recheckHints") || raw.optJSONArray("recheckHints")?.length()==0
     }
 
-    // The shared suffix uses the same signed profiles. Every additional upstream hop
-    // opens another proxy session. For unrelated paths the setup cost is unknown.
-    private fun preferSetupOrLatency(candidate: PlannedPath, active: PlannedPath, faster: Boolean): Boolean {
+    // Only paths of the same live group reach here: one bound selector and check
+    // plan. Beyond a shared suffix, compare cold session counts only for uniform
+    // transports against a steady incumbent. Unknown costs keep latency hysteresis.
+    private fun preferSetupOrLatency(candidate: PlannedPath, active: PlannedPath, faster: Boolean, steady: Boolean): Boolean {
         val candidateHops = candidate.hops
         val activeHops = active.hops
         return when {
             candidateHops.size < activeHops.size && activeHops.takeLast(candidateHops.size) == candidateHops -> true
             activeHops.size < candidateHops.size && candidateHops.takeLast(activeHops.size) == activeHops -> false
+            steady && candidateHops.size != activeHops.size && wire.comparableSetup(candidateHops, activeHops) ->
+                candidateHops.size < activeHops.size
             else -> faster
         }
     }
@@ -437,6 +442,11 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val group=groups.getValue(work.group);val code=raw.optString("code")
         val hops=raw.optJSONArray("hops") ?: return
         if(raw.optString("group")!=work.group || (0 until hops.length()).map {hops.optString(it)}!=work.path.hops)return
+        val dnsCause=if(raw.has("checkCause")) {
+            if(code!="check_failed" || raw.opt("checkCode")!="dial_failed" || raw.opt("receipt")!="" || raw.has("ingressFailure"))return
+            val value=raw.opt("checkCause") as? String ?: return
+            RouteFailureCause.fromWire("dial_failed",value)?.takeIf {it in dnsCauses} ?: return
+        } else null
         val currentScope=checkNotNull(routeScope)
         if(work.action=="cancel") {
             if(code=="cancelled" && raw.opt("receipt")=="" && raw.opt("checkCode")=="") {
@@ -496,7 +506,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             if(work.ingressRecovery!=null)work.recovery=null
             val candidateKey = key(work.group, work.path)
             val sampled = stability.observe(candidateKey, work.attempt, work.measuredAt, now, ProbeVerdict.VERIFIED)
-            val incumbentDegraded = group.current?.let { stability.quality(key(work.group, it), now) } == PathStabilityHistory.Quality.DEGRADED
+            val incumbent = active?.let { stability.quality(key(work.group, it), now) }
             val activeFresh=now-group.measuredAt in 0..120_000
             val faster=activeFresh && elapsed+15<group.latency && elapsed*5<=group.latency*4
             val commit=when {
@@ -514,7 +524,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                     group.forceCheck=true
                     false
                 }
-                sampled && (incumbentDegraded || preferSetupOrLatency(work.path, active, faster)) -> {
+                sampled && (incumbent == PathStabilityHistory.Quality.DEGRADED ||
+                    preferSetupOrLatency(work.path, active, faster, incumbent == PathStabilityHistory.Quality.STEADY)) -> {
                     val confirmed = group.improved(work.path, now)
                     confirmed && stability.quality(candidateKey, now) == PathStabilityHistory.Quality.STEADY
                 }
@@ -537,7 +548,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             if(!raw.optBoolean("groupSelected") || raw.optString("receipt")!=work.receipt)return
             // Only an independently verified replacement with a successful
             // previous-selection-bound native commit attributes the old failure.
-            work.recovery?.takeIf {it==recoveryFailure(group,work,now)}?.let {
+            work.recovery?.takeIf {it.pathAttributable && it==recoveryFailure(group,work,now)}?.let {
                 if (recordFailure(work.group, it.path, it.attempt, it.completedAt, now))
                     runCatching { onConfirmedFailure(it.completedAt) }
             }
@@ -560,7 +571,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             }
         } else if(work.action=="probe" && code in setOf("probe_unavailable","exit_mismatch","check_failed")) {
             val checkedAt=if(code=="check_failed") {
-                if(raw.optString("checkCode") !in checkedFailures)return
+                if((raw.opt("checkCode") as? String ?: return) !in checkedFailures)return
                 // Native CLOCK_BOOTTIME and elapsedRealtime share the Android
                 // boot epoch. Delivery/cleanup delay cannot refresh an old check.
                 val stamp=raw.opt("checkCompletedBootMs")
@@ -572,6 +583,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             val ingressFailure=code=="check_failed" && raw.opt("checkCode")=="dial_failed" &&
                 raw.opt("receipt")=="" && !retryExpired && freshForActivation && now-checkedAt<30_000 &&
                 exactIngressFailure(raw.optJSONObject("ingressFailure"))
+            val freshDnsCause=dnsCause?.takeIf {!retryExpired && freshForActivation}
             if(ingressFailure) {
                 // The completion stamp, not a later status poll, owns cooldown.
                 val observedIngress=ingressKey(work.path)
@@ -597,7 +609,10 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             if(group.current?.id==work.path.id) {
                 group.urgentRecheck=false
                 group.recheckFailed=code!="probe_unavailable"
-                group.failure=if(code=="check_failed" && !ingressFailure)CurrentFailure(work.path,work.attempt,checkedAt,nativeEpoch,nativeScope) else null
+                // A DNS observation may justify trying and committing a verified
+                // alternative but does not locate a failed proxy or resolver.
+                group.failure=if(code=="check_failed" && !ingressFailure && (dnsCause==null || freshDnsCause!=null))
+                    CurrentFailure(work.path,work.attempt,checkedAt,nativeEpoch,nativeScope,pathAttributable=dnsCause==null) else null
                 if(code=="check_failed") {group.clearImprovement()}
             } else if(group.current==null) {group.failure=null;group.recheckFailed=false}
             group.nextAt=now+5000
@@ -609,7 +624,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                         "check_failed" -> checkedAt
                         "exit_mismatch" -> work.startedAt
                         else -> now
-                    })
+                    },cause=freshDnsCause,checkCode=if(code=="check_failed" && !retryExpired)raw.getString("checkCode") else null)
             }
         } else if(work.action=="discard" && code=="discarded") {
             group.nextAt=when {
@@ -1000,6 +1015,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             return exactNumber("schemaVersion",1) && exactNumber("hopIndex",0) && value.opt("kind")=="tcp_refused"
         }
         private val checkedFailures=setOf("dial_failed","check_timeout","tls_failed","ssh_banner_mismatch","request_failed","response_failed","exit_evidence_invalid","http_response_mismatch")
+        private val dnsCauses=setOf(RouteFailureCause.DNS_TIMEOUT,RouteFailureCause.DNS_NOT_FOUND,RouteFailureCause.DNS_FAILED)
         fun read(raw:String?,budget:AdaptiveProbeBudget=AdaptiveProbeBudget()):ManagedAdaptiveRoutes? =
             read(raw) {ImmediateAdaptiveStartAdmission(budget)}
         fun read(raw:String?,admission:()->AdaptiveStartAdmission):ManagedAdaptiveRoutes? {

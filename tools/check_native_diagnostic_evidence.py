@@ -56,6 +56,9 @@ REQUIRED = {
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
 }
 PATH_REQUIRED = {
+    'TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof',
+    'TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof',
+    'TestPrivateDNSWitnessFollowsOnlyDecisiveFailures',
 	'TestPrivateIngressRefusalDistinguishesActualRootFromDownstreamCONNECT',
 	'TestPrivateIngressRefusalCannotOutliveExactOwnerCompletion',
 	'TestCheckPlanV2IngressFailureIsOnlyTheDecisiveLeaf',

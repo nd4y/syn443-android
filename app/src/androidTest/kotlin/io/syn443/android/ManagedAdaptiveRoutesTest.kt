@@ -54,11 +54,17 @@ class ManagedAdaptiveRoutesTest {
     }
 
 
-    private fun sharedExitConfig(): String {
-        val config = JSONObject(config())
+    private fun competingExitConfig(shared: Boolean, mixed: Boolean = false): String {
+        val config = JSONObject(config(choices = if (shared) 2 else 3))
         val wire = config.getJSONObject("adaptive_routes")
         val graph = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("graphB64")), Charsets.UTF_8))
-        val direct = JSONObject().put("id", "one").put("slots", JSONArray().put(JSONArray().put("hop-01")))
+        val single = if (shared) "hop-01" else "hop-02"
+        val direct = JSONObject().put("id", "one").put("slots", JSONArray().put(JSONArray().put(single)))
+        if (mixed) {
+            val catalogue = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("catalogueB64")), Charsets.UTF_8))
+            catalogue.getJSONObject("hop-00").put("type", "socks").put("version", "5")
+            wire.put("catalogueB64", b64(canonical(catalogue)))
+        }
         val chain = JSONObject().put("id", "two").put("slots",
             JSONArray().put(JSONArray().put("hop-00")).put(JSONArray().put("hop-01")))
         val edge = JSONObject().put("from", "hop-00").put("to", "hop-01")
@@ -189,6 +195,71 @@ class ManagedAdaptiveRoutesTest {
             assertTrue(h.historicalFailures.isEmpty())
             assertTrue(h.commands.none {it.optString("command")=="cancel"})
             assertEquals(4,h.starts().size)
+        }
+    }
+
+    @Test fun sharedDnsFailureAcrossActiveGroupsDoesNotPoisonIndependentPathsAfterResolverRecovers() {
+        val engine=JSONObject(config(groupCount=2,choices=2))
+        val checks=engine.getJSONArray("route_checks")
+        repeat(checks.length()) {index->
+            checks.getJSONObject(index).getJSONArray("checks").getJSONObject(0).put("target","common-target.example.invalid:22")
+        }
+        for(cause in listOf("dns_timeout","dns_not_found","dns_failed")) Harness(engine.toString()).use {h->
+            h.ready()
+            val second=checkNotNull(h.tick(1_000));assertEquals("group-01",second.getString("group"));h.selected(second,1_000)
+            val first=checkNotNull(h.tick(6_000));assertEquals("group-00",first.getString("group"));h.selected(first,6_000)
+            fun row(group:String):JSONObject {
+                val rows=h.view(includeIngressDependencies=true).getJSONArray("routes")
+                return (0 until rows.length()).map {rows.getJSONObject(it)}.single {it.getString("label")==group.replace("group-","managed-")}
+            }
+            val selected=mutableMapOf("group-00" to hopsOf(first),"group-01" to hopsOf(second))
+            fun failAndRecover(group:String,other:String,now:Long) {
+                assertTrue(h.controller.requestGroupCheck(h.scope,group.replace("group-","managed-")))
+                val probe=checkNotNull(h.tick(now,false,false))
+                assertEquals(group,probe.getString("group"));assertEquals(selected[group],hopsOf(probe))
+                val failed=h.result(probe,"check_failed",selected=true).put("checkCode","dial_failed")
+                    .put("checkCompletedBootMs",now).put("checkCause",cause)
+                // Private text, non-DNS causes and a conflicting ingress
+                // attribution cannot consume this pending exact check.
+                val before=h.commands.size
+                for(invalid in listOf(
+                    JSONObject(failed.toString()).put("checkCause","dns_timeout private-resolver"),
+                    JSONObject(failed.toString()).put("checkCause","connection_refused"),
+                    JSONObject(failed.toString()).put("ingressFailure",ingressWitness()),
+                    JSONObject(failed.toString()).put("checkCompletedBootMs",now-1),
+                    JSONObject(failed.toString()).put("group","foreign-group"),
+                )) h.report(invalid,now)
+                assertEquals(before,h.commands.size)
+                assertFalse(row(group).has("cause"))
+                h.report(failed,now)
+                val unavailable=row(group)
+                assertEquals("failed",unavailable.getString("state"))
+                assertEquals("dial_failed",unavailable.getString("reason"))
+                assertEquals(cause,unavailable.getString("cause"))
+                assertFalse(unavailable.has("ingressDependency"))
+                assertFalse(h.view().toString().contains("common-target.example.invalid"))
+                assertTrue(h.historicalFailures.isEmpty())
+                assertEquals("working",row(other).getString("state"))
+                assertEquals(selected[other],hopsOf(JSONObject().put("hops",row(other).getJSONArray("measuredPath"))))
+
+                // A subsequently verified alternative may restore service
+                // after DNS has recovered, even if its latency is worse.
+                // Its ACK cannot retroactively blame the failed route.
+                val replacement=checkNotNull(h.tick(now+5_000,false,false))
+                assertEquals(group,replacement.getString("group"))
+                assertNotEquals(selected[group],hopsOf(replacement))
+                h.selected(replacement,now+5_000,500)
+                selected[group]=hopsOf(replacement)
+                assertEquals("working",row(group).getString("state"))
+                assertFalse(row(group).has("cause"))
+                assertTrue(h.historicalFailures.isEmpty())
+                assertEquals("working",row(other).getString("state"))
+            }
+            failAndRecover("group-00","group-01",11_000)
+            failAndRecover("group-01","group-00",21_000)
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertEquals(6,h.starts().size)
+            assertTrue(h.historicalFailures.isEmpty())
         }
     }
 
@@ -399,7 +470,7 @@ class ManagedAdaptiveRoutesTest {
     }
 
     @Test fun lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit() {
-        Harness(sharedExitConfig()).use { h ->
+        Harness(competingExitConfig(shared = true)).use { h ->
             val primary = prepareHealthy(h, 200)
             assertEquals(listOf("hop-01"), hopsOf(primary))
             val faster = checkNotNull(h.tick(301_000))
@@ -413,10 +484,19 @@ class ManagedAdaptiveRoutesTest {
     }
 
     @Test fun recoveredSharedExitWithFewerProxySessionsNeedsThreeFreshSuccesses() {
-        Harness(sharedExitConfig()).use { h ->
+        expectCheaperExitAfterThreeChecks(shared = true)
+    }
+
+    @Test fun cheaperIndependentExitNeedsThreeFreshConfirmedChecks() {
+        expectCheaperExitAfterThreeChecks(shared = false)
+    }
+
+    private fun expectCheaperExitAfterThreeChecks(shared: Boolean) {
+        val single = if (shared) "hop-01" else "hop-02"
+        Harness(competingExitConfig(shared)).use { h ->
             h.ready()
             val unavailable = checkNotNull(h.tick(1_000))
-            assertEquals(listOf("hop-01"), hopsOf(unavailable))
+            assertEquals(listOf(single), hopsOf(unavailable))
             h.report(h.result(unavailable, "probe_unavailable"), 1_000)
             val chain = checkNotNull(h.tick(6_000))
             assertEquals(listOf("hop-00", "hop-01"), hopsOf(chain))
@@ -437,8 +517,42 @@ class ManagedAdaptiveRoutesTest {
                 }
             }
             val row = h.view().getJSONArray("routes").getJSONObject(0)
-            assertEquals("hop-01", row.getJSONArray("measuredPath").getString(0))
+            assertEquals(single, row.getJSONArray("measuredPath").getString(0))
             assertEquals(1, row.getJSONArray("measuredPath").length())
+        }
+    }
+
+    @Test fun fasterIndependentChainDoesNotDisplaceASteadySingleProxy() {
+        Harness(competingExitConfig(shared = false)).use { h ->
+            val primary = prepareHealthy(h, 200)
+            assertEquals(listOf("hop-02"), hopsOf(primary))
+            val faster = checkNotNull(h.tick(301_000))
+            assertEquals(listOf("hop-00", "hop-01"), hopsOf(faster))
+            assertEquals("discard", h.measured(faster, 301_000, 20).getString("command"))
+            h.report(h.result(faster, "discarded", selected = true), 301_000)
+            // No extra optional probes to promote a more expensive chain.
+            val recheck = checkNotNull(h.tick(306_000))
+            assertEquals(hopsOf(primary), hopsOf(recheck))
+            h.selected(recheck, 306_000, 200)
+            assertNull(h.tick(311_000))
+            h.expectStability("STEADY", 5)
+        }
+    }
+
+    @Test fun mixedTransportsUseLatencyInsteadOfInventingSetupCosts() {
+        Harness(competingExitConfig(shared = false, mixed = true)).use { h ->
+            val primary = prepareHealthy(h, 200)
+            assertEquals(listOf("hop-02"), hopsOf(primary))
+            for (now in listOf(301_000L, 306_000L, 311_000L)) {
+                val faster = checkNotNull(h.tick(now))
+                assertEquals(listOf("hop-00", "hop-01"), hopsOf(faster))
+                if (now < 311_000L) {
+                    assertEquals("discard", h.measured(faster, now, 20).getString("command"))
+                    h.report(h.result(faster, "discarded", selected = true), now)
+                } else h.selected(faster, now, 20)
+            }
+            assertEquals(20, h.view().getJSONArray("routes").getJSONObject(0).getInt("latencyMs"))
+            h.expectStability("STEADY", 3)
         }
     }
 
@@ -1003,7 +1117,15 @@ class ManagedAdaptiveRoutesTest {
     }
 
     @Test fun threeAttributedFailuresLetAStableSlowerReserveReplaceTheRecoveredIncumbent() {
-        Harness(config()).use { h ->
+        expectStableSlowerReplacement(config())
+    }
+
+    @Test fun degradedSingleProxyCanYieldToASlowerIndependentChain() {
+        expectStableSlowerReplacement(competingExitConfig(shared = false))
+    }
+
+    private fun expectStableSlowerReplacement(raw: String) {
+        Harness(raw).use { h ->
             h.ready()
             val initial = checkNotNull(h.tick(1000))
             h.selected(initial, 1000, 20)
@@ -1122,7 +1244,7 @@ class ManagedAdaptiveRoutesTest {
             failed(h,recheck,61000)
             assertTrue(h.historicalFailures.isEmpty())
             val failedRow=h.view().getJSONArray("routes").getJSONObject(0)
-            assertEquals("failed",failedRow.getString("state"));assertEquals("check_failed",failedRow.getString("reason"))
+            assertEquals("failed",failedRow.getString("state"));assertEquals("dial_failed",failedRow.getString("reason"))
             val b=checkNotNull(h.tick(66000));assertFalse(samePath(a,b))
             val before=h.commands.size
             h.report(h.result(b,"verified",500).put("group","other-group"),66000)
@@ -1145,7 +1267,17 @@ class ManagedAdaptiveRoutesTest {
         Harness(config()).use {h->
             h.ready();val first=checkNotNull(h.tick(1000));failed(h,first,1000,selected=false)
             val row=h.view().getJSONArray("routes").getJSONObject(0)
-            assertEquals("failed",row.getString("state"));assertEquals("check_failed",row.getString("reason"))
+            assertEquals("failed",row.getString("state"));assertEquals("dial_failed",row.getString("reason"))
+        }
+        for(reason in listOf("http_response_mismatch","response_failed","tls_failed")) Harness(config()).use {h->
+            initial(h)
+            val recheck=checkNotNull(h.tick(61000))
+            failed(h,recheck,61000,"private.invalid")
+            assertFalse(h.view().toString().contains("private.invalid"))
+            failed(h,recheck,61000,reason)
+            val row=h.view().getJSONArray("routes").getJSONObject(0)
+            assertEquals("failed",row.getString("state"));assertEquals(reason,row.getString("reason"))
+            assertFalse(row.has("cause"));assertTrue(h.historicalFailures.isEmpty())
         }
         Harness(config()).use {h->
             val a=initial(h)

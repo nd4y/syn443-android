@@ -19,10 +19,11 @@ import (
 var errPrivateExitMismatch = errors.New("verified exit predicate mismatch")
 
 // An observed failed check, never a proxy verdict or a selection proof. The
-// only payload is a compiled finite code and its actual BOOTTIME completion;
-// source errors/targets are not kept.
+// payload is a compiled finite code, optional finite DNS cause, and its
+// actual BOOTTIME completion; source errors/targets are not kept.
 type privateCheckedFailure struct {
 	code            string
+	cause           string
 	completedBootMS int64
 	checkPlan       *routeCheckPlanReport
 	ingressRefused  bool
@@ -30,12 +31,20 @@ type privateCheckedFailure struct {
 
 type privateProbeDialKey struct{}
 
+const (
+	privateDNSUnobserved = iota
+	privateDNSTimeout
+	privateDNSNotFound
+	privateDNSFailed
+)
+
 // Ephemeral evidence of admitted final-adapter dispatch, not proof that bytes
 // reached a physical network. No endpoint, raw error or credentials are kept.
 type privateProbeDialObservation struct {
 	dispatched, completed, returnedError, validConn, localRefusal atomic.Bool
 	ingress                                                       *dialer.RootTCPRefusalProbe
 	ingressRefused                                                atomic.Bool
+	dnsCause                                                      atomic.Uint32
 }
 
 func privateProbeContext(ctx context.Context, firstHop string) (context.Context, *privateProbeDialObservation) {
@@ -56,12 +65,64 @@ func (o *privateProbeDialObservation) observedFailure() bool {
 	return o != nil && !o.localRefusal.Load() && o.dispatched.Load() && o.completed.Load() && (o.validConn.Load() || o.returnedError.Load())
 }
 
+// Capture the finite DNS class at the admitted adapter boundary before its
+// underlying error is redacted. No resolver address or error text survives.
+func (o *privateProbeDialObservation) observeDNS(err error) {
+	var cause string
+	setRouteFailureCause(&cause, "dial_failed", err)
+	switch privateDNSCheckCause("dial_failed", cause) {
+	case "dns_timeout":
+		o.dnsCause.Store(privateDNSTimeout)
+	case "dns_not_found":
+		o.dnsCause.Store(privateDNSNotFound)
+	case "dns_failed":
+		o.dnsCause.Store(privateDNSFailed)
+	}
+}
+
+func (o *privateProbeDialObservation) checkedDNSCause(code, detail string) string {
+	if code != "dial_failed" || !o.observedFailure() {
+		return ""
+	}
+	if o.validConn.Load() {
+		// A lazy adapter's owned handshake may report a typed DNS failure
+		// during Write rather than DialContext. The primitive's typed detail
+		// is usable only for that admitted failed observation.
+		return privateDNSCheckCause(code, detail)
+	}
+	if !o.returnedError.Load() {
+		return ""
+	}
+	switch o.dnsCause.Load() {
+	case privateDNSTimeout:
+		return "dns_timeout"
+	case privateDNSNotFound:
+		return "dns_not_found"
+	case privateDNSFailed:
+		return "dns_failed"
+	default:
+		return ""
+	}
+}
+
 func privateCheckedProbeCode(code string) bool {
 	switch code {
 	case "dial_failed", "check_timeout", "tls_failed", "ssh_banner_mismatch", "request_failed", "response_failed", "exit_evidence_invalid", "http_response_mismatch":
 		return true
 	}
 	return false
+}
+
+// Only the finite DNS causes from an actual admitted destination check are
+// carried here. A DNS error cannot identify the resolver or a failed proxy.
+func privateDNSCheckCause(code, cause string) string {
+	if code == "dial_failed" {
+		switch cause {
+		case "dns_timeout", "dns_not_found", "dns_failed":
+			return cause
+		}
+	}
+	return ""
 }
 func (*privateCheckedFailure) Error() string      { return "private route check failed" }
 func (*privateCheckedFailure) String() string     { return "PrivateCheckedFailure([redacted])" }
@@ -202,12 +263,13 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 			now, fresh := s.freshProbeLocked(ctx, candidate.entry, previous, epoch, started)
 			return fresh && now-started < s.program.profile.DeadlineMS
 		}
-		evaluation := evaluateRouteCheckProfile(ctx, s.program.profile, p.lease.clock, current, func(checkContext context.Context, check routeCheck) routeCheckProbeResult {
+		evaluation := evaluateProfileWitness(ctx, s.program.profile, p.lease.clock, current, true, func(checkContext context.Context, check routeCheck) routeCheckProbeResult {
 			checkContext, observation := privateProbeContext(checkContext, candidate.entry.path.firstHop)
-			code, complete := probeRouteWithClock(checkContext, func(dialContext context.Context, network string, dst M.Socksaddr) (net.Conn, error) {
+			var detail string
+			code, complete := probeRouteWithDetail(checkContext, func(dialContext context.Context, network string, dst M.Socksaddr) (net.Conn, error) {
 				return candidate.dialTCP(s.scope, dialContext, network, dst)
-			}, check, roots, p.lease.clock)
-			return routeCheckProbeResult{code: code, complete: complete, witness: observation.observedFailure(), ingressRefused: code == "dial_failed" && observation.rootRefused(), ingressSucceeded: observation.ingress.HadSuccess()}
+			}, check, roots, p.lease.clock, &detail)
+			return routeCheckProbeResult{code: code, cause: observation.checkedDNSCause(code, detail), complete: complete, witness: observation.observedFailure(), ingressRefused: code == "dial_failed" && observation.rootRefused(), ingressSucceeded: observation.ingress.HadSuccess()}
 		})
 		profileReport = evaluation.report
 		if profileReport.Outcome != checkTrue {
@@ -225,7 +287,7 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 				return nil, &routeCheckProfileError{cause: errPrivateExitMismatch, report: profileReport}
 			}
 			if profileReport.Outcome == checkFalse && evaluation.witness >= 0 && privateCheckedProbeCode(evaluation.code) {
-				return nil, &privateCheckedFailure{code: evaluation.code, completedBootMS: completed, checkPlan: profileReport, ingressRefused: evaluation.ingressRefused}
+				return nil, &privateCheckedFailure{code: evaluation.code, cause: privateDNSCheckCause(evaluation.code, profileReport.Leaves[evaluation.witness].cause), completedBootMS: completed, checkPlan: profileReport, ingressRefused: evaluation.ingressRefused}
 			}
 			return nil, &routeCheckProfileError{cause: errPrivatePath, report: profileReport}
 		}
@@ -238,9 +300,10 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 				return nil, errPrivatePath
 			}
 			checkContext, observation := privateProbeContext(ctx, candidate.entry.path.firstHop)
-			code, complete := probeRouteWithClock(checkContext, func(ctx context.Context, network string, dst M.Socksaddr) (net.Conn, error) {
+			var detail string
+			code, complete := probeRouteWithDetail(checkContext, func(ctx context.Context, network string, dst M.Socksaddr) (net.Conn, error) {
 				return candidate.dialTCP(s.scope, ctx, network, dst)
-			}, check, roots, p.lease.clock)
+			}, check, roots, p.lease.clock, &detail)
 			rootSucceeded = rootSucceeded || observation.ingress.HadSuccess()
 			if !complete || code != "ok" || ctx.Err() != nil {
 				if complete && ctx.Err() == nil && (check.Method == "https_exit_country" && code == "exit_country_mismatch" ||
@@ -260,7 +323,7 @@ func (s *privatePathSelector) probeWithRoots(parent context.Context, candidate *
 					completed, fresh := s.freshProbeLocked(ctx, candidate.entry, previous, epoch, started)
 					p.mu.Unlock()
 					if fresh {
-						return nil, &privateCheckedFailure{code: code, completedBootMS: completed, ingressRefused: code == "dial_failed" && !rootSucceeded && observation.rootRefused()}
+						return nil, &privateCheckedFailure{code: code, cause: observation.checkedDNSCause(code, detail), completedBootMS: completed, ingressRefused: code == "dial_failed" && !rootSucceeded && observation.rootRefused()}
 					}
 				}
 				return nil, errPrivatePath
