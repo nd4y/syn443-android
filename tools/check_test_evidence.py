@@ -2055,7 +2055,8 @@ if mode == "emulator":
         "stabilityProjectionRequiresExplicitOptInFreshEvidenceAndClosedFields",
         "grantedRouteProjectionIncludesOnlyFiniteDependencyFieldsAndLeavesOtherExportsClosed",
     )}
-    assert operator_read <= set(identities), "Missing ordinary operator read consent or deadline evidence"
+    operator_read.add(("io.syn443.android.TransportPathsTest", "engineRejectsManagementListenersAndRendersOnlyTun"))
+    assert operator_read <= set(identities), "Missing ordinary operator read consent, deadline or management boundary evidence"
     route_history = {("io.syn443.android.RouteFailureHistoryTest", method) for method in (
         "oldWriteCannotPublishAfterClearOrOverwriteANewOwner",
         "expiredRevokedOrReversedSamplesNeverEnterTheHistoryQueue",

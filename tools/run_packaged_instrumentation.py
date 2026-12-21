@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from collect_public_emulator import CLASS, METHOD
-from instrumentation_timing import HostReceiptTiming, collect_instrumentation
+from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_instrumentation
 
 
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
@@ -277,7 +277,42 @@ def resource_ui_checkpoint(stack_line):
     return match.groups() if match else None
 
 
-def parse_run(output, *, timed_out=False, timing=None):
+def _main_receipt_summary(timing, expected, cases, active):
+    """Log only confirmed host intervals. Never add partial cases to public artifacts."""
+    if (not expected or any(owner == LIFECYCLE_CLASS for owner, _ in expected)
+            or timing is None or not timing.valid or not timing.samples
+            or len(timing.samples) != 2 * len(cases) + int(active is not None)):
+        return
+    elapsed = timing.elapsed_ms
+    if type(elapsed) is not int or not 0 <= elapsed <= MAX_RECEIPT_MS:
+        return
+    # parse_run pairs each start with its own terminal code in insertion
+    # order. HostReceiptTiming.confirm has checked the matching code stream.
+    totals = {}
+    previous = 0
+    for index, (owner, method) in enumerate(cases):
+        if len(owner) > 200 or len(method) > 200:
+            return
+        start = timing.samples[2 * index][1]
+        stop = timing.samples[2 * index + 1][1]
+        if not previous <= start <= stop <= elapsed:
+            return
+        previous = stop
+        totals[owner] = totals.get(owner, 0) + stop - start
+    current = duration = 'none'
+    if active is not None:
+        start = timing.samples[-1][1]
+        if max(map(len, active)) > 200 or not previous <= start <= elapsed:
+            return
+        current = '.'.join(active)
+        duration = elapsed - start
+    top = sorted(totals, key=lambda name: (-totals[name], name))[:3]
+    slowest = ','.join(f'{name}={totals[name]}' for name in top) or 'none'
+    print(f'Non-lifecycle host receipts completed={len(cases)}/{len(expected)} elapsed_ms={elapsed} '
+          f'active={current} active_observed_ms={duration} slowest_completed_ms={slowest}')
+
+
+def parse_run(output, *, timed_out=False, timing=None, expected=None):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
     cases = {}
@@ -295,6 +330,7 @@ def parse_run(output, *, timed_out=False, timing=None):
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
+            _main_receipt_summary(timing, expected, cases, active)
             raise interruption(line, len(cases), total, active)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
@@ -342,11 +378,16 @@ def parse_run(output, *, timed_out=False, timing=None):
             identity = fields['class'], fields['test']
             if fields['id'] != 'AndroidJUnitRunner' or not CLASS.fullmatch(identity[0]) or not METHOD.fullmatch(identity[1]):
                 raise ValueError('Unknown instrumentation identity')
-            count, position = int(fields['numtests']), int(fields['current'])
+            try:
+                count, position = int(fields['numtests']), int(fields['current'])
+                code = int(line.split(': ', 1)[1])
+            except ValueError:
+                raise ValueError('Invalid numeric instrumentation status') from None
             if not 1 <= count <= 10000 or (total is not None and total != count) or position != len(cases) + 1 or position > count:
                 raise ValueError('Invalid instrumentation test sequence')
+            if expected is not None and (identity not in expected or count != len(expected)):
+                raise ValueError('Instrumentation phase identity inventory mismatch')
             total = count
-            code = int(line.split(': ', 1)[1])
             if code == 1 and active is None and identity not in cases:
                 active = identity
             elif code in (0, -1, -2, -3, -4) and active == identity:
@@ -376,9 +417,12 @@ def parse_run(output, *, timed_out=False, timing=None):
                 if frame:
                     source_lines[active] = int(frame[1])
     if timed_out:
+        _main_receipt_summary(timing, expected, cases, active)
         raise interruption(None, len(cases), total, active)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
+    if any(cases.values()):
+        _main_receipt_summary(timing, expected, cases, None)
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(cases)))
     for (classname, method), code in cases.items():
         case = ET.SubElement(suite, 'testcase', classname=classname, name=method)
@@ -433,13 +477,13 @@ def parse_run(output, *, timed_out=False, timing=None):
     return suite
 
 
-def deadline_failure(raw, *, timing=None):
+def deadline_failure(raw, *, timing=None, expected=None):
     # adb can stop halfway through a status line. Only parse complete reporter
     # events; neither malformed data nor a final status can make a timeout pass.
     if raw and len(raw) <= 8 * 1024 * 1024:
         prefix = raw.rpartition(b'\n')[0].decode('utf-8', errors='replace')
         try:
-            parse_run(prefix, timed_out=True, timing=timing)
+            parse_run(prefix, timed_out=True, timing=timing, expected=expected)
         except InstrumentationInterrupted as ended:
             return ended
         except (ValueError, OverflowError):
@@ -452,7 +496,7 @@ def run_phase(root, command, seconds, expected):
     try:
         result = collect_instrumentation(command, timeout=seconds, timing=timing)
     except subprocess.TimeoutExpired as exc:
-        error = deadline_failure(exc.stdout, timing=timing)
+        error = deadline_failure(exc.stdout, timing=timing, expected=expected)
         timing.write_failure(root, 'deadline')
         raise error from None
     except subprocess.CalledProcessError:
@@ -461,7 +505,7 @@ def run_phase(root, command, seconds, expected):
     if len(result.stdout) > 8 * 1024 * 1024:
         raise ValueError('Instrumentation result exceeded its output limit')
     try:
-        suite = parse_run(result.stdout.decode('utf-8', errors='replace'), timing=timing)
+        suite = parse_run(result.stdout.decode('utf-8', errors='replace'), timing=timing, expected=expected)
         verify_phase(suite, expected)
     except InstrumentationInterrupted:
         timing.write_failure(root, 'runner_stopped')

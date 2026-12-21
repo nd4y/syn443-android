@@ -22,6 +22,36 @@ PROVIDER_COMPONENT = re.compile(rb"Provider\{[0-9a-f]+ io\.syn443\.android/\.vpn
 TRANSPORT_ERRORS = (b"device offline", b"device unauthorized", b"no devices/emulators found", b"protocol fault")
 
 
+def verify_static_operator_transport(root):
+    """Check the owned Binder entry points and the production inbound registry.
+
+    A shell socket listing can omit other UIDs. This is source evidence only,
+    never a runtime claim based on empty or inaccessible TCP tables.
+    """
+    vpn = root / "app/src/main/kotlin/io/syn443/android/vpn"
+    listener = re.compile(
+        r"\b(?:ServerSocket|SSLServerSocket|ServerSocketFactory|SSLServerSocketFactory|"
+        r"ServerSocketChannel|AsynchronousServerSocketChannel|createServerSocket|"
+        r"listen|embeddedServer|HttpServer|HttpsServer|NanoHTTPD|ServerBootstrap)\b"
+    )
+    for name in ("OperatorReadProvider", "ControlProvider"):
+        source = (vpn / (name + ".kt")).read_text(encoding="utf-8")
+        if (not re.search(rf"\bclass\s+{name}\s*:\s*ContentProvider\s*\(", source)
+                or not re.search(r"\boverride\s+fun\s+call\s*\(", source)
+                or not re.search(r"\bBinder\s*\.\s*getCallingUid\s*\(\s*\)", source)
+                or listener.search(source)):
+            raise AssertionError("Operator provider transport requires review")
+
+    # Only the TUN constructor may populate the registry handed to this box.
+    engine = (root / "native/bridge/engine.go").read_text(encoding="utf-8")
+    if (not re.search(r'\btunin\s+"github.com/sagernet/sing-box/protocol/tun"', engine)
+            or not re.search(r"\bir\s*:=\s*inbound\.NewRegistry\(\)", engine)
+            or not re.search(r"\btunin\.RegisterInbound\(ir\)", engine)
+            or not re.search(r"\bbox\.Context\(ctx,\s*ir,", engine)
+            or len(re.findall(r"\bir\b", engine)) != 3):
+        raise AssertionError("Production TUN inbound registry requires review")
+
+
 def content_reply_class(result):
     exit_ok = result.returncode == 0
     if len(result.stdout) > 262_144 or len(result.stderr) > 32_768:
@@ -324,6 +354,7 @@ def open_unconsented_release(client):
 
 def run():
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("SYN443_CI_AVD") == "syn443-ci"
+    verify_static_operator_transport(Path(__file__).resolve().parents[1])
     assert adb("emu", "avd", "name").splitlines() == [b"syn443-ci", b"OK"]
     assert adb("shell", "getprop", "ro.hardware").strip() in {b"ranchu", b"goldfish"}
     assert adb("shell", "getprop", "ro.build.version.sdk").strip() == b"35"
@@ -407,6 +438,7 @@ def run():
     print("releaseAdbLoginStatusUsesConsentAndReturnsOnlyCurrentPublicFields: passed", flush=True)
     print("releaseAdbConsentDeniesForeignUidOnBothProviders: passed", flush=True)
     print("releaseAdbReadConsentDeniesShellWritesOnBothProviders: passed", flush=True)
+    print("releaseOperatorStaticTransportBoundary: passed", flush=True)
     print("releaseConfigRenderRequiresConsentAndReportsUnavailableWithoutEngine: passed", flush=True)
 
 

@@ -32,6 +32,37 @@ class TransportPathsTest {
         assertEquals(reason, failure?.message)
     }
 
+    @Test fun engineRejectsManagementListenersAndRendersOnlyTun() {
+        val state = java.io.File("/synthetic/state")
+        val base = config(hop("local", "direct")).put("route", JSONObject().put("final", "local")).toString()
+        EngineConfig.validateAssigned(base)
+        for (profile in listOf(null, base)) {
+            val rendered = JSONObject(EngineConfig.render(profile, state))
+            val inputs = rendered.getJSONArray("inbounds")
+            assertEquals(1, inputs.length())
+            val tun = inputs.getJSONObject(0)
+            assertEquals("tun", tun.getString("type"))
+            assertTrue(listOf("listen", "listen_port").none { tun.has(it) })
+            assertTrue(listOf("experimental", "services").none { rendered.has(it) })
+        }
+        for (host in listOf("0.0.0.0", "::")) {
+            val address = if (host == "::") "[::]:9090" else "$host:9090"
+            val listener = JSONObject().put("type", "mixed").put("listen", host).put("listen_port", 9090)
+            for (candidate in listOf(
+                JSONObject(base).put("inbounds", JSONArray().put(listener)),
+                JSONObject(base).put("experimental", JSONObject().put("clash_api",
+                    JSONObject().put("external_controller", address))),
+                JSONObject(base).put("experimental", JSONObject().put("v2ray_api",
+                    JSONObject().put("listen", address))),
+            )) {
+                denied(candidate, "unsupported root field")
+                val raw = candidate.toString()
+                assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(raw) }
+                assertThrows(IllegalArgumentException::class.java) { EngineConfig.render(raw, state) }
+            }
+        }
+    }
+
     @Test fun allBranchesRespectFourHopLimitIncludingSharedSuffixes() {
         val pool = group("group", "one", "three")
         val exit = hop("four", "vless", "group")

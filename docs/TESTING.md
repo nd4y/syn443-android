@@ -1003,6 +1003,27 @@ observations from complete checks. No peer address enters hosted fixtures
 from a device. Real Cloud, private routes and mobile handover require
 separate operator acceptance.
 
+### Local management boundary
+
+The ordinary release test on API 35 checks both command providers for
+Binder caller validation and checks that the engine registers only TUN.
+This source check cannot observe listeners at runtime. The installed release
+must deny a foreign UID and reject shell writes during a local read grant.
+Each emulator must also run the transport configuration test that rejects
+inbound listeners and external controller settings on both address families.
+Only a TUN inbound may appear in the rendered configuration. The enrolled
+VPN scenario separately verifies locked policy writes and unchanged state.
+
+### Instrumentation timeouts
+
+An interruption of the main instrumentation phase can include host receipt
+intervals for the active method and up to three classes with the largest
+total time in completed methods. Values include transport and scheduling
+delay. A method active at the deadline need not have caused the timeout.
+The driver requires consistent timestamps and the expected test identities
+before it prints these intervals. Incomplete phases still fail and do not
+contribute successful test results.
+
 ### DNS baseline for the network acknowledgement test
 
 The independent test UID sends two DNS queries on separate sockets within

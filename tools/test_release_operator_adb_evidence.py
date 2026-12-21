@@ -3,6 +3,7 @@ import base64
 import hashlib
 import io
 import json
+from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from run_release_operator_consent import (
     InstallerOperator, assert_shell_writes_denied, content_reply_class, denied, open_unconsented_release, package_provider_class,
-    operator_screen_class, operator_ui_class, operator_ui_failure, press,
+    operator_screen_class, operator_ui_class, operator_ui_failure, press, verify_static_operator_transport,
 )
 
 
@@ -48,6 +49,44 @@ def successful_read(data):
 
 
 class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
+    def test_operator_sources_use_binder_and_the_engine_only_registers_tun(self):
+        verify_static_operator_transport(Path(__file__).resolve().parents[1])
+
+    def test_static_operator_check_rejects_listener_apis_and_missing_entry_points(self):
+        original = Path.read_text
+        root = Path(__file__).resolve().parents[1]
+        for provider in ("ControlProvider.kt", "OperatorReadProvider.kt"):
+            for edit in (
+                lambda _: "",
+                lambda s: s.replace("Binder.getCallingUid()", "2000"),
+                lambda s: "import java.net.ServerSocket as Endpoint\n" + s,
+                lambda s: s + "\nval accepted = java.nio.channels.ServerSocketChannel.open()",
+                lambda s: s + "\nfun bind() = android.system.Os.listen(fd, 1)",
+                lambda s: s + "\nval endpoint = factory.createServerSocket(0)",
+            ):
+                def read(path, **kwargs):
+                    text = original(path, **kwargs)
+                    return edit(text) if path.name == provider else text
+                with self.subTest(provider=provider), patch.object(Path, "read_text", read):
+                    with self.assertRaisesRegex(AssertionError, "provider transport"):
+                        verify_static_operator_transport(root)
+
+    def test_static_operator_check_rejects_extra_or_substituted_native_inbounds(self):
+        original = Path.read_text
+        for edit in (
+            lambda _: "",
+            lambda s: s.replace("protocol/tun", "protocol/http"),
+            lambda s: s.replace("tunin.RegisterInbound(ir)", "http.RegisterInbound(ir)"),
+            lambda s: s.replace("tunin.RegisterInbound(ir)", "tunin.RegisterInbound(ir)\nregisterExtra(ir)"),
+            lambda s: s.replace("box.Context(ctx, ir,", "box.Context(ctx, other,"),
+        ):
+            def read(path, **kwargs):
+                text = original(path, **kwargs)
+                return edit(text) if path.name == "engine.go" else text
+            with patch.object(Path, "read_text", read):
+                with self.assertRaisesRegex(AssertionError, "inbound registry"):
+                    verify_static_operator_transport(Path(__file__).resolve().parents[1])
+
     def test_ui_observation_is_closed_bounded_and_ignores_foreign_targets(self):
         def hierarchy(package="io.syn443.android", bounds="[1,2][100,30]"):
             return ET.fromstring('<hierarchy><node package="' + package + '" text="Диагностический архив" '

@@ -807,9 +807,15 @@ class CoverageEvidenceTest(unittest.TestCase):
             (root / 'app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt').read_text(encoding='utf-8'))
         self.assertEqual(1, methods.count(case[1]))
         exec(code, {'identities': required})
-        for identities in (required - {case}, required - {case} | {('io.syn443.android.ForeignTest', case[1])}):
-            with self.assertRaisesRegex(AssertionError, 'Missing ordinary operator read'):
-                exec(code, {'identities': identities})
+        boundary = ('io.syn443.android.TransportPathsTest', 'engineRejectsManagementListenersAndRendersOnlyTun')
+        self.assertIn(boundary, required)
+        methods = re.findall(r'@Test\s+fun\s+(\w+)',
+            (root / 'app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt').read_text(encoding='utf-8'))
+        self.assertEqual(1, methods.count(boundary[1]))
+        for target in (case, boundary):
+            for identities in (required - {target}, required - {target} | {('io.syn443.android.ForeignTest', target[1])}):
+                with self.assertRaisesRegex(AssertionError, 'Missing ordinary operator read'):
+                    exec(code, {'identities': identities})
 
     def test_check_plan_roots_are_source_bound_and_every_missing_or_foreign_outcome_fails(self):
         root = Path(__file__).resolve().parent.parent
