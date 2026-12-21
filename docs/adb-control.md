@@ -59,12 +59,26 @@ projection of VPN health, overlay connectivity and technical events. The CLI lis
 operations available through this grant.
 
 The Android 15 installer workflow starts a separate ordinary app UID while the
-owner's grant is active. Android denies status, logs, login and route reads
-from that UID. It also denies access to the private config and archive
-commands. Authorized shell reads still work and the VPN intent stays the same.
+owner's grant is active. It requires access denials for all ten read methods
+(including network timing) and four private calls on that UID. Before consent
+and after revocation the shell must receive a consent error for all nine CLI
+reads. During the grant the shell can read and VPN intent stays unchanged.
 The app used to run this check is present only in the Android test APK.
 
 See the [installer result](https://github.com/nd4y/syn443-android/actions/runs/45187983487).
+
+## CLI validation
+
+Use `capabilities` in the selected access mode. The render, cooldown and
+stability views require `--local-read`. The debug list excludes them.
+Both one-time and follow reads require a real event list with up to 64
+entries. Unknown free text is redacted. A malformed reply produces
+`invalid_reply` (exit 5), including after earlier valid follow snapshots.
+
+The debug plan and apply commands validate the complete version 1 receipt,
+including the expected previous revision, submitted digest and observed
+write state. If the receipt is invalid, check the current revision before
+retrying an apply. The device may already have committed it.
 
 ## Development controls
 

@@ -2831,7 +2831,7 @@
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/adb-control.md"
       ],
-      "implementationScope": "Versioned JSON, stable error codes, bounded ADB calls and JSON Lines event snapshots.",
+      "implementationScope": "Versioned JSON, stable error codes, bounded ADB calls and JSON Lines event snapshots. The CLI validates local plan and apply receipts, rejects malformed event lists and reports operations by access mode.",
       "remainingScope": "Stable job IDs and complete polling/cancel contract with all operation revisions."
     },
     {
@@ -3600,9 +3600,12 @@
         "docs/adb-control.md",
         "tools/run_release_operator_consent.py",
         "tools/run_support_bundle_smoke.py",
+        "app/src/androidTest/java/io/syn443/android/acceptance/ForeignOperatorActivity.java",
+        "tools/test_release_operator_adb_evidence.py",
+        "tools/test_syn443ctl.py",
         "tools/syn443ctl.py"
       ],
-      "remainingScope": "The ordinary release denied all seven accesses from an unrelated app UID while the local shell grant was active. Debug CLI plans local configuration and exports the redacted support ZIP. Full managed export/import, per-command audit and physical combined acceptance remain open."
+      "remainingScope": "The installer fixture now checks ten read methods and four private calls from an unrelated UID. Verify the expanded matrix in Actions. Full managed export/import, per-command audit and physical combined acceptance remain open."
     },
     {
       "id": "AC24",

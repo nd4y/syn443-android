@@ -20,8 +20,8 @@ import zipfile
 URI = "content://io.syn443.control"
 LOCAL_READ_URI = "content://io.syn443.operator.read"
 LOCAL_READ_BASE = ("capabilities", "status", "logs")
-LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status", "config-render",
-                                         "routes-cooldown-status", "routes-stability-status")
+LOCAL_READ_ONLY = ("config-render", "routes-cooldown-status", "routes-stability-status")
+LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status") + LOCAL_READ_ONLY
 METHODS = {
     "auth-status": "auth-status", "status": "status", "logs": "logs", "routes-status": "routes-status",
     "routes-check": "routes-check", "routes-cancel": "routes-cancel",
@@ -361,9 +361,9 @@ class Device:
             raise ControlError("adb_unavailable", 3) from err
         if len(result.stdout) > 262_144 or len(result.stderr) > 32_768:
             raise ControlError("reply_too_large", 5)
-        support = self.local_read or operation.startswith("support-bundle-")
+        strict = self.local_read or operation.startswith("support-bundle-") or operation in CONFIG or operation == "logs"
         try:
-            output = result.stdout.decode("utf-8", errors="strict" if support else "replace")
+            output = result.stdout.decode("utf-8", errors="strict" if strict else "replace")
         except UnicodeDecodeError as err:
             raise ControlError("invalid_reply", 5) from err
         if result.returncode != 0 or "Result: Bundle[" not in output:
@@ -388,7 +388,7 @@ class Device:
         else:
             raise ControlError("invalid_reply", 5)
         try:
-            options = {"object_pairs_hook": unique_pairs, "parse_float": finite_float} if support else {}
+            options = {"object_pairs_hook": unique_pairs, "parse_float": finite_float} if strict else {}
             data = json.loads(raw, parse_constant=invalid_constant, **options)
         except (ValueError, RecursionError) as err:
             raise ControlError("invalid_reply", 5) from err
@@ -469,31 +469,65 @@ class Device:
             if not self._stage(STAGE.format(nonce), base64.b64encode(payload) + b"\n"):
                 raise ControlError("config_stage_failed", 3)
             result = self.call(operation, base + ":" + candidate + ":" + nonce)
-            if result.get("baseRevision") != base or result.get("candidateRevision") != candidate:
-                raise ControlError("invalid_reply", 5)
-            return result
+            return config_receipt(operation, result, base, candidate)
         finally:
             if not self._stage(CLEANUP.format(nonce)):
                 raise ControlError("config_cleanup_unverified", 3)
+
+
+def config_receipt(operation, result, base, candidate):
+    # The only public output of a local write is StateStore.localConfig's v1 receipt.
+    fields = {"schemaVersion", "baseRevision", "candidateRevision", "generation", "different",
+              "written", "currentRevision", "outboundCount", "configuredCheckCount"}
+    applying = operation == "config-apply"
+    if (operation not in CONFIG or not isinstance(result, dict) or set(result) != fields
+            or type(result["schemaVersion"]) is not int or result["schemaVersion"] != 1
+            or (base != "none" and not support_hex(base, 64)) or not support_hex(candidate, 64)
+            or result["baseRevision"] != base or result["candidateRevision"] != candidate
+            or result["different"] is not (base != candidate)
+            or result["written"] is not (applying and base != candidate)
+            or result["currentRevision"] != (candidate if applying else base)
+            or not support_int(result["generation"], (1 << 63) - 1)
+            or not support_int(result["outboundCount"], 64) or result["outboundCount"] == 0
+            or not support_int(result["configuredCheckCount"], min(16, result["outboundCount"]))):
+        raise ControlError("invalid_reply", 5)
+    return result
 
 
 def numbers(value, names):
     return {k: value[k] for k in names if type(value.get(k)) is int and 0 <= value[k] < 2**53}
 
 
-def events(value):
+def events(value, *, strict=False):
     raw = value.get("events")
+    if strict and (not isinstance(raw, list) or len(raw) > 64):
+        raise ControlError("invalid_reply", 5)
     if not isinstance(raw, list):
         return []
     clean = []
     for item in raw[-64:]:
         if not isinstance(item, dict) or not isinstance(item.get("phase"), str) or item["phase"] not in PHASES:
+            if strict:
+                raise ControlError("invalid_reply", 5)
             continue
-        row = numbers(item, ("at", "elapsed", "sequence", "intentGeneration", "networkEpoch"))
+        names = ("at", "elapsed", "sequence", "intentGeneration", "networkEpoch")
+        row = numbers(item, names)
         code = item.get("code")
+        if strict and (not isinstance(code, str) or not code or any(k in item and k not in row for k in names)):
+            raise ControlError("invalid_reply", 5)
         row.update(phase=item["phase"], code=code if isinstance(code, str) and code in EVENT_CODES else "redacted")
         clean.append(row)
     return clean
+
+
+def log_snapshot(value):
+    # Unlike optional history inside a diagnostic snapshot, logs must contain a real event list.
+    if not isinstance(value, dict):
+        raise ControlError("invalid_reply", 5)
+    counters = numbers(value, NUMBERS)
+    if any(k in value and k not in counters for k in NUMBERS):
+        raise ControlError("invalid_reply", 5)
+    return {**counters, "events": events(value, strict=True)}
 
 
 def bundle(device):
@@ -882,8 +916,7 @@ def follow(device, duration, interval):
     deadline = time.monotonic() + duration
     previous = None
     while previous is None or time.monotonic() < deadline:
-        state = device.call("logs")
-        snapshot = {**numbers(state, NUMBERS), "events": events(state)}
+        snapshot = log_snapshot(device.call("logs"))
         if snapshot != previous:
             emit({"schemaVersion": 1, "operation": "logs", "result": snapshot})
             previous = snapshot
@@ -969,7 +1002,7 @@ def main(argv=None):
         elif any(value is not None for value in mode_fields):
             raise ControlError("invalid_arguments", 2)
         if (args.local_read and args.operation not in LOCAL_READ_OPERATIONS) or (
-                args.operation in ("config-render", "routes-cooldown-status", "routes-stability-status") and not args.local_read):
+                args.operation in LOCAL_READ_ONLY and not args.local_read):
             raise ControlError("unsupported_operation", 4)
         device = Device(args.serial, args.timeout, local_read=True) if args.local_read else Device(args.serial, args.timeout)
         if args.local_read and args.operation == "capabilities":
@@ -1012,7 +1045,7 @@ def main(argv=None):
             state = device.call("status")
             operations = [
                 op for op in OPERATIONS
-                if op not in {"config-render", "routes-stability-status"} and (op not in CONFIG or state.get("localConfigControl") is True)
+                if op not in LOCAL_READ_ONLY and (op not in CONFIG or state.get("localConfigControl") is True)
                 and (op not in {"mode-get", "mode-set"} or state.get("operatorNetworkMode") is True)
                 and (op != "overlay-status" or state.get("overlayProviderHealth") is True)
                 and (op != "netbird-cancel" or state.get("netbirdDiagnosticCancellation") is True)
@@ -1057,7 +1090,7 @@ def main(argv=None):
         else:
             data = device.call(args.operation, args.route)
             if args.operation == "logs":
-                data = {**numbers(data, NUMBERS), "events": events(data)}
+                data = log_snapshot(data)
             elif args.operation == "netbird-status":
                 data = {"netbird": data.get("netbird"), **numbers(data, NUMBERS)}
         emit({"schemaVersion": 1, "operation": args.operation, "result": data})
