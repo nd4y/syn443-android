@@ -15,11 +15,15 @@ class RequiredHealthBackoff {
     fun capabilityWakeAt(
         scope: HandoverRecoveryProbe.Scope?, validated: Boolean, previousStart: Long, nowMs: Long,
     ): Long? {
-        if (scope?.transport != PhysicalTransport.WIFI || !validated || previousStart <= 0 ||
-            nowMs < previousStart || ready(nowMs)) return null
+        if (scope?.transport != PhysicalTransport.WIFI || !validated || ready(nowMs)) return null
+        return interruptedWakeAt(previousStart, nowMs)
+    }
+
+    internal fun interruptedWakeAt(previousStart: Long, nowMs: Long): Long? {
+        if (previousStart <= 0 || nowMs < previousStart) return null
         val age = nowMs - previousStart
         if (age >= HandoverRecoveryProbe.PERIODIC_MS) return null
-        val wait = maxOf(MIN_PROBE_GAP_MS - age, retryAtMs - nowMs)
+        val wait = maxOf(0L, MIN_PROBE_GAP_MS - age, retryAtMs - nowMs)
         // The normal tick already owns a later retry. Do not reserve another wake.
         if (wait >= HandoverRecoveryProbe.PERIODIC_MS - age || nowMs > Long.MAX_VALUE - wait) return null
         return nowMs + wait

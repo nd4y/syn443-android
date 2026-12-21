@@ -61,6 +61,15 @@ Following process replacement, independent requests succeeded in
 AC12 and sustained mixed-use and unplugged idle evidence for AC13
 remain outstanding. The three-point USB trial only exercised collection.
 
+## Cellular confirmation in version 216
+
+When Android updates validation or metering on the same cellular link,
+the controller can reschedule one already pending health confirmation.
+It keeps the original start time, five-second minimum spacing, current
+backoff and thirty-second cooldown. A replaced link, captive portal or
+changed owner loses that wake. The next network epoch requires a fresh
+result. Physical recovery timing still needs a separate measurement.
+
 ## Wi-Fi probe dispatch in version 190
 
 On a running tunnel the first required probe can wait up to 1,500 ms

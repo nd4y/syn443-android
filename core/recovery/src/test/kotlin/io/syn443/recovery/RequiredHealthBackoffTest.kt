@@ -7,6 +7,59 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RequiredHealthBackoffTest {
+    private val lte = HandoverRecoveryProbe.Scope(8, 3, PhysicalTransport.CELLULAR)
+    private val link = PhysicalProbeContext(PhysicalCandidate(11, PhysicalTransport.CELLULAR,
+        validated = false, captive = false, metered = true), "same-link")
+
+    @Test fun cellularConfirmationKeepsItsOriginalStartThroughTwoCapabilityChanges() {
+        val probe = HandoverRecoveryProbe()
+        val health = RequiredHealthBackoff()
+        val next = lte.copy(epoch = 4)
+        val final = next.copy(epoch = 5)
+        val validated = link.copy(network = link.network.copy(validated = true))
+        val unmetered = validated.copy(network = validated.network.copy(metered = false))
+        probe.pathChanged(lte)
+        health.failed(10_300, 0.5)
+        assertNull(probe.resumeCellularAt(next, link, validated, health, 10_000, 10_400))
+        assertTrue(probe.request(lte, 10_400))
+        assertEquals(15_000L, probe.resumeCellularAt(next, link, validated, health, 10_000, 10_500))
+        assertFalse(probe.isPending(lte))
+        assertEquals(15_000L, probe.resumeCellularAt(final, validated, unmetered, health, 10_000, 14_900))
+        assertFalse(probe.dispatched(next, 15_000))
+        assertTrue(probe.dispatched(final, 15_000))
+        assertFalse(probe.dispatched(final, 15_001))
+        probe.pathChanged(final)
+        assertFalse(probe.request(final, 44_999))
+        probe.pathChanged(final)
+        assertTrue(probe.request(final, 45_000))
+    }
+
+    @Test fun cellularWakeNeverInheritsAnotherOwnerPathOrPortalAndRespectsBackoff() {
+        val probe = HandoverRecoveryProbe()
+        val health = RequiredHealthBackoff()
+        val next = lte.copy(epoch = 4)
+        val current = link.copy(network = link.network.copy(validated = true))
+        probe.pathChanged(lte)
+        assertTrue(probe.request(lte, 28_000))
+        health.failed(10_000, 0.5)
+        health.failed(18_000, 0.5)
+        health.failed(28_000, 0.5)
+        fun resume(scope: HandoverRecoveryProbe.Scope = next, target: PhysicalProbeContext? = current,
+                   now: Long = 28_500L) = probe.resumeCellularAt(scope, link, target, health, 25_000, now)
+        for (other in listOf(lte, next.copy(generation = 9), next.copy(epoch = 5),
+            next.copy(transport = PhysicalTransport.WIFI))) assertNull(resume(scope = other))
+        for (other in listOf(null, link, current.copy(linkSignature = "other"),
+            current.copy(network = current.network.copy(handle = 12)),
+            current.copy(network = current.network.copy(transport = PhysicalTransport.WIFI)),
+            current.copy(network = current.network.copy(captive = true)))) assertNull(resume(target = other))
+        assertNull(resume(now = 24_999))
+        assertNull(resume(now = 35_000))
+        assertTrue(probe.isPending(lte))
+        assertEquals(32_000L, resume())
+        assertFalse(health.ready(31_999))
+        assertTrue(probe.dispatched(next, 32_000))
+    }
+
     @Test fun reserveWakePreservesBackoffSpacingAndPeriodicDeadline() {
         val health = RequiredHealthBackoff()
         health.failed(10_200, 0.5)

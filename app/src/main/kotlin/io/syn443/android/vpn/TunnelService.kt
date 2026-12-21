@@ -939,7 +939,9 @@ class TunnelService : VpnService() {
             }
             return
         }
-        val pathChanged = PhysicalProbeContext.pathChanged(probeContext, context)
+        val previousContext = probeContext
+        val pathChanged = PhysicalProbeContext.pathChanged(previousContext, context)
+        var cellularWakeAt: Long? = null
         val refreshValidated = refreshLateWifi(context, pathChanged)
         // Only replace a wake already requested on this same physical Wi-Fi.
         // A new link, lost validation or a different owner cannot inherit it.
@@ -996,6 +998,7 @@ class TunnelService : VpnService() {
             token?.let {runCatching {host?.cancelRouteChecks(it)}}
             policyJob?.cancel()
             healthJob?.cancel(); healthJob = null
+            val replacingPendingWake = !updateReadyNetwork && !keepInFlight && handler.hasCallbacks(earlyHandoverProbe)
             handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
             if (pathChanged || refreshValidated) {
@@ -1006,6 +1009,12 @@ class TunnelService : VpnService() {
             when {
                 pathChanged -> handoverRecoveryProbe.pathChanged(retryScope)
                 retryScope != null && retryScope.transport == PhysicalTransport.WIFI -> handoverRecoveryProbe.advanceEpoch(retryScope)
+                retryScope != null && replacingPendingWake -> {
+                    cellularWakeAt = handoverRecoveryProbe.resumeCellularAt(
+                        retryScope, previousContext, context, requiredHealthBackoff, lastProbe, SystemClock.uptimeMillis(),
+                    )
+                    if (cellularWakeAt == null) handoverRecoveryProbe.pathChanged(null)
+                }
                 else -> handoverRecoveryProbe.pathChanged(null)
             }
             stableSince = 0; successes = 0
@@ -1025,7 +1034,9 @@ class TunnelService : VpnService() {
             })
             if (updateReadyNetwork) queueReadyNetworkUpdate() else {
                 checkRoutes()
-                probe(replaceWifiWake = replaceWifiWake)
+                val wake = cellularWakeAt
+                if (wake != null) handler.postAtTime(earlyHandoverProbe, wake)
+                else probe(replaceWifiWake = replaceWifiWake)
             }
         }
         reconcile()
