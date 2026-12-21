@@ -1,5 +1,6 @@
 import contextlib
 import base64
+import hashlib
 import io
 import json
 import subprocess
@@ -389,6 +390,57 @@ class AdbControlTest(unittest.TestCase):
             with self.assertRaises(syn443ctl.ControlError) as timeout:
                 syn443ctl.Device("synthetic-device", 3).call("status")
         self.assertEqual((timeout.exception.code, timeout.exception.exit_status), ("adb_timeout", 3))
+
+    def test_managed_policy_lock_is_bound_to_debug_config_apply(self):
+        payload = b'{"outbounds":[{"type":"direct","tag":"fixture"}]}'
+        candidate = hashlib.sha256(payload).hexdigest()
+        base, nonce = "ab" * 32, "cd" * 16
+        for fields in ("ok=false, error=managed_policy_locked", "error=managed_policy_locked, ok=false"):
+            wire = ("Result: Bundle[{" + fields + "}]\n").encode()
+            for receipt in (False, True):
+                args = ["--serial", "synthetic", *(["--receipt"] if receipt else []), "config-apply",
+                        "--file", "fixture", "--expected-revision", base, "--expected-candidate", candidate]
+                with self.subTest(receipt=receipt, fields=fields), \
+                        patch("syn443ctl.config_input", return_value=(payload, candidate)), \
+                        patch("syn443ctl.secrets.token_hex", return_value=nonce), \
+                        patch.object(syn443ctl.Device, "_stage", return_value=True) as stage, \
+                        patch("syn443ctl.subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire, b"")) as run, \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(syn443ctl.main(args), 4)
+                    run.assert_called_once()
+                    self.assertEqual(run.call_args.args[0][-4:],
+                                     ["--method", "config-apply-file", "--arg", f"{base}:{candidate}:{nonce}"])
+                    self.assertEqual([entry.args for entry in stage.call_args_list], [
+                        (syn443ctl.STAGE.format(nonce), base64.b64encode(payload) + b"\n"),
+                        (syn443ctl.CLEANUP.format(nonce),),
+                    ])
+                    self.assertEqual(json.loads(out.getvalue()), {
+                        "schemaVersion": 2, "operation": "config-apply", "state": "rejected",
+                        "revision": None, "error": "managed_policy_locked",
+                    } if receipt else {"schemaVersion": 1, "operation": "config-apply", "error": "command_rejected"})
+
+    def test_managed_policy_lock_never_promotes_reads_plans_or_unverified_cleanup(self):
+        wire = b"Result: Bundle[{error=managed_policy_locked, ok=false}]\n"
+        response = subprocess.CompletedProcess([], 0, wire, b"")
+        ticket = "none:" + "ab" * 32 + ":" + "cd" * 16
+        for local, operation, argument in ((False, "config-plan", ticket), (False, "config-apply", None),
+                                            (False, "status", None), (True, "status", None)):
+            device = syn443ctl.Device("synthetic", 3, local_read=local)
+            device.receipt = True
+            with self.subTest(local=local, operation=operation), patch("syn443ctl.subprocess.run", return_value=response) as run:
+                with self.assertRaises(syn443ctl.ControlError) as denied:
+                    device.call(operation, argument)
+                run.assert_called_once()
+                self.assertEqual((denied.exception.code, denied.exception.exit_status), ("command_rejected", 4))
+        device = syn443ctl.Device("synthetic", 3)
+        device.receipt = True
+        with patch.object(device, "_stage", side_effect=[True, False]) as stage, \
+                patch("syn443ctl.subprocess.run", return_value=response) as run, \
+                self.assertRaises(syn443ctl.ControlError) as uncertain:
+            device.config("config-apply", b"{}", "none", hashlib.sha256(b"{}").hexdigest())
+        self.assertEqual((uncertain.exception.code, uncertain.exception.exit_status), ("config_cleanup_unverified", 3))
+        self.assertEqual(stage.call_count, 2)
+        run.assert_called_once()
 
     def test_vpn_start_explains_foreground_policy_refresh_without_claiming_success(self):
         wire = b"Result: Bundle[{ok=false, error=policy_refresh_requires_foreground}]\n"

@@ -45,6 +45,53 @@ class NetBirdViewControlTest(unittest.TestCase):
         call.assert_called_once_with("netbird-view", syn443ctl.view_argument("peers", 1, "test-view"))
         self.assertEqual(json.loads(output.getvalue())["result"], receipt)
 
+    def _cli_view(self, raw, section, page, receipt, reverse, code):
+        fields = (b"json=" + raw + b", ok=true") if reverse else (b"ok=true, json=" + raw)
+        wire = b"Result: Bundle[{" + fields + b"}]\n"
+        args = ["--serial", "synthetic", *(["--receipt"] if receipt else []),
+                "netbird-view", "--section", section, "--page", str(page)]
+        with patch("syn443ctl.secrets.token_hex", return_value="test-view"), \
+                patch("syn443ctl.subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire, b"")) as run, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(syn443ctl.main(args), code)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-2:], ["--arg", "'" + syn443ctl.view_argument(section, page, "test-view") + "'"])
+        return json.loads(out.getvalue())
+
+    def test_cli_view_matches_both_bundle_orders_at_page_boundaries(self):
+        for section, page in (("peers", 0), ("diagnostics", 63)):
+            ack = {"request": "test-view", "page": page, "section": section, "pending": True}
+            for receipt in (False, True):
+                for reverse in (False, True):
+                    with self.subTest(section=section, receipt=receipt, reverse=reverse):
+                        result = self._cli_view(json.dumps(ack).encode(), section, page, receipt, reverse, 0)
+                        expected = {"schemaVersion": 2 if receipt else 1, "operation": "netbird-view", "result": ack}
+                        if receipt:
+                            expected.update(state="accepted", revision=None)
+                        self.assertEqual(result, expected)
+
+    def test_cli_view_rejects_unbound_or_ambiguous_ack_without_disclosure_or_retry(self):
+        ack = {"pending": True, "section": "peers", "page": 1, "request": "test-view"}
+        invalid = [
+            json.dumps({**ack, **change}).encode() for change in (
+                {"request": "private-stale"}, {"section": "diagnostics"}, {"page": 0},
+                {"page": True}, {"page": 1.0}, {"page": "1"}, {"pending": 1}, {"pending": False},
+                {"private": "extra"}, {"jobId": "ab" * 16},
+            )
+        ]
+        invalid.extend(json.dumps({k: v for k, v in ack.items() if k != field}).encode() for field in ack)
+        invalid.append(b'{"request":"private-stale",' + json.dumps(ack).encode()[1:])
+        for index, raw in enumerate(invalid):
+            for receipt in (False, True):
+                for reverse in (False, True):
+                    with self.subTest(index=index, receipt=receipt, reverse=reverse):
+                        result = self._cli_view(raw, "peers", 1, receipt, reverse, 5)
+                        expected = {"schemaVersion": 2 if receipt else 1, "operation": "netbird-view",
+                                    "error": "invalid_reply"}
+                        if receipt:
+                            expected.update(state="unknown", revision=None)
+                        self.assertEqual(result, expected)
+
     def test_cancel_requires_the_displayed_job_and_only_queues_the_command(self):
         job = "cd" * 16
         reply = b'Result: Bundle[{ok=true, json={"pending":true}}]\n'

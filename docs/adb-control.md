@@ -168,6 +168,10 @@ does not imply that the operation failed; read the current revision before
 retrying.
 
 Debug shell supports unmanaged local configuration planning and application.
+If the managed policy locks a debug `config-apply` request, `--receipt` reports
+`managed_policy_locked`, state `rejected`, revision `null` and exit code 4.
+Keep the assigned policy in place. Use the control panel for a managed change.
+Version 1 preserves the generic `command_rejected` response.
 The ordinary release supports the passive reads listed above after local
 consent. Keep device output private.
 
@@ -190,10 +194,13 @@ The existing DEBUG shell UID restriction is unchanged; release opt-in remains
 a separate requirement. No archive is uploaded automatically.
 
 NetBird view selection returns `pending`, section, requested page and a fresh
-request ID. This is only command submission. A subsequent `netbird-status`
+request ID. The CLI compares all four fields with the submitted request.
+A wrong page, section or request ID, a missing field or an extra field gives
+exit code 5. The CLI suppresses the untrusted reply and sends no retry.
+An acknowledgement confirms submission. A subsequent `netbird-status`
 must contain that ID in the corresponding section's `view.request` before its
 page can be treated as the response. The actual page may be clamped when the
 roster shrinks. The CLI does not start diagnostics or poll automatically.
-Reports show at most16 rows per section and retain at most1024; explicit
+Reports show at most 16 rows per section and retain at most 1024. Explicit
 omitted/unknown/partial coverage prevents a truncated roster from looking like
 a completed check of every peer. See [report bounds](netbird-report-views.md).
