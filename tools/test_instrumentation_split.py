@@ -192,7 +192,7 @@ class InstrumentationSplitTest(unittest.TestCase):
         shell = (root / 'tools/run_emulator_tests.sh').read_text()
         self.assertIn('instrumentation_seconds + 600 + 120', shell)
         workflow = (root / '.github/workflows/ci.yml').read_text()
-        self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 110 || 80 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 110 || matrix.api == 35 && 100 || 80 }}", workflow)
         self.assertIn("api: [29, 35, '37.0']", workflow)
 
     def test_actual_case_failure_stops_before_second_phase_without_an_aggregate(self):

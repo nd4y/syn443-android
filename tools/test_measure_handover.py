@@ -6,6 +6,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+from handover_probe import confirm_probe
 from handover_usb import OwnedTun
 from measure_handover import main, observe
 
@@ -99,6 +100,84 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(reads, [0, 0, 1, 1, 1, 2, 2, 3])
         # Count both cellular polls and the retry delay, but no post-HTTPS confirmation time.
         self.assertEqual([row["elapsedMs"] for row in report["rows"]], [2851, 1101])
+        self.assertEqual(report["rejectedProbes"], [])
+
+    def test_wifi_post_probe_status_rejection_keeps_original_clock_and_first_response_time(self):
+        for reject_first in (False, True):
+            with self.subTest(reject_first=reject_first):
+                phone = Device()
+                checked = False
+
+                def delay(device, _):
+                    # The device already accounts for 1 ms per HTTPS request.
+                    if device.attempts == 3:  # Baseline, LTE, then Wi-Fi.
+                        device.sleep(11.530)
+                    elif device.attempts == 4:
+                        device.sleep(10.787)
+
+                def validate(state):
+                    nonlocal checked
+                    if phone.attempts == 3 and not checked:
+                        checked = True
+                        phone.sleep(3.375)  # USB status at 14,906 ms, after the 204.
+                        if reject_first:
+                            state.update(phase="Recovering")
+
+                phone.on_request = delay
+                phone.on_sample = validate
+                report = phone.run()
+                expected = 26_344 if reject_first else 11_531
+                self.assertEqual(report["stage"], "complete")
+                self.assertEqual(report["rows"][1], dict(
+                    index=2, transport="WIFI", outcome="passed", elapsedMs=expected))
+                self.assertEqual(report["directions"]["WIFI"]["p95Ms"], expected)
+                self.assertEqual(report["sloPassed"], not reject_first)
+                self.assertEqual(phone.attempts, 4 if reject_first else 3)
+                self.assertEqual(report["rejectedProbes"], [dict(
+                    index=2, reason="after_not_ready", count=1, elapsedMs=11_531
+                )] if reject_first else [])
+
+    def test_rejections_group_first_time_by_transition_and_reason_without_raw_data(self):
+        phone = Device()
+
+        def invalidate(device, result):
+            if device.attempts in (2, 3, 6):
+                result.update(http_status=403, remote_ip="private-response")
+            elif device.attempts == 4:
+                device.epoch += 1
+
+        phone.on_request = invalidate
+        with patch("measure_handover.confirm_probe", wraps=confirm_probe) as confirm:
+            report = phone.run()
+        self.assertEqual(phone.attempts, 7)
+        self.assertEqual(confirm.call_count, phone.attempts)
+        self.assertEqual(report["rejectedProbes"], [
+            dict(index=1, reason="confirmation_failed", count=2, elapsedMs=1),
+            dict(index=1, reason="epoch_changed", count=1, elapsedMs=1303),
+            dict(index=2, reason="confirmation_failed", count=1, elapsedMs=1),
+        ])
+        self.assertEqual([r["elapsedMs"] for r in report["rows"]], [1954, 652])
+        self.assertEqual(len(phone.events), 5)
+        self.assertNotIn("rejectedProbes", str(phone.events))
+        for private in ("private-response", "403", CONFIG, "tun1", str(phone.uid)):
+            self.assertNotIn(private, str((report, phone.events)))
+
+    def test_final_physical_check_failure_rejects_only_the_completed_probe(self):
+        phone = Device()
+        reads = []
+
+        def physical(target):
+            reads.append(phone.attempts)
+            return phone.attempts != 2 and Device.physical(phone, target)
+
+        # Keep the joint owner snapshots valid. Only the independent check fails.
+        phone.owned_for = lambda target: phone.owned() if Device.physical(phone, target) else None
+        phone.physical = physical
+        report = phone.run()
+        self.assertEqual(reads, [0, 1, 1, 2, 3, 3, 4])
+        self.assertEqual(report["rejectedProbes"], [
+            dict(index=1, reason="physical_changed", count=1, elapsedMs=1)])
+        self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
 
     def test_failed_or_inconsistent_control_pair_stops_the_measurement(self):
         for at in (4, 5):  # Immediately before or after the first recovery probe.
@@ -197,6 +276,8 @@ class CampaignTest(unittest.TestCase):
                 self.assertTrue(report["sloPassed"])
                 self.assertEqual(3 if reject == 3 else 4, phone.attempts)
                 self.assertEqual(651 if reject == 3 else 652, report["rows"][0]["elapsedMs"])
+                self.assertEqual(report["rejectedProbes"], [] if reject == 3 else [
+                    dict(index=1, reason="owner_changed", count=1, elapsedMs=1)])
                 self.assertEqual([("WIFI", 0), ("WIFI", 1), ("CELLULAR", 1)], calls[:3])
                 self.assertEqual([("WIFI", phone.attempts - 1), ("WIFI", phone.attempts)], calls[-2:])
 
@@ -248,7 +329,11 @@ class CampaignTest(unittest.TestCase):
                         setattr(device, field, getattr(device, field) + 1)
 
                 phone.on_request = recreate
-                report = phone.run()
+                with patch("measure_handover.confirm_probe", wraps=confirm_probe) as confirm:
+                    report = phone.run()
+                self.assertEqual(confirm.call_count, phone.attempts - 1)
+                self.assertEqual(report["rejectedProbes"], [
+                    dict(index=1, reason="owner_changed", count=1, elapsedMs=1)])
                 if field == "uid":
                     self.assertFalse(report["sloPassed"])
                     self.assertEqual(phone.attempts, 2)

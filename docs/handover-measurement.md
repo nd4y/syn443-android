@@ -60,6 +60,24 @@ fresh probe on the original clock. The owner UID must match the
 baseline across the entire run. This demonstrates routing of that request. It cannot
 prove the remote exit country or the path of traffic from every other app.
 
+The final report groups rejected HTTPS attempts in `rejectedProbes`. For each
+transition index and reason, `count` is the number of completed probes that
+failed confirmation. `elapsedMs` marks when the first such request finished
+on the original recovery clock. A new attempt never resets that clock.
+
+| Reason | Observation after the request |
+| --- | --- |
+| `owner_changed` | The second snapshot lacked the same VPN and underlying network. |
+| `after_not_ready` | The client no longer reported a ready path for the intended policy. |
+| `epoch_changed` | The client reported a different network epoch. |
+| `confirmation_failed` | The response, TLS or route did not meet the probe criteria. |
+| `physical_changed` | The final physical network check failed. |
+
+Only the first applicable reason is reported per attempt. These codes identify
+failed checks and cannot establish a network root cause. Waiting for initial
+readiness or aborting before confirmation does not produce a rejection.
+Rejected probes never create an extra transition or a passing measurement.
+
 An incomplete run retains missing attempts and cannot pass, even if the
 last result was measured before an output interruption. Each direction gets its own
 nearest-rank p95 only after all its planned attempts succeeded. Exit 0

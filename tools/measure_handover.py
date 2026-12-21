@@ -41,6 +41,7 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
     # Declare the whole denominator before USB access. Do not collect only
     # completed transitions or promote a retry to a new first observation.
     rows = []
+    rejected = {}
     summarize(rows, cycles=cycles, first_target=first_target)
     require(type(revision) is int and 0 < revision <= MAX_INT)
     require(type(expected_config) is str and re.fullmatch("[a-f0-9]{64}", expected_config))
@@ -69,6 +70,14 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
 
         owner_uid = None
 
+        def reject(reason, response_ms):
+            # Only completed transition probes. Keep one local timing per
+            # reason, never the device snapshots or the HTTPS response.
+            if index:
+                group = rejected.setdefault((index, reason), dict(
+                    index=index, reason=reason, count=0, elapsedMs=response_ms))
+                group["count"] += 1
+
         def sample(start):
             """Keep the HTTPS completion time only if the subsequent checks confirm its path."""
             nonlocal owner_uid
@@ -92,10 +101,18 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             end_owner = reader.owned_for(target)
             after, auth = checked_controls()
             if end_owner is None or end_owner.identity != owner.identity:
-                return None
-            if (confirm_probe(before=before, after=after, auth=auth, tun_before=owner.tun,
-                              tun_after=end_owner.tun, **guard, **outcome)
-                    and reader.physical(target)):
+                reject("owner_changed", response_ms)
+            elif not confirm_probe(before=before, after=after, auth=auth, tun_before=owner.tun,
+                                   tun_after=end_owner.tun, **guard, **outcome):
+                if not ready(after, **guard):
+                    reject("after_not_ready", response_ms)
+                elif after["networkEpoch"] != before["networkEpoch"]:
+                    reject("epoch_changed", response_ms)
+                else:
+                    reject("confirmation_failed", response_ms)
+            elif not reader.physical(target):
+                reject("physical_changed", response_ms)
+            else:
                 return after["networkEpoch"], response_ms
             return None
 
@@ -143,7 +160,7 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             rows.append(dict(index=index, transport=target, outcome="underlay_unavailable", elapsedMs=None))
     summary = summarize(rows, cycles=cycles, first_target=first_target)
     # An interrupted final emit may already have appended all the timings.
-    return dict(summary, stage=stage, rows=rows,
+    return dict(summary, stage=stage, rows=rows, rejectedProbes=list(rejected.values()),
                 sloPassed=stage == "complete" and summary["sloPassed"])
 
 

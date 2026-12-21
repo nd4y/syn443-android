@@ -379,7 +379,8 @@ jobs:
     # Runtime activation/probe/restart deadlines remain unchanged.
     # Includes the unshortened first 15-minute WorkManager interval.
     # API 37 uploaded 1,042 results before a 90-minute cancellation. Allow runner cleanup after upload.
-    timeout-minutes: ${{ matrix.api == '37.0' && 110 || 80 }}
+    # API 35 reached 80 minutes after support status but before the final enrolled checks.
+    timeout-minutes: ${{ matrix.api == '37.0' && 110 || matrix.api == 35 && 100 || 80 }}
     strategy:
       fail-fast: false
       matrix:

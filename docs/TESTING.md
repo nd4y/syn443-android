@@ -282,12 +282,17 @@ events share an offset. Only start/finish records accepted by the unchanged
 instrumentation parser can confirm timings, and only checked-in
 `VpnLifecycleTest` methods are retained. This distinguishes an observed late
 case start from a long observed active interval without inventing old timestamps.
-The main invocation keeps its1200/1500-second budget and8MiB raw bound. All22
-`VpnLifecycleTest` methods run in a separate600-second invocation; the whole
-workflow job allows 80 minutes for API 29 and 35 and 110 minutes for API 37. All three APIs remain required. This is an
-explicit measured allocation: one791-case API37 run entered the lifecycle class
-at1249seconds and hit1500seconds after18 completions, with only6seconds observed
-for its active method. These are receipt offsets, not successful case runtimes.
+The main invocation keeps its 1200/1500-second budget and 8 MiB raw bound.
+All 22 `VpnLifecycleTest` methods run in a separate 600-second invocation.
+The complete job allows 80 minutes for API 29, 100 for API 35 and 110 for
+API 37. All three APIs remain required. On API 35 the former 80-minute job
+ended after the support status receipt and before the remaining checks.
+The added time covers the full suite and report processing. Individual VPN
+deadlines and the recovery targets are unchanged.
+
+In a 791-case API 37 run, the lifecycle class began at 1249 seconds. The
+runner reached 1500 seconds after 18 completions and only six observed
+seconds in the active method. These offsets measure receipt times.
 The main uses `notClass` and the lifecycle phase uses the exact `class` filter.
 Only two complete, passing, disjoint results matching every current source
 identity can produce the aggregate XML. Missing, duplicate, foreign, interrupted
