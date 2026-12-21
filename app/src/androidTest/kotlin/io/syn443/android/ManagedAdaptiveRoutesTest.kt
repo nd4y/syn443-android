@@ -1277,6 +1277,93 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    private fun discardVerified(h: Harness, probe: JSONObject, at: Long, latency: Long) {
+        assertEquals("discard", h.measured(probe, at, latency).getString("command"))
+        h.report(h.result(probe, "discarded", latency = latency, selected = true), at)
+    }
+
+    // A was selected, B won by latency, then B returned to A's latency band.
+    // Revisit A at the ordinary five-minute exploration deadline. The initial
+    // A measurement has aged out; nine later confirmations are still live.
+    private fun formerIncumbent(h: Harness, recent: Int = 9): List<String> {
+        h.ready()
+        val first = checkNotNull(h.tick(1_000))
+        val a = hopsOf(first)
+        h.selected(first, 1_000)
+        for (i in recent - 1 downTo 0) {
+            val at = 261_000L - 25_000L * i
+            h.controller.force()
+            val probe = checkNotNull(h.tick(at))
+            assertEquals(a, hopsOf(probe))
+            h.selected(probe, at)
+        }
+        val reserve = checkNotNull(h.tick(321_000))
+        val b = hopsOf(reserve)
+        assertNotEquals(a, b)
+        discardVerified(h, reserve, 321_000, 80)
+        discardVerified(h, checkNotNull(h.tick(326_000)), 326_000, 80)
+        h.selected(checkNotNull(h.tick(331_000)), 331_000, 80)
+        for (i in 1..4) {
+            val at = 331_000L + 60_000L * i
+            val check = checkNotNull(h.tick(at))
+            assertEquals(b, hopsOf(check))
+            h.selected(check, at)
+        }
+        h.expectStability("STEADY", 5)
+        return a
+    }
+
+    @Test fun confidenceTiePromotesFormerIncumbentOnlyAfterThreeLiveConfirmations() {
+        Harness(config()).use { h ->
+            val a = formerIncumbent(h)
+            for (at in listOf(631_000L, 636_000L)) {
+                val probe = checkNotNull(h.tick(at))
+                assertEquals(a, hopsOf(probe))
+                discardVerified(h, probe, at, 124)
+            }
+            val third = checkNotNull(h.tick(641_000))
+            assertEquals(a, hopsOf(third))
+            h.selected(third, 641_000, 124)
+            val row = h.view().getJSONArray("routes").getJSONObject(0)
+            assertEquals(JSONArray(a).toString(), row.getJSONArray("measuredPath").toString())
+            assertEquals(124L, row.getLong("latencyMs"))
+            h.expectStability("STEADY", 5)
+        }
+    }
+
+    @Test fun confidenceCannotOverrideLatencyBandUnknownCostOrInsufficientHistory() {
+        val mixed = JSONObject(config())
+        val wire = mixed.getJSONObject("adaptive_routes")
+        val catalogue = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("catalogueB64")), Charsets.UTF_8))
+        catalogue.getJSONObject("hop-00").put("type", "socks").put("version", "5")
+        wire.put("catalogueB64", b64(canonical(catalogue)))
+        for ((raw, count, latency) in listOf(Triple(config(), 9, 125L), Triple(config(), 8, 100L),
+                Triple(mixed.toString(), 9, 100L))) {
+            Harness(raw).use { h ->
+                val a = formerIncumbent(h, count)
+                val probe = checkNotNull(h.tick(631_000))
+                assertEquals(a, hopsOf(probe))
+                discardVerified(h, probe, 631_000, latency)
+                assertNotEquals(a, hopsOf(checkNotNull(h.tick(636_000))))
+            }
+        }
+    }
+
+    @Test fun confidenceDoesNotLendConfirmationsToALatencySwitch() {
+        Harness(config()).use { h ->
+            val a = formerIncumbent(h)
+            for (i in 0..3) {
+                val at = 631_000L + i * 5_000L
+                val probe = checkNotNull(h.tick(at))
+                assertEquals(a, hopsOf(probe))
+                discardVerified(h, probe, at, if (i < 2) 100 else 80)
+            }
+            val third = checkNotNull(h.tick(651_000))
+            assertEquals(a, hopsOf(third))
+            h.selected(third, 651_000, 80)
+        }
+    }
+
     @Test fun latencySwitchRequiresThreeFreshSignificantComparableSamples() {
         for ((baseline, candidate) in listOf(100L to 80L, 60L to 44L)) {
             Harness(config()).use { h ->

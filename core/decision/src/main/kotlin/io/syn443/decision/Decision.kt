@@ -111,20 +111,25 @@ object Decision {
         else -> 2
     }
 
+    internal fun stabilityClass(samples: Long, trailingSuccesses: Long, failures: Long, optionalDegraded: Boolean) = when {
+        optionalDegraded -> 2
+        samples >= 5 && trailingSuccesses >= 3 && failures * 100 <= samples * 5 -> 0
+        samples >= 5 -> 2
+        else -> 1
+    }
+
+    internal fun latencyBand(latencyMs: Long) = latencyMs / 25
+    internal fun confidenceClass(samples: Long) = when { samples >= 10 -> 0; samples >= 5 -> 1; else -> 2 }
+
     private fun rank(r: Request, c: Candidate): List<Long> {
-        val stability = when {
-            c.optionalDegraded -> 2
-            c.samples >= 5 && c.trailingSuccesses >= 3 && c.failures * 100 <= c.samples * 5 -> 0
-            c.samples >= 5 -> 2
-            else -> 1
-        }
+        val stability = stabilityClass(c.samples, c.trailingSuccesses, c.failures, c.optionalDegraded)
         val energy = maxOf(
             band(c.bytesPerMinute, 2048, 8192),
             band(c.handshakesPerMinute, 1, 4),
             band(c.activeBackups, 1, 2),
         )
-        val latency = if (c.latencyMs != null && c.metricGroup == r.metricGroup) c.latencyMs / 25 else 24001L
-        val confidence = when { c.samples >= 10 -> 0; c.samples >= 5 -> 1; else -> 2 }
+        val latency = if (c.latencyMs != null && c.metricGroup == r.metricGroup) latencyBand(c.latencyMs) else 24001L
+        val confidence = confidenceClass(c.samples)
         return listOf(stability.toLong(), energy.toLong(), latency, confidence.toLong())
     }
 

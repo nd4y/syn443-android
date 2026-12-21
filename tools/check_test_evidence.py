@@ -991,6 +991,21 @@ HANDOFF_REQUIRED = {
         ('io.syn443.android.OverlayHandoffTest', 'onlyAutomaticCorroboratedDetectionAndExactExitAuthorizeChange'),
     ],
 }
+ROUTE_CONFIDENCE_REQUIRED = {
+    'jvm': {
+        ('io.syn443.decision.PathStabilityHistoryTest', 'confidenceRequiresStableComparableWindowsAndExactAttempt'),
+        ('io.syn443.decision.PathStabilityHistoryTest', 'confidenceUsesMeasuredP95AndLatestBandWithoutBorrowingPastLosses'),
+        ('io.syn443.decision.PathStabilityHistoryTest', 'confidenceIgnoresDuplicateStaleAndUntimedResultsAndExpiresAtTenMinutes'),
+    },
+    'emulator': {
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'confidenceTiePromotesFormerIncumbentOnlyAfterThreeLiveConfirmations'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'confidenceCannotOverrideLatencyBandUnknownCostOrInsufficientHistory'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'confidenceDoesNotLendConfirmationsToALatencySwitch'),
+    },
+}
+if mode in ROUTE_CONFIDENCE_REQUIRED:
+    assert ROUTE_CONFIDENCE_REQUIRED[mode] <= set(identities), 'Missing live route confidence or expiry checks'
+
 if mode in HANDOFF_REQUIRED:
     required = set(HANDOFF_REQUIRED[mode])
     assert len(required) == len(HANDOFF_REQUIRED[mode]) == {'policy': 2, 'identity': 1, 'emulator': 8}[mode]

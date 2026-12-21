@@ -7,6 +7,86 @@ class PathStabilityHistoryTest {
     private val path = PathHealthKey("path-a", ExitClass.NON_RU, "web")
     private val pass = ProbeVerdict.VERIFIED
     private val fail = ProbeVerdict.CONFIRMED_PATH_FAILURE
+    private val active = path.copy(pathId = "active")
+
+    private fun measurements(count: Int = 10, baseline: Int = 5, failure: Int = 0,
+                             latency: (Int) -> Long = { 124L }): PathStabilityHistory {
+        val history = PathStabilityHistory()
+        for (i in 1..baseline) {
+            val at = 100L - baseline + i
+            assertTrue(history.observeVerified(active, i.toLong(), at, at, 100))
+        }
+        for (i in 1..count) {
+            val at = 200L + i
+            if (i == failure) assertTrue(history.observe(path, i.toLong(), at, at, fail))
+            else assertTrue(history.observeVerified(path, i.toLong(), at, at, latency(i)))
+        }
+        return history
+    }
+
+    @Test fun confidenceRequiresStableComparableWindowsAndExactAttempt() {
+        fun wins(n: Int, baseline: Int) =
+            measurements(n, baseline).strongerConfidence(path, n.toLong(), active, 100, 300)
+        assertTrue(wins(10, 5))
+        assertTrue(wins(10, 9))
+        assertFalse(wins(10, 10))
+        assertFalse(wins(9, 5))
+        assertFalse(wins(10, 4))
+        val history = measurements()
+        assertFalse(history.strongerConfidence(path, 9, active, 100, 300))
+        assertFalse(history.strongerConfidence(path, 10, active, 99, 300))
+        assertFalse(history.strongerConfidence(path, 10, active.copy(metricGroup = "foreign"), 100, 300))
+        assertFalse(history.strongerConfidence(path, 10, active.copy(intent = ExitClass.RU), 100, 300))
+        assertTrue(history.strongerConfidence(path, 10, active, 100, 300))
+        assertFalse(history.strongerConfidence(path, 10, active, 100, 299))
+        assertTrue(history.strongerConfidence(path, 10, active, 100, 30_210))
+        assertFalse(history.strongerConfidence(path, 10, active, 100, 30_211))
+        val snapshot = checkNotNull(history.selectedSnapshot(path, 10, 30_211))
+        assertEquals(PathStabilityHistory.Assessment(PathStabilityHistory.Quality.STEADY, 5), snapshot.at(30_211))
+    }
+
+    @Test fun confidenceUsesMeasuredP95AndLatestBandWithoutBorrowingPastLosses() {
+        fun wins(history: PathStabilityHistory, n: Long = 10) =
+            history.strongerConfidence(path, n, active, 100, 300)
+        assertFalse(wins(measurements { if (it == 1) 125 else 124 }))
+        assertTrue(wins(measurements(20) { if (it == 1) 125 else 124 }, 20))
+        assertFalse(wins(measurements(20) { if (it == 20) 125 else 124 }, 20))
+        assertFalse(wins(measurements(19, failure = 1), 19))
+        assertTrue(wins(measurements(20, failure = 1), 20))
+        assertFalse(wins(measurements(20, failure = 16), 20))
+        assertTrue(wins(measurements(21, failure = 2), 21))
+    }
+
+    @Test fun confidenceIgnoresDuplicateStaleAndUntimedResultsAndExpiresAtTenMinutes() {
+        val history = PathStabilityHistory()
+        assertTrue(history.observeVerified(path, 1, 100, 100, 100))
+        for (i in 1L..5L) {
+            val at = 599_000L + i
+            assertTrue(history.observeVerified(active, i, at, at, 100))
+        }
+        for (i in 2L..9L) {
+            val at = 599_010L + i
+            assertTrue(history.observeVerified(path, i, at, at, 100))
+        }
+        assertFalse(history.observeVerified(path, 9, 599_020, 599_020, 100))
+        assertFalse(history.observeVerified(path, 10, 560_000, 599_020, 100))
+        assertFalse(history.observeVerified(path, 10, 599_020, 599_020, 12_000))
+        assertTrue(history.observe(path, 10, 599_020, 599_020, pass))
+        assertFalse(history.strongerConfidence(path, 10, active, 599_005, 599_020))
+        assertTrue(history.observeVerified(path, 11, 599_021, 599_021, 100))
+        assertTrue(history.strongerConfidence(path, 11, active, 599_005, 600_099))
+        assertFalse(history.strongerConfidence(path, 11, active, 599_005, 600_100))
+        assertTrue(history.observeVerified(path, 12, 600_101, 600_101, 100))
+        assertTrue(history.strongerConfidence(path, 12, active, 599_005, 600_101))
+        assertTrue(history.resetAdvisory(path, 600_102))
+        for (i in 13L..17L) {
+            val at = 600_100L + i
+            assertTrue(history.observeVerified(path, i, at, at, 100))
+        }
+        assertFalse(history.strongerConfidence(path, 17, active, 599_005, 600_117))
+        history.clear()
+        assertFalse(history.strongerConfidence(path, 17, active, 599_005, 600_117))
+    }
 
     @Test fun threeAttributedFailuresAmongFiveRequireThreeFreshSuccessesForRecovery() {
         val history = PathStabilityHistory()

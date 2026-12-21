@@ -48,6 +48,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         var diagnosticIngress:IngressKey?=null,
         var search:AdaptiveSearchState=AdaptiveSearchState.WAITING_CONTEXT) {
         private var nextHint: WarmPath? = null
+        private var improvingConfidence = false
         var frontierHints: List<List<String>> = emptyList()
             private set
 
@@ -71,13 +72,15 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             improvementPath=null
             improvementCount=0
             improvementAt=0
+            improvingConfidence=false
         }
 
-        fun improved(path:PlannedPath,now:Long):Boolean {
-            val consecutive=improvementPath?.id==path.id && now-improvementAt in 1..30_000
+        fun improved(path:PlannedPath,now:Long,byConfidence:Boolean=false):Boolean {
+            val consecutive=improvementPath?.id==path.id && improvingConfidence==byConfidence && now-improvementAt in 1..30_000
             improvementCount=if(consecutive) (improvementCount+1).coerceAtMost(3) else 1
             improvementPath=path
             improvementAt=now
+            improvingConfidence=byConfidence
             return improvementCount==3 && now-selectedAt>=60_000
         }
     }
@@ -517,13 +520,23 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             work.ingressRecovery=ingressReplacement(group,work,now)
             if(work.ingressRecovery!=null)work.recovery=null
             val candidateKey = key(work.group, work.path)
-            val sampled = stability.observe(candidateKey, work.attempt, work.measuredAt, now, ProbeVerdict.VERIFIED)
-            val incumbent = active?.let { stability.quality(key(work.group, it), now) }
+            val recovering = work.recovery != null || work.ingressRecovery != null
+            val comparing = active != null && !same && !recovering
+            val interrupted = comparing && work.optional?.eligible() == false
             val activeFresh=now-group.measuredAt in 0..120_000
+            // Preserve legacy quality observations. Only a current automatic,
+            // typed probe may also count towards a confidence tie-break.
+            val timing = raw.opt("probeMs")
+            val comparable = work.startedAt >= group.activationStarted && work.manual == null &&
+                (timing is Int || timing is Long) && !interrupted &&
+                (!comparing || activeFresh && !group.recheckFailed && !group.urgentRecheck)
+            val sampled = if (comparable) stability.observeVerified(candidateKey, work.attempt, work.measuredAt, now, elapsed)
+                else stability.observe(candidateKey, work.attempt, work.measuredAt, now, ProbeVerdict.VERIFIED)
+            val incumbent = active?.let { stability.quality(key(work.group, it), now) }
             val faster=activeFresh && elapsed+15<group.latency && elapsed*5<=group.latency*4
             val commit=when {
-                active == null || same || work.recovery != null || work.ingressRecovery != null -> true
-                work.optional?.eligible() == false -> {
+                active == null || same || recovering -> true
+                interrupted -> {
                     // The report can arrive before the next controller tick.
                     group.clearImprovement()
                     group.forceCheck = true
@@ -541,6 +554,10 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                     val confirmed = group.improved(work.path, now)
                     confirmed && stability.quality(candidateKey, now) == PathStabilityHistory.Quality.STEADY
                 }
+                sampled && comparable && work.optional != null && incumbent == PathStabilityHistory.Quality.STEADY &&
+                    work.path.hops.size == active.hops.size && wire.comparableSetup(work.path.hops, active.hops) &&
+                    stability.strongerConfidence(candidateKey, work.attempt, key(work.group, active), group.measuredAt, now) ->
+                    group.improved(work.path, now, byConfidence = true)
                 else -> {
                     group.clearImprovement()
                     false
