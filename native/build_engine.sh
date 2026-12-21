@@ -53,7 +53,16 @@ export GOBIND="$(go env GOPATH)/bin/gobind"
 go mod tidy
 go get github.com/sagernet/gomobile/bind@v0.1.12
 gofmt -w ./*.go
+check_body_responses() {
+    for test in TestHTTPSResponseCannotOutrunContextDeadline TestHTTPS204RequiresEmptyUnencodedResponseAndBoundedHeaders TestHTTPS204TailReadKeepsOriginalDeadline TestHTTPSBodyWireStrictAndProgramEquality TestHTTPSBodyUsesSelectedTrustedTLSAndExactBytes TestHTTPSBodyRejectsInvalidFramingAndBounds TestHTTPSBodyRejectsCancelledOrLateEvidence; do
+        jq -es --arg name "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
+}
 check_selector_sessions() {
+    jq -es '[.[] | select(.Package == "io.syn443/bridge" and
+        .Test == "TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow" and
+        .Action != "output") | .Action] == ["run","pass"]' "$1"
     for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
@@ -76,6 +85,7 @@ python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.js
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --path-candidates
 python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-tests.jsonl"
 check_selector_sessions "$work/native-tests.jsonl"
+check_body_responses "$work/native-tests.jsonl"
 for evidence_test in TestRouteCheckRetiresPathThatChangesDuringDial TestRouteProbeUsesActualTCPSelectionInsteadOfStableStaleStatus; do
   jq -es --arg name "$evidence_test" '[.[] | select(.Package == "io.syn443/bridge" and .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$work/native-tests.jsonl"
 done
@@ -93,6 +103,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --path-candidates
     python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-race-tests.jsonl"
     check_selector_sessions "$work/native-race-tests.jsonl"
+    check_body_responses "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_check_plan_evidence.py" "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_report_evidence.py" "$work/native-race-tests.jsonl"
     jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Test == "TestManualAdaptiveCancellationDrainsOnlyItsRequestAndPreservesSelection" and .Action != "output") | .Action] == ["run","pass"]' "$work/native-race-tests.jsonl"
@@ -124,10 +135,13 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     for test in TestDNSCacheHandoverFence TestDNSCacheCancellationFence TestDNSLookupHandoverFence; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
-    for test in TestURLTestResetSkipsQueuedTCPProbes TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{replied,queued-eof} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
+    for test in TestURLTestResetSkipsQueuedTCPProbes TestURLTestReportsOnlySelectedTCP TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{replied,queued-eof} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
-    for test in TestURLTestReserveTCPStatus/{success,network-reset} TestURLTestInvalidatesPreviousNetwork TestURLTestWaitingSelectionUsesNewGeneration TestURLTestInFlightSuccess TestURLTestInFlightSuccess/{tcp,udp,packet}/{handover,cancel,close,current}; do
+    for test in TestURLTestReserveTCPStatus/{success,network-reset,head-only,extra-byte,invalid-framing,missing-eof,interim,escaped-target} \
+                TestURLTestReserveTCPStatus/{excess-interim,header-limit,encoded,upgrade,length,trailer,bad-status,empty-port} \
+                TestURLTestReserveTCPScheduled TestURLTestInvalidatesPreviousNetwork TestURLTestWaitingSelectionUsesNewGeneration \
+                TestURLTestInFlightSuccess TestURLTestInFlightSuccess/{tcp,udp,packet}/{handover,cancel,close,current}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
     for test in TestRootTCPRefusalRequiresActualAssignedPhysicalConnect TestRootTCPRefusalIsSuppressedAfterSuccessfulRootFallback; do

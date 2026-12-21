@@ -13,6 +13,30 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 )
 
+func TestStaticRouteCancellationOwnsOnlyItsRunningRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &routeRunner{busy: true, cancel: cancel, report: routeReport{Request: "mine", Running: true}}
+	runtime := &Runtime{routes: r}
+	if runtime.CancelStaticRouteRequest("") || runtime.CancelStaticRouteRequest("other") {
+		t.Fatal("foreign cancellation")
+	}
+	r.assigned = &AssignedRouteCheck{}
+	if runtime.CancelStaticRouteRequest("mine") {
+		t.Fatal("assigned work cancelled")
+	}
+	r.assigned = nil
+	r.report.Running = false
+	if runtime.CancelStaticRouteRequest("mine") || r.report.Request != "mine" || ctx.Err() != nil {
+		t.Fatal("completed receipt lost")
+	}
+	r.report.Running = true
+	if !runtime.CancelStaticRouteRequest("mine") || ctx.Err() == nil || r.report.Request != "" ||
+		runtime.CancelStaticRouteRequest("mine") {
+		t.Fatal("expected one cancellation")
+	}
+}
+
 func assignedFixture(t *testing.T, dial routeDial) *routeRunner {
 	t.Helper()
 	program := checkPlanProgram(t, []routeCheck{

@@ -4,11 +4,13 @@ import android.content.Context
 import android.net.ConnectivityManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.syn443.android.vpn.LoginController
 import io.syn443.android.vpn.PhysicalIdentityRoute
 import io.syn443.android.vpn.PhysicalNetworks
 import io.syn443.android.vpn.PhysicalSnapshot
 import io.syn443.identity.DeliveryException
 import io.syn443.identity.DeliveryFailure
+import io.syn443.identity.DeviceSubscription
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -79,6 +81,12 @@ class PhysicalIdentityRouteTest {
         assertEquals(listOf("dns" to 2L),source.actions)
     }
     @Test fun subscriptionRouteRequiresValidatedWifiAndNeverUsesCellular() {
+        assertEquals(DeviceSubscription.MAX_FRAME,LoginController.physicalRequestLimit("POST",DeviceSubscription.RESULT_PATH))
+        val path=DeviceSubscription.CONDITIONAL_RESULT_PATH
+        assertEquals(DeviceSubscription.CONDITIONAL_FRAME,LoginController.physicalRequestLimit("POST",path))
+        assertEquals(8192,LoginController.physicalRequestLimit("GET",path))
+        assertEquals(8192,LoginController.physicalRequestLimit("POST",path+"/other"))
+        assertEquals(8192,LoginController.physicalRequestLimit("POST",DeviceSubscription.CONDITIONAL_CLAIM_PATH))
         val source=Networks()
         val wifi=PhysicalIdentityRoute.capture(source,wifiOnly=true)
         wifi.resolve("subscription.example.invalid")

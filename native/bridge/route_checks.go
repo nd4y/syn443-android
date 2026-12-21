@@ -28,12 +28,13 @@ import (
 )
 
 type routeCheck struct {
-	Method            string `json:"method"`
-	Target            string `json:"target"`
-	ExpectedIP        string `json:"expected_ip,omitempty"`
-	ExpectedExitClass string `json:"expected_exit_class,omitempty"`
-	HTTPMethod        string `json:"http_method,omitempty"`
-	ExpectedStatus    int    `json:"expected_status,omitempty"`
+	Method             string `json:"method"`
+	Target             string `json:"target"`
+	ExpectedIP         string `json:"expected_ip,omitempty"`
+	ExpectedExitClass  string `json:"expected_exit_class,omitempty"`
+	HTTPMethod         string `json:"http_method,omitempty"`
+	ExpectedStatus     int    `json:"expected_status,omitempty"`
+	ExpectedBodySHA256 string `json:"expected_body_sha256,omitempty"`
 }
 type routePlan struct {
 	ID       string             `json:"id"`
@@ -436,11 +437,18 @@ func validRouteCheck(c routeCheck) bool {
 	} else if c.ExpectedExitClass != "" {
 		return false
 	}
+	if c.Method == "https_body" {
+		if !validHTTPSBodyDigest(c.ExpectedBodySHA256) {
+			return false
+		}
+	} else if c.ExpectedBodySHA256 != "" {
+		return false
+	}
 	switch c.Method {
 	case "tcp", "ssh_banner":
 		h, p, e := net.SplitHostPort(raw)
 		return e == nil && routeTargetHost(h, strings.HasPrefix(raw, "[")) && validRoutePort(p)
-	case "tls", "https_204", "https_exit_ip", "https_exit_country", "https_status":
+	case "tls", "https_204", "https_exit_ip", "https_exit_country", "https_status", "https_body":
 		return routeHTTPSTarget(raw, c.Method == "https_exit_country")
 	default:
 		return false
@@ -808,6 +816,7 @@ func setRouteFailureCause(cause *string, stage string, err error) {
 
 // A route check uses one connection and one request for all response blocks.
 const maxRouteInformationalResponses = 4
+const routeStatusHeaderLimit = 8192
 
 func interimRouteStatus(code int) bool {
 	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
@@ -848,7 +857,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	defer cancel()
 	target := c.Target
 	var u *url.URL
-	if c.Method == "tls" || c.Method == "https_204" || c.Method == "https_exit_ip" || c.Method == "https_exit_country" || c.Method == "https_status" {
+	if c.Method == "tls" || c.Method == "https_204" || c.Method == "https_exit_ip" || c.Method == "https_exit_country" || c.Method == "https_status" || c.Method == "https_body" {
 		u, _ = url.Parse(target)
 		port := u.Port()
 		if port == "" {
@@ -915,6 +924,17 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		if parent.Err() != nil {
 			return "cancelled", false
 		}
+		// A lazy proxy can perform its DNS lookup on the first TLS write.
+		// A typed resolver failure at that boundary is still a dial failure,
+		// not evidence of a failed TLS peer or certificate.
+		var dns *net.DNSError
+		if errors.As(err, &dns) {
+			if ctx.Err() != nil {
+				return "check_timeout", false
+			}
+			setRouteFailureCause(cause, "dial_failed", err)
+			return "dial_failed", true
+		}
 		setRouteFailureCause(cause, "tls_failed", err)
 		return "tls_failed", true
 	}
@@ -933,7 +953,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		return "unsupported", false
 	}
 	req.Header.Set("Connection", "close")
-	if c.Method == "https_exit_ip" || c.Method == "https_exit_country" || c.Method == "https_status" {
+	if c.Method == "https_exit_ip" || c.Method == "https_exit_country" || c.Method == "https_status" || c.Method == "https_body" {
 		req.Header.Set("Cache-Control", "no-cache, no-store")
 		req.Header.Set("Accept-Encoding", "identity")
 	}
@@ -943,11 +963,17 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	if c.Method == "https_exit_country" {
 		return probeExitCountryResponse(parent, ctx, secure, req, c.ExpectedExitClass)
 	}
+	if c.Method == "https_body" {
+		return probeHTTPSBodyResponse(parent, ctx, secure, req, c.ExpectedBodySHA256)
+	}
+	if c.Method == "https_204" {
+		return probeHTTPS204Response(parent, ctx, secure, req)
+	}
 	// The status-only probe keeps its existing 8 KiB header limit. The other
 	// probes share one 8193-byte allowance for all headers and the small body.
 	limit := int64(8193)
 	if c.Method == "https_status" {
-		limit = 8192
+		limit = routeStatusHeaderLimit
 	}
 	response, err := finalRouteResponse(bufio.NewReader(io.LimitReader(secure, limit)), req)
 	if parent.Err() != nil {
@@ -991,9 +1017,5 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		}
 		return "ok", true
 	}
-	length := response.Header.Get("Content-Length")
-	if response.StatusCode != 204 || response.ContentLength > 0 || len(response.TransferEncoding) > 0 || (length != "" && length != "0") {
-		return "http_response_mismatch", true
-	}
-	return "ok", true
+	return "unsupported", false
 }

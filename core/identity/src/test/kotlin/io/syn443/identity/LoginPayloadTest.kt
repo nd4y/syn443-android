@@ -26,8 +26,7 @@ class LoginPayloadTest {
 
     @Test fun detectorAvailabilityBelongsOnlyToTheBoundInMemorySession() {
         val detector=CapabilityNegotiation.CELLULAR_DETECTION
-        val base=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities-
-            io.syn443.policy.Policy.ROUTE_XHTTP_XMUX)
+        val base=CapabilityNegotiation.canonical(IdentityOperation.legacyEnrollmentCapabilities)
         val legacy=LoginPayload(bootstrap,session=session,advertisedCapabilities=base)
         val approved=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities+detector)
         val inMemory=legacy.copy(advertisedCapabilities=approved)

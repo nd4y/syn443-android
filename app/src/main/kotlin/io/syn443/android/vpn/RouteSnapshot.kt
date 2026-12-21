@@ -62,7 +62,7 @@ object RouteSnapshot {
     private var codes = emptyMap<String,String>()
     private var timings = emptyMap<String,Long>()
     private var durations = emptyMap<String,RouteProbeDurations>()
-    private val applicationMethods = setOf("https_204", "https_status", "https_exit_ip", "https_exit_country", "ssh_banner")
+    private val applicationMethods = setOf("https_204", "https_status", "https_body", "https_exit_ip", "https_exit_country", "ssh_banner")
     private fun Row.hasSingleApplicationCheck() =
         profile == null && checks.length() == 1 && checks.getJSONObject(0).getString("method") in applicationMethods
     private var receipts = emptyMap<String,String>()
@@ -70,6 +70,7 @@ object RouteSnapshot {
     private var current: RouteScope? = null
     private var validatedBatch: RouteScope? = null
     private var pending = ""
+    private var addressedKey: String? = null
     private var startedAt = 0L
     private var lastStarted = -60_000L
     private var queued = emptySet<String>()
@@ -143,8 +144,8 @@ object RouteSnapshot {
     private var requestedMeasurement: FailoverMeasurementBinding? = null
     private var confirmingFailure=false
     private var skippedMeteredReserves=false
-    private val methods=setOf("tcp","tls","https_204","ssh_banner","https_exit_ip","https_exit_country","https_status")
-    private val tlsMethods=setOf("tls","https_204","https_exit_ip","https_exit_country","https_status")
+    private val tlsMethods=setOf("tls","https_204","https_exit_ip","https_exit_country","https_status","https_body")
+    private val methods=tlsMethods + setOf("tcp","ssh_banner")
     private val ipv4Literal=Regex("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}")
     private val ipv6Literal=Regex("[0-9a-fA-F:.]{2,45}")
     private var measuredPaths=emptyMap<String,JSONArray>()
@@ -191,10 +192,12 @@ object RouteSnapshot {
                     "https_exit_ip" -> setOf("method","target","expected_ip")
                     "https_exit_country" -> setOf("method","target","expected_exit_class")
                     "https_status" -> setOf("method","target","http_method","expected_status")
+                    "https_body" -> setOf("method","target","expected_body_sha256")
                     else -> setOf("method","target")
                 }
                 require(check.keys().asSequence().toSet()==fields)
                 if(method=="https_exit_ip")require(validExitIP(check.get("expected_ip")))
+                if(method=="https_body") RouteCheckProfile.validateHTTPSBody(io.syn443.policy.Canonical.parse(check.toString()))
                 if(method=="https_exit_country")require(check.get("expected_exit_class") in setOf("RU","NON_RU"))
                 if(method=="https_status") {
                     require(check.get("http_method") in setOf("GET", "HEAD"))
@@ -215,7 +218,7 @@ object RouteSnapshot {
     }
     @Synchronized fun configure(raw:String?, hash:String) {
         val config=JSONObject(raw ?: """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}""")
-        if(raw!=null && RouteCheckPlans.hasProfiles(config))io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
+        if(raw!=null && RouteCheckPlans.requiresStrictInspection(config))io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
         if(revision==hash && rows.isNotEmpty()) return
         validate(config)
         failover=ManagedFailoverPlan.read(config)
@@ -261,7 +264,7 @@ object RouteSnapshot {
     }
 
     @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();selectedHistory=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
-        completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null}
+        completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null;addressedKey=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
         require(intervalMs in 10_000..60_000)
         return rows.any {it.configured()} && SystemClock.elapsedRealtime()-lastStarted>=intervalMs
@@ -304,20 +307,29 @@ object RouteSnapshot {
         return RouteCheckPlans.projection(value,profile,expected)
     }
     @Synchronized internal fun adaptive(scope:RouteScope,tag:String,ok:Boolean,code:String,latency:Long?,hops:List<String>,checkPlan:JSONObject?=null,receipt:String?=null,
-        measuredAt:Long=SystemClock.elapsedRealtime(),history:PathStabilityHistory.Snapshot?=null) {
+        measuredAt:Long=SystemClock.elapsedRealtime(),history:PathStabilityHistory.Snapshot?=null,cause:RouteFailureCause?=null,
+        checkCode:String?=null) {
         if(scope!=live || code !in setOf("ok","probe_unavailable","exit_mismatch","check_failed"))return
+        if(checkCode!=null && (ok || code!="check_failed" || (checkCode !in completedProbeFailures && checkCode!="exit_evidence_invalid")))return
+        if(cause!=null && (checkCode!="dial_failed" || cause !in setOf(RouteFailureCause.DNS_TIMEOUT,RouteFailureCause.DNS_NOT_FOUND,RouteFailureCause.DNS_FAILED)))return
         val row=rows.singleOrNull {it.tag==tag && it.type=="syn443-adaptive"} ?: return
+        val projection=row.profile?.let {RouteCheckPlans.projection(checkPlan,it,if(ok)"TRUE" else if(code=="probe_unavailable")"UNKNOWN" else "FALSE")}
+        // A selected path alone cannot confirm the current signed V2 predicates.
+        if (ok && row.profile != null && projection == null) {
+            selectedHistory = selectedHistory - row.id
+            recordMissingResult(row.id, scope, measuredAt, "probe_unavailable")
+            return
+        }
         selectedHistory = if (ok && code == "ok" && history != null) selectedHistory + (row.id to history)
             else selectedHistory - row.id
-        observations=observations+(row.id to RouteObservation(scope,measuredAt,ok || code=="exit_mismatch" || code=="check_failed",ok))
-        codes=codes+(row.id to code)
+        observations=observations+(row.id to RouteObservation(scope,measuredAt,ok || code=="exit_mismatch" || code=="check_failed",ok,cause))
+        codes=codes+(row.id to (checkCode ?: code))
         timings = if (latency != null && latency in 0..30_000) timings + (row.id to latency) else timings - row.id
         durations = if (ok && code == "ok" && scope.config == revision && row.hasSingleApplicationCheck() &&
             !receipt.isNullOrEmpty() && hops.size in 1..4 && latency != null && latency in 0..30_000) {
             durations + (row.id to RouteProbeDurations.append(durations[row.id], hops, receipt, measuredAt, latency))
         } else durations - row.id
         measuredPaths=measuredPaths+(row.id to JSONArray(hops.take(4)))
-        val projection=row.profile?.let {RouteCheckPlans.projection(checkPlan,it,if(ok)"TRUE" else if(code=="probe_unavailable")"UNKNOWN" else "FALSE")}
         checkPlans=if(projection!=null)checkPlans+(row.id to projection) else checkPlans-row.id
     }
     @Synchronized fun prepareActivation(scope:RouteScope,startedElapsed:Long,recheckAdaptive:(String)->Unit = {}):Boolean {
@@ -354,6 +366,15 @@ object RouteSnapshot {
     @Synchronized internal fun resolveManualCheck(scope:RouteScope, id:String, stamp:String?):String? {
         if(scope!=live || scope.config!=revision || stamp==null || stamp!=manualContext) return null
         return rows.singleOrNull {it.id==id && it.individuallyCheckable()}?.tag
+    }
+    @Synchronized internal fun manualOwner(generation: Long): RouteScope? =
+        live?.takeIf { it.intent == generation && it.config == revision }
+    @Synchronized internal fun pendingManual(scope: RouteScope, key: String): Boolean =
+        key.isNotEmpty() && scope == live && scope == current && key == pending && key == addressedKey
+    @Synchronized internal fun withdrawAddressed(scope: RouteScope, key: String): Boolean {
+        if (!pendingManual(scope, key)) return false
+        pending = ""; queued = emptySet(); addressedKey = null
+        return true
     }
     /** Read the current snapshot's opaque route ID without creating a manual
      * stamp, starting probes, or importing any health observation. */
@@ -397,8 +418,9 @@ object RouteSnapshot {
 
     @Synchronized internal fun request(scope:RouteScope, only:String?=null, force:Boolean=false, deferCoolingReserves:Boolean=false,
                               validatedManagedWifi:Boolean=false, meteredMaintenance:Boolean=false,
-                              measurement:FailoverMeasurementBinding?=null):String? {
+                              measurement:FailoverMeasurementBinding?=null, addressed:Boolean=false):String? {
         val now=SystemClock.elapsedRealtime()
+        if(addressed && (only==null || !force || scope!=live || scope.config!=revision))return null
         if(pending.isNotEmpty() && now-startedAt<35_000) return null
         val firstValidated=only==null && validatedManagedWifi && awaitingValidatedBatch(scope)
         if(!force && !firstValidated && now-lastStarted<60_000) return null
@@ -411,7 +433,7 @@ object RouteSnapshot {
                 state.beginEarlyReserve(failoverContext(scope,algorithm),hint.selected,batchSequence+1,now)
             }
         }
-        reserveRecovery=null
+        if(!addressed)reserveRecovery=null
         val selected=rows.filter {row->
             (only==null || row.id==only) && row.configured() &&
                 (row.required || row.tag==early || row.tag !in omittedReserves &&
@@ -421,12 +443,19 @@ object RouteSnapshot {
         val request=UUID.randomUUID().toString()
         val wire=JSONObject().put("request",request).put("routes",JSONArray(selected.map {row->RouteCheckPlans.wire(row.id,row.tag,row.checks,row.profile)})).toString()
         require(wire.toByteArray(Charsets.UTF_8).size<=32768)
-        skippedMeteredReserves=omittedReserves.isNotEmpty()
+        // A single operator measurement cannot postpone the next batch for
+        // other routes or consume a reserve retry from an earlier batch.
+        if(!addressed) {
+            skippedMeteredReserves=omittedReserves.isNotEmpty()
+            lastStarted=now
+            batchSequence++
+        }
+        addressedKey=if(addressed)request else null
         // Never stamp a previous observation with this new scope.
-        current=scope;pending=request;startedAt=now;lastStarted=now;queued=selected.map {it.id}.toSet()
+        current=scope;pending=request;startedAt=now;queued=selected.map {it.id}.toSet()
         requestedMeasurement=measurement
         if(firstValidated)validatedBatch=scope
-        completedReceipt="";batchSequence++
+        completedReceipt=""
         return wire
     }
     @Synchronized fun update(scope:RouteScope,raw:String):Boolean {
@@ -436,6 +465,16 @@ object RouteSnapshot {
         val running=value.getBoolean("running")
         val results=value.getJSONArray("results");require(results.length()<=queued.size)
         val now=SystemClock.elapsedRealtime();val seen=mutableSetOf<String>()
+        val addressed=pending==addressedKey
+        if(addressed) {
+            if(!AddressedRouteJobs.ownsBatch(scope,pending,now)) {
+                withdrawAddressed(scope,pending)
+                return false
+            }
+            // A partial report can still lose to cancellation. Only the
+            // addressed terminal report may publish a measurement.
+            if(running)return true
+        }
         val measuredInRequest = mutableSetOf<String>()
         var nextObservations=observations;var nextCodes=codes;var nextTimings=timings;var nextReceipts=receipts;var nextPaths=measuredPaths;var nextPlans=checkPlans
         val nextDurations = durations.toMutableMap()
@@ -448,7 +487,6 @@ object RouteSnapshot {
             // Android and the native runner use the same boot clock. A result
             // completed before this request cannot consume its route receipt.
             if (sampled < startedAt) continue
-            measuredInRequest += id
             val row=rows.single {it.id==id}
             val profile=row.profile
             val diagnostic=profile?.let {
@@ -458,6 +496,8 @@ object RouteSnapshot {
             // Named profiles require the exact positive predicate evidence.
             val inconsistentSuccess=nativeOK && profile!=null && diagnostic==null
             val complete=nativeComplete && !inconsistentSuccess
+            if(addressed && !complete)continue
+            measuredInRequest += id
             val ok=nativeOK && !inconsistentSuccess
             val code=if(inconsistentSuccess)"probe_unavailable" else nativeCode
             val path=r.optJSONArray("path") ?: JSONArray()
@@ -480,24 +520,27 @@ object RouteSnapshot {
         }
         durations=nextDurations
         observations=nextObservations;codes=nextCodes;timings=nextTimings;receipts=nextReceipts;measuredPaths=nextPaths;checkPlans=nextPlans
-        if(!running) {
+        if(addressed) {
+            AddressedRouteJobs.completedBatch(scope,pending,now,empty=results.length()==0,measured=measuredInRequest==queued)
+            withdrawAddressed(scope,pending)
+        } else if(!running) {
             for (id in queued - measuredInRequest) recordMissingResult(id, scope, now)
             completedReceipt=pending
             pending="";queued=emptySet()
         }
         return true
     }
-    /** A canceled measurement has its own timestamp but no path, duration or leaf results. */
-    private fun recordMissingResult(id: String, scope: RouteScope, now: Long) {
+    /** A canceled or unconfirmed measurement has a timestamp but no path, duration or leaf results. */
+    private fun recordMissingResult(id: String, scope: RouteScope, now: Long, reason: String = "cancelled") {
         observations = observations + (id to RouteObservation(scope, now, false, false))
-        codes = codes + (id to "cancelled")
+        codes = codes + (id to reason)
         timings = timings - id
         durations = durations - id
         measuredPaths = measuredPaths - id
         checkPlans = checkPlans - id
         receipts = receipts - id
     }
-    @Synchronized fun cancelled(resetInterval:Boolean=false){pending="";queued=emptySet();current=null;completedReceipt="";requestedMeasurement=null;reserveRecovery=null;confirmingFailure=false;skippedMeteredReserves=false;if(resetInterval)lastStarted=-60_000}
+    @Synchronized fun cancelled(resetInterval:Boolean=false){pending="";queued=emptySet();addressedKey=null;current=null;completedReceipt="";requestedMeasurement=null;reserveRecovery=null;confirmingFailure=false;skippedMeteredReserves=false;if(resetInterval)lastStarted=-60_000}
     @Synchronized internal fun confirmingFailover(scope:RouteScope):Boolean=live==scope && confirmingFailure
     @Synchronized internal fun hasManagedFailover(scope:RouteScope):Boolean=live==scope && failover!=null && completedReceipt.isNotEmpty()
     /** Preserve only the displayed distribution. Route observations, receipt
@@ -643,8 +686,8 @@ object RouteSnapshot {
         val activeOwner = on && ready && sameOwner
         val currentSnapshot = activeOwner && scope?.config == revision
         if(sameOwner && pending.isNotEmpty() && now-startedAt>=35_000) {
-            current?.let { scope -> for (id in queued) if (receipts[id] != pending) recordMissingResult(id, scope, now) }
-            pending="";queued=emptySet()
+            if(pending!=addressedKey)current?.let { scope -> for (id in queued) if (receipts[id] != pending) recordMissingResult(id, scope, now) }
+            pending="";queued=emptySet();addressedKey=null
         }
         val values=rows.map {row->
             val sample = observations[row.id]?.takeIf { sameOwner && it.scope == scope }

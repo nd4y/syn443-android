@@ -84,6 +84,23 @@ class HandoverRecoveryProbe {
 
     fun isPending(scope: Scope): Boolean = pending == scope
 
+    /** Replace a scheduled confirmation only on the same cellular link. Never
+     * carry an observation, create a new allowance or restart the probe clock. */
+    fun resumeCellularAt(
+        next: Scope, before: PhysicalProbeContext?, after: PhysicalProbeContext?,
+        backoff: RequiredHealthBackoff, previousStart: Long, nowMs: Long,
+    ): Long? {
+        val old = pending ?: return null
+        if (old.transport != PhysicalTransport.CELLULAR || next.transport != old.transport ||
+            old.generation != next.generation || next.epoch <= old.epoch || next.epoch - old.epoch != 1L ||
+            before == null || after == null || before == after || before.network.transport != old.transport ||
+            after.network.transport != old.transport || before.network.captive || after.network.captive ||
+            PhysicalProbeContext.pathChanged(before, after)) return null
+        val wake = backoff.interruptedWakeAt(previousStart, nowMs) ?: return null
+        pending = next
+        return wake
+    }
+
     fun dispatched(scope: Scope, nowMs: Long, elapsedMs: Long = nowMs): Boolean {
         if (!isPending(scope)) return false
         val fresh = withinWindow(elapsedMs)

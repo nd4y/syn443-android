@@ -14,7 +14,7 @@ from run_packaged_instrumentation import (
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
-LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(24)}
+LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(25)}
 EXPECTED = frozenset({OTHER} | LIFECYCLE)
 
 
@@ -47,9 +47,10 @@ def source(root, name, methods):
 class InstrumentationSplitTest(unittest.TestCase):
     def test_current_source_inventory_covers_every_identity_and_exact_lifecycle_class(self):
         observed = source_inventory(Path(__file__).resolve().parents[1])
-        self.assertEqual(24, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertEqual(25, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
         self.assertIn((LIFECYCLE_CLASS, "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"), observed)
         self.assertIn((LIFECYCLE_CLASS, "retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
+        self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
 
     def test_simple_source_inventory_matches_all_methods_without_discovery_or_dummy_passes(self):
@@ -168,6 +169,22 @@ class InstrumentationSplitTest(unittest.TestCase):
                     self.invoke(root, dispatch)
                 self.assertEqual(1, len(calls))
                 self.assertFalse((root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml').exists())
+
+    def test_reinstall_restores_vpn_permissions_before_external_ui_cases(self):
+        shell = Path(__file__).with_name('run_emulator_tests.sh').read_text()
+        setup, after = shell.split('prepare_vpn_permissions() {', 1)
+        self.assertIn('python3 tools/run_invitation_camera_permission.py', setup)
+        self.assertIn('test "${SYN443_CI_AVD:-}" = syn443-ci', setup)
+        permissions, rest = after.split('\n}\n', 1)
+        self.assertIn('adb -e shell appops set io.syn443.android ACTIVATE_VPN allow', permissions)
+        self.assertIn('if [ "$emulator_sdk" -ge 33 ]; then\n'
+                      '    adb -e shell pm grant io.syn443.android android.permission.POST_NOTIFICATIONS\n'
+                      '  fi', permissions)
+        self.assertTrue(rest.startswith('prepare_vpn_permissions\n'))
+        fresh = rest.split('install_fresh_vpn_fixture() {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('adb -e uninstall io.syn443.android\n', fresh)
+        self.assertIn('adb -e install -r', fresh)
+        self.assertGreater(fresh.index('prepare_vpn_permissions'), fresh.rindex('adb -e install -r'))
 
     def test_job_cleanup_margin_preserves_lifecycle_deadline_and_required_apis(self):
         root = Path(__file__).resolve().parents[1]

@@ -49,6 +49,46 @@ class AdaptiveRuntimeTest {
         assertNull(failure.cause)
     }
 
+    @Test fun independentSetupEstimateRequiresHomogeneousKnownTransports() {
+        val input = fixture(3)
+        val single = listOf("hop-000")
+        val chain = listOf("hop-001", "hop-002")
+        fun runtime(type: String, extras: String = "", other: String = type, alternate: String = extras): AdaptiveRuntime {
+            val catalogue = (single + chain).mapIndexed { index, id ->
+                val value = if (index == 2) profile(id, 2000 + index, other, alternate)
+                    else profile(id, 2000 + index, type, extras)
+                "\"$id\":$value"
+            }.joinToString(",", "{", "}")
+            val bytes = wire(input.copy(catalogue = catalogue))
+            return AdaptiveRuntime.decode(bytes).also {
+                assertArrayEquals(bytes, it.canonicalWire())
+                assertEquals(digest(bytes), it.hash)
+            }
+        }
+        val http = runtime("http")
+        assertTrue(http.comparableSetup(single, chain))
+        assertTrue(http.comparableSetup(chain, single))
+        assertFalse(http.comparableSetup(emptyList(), chain))
+        assertFalse(http.comparableSetup(single, listOf("hop-001", "unknown")))
+        assertFalse(http.comparableSetup(single, List(5) { "hop-001" }))
+        assertFalse(runtime("http", other = "socks").comparableSetup(single, chain))
+        val tls = ",\"tls\":{\"enabled\":true}"
+        assertTrue(runtime("http", tls).comparableSetup(single, chain))
+        assertFalse(runtime("http", alternate = tls).comparableSetup(single, chain))
+        assertFalse(runtime("http", alternate = ",\"username\":\"synthetic\"").comparableSetup(single, chain))
+        assertTrue(runtime("socks", alternate = ",\"version\":\"5\"").comparableSetup(single, chain))
+        assertFalse(runtime("socks", alternate = ",\"version\":\"4a\"").comparableSetup(single, chain))
+        val tcp = ",\"uuid\":\"00000000-0000-4000-8000-000000000001\"$tls"
+        val ws = "$tcp,\"transport\":{\"type\":\"ws\"}"
+        assertTrue(runtime("vless", tcp).comparableSetup(single, chain))
+        assertTrue(runtime("vless", ws).comparableSetup(single, chain))
+        assertFalse(runtime("vless", tcp, alternate = ws).comparableSetup(single, chain))
+        for (kind in listOf("grpc", "xhttp")) {
+            val multiplexed = runtime("vless", "$tcp,\"transport\":{\"type\":\"$kind\"}")
+            assertFalse(multiplexed.comparableSetup(single, chain))
+        }
+    }
+
     @Test fun closedWireOwnsCanonicalProfilesMappingsAndHash() {
         val input = fixture(2)
         val raw = wire(input)
@@ -181,6 +221,25 @@ class AdaptiveRuntimeTest {
             profile(fields = ",\"tls\":{\"enabled\":true,\"insecure\":false,\"utls\":{\"enabled\":true,\"fingerprint\":\"chrome\"}}"),
             profile(type = "vless", fields = ",\"tls\":{\"enabled\":true,\"reality\":{\"enabled\":true,\"public_key\":\"fixture-public\",\"short_id\":\"00\"}}"),
         )) assertEquals(1, AdaptiveRuntime.decode(wire(withProfile(single, raw))).catalogueIDs().size)
+    }
+
+    @Test fun sshPinsMustFitOneAuthorizedKeyPerEntry() {
+        val input = fixture()
+        val pin = JsonPrimitive("ssh-ed25519 synthetic-host-key\r\n")
+        val limit = "é".repeat(4096)
+        fun ssh(pins: JsonElement) = profile(type = "ssh", fields =
+            ",\"host_key\":$pins,\"private_key\":\"fixture\\nfixture\",\"user\":\"fixture\"")
+        for (pins in listOf(JsonArray(List(16) { pin }), JsonArray(listOf(JsonPrimitive(limit))))) {
+            val raw = ssh(pins)
+            val runtime = AdaptiveRuntime.decode(wire(withProfile(input, raw)))
+            assertArrayEquals(raw.toByteArray(), runtime.catalogueProfiles().getValue("hop-000"))
+        }
+        for (pins in listOf(pin, JsonArray(emptyList()), JsonArray(List(17) { pin }),
+            JsonArray(listOf(pin, JsonPrimitive(42))), JsonArray(listOf(pin, JsonPrimitive("\u0085"))),
+            JsonArray(listOf(JsonPrimitive("first\u0000second"))), JsonArray(listOf(JsonPrimitive("first\rsecond"))),
+            JsonArray(listOf(pin, JsonPrimitive("first\nsecond"))), JsonArray(listOf(JsonPrimitive(limit + "\n"))))) {
+            reject(wire(withProfile(input, ssh(pins))))
+        }
     }
 
     @Test fun goCanonicalStringsAndNumberLexemesArePreserved() {

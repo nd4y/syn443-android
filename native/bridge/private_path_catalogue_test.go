@@ -212,6 +212,42 @@ func TestPrivateCatalogueRejectsNoncanonicalUnsafeAndSubstitutedOptions(t *testi
 	}
 }
 
+func TestPrivateCatalogueSSHHostPinBoundaries(t *testing.T) {
+	instance, parent := wireNetworkBox(t, nil, []map[string]any{{"type": "direct", "tag": "existing"}}, nil)
+	const pin = "ssh-ed25519 synthetic-host-key\r\n"
+	limit := strings.Repeat("é", 4096)
+	keys := make([]string, 16)
+	for i := range keys {
+		keys[i] = pin
+	}
+	check := func(pins any, allowed bool) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"type": "ssh", "tag": "one", "server": "proxy.example.invalid", "server_port": 22,
+			"user": "fixture", "host_key": pins, "private_key": []string{"fixture\nfixture"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := newPrivatePathCatalogue(parent, instance.Router(), map[string]json.RawMessage{"one": raw})
+		if !allowed {
+			if err != errPrivatePath || c != nil {
+				t.Fatal("invalid SSH pin list reached the catalogue")
+			}
+		} else if err != nil || c == nil || string(c.profiles["one"]) != string(raw) {
+			t.Fatal("valid SSH profile rejected or changed")
+		}
+	}
+	check(keys, true)
+	check([]string{limit}, true)
+	for _, bad := range []any{
+		pin, []string{}, append(keys, pin), []any{pin, 42}, []string{"\u0085"},
+		[]string{"first\x00second"}, []string{"first\rsecond"}, []string{pin, "first\nsecond"}, []string{limit + "\n"},
+	} {
+		check(bad, false)
+	}
+}
+
 func TestPrivateCatalogueBoundsContextAndFreshTypedConstruction(t *testing.T) {
 	instance, parent := wireNetworkBox(t, nil, []map[string]any{{"type": "direct", "tag": "existing"}}, nil)
 	profiles := map[string]json.RawMessage{}

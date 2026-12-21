@@ -53,7 +53,7 @@ publish_support_bundle_report() {
 print_netbird_test_progress() {
   # Only fixed synthetic source identities/phases may reach the public log.
   # These lifecycle markers cannot replace the actual JUnit outcome evidence.
-  local report='io\.syn443\.android\.NetBirdReportTest#(unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless|knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels|pagedPeerCountsDistinguishDisplayedRetainedAndOmittedRows|completedPartialCancelledAndUnknownCoverageNeverClaimAllChecked|malformedPagesFieldsUtf8AndOverLimitPayloadsFailBounded)'
+  local report='io\.syn443\.android\.NetBirdReportTest#(selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence|unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless|knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels|pagedPeerCountsDistinguishDisplayedRetainedAndOmittedRows|completedPartialCancelledAndUnknownCoverageNeverClaimAllChecked|malformedPagesFieldsUtf8AndOverLimitPayloadsFailBounded)'
   local paging='io\.syn443\.android\.NetBirdPagingUiTest#(onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands|peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests)'
   local bridge='io\.syn443\.android\.NetBirdViewBridgeTest#nativeViewBridgeExistsAndInactiveQueryStartsNoEngineOrProbe'
   printf '\n=== Synthetic NetBird test progress (diagnostics only) ===\n'
@@ -132,10 +132,13 @@ adb -e install -r app/build/outputs/apk/debug/app-debug.apk
 # can initialize the fresh app. This never runs on a physical device.
 python3 tools/run_support_bundle_smoke.py
 # Permission changes happen before the instrumentation process exists.
-adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
-if [ "$emulator_sdk" -ge 33 ]; then
-  adb -e shell pm grant io.syn443.android android.permission.POST_NOTIFICATIONS
-fi
+prepare_vpn_permissions() {
+  adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
+  if [ "$emulator_sdk" -ge 33 ]; then
+    adb -e shell pm grant io.syn443.android android.permission.POST_NOTIFICATIONS
+  fi
+}
+prepare_vpn_permissions
 result=0
 # Capture the actual failing assertion before long native fault scenarios. A
 # failed instrumentation run cannot satisfy the mandatory evidence gate anyway.
@@ -163,7 +166,9 @@ install_fresh_vpn_fixture() {
   adb -e uninstall io.syn443.android
   adb -e install -r app/build/outputs/apk/debug/app-debug.apk
   adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-  adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
+  # Uninstall also clears notification consent. Keep the one real connect tap
+  # from leaving a system permission dialog over later diagnostic controls.
+  prepare_vpn_permissions
 }
 install_fresh_vpn_fixture
 if [ "$emulator_sdk" = 35 ]; then

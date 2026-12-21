@@ -34,9 +34,7 @@ import kotlinx.serialization.json.*
         advertisedCapabilities?.let {
             val base=it.filterNot {name->name==CapabilityNegotiation.CELLULAR_DETECTION}
             require(session!=null && it==CapabilityNegotiation.canonical(it) && IdentityOperation.supportedCapabilities.containsAll(base))
-            if(base.size!=it.size)require(base.containsAll(IdentityOperation.supportedCapabilities.filterNot {name->
-                name==Policy.ROUTE_XHTTP_XMUX
-            }))
+            if(base.size!=it.size)require(base.containsAll(IdentityOperation.legacyEnrollmentCapabilities))
         }
         val authority=Identity.bootstrapAuthority(bootstrap)
         pending?.let {

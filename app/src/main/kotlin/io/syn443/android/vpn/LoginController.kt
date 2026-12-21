@@ -55,6 +55,14 @@ class LoginController private constructor(private val context:android.app.Applic
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
+        internal fun physicalRequestLimit(method:String,path:String):Int = when {
+            path==DiagnosticCounterDelivery.PATH -> DiagnosticCounterDelivery.MAX_BYTES
+            path=="/v1/chat/uploads/part" -> 360_448
+            path.startsWith("/v1/chat/") -> 32_768
+            method=="POST" -> DeviceSubscription.resultLimit(path) ?: 8192
+            else -> 8192
+        }
+
         internal fun isolatedForTest(context:Context,namespace:String,exchange:IdentityExchange,beforeQueue:(()->Unit)?=null,
             anchor:TrustAnchor?=null,reportVpnOn:(()->Boolean)?=null,monotonicMillis:()->Long=SystemClock::elapsedRealtime,
             beforeOfflineReauthWrite:((LoginPhase)->Unit)?=null,
@@ -1292,9 +1300,10 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun protect(s:LoginIntent,payload:LoginPayload,beforeStoppedCommit:((LoginIntent)->Unit)?=null,
         next:(String)->LoginIntent):LoginIntent {
         val xmux=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
+        val bodyProof=io.syn443.policy.Policy.ROUTE_HTTPS_BODY
         val detector=CapabilityNegotiation.CELLULAR_DETECTION
         val capabilities=payload.advertisedCapabilities
-        val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector})
+        val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector || it==bodyProof})
         return journal.prepare(s,projected.encode()).use {prepared->
             fun commitPrepared() = synchronized(commands) {
                 current(s)
@@ -1303,7 +1312,8 @@ class LoginController private constructor(private val context:android.app.Applic
                 journal.commit(s,target,prepared).also {
                     val xmuxConfirmed=xmux in capabilities.orEmpty() && journal.retainAdaptiveXMux(it)
                     val detectorConfirmed=detector in capabilities.orEmpty() && journal.retainCellularDetection(it)
-                    cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed)
+                    val bodyConfirmed=bodyProof in capabilities.orEmpty() && journal.retainHTTPSBody(it)
+                    cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed,bodyConfirmed)
                 }
             }
             if(beforeStoppedCommit==null)commitPrepared() else state().serialized {
@@ -1314,12 +1324,14 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun committedPayload(s:LoginIntent):LoginPayload =
         checkNotNull(cached?.takeIf {it.first==s}).second
 
-    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean):LoginPayload {
+    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean,bodyProof:Boolean):LoginPayload {
         val available=advertisedCapabilities ?: return this
         val confirmed=buildList {
             addAll(available)
             val xmuxName=io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
             if(xmux && xmuxName !in available)add(xmuxName)
+            val bodyName=io.syn443.policy.Policy.ROUTE_HTTPS_BODY
+            if(bodyProof && bodyName !in available)add(bodyName)
             if(detector)add(CapabilityNegotiation.CELLULAR_DETECTION)
         }
         return if(confirmed==available)this
@@ -1330,7 +1342,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val stored=LoginPayload.decode(journal.readProtected(s),s)
         require(Identity.thumbprint(DeviceKey.open(s.keyAlias).publicKey)==s.thumbprint)
         val restored=if(stored.advertisedCapabilities==null)stored else stored.withCapabilityApprovals(
-            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s)).requireBound(s)
+            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s),journal.hasHTTPSBody(s)).requireBound(s)
         synchronized(commands) {current(s);cached=s to restored}
         return restored
     }
@@ -1473,7 +1485,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val requestLimit=when (supportPath) {
             ForegroundSupportKind.STATUS -> SupportStatusDelivery.MAX_DOCUMENT_BYTES
             ForegroundSupportKind.RECONNECT -> SupportReconnectDelivery.MAX_DOCUMENT_BYTES
-            null -> if(counterUpload)DiagnosticCounterDelivery.MAX_BYTES else if(uri.path==DeviceSubscription.RESULT_PATH)DeviceSubscription.MAX_FRAME else if(uri.path=="/v1/chat/uploads/part")360_448 else if(uri.path.startsWith("/v1/chat/"))32_768 else 8192
+            null -> physicalRequestLimit(method,uri.path)
         }
         http.exchange(method,url,headers,body,child,timeoutMs=if(counterUpload)4_500 else 20_000,
             maxBody=maxBody,factory=tls(b,uri),route=route,maxRequestBody=requestLimit)
@@ -1548,8 +1560,10 @@ class LoginController private constructor(private val context:android.app.Applic
             reauthenticate(s)
             throw AuthException(AuthFailure.ACCESS_DENIED)
         }
+        // An exact same-key enrollment replay can include the existing detector approval.
+        // Only the new device session can confirm it for a policy read.
         val sessionPayload=LoginPayload(p.bootstrap,session=reply,registration=p.registration,
-            advertisedCapabilities=CapabilityNegotiation.canonical(operation.enrollmentCapabilities()))
+            advertisedCapabilities=CapabilityNegotiation.canonical(operation.enrollmentCapabilities()-CapabilityNegotiation.CELLULAR_DETECTION))
         val registered=protect(s,sessionPayload) {hash->LoginRecovery.enrolled(s,s.generation,reply,hash)}
         val (ready,payload)=observeDeviceCapabilities(registered,committedPayload(registered),protocol,scope)
         fetchAssignment(ready,payload,protocol,scope)
@@ -1563,7 +1577,9 @@ class LoginController private constructor(private val context:android.app.Applic
             stillCurrent = { synchronized(commands) { runCatching { current(s) }.isSuccess } },
             retain = { approved -> synchronized(commands) {
                 current(s)
-                if (!journal.hasAdaptiveXMux(s) || !journal.retainCellularDetection(s) || !journal.hasCellularDetection(s)) false
+                if (!journal.hasAdaptiveXMux(s) ||
+                    (io.syn443.policy.Policy.ROUTE_HTTPS_BODY in approved && !journal.hasHTTPSBody(s) &&
+                        !journal.retainHTTPSBody(s)) || !journal.retainCellularDetection(s) || !journal.hasCellularDetection(s)) false
                 else {
                     p = p.copy(advertisedCapabilities = approved).requireBound(s)
                     cached = s to p
@@ -2003,8 +2019,8 @@ class LoginController private constructor(private val context:android.app.Applic
             val queueKey=Identity.hash(("syn443/telemetry-queue/"+authority.scope+"/"+consent.session).toByteArray(Charsets.US_ASCII))
             val old=telemetryDisk.read(queueKey)
             val capture = consent.copy(through = maxOf(consent.through, old.capturedThrough))
-            val (new, through) = telemetryCapture.sample(state().read(), capture, io.syn443.android.BuildConfig.VERSION_CODE)
-            val queue = old.capture(queueKey, new, through, now)
+            val (new, through, gap) = telemetryCapture.sample(state().read(), capture, io.syn443.android.BuildConfig.VERSION_CODE)
+            val queue = old.capture(queueKey, new, through, now, gap)
             currentConsent()
             if(queue!=old)telemetryDisk.write(queueKey,queue)
             val batch = queue.peek(queueKey)
@@ -2118,8 +2134,12 @@ class LoginController private constructor(private val context:android.app.Applic
         if (cachedTime != null && telemetryCapture.retryDelay(consent, cachedTime.lowerMs) > 0) return true
         val old = telemetryDisk.read(queueKey)
         val capture = consent.copy(through = maxOf(consent.through, old.capturedThrough))
-        val (events, through) = telemetryCapture.sample(stopped, capture, io.syn443.android.BuildConfig.VERSION_CODE)
+        val (events, through, gap) = telemetryCapture.sample(stopped, capture, io.syn443.android.BuildConfig.VERSION_CODE)
         if (events.isEmpty() && old.entries.isEmpty()) {
+            if (gap > 0L) {
+                checkOwner()
+                telemetryDisk.write(queueKey, old.recordSourceGap(queueKey, through, gap))
+            }
             return through == consent.through || telemetryCapture.recorded(consent, through)
         }
         val physical = PhysicalIdentityRoute.capture(context, wifiOnly=true, unmeteredOnly=true)
@@ -2153,7 +2173,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 if (!permission.technicalTelemetry) return@withProtocol true
                 val window = permission.time.window(boot(),elapsed())
                 val now = window.upperMs
-                val queue = old.capture(queueKey, events, through, now)
+                val queue = old.capture(queueKey, events, through, now, gap)
                 if (queue != old) telemetryDisk.write(queueKey, queue)
                 if (!telemetryCapture.recorded(consent, through)) return@withProtocol true
                 val batch = queue.peek(queueKey) ?: return@withProtocol true

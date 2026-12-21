@@ -43,6 +43,37 @@ internal object NetBirdReportFixture {
 class NetBirdReportTest {
     private fun read(value: JSONObject) = NetBirdPresentation.read(value, NetBirdReportFixture.NOW)
 
+    @Test fun selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence() {
+        fun sample(): JSONObject = NetBirdReportFixture.overlay(total = 2).put("mode", "vless").also {
+            it.getJSONObject("peer_state").put("mode", "vless").put("proxy_group", "auto")
+                .put("selected_proxy", "edge-a")
+        }
+        val current = sample()
+        assertEquals("edge-a", read(current).proxy)
+        current.put("snapshotAgeMs", 25_001)
+        assertNull(read(current).proxy)
+        assertEquals("Через VLESS: ожидание", read(current).transport)
+        assertNull(read(sample().put("active", false)).proxy)
+        assertNull(read(sample().put("mode", "direct")).proxy)
+        for ((field, bad) in listOf(
+            "connection_unknown" to true, "connection_unknown" to "false", "mode" to "direct",
+            "active" to false, "sampled_at" to Instant.ofEpochMilli(NetBirdReportFixture.NOW - 25_001).toString(),
+            "selected_proxy" to "", "selected_proxy" to " ", "selected_proxy" to "a\u0085b",
+            "selected_proxy" to "x".repeat(97), "selected_proxy" to JSONObject.NULL,
+        )) {
+            val value = sample()
+            value.getJSONObject("peer_state").put(field, bad)
+            val parsed = read(value)
+            assertNull(parsed.proxy)
+            assertFalse(parsed.transport.contains("edge-a"))
+            assertFalse(parsed.transport.contains("auto"))
+            assertEquals(2, parsed.peers.rows.size)
+        }
+        val fresh = sample()
+        fresh.getJSONObject("peer_state").put("selected_proxy", "edge-b")
+        assertEquals("edge-b", read(fresh).proxy)
+    }
+
     @Test fun unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless() {
         val unknown = read(JSONObject())
         assertNull(unknown.active); assertNull(unknown.management); assertNull(unknown.signal)

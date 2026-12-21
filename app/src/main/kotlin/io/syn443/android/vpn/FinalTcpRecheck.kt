@@ -8,6 +8,7 @@ import io.syn443.health.Stage
 import io.syn443.health.TlsFailureDetail
 import io.syn443.recovery.PhysicalCandidate
 import io.syn443.recovery.PhysicalTransport
+import io.syn443.recovery.RequiredHealthBackoff
 import io.syn443.recovery.RouteScope
 
 /** Handler-confined hint for the native owner. A symptom is never a route verdict. */
@@ -36,7 +37,7 @@ internal class FinalTcpRecheck {
         }
 
         fun freshResponse(completedAt: Long, now: Long) =
-            completedAt >= 0L && now >= completedAt && now - completedAt <= 2_000L
+            completedAt >= 0L && now >= completedAt && now - completedAt <= RequiredHealthBackoff.RESERVE_DELIVERY_MS
 
         fun isDigest(value: String) = value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
     }

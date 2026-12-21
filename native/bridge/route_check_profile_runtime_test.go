@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,53 @@ func TestCheckPlanV2MetadataCannotDowngradeOrMutateApprovedProfiles(t *testing.T
 	p.profile.Leaves[0].Check.Target = "192.0.2.2:443"
 	if strings.Contains(string(programs["owned"].encoded), "192.0.2.2") {
 		t.Fatal("runtime retained caller profile storage")
+	}
+}
+
+func TestCheckPlanV2HTTPSBodyKeepsLongQueryThroughProfileCopies(t *testing.T) {
+	target := "https://example.invalid/?" + strings.Repeat("a&", 600)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("ok")))
+	check := `{"method":"https_body","target":"` + target + `","expected_body_sha256":"` + digest + `"}`
+	profile := `{"schemaVersion":2,"id":"probe","revision":1,"deadlineMs":1000,"leaves":[{"id":"a","check":` +
+		check + `}],"gates":["a"],"stages":[]}`
+	rows := `[{"outbound":"owned","required":true,"profile":` + profile + `}]`
+	raw := `{"outbounds":[{"type":"direct","tag":"owned"}],"route_checks":` + rows + `}`
+	escaped := strings.ReplaceAll(check, "&", `\u0026`)
+	if len(target) > 2048 || len(check) > 4096 || len(escaped) <= 4096 || len(rows) > 24000 {
+		t.Fatal("fixture must fit on the wire and exceed the leaf limit only after escaping")
+	}
+	clean, programs, err := routeProfileMetadata(raw)
+	p := programs["owned"]
+	if err != nil || p == nil || p.profile == nil || bytes.Contains(clean, []byte("route_checks")) ||
+		len(p.profile.Leaves) != 1 || p.profile.Leaves[0].Check.Target != target || p.profile.Leaves[0].Check.ExpectedBodySHA256 != digest {
+		t.Fatal("metadata rejected or changed a valid HTTPS body target")
+	}
+	canonical, err := json.Marshal(p.profile)
+	if err != nil || !bytes.Equal(p.encoded, canonical) ||
+		p.hash != fmt.Sprintf("%x", sha256.Sum256(append([]byte("syn443-route-check-plan-v2\n"), canonical...))) {
+		t.Fatal("canonical V2 encoding or digest changed")
+	}
+	var plan routePlan
+	if json.Unmarshal([]byte(`{"id":"test","outbound":"owned","profile":`+profile+`}`), &plan) != nil {
+		t.Fatal("route plan rejected the same approved profile")
+	}
+	owned, err := newRouteCheckProgram(nil, plan.Profile)
+	if err != nil || !p.equal(owned) {
+		t.Fatal("repeated validation lost the approved profile")
+	}
+	plan.Profile.Leaves[0].Check.Target = "https://other.invalid/"
+	if owned.profile.Leaves[0].Check.Target != target {
+		t.Fatal("copied profile retained caller storage")
+	}
+	for name, bad := range map[string]string{
+		"escaped-wire": strings.Replace(raw, check, escaped, 1),
+		"target-2049":  strings.Replace(raw, target, target+strings.Repeat("a", 2049-len(target)), 1),
+		"check-4097":   strings.Replace(raw, check, "{"+strings.Repeat(" ", 4097-len(check))+check[1:], 1),
+		"rows-24001":   strings.Replace(raw, rows, "["+strings.Repeat(" ", 24001-len(rows))+rows[1:], 1),
+	} {
+		if clean, programs, err := routeProfileMetadata(bad); err == nil || clean != nil || programs != nil {
+			t.Fatalf("%s bypassed the original input limit", name)
+		}
 	}
 }
 

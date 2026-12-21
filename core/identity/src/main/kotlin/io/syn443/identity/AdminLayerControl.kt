@@ -500,7 +500,7 @@ object AdminLayerControl {
                 AdminLayerDiscarded(raw,expected.id,expected.revision)
             }
             AdminLayerAction.PROMOTION_PREPARE->parsePromotion(doc, raw, checkNotNull(expected.promotion), time)
-            else->job(root,doc,raw,expected,time)
+            else->job(root,doc,raw,expected,time,requestedReasons=request.action==AdminLayerAction.REQUEST_GET)
         }
     }
 
@@ -584,10 +584,17 @@ object AdminLayerControl {
         val doc=AdminLayerJson.reconciliationDocument(raw)
         job(doc.root.jsonObject,doc,raw,original.expected,time,historical=true)
     }
-    private fun job(root:JsonObject,doc:AdminLayerJson.Document,wire:String,context:AdminLayerExpected,time:TimeWindow,historical:Boolean=false):AdminLayerJob {
+    private fun job(root:JsonObject,doc:AdminLayerJson.Document,wire:String,context:AdminLayerExpected,time:TimeWindow,
+                    historical:Boolean=false,requestedReasons:Boolean=false):AdminLayerJob {
         shape(root,setOf("id","state"),setOf("error","result"));require(text(root.getValue("id"))==context.jobId)
         val state=text(root.getValue("state"));require(state in setOf("queued","running","ready","published","rejected","expired","cancelled"))
-        val error=root["error"]?.let(::text)?:"";require(error in if(historical)setOf("","configuration_denied","configuration_conflict","deadline_or_retry_limit") else setOf("","configuration_denied","configuration_conflict"))
+        val error=root["error"]?.let(::text)?:""
+        require(when(error) {
+            "","configuration_denied","configuration_conflict"->true
+            "deadline_or_retry_limit"->historical
+            "unsupported"->requestedReasons && !historical && state=="rejected" && "result" !in root
+            else->false
+        })
         val result=root["result"]?.takeUnless {historical && it==JsonNull}
         var preview:AdminLayerPreview?=null;val heads=ArrayList<AdminLayerPublishedHead>()
         if(state in setOf("ready","published")) {

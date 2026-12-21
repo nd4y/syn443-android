@@ -280,6 +280,66 @@ class ChecksTest {
             assertThrows(IllegalArgumentException::class.java) { status(invalid) }
         }
     }
+    @Test fun empty204RejectsAmbiguousFramingAndAnyTrailingByte() {
+        val final = "HTTP/1.1 204 No Content\r\n"
+        val hints = "HTTP/1.1 103 Early Hints\r\n"
+        fun status(raw: String) = status204(ByteArrayInputStream(raw.toByteArray(Charsets.US_ASCII)))
+        val compatible = "Content-Length: 0\r\ncOnTeNt-EnCoDiNg: IdEnTiTy\r\n\r\n"
+        assertTrue(status(final + compatible))
+        assertTrue(status(hints + compatible + final + compatible))
+        for (bad in listOf(
+            "Content-Length: 1", "Content-Length: 00", "Content-Length: +0", "Content-Length: 0, 0",
+            "Content-Length:", "Content-Length: 0\r\ncontent-length: 0",
+            "Transfer-Encoding: chunked", "transfer-encoding:", "Transfer-Encoding: identity",
+            "Content-Length: 0\r\nTransfer-Encoding: chunked", "Trailer: X-End", "trailer:",
+            "Content-Encoding: gzip", "Content-Encoding:", "Content-Encoding: identity, identity",
+            "Content-Encoding: identity\r\nCONTENT-ENCODING: identity",
+        )) {
+            assertFalse(status(final + bad + "\r\n\r\n"))
+            assertFalse(status(hints + bad + "\r\n\r\n" + final + "\r\n"))
+        }
+        for (bad in listOf(" Content-Length: 0", "Content-Length : 0", "X-Test: a\rContent-Length: 1",
+            "Content-Length: 0\r\n more", "Bad@Name: x", "X-Test:\u0000")) {
+            assertThrows(IllegalArgumentException::class.java) { status(final + bad + "\r\n\r\n") }
+        }
+        for (tail in listOf("\u0000", "\r\n", "<html>captcha</html>", final + "\r\n")) {
+            assertFalse(status(final + "\r\n" + tail))
+            assertFalse(status(final + compatible + tail))
+        }
+    }
+
+    @Test fun empty204NeedsObservedEofWithinTheOriginalScope() {
+        val headers = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        fun response(end: () -> Int) = object : ByteArrayInputStream(headers) {
+            override fun available() = 0
+            override fun read(): Int {
+                val value = super.read()
+                return if (value < 0) end() else value
+            }
+        }
+        var reads = 0
+        assertFalse(status204(response { reads++; assertEquals(1, reads); 0 }))
+        assertEquals(1, reads)
+        assertThrows(java.net.SocketTimeoutException::class.java) {
+            status204(response { throw java.net.SocketTimeoutException() })
+        }
+        val cancelled = ProbeScope()
+        assertThrows(IllegalStateException::class.java) {
+            status204(response { cancelled.cancel(); -1 }, cancelled)
+        }
+        ProbePool().use { pool ->
+            val now = AtomicLong()
+            val job = CheckJob(pool, Probe { _, scope ->
+                scope.enter(Stage.RESPONSE)
+                status204(response { now.set(3_000); -1 }, scope)
+            }, clockMillis = now::get)
+            val observation = job.run(listOf(check)).observations.single()
+            assertEquals(Outcome.FAIL, observation.outcome)
+            assertEquals(Failure.TIMEOUT, observation.failure)
+            assertEquals(Stage.RESPONSE, observation.stage)
+        }
+    }
+
     @Test fun informationalResponsesRequireCompleteFinal204() {
         fun status(s: String) = status204(ByteArrayInputStream(s.toByteArray(Charsets.US_ASCII)))
         val finalResponse = "HTTP/1.1 204 No Content\r\nX-Final: ok\r\n\r\n"

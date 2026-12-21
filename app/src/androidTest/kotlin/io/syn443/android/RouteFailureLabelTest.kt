@@ -27,6 +27,8 @@ class RouteFailureLabelTest {
             Triple("dial_failed", "dns_not_found", "DNS не нашёл имя узла"),
             Triple("dial_failed", "dns_timeout", "Истекло время ожидания ответа DNS"),
             Triple("dial_failed", "dns_failed", "Ошибка разрешения имени в DNS"),
+            Triple("http_response_mismatch", "", "Ответ HTTP отличается от ожидаемого"),
+            Triple("response_failed", "", "Не удалось прочитать ответ проверки"),
             Triple("dial_failed", "connection_refused", "Получен отказ в TCP-соединении"),
             Triple("tls_failed", "certificate_name_mismatch", "Имя узла отсутствует в сертификате TLS"),
             Triple("tls_failed", "certificate_untrusted", "Не удалось подтвердить доверие к сертификату TLS"),

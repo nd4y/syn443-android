@@ -28,6 +28,8 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
     companion object {
         private const val MAX_PREFIXES = 4096
         private val simple = setOf("type", "invert", "ip_version", "ip_cidr", "action", "outbound")
+        private val logicalKeys = setOf("type", "mode", "rules", "invert", "action", "outbound")
+        private val childKeys = setOf("type", "invert", "ip_version", "ip_cidr")
         private val terminal = setOf("", "route", "reject")
 
         private fun prefix(address: InetAddress?, bits: Int): LongRange? {
@@ -66,6 +68,63 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
 
         private class Edge(val position: Long, val priority: Int, val mesh: Boolean, val add: Boolean)
 
+        private fun MutableList<Edge>.claim(range: LongRange, mesh: Boolean) {
+            val rank = size
+            add(Edge(range.first, rank, mesh, true))
+            add(Edge(range.last + 1, rank, mesh, false))
+        }
+
+        // Only combine plain address predicates. In particular, a port or an
+        // inverted child must never hide another rule's overlap. Build the
+        // entire group before exposing any of it to the outer priority sweep.
+        private fun logical(rule: JSONObject, mesh: Boolean, remaining: Int, edges: MutableList<Edge>): Int {
+            if (rule.keys().asSequence().any { it !in logicalKeys }) return remaining
+            val children = rule.optJSONArray("rules") ?: return remaining
+            val required = when (rule.opt("mode")) {
+                "or" -> 1
+                "and" -> children.length()
+                else -> return remaining
+            }
+            if (children.length() == 0) return remaining
+            var left = remaining
+            val events = mutableListOf<Edge>()
+            for (childIndex in 0 until children.length()) {
+                val child = children.optJSONObject(childIndex) ?: return left
+                if (child.keys().asSequence().any { it !in childKeys } ||
+                    (child.has("type") && child.opt("type") != "default") ||
+                    (child.has("invert") && child.opt("invert") != false) ||
+                    (child.has("ip_version") && child.opt("ip_version") != 4)) return left
+                val values = child.opt("ip_cidr") ?: return left
+                val array = values as? JSONArray
+                val count = array?.length() ?: 1
+                if (count == 0) return left
+                if (count > left) return -1
+                left -= count
+                for (i in 0 until count) {
+                    val raw = (array?.opt(i) ?: values) as? String ?: return left
+                    val range = literal(raw) ?: return left
+                    events.add(Edge(range.first, childIndex, mesh, true))
+                    events.add(Edge(range.last + 1, childIndex, mesh, false))
+                }
+            }
+            // Overlapping prefixes within one child still count as one vote
+            // in an AND. Avoid pairwise intersections for large prefix sets.
+            events.sortBy { it.position }
+            val active = mutableMapOf<Int, Int>()
+            var start: Long? = null
+            for (event in events) {
+                val count = (active[event.priority] ?: 0) + if (event.add) 1 else -1
+                if (count == 0) active.remove(event.priority) else active[event.priority] = count
+                if (active.size >= required) {
+                    if (start == null) start = event.position
+                } else if (start != null) {
+                    if (start < event.position) edges.claim(start until event.position, mesh)
+                    start = null
+                }
+            }
+            return left
+        }
+
         /** Use only explicit destinations from the validated transport graph.
          * A preceding unconditional route can shadow later claims. Conditional
          * non-mesh routes cannot rule out overlap for all apps and ports. */
@@ -77,11 +136,16 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
             for (index in 0 until rules.length()) {
                 val rule = rules.optJSONObject(index) ?: continue
                 val action = rule.optString("action")
-                if (rule.opt("invert") == true || rule.opt("type") == "logical" ||
+                if (rule.opt("invert") == true ||
                     rule.opt("ip_version") == 6 || action !in terminal) continue
                 val tag = rule.opt("outbound") as? String
                 if (tag.isNullOrEmpty() && action != "reject") continue
                 val mesh = action != "reject" && tag != null && tag in overlayTags
+                if (rule.opt("type") == "logical") {
+                    remaining = logical(rule, mesh, remaining, edges)
+                    if (remaining < 0) return null
+                    continue
+                }
                 if (!mesh && rule.keys().asSequence().any { it !in simple }) continue
                 val values = rule.opt("ip_cidr") ?: continue
                 val array = values as? JSONArray
@@ -91,9 +155,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 for (i in 0 until count) {
                     val raw = (array?.opt(i) ?: values) as? String ?: continue
                     val range = literal(raw) ?: continue
-                    val rank = edges.size
-                    edges.add(Edge(range.first, rank, mesh, true))
-                    edges.add(Edge(range.last + 1, rank, mesh, false))
+                    edges.claim(range, mesh)
                 }
             }
             if (edges.none { it.mesh }) return null

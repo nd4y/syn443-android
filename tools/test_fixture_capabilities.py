@@ -6,7 +6,7 @@ from enrollment_fixture import CapabilityHead, canonical, digest
 class FixtureCapabilityTest(unittest.TestCase):
     required = ['engine-config.v1', 'policy.keybound.v2', 'tun.lease.v1']
 
-    def test_enrollment_and_upgrade_preserve_the_seventeen_capability_boundary(self):
+    def test_enrollment_and_upgrade_preserve_legacy_and_body_check_boundaries(self):
         previous = self.required + [f'fixture.feature-{i}' for i in range(13)]
         current = previous + ['route.xhttp.xmux.v1']
         enrolled = CapabilityHead('fixture-fresh', current)
@@ -22,6 +22,15 @@ class FixtureCapabilityTest(unittest.TestCase):
         self.assertEqual(accepted, existing.respond('POST', body))
         self.assertEqual(existing.respond('GET', None)['capabilities'], sorted(current))
 
+        current = current + ['route.https-body.v1']
+        next_body = canonical(dict(upgrade, requestId=digest(b'fixture-body-upgrade'),
+                                   previousHash=accepted['hash'], capabilities=current))
+        accepted = existing.respond('POST', next_body)
+        self.assertEqual(accepted['version'], 2)
+        self.assertEqual(accepted, existing.respond('POST', next_body))
+        self.assertEqual(existing.respond('GET', None)['capabilities'], sorted(current))
+        with self.assertRaises(AssertionError):
+            CapabilityHead('fixture-unapproved', previous + ['network.cellular-detection.v1'])
         oversized = current + ['fixture.overflow']
         with self.assertRaises(AssertionError):
             CapabilityHead('fixture-oversized', oversized)

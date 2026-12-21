@@ -34,6 +34,10 @@ TRANSPORT_REQUIRED.update(
     for transport in ('tls', 'https') for case in ('valid', 'wrong-host'))
 
 REQUIRED = {
+    'TestVLESSDetourRechecksTCPBeforeEachDial',
+    'TestVLESSDetourRequiresTCPOnEveryLeaf',
+    *('TestVLESSDetourRequiresTCPOnEveryLeaf/' + case for case in (
+        'tcp', 'dual', 'udp', 'missing', 'empty', 'unrecognized')),
     'TestDiagnosticEpochRetiresRunningPageAndAcceptsNewJob',
     'TestDiagnosticEpochDropsBlockedSDKReadAndKeepsSampler',
     'TestDiagnosticEpochRejectsPublicationsDuringOverlappingUpdates',
@@ -52,6 +56,9 @@ REQUIRED = {
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
 }
 PATH_REQUIRED = {
+    'TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof',
+    'TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof',
+    'TestPrivateDNSWitnessFollowsOnlyDecisiveFailures',
 	'TestPrivateIngressRefusalDistinguishesActualRootFromDownstreamCONNECT',
 	'TestPrivateIngressRefusalCannotOutliveExactOwnerCompletion',
 	'TestCheckPlanV2IngressFailureIsOnlyTheDecisiveLeaf',
@@ -83,6 +90,7 @@ PATH_REQUIRED = {
     'TestPrivateCatalogueOwnsNormalizedProfilesAndRuntimeFactory',
     'TestPrivateCatalogueXHTTPXMUXCarriesPayloadThroughDeclaredChain',
     'TestPrivateCatalogueRejectsNoncanonicalUnsafeAndSubstitutedOptions',
+    'TestPrivateCatalogueSSHHostPinBoundaries',
     'TestPrivateCatalogueBoundsContextAndFreshTypedConstruction',
     'TestPrivatePoolWorkBudgetCannotPublishLateOrCancelPublishedOwners',
     'TestRouteExitCountryStrictTargetsAndJSON',

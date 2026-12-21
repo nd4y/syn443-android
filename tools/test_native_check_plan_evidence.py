@@ -70,13 +70,13 @@ class NativeCheckPlanEvidenceTest(unittest.TestCase):
                       self.runtime() if runtime is None else runtime, fixture, fixture if copied is None else copied)
 
     def test_requires_all_public_vector_leaves_runtime_boundaries_and_package_completion(self):
-        self.assertEqual(128, self.check(self.rows()))
+        self.assertEqual(129, self.check(self.rows()))
         for metadata in ({'Package': BRIDGE}, {'ImportPath': BRIDGE}, {'Package': BRIDGE, 'ImportPath': BRIDGE}):
-            self.assertEqual(128, self.check([json.dumps({'Action': 'build-output', **metadata})] + self.rows()))
+            self.assertEqual(129, self.check([json.dumps({'Action': 'build-output', **metadata})] + self.rows()))
         rows = self.rows()
         rows[1:1] = [self.event('run', 'TestUnrelated'), self.event('pause', 'TestUnrelated'),
                      self.event('cont', 'TestUnrelated'), self.event('pass', 'TestUnrelated')]
-        self.assertEqual(128, self.check(rows))
+        self.assertEqual(129, self.check(rows))
         reverse = [self.event('start')]
         required = fixture_cases(self.fixture(), self.fixture())
         for root in reversed(ROOTS):
@@ -84,7 +84,7 @@ class NativeCheckPlanEvidenceTest(unittest.TestCase):
             for leaf in sorted(name for name in required if name.startswith(root + '/')):
                 reverse += [self.event('run', leaf), self.event('pass', leaf)]
             reverse.append(self.event('pass', root))
-        self.assertEqual(128, self.check(reverse + [self.event('pass')]))
+        self.assertEqual(129, self.check(reverse + [self.event('pass')]))
 
     def test_missing_any_vector_runtime_subcase_root_or_start_never_passes(self):
         rows = self.rows()
@@ -155,7 +155,7 @@ class NativeCheckPlanEvidenceTest(unittest.TestCase):
                 source_bindings(source, changed, raw, raw)
         decorated = '// fake func TestCheckPlanV2Unexpected(t *testing.T) {}\n' + source
         decorated += '\nvar quoted = `func TestCheckPlanV2Unexpected(t *testing.T) {}`\n'
-        self.assertEqual(128, len(source_bindings(decorated, runtime, raw, raw)))
+        self.assertEqual(129, len(source_bindings(decorated, runtime, raw, raw)))
 
     def test_exact_fixture_copy_closed_categories_names_counts_and_hash_metadata_are_required(self):
         raw = self.fixture()
@@ -191,8 +191,8 @@ class NativeCheckPlanEvidenceTest(unittest.TestCase):
         source = (root / 'native/bridge/route_check_profile_test.go').read_text(encoding='utf-8')
         runtime = (root / 'native/bridge/route_check_profile_runtime_test.go').read_text(encoding='utf-8')
         fixture = (root / 'contracts/v1' / FIXTURE_NAME).read_text(encoding='utf-8')
-        self.assertEqual(128, len(source_bindings(source, runtime, fixture, fixture)))
-        self.assertEqual(128, verify(self.rows(fixture), source, runtime, fixture, fixture))
+        self.assertEqual(129, len(source_bindings(source, runtime, fixture, fixture)))
+        self.assertEqual(129, verify(self.rows(fixture), source, runtime, fixture, fixture))
         build = (root / 'native/build_engine.sh').read_text(encoding='utf-8')
         self.assertIn('cp "$root/contracts/v1/' + FIXTURE_NAME + '" "$work/bridge/testdata/' + FIXTURE_NAME + '"', build)
         for stream in ('native-tests.jsonl', 'native-race-tests.jsonl'):

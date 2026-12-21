@@ -140,6 +140,8 @@ class AdminEditorCoordinatorTest {
                             assertEquals("POST",method);assertTrue(headers.getValue("Authorization").startsWith("DPoP "))
                             val raw=checkNotNull(body);val claims=Canonical.parse(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1]))).jsonObject
                             assertEquals(Identity.hash(raw),claims.getValue("req_hash").jsonPrimitive.content)
+                            val poll=url.endsWith("/v1/control/action") && JSONObject(Policy.utf8(raw)).getString("action")=="configuration.request.get"
+                            assertEquals(if(poll)"reasons" else null,headers["X-SYN443-Configuration-Review"])
                             val result=if(url.endsWith(AdminOperationReconcile.PATH))promotionOutcome(Policy.utf8(raw)) else control(Policy.utf8(raw))
                             if(revokeNext){revokeNext=false;enabled=false}
                             if(loseNext){loseNext=false;throw AdminException(AdminFailure.TRANSPORT)}
@@ -1022,6 +1024,20 @@ class AdminEditorCoordinatorTest {
         }
     }
     @Test fun verifiedServerTerminalErrorsResolveExactPendingAndExposeOnlyFiniteUppercaseCodes() {
+        Fixture().use {f->
+            f.queuePreview=true;f.rejectPreview="unsupported"
+            val opened=f.run(AdminEditorCoordinator.Kind.OPEN)
+            val before=f.record().proposal
+            val queued=f.run(AdminEditorCoordinator.Kind.PREVIEW,opened)
+            assertEquals(AdminEditorPhase.UNCERTAIN,queued.phase)
+            val rejected=f.run(AdminEditorCoordinator.Kind.POLL,queued)
+            assertEquals(AdminEditorPhase.LOCAL_DIRTY,rejected.phase)
+            assertEquals("UNSUPPORTED_CHAIN",rejected.error)
+            assertTrue(adminEditorErrorText(rejected.error).contains("Цепочка прокси"))
+            assertNull(f.record().pending);assertArrayEquals(before,f.record().proposal)
+            assertEquals("",rejected.reviewBinding);assertEquals(1,f.sent.size)
+            assertFalse(f.calls.contains(AdminLayerAction.PUBLISH))
+        }
         for((wire,code,expected) in listOf(Triple("configuration_conflict","CONFIGURATION_CONFLICT",AdminEditorPhase.CONFLICT),
             Triple("configuration_denied","ACCESS_DENIED",AdminEditorPhase.LOCAL_DIRTY))) {
             Fixture().use {f->

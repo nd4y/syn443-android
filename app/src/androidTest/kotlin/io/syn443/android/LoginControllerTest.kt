@@ -72,17 +72,19 @@ class LoginControllerTest {
         @Volatile var dropEnrollment=false
         @Volatile var holdCapabilities=false
         @Volatile var dropCapabilityAck=false
+        @Volatile var dropCapabilityRead=false
         @Volatile var requireCapabilityApproval=false
         @Volatile var capabilityStatus=200
         @Volatile var capabilityApprovalPending=false
         @Volatile var denyRegisteredEnrollment=false
-        var capabilitySchemaHints=listOf("18/15")
-        var maximumCapabilityCount=17
+        var capabilitySchemaHints=listOf("19/16")
+        var maximumCapabilityCount=18
         val capabilityBodies=mutableListOf<String>()
         val capabilities=mutableMapOf<String,List<String>>()
         val capabilityVersions=mutableMapOf<String,Long>()
         var cellularPolicyEngine: String? = null
         var xmuxPolicyEngine: String? = null
+        var bodyPolicyEngine: String? = null
         val cellularPolicyReads = mutableListOf<Boolean>()
         @Volatile var holdEnrollment=false
         @Volatile var holdRevoke=false
@@ -222,6 +224,7 @@ class LoginControllerTest {
             val thumb=checkedProof(method,url,headers,body)
             if(java.net.URI(url).path in setOf("/v1/device/capabilities","/v1/devices/capabilities")) {
                 if(url.endsWith("/device/capabilities"))check(headers.getValue("Authorization")=="DPoP "+sessions.getValue(thumb).accessToken)
+                if(dropCapabilityRead && method=="GET")throw DeliveryException(DeliveryFailure.TRANSPORT)
                 if(capabilityStatus!=200)return reply(capabilityStatus)
                 if(capabilityApprovalPending && method=="GET")return reply(403,"""{"code":"access_denied"}""")
                 val before=capabilities.getValue(thumb)
@@ -238,7 +241,9 @@ class LoginControllerTest {
                 }
                 val raw=checkNotNull(body).toString(Charsets.UTF_8);capabilityBodies+=raw
                 val input=Identity.objectJSON(raw);val wanted=input.getValue("capabilities").jsonArray.map {it.jsonPrimitive.content}
-                if(wanted.size>maximumCapabilityCount)return reply(401,"""{"code":"identity_invalid"}""")
+                val retained=Policy.CELLULAR_DETECTION in before && Policy.CELLULAR_DETECTION in wanted
+                if(wanted.size>maximumCapabilityCount+(if(retained)1 else 0) ||
+                    Policy.CELLULAR_DETECTION in wanted && !retained)return reply(401,"""{"code":"identity_invalid"}""")
                 if(!holdCapabilities && before.toSet()!=wanted.toSet()) {
                     check(input.getValue("previousHash").jsonPrimitive.content==CapabilityNegotiation.hash(before))
                     capabilities[thumb]=wanted;capabilityVersions[thumb]=(capabilityVersions[thumb]?:0)+1
@@ -269,7 +274,8 @@ class LoginControllerTest {
                 check(Identity.hash(Canonical.encode(Identity.objectJSON(text).getValue("key")).toByteArray())==thumb)
                 if(denyRegisteredEnrollment && thumb in sessions)return reply(403,"""{"code":"access_denied"}""")
                 val declared=Identity.objectJSON(text).getValue("capabilities").jsonArray.map {it.jsonPrimitive.content}
-                if(declared.size>maximumCapabilityCount)return reply(401,"""{"code":"identity_invalid"}""")
+                if((declared.size>maximumCapabilityCount || Policy.CELLULAR_DETECTION in declared) &&
+                    declared.toSet()!=capabilities[thumb]?.toSet())return reply(401,"""{"code":"identity_invalid"}""")
                 if(requireCapabilityApproval && capabilities[thumb]?.toSet()?.let{it!=declared.toSet()}==true)
                     return reply(409,"""{"code":"capabilities_update_required"}""")
                 val response=receipts.getOrPut(text) {
@@ -324,15 +330,18 @@ class LoginControllerTest {
                 val session=sessions.getValue(thumb);check(headers.getValue("Authorization")=="DPoP "+session.accessToken)
                 val detectorEngine = cellularPolicyEngine
                 val xmuxEngine = xmuxPolicyEngine
+                val bodyEngine = bodyPolicyEngine
+                if (bodyEngine != null) check(headers["X-SYN443-Accept-HTTPS-Body"] == "1")
                 if (xmuxEngine != null) check(headers["X-SYN443-Accept-Adaptive-XMux"] == "1")
                 val envelope=policies.getOrPut(thumb+foreignPolicyKey+policyRevision) {
-                    val engine=detectorEngine ?: xmuxEngine ?: assignedEngineOverride ?: if(managedOverlayPolicy)managedEngine(thumb) else if(overlayPolicy)"""{"outbounds":[{"type":"netbird","tag":"overlay","management_url":"https://overlay.example.invalid"}],"route":{"final":"overlay"}}"""
+                    val engine=detectorEngine ?: xmuxEngine ?: bodyEngine ?: assignedEngineOverride ?: if(managedOverlayPolicy)managedEngine(thumb) else if(overlayPolicy)"""{"outbounds":[{"type":"netbird","tag":"overlay","management_url":"https://overlay.example.invalid"}],"route":{"final":"overlay"}}"""
                         else """{"outbounds":[{"type":"direct","tag":"$engineTag"}],"route":{"final":"$engineTag"}}"""
                     val extra = when {
                         detectorEngine != null || xmuxEngine != null ->
                             listOf("route.health.v1", Policy.ROUTE_DECISION, Policy.ROUTE_ADAPTIVE_TCP) +
                                 (if (xmuxEngine != null) listOf(Policy.ROUTE_XHTTP_XMUX) else emptyList()) +
                                 (if (detectorEngine != null) listOf(Policy.CELLULAR_DETECTION) else emptyList())
+                        bodyEngine != null -> listOf("route.health.v1", Policy.ROUTE_HTTPS_BODY)
                         managedOverlayPolicy -> listOf("overlay.credentials.v1")
                         else -> emptyList()
                     }
@@ -346,7 +355,7 @@ class LoginControllerTest {
                         Identity.encode(Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload))).toByteArray())
                     input+"."+Identity.encode(Identity.derToRaw(Signature.getInstance("SHA256withECDSA").run {initSign(root.private);update(input.toByteArray());sign()}))
                 }
-                val schema = "x-syn443-device-capability-schema" to listOf("18/15")
+                val schema = "x-syn443-device-capability-schema" to listOf(if(bodyEngine!=null)"19/16" else "18/15")
                 if (detectorEngine != null) {
                     val accepted = headers["X-SYN443-Accept-Cellular-Detection"] == "1"
                     cellularPolicyReads.add(accepted)
@@ -359,7 +368,7 @@ class LoginControllerTest {
                 val response=reply(text=envelope,timeMs=now()+policyTimeAdvanceMs)
                 val responseHeaders = response.headers+mapOf("content-type" to listOf("application/jose"),
                     "x-syn443-telemetry" to listOf(if(technicalTelemetry)"1" else "0"))
-                return response.copy(headers=if(detectorEngine!=null) responseHeaders+schema else responseHeaders)
+                return response.copy(headers=if(detectorEngine!=null || bodyEngine!=null) responseHeaders+schema else responseHeaders)
             }
             if(url.endsWith("/identity/devices/revoke")) {
                 Identity.objectJSON(checkNotNull(body).toString(Charsets.UTF_8)).getValue("thumbprints").jsonArray.forEach {activeKeys.remove(it.jsonPrimitive.content)}
@@ -391,7 +400,10 @@ class LoginControllerTest {
         fun idle()=until {!controller.status().getBoolean("busy")}
         fun begin():String {
             val generation=journal.snapshot().generation;controller.start(generation);idle()
-            check(controller.status().getBoolean("browserReady"));server.authorization=controller.browserUrl(generation+1)
+            return firstCallback(generation+1)
+        }
+        fun firstCallback(generation:Long):String {
+            check(controller.status().getBoolean("browserReady"));server.authorization=controller.browserUrl(generation)
             val state=checkNotNull(server.authorization.toUri().getQueryParameter("state"))
             return Identity.callback+"?"+Identity.form(mapOf("state" to state,"iss" to server.bootstrap.issuer,"code" to "synthetic-code"))
         }
@@ -983,7 +995,7 @@ class LoginControllerTest {
         assertEquals(first.deviceId,after.deviceId);assertEquals(first.keyAlias,after.keyAlias);assertEquals(first.generation,after.generation)
         assertEquals(f.server.capabilityBodies[0],f.server.capabilityBodies[1]);assertEquals(1,f.server.enrollBodies.size)
         val p=LoginPayload.decode(f.journal.readProtected(after),after)
-        assertEquals(IdentityOperation.supportedCapabilities.filterNot {it==Policy.ROUTE_XHTTP_XMUX}.sorted(),p.advertisedCapabilities)
+        assertEquals(IdentityOperation.legacyEnrollmentCapabilities.sorted(),p.advertisedCapabilities)
         assertTrue(f.journal.hasAdaptiveXMux(after))
         val posts=f.server.capabilityBodies.size;f.restart();assertEquals(posts,f.server.capabilityBodies.size)
     }
@@ -2179,10 +2191,103 @@ class LoginControllerTest {
         f.restart()
         val s=f.journal.snapshot();val p=LoginPayload.decode(f.journal.readProtected(s),s)
         assertEquals(1L,s.sessionGeneration)
-        assertEquals(IdentityOperation.supportedCapabilities.filterNot {it==Policy.ROUTE_XHTTP_XMUX}.sorted(),p.advertisedCapabilities)
+        assertEquals(IdentityOperation.legacyEnrollmentCapabilities.sorted(),p.advertisedCapabilities)
         assertTrue(f.journal.hasAdaptiveXMux(s))
         assertEquals(posts,f.server.capabilityBodies.size)
         val status=f.controller.status().toString();assertFalse(status.contains("advertisedCapabilities"));assertFalse(status.contains("overlay.credentials.v1"))
+    }
+
+    @Test fun bodyApprovalRestoresIndependentlyOfLegacyCredentials()=fixture { f ->
+        f.server.policyReady=true
+        f.server.capabilitySchemaHints=listOf("18/15")
+        f.server.maximumCapabilityCount=17
+        f.controller.callback(f.begin());f.idle()
+        val before=f.journal.snapshot()
+        val legacy=LoginPayload.decode(f.journal.readProtected(before),before)
+        assertEquals(IdentityOperation.legacyEnrollmentCapabilities.sorted(),legacy.advertisedCapabilities)
+        assertTrue(f.journal.hasAdaptiveXMux(before))
+        assertFalse(f.journal.hasHTTPSBody(before))
+        assertEquals(IdentityOperation.xmuxCapabilities.sorted(),f.server.capabilities.getValue(before.thumbprint).sorted())
+
+        f.server.capabilitySchemaHints=listOf("19/16")
+        f.server.maximumCapabilityCount=18
+        f.server.capabilityBodies.clear()
+        f.restart()
+        val upgraded=f.journal.snapshot()
+        assertEquals(1,f.server.capabilityBodies.size)
+        assertTrue(f.journal.hasHTTPSBody(upgraded))
+        assertFalse(f.journal.hasCellularDetection(upgraded))
+        assertEquals(legacy,LoginPayload.decode(f.journal.readProtected(upgraded),upgraded))
+        val directory=File(context.noBackupFilesDir,"login/${f.namespace}")
+        val receipt=File(directory,"https-body.bin")
+        receipt.writeBytes(File(directory,"adaptive-xmux.bin").readBytes())
+        assertFalse(f.journal.hasHTTPSBody(upgraded))
+        assertTrue(f.journal.hasAdaptiveXMux(upgraded))
+        val reads=f.server.paths.count {it=="/v1/device/capabilities"}
+        f.restart()
+        val after=f.journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED,after.phase)
+        assertEquals(before.deviceId,after.deviceId)
+        assertEquals(before.thumbprint,after.thumbprint)
+        assertEquals(before.policyHash,after.policyHash)
+        assertEquals(legacy,LoginPayload.decode(f.journal.readProtected(after),after))
+        assertEquals(reads+1,f.server.paths.count {it=="/v1/device/capabilities"})
+        assertEquals(1,f.server.capabilityBodies.size)
+        assertTrue(f.journal.hasHTTPSBody(after))
+        assertTrue(f.journal.hasAdaptiveXMux(after))
+        assertFalse(f.controller.status().toString().contains(Policy.ROUTE_HTTPS_BODY))
+    }
+
+    @Test fun activeBodyPolicyWaitsForConfirmedCapabilityAfterReceiptDamage()=fixture { f ->
+        val digest=Policy.hash("synthetic service response")
+        f.server.bodyPolicyEngine="""{"outbounds":[{"type":"direct","tag":"local"}],"route":{"final":"local"},
+            "route_checks":[{"outbound":"local","required":true,"checks":[{"method":"https_body",
+            "target":"https://probe.example.invalid/ready","expected_body_sha256":"$digest"}]}]}"""
+        f.server.policyReady=true
+        f.controller.callback(f.begin());f.idle()
+        val ticket=f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(ticket,listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+        val before=f.journal.snapshot()
+        val active=checkNotNull(checkNotNull(f.journal.readAssignment(before)).journal.active)
+        val key=DeviceKey.open(before.keyAlias).publicKey.encoded
+        assertTrue(f.controller.assignedRuntime.status(before).getBoolean("runtimeAuthorized"))
+        assertTrue(f.journal.hasHTTPSBody(before))
+        f.server.capabilityBodies.clear()
+        val requests=f.server.paths.size
+        fun retained(login:LoginIntent) {
+            assertEquals(LoginPhase.POLICY_CACHED,login.phase)
+            assertEquals(before.deviceId,login.deviceId)
+            assertEquals(before.keyAlias,login.keyAlias)
+            assertEquals(before.thumbprint,login.thumbprint)
+            assertArrayEquals(key,DeviceKey.open(login.keyAlias).publicKey.encoded)
+            assertEquals(before.policyHash,login.policyHash)
+            val journal=checkNotNull(f.journal.readAssignment(login)).journal
+            assertEquals("committed",journal.phase)
+            assertEquals(active,journal.active)
+            assertEquals(active,journal.lastGood)
+            assertTrue(f.server.capabilityBodies.isEmpty())
+            assertEquals(1,f.server.enrollBodies.size)
+        }
+        File(context.noBackupFilesDir,"login/${f.namespace}/https-body.bin").writeBytes(byteArrayOf(3))
+        f.server.dropCapabilityRead=true
+        f.restart()
+        val offline=f.journal.snapshot()
+        retained(offline)
+        assertEquals("TRANSPORT",f.controller.status().getString("reason"))
+        assertFalse(f.journal.hasHTTPSBody(offline))
+        assertFalse(f.controller.assignedRuntime.status(offline).getBoolean("runtimeAuthorized"))
+        assertFalse(f.controller.allowsConnect())
+        fun reads()=f.server.paths.drop(requests).filter { it=="/v1/device/capabilities" || it=="/v1/device/policy" }
+        assertEquals(listOf("/v1/device/capabilities"),reads())
+        f.server.dropCapabilityRead=false
+        f.restart()
+        val restored=f.journal.snapshot()
+        retained(restored)
+        assertEquals(listOf("/v1/device/capabilities","/v1/device/capabilities","/v1/device/policy"),reads())
+        assertTrue(f.journal.hasHTTPSBody(restored))
+        assertTrue(f.controller.assignedRuntime.status(restored).getBoolean("runtimeAuthorized"))
+        assertTrue(f.controller.allowsConnect())
     }
 
     @Test fun corruptAdaptiveApprovalKeepsLegacyCredentialsAndColdStartReobservesServerApproval()=fixture {f->
@@ -2390,7 +2495,9 @@ class LoginControllerTest {
         assertEquals(listOf("/v1/device/policy", "/v1/device/capabilities", "/v1/device/policy"),
             f.server.paths.drop(requestCount).filter { it in setOf("/v1/device/policy", "/v1/device/capabilities") })
         assertTrue(f.server.capabilityBodies.isEmpty())
-        assertEquals(17, Identity.objectJSON(f.server.enrollBodies.last()).getValue("capabilities").jsonArray.size)
+        val replay=Identity.objectJSON(f.server.enrollBodies.last()).getValue("capabilities").jsonArray
+        assertEquals((IdentityOperation.supportedCapabilities+Policy.CELLULAR_DETECTION).sorted(),
+            replay.map { it.jsonPrimitive.content })
         assertTrue(f.controller.assignedRuntime.status(after).getBoolean("candidateValidated"))
 
         val candidate = f.controller.assignmentTicket()
@@ -2576,6 +2683,67 @@ class LoginControllerTest {
         val current=f.journal.snapshot();assertEquals(LoginPhase.NEEDS_REAUTH,current.phase)
         assertFalse(f.controller.pollProvisioning(current.generation))
         assertFalse(f.controller.allowsConnect());assertFalse(f.controller.status().getBoolean("busy"))
+    }
+    @Test fun missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart() =
+        verifyRegisteredKeyLoss(replace=false)
+
+    @Test fun replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart() =
+        verifyRegisteredKeyLoss(replace=true)
+
+    private fun verifyRegisteredKeyLoss(replace:Boolean)=fixture {f->
+        // Own a newly allocated AndroidKeyStore entry. Never select a deletion target from disk.
+        val initial=f.journal.snapshot()
+        check(f.namespace.startsWith("test-") && initial.phase==LoginPhase.SIGNED_OUT && initial.keyAlias.isEmpty())
+        val owned=DeviceKey.create()
+        val reserved=try {
+            f.journal.commit(initial,LoginRecovery.reserve(initial,initial.generation,f.server.bootstrap,owned.alias))
+        } catch(e:Throwable) {
+            owned.delete();throw e
+        }
+        // Once committed, fixture cleanup also owns the alias if an assertion fails.
+        val original=Identity.thumbprint(owned.publicKey)
+        f.controller.recover();f.idle()
+        f.server.policyReady=true;f.controller.callback(f.firstCallback(reserved.generation));f.idle()
+        val staged=f.controller.assignmentTicket()
+        assertTrue(f.controller.beginAssignment(staged,listOf(false)));f.idle()
+        assertTrue(f.controller.finishAssignment(staged,listOf(true),true));f.idle()
+        assertTrue(f.controller.allowsConnect())
+        if(replace) {
+            f.server.policyStatus=409;f.server.policyProblem="reauthentication_required"
+            f.controller.retry(reserved.generation);f.idle()
+        }
+        val before=f.journal.snapshot()
+        assertEquals(if(replace) LoginPhase.NEEDS_REAUTH else LoginPhase.POLICY_CACHED,before.phase)
+        check(before.keyAlias==owned.alias && before.thumbprint==original && before.deviceId.isNotEmpty())
+        val protectedPayload=f.journal.readProtected(before)
+        val requests=f.server.paths.size
+        assertEquals(1,f.server.enrollBodies.size)
+        owned.delete()
+        val replacement=if(replace) Identity.thumbprint(DeviceKey.create(owned.alias).publicKey) else null
+        check(replacement!=original)
+
+        fun assertFenced() {
+            assertTrue(before==f.journal.snapshot())
+            assertTrue(protectedPayload==f.journal.readProtected(before))
+            val status=f.controller.status()
+            assertEquals("LOGIN_UNAVAILABLE",status.getString("reason"))
+            assertFalse(status.getBoolean("browserReady"))
+            assertFalse(f.controller.allowsConnect())
+            val policy=status.getJSONObject("assignedPolicy")
+            assertFalse(policy.getBoolean("runtimeAuthorized"))
+            assertFalse(policy.getBoolean("candidateValidated"))
+            assertEquals(requests,f.server.paths.size)
+            assertEquals(1,f.server.enrollBodies.size)
+            if(replacement==null) assertThrows(IllegalStateException::class.java){DeviceKey.open(owned.alias)}
+            else assertTrue(Identity.thumbprint(DeviceKey.open(owned.alias).publicKey)==replacement)
+        }
+        f.restart();assertFenced()
+        f.controller.retry(before.generation);f.idle();assertFenced()
+        assertThrows(IllegalArgumentException::class.java){f.controller.start(before.generation)}
+        if(replace) {
+            assertTrue(f.controller.startReauthentication(before.generation,before.revision));f.idle()
+        }
+        assertFenced()
     }
     @Test fun repeatKeycloakLoginKeepsDevicePolicyAndFencesPreviousResults()=fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()

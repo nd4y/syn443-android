@@ -1,5 +1,13 @@
 # Bounded health failure attribution
 
+For a required HTTPS 204 check, `handshakeRetried` means the worker admitted
+another attempt. The second socket can still fail during connection setup.
+`repeatedTlsEof` requires two observed EOF failures inside `startHandshake()`
+in that same check. Creating the socket belongs to the connection stage.
+TLS wrapping, parameter setup and peer verification belong to the TLS stage,
+but failures there cannot confirm a second failed handshake. Only another
+successful mandatory check can restore the healthy status.
+
 Health probes record only a fixed stage: queued, resolve, connect, TLS, request or response. The first HTTPS timeout can now be distinguished as `dns_timeout`, `tcp_timeout`, `tls_timeout`, `request_timeout` or `response_timeout` without recording a hostname, address, exception text or response content.
 
 The existing three-second total check deadline, two-worker pool, one waiting slot, TLS trust and native recovery budgets remain unchanged. Cancellation freezes the stage before closing the raw socket. A resolver that ignores interruption cannot overwrite the terminal attribution when it eventually returns. A queued check that never began is unavailable capacity, not a network timeout. A completed result after its deadline is still a timeout.

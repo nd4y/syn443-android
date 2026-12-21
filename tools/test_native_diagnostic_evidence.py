@@ -23,7 +23,15 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(16, verify(self.rows()))
+        self.assertEqual(24, verify(self.rows()))
+
+    def test_every_vless_transport_branch_has_its_own_outcome(self):
+        cases = {name for name in REQUIRED if name.startswith('TestVLESSDetour')}
+        self.assertEqual(8, len(cases))
+        for name in cases:
+            for result in ([], self.rows({name}, terminal='skip'), self.rows({name}, terminal='fail')):
+                with self.subTest(name=name), self.assertRaises(AssertionError):
+                    verify(self.rows(REQUIRED - {name}) + result)
 
     def test_epoch_evidence_requires_every_handover_case(self):
         root = Path(__file__).resolve().parents[1]
@@ -55,7 +63,10 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
             self.assertEqual(1, sum(line.strip() == gate for line in build.splitlines()))
 
     def test_private_candidates_require_their_own_package_and_every_real_outcome(self):
-        self.assertEqual(59, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
+        self.assertIn('TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof', PATH_REQUIRED)
+        self.assertIn('TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof', PATH_REQUIRED)
+        self.assertIn('TestPrivateDNSWitnessFollowsOnlyDecisiveFailures', PATH_REQUIRED)
+        self.assertEqual(63, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
         for rows in [self.rows(PATH_REQUIRED), self.rows(sorted(PATH_REQUIRED)[:-1], package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='skip', package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='fail', package='io.syn443/bridge')]:

@@ -419,7 +419,9 @@ class VpnLifecycleTest {
         await { wifiPresent(requireValidated = true) }
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
         val challenge = AtomicReference<String>()
-        val dnsReceipts = ConcurrentHashMap.newKeySet<String>()
+        // Absent means no matching question. False records a match before send()
+        // returns, so even an unfinished reply fails the stopped-phase check.
+        val dnsReceipts = ConcurrentHashMap<String, Boolean>()
         val listening = java.util.concurrent.CountDownLatch(1)
         val worker = workers.submit {
             try {
@@ -430,8 +432,10 @@ class VpnLifecycleTest {
                     val token = challenge.get() ?: continue
                     val type = TunnelTrafficProvider.prepareReply(packet, token)
                     if (type != 0) {
-                        dnsReceipts.add("$token-$type")
+                        val key = "$token-$type"
+                        dnsReceipts.putIfAbsent(key, false)
                         resolver.send(packet)
+                        dnsReceipts[key] = true
                     }
                 }
             } catch (error: SocketException) {
@@ -469,11 +473,30 @@ class VpnLifecycleTest {
                 }
                 return current.getLong("networkEpoch")
             }
+            data class Applied(val sent: Long, val completed: Long)
+            val unavailable = Applied(-1, -1)
+            fun applied(epoch: Long): Applied? {
+                val timing = networkApplyTiming()
+                // A newly started owner may not have received an interface update.
+                // Its absence must remain stable, just like a completed update.
+                return when (timing.getString("availability")) {
+                    "unavailable" -> unavailable
+                    "current" -> {
+                        val sent = timing.optLong("sentElapsedMs", -1)
+                        val completed = timing.optLong("appliedElapsedMs", -1)
+                        if (timing.optLong("generation", -1) != generation ||
+                            timing.optLong("networkEpoch", -1) != epoch ||
+                            sent < 0 || completed < sent) null else Applied(sent, completed)
+                    }
+                    else -> error("Unknown interface timing state")
+                }
+            }
             fun sample(phase: String, expectedPid: Int?) {
                 val expected = expectedPid != null
                 val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
                 val command = "content call --uri content://io.syn443.android.test.traffic --method"
                 var readyEpoch = -1L
+                var readyApply = unavailable
                 if (expected) {
                     // The first Online can precede an asynchronous native interface reset.
                     // Both ordinary batches must see the test UID ready on the same applied
@@ -496,57 +519,83 @@ class VpnLifecycleTest {
                         if (epoch == checkedEpoch && sampled <= checkedHealth) return@await false
                         checkedEpoch = epoch
                         checkedHealth = sampled
-                        val timing = networkApplyTiming()
-                        val applied = when (timing.getString("availability")) {
-                            "unavailable" -> 0L
-                            "current" -> {
-                                val receipt = timing.optLong("appliedElapsedMs", -1)
-                                if (timing.optLong("generation", -1) != generation ||
-                                    timing.optLong("networkEpoch", -1) != epoch || receipt !in 0L..sampled) {
-                                    readyEpoch = -1L
-                                    return@await false
-                                }
-                                receipt
-                            }
-                            else -> error("Unknown interface timing state")
+                        val observed = applied(epoch)
+                        if (sampled < 0 || observed == null || observed.completed > sampled) {
+                            readyEpoch = -1L
+                            return@await false
                         }
                         val link = shell("$command ready --arg $token").toString(Charsets.UTF_8)
                         if ("result=${token}_ready" !in link) {
                             readyEpoch = -1L
                             return@await false
                         }
-                        if (readyEpoch != epoch || firstHealth < applied) {
+                        if (readyEpoch != epoch || readyApply != observed || firstHealth < observed.completed) {
                             readyEpoch = epoch
+                            readyApply = observed
                             firstHealth = sampled
                             return@await false
                         }
-                        sampled > firstHealth
+                        if (sampled <= firstHealth) return@await false
+                        // Recheck after the cross-UID link observation. A new
+                        // update invalidates both batches before any send.
+                        if (applied(epoch) != observed) {
+                            readyEpoch = -1L
+                            return@await false
+                        }
+                        true
                     }
                 }
                 var step = "window_before"
                 var result = "none"
+                var boundary = if (expected) "unchecked" else "no_reader"
                 try {
                     val epoch = assertWindow(expectedPid)
-                    if (expected) assertEquals(readyEpoch, epoch)
+                    fun inspectBoundary(): String {
+                        val observed = applied(epoch)
+                        return when {
+                            observed == null -> "incomplete"
+                            observed != readyApply -> "changed"
+                            observed == unavailable -> "unavailable"
+                            else -> "stable"
+                        }
+                    }
+                    if (expected) {
+                        assertEquals(readyEpoch, epoch)
+                        boundary = inspectBoundary()
+                        assertTrue(boundary == "stable" || boundary == "unavailable")
+                    }
                     step = "provider"
                     challenge.set(token)
                     val reply = shell("$command sample --arg $token").toString(Charsets.UTF_8)
+                    // One provider invocation contains all three probes. Observe the
+                    // boundary immediately on return, even when the first probe timed out.
+                    if (expected) boundary = inspectBoundary()
                     val invalid = Regex("""result=invalid_(uid|before|dns_aaaa|dns_a|ipv6|after)\b""")
                     val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
                     result = invalid.find(reply)?.groupValues?.get(1)
                         ?: outcomes.find(reply)?.groupValues?.get(1) ?: "unknown"
                     step = "window_after"
                     assertEquals(epoch, assertWindow(expectedPid))
+                    if (expected) assertTrue(boundary == "stable" || boundary == "unavailable")
                     step = "provider"
                     assertEquals(if (expected) "ok_ok_ok" else "timeout_timeout_timeout", result)
                     step = "receipts"
-                    assertEquals(expected, "$token-1" in dnsReceipts)
-                    assertEquals(expected, "$token-28" in dnsReceipts)
+                    val requiredReceipt: Boolean? = if (expected) true else null
+                    assertEquals(requiredReceipt, dnsReceipts["$token-1"])
+                    assertEquals(requiredReceipt, dnsReceipts["$token-28"])
                     assertEquals(expected, token in ipv6Receipts)
-                } catch (failure: AssertionError) {
-                    val receipts = listOf("$token-1" in dnsReceipts, "$token-28" in dnsReceipts, token in ipv6Receipts)
+                } catch (_: AssertionError) {
+                    fun state(receipt: Boolean?) = when (receipt) {
+                        null -> "missing"
+                        false -> "pending"
+                        true -> "sent"
+                    }
+                    val a = dnsReceipts["$token-1"]
+                    val aaaa = dnsReceipts["$token-28"]
+                    val receipts = listOf(a != null, aaaa != null, token in ipv6Receipts)
                         .joinToString("") { if (it) "1" else "0" }
-                    throw AssertionError("SYN443_AC21_V1 phase=$phase step=$step result=$result receipts=$receipts", failure)
+                    throw AssertionError("SYN443_AC21_V2 phase=$phase step=$step result=$result receipts=$receipts " +
+                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)}")
                 }
             }
             sample("baseline", original)
@@ -595,6 +644,123 @@ class VpnLifecycleTest {
         assertEquals(1, ipv6ApplicationRequests.get())
         assertEquals(2, ipv4ApplicationRequests.get())
     }
+    @Test fun unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid() {
+        // Three independent zones. Only the unavailable one uses the NetBird SDK.
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        val loopback = InetAddresses.parseNumericAddress("127.0.0.1")
+        val publicDns = DatagramSocket(0, loopback)
+        val insideDns = DatagramSocket(0, loopback)
+        val assigned = ServerSocket(0, 1, loopback)
+        val receipts = ConcurrentHashMap.newKeySet<String>()
+        val received = AtomicBoolean()
+        val fixtures = Executors.newFixedThreadPool(3)
+        fun listen(socket: DatagramSocket, zone: String) = fixtures.submit {
+            try {
+                while (!socket.isClosed) {
+                    val packet = DatagramPacket(ByteArray(1500), 1500)
+                    socket.receive(packet)
+                    received.set(true)
+                    val type = TunnelTrafficProvider.prepareReply(packet, "$token.$zone")
+                    if (type != 0) {
+                        receipts.add("$zone-$type")
+                        socket.send(packet)
+                    } else if (String(packet.data, 0, packet.length, Charsets.ISO_8859_1).contains(token, ignoreCase = true)) {
+                        // Count a leak even if the unexpected packet is malformed or has another QTYPE.
+                        receipts.add("misrouted-$zone")
+                        // A leaked overlay question would also receive a usable answer.
+                        if (TunnelTrafficProvider.prepareReply(packet, "$token.overlay") != 0) socket.send(packet)
+                    }
+                }
+            } catch (failure: SocketException) {
+                if (!socket.isClosed) throw failure
+            }
+        }
+        val publicWorker = listen(publicDns, "outside")
+        val insideWorker = listen(insideDns, "inside")
+        val httpWorker = fixtures.submit {
+            assigned.accept().use { socket ->
+                socket.soTimeout = 3_000
+                val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                assertTrue(reader.readLine()?.startsWith("CONNECT 192.0.2.19:80 HTTP/1.") == true)
+                while (!reader.readLine().isNullOrEmpty()) { }
+                val output = socket.getOutputStream()
+                output.write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray())
+                output.flush()
+                assertEquals("GET /ac15/$token HTTP/1.1", reader.readLine())
+                assertEquals("Host: $token.inside.example.invalid", reader.readLine())
+                assertEquals("Connection: close", reader.readLine())
+                assertEquals("", reader.readLine())
+                receipts.add("assigned-http")
+                output.write("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n$token".toByteArray())
+                output.flush()
+            }
+        }
+        try {
+            val config = """{"outbounds":[
+                {"type":"http","tag":"test-proxy","server":"127.0.0.1","server_port":${server.localPort}},
+                {"type":"http","tag":"assigned-proxy","server":"127.0.0.1","server_port":${assigned.localPort}},
+                {"type":"netbird","tag":"overlay","management_url":"https://127.0.0.1","setup_key":"","state_directory":"/rejected-import-path"}],
+                "dns":{"servers":[
+                    {"type":"udp","tag":"public","server":"127.0.0.1","server_port":${publicDns.localPort}},
+                    {"type":"udp","tag":"private","server":"127.0.0.1","server_port":${insideDns.localPort}},
+                    {"type":"netbird","tag":"overlay-dns","outbound":"overlay"}],
+                    "rules":[{"domain_suffix":["overlay.example.invalid"],"action":"route","server":"overlay-dns"},
+                             {"domain_suffix":["inside.example.invalid"],"action":"route","server":"private"}],
+                    "final":"public"},
+                "route":{"rules":[{"ip_cidr":["192.0.2.19/32"],"outbound":"assigned-proxy"}],"final":"test-proxy"}}"""
+            call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
+            connect()
+            await { status().optJSONObject("netbird")?.optString("reason") == "enrollment_required" }
+            awaitOwnedDefaultRoutes()
+            val native = checkNotNull(pid())
+            val generation = status().getLong("generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            val tunnel = checkNotNull(connectivity.activeNetwork)
+            val epoch = awaitHandoverBaseline(native, generation, token)
+            val command = "content call --uri content://io.syn443.android.test.traffic --method"
+            val result = try {
+                shell("$command splitDns --arg $token").toString(Charsets.UTF_8)
+            } catch (_: Exception) {
+                "" // A failed shell call is terminal. Do not log the command or retry.
+            }
+            if ("result=${token}_split_ok" !in result) {
+                // Only closed outcomes and presence bits leave the fixture. Do not send more traffic.
+                val stage = Regex("result=invalid_(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|" +
+                    "inside_dns_timeout|inside_http_timeout|overlay_aaaa|public_aaaa|public_aaaa_timeout|after)\\b")
+                    .find(result)?.groupValues?.get(1) ?: "unknown"
+                val bits = listOf(received.get(), "outside-1" in receipts, "inside-1" in receipts,
+                    "assigned-http" in receipts, "outside-28" in receipts, receipts.any { it.startsWith("misrouted-") },
+                    publicWorker.isDone || insideWorker.isDone).joinToString("") { if (it) "1" else "0" }
+                val same = runCatching {
+                    val current = status()
+                    listOf(native == pid(), generation == current.getLong("generation"),
+                        epoch == current.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
+                        current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
+                }.getOrDefault("unknown")
+                fail("SYN443_AC15_V1 stage=$stage receipts=$bits same=$same")
+            }
+            httpWorker.get(2, TimeUnit.SECONDS)
+            val after = status()
+            assertEquals(generation, after.getLong("generation"))
+            assertEquals(epoch, after.getLong("networkEpoch"))
+            assertEquals("Online", after.getString("phase"))
+            assertEquals("enrollment_required", after.getJSONObject("netbird").getString("reason"))
+            assertEquals(native, pid())
+            // Keep both resolvers listening until this owner can send no more packets.
+            call("disconnect")
+            await { stoppedForFixture() }
+        } finally {
+            assigned.close()
+            publicDns.close()
+            insideDns.close()
+            fixtures.shutdownNow()
+            assertTrue("Split fixture workers did not retire", fixtures.awaitTermination(4, TimeUnit.SECONDS))
+        }
+        publicWorker.get(1, TimeUnit.SECONDS)
+        insideWorker.get(1, TimeUnit.SECONDS)
+        assertEquals(setOf("outside-1", "outside-28", "inside-1", "assigned-http"), receipts)
+    }
+
     @Test fun unavailableOptionalOverlayDoesNotBlockVpnOrLeakPrivateRoute() {
         // Prove the default proxy would serve both exact destinations if a rule fell through.
         connect()
@@ -714,23 +880,49 @@ class VpnLifecycleTest {
         }
     }
 
+    private fun heldBindStatus(generation: Long): JSONObject = status().also { current ->
+        assertEquals(generation, current.getLong("generation"))
+        assertNotEquals("Native bind hold expired", "expired", current.optString("testNativeHoldState"))
+    }
+
+    private fun awaitHeldBind(generation: Long) = await {
+        val current = heldBindStatus(generation)
+        current.optLong("testNativeHoldGeneration", -1L) == generation &&
+            current.optString("testNativeHoldState") == "held" &&
+            current.optString("phase") == "Connecting" && pid() != null
+    }
+
+    private fun releaseHeldBind(generation: Long, action: String) {
+        val extras = android.os.Bundle().apply { putLong("holdGeneration", generation) }
+        val reply = context.contentResolver.call(uri, "test-native-start", action, extras)
+        assertTrue("Native bind release rejected", reply?.getBoolean("ok") == true)
+    }
+
+    private fun waitingWithoutEngine(current: JSONObject, held: Boolean): Boolean =
+        (!held || current.optLong("testNativeHoldGeneration", -1L) == current.getLong("generation") &&
+            current.optString("testNativeHoldState") == "released") &&
+            current.optBoolean("engineStateKnown") && current.opt("engineActive") == false &&
+            current.optString("phase") == "NoNetwork" && pid() == null
+
     @Test fun networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         val before = status()
+        val generation = before.getLong("generation") + 1
         call("test-native-start", "hold")
         try {
             call("connect")
-            await { pid() != null && status().optString("phase") == "Connecting" }
+            awaitHeldBind(generation)
             assertEquals(0, tunnels.get())
             shell("svc wifi disable")
-            await { !wifiPresent() && status().optString("phase") == "NoNetwork" }
-            assertNotNull("Loss must be observed while the native startup is held", pid())
-            call("test-native-start", "release")
             await {
-                val observed = status()
-                pid() == null && !observed.optBoolean("engineActive") && observed.optString("phase") == "NoNetwork"
+                val current = heldBindStatus(generation)
+                current.optString("testNativeHoldState") == "held" &&
+                    !wifiPresent() && current.optString("phase") == "NoNetwork"
             }
-            val waiting = status()
+            assertNotNull("Loss must be observed while the native startup is held", pid())
+            releaseHeldBind(generation, "release")
+            await { waitingWithoutEngine(heldBindStatus(generation), held = true) }
+            val waiting = heldBindStatus(generation)
             assertTrue(waiting.getBoolean("desiredOn"))
             assertEquals("network_unavailable", waiting.getString("reason"))
             assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
@@ -753,21 +945,21 @@ class VpnLifecycleTest {
             if (!duringBind) await { wifiPresent(requireValidated = true) }
             call("test-reset")
             val before = status()
+            val generation = before.getLong("generation") + 1
             val requestCount = tunnels.get()
             call("test-native-start", if (duringBind) "hold" else "missing-underlay")
             try {
                 call("connect")
                 if (duringBind) {
-                    await { pid() != null && status().optString("phase") == "Connecting" }
-                    call("test-native-start", "missing-underlay")
+                    awaitHeldBind(generation)
+                    releaseHeldBind(generation, "missing-underlay")
                 }
                 await {
-                    val current = status()
-                    pid() == null && !current.optBoolean("engineActive") && current.optString("phase") == "NoNetwork" &&
-                        current.optBoolean("testMissingNativeUnderlayObserved")
+                    val current = heldBindStatus(generation)
+                    current.optBoolean("testMissingNativeUnderlayObserved") && waitingWithoutEngine(current, held = duringBind)
                 }
                 assertTrue("Platform Wi-Fi observation must still exist", wifiPresent())
-                val waiting = status()
+                val waiting = heldBindStatus(generation)
                 assertEquals("network_unavailable", waiting.getString("reason"))
                 assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
                 assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
@@ -935,50 +1127,79 @@ class VpnLifecycleTest {
             ?: Regex("result=(invalid_(?:uid|before|dns_a|between|repeat|after))\\b").find(output)?.groupValues?.get(1) ?: "invalid"
     }
 
-    // Online can precede the initial native interface reset. Require the actual
-    // traffic UID to see the tunnel in two separate batches. No DNS warm-up.
-    private fun awaitHandoverBaseline(owner: Int, generation: Long, token: String) {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val tunnel = checkNotNull(connectivity.activeNetwork)
-        val endpoint = InetAddresses.parseNumericAddress("192.0.2.2")
-        var firstEpoch = -1L
-        var firstSample = -1L
-        var lastChecked = -1L
-        await {
-            val current = status()
-            assertEquals(owner, pid())
-            assertEquals(generation, current.getLong("generation"))
-            assertTrue(current.getBoolean("desiredOn"))
-            val epoch = current.getLong("networkEpoch")
-            val health = current.getJSONObject("internetChecks")
-            val caps = connectivity.getNetworkCapabilities(tunnel)
-            val link = connectivity.getLinkProperties(tunnel)
-            if (current.optString("phase") != "Online" || current.opt("engineActive") != true ||
-                health.opt("current") != true || connectivity.activeNetwork != tunnel ||
-                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true ||
-                link?.dnsServers?.contains(endpoint) != true || !wifiPresent(requireValidated = true)) {
-                firstEpoch = -1L
-                firstSample = -1L
-                return@await false
+    private data class HandoverSample(val epoch: Long, val sampled: Long)
+
+    private class HandoverBaseline {
+        private var firstEpoch: Long? = null
+        private var lastChecked = -1L
+
+        fun confirm(before: HandoverSample?, afterReady: () -> HandoverSample?): Long? {
+            if (before == null) {
+                firstEpoch = null
+                return null
             }
-            val sampled = health.getJSONObject("lastBatch").getLong("sampledElapsedMs")
-            if (sampled <= lastChecked) return@await false
-            lastChecked = sampled
-            if (handoverTraffic("ready", token) != "ready") {
-                firstEpoch = -1L
-                firstSample = -1L
-                return@await false
+            if (before.sampled <= lastChecked) return null
+            lastChecked = before.sampled
+            // A network change during the other UID's link check invalidates
+            // the pair. Neither side of that check proves the new epoch ready.
+            val after = afterReady()
+            if (after == null || after.epoch != before.epoch || after.sampled < before.sampled) {
+                firstEpoch = null
+                return null
             }
-            if (firstSample < 0 || firstEpoch != epoch) {
-                firstEpoch = epoch
-                firstSample = sampled
-                return@await false
-            }
-            sampled > firstSample
+            if (firstEpoch == before.epoch) return before.epoch
+            firstEpoch = before.epoch
+            return null
         }
     }
 
+    private fun verifyHandoverEpochChangeDuringReady() {
+        val baseline = HandoverBaseline()
+        val first = HandoverSample(7L, 10L)
+        val second = HandoverSample(7L, 20L)
+        val changed = HandoverSample(8L, 30L)
+        val next = HandoverSample(8L, 40L)
+        assertNull(baseline.confirm(first) { first })
+        assertNull(baseline.confirm(second) { changed })
+        assertNull(baseline.confirm(changed) { changed })
+        assertNull(baseline.confirm(changed) { error("Repeated sample must not poll the traffic UID") })
+        assertEquals(8L, checkNotNull(baseline.confirm(next) { next }))
+    }
+
+    // Online can precede the initial native interface reset. Require the actual
+    // traffic UID to see the tunnel in two separate batches. No DNS warm-up.
+    private fun awaitHandoverBaseline(owner: Int, generation: Long, token: String): Long {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val tunnel = checkNotNull(connectivity.activeNetwork)
+        val endpoint = InetAddresses.parseNumericAddress("192.0.2.2")
+        fun sample(): HandoverSample? {
+            assertEquals(owner, pid())
+            val caps = connectivity.getNetworkCapabilities(tunnel)
+            val link = connectivity.getLinkProperties(tunnel)
+            val wifi = wifiPresent(requireValidated = true)
+            val current = status()
+            assertEquals(generation, current.getLong("generation"))
+            assertTrue(current.getBoolean("desiredOn"))
+            val health = current.getJSONObject("internetChecks")
+            if (current.optString("phase") != "Online" || current.opt("engineActive") != true ||
+                health.opt("current") != true || connectivity.activeNetwork != tunnel ||
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true ||
+                link?.dnsServers?.contains(endpoint) != true || !wifi) return null
+            return HandoverSample(current.getLong("networkEpoch"), health.getJSONObject("lastBatch").getLong("sampledElapsedMs"))
+        }
+        val baseline = HandoverBaseline()
+        var confirmed: Long? = null
+        await {
+            confirmed = baseline.confirm(sample()) {
+                if (handoverTraffic("ready", token) == "ready") sample() else null
+            }
+            confirmed != null
+        }
+        return checkNotNull(confirmed)
+    }
+
     @Test fun nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent() {
+        verifyHandoverEpochChangeDuringReady()
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         call("operator-read-access", "revoke")
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
@@ -1014,34 +1235,46 @@ class VpnLifecycleTest {
             val generation = status().getLong("generation")
             val connectivity = context.getSystemService(ConnectivityManager::class.java)
             val tunnel = checkNotNull(connectivity.activeNetwork)
-            awaitHandoverBaseline(owner, generation, token)
+            val baselineEpoch = awaitHandoverBaseline(owner, generation, token)
             // Exercise unbound UDP sockets in a separate app UID. Keep failures
             // distinguishable by line in sanitized CI without logging DNS data.
             val started = android.os.SystemClock.elapsedRealtime()
-            val baselineEpoch = status().getLong("networkEpoch")
             val baselineAnswer = handoverTraffic("handoverInitialPair", token)
-            assertFalse(worker.isDone)
-            // CI exposes only source lines. Keep these checks separate.
-            assertNotEquals("invalid_uid", baselineAnswer)
-            assertNotEquals("invalid_before", baselineAnswer)
-            assertNotEquals("invalid_dns_a", baselineAnswer)
-            assertNotEquals("invalid_between", baselineAnswer)
-            assertNotEquals("invalid_repeat", baselineAnswer)
-            assertNotEquals("invalid_after", baselineAnswer)
-            assertNotEquals("invalid", baselineAnswer)
-            assertTrue("No datagram received", received.get() > 0)
-            assertTrue("No matching A question", receipts.get() > 0)
-            assertNotEquals("timeout", baselineAnswer)
-            assertNotEquals("repeat_timeout", baselineAnswer)
-            assertEquals("ok", baselineAnswer)
-            await(2_000) { sent.get() > 0 }
-            assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())
-            assertEquals(1, sent.get())
-            assertEquals(tunnel, connectivity.activeNetwork)
-            assertEquals(owner, pid())
-            val afterPair = status()
-            assertEquals(generation, afterPair.getLong("generation"))
-            assertEquals(baselineEpoch, afterPair.getLong("networkEpoch"))
+            try {
+                assertFalse(worker.isDone)
+                assertNotEquals("invalid_uid", baselineAnswer)
+                assertNotEquals("invalid_before", baselineAnswer)
+                assertNotEquals("invalid_dns_a", baselineAnswer)
+                assertNotEquals("invalid_between", baselineAnswer)
+                assertNotEquals("invalid_repeat", baselineAnswer)
+                assertNotEquals("invalid_after", baselineAnswer)
+                assertNotEquals("invalid", baselineAnswer)
+                assertTrue("No datagram received", received.get() > 0)
+                assertTrue("No matching A question", receipts.get() > 0)
+                assertNotEquals("timeout", baselineAnswer)
+                assertNotEquals("repeat_timeout", baselineAnswer)
+                assertEquals("ok", baselineAnswer)
+                await(2_000) { sent.get() > 0 }
+                assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())
+                assertEquals(1, sent.get())
+                assertEquals(tunnel, connectivity.activeNetwork)
+                assertEquals(owner, pid())
+                val afterPair = status()
+                assertEquals(generation, afterPair.getLong("generation"))
+                assertEquals(baselineEpoch, afterPair.getLong("networkEpoch"))
+            } catch (failure: AssertionError) {
+                // Observe only after failure. Each digit is 0, 1 or at least 2.
+                val udp = listOf(received.get(), receipts.get(), sent.get()).joinToString("") { it.coerceAtMost(2).toString() }
+                val same = runCatching {
+                    val current = status()
+                    listOf(owner == pid(), generation == current.getLong("generation"),
+                        baselineEpoch == current.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
+                        current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
+                }.getOrDefault("unknown")
+                // Keep the original assertion line for the CI parser. No DNS data or identifiers.
+                throw AssertionError("SYN443_HANDOVER_V1 phase=baseline result=$baselineAnswer udp=$udp same=$same", failure)
+                    .apply { stackTrace = failure.stackTrace }
+            }
             call("test-native-start", "ready-missing")
             val waiting = reconnectWithReadyNetworkLookupFault()
             changed.set(true)
@@ -1082,25 +1315,38 @@ class VpnLifecycleTest {
             val packetsBefore = received.get()
             val sentBefore = sent.get()
             val answer = handoverTraffic("handoverChanged", token)
-            assertFalse(worker.isDone)
-            assertNotEquals("invalid_uid", answer)
-            assertNotEquals("invalid_before", answer)
-            assertNotEquals("invalid_after", answer)
-            assertNotEquals("invalid", answer)
-            assertNotEquals("stale", answer)
-            assertTrue("No new datagram", received.get() > packetsBefore)
-            assertTrue("New path must reach the resolver", receipts.get() > before)
-            assertNotEquals("invalid_dns_a", answer)
-            assertNotEquals("timeout", answer)
-            assertEquals("ok", answer)
-            assertEquals(tunnel, connectivity.activeNetwork)
-            assertEquals(sampleEpoch, status().getLong("networkEpoch"))
-            assertTrue("Original DNS TTL must not expire during the handover",
-                android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
-            assertEquals(owner, pid())
-            assertEquals(generation, status().getLong("generation"))
-            // UDP delivery can precede the fixture thread incrementing its counter.
-            await(2_000) { sent.get() > sentBefore }
+            try {
+                assertFalse(worker.isDone)
+                assertNotEquals("invalid_uid", answer)
+                assertNotEquals("invalid_before", answer)
+                assertNotEquals("invalid_after", answer)
+                assertNotEquals("invalid", answer)
+                assertNotEquals("stale", answer)
+                assertTrue("No new datagram", received.get() > packetsBefore)
+                assertTrue("New path must reach the resolver", receipts.get() > before)
+                assertNotEquals("invalid_dns_a", answer)
+                assertNotEquals("timeout", answer)
+                assertEquals("ok", answer)
+                assertEquals(tunnel, connectivity.activeNetwork)
+                assertEquals(sampleEpoch, status().getLong("networkEpoch"))
+                assertTrue("Original DNS TTL must not expire during the handover",
+                    android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
+                assertEquals(owner, pid())
+                assertEquals(generation, status().getLong("generation"))
+                // UDP delivery can precede the fixture thread incrementing its counter.
+                await(2_000) { sent.get() > sentBefore }
+            } catch (failure: AssertionError) {
+                val udp = listOf(received.get() - packetsBefore, receipts.get() - before, sent.get() - sentBefore)
+                    .joinToString("") { it.coerceIn(0, 2).toString() }
+                val same = runCatching {
+                    val observed = status()
+                    listOf(owner == pid(), generation == observed.getLong("generation"),
+                        sampleEpoch == observed.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
+                        observed.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
+                }.getOrDefault("unknown")
+                throw AssertionError("SYN443_HANDOVER_CHANGED_V1 result=$answer udp=$udp same=$same", failure)
+                    .apply { stackTrace = failure.stackTrace }
+            }
             val denied = shell("content call --uri content://io.syn443.operator.read --method network-apply-status")
             assertTrue(denied.toString(Charsets.UTF_8).contains("local_consent_required"))
         } finally {

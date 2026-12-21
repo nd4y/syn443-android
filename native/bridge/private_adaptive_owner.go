@@ -54,6 +54,7 @@ type privateAdaptiveOwnerReport struct {
 	Hops                 []string                 `json:"hops"`
 	Code                 string                   `json:"code"`
 	CheckCode            string                   `json:"checkCode"`
+	CheckCause           string                   `json:"checkCause,omitempty"`
 	CheckCompletedBootMS int64                    `json:"checkCompletedBootMs,omitempty"`
 	ElapsedMS            int64                    `json:"elapsedMs"`
 	ProbeMS              int64                    `json:"probeMs"`
@@ -357,6 +358,7 @@ func (o *privateAdaptiveOwner) run(ctx context.Context, cancel context.CancelFun
 			return
 		}
 		o.report.Code, o.report.CheckCode, o.report.CheckCompletedBootMS, o.report.ElapsedMS = "probe_unavailable", "", 0, 0
+		o.report.CheckCause = ""
 		o.report.CheckPlan = nil
 		o.report.IngressFailure = nil
 		fresh := !panicked && released && ctx.Err() == nil && started >= 0 && now >= started && now-started < 30_000 && privateAdaptiveWorkCurrent(ctx, o.hub.pool.lease.clock)
@@ -379,6 +381,8 @@ func (o *privateAdaptiveOwner) run(ctx context.Context, cancel context.CancelFun
 			o.report.Code, o.report.CheckCode, o.report.CheckCompletedBootMS = "check_failed", failure.code, failure.completedBootMS
 			if failure.code == "dial_failed" && failure.ingressRefused {
 				o.report.IngressFailure = &privateIngressFailure{SchemaVersion: 1, HopIndex: 0, Kind: "tcp_refused"}
+			} else {
+				o.report.CheckCause = privateDNSCheckCause(failure.code, failure.cause)
 			}
 		}
 		if now >= started && now-started <= 30_000 {
@@ -422,6 +426,7 @@ func (o *privateAdaptiveOwner) snapshot() string {
 			// observation metadata permanently, while retaining actual flows.
 			o.report.Code, o.report.CheckCode, o.report.CheckCompletedBootMS = "probe_unavailable", "", 0
 			report.Code, report.CheckCode, report.CheckCompletedBootMS = "probe_unavailable", "", 0
+			o.report.CheckCause, report.CheckCause = "", ""
 			o.report.CheckPlan, report.CheckPlan = o.report.CheckPlan.unknown(), report.CheckPlan.unknown()
 			o.report.IngressFailure, report.IngressFailure = nil, nil
 		}
@@ -446,6 +451,7 @@ func (o *privateAdaptiveOwner) snapshot() string {
 	o.hub.pool.mu.Unlock()
 	o.hub.mu.Unlock()
 	if !report.Ready {
+		report.CheckCause = ""
 		report.IngressFailure = nil
 		report.Receipt = ""
 		report.SelectionToken = 0
@@ -520,6 +526,7 @@ func (o *privateAdaptiveOwner) cancelProbe(request string, expectedEpoch uint64,
 	}
 	o.receipt, o.report.Receipt, o.report.Code = nil, "", "cancelled"
 	o.report.CheckCode, o.report.CheckCompletedBootMS, o.report.CheckPlan = "", 0, nil
+	o.report.CheckCause = ""
 	o.report.IngressFailure = nil
 	o.report.ProbeMS, o.report.ElapsedMS = 0, 0
 	return true

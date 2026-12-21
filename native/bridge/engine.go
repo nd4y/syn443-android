@@ -252,6 +252,21 @@ func (e *Runtime) Close() error { e.Cancel(); return e.box.Close() }
 func (e *Runtime) StartRouteChecks(request string) bool { return e.routes.start(request) }
 func (e *Runtime) RouteCheckStatus() string             { return e.routes.snapshot() }
 func (e *Runtime) CancelRouteChecks()                   { e.routes.cancelOrdinary() }
+
+// CancelStaticRouteRequest checks ownership and cancellation under the same
+// lock as publication. A completed report must survive a racing cancel.
+func (e *Runtime) CancelStaticRouteRequest(request string) bool {
+	r := e.routes
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if request == "" || len(request) > 80 || r.assigned != nil || !r.busy ||
+		!r.report.Running || r.report.Request != request || r.cancel == nil {
+		return false
+	}
+	r.stopLocked()
+	return true
+}
+
 func (e *Runtime) SelectVerifiedRoute(request, checkID, group, previous, candidate string) bool {
 	return e.routes.selectVerified(request, checkID, group, previous, candidate)
 }

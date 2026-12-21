@@ -146,3 +146,15 @@ connection status. A network change discards the cached report. Cached SDK
 data from before that boundary, observations older than 25 seconds and unknown
 channel fields display a wait for fresh data. Rendering uses the existing
 controller snapshot and starts no additional network requests.
+
+## Selected VLESS proxy
+
+The proxy label describes the current TCP selection for a new connection.
+An established session can still use its earlier path. A URL-test group can
+have a UDP selection while TCP is unsettled. In this case, the status waits
+for a TCP selection, even if the UDP member also supports streams.
+
+The native report follows the selected group members to a TCP-capable VLESS
+outbound. Missing, cyclic or unresolved selections leave the label empty.
+Android also drops the label for inactive, inconsistent or stale reports.
+The configured transport, peer list and diagnostic results remain independent.

@@ -14,7 +14,7 @@ from instrumentation_timing import HostReceiptTiming, collect_instrumentation
 
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 LIFECYCLE_SECONDS = 600
-LIFECYCLE_COUNT = 24
+LIFECYCLE_COUNT = 25
 
 
 def source_inventory(root):
@@ -94,6 +94,8 @@ def interruption(reporter_line, completed, total, active):
 
 VPN_LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid')
+HANDOVER_IDENTITY = (VPN_LIFECYCLE_CLASS, 'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent')
+AC15_IDENTITY = (VPN_LIFECYCLE_CLASS, 'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
 VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recovering', 'Degraded',
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
@@ -152,11 +154,50 @@ def vpn_lifecycle_snapshot(stack_head):
 def ac21_checkpoint(stack_head):
     # Admit only the synthetic outcome, never the per-probe challenge, shell reply or exception text.
     match = re.fullmatch(
-        r'java\.lang\.AssertionError: SYN443_AC21_V1 phase=(baseline|no_reader|restored) '
+        r'java\.lang\.AssertionError: SYN443_AC21_V([12]) phase=(baseline|no_reader|restored) '
         r'step=(window_before|provider|window_after|receipts) '
         r'result=(none|uid|before|dns_a|dns_aaaa|ipv6|after|unknown|(?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout)) '
-        r'receipts=([01]{3})', stack_head,
+        r'receipts=([01]{3})(?: apply=(unchecked|no_reader|incomplete|changed|unavailable|stable) '
+        r'a=(missing|pending|sent) aaaa=(missing|pending|sent))?', stack_head,
     )
+    if not match:
+        return None
+    version, phase, step, result, receipts, boundary, a, aaaa = match.groups()
+    if version == '1':
+        return (phase, step, result, receipts) if boundary is None else None
+    if boundary is None or (phase == 'no_reader') != (boundary == 'no_reader'):
+        return None
+    if (a == 'missing') != (receipts[0] == '0') or (aaaa == 'missing') != (receipts[1] == '0'):
+        return None
+    return phase, step, result, receipts, boundary, a, aaaa
+
+
+def handover_checkpoint(stack_head):
+    match = re.fullmatch(
+        r'java\.lang\.AssertionError: SYN443_HANDOVER_V1 phase=baseline '
+        r'result=(ready|ok|timeout|repeat_timeout|stale|invalid(?:_uid|_before|_dns_a|_between|_repeat|_after)?) '
+        r'udp=([012]{3}) same=([01]{5}|unknown)', stack_head,
+    )
+    return match.groups() if match else None
+
+
+def dns_checkpoint(identity, stack_head):
+    # Never emit exception messages, queries, addresses, names or process IDs.
+    if identity == AC15_IDENTITY:
+        match = re.fullmatch(
+            r'java\.lang\.AssertionError: SYN443_AC15_V1 stage='
+            r'(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|inside_dns_timeout|inside_http_timeout|'
+            r'overlay_aaaa|public_aaaa|public_aaaa_timeout|after|unknown) receipts=([01]{7}) same=([01]{5}|unknown)',
+            stack_head,
+        )
+    elif identity == HANDOVER_IDENTITY:
+        match = re.fullmatch(
+            r'java\.lang\.AssertionError: SYN443_HANDOVER_CHANGED_V1 '
+            r'result=(ok|timeout|stale|invalid(?:_uid|_before|_dns_a|_after)?) '
+            r'udp=([012]{3}) same=([01]{5}|unknown)', stack_head,
+        )
+    else:
+        return None
     return match.groups() if match else None
 
 
@@ -179,6 +220,8 @@ def parse_run(output, *, timed_out=False, timing=None):
     failure_categories = {}
     vpn_snapshots = {}
     ac21_checkpoints = {}
+    handover_checkpoints = {}
+    dns_checkpoints = {}
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
     reading_stack = False
@@ -210,6 +253,10 @@ def parse_run(output, *, timed_out=False, timing=None):
                 if active == AC21_IDENTITY:
                     # Multiple stack headers are ambiguous even if only one of them matches.
                     ac21_checkpoints[active] = ac21_checkpoint(value) if active not in ac21_checkpoints else None
+                if active == HANDOVER_IDENTITY:
+                    handover_checkpoints[active] = handover_checkpoint(value) if active not in handover_checkpoints else None
+                if active in (AC15_IDENTITY, HANDOVER_IDENTITY):
+                    dns_checkpoints[active] = dns_checkpoint(active, value) if active not in dns_checkpoints else None
                 if active[0] == VPN_LIFECYCLE_CLASS:
                     snapshot = vpn_lifecycle_snapshot(value)
                     if snapshot is not None:
@@ -281,8 +328,23 @@ def parse_run(output, *, timed_out=False, timing=None):
                 button, result, error, lifecycle = resource_ui_checkpoints[classname, method]
                 print(f'Resource UI checkpoint: button={button}, result={result}, error={error}, lifecycle={lifecycle}')
             if code in (-1, -2) and ac21_checkpoints.get((classname, method)) is not None:
-                phase, step, result, receipts = ac21_checkpoints[classname, method]
-                print(f'AC21 checkpoint: phase={phase}, step={step}, result={result}, receipts={receipts}')
+                phase, step, result, receipts, *observations = ac21_checkpoints[classname, method]
+                line = f'AC21 checkpoint: phase={phase}, step={step}, result={result}, receipts={receipts}'
+                if observations:
+                    boundary, a, aaaa = observations
+                    line += f', apply={boundary}, a={a}, aaaa={aaaa}'
+                print(line)
+            if code in (-1, -2) and handover_checkpoints.get((classname, method)) is not None:
+                result, udp, same = handover_checkpoints[classname, method]
+                print(f'Handover baseline: result={result}, received/matched/sent={udp}, '
+                      f'same-owner/generation/epoch/tunnel/online={same}')
+            if code in (-1, -2) and dns_checkpoints.get((classname, method)) is not None:
+                outcome, bits, same = dns_checkpoints[classname, method]
+                if (classname, method) == AC15_IDENTITY:
+                    print(f'AC15 DNS checkpoint: stage={outcome}, receipts={bits}, same={same}')
+                else:
+                    print(f'Handover changed: result={outcome}, received/matched/sent={bits}, '
+                          f'same-owner/generation/epoch/tunnel/online={same}')
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')

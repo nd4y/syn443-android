@@ -23,7 +23,8 @@ func (fakeManager) Outbound(string) (adapter.Outbound, bool) { return fakeVLESS{
 
 type fakeVLESS struct{ adapter.Outbound }
 
-func (fakeVLESS) Type() string { return "vless" }
+func (fakeVLESS) Type() string      { return "vless" }
+func (fakeVLESS) Network() []string { return []string{"tcp"} }
 
 type pendingPeer struct {
 	peerClient

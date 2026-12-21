@@ -46,6 +46,12 @@ private fun Home(consentGeneration: Long) {
         Text("SYN443", style = MaterialTheme.typography.headlineLarge)
         Text("Secure Your Network")
         VpnControls(consentGeneration) { vpnStopped ->
+            // Keep diagnostics above the account controls. Their height changes
+            // during refresh, reauthentication and administrator discovery.
+            TextButton(
+                onClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
+                modifier = Modifier.testTag("support-diagnostics"),
+            ) { Text("Диагностический архив") }
             LoginControls(vpnStopped)
             TextButton(
                 onClick = { context.startActivity(Intent(context, EnrollmentActivity::class.java)) },
@@ -59,10 +65,6 @@ private fun Home(consentGeneration: Long) {
                 onClick = { context.startActivity(Intent(context, io.syn443.android.update.UpdateActivity::class.java)) },
                 modifier = Modifier.testTag("application-update"),
             ) { Text("Обновление приложения") }
-            TextButton(
-                onClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
-                modifier = Modifier.testTag("support-diagnostics"),
-            ) { Text("Диагностический архив") }
         }
         if (BuildConfig.DEBUG) {
             var demoOpen by rememberSaveable { mutableStateOf(false) }

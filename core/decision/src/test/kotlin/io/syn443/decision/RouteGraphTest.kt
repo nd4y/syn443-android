@@ -185,6 +185,41 @@ class RouteGraphTest {
         }
     }
 
+    @Test fun chainPreflightMatchesCompletePathsAcrossAllPolicyModes() {
+        for (element in fixture().getValue("validCases").jsonArray) {
+            val graph = graph(element.jsonObject)
+            val expected = mutableSetOf<List<String>>()
+            for (group in graph.groupIDs()) for (mode in NetworkMode.policyModes) {
+                val paths = enumerate(graph.frontier(group, context, mode, emptyList(), 100, 600_000))
+                for (path in paths) if (path.hops.size > 1) expected.add(path.hops)
+            }
+            val actual = mutableSetOf<List<String>>()
+            graph.checkDeclaredChains { path -> actual.add(path) }
+            assertEquals(expected, actual)
+        }
+    }
+
+    @Test fun chainPreflightSkipsDeadPrefixesAndRespectsTheExitAndEdgeFeatures() {
+        val ids = listOf("entry", "absent", "weak", "middle", "other", "last")
+        val hops = ids.joinToString(",") { id ->
+            val modes = if (id == "absent") "[]" else """["CELLULAR_RESTRICTED"]"""
+            val exit = if (id == "other") "RU" else "INTERNAL"
+            """{"id":"$id","entryModes":$modes,"exitClass":"$exit","features":["TCP","IPV4"]}"""
+        }
+        val edges = listOf("entry" to "middle", "absent" to "middle", "weak" to "middle",
+            "middle" to "entry", "middle" to "other", "middle" to "last").joinToString(",") { (from, to) ->
+            val features = if (from == "weak") """["TCP"]""" else """["TCP","IPV4"]"""
+            """{"from":"$from","to":"$to","features":$features}"""
+        }
+        val raw = """{"schemaVersion":1,"hops":[$hops],"edges":[$edges],
+            "templates":[{"id":"chain","slots":[["entry","absent","weak","other"],["middle"],["other","entry","last"]]}],
+            "groups":[{"id":"inside","intent":"INTERNAL","features":["TCP","IPV4"],"templates":["chain"]}]}"""
+        val graph = RouteGraph.decode(raw.toByteArray(), ids)
+        val seen = mutableListOf<List<String>>()
+        graph.checkDeclaredChains { seen.add(it) }
+        assertEquals(listOf(listOf("entry", "middle", "last")), seen)
+    }
+
     @Test fun graphWarmHintDoesNotBypassModeTemplateExpiryOrContext() {
         val g = graph(fixture().getValue("validCases").jsonArray.first().jsonObject)
         val long = listOf("entry", "transit", "exit-a")
@@ -239,6 +274,30 @@ class RouteGraphTest {
         val one = synthetic(1, listOf(1))
         assertTrue(RouteGraph.decode(one.first.toString().toByteArray(), one.second)
             .isDeclaredPath("foreign", NetworkMode.WIFI, one.second))
+    }
+
+    @Test fun chainPreflightChecksTheLastOf4096FourHopCombinations() {
+        val (base, ids) = synthetic(32, listOf(8, 8, 8, 8))
+        val layers = ids.chunked(8)
+        val slots = JsonArray(layers.map { layer -> JsonArray(layer.map(::JsonPrimitive)) })
+        val template = buildJsonObject { put("id", "wide"); put("slots", slots) }
+        val edges = JsonArray(layers.zipWithNext().flatMap { (left, right) ->
+            left.flatMap { from -> right.map { to -> buildJsonObject {
+                put("from", from); put("to", to)
+                put("features", JsonArray(listOf(JsonPrimitive("TCP"), JsonPrimitive("IPV4"))))
+            } } }
+        })
+        val raw = JsonObject(base + mapOf("templates" to JsonArray(listOf(template)), "edges" to edges))
+        val graph = RouteGraph.decode(raw.toString().toByteArray(), ids)
+        var count = 0
+        var last: List<String>? = null
+        graph.checkDeclaredChains { path ->
+            assertTrue(graph.isDeclaredPath("foreign", NetworkMode.WIFI, path))
+            count++
+            last = path
+        }
+        assertEquals(4096, count)
+        assertEquals(layers.map { it.last() }, last)
     }
 
     @Test fun perIntentBoundDeduplicatesSharedTemplatesAndRejectsSplitOverflow() {

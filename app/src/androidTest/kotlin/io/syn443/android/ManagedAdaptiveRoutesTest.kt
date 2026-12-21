@@ -54,11 +54,17 @@ class ManagedAdaptiveRoutesTest {
     }
 
 
-    private fun sharedExitConfig(): String {
-        val config = JSONObject(config())
+    private fun competingExitConfig(shared: Boolean, mixed: Boolean = false): String {
+        val config = JSONObject(config(choices = if (shared) 2 else 3))
         val wire = config.getJSONObject("adaptive_routes")
         val graph = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("graphB64")), Charsets.UTF_8))
-        val direct = JSONObject().put("id", "one").put("slots", JSONArray().put(JSONArray().put("hop-01")))
+        val single = if (shared) "hop-01" else "hop-02"
+        val direct = JSONObject().put("id", "one").put("slots", JSONArray().put(JSONArray().put(single)))
+        if (mixed) {
+            val catalogue = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("catalogueB64")), Charsets.UTF_8))
+            catalogue.getJSONObject("hop-00").put("type", "socks").put("version", "5")
+            wire.put("catalogueB64", b64(canonical(catalogue)))
+        }
         val chain = JSONObject().put("id", "two").put("slots",
             JSONArray().put(JSONArray().put("hop-00")).put(JSONArray().put("hop-01")))
         val edge = JSONObject().put("from", "hop-00").put("to", "hop-01")
@@ -189,6 +195,71 @@ class ManagedAdaptiveRoutesTest {
             assertTrue(h.historicalFailures.isEmpty())
             assertTrue(h.commands.none {it.optString("command")=="cancel"})
             assertEquals(4,h.starts().size)
+        }
+    }
+
+    @Test fun sharedDnsFailureAcrossActiveGroupsDoesNotPoisonIndependentPathsAfterResolverRecovers() {
+        val engine=JSONObject(config(groupCount=2,choices=2))
+        val checks=engine.getJSONArray("route_checks")
+        repeat(checks.length()) {index->
+            checks.getJSONObject(index).getJSONArray("checks").getJSONObject(0).put("target","common-target.example.invalid:22")
+        }
+        for(cause in listOf("dns_timeout","dns_not_found","dns_failed")) Harness(engine.toString()).use {h->
+            h.ready()
+            val second=checkNotNull(h.tick(1_000));assertEquals("group-01",second.getString("group"));h.selected(second,1_000)
+            val first=checkNotNull(h.tick(6_000));assertEquals("group-00",first.getString("group"));h.selected(first,6_000)
+            fun row(group:String):JSONObject {
+                val rows=h.view(includeIngressDependencies=true).getJSONArray("routes")
+                return (0 until rows.length()).map {rows.getJSONObject(it)}.single {it.getString("label")==group.replace("group-","managed-")}
+            }
+            val selected=mutableMapOf("group-00" to hopsOf(first),"group-01" to hopsOf(second))
+            fun failAndRecover(group:String,other:String,now:Long) {
+                assertTrue(h.controller.requestGroupCheck(h.scope,group.replace("group-","managed-")))
+                val probe=checkNotNull(h.tick(now,false,false))
+                assertEquals(group,probe.getString("group"));assertEquals(selected[group],hopsOf(probe))
+                val failed=h.result(probe,"check_failed",selected=true).put("checkCode","dial_failed")
+                    .put("checkCompletedBootMs",now).put("checkCause",cause)
+                // Private text, non-DNS causes and a conflicting ingress
+                // attribution cannot consume this pending exact check.
+                val before=h.commands.size
+                for(invalid in listOf(
+                    JSONObject(failed.toString()).put("checkCause","dns_timeout private-resolver"),
+                    JSONObject(failed.toString()).put("checkCause","connection_refused"),
+                    JSONObject(failed.toString()).put("ingressFailure",ingressWitness()),
+                    JSONObject(failed.toString()).put("checkCompletedBootMs",now-1),
+                    JSONObject(failed.toString()).put("group","foreign-group"),
+                )) h.report(invalid,now)
+                assertEquals(before,h.commands.size)
+                assertFalse(row(group).has("cause"))
+                h.report(failed,now)
+                val unavailable=row(group)
+                assertEquals("failed",unavailable.getString("state"))
+                assertEquals("dial_failed",unavailable.getString("reason"))
+                assertEquals(cause,unavailable.getString("cause"))
+                assertFalse(unavailable.has("ingressDependency"))
+                assertFalse(h.view().toString().contains("common-target.example.invalid"))
+                assertTrue(h.historicalFailures.isEmpty())
+                assertEquals("working",row(other).getString("state"))
+                assertEquals(selected[other],hopsOf(JSONObject().put("hops",row(other).getJSONArray("measuredPath"))))
+
+                // A subsequently verified alternative may restore service
+                // after DNS has recovered, even if its latency is worse.
+                // Its ACK cannot retroactively blame the failed route.
+                val replacement=checkNotNull(h.tick(now+5_000,false,false))
+                assertEquals(group,replacement.getString("group"))
+                assertNotEquals(selected[group],hopsOf(replacement))
+                h.selected(replacement,now+5_000,500)
+                selected[group]=hopsOf(replacement)
+                assertEquals("working",row(group).getString("state"))
+                assertFalse(row(group).has("cause"))
+                assertTrue(h.historicalFailures.isEmpty())
+                assertEquals("working",row(other).getString("state"))
+            }
+            failAndRecover("group-00","group-01",11_000)
+            failAndRecover("group-01","group-00",21_000)
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertEquals(6,h.starts().size)
+            assertTrue(h.historicalFailures.isEmpty())
         }
     }
 
@@ -399,7 +470,7 @@ class ManagedAdaptiveRoutesTest {
     }
 
     @Test fun lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit() {
-        Harness(sharedExitConfig()).use { h ->
+        Harness(competingExitConfig(shared = true)).use { h ->
             val primary = prepareHealthy(h, 200)
             assertEquals(listOf("hop-01"), hopsOf(primary))
             val faster = checkNotNull(h.tick(301_000))
@@ -413,10 +484,19 @@ class ManagedAdaptiveRoutesTest {
     }
 
     @Test fun recoveredSharedExitWithFewerProxySessionsNeedsThreeFreshSuccesses() {
-        Harness(sharedExitConfig()).use { h ->
+        expectCheaperExitAfterThreeChecks(shared = true)
+    }
+
+    @Test fun cheaperIndependentExitNeedsThreeFreshConfirmedChecks() {
+        expectCheaperExitAfterThreeChecks(shared = false)
+    }
+
+    private fun expectCheaperExitAfterThreeChecks(shared: Boolean) {
+        val single = if (shared) "hop-01" else "hop-02"
+        Harness(competingExitConfig(shared)).use { h ->
             h.ready()
             val unavailable = checkNotNull(h.tick(1_000))
-            assertEquals(listOf("hop-01"), hopsOf(unavailable))
+            assertEquals(listOf(single), hopsOf(unavailable))
             h.report(h.result(unavailable, "probe_unavailable"), 1_000)
             val chain = checkNotNull(h.tick(6_000))
             assertEquals(listOf("hop-00", "hop-01"), hopsOf(chain))
@@ -437,8 +517,42 @@ class ManagedAdaptiveRoutesTest {
                 }
             }
             val row = h.view().getJSONArray("routes").getJSONObject(0)
-            assertEquals("hop-01", row.getJSONArray("measuredPath").getString(0))
+            assertEquals(single, row.getJSONArray("measuredPath").getString(0))
             assertEquals(1, row.getJSONArray("measuredPath").length())
+        }
+    }
+
+    @Test fun fasterIndependentChainDoesNotDisplaceASteadySingleProxy() {
+        Harness(competingExitConfig(shared = false)).use { h ->
+            val primary = prepareHealthy(h, 200)
+            assertEquals(listOf("hop-02"), hopsOf(primary))
+            val faster = checkNotNull(h.tick(301_000))
+            assertEquals(listOf("hop-00", "hop-01"), hopsOf(faster))
+            assertEquals("discard", h.measured(faster, 301_000, 20).getString("command"))
+            h.report(h.result(faster, "discarded", selected = true), 301_000)
+            // No extra optional probes to promote a more expensive chain.
+            val recheck = checkNotNull(h.tick(306_000))
+            assertEquals(hopsOf(primary), hopsOf(recheck))
+            h.selected(recheck, 306_000, 200)
+            assertNull(h.tick(311_000))
+            h.expectStability("STEADY", 5)
+        }
+    }
+
+    @Test fun mixedTransportsUseLatencyInsteadOfInventingSetupCosts() {
+        Harness(competingExitConfig(shared = false, mixed = true)).use { h ->
+            val primary = prepareHealthy(h, 200)
+            assertEquals(listOf("hop-02"), hopsOf(primary))
+            for (now in listOf(301_000L, 306_000L, 311_000L)) {
+                val faster = checkNotNull(h.tick(now))
+                assertEquals(listOf("hop-00", "hop-01"), hopsOf(faster))
+                if (now < 311_000L) {
+                    assertEquals("discard", h.measured(faster, now, 20).getString("command"))
+                    h.report(h.result(faster, "discarded", selected = true), now)
+                } else h.selected(faster, now, 20)
+            }
+            assertEquals(20, h.view().getJSONArray("routes").getJSONObject(0).getInt("latencyMs"))
+            h.expectStability("STEADY", 3)
         }
     }
 
@@ -806,6 +920,201 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun addressedManualRequiresAnIdleOwnerAndConfirmsOnlyTheRequestedIncumbent() {
+        Harness(config(groupCount=2,choices=1)).use {h->
+            val ticket=java.util.UUID.randomUUID().toString()
+            val outcomes=mutableListOf<String>()
+            fun request(now:Long,tag:String="managed-00",scope:RouteScope=h.scope,id:String=ticket) =
+                h.controller.requestAddressedManual(scope,tag,id,now) {outcomes+=it}
+            assertFalse(request(1_000))
+            h.ready()
+            assertFalse(request(1_000))
+            val other=checkNotNull(h.tick(1_000))
+            assertEquals("group-01",other.getString("group"))
+            h.selected(other,1_000)
+            val first=checkNotNull(h.tick(6_000))
+            assertFalse(request(6_000,tag="managed-01"))
+            h.selected(first,6_000)
+            assertFalse(request(10_999))
+            assertFalse(request(11_000,scope=h.scope.copy(network=h.scope.network+1)))
+            assertFalse(request(11_000,tag="missing"))
+            assertFalse(request(11_000,id="not-a-ticket"))
+            assertTrue(request(11_000))
+            assertFalse(request(11_000,tag="managed-01",id=java.util.UUID.randomUUID().toString()))
+            assertNull(h.manualStatus())
+            assertFalse(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,ticket))
+            assertEquals(2,h.starts().size)
+            val probe=checkNotNull(h.tick(11_000,false,false))
+            assertEquals("group-00",probe.getString("group"))
+            assertEquals(hopsOf(first),hopsOf(probe))
+            assertNotEquals(ticket,probe.getString("request"))
+            assertEquals("commit",h.measured(probe,11_100,12).getString("command"))
+            assertTrue(outcomes.isEmpty())
+            assertFalse(h.cancelManual(ticket,11_200))
+            val ack=h.result(probe,"selected",selected=true)
+            h.report(ack,11_300)
+            h.report(ack,11_400)
+            assertEquals(listOf("finished"),outcomes)
+            assertNull(h.manualStatus())
+            assertNull(h.tick(16_000,false,false))
+            assertEquals(3,h.starts().size)
+        }
+    }
+
+    @Test fun addressedManualTicketStaysPrivateWhileLocalManualControlRemainsAvailable() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val ticket=java.util.UUID.randomUUID().toString()
+            val results=mutableListOf<String>()
+            fun assertPrivate() {
+                assertNull(h.manualStatus())
+                assertNull(h.manualStatus(own=false))
+                assertFalse(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,ticket))
+                assertFalse(h.view(includeIngressDependencies=true,includeStability=true).toString().contains(ticket))
+                assertTrue(h.frames.none {it.contains(ticket)})
+            }
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",ticket,6_000) {results+=it})
+            assertPrivate()
+            val probe=checkNotNull(h.tick(6_000,false,false))
+            assertPrivate()
+            assertTrue(h.cancelManual(ticket,6_100))
+            assertPrivate()
+            h.report(h.result(probe,"cancelled",selected=true).put("checkCode",""),6_200)
+            assertPrivate()
+            assertEquals(listOf("cancelled"),results)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val local=checkNotNull(h.manualStatus()).getString("ticket")
+            assertNotEquals(ticket,local)
+            assertTrue(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,local))
+            assertFalse(h.cancelManual(ticket,6_300))
+            assertTrue(h.cancelManual(local,6_300))
+            assertEquals(listOf("cancelled"),results)
+        }
+    }
+
+    @Test fun addressedManualCancellationNeverBorrowsATicketOrAcceptsALateResult() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val results=mutableListOf<String>()
+            fun request(ticket:String,now:Long) =
+                h.controller.requestAddressedManual(h.scope,"managed-00",ticket,now) {results+=it}
+            val first=java.util.UUID.randomUUID().toString()
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val local=checkNotNull(h.manualStatus()).getString("ticket")
+            assertFalse(request(first,6_000))
+            assertFalse(h.cancelManual(first,6_000))
+            assertTrue(h.cancelManual(local,6_000))
+            assertTrue(request(first,6_000))
+            assertTrue(h.cancelManual(first,6_100))
+            assertEquals(listOf("cancelled"),results)
+            assertEquals(1,h.starts().size)
+            val second=java.util.UUID.randomUUID().toString()
+            assertTrue(request(second,6_200))
+            val probe=checkNotNull(h.tick(6_200,false,false))
+            assertFalse(h.cancelManual(first,6_300))
+            assertTrue(h.cancelManual(second,6_400))
+            h.report(h.result(probe,"verified"),6_500)
+            val ack=h.result(probe,"cancelled",selected=true).put("checkCode","")
+            h.report(JSONObject(ack.toString()).put("running",true),6_600)
+            assertEquals(listOf("cancelled"),results)
+            h.report(ack,6_700)
+            h.report(ack,6_800)
+            h.report(h.result(probe,"selected",selected=true),6_900)
+            assertEquals(listOf("cancelled","cancelled"),results)
+            assertEquals(1,h.commands.count {it.optString("command")=="commit"})
+            assertNull(h.manualStatus())
+        }
+    }
+
+    @Test fun addressedManualCannotRestartItsClockAfterQueueOrAdmissionDelay() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000,100)
+            val outcomes=mutableListOf<String>()
+            val ticket=java.util.UUID.randomUUID().toString()
+            fun submit(issued:Long)=h.controller.requestAddressedManual(
+                h.scope,"managed-00",ticket,6_000,issued) {outcomes+=it}
+            assertFalse(submit(6_001))
+            assertFalse(submit(999))
+            assertTrue(submit(1_000))
+            assertNull(h.tick(6_001,false,false))
+            assertEquals(listOf("stale"),outcomes)
+            assertEquals(1,h.starts().size)
+        }
+    }
+
+    @Test fun addressedManualExpiryCannotRefreshEvidenceOrFinishTwice() {
+        for(commitSent in listOf(false,true))Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000,100)
+            val outcomes=mutableListOf<String>()
+            val ticket=java.util.UUID.randomUUID().toString()
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",ticket,6_000) {outcomes+=it})
+            val probe=checkNotNull(h.tick(6_000,false,false))
+            if(commitSent)assertEquals("commit",h.measured(probe,6_100,20).getString("command"))
+            assertNull(h.tick(36_000,false,false))
+            assertEquals(listOf("stale"),outcomes)
+            assertNull(h.manualStatus())
+            if(commitSent) {
+                h.report(h.result(probe,"selected",selected=true),36_100)
+            } else {
+                assertEquals("discard",h.measured(probe,36_100,20).getString("command"))
+                h.report(h.result(probe,"discarded"),36_200)
+            }
+            val row=h.view().getJSONArray("routes").getJSONObject(0)
+            assertEquals(100,row.getInt("latencyMs"))
+            assertTrue(row.getLong("ageMs")>=35_000)
+            assertEquals(listOf("stale"),outcomes)
+        }
+    }
+
+    @Test fun addressedManualLosesAuthorityOnOwnerChangeLeaseExpiryOrRejectedDispatch() {
+        for(change in listOf("network","native","lease","rejected","guard"))Harness(config(choices=1)).use {h->
+            val policy=AdaptivePolicyBinding(4,h.scope.config,Policy.hash("fixture-authority"),7_000,1)
+            h.controller.bind(h.scope,NetworkMode.WIFI,policy,1_000)
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val outcomes=mutableListOf<String>()
+            val ticket=java.util.UUID.randomUUID().toString()
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",ticket,6_000) {outcomes+=it})
+            if(change=="guard") {
+                h.controller.tickGuarded(6_000,false,false,{false}) {fail("lost guard dispatched")}
+            } else {
+                val probe=checkNotNull(h.tick(6_000,false,false))
+                val late=h.result(probe,"verified")
+                when(change) {
+                    "network" -> h.rebind(h.scope.copy(network=h.scope.network+1))
+                    "native" -> assertTrue(h.controller.awaitInvalidatedOwner(h.epoch+1,6_100))
+                    "lease" -> assertNull(h.tick(7_000,false,false))
+                    "rejected" -> h.controller.rejectAdmission(AdaptiveHandoff.Rejection(probe.getString("request"),
+                        probe.getLong("nativeEpoch"),probe.getString("scope")),6_100)
+                }
+                h.report(late,7_100)
+            }
+            assertEquals(change,listOf("stale"),outcomes)
+            assertNull(h.manualStatus())
+            assertEquals(1,h.commands.count {it.optString("command")=="commit"})
+        }
+    }
+
+    @Test fun addressedManualFinishedDoesNotCertifyThePath() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val outcomes=mutableListOf<String>()
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",java.util.UUID.randomUUID().toString(),6_000) {outcomes+=it})
+            val probe=checkNotNull(h.tick(6_000,false,false))
+            h.report(h.result(probe,"check_failed",selected=true).put("checkCode","dial_failed")
+                .put("checkCompletedBootMs",6_100L),6_200)
+            assertEquals(listOf("finished"),outcomes)
+            assertFalse(h.view().getBoolean("requiredReady"))
+            assertFalse(h.controller.requestAddressedManual(h.scope,"managed-00",java.util.UUID.randomUUID().toString(),11_000) {outcomes+=it})
+            assertNull(h.manualStatus())
+        }
+    }
+
     @Test fun queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork() {
         Harness(config(groupCount=2,choices=1)).use { h ->
             h.ready()
@@ -1003,7 +1312,15 @@ class ManagedAdaptiveRoutesTest {
     }
 
     @Test fun threeAttributedFailuresLetAStableSlowerReserveReplaceTheRecoveredIncumbent() {
-        Harness(config()).use { h ->
+        expectStableSlowerReplacement(config())
+    }
+
+    @Test fun degradedSingleProxyCanYieldToASlowerIndependentChain() {
+        expectStableSlowerReplacement(competingExitConfig(shared = false))
+    }
+
+    private fun expectStableSlowerReplacement(raw: String) {
+        Harness(raw).use { h ->
             h.ready()
             val initial = checkNotNull(h.tick(1000))
             h.selected(initial, 1000, 20)
@@ -1122,7 +1439,7 @@ class ManagedAdaptiveRoutesTest {
             failed(h,recheck,61000)
             assertTrue(h.historicalFailures.isEmpty())
             val failedRow=h.view().getJSONArray("routes").getJSONObject(0)
-            assertEquals("failed",failedRow.getString("state"));assertEquals("check_failed",failedRow.getString("reason"))
+            assertEquals("failed",failedRow.getString("state"));assertEquals("dial_failed",failedRow.getString("reason"))
             val b=checkNotNull(h.tick(66000));assertFalse(samePath(a,b))
             val before=h.commands.size
             h.report(h.result(b,"verified",500).put("group","other-group"),66000)
@@ -1145,7 +1462,17 @@ class ManagedAdaptiveRoutesTest {
         Harness(config()).use {h->
             h.ready();val first=checkNotNull(h.tick(1000));failed(h,first,1000,selected=false)
             val row=h.view().getJSONArray("routes").getJSONObject(0)
-            assertEquals("failed",row.getString("state"));assertEquals("check_failed",row.getString("reason"))
+            assertEquals("failed",row.getString("state"));assertEquals("dial_failed",row.getString("reason"))
+        }
+        for(reason in listOf("http_response_mismatch","response_failed","tls_failed")) Harness(config()).use {h->
+            initial(h)
+            val recheck=checkNotNull(h.tick(61000))
+            failed(h,recheck,61000,"private.invalid")
+            assertFalse(h.view().toString().contains("private.invalid"))
+            failed(h,recheck,61000,reason)
+            val row=h.view().getJSONArray("routes").getJSONObject(0)
+            assertEquals("failed",row.getString("state"));assertEquals(reason,row.getString("reason"))
+            assertFalse(row.has("cause"));assertTrue(h.historicalFailures.isEmpty())
         }
         Harness(config()).use {h->
             val a=initial(h)

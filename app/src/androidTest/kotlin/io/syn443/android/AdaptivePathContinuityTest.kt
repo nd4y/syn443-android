@@ -283,6 +283,63 @@ class AdaptivePathContinuityTest {
         }
     }
 
+    @Test fun cellularQuarantineRequiresFreshWifiProbeAndCommitOnTheSamePath() {
+        for (mode in listOf(NetworkMode.CELLULAR_RESTRICTED, NetworkMode.CELLULAR)) Harness(config()).use { h ->
+            // Keep the policy, catalogue, engine and route fixed across both network bindings.
+            val binding = h.binding()
+            h.physical = PhysicalProbeContext(PhysicalCandidate(32, PhysicalTransport.CELLULAR, true, false, true),
+                "synthetic-cellular")
+            val cellularToken = checkNotNull(h.continuity.observe(h.physical))
+            h.rebind(1_000, nextMode = mode, nextToken = cellularToken, nextBinding = binding)
+            assertEquals(mode.name, JSONObject(h.controller.controlFrame()).getString("mode"))
+            val cellularScope = h.policyScope
+            val original = checkNotNull(h.tick(1_000))
+            val oldResult = h.result(original, "verified", 37)
+            val oldAck = h.result(original, "selected", 37).put("groupSelected", true)
+            h.report(oldResult, 1_000)
+            assertEquals("commit", h.commands.last().getString("command"))
+            assertEquals(oldAck.getString("receipt"), h.commands.last().getString("receipt"))
+            h.report(oldAck, 1_000)
+            assertTrue(h.view().getBoolean("requiredReady"))
+
+            h.controller.force()
+            for (now in listOf(6_000L, 11_000L)) {
+                val probe = checkNotNull(h.tick(now))
+                assertEquals(original.getJSONArray("hops").toString(), probe.getJSONArray("hops").toString())
+                h.failed(probe, now)
+            }
+            assertNull(h.tick(16_000)) // The five-second admission interval has passed, but the path is quarantined.
+            assertFalse(h.view().getBoolean("requiredReady"))
+
+            h.physical = physical()
+            val wifiToken = checkNotNull(h.continuity.observe(h.physical))
+            assertNotSame(cellularToken, wifiToken)
+            h.rebind(17_000, nextMode = NetworkMode.WIFI, nextToken = wifiToken, nextBinding = binding)
+            assertEquals("WIFI", JSONObject(h.controller.controlFrame()).getString("mode"))
+            assertNotEquals(cellularScope, h.policyScope)
+            h.assertNoPositive()
+            val fresh = checkNotNull(h.tick(18_000)) // The LTE retry cannot start before 41_000.
+            assertEquals(original.getJSONArray("hops").toString(), fresh.getJSONArray("hops").toString())
+            assertNotEquals(original.getString("request"), fresh.getString("request"))
+            val before = h.commands.size
+            h.report(oldResult, 18_010)
+            assertEquals(before, h.commands.size)
+            h.assertNoPositive()
+            val commit = h.measured(fresh, 18_100, 73)
+            assertEquals("commit", commit.getString("command"))
+            h.report(oldAck, 18_110)
+            h.assertNoPositive()
+            h.report(h.result(fresh, "selected", 73).put("groupSelected", true)
+                .put("receipt", oldAck.getString("receipt")), 18_120)
+            h.assertNoPositive()
+            h.report(h.result(fresh, "selected", 73).put("groupSelected", true)
+                .put("receipt", commit.getString("receipt")), 18_130)
+            assertTrue(h.view().getBoolean("requiredReady"))
+            assertEquals(73L, h.view().getJSONArray("routes").getJSONObject(0).getLong("latencyMs"))
+            assertFalse(h.controller.requiresRetirement())
+        }
+    }
+
     @Test fun changedTokenOwnerModeAndPolicyRejectNegativeCarry() {
         for (change in listOf("token", "null-token", "owner", "mode", "policy", "intent", "activation", "config", "content")) Harness(config()).use { h ->
             h.quarantine()

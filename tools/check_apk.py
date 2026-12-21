@@ -1,6 +1,9 @@
-"""Validate ELF PT_LOAD alignment for primary supported APK ABIs."""
+"""Validate the native library inventory and primary ABI ELF alignment."""
 from pathlib import Path
 import struct,sys,zipfile
+
+PRIMARY_ABIS = ("arm64-v8a", "x86_64")
+GRAPHICS_ABIS = (*PRIMARY_ABIS, "armeabi-v7a", "x86")
 
 def check_elf(data: bytes, abi: str) -> None:
     if len(data)<64 or data[:6]!=b"\x7fELF\x02\x01":
@@ -23,16 +26,38 @@ def check_elf(data: bytes, abi: str) -> None:
             raise ValueError("PT_LOAD does not support16KiB pages")
     if not loads: raise ValueError("No load segments")
 
+def native_inventory(archive: zipfile.ZipFile, *, aar: bool) -> dict[str, zipfile.ZipInfo]:
+    """Only the engine AAR contributes Go JNI. Compose adds AndroidX to APKs."""
+    prefix = "jni" if aar else "lib"
+    required = {f"{prefix}/{abi}/libgojni.so" for abi in PRIMARY_ABIS}
+    allowed = set(required)
+    if not aar:
+        allowed.update(f"lib/{abi}/libandroidx.graphics.path.so" for abi in GRAPHICS_ABIS)
+    members = {}
+    for entry in archive.infolist():
+        name = entry.filename
+        if entry.is_dir():
+            continue
+        if not name.lower().endswith(".so") and not name.startswith(("jni/", "lib/")):
+            continue
+        if name not in allowed or name in members:
+            raise ValueError("Unexpected or duplicate native library")
+        if not 0 < entry.file_size <= 128 * 1024 * 1024:
+            raise ValueError("Native library outside size bound")
+        members[name] = entry
+    if not required.issubset(members):
+        raise ValueError("Missing primary Go JNI library")
+    return members
+
+
 def check_apk(path: Path) -> int:
-    count=0
-    seen=set()
+    count = 0
     with zipfile.ZipFile(path) as archive:
-        for info in archive.infolist():
-            parts=info.filename.split("/")
-            if len(parts)!=3 or parts[0]!="lib" or parts[1] not in {"arm64-v8a","x86_64"} or not parts[2].endswith(".so"): continue
-            if info.file_size>128*1024*1024: raise ValueError("Native library exceeds size bound")
-            check_elf(archive.read(info),parts[1]);seen.add(parts[1]);count+=1
-    if seen!={"arm64-v8a","x86_64"}: raise ValueError("Missing primary native ABI")
+        for name, info in native_inventory(archive, aar=False).items():
+            abi = name.split("/")[1]
+            if abi in PRIMARY_ABIS:
+                check_elf(archive.read(info), abi)
+                count += 1
     return count
 
 if __name__=="__main__":

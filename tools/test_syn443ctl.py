@@ -10,6 +10,64 @@ import syn443ctl
 
 
 class AdbControlTest(unittest.TestCase):
+    def test_addressed_route_jobs_issue_one_call_and_match_the_exact_job(self):
+        key = "1a" * 16
+        stamp = "33333333-2222-4444-8888-777777777777"
+        for op, state, argument, status in (
+            ("route-job-start", "queued", "route-2", "accepted"),
+            ("route-job-status", "running", key, "accepted"),
+            ("route-job-status", "finished", key, "completed"),
+            ("route-job-status", "stale", key, "unknown"),
+            ("route-job-cancel", "cancelling", key, "accepted"),
+            ("route-job-cancel", "cancelled", key, "completed"),
+        ):
+            data = {"schemaVersion": 1, "jobId": key, "state": state}
+            if state != "stale":
+                data["configRevision"] = "ab" * 32
+            start = op == "route-job-start"
+            options = ["--route", argument, "--stamp", stamp] if start else ["--job-id", argument]
+            output = ("Result: Bundle[{ok=true, json=" + json.dumps(data) + "}]").encode()
+            with self.subTest(op=op, state=state), contextlib.redirect_stdout(io.StringIO()) as dest, \
+                    patch.object(syn443ctl.Device, "_content_call", return_value=subprocess.CompletedProcess([], 0, output, b"")) as call:
+                self.assertEqual(0, syn443ctl.main(["--serial", "fixture", "--receipt", op, *options]))
+                self.assertEqual(json.loads(dest.getvalue()), dict(schemaVersion=2, operation=op, result=data,
+                                                                    jobId=key, revision=data.get("configRevision"), state=status))
+                call.assert_called_once()
+                wire = argument + ":" + stamp if start else argument
+                self.assertEqual(call.call_args.args[0][-4:], ["--method", op, "--arg", wire])
+
+    def test_no_route_job_fallback_or_cross_job_results(self):
+        key = "2b" * 16
+        with patch.object(syn443ctl.Device, "_content_call") as call, contextlib.redirect_stdout(io.StringIO()):
+            for arguments in (["route-job-cancel"], ["route-job-status", "--job-id", key + "a"],
+                              ["route-job-start"], ["route-job-start", "--route", "route-1;echo"],
+                              ["route-job-start", "--route", "route-1"],
+                              ["route-job-start", "--route", "route-1", "--stamp", key],
+                              ["route-job-start", "--route", "route-1", "--stamp", "bad;echo"],
+                              ["route-job-status", "--job-id", key, "--stamp", key],
+                              ["route-job-start", "--route", "route-1", "--job-id", key]):
+                self.assertEqual(2, syn443ctl.main(["--serial", "fixture", *arguments]))
+            self.assertEqual(4, syn443ctl.main(["--serial", "fixture", "--local-read", "route-job-cancel", "--job-id", key]))
+            call.assert_not_called()
+        base = dict(schemaVersion=1, state="running", jobId=key)
+        for changes in (dict(jobId="c" * 32), dict(schemaVersion=True), dict(ticket="hidden"),
+                        dict(configRevision="aa" * 31), dict(configRevision=None),
+                        dict(state="unverified"), dict(state=[])):
+            with patch.object(syn443ctl.Device, "call", return_value=dict(base, **changes)) as call, \
+                    contextlib.redirect_stdout(io.StringIO()) as dest:
+                self.assertEqual(5, syn443ctl.main(["--serial", "fixture", "route-job-status", "--job-id", key]))
+                self.assertEqual("invalid_reply", json.loads(dest.getvalue())["error"])
+                call.assert_called_once_with("route-job-status", key)
+
+    def test_route_jobs_require_explicit_capability(self):
+        for supported in (True, False, 1, None):
+            with patch.object(syn443ctl.Device, "call", return_value={"addressedRouteJobs": supported}), \
+                    contextlib.redirect_stdout(io.StringIO()) as dest:
+                self.assertEqual(0, syn443ctl.main(["--serial", "fixture", "capabilities"]))
+                operations = json.loads(dest.getvalue())["result"]["operations"]
+                for op in syn443ctl.ROUTE_JOBS:
+                    self.assertEqual(supported is True, op in operations)
+
     def test_login_reads_are_scoped_to_the_advertised_provider_and_closed_fields(self):
         base = {"schemaVersion": 1, "operations": list(syn443ctl.LOCAL_READ_BASE)}
         current = dict(base, optionalOperations=["auth-status"])
@@ -224,6 +282,62 @@ class AdbControlTest(unittest.TestCase):
             self.assertEqual(syn443ctl.main(["--serial", "synthetic", "--local-read", "status"]), 4)
             self.assertEqual(json.loads(out.getvalue())["error"], "local_consent_required")
 
+    def test_debug_capabilities_never_advertise_grant_only_operations(self):
+        local = ["config-render", "routes-cooldown-status", "routes-stability-status"]
+        with patch.object(syn443ctl.Device, "call", return_value={"localConfigControl": True}) as call, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(syn443ctl.main(["--serial", "synthetic", "capabilities"]), 0)
+        call.assert_called_once_with("status")
+        advertised = json.loads(out.getvalue())["result"]["operations"]
+        self.assertTrue(set(local).isdisjoint(advertised))
+        self.assertTrue({"config-plan", "config-apply", "logs"} <= set(advertised))
+        grant = {"schemaVersion": 1, "operations": ["capabilities", "status", "logs"], "optionalOperations": local}
+        with patch.object(syn443ctl.Device, "call", return_value=grant), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(syn443ctl.main(["--serial", "synthetic", "--local-read", "capabilities"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["result"]["operations"], grant["operations"] + local)
+        for operation in local:
+            with patch.object(syn443ctl.Device, "call") as call, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(syn443ctl.main(["--serial", "synthetic", operation]), 4)
+            call.assert_not_called()
+
+    def test_logs_reject_malformed_snapshots_instead_of_reporting_an_empty_history(self):
+        row = {"phase": "Recovering", "code": "network_changed", "sequence": 2**53 - 1}
+        for size in (0, 64):
+            snapshot = {"generation": 0, "events": [row] * size}
+            self.assertEqual(syn443ctl.log_snapshot(snapshot), snapshot)
+        for bad in ({}, {"events": None}, {"events": "private fixture"}, {"events": [row] * 65},
+                    {"events": [row, None]}, {"events": [], "generation": True},
+                    {"events": [dict(row, phase="private fixture")]}, {"events": [{"phase": "Online"}]},
+                    {"events": [dict(row, code={})]}, {"events": [dict(row, sequence=2**53)]}):
+            with self.subTest(snapshot=bad), patch.object(syn443ctl.Device, "call", return_value=bad), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(syn443ctl.main(["--serial", "synthetic", "logs"]), 5)
+            self.assertEqual(json.loads(out.getvalue()), {"schemaVersion": 1, "operation": "logs", "error": "invalid_reply"})
+
+    def test_follow_emits_only_changed_redacted_snapshots_until_the_deadline(self):
+        first = {"eventSequence": 1, "events": [{"phase": "Online", "code": "private fixture", "label": "private fixture"}]}
+        same = dict(first, private="other fixture")
+        last = {"eventSequence": 2, "events": [{"phase": "Recovering", "code": "network_changed"}]}
+        with patch.object(syn443ctl.Device, "call", side_effect=[first, same, last]) as call, \
+                patch("syn443ctl.time.monotonic", side_effect=[0, 0, 2, 2, 4, 4, 5]), \
+                patch("syn443ctl.time.sleep") as sleep, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(syn443ctl.main(["--serial", "synthetic", "--local-read", "logs", "--follow-seconds", "5"]), 0)
+        self.assertEqual([item.args for item in call.call_args_list], [("logs",)] * 3)
+        self.assertEqual([item.args for item in sleep.call_args_list], [(2,), (2,), (1,)])
+        clean = {"eventSequence": 1, "events": [{"phase": "Online", "code": "redacted"}]}
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()],
+                         [{"schemaVersion": 1, "operation": "logs", "result": value} for value in (clean, last)])
+
+    def test_follow_stops_on_invalid_next_reply_without_replaying_or_emitting_private_data(self):
+        with patch.object(syn443ctl.Device, "call", side_effect=[{"events": []}, {"events": "private fixture"}]) as call, \
+                patch("syn443ctl.time.monotonic", side_effect=[0, 0, 2]), patch("syn443ctl.time.sleep"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(syn443ctl.main(["--serial", "synthetic", "logs", "--follow-seconds", "5"]), 5)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [
+            {"schemaVersion": 1, "operation": "logs", "result": {"events": []}},
+            {"schemaVersion": 1, "operation": "logs", "error": "invalid_reply"}])
+
     def test_network_mode_negotiates_then_issues_one_safe_serial_scoped_command(self):
         stamp = "00000000-0000-4000-8000-000000000001"
         receipt = {"admitted": True, "generation": 5, "networkEpoch": 2}
@@ -350,13 +464,192 @@ class AdbControlTest(unittest.TestCase):
         device = syn443ctl.Device("synthetic-device", 3)
         payload = b'{"outbounds":[{"type":"direct","tag":"fixture"}]}'
         base, candidate, nonce = "none", "b"*64, "a"*32
-        planned = {"baseRevision": base, "candidateRevision": candidate, "written": False}
+        planned = {"schemaVersion": 1, "baseRevision": base, "candidateRevision": candidate,
+                   "generation": 0, "different": True, "written": False, "currentRevision": base,
+                   "outboundCount": 1, "configuredCheckCount": 0}
         with patch("syn443ctl.secrets.token_hex", return_value=nonce), \
              patch.object(device, "_stage", return_value=True) as stage, patch.object(device, "call", return_value=planned) as call:
             self.assertEqual(device.config("config-plan", payload, base, candidate), planned)
         self.assertEqual(stage.call_args_list[0].args, (syn443ctl.STAGE.format(nonce), base64.b64encode(payload)+b"\n"))
         call.assert_called_once_with("config-plan", base+":"+candidate+":"+nonce)
         self.assertEqual(stage.call_args_list[1].args, (syn443ctl.CLEANUP.format(nonce),))
+
+    def test_config_receipt_matches_operation_revision_and_android_bounds(self):
+        base, candidate = "a" * 64, "b" * 64
+        changed = {"schemaVersion": 1, "baseRevision": base, "candidateRevision": candidate,
+                   "generation": (1 << 63) - 1, "different": True, "written": True, "currentRevision": candidate,
+                   "outboundCount": 64, "configuredCheckCount": 16}
+        self.assertEqual(syn443ctl.config_receipt("config-apply", changed, base, candidate), changed)
+        unchanged = dict(changed, baseRevision=candidate, different=False, written=False)
+        for operation in ("config-plan", "config-apply"):
+            self.assertEqual(syn443ctl.config_receipt(operation, unchanged, candidate, candidate), unchanged)
+        with self.assertRaises(syn443ctl.ControlError):
+            syn443ctl.config_receipt("config-plan", changed, base, candidate)
+        for key in changed:
+            with self.subTest(missing=key), self.assertRaises(syn443ctl.ControlError):
+                syn443ctl.config_receipt("config-apply", {k: v for k, v in changed.items() if k != key}, base, candidate)
+        for mutation in ({"secret": "private fixture"}, {"schemaVersion": True}, {"schemaVersion": 2},
+                         {"baseRevision": candidate}, {"candidateRevision": base}, {"currentRevision": base},
+                         {"different": False}, {"written": False}, {"written": 1}, {"different": 1},
+                         {"generation": -1}, {"generation": 1 << 63}, {"generation": True},
+                         {"outboundCount": 0}, {"outboundCount": 65}, {"outboundCount": 1},
+                         {"configuredCheckCount": 17}, {"configuredCheckCount": False}):
+            with self.subTest(mutation=mutation), patch("syn443ctl.config_input", return_value=(b"{}", candidate)), \
+                    patch.object(syn443ctl.Device, "_stage", return_value=True) as stage, \
+                    patch.object(syn443ctl.Device, "call", return_value={**changed, **mutation}) as call, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(syn443ctl.main(["--serial", "synthetic", "config-apply", "--file", "fixture",
+                                                "--expected-revision", base, "--expected-candidate", candidate]), 5)
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(stage.call_count, 2)
+            self.assertEqual(json.loads(out.getvalue()), {"schemaVersion": 1, "operation": "config-apply", "error": "invalid_reply"})
+
+    def test_debug_config_and_log_replies_reject_duplicate_keys_and_invalid_utf8(self):
+        device = syn443ctl.Device("synthetic", 3)
+        for operation in ("config-plan", "config-apply", "logs"):
+            for raw in (b'{"events":"private fixture","events":[]}', b'{"events":[],"private":"\xff"}'):
+                wire = b"Result: Bundle[{ok=true, json=" + raw + b"}]\n"
+                with patch("syn443ctl.subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire, b"")), \
+                        self.assertRaises(syn443ctl.ControlError) as refused:
+                    device.call(operation)
+                self.assertEqual((refused.exception.code, refused.exception.exit_status), ("invalid_reply", 5))
+
+
+class CommandReceiptTest(unittest.TestCase):
+    def invoke(self, *args, status=0, receipt=True):
+        argv = ["--serial", "synthetic", *(["--receipt"] if receipt else []), *args]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(syn443ctl.main(argv), status)
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def test_opt_in_wraps_an_observation_or_intent_without_polling(self):
+        revision = "de" * 32
+        data = {"configRevision": revision, "phase": "Off", "generation": 42}
+        for operation, state in (("status", "completed"), ("vpn-start", "accepted"),
+                                 ("vpn-stop", "accepted"), ("vpn-resume", "accepted")):
+            with self.subTest(operation=operation), patch.object(syn443ctl.Device, "call", return_value=data) as call:
+                self.assertEqual(self.invoke(operation), [{"schemaVersion": 2, "operation": operation,
+                    "state": state, "revision": revision, "result": data}])
+                call.assert_called_once_with(operation, None)
+        with patch.object(syn443ctl.Device, "call", return_value=data):
+            self.assertEqual(self.invoke("status", receipt=False),
+                             [{"schemaVersion": 1, "operation": "status", "result": data}])
+
+    def test_plan_and_apply_use_the_verified_current_revision_only(self):
+        base, candidate = "a" * 64, "b" * 64
+        for applying in (False, True):
+            operation = "config-apply" if applying else "config-plan"
+            revision = candidate if applying else base
+            options = ["--expected-revision", base, "--expected-candidate", candidate] if applying else []
+            reply = {"schemaVersion": 1, "baseRevision": base, "candidateRevision": candidate,
+                     "generation": 0, "different": True, "written": applying, "currentRevision": revision,
+                     "outboundCount": 1, "configuredCheckCount": 0}
+            responses = [reply] if applying else [{"configRevision": base}, reply]
+            with patch("syn443ctl.config_input", return_value=(b"{}", candidate)), \
+                    patch.object(syn443ctl.Device, "_stage", return_value=True) as stage, \
+                    patch.object(syn443ctl.Device, "call", side_effect=responses) as call:
+                item, = self.invoke(operation, "--file", "fixture", *options)
+                self.assertEqual((item["state"], item["revision"]), ("completed", revision))
+                self.assertEqual(call.call_count, len(responses))
+                self.assertEqual(stage.call_count, 2)
+
+    def test_consent_never_promotes_private_fields_or_unknown_job_handles(self):
+        raw = {"schemaVersion": 1, "phase": "Online", "reason": "private fixture", "jobId": "a" * 32,
+               "configRevision": "b" * 64, "deviceId": "private fixture", "policy": {"activeRevision": 4}}
+        with patch.object(syn443ctl.Device, "call", return_value=raw) as call:
+            self.assertEqual(self.invoke("--local-read", "status"), [{
+                "schemaVersion": 2, "operation": "status", "state": "completed", "revision": None,
+                "result": {"phase": "Online", "reason": "unknown"}}])
+            call.assert_called_once_with("status")
+        with patch.object(syn443ctl.Device, "call") as call:
+            self.assertEqual(self.invoke("--local-read", "vpn-start", status=4), [{
+                "schemaVersion": 2, "operation": "vpn-start", "state": "rejected", "revision": None,
+                "error": "unsupported_operation"}])
+            call.assert_not_called()
+
+    def test_job_handle_must_come_from_the_matching_live_reply(self):
+        job = "cd" * 16
+        for state, expected in (("collecting", "accepted"), ("ready", "completed"), ("busy", "rejected")):
+            with patch.object(syn443ctl.Device, "call", return_value={"state": state, "id": job}) as call:
+                item, = self.invoke("support-bundle-collect")
+                self.assertEqual((item["state"], item.get("jobId")), (expected, None if state == "busy" else job))
+                self.assertEqual(call.call_count, 1)
+        with patch.object(syn443ctl.Device, "call", return_value={"state": "cancelled", "id": job}) as call:
+            item, = self.invoke("support-bundle-cancel", "--bundle-id", job)
+            self.assertEqual((item["state"], item["jobId"]), ("completed", job))
+            call.assert_called_once_with("support-bundle-cancel", job)
+        with patch.object(syn443ctl.Device, "call", return_value={"state": "not_found"}) as call:
+            item, = self.invoke("support-bundle-status", "--bundle-id", job)
+            self.assertNotIn("jobId", item)
+            call.assert_called_once_with("support-bundle-status", job)
+        with patch.object(syn443ctl.Device, "call", return_value={"pending": True}) as call:
+            item, = self.invoke("netbird-cancel", "--job-id", job)
+            self.assertEqual(item["state"], "accepted")
+            self.assertNotIn("jobId", item)
+            call.assert_called_once_with("netbird-cancel", job)
+        with patch.object(syn443ctl.Device, "call", return_value={"pending": False}) as call:
+            item, = self.invoke("netbird-diagnose", status=5)
+            self.assertEqual((item["state"], item["error"]), ("unknown", "invalid_reply"))
+            self.assertEqual(call.call_count, 1)
+        for active, stale, state, handle, expected in (
+                (True, False, "preparing", job, job), (True, False, "running", job, job),
+                (False, False, "running", job, None), (True, True, "running", job, None),
+                (True, False, "running", job[:-1], None), (True, False, "completed", job, None)):
+            data = {"netbird": {"active": active, "diagnostics": {"stale": stale, "state": state, "job_id": handle}}}
+            with patch.object(syn443ctl.Device, "call", return_value=data) as call:
+                item, = self.invoke("netbird-status")
+                self.assertEqual(item.get("jobId"), expected)
+                self.assertEqual(call.call_count, 1)
+
+    def test_job_receipt_requires_a_real_handle_and_known_state(self):
+        job = "bc" * 16
+        for state, expected in (("queued", "accepted"), ("running", "accepted"), ("cancelling", "accepted"),
+                                ("finished", "completed"), ("cancelled", "completed"), ("rejected", "rejected"),
+                                ("stale", "unknown")):
+            result = {"state": state, "jobId": job}
+            self.assertEqual(syn443ctl.job_receipt_fields(result), {"state": expected, "jobId": job, "revision": None})
+            result["configRevision"] = "ab" * 32
+            self.assertEqual(syn443ctl.job_receipt_fields(result)["revision"], result["configRevision"])
+            self.assertEqual(syn443ctl.receipt_fields("status", result, True), {"state": "completed", "revision": None})
+        for invalid in (None, {}, {"state": "running"}, {"jobId": job}, {"state": [], "jobId": job},
+                        {"state": "done", "jobId": job}, {"state": "queued", "jobId": job.upper()},
+                        {"state": "running", "jobId": job[:-1]}, {"state": "running", "jobId": job + "1"}):
+            with self.subTest(invalid=invalid), self.assertRaises(syn443ctl.ControlError) as error:
+                syn443ctl.job_receipt_fields(invalid)
+            self.assertEqual((error.exception.code, error.exception.exit_status), ("invalid_reply", 5))
+
+    def test_invalid_arguments_unknown_delivery_interrupt_and_explicit_denial(self):
+        with patch.object(syn443ctl.Device, "call") as call:
+            self.assertEqual(self.invoke("private-input", status=2), [{"schemaVersion": 2, "operation": None,
+                "state": "rejected", "revision": None, "error": "invalid_arguments"}])
+            call.assert_not_called()
+        for code, status, state in (("unauthorized", 4, "rejected"), ("adb_timeout", 3, "unknown"),
+                                    ("invalid_reply", 5, "unknown"), ("interrupted", 130, "unknown")):
+            failure = KeyboardInterrupt() if status == 130 else syn443ctl.ControlError(code, status)
+            with patch.object(syn443ctl.Device, "call", side_effect=failure) as call:
+                self.assertEqual(self.invoke("vpn-start", status=status), [{"schemaVersion": 2,
+                    "operation": "vpn-start", "state": state, "revision": None, "error": code}])
+                call.assert_called_once_with("vpn-start", None)
+        with patch.object(syn443ctl.Device, "call", side_effect=KeyboardInterrupt) as call:
+            self.assertEqual(self.invoke("vpn-start", status=130, receipt=False), [])
+            self.assertEqual(call.call_count, 1)
+
+    def test_ambiguous_or_nonfinite_debug_acknowledgements_are_never_replayed(self):
+        for raw in (b'{"generation":1,"generation":2}', b'{"value":1e999}', b'{"value":"\xff"}'):
+            wire = b"Result: Bundle[{ok=true, json=" + raw + b"}]\n"
+            with patch("syn443ctl.subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire, b"")) as run:
+                item, = self.invoke("vpn-stop", status=5)
+                self.assertEqual((item["state"], item["error"]), ("unknown", "invalid_reply"))
+                self.assertEqual(run.call_count, 1)
+
+    def test_follow_preserves_projection_and_reports_interrupt_once(self):
+        snapshot = {"events": [], "configRevision": "ad" * 32, "jobId": "bc" * 16}
+        with patch.object(syn443ctl.Device, "call", side_effect=[snapshot, snapshot, KeyboardInterrupt]) as call, \
+                patch("syn443ctl.time.monotonic", side_effect=[0, 0, 2, 2, 4]), patch("syn443ctl.time.sleep"):
+            self.assertEqual(self.invoke("--local-read", "logs", "--follow-seconds", "5", status=130), [
+                {"schemaVersion": 2, "operation": "logs", "state": "completed", "revision": None, "result": {"events": []}},
+                {"schemaVersion": 2, "operation": "logs", "state": "unknown", "revision": None, "error": "interrupted"}])
+            self.assertEqual([entry.args for entry in call.call_args_list], [("logs",)] * 3)
 
 
 if __name__ == "__main__":

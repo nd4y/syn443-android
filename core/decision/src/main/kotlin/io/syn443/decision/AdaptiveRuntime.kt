@@ -12,12 +12,26 @@ class AdaptiveRuntime private constructor(
     val graph: RouteGraph,
     private val graphRaw: ByteArray,
     private val profiles: Map<String, ByteArray>,
+    private val setups: Map<String, Setup>,
     private val ipv4Only: Set<String>,
     private val nonTcp: Set<String>,
     private val tags: Map<String, String>,
     private val wire: ByteArray,
     val hash: String,
 ) {
+    private enum class Transport { HTTP, SOCKS4, SOCKS4A, SOCKS5, VLESS_TCP, VLESS_WS }
+    private data class Setup(
+        val transport: Transport, val tls: Boolean, val utls: Boolean, val reality: Boolean,
+        val vision: Boolean, val authentication: Boolean,
+    )
+
+    /** Only a cold proxy-session estimate. Never a graph admission or an observed handshake count. */
+    fun comparableSetup(first: List<String>, second: List<String>): Boolean {
+        if (first.size !in 1..4 || second.size !in 1..4) return false
+        val setup = setups[first.first()] ?: return false
+        return first.all { setups[it] == setup } && second.all { setups[it] == setup }
+    }
+
     fun graphBytes(): ByteArray = graphRaw.copyOf()
     fun catalogueProfiles(): Map<String, ByteArray> = profiles.mapValues { it.value.copyOf() }
     fun catalogueIDs(): List<String> = profiles.keys.sorted()
@@ -51,6 +65,7 @@ class AdaptiveRuntime private constructor(
                 val graphInput = unbase64(root.getValue("graphB64"))
                 val catalogue = readCatalogue(root.getValue("catalogueB64"), budget)
                 val owned = linkedMapOf<String, ByteArray>()
+                val setups = mutableMapOf<String, Setup>()
                 val ipv4Only = mutableSetOf<String>()
                 val nonTcp = mutableSetOf<String>()
                 val identities = mutableSetOf<String>()
@@ -59,6 +74,7 @@ class AdaptiveRuntime private constructor(
                     require(hopID.matches(id))
                     val node = value.objectValue()
                     validateProfile(id, node)
+                    setup(node)?.let { setups[id] = it }
                     // Only VLESS accepts an explicit payload network in the private catalogue.
                     node["network"]?.let { network ->
                         val networks = if (network is AdaptiveArray) network.values.map { it.stringValue() }
@@ -93,7 +109,7 @@ class AdaptiveRuntime private constructor(
                     "groups" to AdaptiveObject(tags.mapValues { AdaptiveString(it.value) }),
                 )))
                 require(canonical.size <= MAX_WIRE_BYTES)
-                return AdaptiveRuntime(graph, canonicalGraph, owned, ipv4Only.toSet(), nonTcp.toSet(), tags.toMap(), canonical, digest(canonical))
+                return AdaptiveRuntime(graph, canonicalGraph, owned, setups, ipv4Only.toSet(), nonTcp.toSet(), tags.toMap(), canonical, digest(canonical))
             } catch (_: Exception) {
                 throw IllegalArgumentException("invalid_adaptive_runtime")
             }
@@ -142,6 +158,43 @@ class AdaptiveRuntime private constructor(
             }
         }
 
+        /** Match the native SSH constructor before either catalogue or static admission.
+         * Bound the original UTF-8 bytes. Trimming is for validation only: it matches
+         * Go strings.TrimSpace, including U+0085, and permits a trailing CRLF. */
+        fun validSshHostPin(pin: String): Boolean {
+            if (pin.length !in 1..8192 || pin.toByteArray(Charsets.UTF_8).size > 8192) return false
+            val line = pin.trim { Character.isSpaceChar(it) || it in '\t'..'\r' || it == '\u0085' }
+            return line.isNotEmpty() && line.none { it == '\u0000' || it == '\r' || it == '\n' }
+        }
+
+        // Retain no endpoints, credential values, pins or arbitrary wire strings.
+        // Session reuse and multiplexing make independent SSH/gRPC/XHTTP paths
+        // unsuitable for a simple per-hop estimate without further observations.
+        private fun setup(node: Map<String, AdaptiveValue>): Setup? {
+            val transport = when ((node["type"] as? AdaptiveString)?.value) {
+                "http" -> Transport.HTTP
+                "socks" -> when ((node["version"] as? AdaptiveString)?.value) {
+                    "4" -> Transport.SOCKS4
+                    "4a" -> Transport.SOCKS4A
+                    null, "", "5" -> Transport.SOCKS5
+                    else -> return null
+                }
+                "vless" -> {
+                    if ("encryption" in node && (node["encryption"] as? AdaptiveString)?.value !in setOf("", "none")) return null
+                    val variant = node["transport"]
+                    when {
+                        variant == null -> Transport.VLESS_TCP
+                        ((variant as? AdaptiveObject)?.values?.get("type") as? AdaptiveString)?.value == "ws" -> Transport.VLESS_WS
+                        else -> return null
+                    }
+                }
+                else -> return null
+            }
+            val tls = (node["tls"] as? AdaptiveObject)?.values
+            return Setup(transport, tls != null, tls?.containsKey("utls") == true, tls?.containsKey("reality") == true,
+                (node["flow"] as? AdaptiveString)?.value == "xtls-rprx-vision", "username" in node || "password" in node)
+        }
+
         private fun validateProfile(id: String, node: Map<String, AdaptiveValue>) {
             val type = node["type"]?.stringValue()
             val fields = "type tag server server_port " + when (type) {
@@ -167,7 +220,10 @@ class AdaptiveRuntime private constructor(
                     }
                 }
             }
-            if (type == "ssh") require((node["host_key"] as? AdaptiveArray)?.values?.isNotEmpty() == true)
+            if (type == "ssh") {
+                val pins = (node.getValue("host_key") as AdaptiveArray).values
+                require(pins.size in 1..16 && pins.all { validSshHostPin(it.stringValue()) })
+            }
         }
     }
 }

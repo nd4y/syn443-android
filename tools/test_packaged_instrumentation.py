@@ -14,6 +14,8 @@ from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
     AC21_IDENTITY, ac21_checkpoint,
+    HANDOVER_IDENTITY, handover_checkpoint,
+    AC15_IDENTITY, dns_checkpoint,
     deadline_failure, parse_run, verify_apks,
     main,
 )
@@ -44,6 +46,70 @@ class PackagedInstrumentationTest(unittest.TestCase):
             self.assertEqual(f'AndroidJUnitRunner status {code}', suite[1][0].get('message'))
         return log.getvalue().splitlines()
 
+    def test_split_dns_and_changed_checkpoint_accept_only_their_own_closed_failure(self):
+        for identity, body, want in (
+            (AC15_IDENTITY, 'SYN443_AC15_V1 stage=dns_a_timeout receipts=0101110 same=10111',
+             'AC15 DNS checkpoint: stage=dns_a_timeout, receipts=0101110, same=10111'),
+            (HANDOVER_IDENTITY, 'SYN443_HANDOVER_CHANGED_V1 result=timeout udp=021 same=10111',
+             'Handover changed: result=timeout, received/matched/sent=021, same-owner/generation/epoch/tunnel/online=10111'),
+        ):
+            head = 'java.lang.AssertionError: ' + body
+            other = AC15_IDENTITY if identity == HANDOVER_IDENTITY else HANDOVER_IDENTITY
+            owner, name = identity
+            stack = f'{head}\n    at {owner}.{name}(VpnLifecycleTest.kt:1234)\nCaused by: private-value'
+            for code in (-2, -1):
+                printed = self._ac21_report(stack, identity, code)
+                self.assertEqual(printed[-1], want)
+                self.assertIn('Test source line: 1234', printed)
+                self.assertNotIn('private-value', str(printed))
+            for invalid in (head + ' private-value', head + '\n', head.replace('timeout', 'forged'),
+                            head.replace('10111', '10121'), head.replace(' same=', '1 same=')):
+                self.assertIsNone(dns_checkpoint(identity, invalid))
+            self.assertIsNone(dns_checkpoint(other, head))
+            self.assertNotIn(want, self._ac21_report(stack, other))
+            self.assertNotIn(want, self._ac21_report(stack, identity, 0))
+            for first, second in ((head, head), ('private-value', head), (head, 'private-value')):
+                self.assertNotIn(want, self._ac21_report(first + '\nINSTRUMENTATION_STATUS: stack=' + second, identity))
+
+    def test_handover_baseline_reports_only_bounded_outcomes_and_original_line(self):
+        owner, method = HANDOVER_IDENTITY
+        self.assertEqual(('io.syn443.android.VpnLifecycleTest',
+                          'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent'), HANDOVER_IDENTITY)
+        for result in ('ready', 'ok', 'timeout', 'repeat_timeout', 'stale', 'invalid', 'invalid_uid',
+                       'invalid_before', 'invalid_dns_a', 'invalid_between', 'invalid_repeat', 'invalid_after'):
+            head = f'java.lang.AssertionError: SYN443_HANDOVER_V1 phase=baseline result={result} udp=210 same=10111'
+            self.assertEqual((result, '210', '10111'), handover_checkpoint(head))
+            self.assertEqual((result, '000', 'unknown'), handover_checkpoint(
+                head.replace('210', '000').replace('10111', 'unknown')))
+        head = 'java.lang.AssertionError: SYN443_HANDOVER_V1 phase=baseline result=timeout udp=000 same=11111'
+        stack = f'{head}\n    at {owner}.{method}(VpnLifecycleTest.kt:1032)\nCaused by: private-token'
+        for code, category in ((-2, 'failure'), (-1, 'error')):
+            self.assertEqual(self._ac21_report(stack, HANDOVER_IDENTITY, code), [
+                f'{category}: {owner}.{method}', 'Test failure category: assertion', 'Test source line: 1032',
+                'Handover baseline: result=timeout, received/matched/sent=000, same-owner/generation/epoch/tunnel/online=11111',
+            ])
+
+    def test_handover_baseline_rejects_injected_duplicate_foreign_and_nonfailure_evidence(self):
+        owner, method = HANDOVER_IDENTITY
+        head = 'java.lang.AssertionError: SYN443_HANDOVER_V1 phase=baseline result=timeout udp=000 same=11111'
+        for invalid in (head + ' private-token', 'private-token ' + head, head + '\n', head + ' ',
+                        head.replace('baseline', 'changed'), head.replace('timeout', 'invalid_private-token'),
+                        head.replace('000', '003'), head.replace('000', '0000'), head.replace('11111', '1012'),
+                        head.replace('11111', 'private-token')):
+            self.assertIsNone(handover_checkpoint(invalid))
+        for stack, identity, code in (
+            (head + ' private-token', HANDOVER_IDENTITY, -2),
+            ('private-token\n    Suppressed: ' + head, HANDOVER_IDENTITY, -2),
+            (head + '\nINSTRUMENTATION_STATUS: stack=' + head, HANDOVER_IDENTITY, -2),
+            ('private-token\nINSTRUMENTATION_STATUS: stack=' + head, HANDOVER_IDENTITY, -2),
+            (head + '\nINSTRUMENTATION_STATUS: stack=private-token', HANDOVER_IDENTITY, -2),
+            (head, (owner, 'secondCase'), -2), (head, ('io.syn443.android.ExampleTest', method), -2),
+            (head, AC21_IDENTITY, -2), (head, HANDOVER_IDENTITY, 0),
+            (head, HANDOVER_IDENTITY, -3), (head, HANDOVER_IDENTITY, -4),
+        ):
+            lines = self._ac21_report(stack, identity, code)
+            self.assertFalse(any('Handover baseline:' in line or 'private-token' in line for line in lines))
+
     def test_ac21_exact_outcomes_and_local_frames(self):
         owner, method = AC21_IDENTITY
         self.assertEqual(('io.syn443.android.VpnLifecycleTest',
@@ -62,6 +128,48 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 f'failure: {owner}.{method}', 'Test failure category: assertion', 'Test source line: 461',
                 f'AC21 checkpoint: phase=baseline, step=window_before, result={result}, receipts=000',
             ])
+
+    def test_ac21_apply_boundary_and_dns_completion_are_closed_failure_categories(self):
+        states = ('missing', 'pending', 'sent')
+        for phase in ('baseline', 'restored', 'no_reader'):
+            boundaries = ('no_reader',) if phase == 'no_reader' else (
+                'unchecked', 'stable', 'unavailable', 'changed', 'incomplete')
+            for boundary, a, aaaa in product(boundaries, states, states):
+                receipts = f'{int(a != "missing")}{int(aaaa != "missing")}1'
+                head = (f'java.lang.AssertionError: SYN443_AC21_V2 phase={phase} step=provider '
+                        f'result=timeout_ok_ok receipts={receipts} apply={boundary} a={a} aaaa={aaaa}')
+                self.assertEqual((phase, 'provider', 'timeout_ok_ok', receipts, boundary, a, aaaa),
+                                 ac21_checkpoint(head))
+        head = ('java.lang.AssertionError: SYN443_AC21_V2 phase=restored step=provider '
+                'result=timeout_ok_ok receipts=011 apply=stable a=missing aaaa=sent')
+        for code in (-1, -2):
+            self.assertEqual(self._ac21_report(head + '\nCaused by: private-token', AC21_IDENTITY, code), [
+                'failure: ' + '.'.join(AC21_IDENTITY) if code == -2 else 'error: ' + '.'.join(AC21_IDENTITY),
+                'Test failure category: assertion',
+                'AC21 checkpoint: phase=restored, step=provider, result=timeout_ok_ok, receipts=011, '
+                'apply=stable, a=missing, aaaa=sent',
+            ])
+
+    def test_ac21_apply_boundary_disallows_untrusted_and_conflicting_receipts(self):
+        head = ('java.lang.AssertionError: SYN443_AC21_V2 phase=restored step=window_after '
+                'result=timeout_ok_ok receipts=111 apply=changed a=pending aaaa=sent')
+        for invalid in (
+            head.replace('V2', 'V1'), head.replace('V2', 'V3'), head.partition(' apply=')[0],
+            head.replace('changed', 'no_reader'), head.replace('restored', 'no_reader'),
+            head.replace('changed', 'private-token'), head.replace('sent', 'private-token'),
+            head.replace('pending', 'private-token'), head + ' private-token',
+            head.replace('111', '011'), head.replace('111', '101'), head.replace('pending', 'missing'),
+            head.replace('sent', 'missing'), head + ' aaaa=sent', head + '\n',
+        ):
+            self.assertIsNone(ac21_checkpoint(invalid))
+        for stack, identity, code in (
+            (head, HANDOVER_IDENTITY, -2), (head, AC15_IDENTITY, -2),
+            (head, AC21_IDENTITY, 0), (head, AC21_IDENTITY, -3), (head, AC21_IDENTITY, -4),
+            (head + '\nINSTRUMENTATION_STATUS: stack=' + head, AC21_IDENTITY, -2),
+            ('private-token\nINSTRUMENTATION_STATUS: stack=' + head, AC21_IDENTITY, -2),
+        ):
+            lines = self._ac21_report(stack, identity, code)
+            self.assertFalse(any('AC21 checkpoint' in line or 'private-token' in line for line in lines))
 
     def test_ac21_rejects_injected_duplicate_foreign_and_nonfailure_evidence(self):
         owner, method = AC21_IDENTITY

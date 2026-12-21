@@ -340,6 +340,7 @@ func privateSafeTCPDial(node adapter.Outbound, ctx context.Context, network stri
 				observation.completed.Store(false)
 				observation.validConn.Store(false)
 				observation.returnedError.Store(false)
+				observation.dnsCause.Store(privateDNSUnobserved)
 			}
 			conn = nil
 			err = errPrivatePath
@@ -353,11 +354,15 @@ func privateSafeTCPDial(node adapter.Outbound, ctx context.Context, network stri
 		observation.completed.Store(false)
 		observation.validConn.Store(false)
 		observation.returnedError.Store(false)
+		observation.dnsCause.Store(privateDNSUnobserved)
 		observation.dispatched.Store(true)
 	}
 	conn, err = node.DialContext(ctx, network, dst)
 	if observation != nil {
 		observation.observeIngress(err)
+		if conn == nil && err != nil {
+			observation.observeDNS(err)
+		}
 		observation.validConn.Store(conn != nil)
 		observation.returnedError.Store(err != nil)
 		observation.completed.Store(true)

@@ -183,7 +183,8 @@ def press(label):
 
 
 def denied(client):
-    for method, arg in (("status", None), ("overlay-status", "netbird"), ("routes-status", None),
+    for method, arg in (("status", None), ("capabilities", None), ("logs", None),
+                        ("overlay-status", "netbird"), ("routes-status", None),
                         ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None),
                         ("routes-stability-status", None)):
         try:

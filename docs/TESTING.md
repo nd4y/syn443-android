@@ -672,6 +672,47 @@ carry, require fresh native selection and retain shared start debt. Physical
 token tests use synthetic observations, never real network identifiers. No
 source fixture closes managed rollout, LTE, persistence or battery acceptance.
 
+## Contextual negative history
+
+AC45 was verified in [run 50640177433](https://github.com/nd4y/syn443-android/actions/runs/50640177433)
+on revision `72a01578`. The JVM report includes three RouteHealthMemory
+cases for the same path ID. After two failures on restricted cellular,
+a new Wi-Fi context discards the quarantine, ignores stale completions
+and waits for a fresh success before applying the path. Separate cases
+change only the credential or only the port. An unchanged configuration
+retains its authorization failure.
+
+The API 29, 35 and 37 reports each contain the same seven checks for
+controller continuity, stale reports and policy ownership across
+AdaptivePathContinuityTest, ManagedAdaptiveRoutesTest and
+AssignedPolicyRuntimeContinuityTest. They use synthetic network events.
+Physical reconnection times and data service on a carrier belong to AC12.
+
+The emulator suite also exercises one controller with an unchanged
+policy across ordinary and restricted cellular to Wi-Fi. The same hop
+becomes eligible before the old quarantine expires. Selection requires
+a fresh Wi-Fi probe and its own receipt. Late cellular results or an
+old receipt on a new request cannot confirm the route.
+
+## Rejected policies and route-specific probes
+
+For AC06 the enrolled VPN fixture serves a damaged signature, another
+recipient, a stale revision, a missing capability and a foreign target
+in an otherwise valid signed decision bundle. After each refusal a
+separate test UID sends a fresh challenge through the original VPN.
+The fixture checks the exact reply, engine process and activation
+generation, and counts acknowledgement attempts before rejecting an
+incorrect revision or envelope hash. The final valid revision must
+activate a changed configuration and acknowledge it.
+
+For AC57 the route lifecycle driver loads the [delivery fixture](../tools/testdata/route-check-delivery.json)
+and terminates three synthetic targets on two local proxies. The proxy
+allowlist is independent of the input. Two SSH banner checks use different addresses and
+ports. A TCP check traverses a selector. A targeted ADB check must
+recover the failed optional route with one additional connection to its
+own target and none to the other two. This checks the Android payload
+and ADB path. End-to-end delivery from the server editor remains separate.
+
 ### Packaged HTTP and VLESS chain
 
 `PackagedProxyChainTest` calls the production JNI runtime from Android
@@ -861,13 +902,32 @@ Earlier unconditional CIDR routes can cover all or part of a later prefix.
 A conditional route through another outbound cannot exclude every app and
 port. The warning indicates possible overlap, not the actual selected exit.
 The projected input is bounded to 4096 explicit prefixes. Absence of a
-warning cannot certify disjoint routes. Dynamic SDK routes, domain-only,
-negated and logical rules, and IPv6 are outside this comparison.
+warning cannot certify disjoint routes. A single layer of AND or OR may
+combine plain IPv4 destination predicates. Overlap within one child
+counts once in an AND. All children share the same prefix limit with
+ordinary rules. Unsupported groups are skipped as a whole so partial
+matches cannot mask later mesh destinations. Dynamic SDK routes,
+domain-only, inverted, nested and mixed predicates and IPv6 remain outside
+this comparison.
 
 The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning case
 in PhysicalLinkDetailsTest. They cover priority, adjacent subnets, the
 prefix limit, stale epochs, rendering parity and redaction. Acceptance on
 a physical network with overlapping assignments is a separate check.
+
+## SSH host pins and scheduled recovery
+
+AC08 and PROTO-01 require the private catalogue, JVM parser and Android
+configuration to agree on one to sixteen SSH host keys. Each entry may
+contain up to 8192 UTF-8 bytes before trimming. The tests cover empty
+entries, extra lines, a final CRLF, NUL, type errors and the byte and
+entry limits. Multiline private keys remain valid. The SSH engine still
+parses the actual keys before connecting.
+
+For AC12 the race job also checks an ordinary scheduled scan without
+forcing a probe. A fresh sample must stay cached. Once the primary
+expires, exactly one new request must confirm it with HTTP 204. This
+test provides no physical handover timing.
 
 ## Transport matrix and NetBird views
 
@@ -920,9 +980,12 @@ measurement and is omitted from passive snapshots.
 A previously healthy path can request an earlier HTTPS confirmation after
 a matching reserve comparison. Admission is limited to a single signed
 HTTPS target and the acknowledged network owner. The failed batch remains
-visible. The next check waits for the native comparison window, the normal
-minimum spacing and any longer backoff. If it would run at or after the
-ordinary tick it creates no extra wake. Only a fresh passing batch restores
+visible. IPC freshness includes time asleep. The handler counts time awake
+from dispatch, allowing up to two seconds for delivery and four seconds
+for comparison. The next early check also respects minimum spacing and
+backoff. A Wi-Fi handover cannot schedule a competing early confirmation.
+If the check would run at or after the ordinary tick it creates no extra
+wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.
 
 [API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
@@ -956,13 +1019,19 @@ After a verified TCP reserve has taken over, expiry of the initial 30 seconds
 used to put the previous primary's old latency back into contention. The
 selector now prefers a fresh reserve for at most one further scan interval.
 During that interval a new scheduled scan can reinstate the primary by
-observing HTTP 204 on the original target. It uses the ordinary request.
+observing a complete HTTP 204 response to one GET on the original target.
+Both the reserve and primary confirmation require the exact request path,
+valid framing, no body and a clean end of the response before the deadline.
+An ordinary latency measurement can still use HEAD.
 A scan queued before the cooldown ended, a different target, a cancelled
 request and HTTP 200 cannot supply that confirmation. The last usable path
 remains eligible. Network changes discard the confirmation state.
 
-The race report must include both the success and network-reset cases in
-TestURLTestReserveTCPStatus. These exercise selection and state lifetime.
+The race report must include the success and network reset cases in
+`TestURLTestReserveTCPStatus` together with a HEAD-only endpoint, an
+unexpected body byte, invalid framing, a missing EOF, interim responses
+and an escaped request target.
+
 AC12 still requires independent physical measurements. The build 202
 single-device rapid sequence recovered after 20 switches, but the longer
 campaign stopped during its first return to Wi-Fi after repeated TLS EOF.

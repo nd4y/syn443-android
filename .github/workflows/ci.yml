@@ -391,6 +391,9 @@ jobs:
             heap: 256M
             cores: 2
             disk: 8G
+          - api: 35
+            ram: 4096M
+            cores: 4
           - api: '37.0'
             profile: pixel_2
             ram: 4096M

@@ -46,7 +46,7 @@ class CellularDetectionBindingTest {
 
     @Test fun seventeenCapabilityAssignmentCannotActivateDetectorOrReplaceItsCurrentBinding() {
         fixture().use { f ->
-            assertEquals(17,IdentityOperation.supportedCapabilities.size)
+            assertEquals(18,IdentityOperation.supportedCapabilities.size)
             assertFalse(Policy.CELLULAR_DETECTION in IdentityOperation.supportedCapabilities)
             val before=f.state; val login=f.login; val binding=f.binding()
             val (_,envelope)=candidate(f)

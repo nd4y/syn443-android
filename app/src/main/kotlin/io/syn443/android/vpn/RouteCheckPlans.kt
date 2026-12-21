@@ -8,10 +8,13 @@ import org.json.JSONObject
 internal object RouteCheckPlans {
     private val failureCodes = setOf("dial_failed", "check_timeout", "tls_failed", "ssh_banner_mismatch",
         "request_failed", "response_failed", "http_response_mismatch", "exit_evidence_invalid", "exit_ip_mismatch", "exit_country_mismatch")
-    fun hasProfiles(config: JSONObject): Boolean {
+    fun requiresStrictInspection(config: JSONObject): Boolean {
         val rows = config.optJSONArray("route_checks") ?: return false
         return (0 until rows.length()).any { index ->
-            rows.optJSONObject(index)?.keys()?.asSequence()?.any { it.equals("profile", ignoreCase = true) } == true
+            val row = rows.optJSONObject(index) ?: return@any false
+            val checks = row.optJSONArray("checks")
+            row.keys().asSequence().any { it.equals("profile", ignoreCase = true) } ||
+                (checks != null && (0 until checks.length()).any { checks.optJSONObject(it)?.opt("method") == "https_body" })
         }
     }
     fun profile(row: JSONObject): RouteCheckProfile? {

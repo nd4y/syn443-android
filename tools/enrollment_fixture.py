@@ -52,7 +52,8 @@ class CapabilityHead:
 
     @staticmethod
     def normalize(values):
-        assert isinstance(values, list) and 3 <= len(values) <= 17
+        assert isinstance(values, list) and 3 <= len(values) <= 18
+        assert 'network.cellular-detection.v1' not in values
         assert all(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name) for name in values)
         assert len(set(values)) == len(values)
         assert {'engine-config.v1', 'tun.lease.v1', 'policy.keybound.v2'}.issubset(values)
@@ -84,6 +85,10 @@ class CapabilityHead:
             return dict(receipt)
 
 
+class _PolicyExample(str):
+    """Marks the example selected for this response, even if the next one is already queued."""
+
+
 class Fixture:
     def __init__(self,config, *, assigned_device=None, policy_ttl_seconds=600, oidc_only=False):
         self.assigned_device=assigned_device
@@ -108,10 +113,13 @@ class Fixture:
         self.config=config;self.revision=1;self.policy_status=200;self.envelopes={};self.policy_requests=0;self.registrations=0
         self.capability_heads={}
         self.activation_reports={}
+        self.activation_attempts={}
         self.policy_example=None
         self.example_deliveries={}
         self.telemetry_enabled=False
         self.telemetry_receipts=[]
+        self.telemetry_outage = False
+        self.rejected_batch_sizes = []
         self.telemetry_requests=0
         self.diagnostic_enabled = False
         self.diagnostic_plain_pulls = 0
@@ -223,7 +231,8 @@ class Fixture:
             return self.receive_diagnostic_counters(method,path,headers,body,thumb,session)
         if parsed.path=='/v1/device/capabilities':
             assert session['accessUntilMs']>int(time.time()*1000)
-            hint={'X-SYN443-Device-Capability-Schema':'18/15'} if method=='GET' else {}
+            opted_in = headers.get_all('X-SYN443-Accept-HTTPS-Body', []) == ['1'] if method == 'GET' else False
+            hint={'X-SYN443-Device-Capability-Schema':'19/16' if opted_in else '18/15'} if method=='GET' else {}
             return 200,self.capability_heads[thumb].respond(method,body),hint
         if parsed.path=='/v1/device/revoke':self.sessions.pop(thumb);return 204,None,{}
         if parsed.path=='/v1/device/telemetry':
@@ -240,6 +249,10 @@ class Fixture:
                 ids.append(event['id'])
                 outcomes.append((event['kind'],event['code']))
             assert len(set(ids))==len(ids)
+            if self.telemetry_outage:
+                assert len(self.rejected_batch_sizes) < 16
+                self.rejected_batch_sizes.append(len(ids))
+                return 503, {'code': 'temporarily_unavailable'}, {}
             self.telemetry_receipts.append((time.monotonic(),outcomes))
             return 200,{'schemaVersion':1,'eventIds':ids},{}
         if parsed.path=='/v1/device/policy/status':
@@ -249,10 +262,15 @@ class Fixture:
             assert set(report)=={'version','policyRevision','envelopeHash','activationGeneration','outcome','activePolicyRevision'}
             for field in ('version','policyRevision','activationGeneration','activePolicyRevision'):assert type(report[field]) is int
             revision,active=report['policyRevision'],report['activePolicyRevision']
+            # Count authenticated attempts even when a stale revision or a
+            # different envelope is about to be refused. Never retain its body.
+            key=(thumb,revision)
+            assert len(self.activation_attempts)<32 or key in self.activation_attempts
+            self.activation_attempts[key]=self.activation_attempts.get(key,0)+1
             assert report['version']==1 and report['activationGeneration']>0
             assert report['outcome'] in ('committed','degraded','rolled_back')
             assert 0<=active<revision if report['outcome']=='rolled_back' else active==revision
-            key=(thumb,revision);envelope=self.envelopes.get(key)
+            envelope=self.envelopes.get(key)
             if revision!=self.revision or not envelope or report['envelopeHash']!=digest(envelope.encode()):
                 return 409,{'code':'idempotency_conflict'},{}
             previous=self.activation_reports.get(key)
@@ -275,8 +293,7 @@ class Fixture:
         envelope = self.envelopes[key]
         example = self.policy_example
         if example is not None:
-            envelope = example
-            self.example_deliveries[example] = self.example_deliveries.get(example, 0) + 1
+            envelope = _PolicyExample(example)
         if self.diagnostic_enabled:
             if not diagnostic_opt_in:
                 self.diagnostic_plain_pulls += 1
@@ -339,6 +356,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:status,value,headers=400,{'code':'fixture_request_rejected'},{}
         payload=b'' if value is None else value.encode() if isinstance(value,str) else canonical(value)
         self.send_response(status);self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(payload)))
-        for key,value in headers.items():self.send_header(key,value)
+        for key,header in headers.items():self.send_header(key,header)
         if 'Content-Type' not in headers:self.send_header('Content-Type','application/json')
-        self.end_headers();self.wfile.write(payload)
+        self.end_headers()
+        written = self.wfile.write(payload)
+        if isinstance(value, _PolicyExample):
+            if written != len(payload):
+                raise OSError('Incomplete policy example write')
+            self.wfile.flush()
+            deliveries = self.server.fixture.example_deliveries
+            deliveries[value] = deliveries.get(value, 0) + 1

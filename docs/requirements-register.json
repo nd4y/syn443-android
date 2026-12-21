@@ -720,7 +720,9 @@
         "native/bridge/route_probe_family_test.go",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt"
       ]
     },
     {
@@ -733,7 +735,9 @@
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt"
       ]
     },
     {
@@ -748,15 +752,18 @@
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt"
       ],
-      "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open."
+      "remainingScope": "Android captures both default routes. The hosted scenario exercises an IPv6-wide block and a subsequent allowed proxy path with distinct IPv4 and IPv6 application traffic. Real dual-stack underlay and broader leak acceptance remain open.",
+      "implementationScope": "Managed and nested choices reject explicit IPv6 routes, inverted IPv4 family predicates and IPv6 detour endpoints through IPv4-only exits. Real dual-stack acceptance remains open."
     },
     {
       "id": "PROTO-04",
       "text": "Первая версия поддерживает один активный NetBird account/network на устройстве. Общая модель должна различать providerType, resourceId, networkId и локальную идентичность overlay, не делая NetBird единственным допустимым архитектурным типом. Одновременные overlay-сети, несколько NetBird сетей, Tailscale/ZeroTier и межсетевое объединение не входят в реализацию 1.0.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "docs/managed-overlay.md#provider-binding-in-version-1",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/ManagedOverlay.kt",
@@ -790,6 +797,10 @@
       "text": "В ограниченной сети при разрешённой автоматике включается отдельный проверенный вариант NetBird через VLESS. Внешние соединения этого варианта должны идти через выбранный VLESS путь без скрытого direct bootstrap; неподдержанные UDP-пути не обходят прокси. В UI явно различаются direct/through VLESS и P2P/relay. Это разные свойства соединения.",
       "status": "partial",
       "evidence": [
+        "docs/managed-overlay.md#emergency-vless-paths",
+        "native/engine-netbird/vless_detour.go",
+        "native/engine-netbird/vless_detour_test.go",
+        "tools/check_native_diagnostic_evidence.py",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedOverlayProvisioner.kt",
@@ -804,14 +815,23 @@
     {
       "id": "NB-03",
       "text": "Первоначальная выдача NetBird выполняется через однократное зачисление устройства или отдельную OIDC-интеграцию NetBird. Успешный вход в наш Keycloak не назначает пользователю доступ ко всем NetBird peers. Управляющий backend хранит служебный доступ к NetBird только на сервере. NetBird - первый реализуемый overlay-провайдер общего контракта OVL; его API/идентичность и формат peer не являются универсальными правилами для будущих систем.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/identity/src/main/kotlin/io/syn443/identity/OverlayEnrollment.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#confirmedIdentityCannotDiscardItsGrantToSilentlyRegisterAgain",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerClaimsNamespaceBeforeFetchAndRestoresProtectedMaterialWithoutRefetch",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerRejectsSignedWrongAddressAndRetriesTheSameReservedOperation"
+      ]
     },
     {
       "id": "NB-04",
       "text": "Для автоматического зачисления предлагаются одноразовые setup keys с минимальными группами и сроком жизни. Они передаются только конкретному устройству и удаляются после использования. Обновление политики, перезапуск и смена сети не создают нового peer. [NetBird setup keys](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys).",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "core/identity/src/test/kotlin/io/syn443/identity/OverlayEnrollmentTest.kt#interruptedRegistrationErasesSetupBeforeKeylessProbeAndNeedsNativeProof",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerNativeReceiptErasesGrantAndRecoversKeylessWhileConsumptionIsOffline",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#managedControllerLogoutFencesALateCredentialAndKeepsNoRuntimeMaterial"
+      ]
     },
     {
       "id": "NB-05",
@@ -853,8 +873,8 @@
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdWifiRoutes.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdWifiRoutesTest.kt"
       ],
-      "implementationScope": "Direct-first SDK/strict VLESS detour, local identity and bounded roster/probes. Android compares explicit NetBird IPv4 destinations with the selected Wi-Fi subnets before dispatch and on link changes.",
-      "remainingScope": "Managed credentials and retirement, live assignments, logical and dynamic rules, split DNS failures, real Wi-Fi overlap and the cellular matrix remain open."
+      "implementationScope": "Direct-first SDK/strict VLESS detour, local identity and bounded roster/probes. Android checks explicit IPv4 destinations including single-level AND and OR groups of IPv4 prefixes against Wi-Fi before dispatch and on link changes.",
+      "remainingScope": "Managed credentials and retirement, live assignments, mixed or nested logical rules, dynamic routes, split DNS failures, real Wi-Fi overlap and the cellular matrix remain open."
     },
     {
       "id": "OVL-01",
@@ -894,6 +914,11 @@
       "text": "Нет предположения, что API интеграция означает наличие туннеля: для будущего провайдера отдельно потребуются server adapter и совместимый embedded Android engine/adapter. Нужны capability negotiation, проверка лицензии, ресурсов, сетевого стека и взаимодействия с единым VpnService до включения реализации.",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "docs/managed-overlay.md#packaged-overlay-engines",
+        "tools/check_apk.py",
+        "tools/check_native.py",
+        "tools/test_overlay_engine_inventory.py",
         "docs/managed-overlay.md#provider-binding-in-version-1",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayAssignments.kt",
@@ -1921,9 +1946,14 @@
       "text": "Для gstatic 204 задаются точный URL, ожидаемый status204 и отсутствие тела; для HTTP200 ресурса задаются собственные признаки корректного ответа. Redirect, captcha, WAF page или changed schema не засчитываются автоматически как успех. Секретные headers/auth не пересылаются на другой origin; для другой цели требуется отдельное явное назначение credentials. У 2ip.ru возможен redirect на другой домен: разрешённая цепочка redirects и актуальный parser должны быть явно проверены администратором, а не приниматься как стабильный API. [2ip](https://2ip.ru/), [пример gstatic probe](https://connectivitycheck.gstatic.com/generate_204).",
       "status": "partial",
       "evidence": [
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "native/bridge/route_https_body_test.go",
+        "core/policy/src/test/kotlin/io/syn443/policy/HttpsBodyCheckTest.kt",
+        "native/bridge/route_https_204_test.go",
+        "core/health/src/test/kotlin/io/syn443/health/ChecksTest.kt",
+        "core/health/src/test/kotlin/io/syn443/health/TlsTest.kt"
       ],
-      "implementationScope": "Per-outbound TCP/SSH/TLS/HTTPS all-of profiles and bounded scoped status/check/cancel.",
+      "implementationScope": "Per-outbound TCP/SSH/TLS/HTTPS all-of profiles and bounded scoped status/check/cancel. The optional HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads before returning success. The HTTPS 204 checks require an empty response through EOF under the original deadline.",
       "remainingScope": "Full traffic-rule plans, any/quorum/stages, exit attribution and profile editor."
     },
     {
@@ -2805,7 +2835,7 @@
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/adb-control.md"
       ],
-      "implementationScope": "Versioned JSON, stable error codes, bounded ADB calls and JSON Lines event snapshots.",
+      "implementationScope": "Versioned JSON, stable error codes, bounded ADB calls and JSON Lines event snapshots. The CLI validates local plan and apply receipts, rejects malformed event lists and reports operations by access mode.",
       "remainingScope": "Stable job IDs and complete polling/cancel contract with all operation revisions."
     },
     {
@@ -3347,7 +3377,7 @@
         "tools/run_enrolled_vpn.py",
         "tools/check_test_evidence.py"
       ],
-      "remainingScope": "The enrolled emulator scenario serves four invalid or stale policy responses to an active session, checks subsequent proxy traffic and then issues a valid revision. Protected three-API evidence and the physical acceptance boundary are recorded separately."
+      "remainingScope": "The enrolled emulator scenario serves five invalid or stale policy responses, requires an independent payload after each and a new acknowledgement only for an authorized change. Verify all three APIs and keep physical handover acceptance separate."
     },
     {
       "id": "AC07",
@@ -3367,7 +3397,9 @@
         "native/bridge/route_probe_family_test.go",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt"
       ]
     },
     {
@@ -3440,6 +3472,10 @@
       "specRow": " NetBird direct, недоступное P2P, restricted/VLESS | P2P сначала, relay только по условиям fallback, identity сохранена, фактический путь виден |",
       "status": "partial",
       "evidence": [
+        "docs/managed-overlay.md#emergency-vless-paths",
+        "native/engine-netbird/vless_detour.go",
+        "native/engine-netbird/vless_detour_test.go",
+        "tools/check_native_diagnostic_evidence.py",
         "native/check_hosted_netbird_direct.sh",
         "native/netbird-hosted/overlay_direct_test.go",
         "native/netbird-hosted/overlay_wire_test.go",
@@ -3461,15 +3497,17 @@
         "native/engine-netbird/dns_test.go",
         "native/patches/netbird.patch",
         "native/engine-netbird/options.go",
-        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
+        "app/src/androidTest/java/io/syn443/android/acceptance/TunnelTrafficProvider.java"
       ],
-      "implementationScope": "The embedded DNS router sends internal requests only to the assigned test resolver. Loopback witnesses check application delivery through an HTTP proxy, A/AAAA, NXDOMAIN, SERVFAIL, silence, unrelated public names and recovery.",
+      "implementationScope": "The embedded DNS router sends internal requests only to the assigned test resolver. Loopback witnesses check application delivery through an HTTP proxy, A/AAAA, NXDOMAIN, SERVFAIL, silence, unrelated public names and recovery. A separate UID checks public DNS controls around unavailable NetBird A/AAAA lookups and retrieves an HTTP marker at an address from an isolated assigned resolver. Successful managed overlay delivery remains open.",
       "remainingScope": "Physical managed-overlay DNS and application acceptance; bootstrap, FakeIP exclusions and device fail policy coverage remain separate."
     },
     {
       "id": "AC16",
       "specRow": " Проверка всех peers, запуск/отмена/смена сети | Прогресс корректен, старый job stale, нет ложного вывода offline по ICMP |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "native/engine-netbird/deferred.go",
         "native/engine-netbird/report_epoch_test.go",
@@ -3480,7 +3518,11 @@
         "native/engine-netbird/report_view.go",
         "native/engine-netbird/diagnostics.go",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
-        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/PeerStartGateTest.kt",
+        "docs/android-acceptance-network.md"
       ],
       "remainingScope": "Native, Android and CLI checks cover explicit cancellation, stale job IDs, bounded workers and partial coverage. Same-owner network changes additionally require the cache and stability regression gates. Live provider roster coverage and physical handover acceptance remain open."
     },
@@ -3490,10 +3532,14 @@
       "status": "partial",
       "evidence": [
         "docs/implementation-status.md#management-outage-on-wi-fi",
+        "app/src/androidTest/kotlin/io/syn443/android/EnrollmentDriver.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/TechnicalTelemetryDiskTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/TelemetryTest.kt",
+        "tools/test_enrolled_driver.py",
         "tools/run_enrolled_vpn.py",
         "app/src/main/kotlin/io/syn443/android/vpn/PhysicalIdentityRoute.kt"
       ],
-      "implementationScope": "The enrolled Wi-Fi scenario retains the active tunnel through a simulated management outage and controller death.",
+      "implementationScope": "The enrolled Wi-Fi scenario requires useful traffic before and after management loss, controller restart and lease renewal. The test seeds a full queue under synthetic consent, requires a rejected full batch and checks local eviction after recovery.",
       "remainingScope": "Repeat with independent identity, subscription and control outages, verify lease expiry, durable queues and recovery on physical networks."
     },
     {
@@ -3522,9 +3568,10 @@
         "native/bridge/route_selection_wire_test.go",
         "native/bridge/socks_udp_wire_test.go",
         "native/build_engine.sh",
-        "docs/implementation-status.md#bidirectional-tcp-and-udp-switches"
+        "docs/implementation-status.md#bidirectional-tcp-and-udp-switches",
+        "native/bridge/switch_recovery_wire_test.go"
       ],
-      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit.",
+      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit. Concurrent streams and datagrams use sequence IDs, independent target counters, explicit refusal of a closed exit and recovery via a selected reserve. Real handover under sustained load remains open.",
       "remainingScope": "Run the same accounting under sustained concurrent TUN load on actual networks. Include interruptions during physical handover and failed recovery."
     },
     {
@@ -3563,9 +3610,12 @@
         "docs/adb-control.md",
         "tools/run_release_operator_consent.py",
         "tools/run_support_bundle_smoke.py",
+        "app/src/androidTest/java/io/syn443/android/acceptance/ForeignOperatorActivity.java",
+        "tools/test_release_operator_adb_evidence.py",
+        "tools/test_syn443ctl.py",
         "tools/syn443ctl.py"
       ],
-      "remainingScope": "The ordinary release denied all seven accesses from an unrelated app UID while the local shell grant was active. Debug CLI plans local configuration and exports the redacted support ZIP. Full managed export/import, per-command audit and physical combined acceptance remain open."
+      "remainingScope": "The installer fixture now checks ten read methods and four private calls from an unrelated UID. Verify the expanded matrix in Actions. Full managed export/import, per-command audit and physical combined acceptance remain open."
     },
     {
       "id": "AC24",
@@ -3773,10 +3823,18 @@
       "specRow": " Запросы на planned panel/overlay типы и неподдержанную цепочку | Структурированный not_implemented/unsupported, нет upstream запроса, бинарника или ложного Connected; реальная интеграция x-ui/3x-ui/Tailscale/ZeroTier не требуется |",
       "status": "partial",
       "evidence": [
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "docs/managed-overlay.md#packaged-overlay-engines",
+        "tools/check_apk.py",
+        "tools/check_native.py",
+        "tools/test_overlay_engine_inventory.py",
         "docs/managed-overlay.md#provider-binding-in-version-1",
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerControl.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerControlTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
         "docs/adb-control.md"
       ]
     },
@@ -3810,16 +3868,21 @@
     {
       "id": "AC45",
       "specRow": " Профиль отказал на LTE, затем работает на Wi-Fi; credentials/spec changed | Негативный cache контекстен, корректно инвалидируется/перепроверяется; постоянного глобального исключения нет |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/decision/src/main/kotlin/io/syn443/decision/RouteHealthMemory.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#pathFailuresQuarantineThenDemandFreshEvidence",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#authorizationFailureWaitsForContextAndRejectsLateCompletion",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptivePathContinuityTest.kt#changedTokenOwnerModeAndPolicyRejectNegativeCarry",
+        "docs/TESTING.md#contextual-negative-history",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#otherPhysicalTransportStartsIndependentAdaptiveSearchAndRetiresWifiProof",
-        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#downgradeScopeModeAndBootCannotBorrowStableExecutionOrReviveOwner"
+        "app/src/androidTest/kotlin/io/syn443/android/AssignedPolicyRuntimeContinuityTest.kt#downgradeScopeModeAndBootCannotBorrowStableExecutionOrReviveOwner",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptivePathContinuityTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#contextEpochAndNewEngineFenceRejectStaleReports",
+        "docs/android-acceptance-network.md"
       ],
-      "implementationScope": "Tests cover contextual quarantine, controlled retry, stale completions and invalidation on a changed network, credential or endpoint. Same-device rotations under live traffic remain separate."
+      "implementationScope": "AC45 verified on the JVM and API 29, 35 and 37 in Actions 50640177433. A synthetic restricted-cellular failure does not block the same path on Wi-Fi. A changed password or endpoint port requires fresh evidence and rejects late results. Physical handover timing remains separate under AC12."
     },
     {
       "id": "AC46",
@@ -3844,19 +3907,28 @@
         "core/decision/src/main/kotlin/io/syn443/decision/RouteHealthMemory.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#rootRefusalDefersSharedIngressWithoutPenalizingItsExitsOrCurrentFlows",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#sharedRootFailureRecoversAnotherSelectedGroupDespiteForcedCurrentPreference",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#sharedDnsFailureAcrossActiveGroupsDoesNotPoisonIndependentPathsAfterResolverRecovers",
+        "native/bridge/private_dns_attribution_test.go#TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof",
+        "native/bridge/private_dns_attribution_test.go#TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof",
+        "native/bridge/private_dns_attribution_test.go#TestPrivateDNSWitnessFollowsOnlyDecisiveFailures",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt#sharedHttpTargetFailureNeverQuarantinesPathsWithoutAVerifiedComparator",
         "core/decision/src/test/kotlin/io/syn443/decision/RouteHealthMemoryTest.kt#commonFailuresAndAnotherTrafficClassCannotPoisonPath"
       ],
-      "implementationScope": "Shared ingress refusal defers dependent paths without penalizing independent exits. A shared HTTP target failure needs a verified comparator before switching. Common failures and cancellations cannot poison unrelated traffic classes. End-to-end attribution of shared DNS failures across simultaneously active classes remains open."
+      "implementationScope": "Shared ingress refusal defers dependent paths without penalizing independent exits. A shared HTTP target failure needs a verified comparator before switching. A typed DNS failure in an admitted adaptive check can trigger verified recovery without counting against the original proxy.",
+      "remainingScope": "Verify the native failure reports and the two-group recovery scenario together on an installed client. A reported DNS class alone cannot identify a shared resolver."
     },
     {
       "id": "AC48",
       "specRow": " Прямой путь и цепочки при разных history/energy/latency/confidence | Жёсткие фильтры и лексикографический порядок соблюдены, стоимость/квота не подменяют безопасность или exit |",
       "status": "partial",
       "evidence": [
-        "docs/managed-adaptive-runtime.md#setup-cost-for-a-common-exit-path"
+        "docs/managed-adaptive-runtime.md#setup-cost-for-a-common-exit-path",
+        "core/decision/src/test/kotlin/io/syn443/decision/AdaptiveRuntimeTest.kt#independentSetupEstimateRequiresHomogeneousKnownTransports",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#cheaperIndependentExitNeedsThreeFreshConfirmedChecks",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#mixedTransportsUseLatencyInsteadOfInventingSetupCosts"
       ],
-      "remainingScope": "The adaptive coordinator compares extra proxy sessions for signed paths with a common exit suffix after independent stability checks. On-device radio and battery measurements remain open."
+      "implementationScope": "An established path has priority over an unstable shortcut. For a shared suffix or comparable independent transports in one group the coordinator estimates the setup cost from proxy session counts.",
+      "remainingScope": "Separate confidence ordering, direct bypass comparisons and measured radio or battery costs remain open."
     },
     {
       "id": "AC49",
@@ -3886,6 +3958,11 @@
         "core/policy/src/main/kotlin/io/syn443/policy/VerifiedFailoverProgram.kt",
         "core/policy/src/main/kotlin/io/syn443/policy/RouteCheckProfile.kt",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionLoopIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionForbiddenActionIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#signedDecisionExecutableModuleIsRejectedBeforeStaging",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#forgedDecisionSignatureInsideValidPolicyIsRejectedBeforeStaging",
+        "tools/run_enrolled_vpn.py#rejected_program_updates",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#decisionRevisionMustMatchKeyBoundFailoverCapability",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#sevenNodeDepthFourProgramAndExactIntegerEndpointsStayBounded",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#duplicateDefinitionsReferencesAndUnknownOrUnusedLeavesCannotInflateQuorum"
@@ -3998,9 +4075,14 @@
       "evidence": [
         "native/bridge/https_status_test.go",
         "native/bridge/route_checks_test.go",
-        "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedFailoverTest.kt",
+        "native/bridge/route_https_body_test.go",
+        "core/policy/src/test/kotlin/io/syn443/policy/HttpsBodyCheckTest.kt",
+        "native/bridge/route_https_204_test.go",
+        "core/health/src/test/kotlin/io/syn443/health/ChecksTest.kt",
+        "core/health/src/test/kotlin/io/syn443/health/TlsTest.kt"
       ],
-      "implementationScope": "Unexpected HTTP replies fail verification. An all-path failure at the shared check target cannot move a VPN path into cooldown or permit a switch. A fresh verified alternative allows failover after the configured number of comparisons. Physical carrier/captive portal validation remains open."
+      "implementationScope": "Unexpected HTTP replies fail verification. An all-path failure at the shared check target cannot move a VPN path into cooldown or permit a switch. A fresh verified alternative allows failover after the configured number of comparisons. Physical carrier/captive portal validation remains open. The optional HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads before returning success. The HTTPS 204 checks require an empty response through EOF under the original deadline."
     },
     {
       "id": "AC61",
@@ -4087,8 +4169,13 @@
     {
       "id": "AC70",
       "specRow": " Replay device request, refresh reuse, ключ утрачен; QR claim/approve race | DPoP/key/audience/status и anti-replay проверены; approval связан с точным key, чужой claim/старыйID не регистрируются |",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginJournal.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart"
+      ]
     },
     {
       "id": "AC71",

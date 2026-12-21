@@ -250,6 +250,15 @@ class AdminLayerControlTest {
     }
     @Test fun expiredRejectedUnknownAndLegacyJobsNeverMintPublicationOrActivation() {
         val f=Fixture();val request=AdminLayerControl.preview(f.proposal(),f.actor,f.origin,Identity.random())
+        val poll=AdminLayerControl.poll(request,Identity.random())
+        val refused=f.job(request,"rejected",error="unsupported")
+        val reason=AdminLayerControl.parseReply(poll,refused,f.time) as AdminLayerJob
+        assertEquals("unsupported",reason.error);assertNull(reason.preview);assertTrue(reason.heads.isEmpty())
+        invalid {AdminLayerControl.parseReply(request,refused,f.time)}
+        invalid {AdminLayerControl.parseReply(poll,f.job(request,"rejected","{}",error="unsupported"),f.time)}
+        for(state in listOf("queued","running","expired","cancelled","ready","published")) {
+            invalid {AdminLayerControl.parseReply(poll,f.job(request,state,error="unsupported"),f.time)}
+        }
         for(state in listOf("queued","running","rejected","expired","cancelled")) {
             val raw=f.job(request,state,error=if(state=="rejected")"configuration_conflict" else null)
             val value=AdminLayerControl.parseReply(request,raw,f.time) as AdminLayerJob

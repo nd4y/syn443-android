@@ -1,9 +1,11 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.EngineConfig
+import io.syn443.identity.Identity
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,6 +18,9 @@ class TransportPathsTest {
 
     private fun group(tag: String, vararg members: String) =
         hop(tag, "selector").put("outbounds", JSONArray(members.toList()))
+
+    private fun logical(mode: String, vararg children: JSONObject) =
+        JSONObject().put("type", "logical").put("mode", mode).put("rules", JSONArray(children.toList()))
 
     private fun config(vararg nodes: JSONObject) = JSONObject().put("outbounds", JSONArray(nodes.toList()))
 
@@ -130,7 +135,45 @@ class TransportPathsTest {
         denied(split, "xhttp_download_ignored")
     }
 
+    private fun managedMesh(tag: String, network: String) = hop(tag, "netbird")
+        .put("management_url", "https://control.example.invalid")
+        .put("managed", JSONObject().put("overlayId", tag).put("resourceId", "fixture")
+            .put("networkId", network).put("identityEpoch", 1)
+            .put("setupReference", Identity.hash(network.toByteArray())).put("setupVersion", 1))
+
+    @Test fun engineRejectsASecondNetBirdNetworkEvenBehindASelector() {
+        val a = managedMesh("mesh-a", "tenant-a")
+        val b = managedMesh("mesh-b", "tenant-b")
+        val local = hop("local", "direct")
+        for ((first, second) in listOf(a to b, b to a)) {
+            val tag = first.getString("tag")
+            valid(config(first))
+            valid(config(group("pool", "local", tag), local, first))
+            // Selecting the local route cannot defer validation of another identity.
+            val pool = group("pool", "local", tag, second.getString("tag")).put("default", "local")
+            denied(config(first, second), "one NetBird identity per native process")
+            denied(config(pool, local, first, second), "one NetBird identity per native process")
+        }
+    }
+
+    @Test fun engineRejectsPlannedOverlayProvidersWithOrWithoutManagedMetadata() {
+        val local = hop("local", "direct")
+        val pool = group("pool", "local", "mesh").put("default", "local")
+        for (managed in listOf(false, true)) {
+            val mesh = managedMesh("mesh", "tenant")
+            if (!managed) mesh.remove("managed")
+            valid(config(mesh))
+            valid(config(pool, local, mesh))
+            for (provider in listOf("tailscale", "zerotier", "overlay.tailscale", "overlay.zerotier")) {
+                val planned = JSONObject(mesh.toString()).put("type", provider)
+                assertThrows(IllegalArgumentException::class.java) { valid(config(planned)) }
+                assertThrows(IllegalArgumentException::class.java) { valid(config(pool, local, planned)) }
+            }
+        }
+    }
+
     @Test fun relayAndPhysicalUnderlayAreNotInterchangeable() {
+        groupMembersRequireArrays()
         val mesh = hop("mesh", "netbird").put("management_url", "https://control.example.invalid")
         val pool = group("pool", "first", "second").put("type", "urltest")
         val second = hop("second", "vless")
@@ -162,6 +205,27 @@ class TransportPathsTest {
         denied(root, "unsafe_overlay_path")
         mesh.put("connection_mode", "direct")
         denied(root, "unsafe_overlay_path")
+    }
+
+    private fun groupMembersRequireArrays() {
+        for (type in listOf("selector", "urltest")) {
+            val pool = group("pool", "exit").put("type", type)
+            val exit = hop("exit", "vless").put("network", "tcp")
+            val ordinary = config(pool, exit).put("route", JSONObject().put("final", "pool"))
+            val mesh = hop("mesh", "netbird", "nested").put("connection_mode", "vless")
+                .put("management_url", "https://control.example.invalid")
+            val overlay = config(mesh, group("nested", "pool"), pool, exit)
+            for (root in listOf(ordinary, overlay)) {
+                pool.put("outbounds", JSONArray().put("exit"))
+                valid(root)
+                for (invalid in listOf("exit", JSONObject.NULL, JSONArray(), JSONArray().put("exit").put("exit"))) {
+                    pool.put("outbounds", invalid)
+                    denied(root, "invalid_group_members")
+                }
+                pool.remove("outbounds")
+                denied(root, "invalid_group_members")
+            }
+        }
     }
 
     @Test fun explicitRoutesBlockUnsupportedPacketsAndLocalKeyFiles() {
@@ -199,6 +263,77 @@ class TransportPathsTest {
         invertedNetworkRoutes()
         probeTargetsUseTheExitAddressFamily()
         probesNeedTcpPayloadAtEveryExit()
+    }
+
+    @Test fun logicalRulesCheckExplicitTrafficOnTheParentExit() {
+        val tcp = JSONObject().put("network", "tcp")
+        val udp = JSONObject().put("network", JSONArray().put("udp"))
+        val v4 = JSONObject().put("ip_version", 4)
+        val v6 = JSONObject().put("ip_version", 6)
+        val domain = JSONObject().put("domain", "service.example.invalid")
+        val root = config(
+            hop("entry", "ssh"), hop("both", "vless"), group("pool", "entry", "both"),
+            hop("datagrams", "vless", "entry").put("network", "udp")
+                .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one")),
+            hop("v4", "socks").put("version", "4a"), group("mixed", "both", "v4").put("type", "urltest"),
+        )
+        fun routed(tag: String, rule: JSONObject): JSONObject {
+            val row = JSONObject(rule.toString()).put("outbound", tag)
+            return root.put("route", JSONObject().put("rules", JSONArray().put(row)))
+        }
+        val either = logical("or", tcp, udp)
+        denied(routed("pool", either), "route_udp_unavailable")
+        assertEquals("route_udp_unavailable", assertThrows(IllegalArgumentException::class.java) {
+            EngineConfig.validateAssigned(root.toString())
+        }.message)
+        valid(routed("both", either))
+        valid(routed("pool", logical("and", either, tcp)))
+        valid(routed("datagrams", logical("and", either, udp)))
+        denied(routed("datagrams", logical("or", tcp, domain)), "route_tcp_unavailable")
+        valid(routed("pool", logical("or", tcp, domain)))
+        denied(routed("pool", logical("or", udp, domain)), "route_udp_unavailable")
+        valid(routed("pool", logical("or", udp).put("action", "reject")))
+
+        // An AND can eliminate one entire branch, including its explicit
+        // requirements. Evaluating protocol and IP family independently fails here.
+        val split = logical("or", logical("and", tcp, v4), logical("and", udp, v6))
+        denied(routed("mixed", split), "route_udp_unavailable")
+        valid(routed("mixed", logical("and", split, tcp)))
+        valid(routed("pool", logical("and", split, v4)))
+        denied(routed("pool", logical("and", split, v6)), "route_udp_unavailable")
+        denied(routed("mixed", logical("or", v4, JSONObject().put("ip_cidr", "2001:db8::/32"))),
+            "route_ipv6_unavailable")
+    }
+
+    @Test fun logicalInversionAndOverlayGuardsKeepTheirScope() {
+        val root = config(hop("tcp", "http"), hop("v4", "socks").put("version", "4"),
+            hop("mesh", "netbird").put("management_url", "https://control.example.invalid"))
+        fun routed(tag: String, rule: JSONObject): JSONObject =
+            root.put("route", JSONObject().put("rules", JSONArray().put(rule.put("outbound", tag))))
+        val tcp = JSONObject().put("network", "tcp")
+        val v4 = JSONObject().put("ip_version", 4)
+        val v6 = JSONObject().put("ip_version", 6)
+        val inverted = logical("or", tcp, v4).put("invert", true)
+        denied(routed("tcp", inverted), "route_udp_unavailable")
+        denied(routed("v4", logical("or", JSONObject().put("network", "udp"), v4).put("invert", true)),
+            "route_ipv6_unavailable")
+        valid(routed("tcp", logical("or", JSONObject().put("network", "udp").put("invert", true))))
+        valid(routed("v4", logical("and", v6).put("invert", true)))
+        denied(routed("v4", logical("and", JSONObject().put("ip_version", 4).put("invert", true))),
+            "route_ipv6_unavailable")
+        val prefix4 = JSONObject().put("ip_cidr", "192.0.2.0/24")
+        val prefix6 = JSONObject().put("ip_cidr", "2001:db8::/32")
+        valid(routed("v4", logical("or", prefix6).put("invert", true)))
+        valid(routed("mesh", logical("or", prefix4, prefix6)))
+        valid(routed("mesh", logical("or", JSONObject().put("ip_cidr",
+            JSONArray().put("192.0.2.0/24").put("2001:db8::/32")))))
+        denied(routed("mesh", logical("or", prefix6)), "route_ipv6_unavailable")
+        denied(routed("mesh", logical("or", prefix4, v6)), "route_ipv6_unavailable")
+        denied(routed("v4", logical("or", prefix4, prefix6)), "route_ipv6_unavailable")
+        denied(routed("tcp", logical("or", JSONObject().put("Network", "udp"))), "ambiguous_transport_field")
+        denied(routed("tcp", logical("or", logical("and", tcp).put("invert", "false"))), "invalid_route_invert")
+        denied(routed("tcp", logical("or", logical("and"))), "invalid_logical_route")
+        denied(routed("tcp", logical("xor", tcp, v4)), "invalid_logical_route")
     }
 
     private fun probesNeedTcpPayloadAtEveryExit() {
@@ -279,6 +414,30 @@ class TransportPathsTest {
         valid(root)
         plan.put("outbound", "outer")
         valid(root)
+    }
+
+    @Test fun invertedIpVersionChecksTheOppositeFamilyWithoutGuessingCidrScope() {
+        val rule = JSONObject().put("action", "route").put("invert", true)
+        val root = config(
+            hop("v4", "socks").put("version", "4a"), hop("dual", "socks").put("version", "5"),
+            hop("via", "direct", "v4"), group("inner", "dual", "via"),
+            group("outer", "dual", "inner").put("type", "urltest"),
+        ).put("route", JSONObject().put("rules", JSONArray().put(rule)))
+        for (tag in listOf("v4", "via", "outer")) {
+            rule.put("outbound", tag).put("ip_version", 4)
+            denied(root, "route_ipv6_unavailable")
+            rule.put("ip_version", 6)
+            valid(root)
+        }
+        rule.put("outbound", "dual").put("ip_version", 4)
+        valid(root)
+        rule.remove("ip_version")
+        rule.put("outbound", "v4").put("ip_cidr", "192.0.2.0/24")
+        valid(root)
+        rule.put("ip_cidr", "2001:db8::/32")
+        valid(root)
+        rule.put("invert", false)
+        denied(root, "route_ipv6_unavailable")
     }
 
     private fun invertedNetworkRoutes() {

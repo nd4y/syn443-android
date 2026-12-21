@@ -202,6 +202,7 @@ object LoginRecovery {
         capabilities:List<String> = IdentityOperation.legacyEnrollmentCapabilities):LoginIntent {
         current(s,generation);require(Identity.thumbprint(key)==s.thumbprint)
         if(s.phase==LoginPhase.ENROLLING)return s
+        require(s.reauthRevision>0 || CapabilityNegotiation.CELLULAR_DETECTION !in capabilities)
         require(s.phase==LoginPhase.AUTHENTICATED && (s.reauthRevision>0 ||
             s.tombstones.size<32 && s.tombstones.none {it.ownerTag==s.ownerTag}))
         return revised(operation(s,IdentityOperation.enroll(key,capabilities),boot,elapsed,LoginPhase.ENROLLING).copy(maybeRegistered=true))

@@ -13,7 +13,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, Fixture, decode
-from emulator_policy_ui import tap, tree
+from emulator_policy_ui import classified_focus_snapshot, tap, tree
 from run_vpn_process_faults import ROOT, PACKAGE, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
 from known_start_slo import SAMPLES, StartupCampaign
@@ -90,14 +90,64 @@ def stopped_rollback_recovered(controller,generation):
         state['policy']['phase']=='rolled_back' and state['policy'].get('activeRevision')==1 and
         not call('auth-status')['busy'])
 
-def known_start_response(proxy):
-    """Read the app UID's reply with stdin open. Timestamp bytes before process cleanup."""
+class _StartReply:
+    def __init__(self, expected):
+        self.expected = expected
+        self.writing = threading.Event()
+        self.written = threading.Event()
+        self.failed = threading.Event()
+
+    def snapshot(self):
+        if self.failed.is_set():
+            return 'write_failed'
+        if self.written.is_set():
+            return 'sent'
+        return 'writing' if self.writing.is_set() else 'unseen'
+
+
+class _ObservedReplySocket:
+    """Observe only the exact challenge reply, never a periodic health response."""
+    def __init__(self, stream, witness):
+        self.settimeout = stream.settimeout
+        self.makefile = stream.makefile
+        self._send = stream.sendall
+        self._witness = witness
+
+    def sendall(self, data):
+        if data != self._witness.expected:
+            return self._send(data)
+        self._witness.writing.set()
+        try:
+            self._send(data)
+        except OSError:
+            self._witness.failed.set()
+            raise
+        self._witness.written.set()
+
+
+class EnrolledRouteProxy(RouteProxy):
+    def handle(self):
+        # Bind to the current trial before reading. A late write cannot mark a new trial.
+        witness = getattr(self.server, 'start_witness', None)
+        if witness is not None:
+            self.request = _ObservedReplySocket(self.request, witness)
+        super().handle()
+
+
+def known_start_response(proxy, *, package=PACKAGE, stage='startup'):
+    """Read a fresh proxy challenge from a test UID. Timestamp before cleanup."""
+    assert package in (PACKAGE, PACKAGE + '.test')
+    if type(stage) is not str or stage not in (
+            'startup', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed'):
+        raise ValueError("Unknown application trial")
     challenge = secrets.token_hex(16).encode("ascii")
     request = b"GET /syn443-start/" + challenge + b" HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n"
     expected = b"HTTP/1.1 204 No Content\r\nX-Syn443-Start: " + challenge + b"\r\nConnection: close\r\n\r\n"
+    witness = _StartReply(expected)
+    proxy.start_witness = witness
     proxy.start_challenge = challenge
     try:
-        args = ["adb", "-e", "shell", "-T", "run-as", PACKAGE, "toybox", "nc", "-w", "5", "203.0.113.10", "80"]
+        args = ["adb", "-e", "shell", "-T", "run-as", package, "toybox", "nc", "-w", "5", "203.0.113.10", "80"]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as client:
             try:
                 client.stdin.write(request)
@@ -111,7 +161,14 @@ def known_start_response(proxy):
                             raise RecoveryTimeout("Known-start application response timed out")
                         part = os.read(client.stdout.fileno(), len(expected)-len(reply))
                         if not part:
-                            raise AssertionError("Known-start application response was incomplete")
+                            # Snapshot at EOF, before killing adb. A completed local write
+                            # alone says nothing about delivery to the application UID.
+                            written = witness.snapshot()
+                            prefix = 'empty' if not reply else 'prefix' if expected.startswith(reply) else 'other'
+                            code = client.poll()
+                            child = 'running' if code is None else 'clean' if code == 0 else 'failed'
+                            raise AssertionError("Known-start application response was incomplete "
+                                                 f"(stage={stage}, proxy={written}, input={prefix}, adb={child})")
                         reply.extend(part)
                     received = time.monotonic_ns()
                 if reply != expected:
@@ -121,6 +178,7 @@ def known_start_response(proxy):
                 client.kill()
     finally:
         proxy.start_challenge = None
+        proxy.start_witness = None
 
 
 def measure_known_starts(proxy, fixture, generation):
@@ -296,7 +354,44 @@ def committed_online(status, revision):
             policy.get('phase') == 'committed')
 
 
-def signed_program_failover(fixture, primary, generation):
+def tap_connect_once():
+    """Only observe while the home screen settles. Never retry the actual tap."""
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci' or
+            adb('emu','avd','name').splitlines() != [b'syn443-ci', b'OK'] or
+            adb('shell','getprop','ro.hardware').strip() not in (b'ranchu', b'goldfish')):
+        raise AssertionError('Disposable CI emulator required for VPN button test')
+
+    def connect_button(root):
+        nodes = [node for node in root.iter('node') if node.get('package') == PACKAGE]
+        labels = [node for node in nodes if node.get('text') == 'Подключиться']
+        if len(labels) != 1 or not any(node.get('text') == 'VPN выключен' for node in nodes):
+            return None
+        # Compose may expose the text separately from its clickable parent.
+        parents = {child: parent for parent in nodes for child in parent}
+        button = labels[0]
+        while button is not None and button.get('clickable') != 'true':
+            button = parents.get(button)
+        if button is None or button.get('enabled') != 'true':
+            return None
+        box = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', button.get('bounds', ''))
+        if box and int(box[1]) < int(box[3]) and int(box[2]) < int(box[4]):
+            return button
+        return None
+
+    previous = None
+    for _ in range(6):
+        button = connect_button(tree())
+        bounds = button.get('bounds') if button is not None else None
+        if bounds and bounds == previous:
+            assert vpn_stopped(), 'VPN must still be off before the single Connect tap'
+            tap(button)
+            return
+        previous = bounds
+        time.sleep(.5)
+    raise AssertionError('No stable enabled VPN Connect button on the app home screen')
+
+
+def signed_program_failover(fixture, primary, generation, case):
     reserve = Server(('127.0.0.1', 0), RouteProxy)
     reserve.ssh_ok, reserve.health_ok, reserve.delay, reserve.route_probes = True, True, 0, 0
     port = reserve.server_address[1]
@@ -335,6 +430,7 @@ def signed_program_failover(fixture, primary, generation):
         original_device = fixture.sessions[thumb]['deviceId']
         # Reject real traffic first while the primary is still selected. A failed
         # check alone does not prove the user actually experienced an outage.
+        outage_ns = time.monotonic_ns()
         primary.refuse_payload = True
         exchange_through_proxy(primary, expected_status=503)
         before = reserve.route_probes
@@ -343,12 +439,16 @@ def signed_program_failover(fixture, primary, generation):
         await_condition(lambda: measured('reserve'), 240)
         assert reserve.route_probes >= before+4, 'Reserve lacked a successful comparator for four batches'
         exchange_through_proxy(reserve)
+        recovery_ms = (time.monotonic_ns() - outage_ns) // 1_000_000
+        case.set('failoverRecoveryMs', str(recovery_ms))
+        print(f'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs={recovery_ms}', flush=True)
         # This destination is outside the signed selector rule. It must still
         # reach the original failing egress, including after the scoped recovery.
         exchange_through_proxy(primary, "203.0.113.11", expected_status=503)
         print("Signed Wi-Fi failover payloads: primary=204, primary=503, reserve=204, default=503", flush=True)
         assert active() and pid(':engine')==original and call('status')['policy']['activationGeneration']==activation
         assert call('auth-status')['generation']==generation and fixture.registrations==1 and fixture.sessions[thumb]['deviceId']==original_device
+        rejected_program_updates(fixture, reserve, generation, original, activation, thumb, original_device)
     finally:
         primary.refuse_payload = False
         primary.ssh_ok = True
@@ -357,6 +457,77 @@ def signed_program_failover(fixture, primary, generation):
         finally:
             reserve.shutdown()
             reserve.server_close()
+
+
+def rejected_program_updates(fixture, reserve, generation, engine, activation, thumb, device):
+    """Exercise the active, proven selector. Only the inner program or its signature changes."""
+    from policy_fixture import b64
+
+    assert fixture.revision == 2 and fixture.policy_example is None
+    valid = fixture.envelopes[(thumb, 2)]
+    outer, payload, _ = valid.split('.')
+    header = json.loads(decode(outer))
+    policy = json.loads(decode(payload))
+    inner_header, inner_body, signature = policy['decisionBundle'].split('.')
+    assert json.loads(decode(inner_body))['program'] == fixture.decision_program
+    corrupt = bytearray(decode(signature))
+    corrupt[0] ^= 1
+    damaged = '.'.join([inner_header, inner_body, b64(corrupt)])
+    negatives = [fixture.publisher.signed_document(header, dict(policy, revision=3, decisionBundle=damaged))]
+    # Sign each changed program and its actual hash with the fixture key. A
+    # stale digest or invalid outer signature would not exercise the language.
+    for extra in ({'loop': {'id': 'start', 'next': 'start'}}, {'action': 'disable_watchdog'},
+                  {'module': {'url': 'https://engine.example.invalid/external.dex'}}):
+        example = fixture.publisher.sign(fixture.config, revision=3, key_thumbprint=thumb,
+            ttl=fixture.policy_ttl_seconds, extra_capabilities=fixture.extra_capabilities,
+            decision_program=dict(fixture.decision_program, **extra))
+        candidate = json.loads(decode(example.split('.')[1]))
+        assert candidate['contentHash'] == policy['contentHash']
+        negatives.append(example)
+    assert len(set(negatives)) == 4
+    try:
+        for example in negatives:
+            served = fixture.example_deliveries.get(example, 0)
+            fixture.policy_example = example
+            last_attempt = None
+
+            def received():
+                nonlocal last_attempt
+                if fixture.example_deliveries.get(example, 0) > served and not call('auth-status')['busy']:
+                    return True
+                now = time.monotonic()
+                if last_attempt is None or now - last_attempt >= 7:
+                    call('policy-refresh')
+                    last_attempt = now
+                return False
+
+            await_condition(received, 75)
+            exchange_through_proxy(reserve)
+            state = call('status')
+            assert committed_online(state, 2) and state['policy']['activationGeneration'] == activation
+            assert pid(':engine') == engine and call('auth-status')['generation'] == generation
+            assert fixture.registrations == 1 and fixture.sessions[thumb]['deviceId'] == device
+            assert (thumb, 3) not in fixture.activation_reports
+        print('Rejected nested decision updates with working reserve: 4/4', flush=True)
+    finally:
+        fixture.policy_example = None
+
+
+def verify_outage_queue(fixture):
+    # Read the encrypted queue only after the last traffic and binding checks.
+    # Instrumentation may restart the app so this must never precede those checks.
+    assert fixture.telemetry_outage and not fixture.telemetry_receipts
+    assert 1 <= len(fixture.rejected_batch_sizes) <= 16
+    assert fixture.rejected_batch_sizes[0] == 32 and all(1 <= size <= 32 for size in fixture.rejected_batch_sizes)
+    call('disconnect')
+    await_condition(vpn_stopped)
+    result = adb('shell', 'am', 'instrument', '-w', '-e', 'verifyOutageQueue', 'true',
+                 PACKAGE + '.test/io.syn443.android.EnrollmentDriver', timeout=45)
+    lines = result.splitlines()
+    if (lines.count(b'INSTRUMENTATION_RESULT: outageQueue=bounded_with_loss') != 1
+            or lines.count(b'INSTRUMENTATION_CODE: -1') != 1
+            or any(line.startswith(b'INSTRUMENTATION_FAILED') for line in lines)):
+        raise AssertionError('Missing bounded outage queue evidence')
 
 
 def enrolled_management_outage(fixture, proxy, generation):
@@ -598,9 +769,54 @@ def enrolled_operator_mode(fixture):
             reserve.server_close()
 
 
+def signed_probe_response(proxy, *, package, stage):
+    """One test-APK socket through the current VPN, plus the proxy's matching send."""
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
+            or package != PACKAGE + '.test' or type(stage) is not str or stage not in (
+                'baseline', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed')):
+        raise ValueError('Invalid signed-policy probe context')
+    token = secrets.token_hex(16)
+    challenge = token.encode('ascii')
+    witness = _StartReply(b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge + b'\r\nConnection: close\r\n\r\n')
+    proxy.start_witness = witness
+    proxy.start_challenge = challenge
+    try:
+        # The provider enforces an 8 s socket deadline. Allow bounded IPC startup
+        # and teardown, but never replay the call after an uncertain delivery.
+        try:
+            raw = adb('shell', 'content', 'call', '--uri', 'content://' + package + '.traffic',
+                      '--method', 'signed-probe', '--arg', token, timeout=15).strip()
+        except subprocess.TimeoutExpired:
+            reason = 'adb_timeout'
+        except (OSError, subprocess.CalledProcessError):
+            reason = 'adb_failed'
+        else:
+            if raw == b'Result: Bundle[{result=' + challenge + b'_ok}]':
+                # The device can consume a local write just before sendall returns.
+                if witness.written.wait(1) and not witness.failed.is_set():
+                    return
+                reason = 'missing_proxy_send'
+            else:
+                failure = re.fullmatch(
+                    rb'Result: Bundle\[\{result=invalid_(uid|before|connect|write|read|reply|after|timeout)\}\]', raw)
+                reason = failure[1].decode('ascii') if failure else 'invalid_receipt'
+        raise AssertionError(f'Signed policy probe failed (stage={stage}, proxy={witness.snapshot()}, reason={reason})')
+    finally:
+        proxy.start_challenge = None
+        proxy.start_witness = None
+
+
 def check_rejected_policies(fixture, proxy, generation):
     """Deliver each negative AC06 example over the normal, authenticated policy endpoint."""
     from policy_fixture import b64
+
+    # The separate test APK has INTERNET and shares neither the VPN owner's
+    # UID nor its sockets. A periodic proxy health request cannot answer the
+    # fresh challenge read by that client.
+    peer = PACKAGE + '.test'
+    owner_uid, peer_uid = (int(adb('shell', 'run-as', package, 'id', '-u').strip())
+                           for package in (PACKAGE, peer))
+    assert owner_uid >= 10000 and peer_uid >= 10000 and peer_uid != owner_uid
 
     def committed(revision):
         return committed_online(call('status'), revision)
@@ -622,13 +838,22 @@ def check_rejected_policies(fixture, proxy, generation):
     thumb, = fixture.sessions
     device = fixture.sessions[thumb]['deviceId']
     first = fixture.envelopes[(thumb, 1)]
+    await_condition(lambda: (thumb, 1) in fixture.activation_reports, 45)
+    first_attempts = fixture.activation_attempts[(thumb, 1)]
     fixture.revision = 2
     refresh_until(lambda: committed(2))
     engine = pid(':engine')
     activation = call('status')['policy']['activationGeneration']
     assert engine
+    signed_probe_response(proxy, package=peer, stage='baseline')
+    assert committed(2) and pid(':engine') == engine
+    assert call('status')['policy']['activationGeneration'] == activation
 
-    next_policy = fixture.publisher.sign(fixture.config, revision=3, key_thumbprint=thumb)
+    # Unlike revision 2's lease-only renewal, revision 3 must actually apply
+    # and acknowledge a changed configuration. Keep the same proxy endpoint.
+    changed = copy.deepcopy(fixture.config)
+    changed['outbounds'][0]['tag'] = changed['route']['final'] = 'next-proxy'
+    next_policy = fixture.publisher.sign(changed, revision=3, key_thumbprint=thumb)
     header_text, payload_text, signature = next_policy.split('.')
     header = json.loads(decode(header_text))
     payload = json.loads(decode(payload_text))
@@ -637,11 +862,11 @@ def check_rejected_policies(fixture, proxy, generation):
     invalid_signature = '.'.join([header_text, payload_text, b64(damaged)])
     other_device = dict(payload, targetDevice='different-synthetic-recipient')
     unsupported = dict(payload, requiredCapabilities=payload['requiredCapabilities'] + ['future.fixture.v1'])
-    examples = [invalid_signature, fixture.publisher.signed_document(header, other_device),
-                first, fixture.publisher.signed_document(header, unsupported)]
+    examples = [('signature', invalid_signature), ('recipient', fixture.publisher.signed_document(header, other_device)),
+                ('old_revision', first), ('unsupported', fixture.publisher.signed_document(header, unsupported))]
 
     # A valid outer signature cannot retarget the separately signed decision program.
-    comparison = dict(fixture.config, route_failover={})
+    comparison = dict(changed, route_failover={})
     with_program = fixture.publisher.sign(comparison, revision=3, key_thumbprint=thumb,
         extra_capabilities=('route.health.v1', 'route.failover.v1'),
         decision_program={'revision': 7, 'confirmations': 4, 'minSwitchIntervalMs': 120000})
@@ -649,29 +874,219 @@ def check_rejected_policies(fixture, proxy, generation):
     inner_header, inner_body, _ = nested_policy['decisionBundle'].split('.')
     foreign = dict(json.loads(decode(inner_body)), targetDevice='different-synthetic-recipient')
     nested_policy['decisionBundle'] = fixture.publisher.signed_document(json.loads(decode(inner_header)), foreign)
-    examples.append(fixture.publisher.signed_document(header, nested_policy))
+    examples.append(('nested_recipient', fixture.publisher.signed_document(header, nested_policy)))
 
     # The current policy remains valid for the whole exercise. Each example is
     # served to this session, and a new successful proxy exchange must follow it.
-    fixture.policy_example = examples[0]
-    fixture.revision = 3
-    for example in examples:
+    for index, (stage, example) in enumerate(examples):
+        # Take the baseline before exposing each example to an automatic refresh.
         deliveries = fixture.example_deliveries.get(example, 0)
         fixture.policy_example = example
+        if index == 0:
+            fixture.config = changed
+            fixture.revision = 3
         refresh_until(lambda: fixture.example_deliveries.get(example, 0) > deliveries and not call('auth-status')['busy'])
         assert committed(2)
         received_before = proxy.progress
         await_condition(lambda: proxy.progress > received_before, 100)
+        signed_probe_response(proxy, package=peer, stage=stage)
         assert committed(2) and pid(':engine') == engine
         assert call('status')['policy']['activationGeneration'] == activation
         assert fixture.registrations == 1 and set(fixture.sessions) == {thumb}
         assert fixture.sessions[thumb]['deviceId'] == device and call('auth-status')['generation'] == generation
         assert (thumb, 3) not in fixture.activation_reports
+        assert (thumb, 3) not in fixture.activation_attempts
+        assert fixture.activation_attempts[(thumb, 1)] == first_attempts
 
     fixture.policy_example = None
     refresh_until(lambda: committed(3))
+    await_condition(lambda: (thumb, 3) in fixture.activation_reports, 45)
+    report = fixture.activation_reports[(thumb, 3)]
+    assert report['outcome'] == 'committed' and report['activePolicyRevision'] == 3
+    assert report['activationGeneration'] == call('status')['policy']['activationGeneration'] > activation
+    assert fixture.activation_attempts[(thumb, 3)] > 0
+    signed_probe_response(proxy, package=peer, stage='committed')
+    assert committed(3)
     assert fixture.registrations == 1 and fixture.sessions[thumb]['deviceId'] == device
     assert call('auth-status')['generation'] == generation
+
+
+_MAIN_COMPONENT = (PACKAGE.encode(), b'io.syn443.android.MainActivity')
+_AVD_LAUNCHERS = {
+    (b'com.android.launcher3', b'com.android.launcher3.Launcher'),
+    (b'com.android.launcher3', b'com.android.launcher3.uioverrides.QuickstepLauncher'),
+    (b'com.google.android.apps.nexuslauncher', b'com.google.android.apps.nexuslauncher.NexusLauncherActivity'),
+}
+
+
+def _component(package, activity):
+    return package, package + activity if activity.startswith(b'.') else activity
+
+
+def _require_diagnostic_avd():
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci' or
+            adb('emu', 'avd', 'name').splitlines() != [b'syn443-ci', b'OK'] or
+            adb('shell', 'getprop', 'ro.hardware').strip() not in (b'ranchu', b'goldfish')):
+        raise AssertionError('Disposable CI emulator required for diagnostics')
+
+
+def _diagnostic_focus():
+    """Only retain the window identity for known u0 components. Never log window titles."""
+    try:
+        raw = adb('shell', 'dumpsys', 'window', 'displays', timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return 'focus_unavailable', None
+    snapshot = classified_focus_snapshot(raw)
+    if snapshot['focusCount'] != 1 or snapshot['category'] != 'unrecognized':
+        return snapshot['category'], None
+    if re.search(rb'\bm(?:KeyguardShowing|AodShowing|KeyguardGoingAway)=true\b', raw):
+        return 'keyguard', None
+    focus = re.search(rb'(?m)^\s*mCurrentFocus=([^\r\n]+)', raw)[1].strip()
+    if re.fullmatch(rb'Window\{[a-f0-9]+ u0 (?:NotificationShade|StatusBar)\}', focus):
+        return 'system_ui', None
+    match = re.fullmatch(rb'Window\{([a-f0-9]+) u0 ([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)\}', focus)
+    if not match:
+        return 'unknown_window', None
+    component = _component(match[2], match[3])
+    if component == _MAIN_COMPONENT:
+        return 'app_main', (match[1], component)
+    if component in _AVD_LAUNCHERS:
+        return 'launcher', (match[1], component)
+    if match[2] in (b'com.android.permissioncontroller', b'com.google.android.permissioncontroller',
+                    b'com.android.packageinstaller'):
+        return 'permission_ui', None
+    if match[2] == b'com.android.systemui':
+        return 'system_ui', None
+    return ('app_other' if match[2] == PACKAGE.encode() else 'other_app'), None
+
+
+def _confirmed_launcher(root, window):
+    """The instrumentation task may finish on Home. Never cover a prompt or dismiss a lock."""
+    _, component = window
+    if component not in _AVD_LAUNCHERS or {n.get('package') for n in root.iter('node')} != {component[0].decode()}:
+        return False
+    try:
+        raw = adb('shell', 'dumpsys', 'activity', 'activities', timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if len(raw) > 1_048_576 or re.findall(rb'\bmKeyguardShowing=(\S+)', raw) != [b'false']:
+        return False
+    if re.search(rb'\bm(?:AodShowing|KeyguardGoingAway)=true\b', raw):
+        return False
+    resumed = set(re.findall(rb'(?m)^[ \t]*(?:topResumedActivity=|mResumedActivity:)[ \t]*([^\r\n]+)', raw))
+    if len(resumed) != 1:
+        return False
+    active = re.fullmatch(rb'ActivityRecord\{-?[a-f0-9]+ u0 ([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+) t\d+\}',
+                          resumed.pop().strip())
+    return bool(active and _component(active[1], active[2]) == component and _diagnostic_focus() == ('launcher', window))
+
+
+def _start_diagnostic_home(*, restore=None):
+    _require_diagnostic_avd()
+    if restore is not None and not _confirmed_launcher(*restore):
+        return
+    result = adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+    if re.findall(rb'(?m)^Status:[ \t]*([^\r\n]*)', result) != [b'ok']:
+        raise AssertionError('Diagnostic home launch not acknowledged')
+
+
+def diagnostic_entry(root, width, height):
+    """Return the app control or a finite observation and a safe scroll direction."""
+    roots = root.findall('node')
+    if not roots:
+        return None, 'empty_root', None
+    nodes = list(root.iter('node'))
+    packages = {node.get('package') for node in nodes}
+    if packages != {PACKAGE}:
+        return None, 'foreign_root' if len(packages) == 1 else 'mixed_root', None
+    labels = [node for node in nodes if 'Диагностический архив' in (node.get('text'), node.get('content-desc'))]
+    if not labels:
+        # Home places the archive before the account actions and VPN details.
+        # A layout change can move the entry back above the current viewport.
+        visible = {node.get('text') for node in nodes if node.get('visible-to-user') != 'false'}
+        if visible & {'Вход в SYN443', 'Выйти и отвязать устройство', 'Привязать по приглашению или QR',
+                      'Чат с администратором', 'Обновление приложения',
+                      'Маршруты и диагностика', 'Скрыть диагностику',
+                      'Модель маршрутизации для разработчиков', 'Скрыть модель маршрутизации'}:
+            return None, 'past_entry', 'up'
+        if visible & {'Secure Your Network', 'VPN включён', 'VPN выключен', 'Сообщить о проблеме'}:
+            return None, 'before_entry', 'down'
+        return None, 'unrecognized_screen', None
+
+    parents = {child: parent for parent in root.iter('node') for child in parent}
+    buttons = set()
+    for label in labels:
+        current, button = label, None
+        while current is not None:
+            if (current.get('package') != PACKAGE or current.get('enabled') == 'false'
+                    or current.get('visible-to-user') == 'false'):
+                return None, 'inactive', None
+            if button is None and current.get('clickable') == 'true':
+                button = current
+            current = parents.get(current)
+        if button is None or button.get('enabled') != 'true':
+            return None, 'not_actionable', None
+        buttons.add(button)
+    if len(buttons) != 1:
+        return None, 'ambiguous', None
+    button, = buttons
+    bounds = re.fullmatch(r'\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]', button.get('bounds', ''))
+    if not bounds:
+        return None, 'invalid_bounds', None
+    left, top, right, bottom = map(int, bounds.groups())
+    minimum = max(8, min(width, height) // 32)
+    if not (0 <= left < right <= width and right-left >= minimum and top < bottom and bottom-top <= height//3):
+        return None, 'invalid_bounds', None
+    if top < minimum or bottom-top < minimum and top < height//5:
+        return None, 'clipped_top', 'up'
+    if bottom > height-minimum or bottom-top < minimum and bottom > height*4//5:
+        return None, 'clipped_bottom', 'down'
+    if bottom-top < minimum:
+        return None, 'too_small', None
+    return button, 'visible', None
+
+
+def tap_diagnostics_once(width, height):
+    """Six observations as before. Never replay a tap, including a lost acknowledgement."""
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
+    assert width > 0 and height > 0
+    _require_diagnostic_avd()
+    previous = direction = None
+    may_restore = True
+    reversed_once = False
+    observations = []
+    for index in range(6):
+        root = tree()
+        button, state, move = diagnostic_entry(root, width, height)
+        focus, window = _diagnostic_focus()
+        if focus != 'app_main':
+            previous = None
+            observations.append(state + '/' + focus)
+            if may_restore and focus == 'launcher' and index < 4:
+                _start_diagnostic_home(restore=(root, window))
+            may_restore = False
+            continue
+        observations.append(state)
+        target = (window, button.get('bounds')) if button is not None else None
+        if target is not None and target == previous:
+            tap(button)
+            return
+        previous = target
+        if move is None or index == 5:
+            continue
+        if direction and direction != move:
+            if reversed_once:
+                break
+            reversed_once = True
+        direction = move
+        # Short gestures near an edge avoid flinging past the entry a second time.
+        fine = reversed_once or state != 'before_entry'
+        start, end = (height*3//5, height*2//5) if fine else (height*3//4, height//3)
+        if move == 'up':
+            start, end = end, start
+        may_restore = False
+        adb('shell','input','swipe',str(width//2),str(start),str(width//2),str(end),'320')
+    raise AssertionError('Diagnostic entry not stable: ' + ','.join(observations))
 
 
 def enrolled_diagnostic_window(fixture, proxy, generation):
@@ -707,7 +1122,7 @@ def enrolled_diagnostic_window(fixture, proxy, generation):
                 scroll(down)
         raise AssertionError('enrolled diagnostics control not visible: '+label)
 
-    tap(locate('Диагностический архив'))
+    tap_diagnostics_once(width, height)
     tap(locate('Проверить запрос'))
     locate('Подтвердить согласие')
     assert fixture.diagnostic_offers == 1 and fixture.diagnostic_uploads == 0
@@ -762,7 +1177,7 @@ def enrolled_support_status(fixture, proxy, generation):
     session, = fixture.sessions.values()
     binding_before = session['deviceId'], session['generation']
     progress, probes = proxy.progress, proxy.route_probes
-    adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
+    _start_diagnostic_home()
     def requests(offers, results):
         assert fixture.support_status_requests == {OFFER_PATH: offers, RESULT_PATH: results}
     dimensions = re.findall(r'(\d+)x(\d+)', adb('shell','wm','size').decode())
@@ -788,7 +1203,7 @@ def enrolled_support_status(fixture, proxy, generation):
                 scroll(down)
         raise AssertionError('enrolled status control not visible: '+label)
 
-    tap(locate('Диагностический архив'))
+    tap_diagnostics_once(width, height)
     # Navigation and passive display must not look up or submit a command.
     button = locate('Проверить запрос статуса')
     requests(0, 0)
@@ -852,7 +1267,7 @@ def enrolled_support_reconnect(fixture, proxy, generation):
     session, = fixture.sessions.values()
     session_before = dict(session)
     progress, probes = proxy.progress, proxy.route_probes
-    adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
+    _start_diagnostic_home()
     dimensions = re.findall(r'(\d+)x(\d+)', adb('shell','wm','size').decode())
     assert dimensions, 'disposable emulator display dimensions unavailable'
     width, height = map(int, dimensions[-1])
@@ -878,7 +1293,7 @@ def enrolled_support_reconnect(fixture, proxy, generation):
                 adb('shell','input','swipe',str(width//2),str(height*3//4),str(width//2),str(height//3),'320')
         raise AssertionError('enrolled reconnect control not visible: '+label)
 
-    tap(locate('Диагностический архив'))
+    tap_diagnostics_once(width, height)
     button = locate('Проверить предложения')
     requests(0, 0)
     tap(button)
@@ -963,7 +1378,7 @@ def main():
         out=upgrade_directory(historical=True)/'result.xml'
     if root_rotation:
         out=upgrade_directory(root_rotation=True)/'result.xml'
-    proxy=Server(('127.0.0.1',0),RouteProxy);threading.Thread(target=proxy.serve_forever,daemon=True).start()
+    proxy=Server(('127.0.0.1',0),EnrolledRouteProxy);threading.Thread(target=proxy.serve_forever,daemon=True).start()
     proxy.ssh_ok=True;proxy.delay=0;proxy.health_ok=True;proxy.route_probes=0
     port=proxy.server_address[1];adb('reverse','tcp:'+str(port),'tcp:'+str(port))
     config={'outbounds':[{'type':'http','tag':'enrolled-proxy','server':'127.0.0.1','server_port':port}], 'route':{'final':'enrolled-proxy'}}
@@ -973,7 +1388,7 @@ def main():
         if fixture:
             adb('reverse','--remove','tcp:'+str(fixture.server.server_port));fixture.close();fixture=None
     def setup(pending=False, telemetry=None, installer=False, wifi_required=False, diagnostic=False, support_status=False,
-              support_reconnect=False):
+              support_reconnect=False, single_tap=False):
         nonlocal fixture
         device=None
         if installer:
@@ -994,6 +1409,7 @@ def main():
         fixture=Fixture(config,assigned_device=device,policy_ttl_seconds=3600 if telemetry=='stopped' else 600)
         fixture_port=fixture.server.server_port
         fixture.telemetry_enabled=telemetry is not None
+        fixture.telemetry_outage = telemetry == 'pressure'
         fixture.diagnostic_enabled=diagnostic
         if support_status:
             fixture.support_status=SupportStatusScenario(fixture.publisher)
@@ -1006,7 +1422,7 @@ def main():
         call('auth-bootstrap-file');await_condition(lambda:call('auth-status').get('configured') and not call('auth-status').get('busy'),20)
         before=proxy.progress
         driver=subprocess.run(['adb','-e','shell','am','instrument','-w','-e','fixturePort',str(fixture_port),'-e','fixtureCa',fixture.ca,
-            *(['-e','fixtureTelemetry','stopped' if telemetry=='stopped' else 'true'] if telemetry else []),
+            *(['-e','fixtureTelemetry',telemetry if telemetry in ('stopped', 'pressure') else 'true'] if telemetry else []),
             PACKAGE+'.test/io.syn443.android.EnrollmentDriver'],capture_output=True,timeout=(150 if telemetry=='stopped' else 75) + (60 if telemetry else 0))
         result=driver.stdout.decode()
         if driver.returncode or 'synthetic_enrollment_verified' not in result or 'INSTRUMENTATION_CODE: -1' not in result:
@@ -1021,8 +1437,15 @@ def main():
             assert proxy.progress>before
             await_condition(vpn_stopped)
             return result
-        adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
-        before=proxy.progress;call('connect')
+        if diagnostic:
+            _start_diagnostic_home()
+        else:
+            adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
+        before=proxy.progress
+        if single_tap:
+            tap_connect_once()
+        else:
+            call('connect')
         await_condition(lambda:call('status').get('phase')=='Online' and call('status').get('policy',{}).get('phase')=='committed' and proxy.progress>before)
         return result
     names=['enrolledPendingAssignmentRetriesWhileVisible','enrolledSignedAssignmentStartsRealTun','enrolledControllerDeathRecoversAuthorizedCache',
@@ -1051,11 +1474,12 @@ def main():
         for name in names:
             case=ET.SubElement(suite,'testcase',classname='io.syn443.android.EnrolledVpn',name=name)
             try:
-                telemetry_modes={'enrolledManagementOutageRetainsTunnelThroughControllerDeath':'foreground',
+                telemetry_modes={'enrolledManagementOutageRetainsTunnelThroughControllerDeath':'pressure',
                                  'enrolledCandidateRegressionRollsBack':'foreground',
                                  'enrolledStoppedTelemetryUsesScheduledWorkWithoutRevivingVpn':'stopped'}
                 driver_result=setup(name=='enrolledPendingAssignmentRetriesWhileVisible',
                                     telemetry=telemetry_modes.get(name), installer=installer_only,
+                                    single_tap=name=='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun',
                                     wifi_required=name in ('enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath',
                                         'enrolledSignedAssignmentStartsRealTun','enrolledDiagnosticWindowSendsFrozenCountersOnce',
                                         'enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt',
@@ -1076,7 +1500,13 @@ def main():
                     except AssertionError:pass
                     measure_known_starts(proxy,fixture,generation)
                 elif name=='enrolledManagementOutageRetainsTunnelThroughControllerDeath':
+                    # No telemetry acknowledgements, including while the API/IdP listener
+                    # is up. Require a real full batch before cutting the shared path.
+                    assert fixture.telemetry_outage
+                    await_condition(lambda: bool(fixture.rejected_batch_sizes), 90)
+                    assert fixture.rejected_batch_sizes[0] == 32 and not fixture.telemetry_receipts
                     enrolled_management_outage(fixture, proxy, generation)
+                    verify_outage_queue(fixture)
                 elif name=='enrolledDiagnosticWindowSendsFrozenCountersOnce':
                     enrolled_diagnostic_window(fixture, proxy, generation)
                 elif name=='enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt':
@@ -1091,7 +1521,7 @@ def main():
                     await_condition(lambda:call('auth-status').get('generation')==generation and call('status').get('phase')=='Online' and proxy.progress>before)
                     assert fixture.registrations==1
                 elif name=='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun':
-                    signed_program_failover(fixture, proxy, generation)
+                    signed_program_failover(fixture, proxy, generation, case)
                 elif name=='enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath':
                     enrolled_operator_mode(fixture)
                 elif name=='enrolledRejectedUpdatesRetainAuthorizedTunnel':

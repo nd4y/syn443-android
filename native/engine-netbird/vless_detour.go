@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 
 	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 )
 
 // Inspect every selectable branch, not only the currently selected member.
@@ -20,6 +22,11 @@ func validatedVLESSDetour(manager adapter.OutboundManager, tag string) (adapter.
 	var visit func(string, adapter.Outbound, int) error
 	visit = func(name string, current adapter.Outbound, depth int) error {
 		if current.Type() == "vless" {
+			// NetBird management, signal and WebSocket relay all require TCP
+			// payloads, regardless of the VLESS server's carrier transport.
+			if !slices.Contains(current.Network(), N.NetworkTCP) {
+				return errors.New("netbird VLESS detour requires TCP")
+			}
 			return nil
 		}
 		if current.Type() != "urltest" && current.Type() != "selector" {

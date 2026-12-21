@@ -2,6 +2,10 @@ package io.syn443.android
 
 import androidx.test.runner.AndroidJUnitRunner
 import android.net.Uri
+import io.syn443.android.vpn.TelemetryCapture
+import io.syn443.android.vpn.TechnicalTelemetryDisk
+import io.syn443.identity.Identity
+import io.syn443.identity.TechnicalTelemetry
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -21,10 +25,12 @@ class EnrollmentDriver:AndroidJUnitRunner() {
     private var ac27Arguments:Bundle?=null
     private var observeCameraPermission = false
     private var observeWifi = false
+    private var verifyOutageQueue = false
     private var rootRotationPhase: String? = null
     override fun onCreate(args:Bundle?) {
         ac27Arguments=args?.takeIf {it.containsKey("ac27Port")}
         rootRotationPhase = args?.getString("rootRotationPhase")
+        verifyOutageQueue = args?.getString("verifyOutageQueue") == "true"
         observeWifi = args?.getString("observeFixtureWifi") == "true"
         observeCameraPermission = args?.getString("observeCameraPermission") == "true"
         fixtureArguments=args?.takeIf {it.containsKey("fixturePort")}
@@ -56,7 +62,43 @@ class EnrollmentDriver:AndroidJUnitRunner() {
         return "unstable"
     }
 
+    // Instrument only the disposable host fixture. Never expose an app command for
+    // seeding a queue or return an event, session identifier or device binding.
+    private fun outageQueue(seed: Boolean) {
+        require(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val consent = checkNotNull(TelemetryCapture(targetContext).activeConsent())
+        val scope = Identity.hash(("syn443/telemetry-queue/" + consent.scope + "/" + consent.session)
+            .toByteArray(Charsets.US_ASCII))
+        val disk = TechnicalTelemetryDisk(targetContext)
+        val current = disk.read(scope)
+        if (seed) {
+            check(current.entries.isEmpty() && current.losses == TechnicalTelemetry.Losses())
+            val key = TechnicalTelemetry.Key(consent.session, BuildConfig.VERSION_CODE, 1L, 1)
+            val now = System.currentTimeMillis()
+            val fixture = List(TechnicalTelemetry.MAX_QUEUE) {
+                TechnicalTelemetry.Queued(key, TechnicalTelemetry.Event(Identity.random(), now,
+                    SystemClock.elapsedRealtime(), 0L, "probe", "dns_timeout", "wifi"))
+            }
+            val filled = current.copy(entries = fixture, capturedThrough = consent.through)
+            disk.write(scope, filled)
+            check(disk.read(scope) == filled)
+        } else {
+            // Only the production capture worker writes between the two observations.
+            check(current.entries.size == TechnicalTelemetry.MAX_QUEUE)
+            check(current.losses.overflow > 0 && current.losses.expired == 0L && current.losses.future == 0L)
+            check(current.entries.all { it.key.session == consent.session })
+            check(current.entries.any { it.event.kind != "probe" || it.event.code != "dns_timeout" })
+        }
+    }
+
     override fun onStart() {
+        if (verifyOutageQueue) {
+            val ok = runCatching { outageQueue(false) }.isSuccess
+            finish(if (ok) android.app.Activity.RESULT_OK else 0, Bundle().apply {
+                putString("outageQueue", if (ok) "bounded_with_loss" else "failed")
+            })
+            return
+        }
         ac27Arguments?.let { arguments ->
             val ok = runCatching { Ac27ConflictFixture(arguments).use { AdminEditorCoordinatorTest.verifyHostedConflict(it) } }.isSuccess
             finish(if (ok) android.app.Activity.RESULT_OK else 0,
@@ -137,7 +179,7 @@ class EnrollmentDriver:AndroidJUnitRunner() {
             stage="candidate_validated"
             check(registered.getJSONObject("assignedPolicy").getBoolean("candidateValidated"))
             val telemetryMode = arguments.getString("fixtureTelemetry")
-            if (telemetryMode in setOf("stopped", "true")) {
+            if (telemetryMode in setOf("stopped", "true", "pressure")) {
                 require(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
                 stage = "telemetry_wifi"
                 val deadline = SystemClock.elapsedRealtime() + 60_000
@@ -162,12 +204,16 @@ class EnrollmentDriver:AndroidJUnitRunner() {
                     SystemClock.sleep(150)
                 }
                 scheduled=StoppedTelemetryFixture.optInStopAndLocateJob(targetContext) {stage=it}
-            } else if (telemetryMode == "true") {
+            } else if (telemetryMode == "true" || telemetryMode == "pressure") {
                 require(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
                 stage="telemetry_consent"
                 check(registered.getBoolean("telemetryAvailable") && !registered.getBoolean("telemetryEnabled"))
                 call("auth-telemetry", registered.getLong("generation").toString() + ":true")
                 check(status().getBoolean("telemetryEnabled"))
+                if (telemetryMode == "pressure") {
+                    stage = "outage_queue"
+                    outageQueue(true)
+                }
             }
             check(!JSONObject(checkNotNull(call("status").getString("json"))).getBoolean("desiredOn"))
         }.isSuccess

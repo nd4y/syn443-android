@@ -76,6 +76,7 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
     private class CapabilityApproval(val file:AtomicFile,val purpose:String,val version:Byte)
     private val adaptiveXMux:CapabilityApproval
     private val cellularDetection:CapabilityApproval
+    private val httpsBody:CapabilityApproval
     @Volatile private var diagnosticFence=Any()
     init {
         require(namespace.matches(Regex("[a-z0-9-]{1,48}")))
@@ -86,6 +87,7 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
         previousProtected=AtomicFile(File(directory,"protected.previous.bin"))
         adaptiveXMux=CapabilityApproval(AtomicFile(File(directory,"adaptive-xmux.bin")),"SYN443-XMUX-CAPABILITY-1",1)
         cellularDetection=CapabilityApproval(AtomicFile(File(directory,"cellular-detection.bin")),"SYN443-CELLULAR-DETECTION-CAPABILITY-2",2)
+        httpsBody=CapabilityApproval(AtomicFile(File(directory,"https-body.bin")),"SYN443-HTTPS-BODY-CAPABILITY-1",3)
     }
     class Prepared internal constructor(internal val generation:Long,internal val authority:String,
         internal val namespace:String,internal val data:ByteArray) : AutoCloseable {
@@ -275,6 +277,8 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
     internal fun hasAdaptiveXMux(expected:LoginIntent)=hasCapabilityApproval(adaptiveXMux,expected)
     internal fun retainCellularDetection(expected:LoginIntent)=retainCapabilityApproval(cellularDetection,expected)
     internal fun hasCellularDetection(expected:LoginIntent)=hasCapabilityApproval(cellularDetection,expected)
+    internal fun retainHTTPSBody(expected:LoginIntent)=retainCapabilityApproval(httpsBody,expected)
+    internal fun hasHTTPSBody(expected:LoginIntent)=hasCapabilityApproval(httpsBody,expected)
 
     private fun offlineReauthAad(expected: LoginIntent) = ("SYN443-OFFLINE-REAUTH-1\n$namespace\n" +
         "${expected.generation}\n${expected.authority}\n${expected.ownerTag}\n${expected.deviceId}\n${expected.thumbprint}\n" +
@@ -408,7 +412,7 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
     private fun eraseLocked() {
         diagnosticFence=Any()
         protected.delete();previousProtected.delete();assignment.delete()
-        adaptiveXMux.file.delete();cellularDetection.file.delete()
+        adaptiveXMux.file.delete();cellularDetection.file.delete();httpsBody.file.delete()
         offlineReauth.delete()
         check(!exists(protected) && !exists(previousProtected) && !exists(assignment) && !exists(offlineReauth))
     }

@@ -445,6 +445,52 @@ class TunnelService : VpnService() {
                 runCatching { host?.cancelNetBirdDiagnostic(session, jobId) }
         }
     }
+    internal fun postRouteJob(job: AddressedRouteJobs.Job, cancel: Boolean, attached: () -> Boolean): Boolean {
+        val generation = job.scope.intent
+        if (!ownsReadyEngine(generation) || token != job.scope.engine) return false
+        return handler.post {
+            val jobs = AddressedRouteJobs
+            val session = job.scope.engine
+            runCatching {
+                val engine = host
+                if (engine == null || !attached() || !ownsReadyEngine(generation) || network == null ||
+                    !Recovery.current(store.checkpoint(), generation) || routeScope() != job.scope) {
+                    jobs.finish(job, "stale")
+                    return@post
+                }
+                val adaptive = adaptiveRoutes
+                if (cancel) {
+                    if (!jobs.cancelling(job)) return@post
+                    if (adaptive != null) {
+                        val accepted = adaptive.cancelManual(job.scope, job.ticket, SystemClock.elapsedRealtime()) {
+                            engine.checkRoutes(session, it)
+                        }
+                        if (!accepted) jobs.cancellationRefused(job)
+                    } else {
+                        val key = jobs.pendingCancellation(job) ?: return@post jobs.finish(job, "stale")
+                        engine.checkRoutes(session, JSONObject().put(RoutePollTask.CANCEL, key).toString())
+                    }
+                } else {
+                    val tag = jobs.begin(job) ?: return@post
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - job.since !in 0L..5_000L) return@post jobs.finish(job, "stale")
+                    if (adaptive != null) {
+                        val accepted = adaptive.requestAddressedManual(job.scope, tag, job.ticket,
+                            now, job.since) { result -> jobs.finish(job, result) }
+                        if (accepted) adaptiveTick() else jobs.finish(job, "rejected")
+                    } else {
+                        val request = jobs.staticBatch(job) ?: return@post jobs.finish(job, "rejected")
+                        val latestStart = minOf(job.since + 5_000L,
+                            now + io.syn443.decision.AdaptiveProbeBudget.MAX_HANDOFF_MS)
+                        val frame = JSONObject().put("kind", AddressedStaticHandoff.KIND)
+                            .put("check", JSONObject(request)).put(AdaptiveHandoff.DEADLINE, latestStart)
+                        engine.checkRoutes(session, frame.toString())
+                    }
+                }
+            }.onFailure { jobs.finish(job, "stale") }
+        }
+    }
+
     internal fun cancelManualAdaptiveCheck(generation:Long,ticket:String):Boolean {
         if(!ownsReadyEngine(generation) || !RouteSnapshot.canCancelAdaptiveManual(generation,ticket))return false
         val session=token ?: return false
@@ -893,7 +939,9 @@ class TunnelService : VpnService() {
             }
             return
         }
-        val pathChanged = PhysicalProbeContext.pathChanged(probeContext, context)
+        val previousContext = probeContext
+        val pathChanged = PhysicalProbeContext.pathChanged(previousContext, context)
+        var cellularWakeAt: Long? = null
         val refreshValidated = refreshLateWifi(context, pathChanged)
         // Only replace a wake already requested on this same physical Wi-Fi.
         // A new link, lost validation or a different owner cannot inherit it.
@@ -950,6 +998,7 @@ class TunnelService : VpnService() {
             token?.let {runCatching {host?.cancelRouteChecks(it)}}
             policyJob?.cancel()
             healthJob?.cancel(); healthJob = null
+            val replacingPendingWake = !updateReadyNetwork && !keepInFlight && handler.hasCallbacks(earlyHandoverProbe)
             handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
             if (pathChanged || refreshValidated) {
@@ -960,6 +1009,12 @@ class TunnelService : VpnService() {
             when {
                 pathChanged -> handoverRecoveryProbe.pathChanged(retryScope)
                 retryScope != null && retryScope.transport == PhysicalTransport.WIFI -> handoverRecoveryProbe.advanceEpoch(retryScope)
+                retryScope != null && replacingPendingWake -> {
+                    cellularWakeAt = handoverRecoveryProbe.resumeCellularAt(
+                        retryScope, previousContext, context, requiredHealthBackoff, lastProbe, SystemClock.uptimeMillis(),
+                    )
+                    if (cellularWakeAt == null) handoverRecoveryProbe.pathChanged(null)
+                }
                 else -> handoverRecoveryProbe.pathChanged(null)
             }
             stableSince = 0; successes = 0
@@ -979,7 +1034,9 @@ class TunnelService : VpnService() {
             })
             if (updateReadyNetwork) queueReadyNetworkUpdate() else {
                 checkRoutes()
-                probe(replaceWifiWake = replaceWifiWake)
+                val wake = cellularWakeAt
+                if (wake != null) handler.postAtTime(earlyHandoverProbe, wake)
+                else probe(replaceWifiWake = replaceWifiWake)
             }
         }
         reconcile()
@@ -1440,6 +1497,11 @@ class TunnelService : VpnService() {
             val state=policies.read()
             val scope=routeScope(state) ?: return@post
             val parsed=runCatching {org.json.JSONObject(raw)}.getOrNull()
+            if (parsed?.has(RoutePollTask.CANCELLED) == true) {
+                val key = parsed.opt(RoutePollTask.CANCELLED)
+                if (parsed.length() == 1 && key is String) AddressedRouteJobs.cancelledBatch(scope, key)
+                return@post
+            }
             val rejected=parsed?.let {AdaptiveHandoff.parseRejection(it)}
             if(rejected!=null) {
                 val policy=adaptivePolicy() ?: return@post
@@ -1619,13 +1681,35 @@ class TunnelService : VpnService() {
                 check(verifiedPid())
                 binder.linkToDeath({ handler.post { if (session == token && !retiring) failed("native_died") } }, 0)
                 if (nativeUnderlayFixture() == "hold") {
+                    // A PID can appear before this callback. Only this verified binding
+                    // can acknowledge the emulator fixture and consume its release.
+                    var armed = false
+                    store.updateCurrent(generation) { value ->
+                        if (value.optString("testNativeStart") == "hold" && !value.has("testNativeHoldGeneration")) {
+                            value.put("testNativeHoldGeneration", generation).put("testNativeHoldState", "held")
+                            armed = true
+                        }
+                    }
+                    if (!armed) {
+                        retire(false)
+                        return
+                    }
                     val holdUntil = SystemClock.uptimeMillis() + 8_000
                     handler.post(object : Runnable {
                         override fun run() {
                             if (destroyed || session != token || retiring) return
                             if (nativeUnderlayFixture() == "hold" && SystemClock.uptimeMillis() < holdUntil) {
                                 handler.postDelayed(this, 100)
-                            } else startConnectedEngine(session, generation, dispatch)
+                                return
+                            }
+                            var released = false
+                            store.updateCurrent(generation) { value ->
+                                if (value.optLong("testNativeHoldGeneration", -1L) != generation) return@updateCurrent
+                                released = value.optString("testNativeHoldState") == "requested" &&
+                                    SystemClock.uptimeMillis() < holdUntil
+                                value.put("testNativeHoldState", if (released) "released" else "expired")
+                            }
+                            if (released) startConnectedEngine(session, generation, dispatch) else retire(false)
                         }
                     })
                 } else {
@@ -1893,6 +1977,9 @@ class TunnelService : VpnService() {
                 val after = if (recheckOwner != null && host === currentHost && result.complete)
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
                 val issuedAt = SystemClock.elapsedRealtime()
+                // IPC freshness includes suspend. The handler and native comparison
+                // use uptime, sampled no earlier than the IPC timestamp.
+                val issuedUptime = SystemClock.uptimeMillis()
                 val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
                 val comparisonSent = finalTcpRecheck.admit(
                     recheckOwner, after, batchStarted, result, issuedAt, proof,
@@ -1957,7 +2044,9 @@ class TunnelService : VpnService() {
                     val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation, measurement = measurement)
-                    if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
+                    // A remaining Wi-Fi handover allowance must not race a
+                    // reserve comparison or bypass its ordinary health backoff.
+                    if (!confirmReserve && retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
                             retryScope.transport, probeContext?.network?.validated == true,
                             realTargets = if (synthetic) emptyList() else targets) &&
                         handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis(),
@@ -1967,7 +2056,7 @@ class TunnelService : VpnService() {
                     } else {
                         handoverRecoveryProbe.discardAfterSuccess()
                         if (confirmReserve && !handler.hasCallbacks(earlyProbe)) {
-                            requiredHealthBackoff.reserveWakeAt(startedAt, SystemClock.uptimeMillis())?.let {
+                            requiredHealthBackoff.reserveWakeAt(startedAt, SystemClock.uptimeMillis(), issuedUptime)?.let {
                                 handler.postAtTime(earlyProbe, it)
                             }
                         }

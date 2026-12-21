@@ -46,11 +46,30 @@ class CoverageEvidenceTest(unittest.TestCase):
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
                 self.assertEqual(1, re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8')).count(method))
-            exec(gate, {'mode': mode, 'identities': cases})
+            context = {'mode': mode, 'minimum': 0, 'root': root, 're': re}
+            exec(gate, {**context, 'identities': cases})
             for case in cases:
                 for observed in (cases - {case}, cases - {case} | {('foreign.' + case[0], case[1])}):
                     with self.assertRaisesRegex(AssertionError, message):
-                        exec(gate, {'mode': mode, 'identities': observed})
+                        exec(gate, {**context, 'identities': observed})
+
+    def test_split_dns_requires_the_distinct_device_uid_case(self):
+        self.assert_named_outcome_gate('SPLIT_DNS_TUN_REQUIRED', [
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing split DNS and assigned HTTP device evidence')
+
+    def test_adaptive_ipv6_requires_both_exact_device_cases(self):
+        self.assert_named_outcome_gate('ADAPTIVE_ADDRESS_FAMILY_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing adaptive address family outcomes')
+
+    def test_https_proofs_require_every_named_health_policy_identity_and_device_case(self):
+        self.assert_named_outcome_gate('HTTPS_BODY_REQUIRED', [
+            ('health', 3, 'core/health/src/test/kotlin/io/syn443/health'),
+            ('policy', 2, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing HTTPS body verification outcomes')
 
     def test_local_trial_requires_real_verifier_recovery_and_journal_evidence(self):
         self.assert_named_outcome_gate('LOCAL_TRIAL_REQUIRED', [
@@ -1082,7 +1101,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         complete = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<continuity-source>', 'exec')
         for mode, floor, folder, owner, count in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', 'io.syn443.decision.RouteHealthContinuityTest', 5),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptivePathContinuityTest', 9),
+            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptivePathContinuityTest', 10),
         ]:
             path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
             original = path.read_text(encoding='utf-8')
@@ -1217,9 +1236,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(23, len(expected))
+        self.assertEqual(24, len(expected))
         self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
-                          'io.syn443.android.NetBirdReportTest': 5, 'io.syn443.android.NetBirdPagingUiTest': 5,
+                          'io.syn443.android.NetBirdReportTest': 6, 'io.syn443.android.NetBirdPagingUiTest': 5,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 1}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and

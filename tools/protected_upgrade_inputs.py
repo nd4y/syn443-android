@@ -69,6 +69,25 @@ def select_rollback_runs(runs, main_history, source, candidate_id, previous_id):
     return previous, current
 
 
+def artifact_transport_failure(stderr):
+    # gh may include a signed download address. Return only fixed categories.
+    raw = (stderr or b"").strip()
+    statuses = set(re.findall(rb"(?:^gh: HTTP |\bHTTP )([1-5][0-9]{2})(?:[ :)\r\n]|$)", raw))
+    if statuses:
+        if len(statuses) == 1:
+            status = statuses.pop()
+            if status in (b"502", b"503", b"504"):
+                return "HTTP " + status.decode("ascii"), True
+            return "HTTP " + status.decode("ascii"), False
+        return "multiple HTTP errors", False
+    for suffix, reason in ((b"unexpected EOF", "incomplete stream"),
+                           (b"TLS handshake timeout", "TLS timeout"),
+                           (b"connection reset by peer", "connection reset")):
+        if raw.endswith(b": " + suffix) and b"\n" not in raw:
+            return reason, True
+    return "unclassified gh failure", False
+
+
 def read_members(directory, artifact, members, size_limit, repository=REPOSITORY):
     if artifact["expired"] or not 0 < artifact["size_in_bytes"] <= size_limit:
         raise ValueError("Required Actions artifact has expired or exceeds its size limit")
@@ -80,10 +99,11 @@ def read_members(directory, artifact, members, size_limit, repository=REPOSITORY
                 subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, check=True, timeout=420)
             break
         except subprocess.CalledProcessError as failure:
-            transient = re.search(rb"(?m)^gh: HTTP (502|503|504)(?:[ \r\n]|$)", failure.stderr or b"")
-            if transient is None or attempt == 2:
+            reason, retry = artifact_transport_failure(failure.stderr)
+            if not retry or attempt == 2:
+                print("Actions artifact download failed:", reason, flush=True)
                 raise
-            print("Retrying the same Actions artifact after HTTP " + transient[1].decode("ascii"), flush=True)
+            print("Retrying the same Actions artifact after " + reason, flush=True)
             time.sleep(1 << attempt)
     with archive.open("rb") as stream:
         if (archive.stat().st_size != artifact["size_in_bytes"] or

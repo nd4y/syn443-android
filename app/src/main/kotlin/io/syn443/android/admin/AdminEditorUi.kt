@@ -114,6 +114,7 @@ internal fun AdminEditorModel.withFailure(code:String)=AdminEditorModel(device,p
 
 internal fun adminEditorErrorText(code:String):String=when(if(code.length in 1..64)code.uppercase() else "") {
     "DENIED","ACCESS_DENIED"->"Недостаточно прав для этой операции."
+    "UNSUPPORTED_CHAIN"->"Цепочка прокси несовместима. Черновик сохранён. Измените цепочку и проверьте конфигурацию снова."
     "CONFLICT","CONFIGURATION_CONFLICT"->"Конфигурация изменилась на сервере. Сначала сравните версии."
     "INVALID_PROPOSAL","INVALID_REPLY"->"Не удалось проверить предложение. Исправьте локальную копию или загрузите данные заново."
     "REAUTHENTICATE","REAUTHENTICATION_REQUIRED","SESSION_EXPIRED"->"Нужно снова подтвердить административный доступ. Локальная копия сохранена."

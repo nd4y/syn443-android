@@ -54,6 +54,24 @@ class PolicyTest {
         val tooMany=v.copy(payload=v.payload.copy(activation=Gate(30,false,List(9){checks.first()})))
         invalid {Policy.internetChecks(true,tooMany,v.payload.contentHash)}
     }
+    @Test fun signedActivationRejectsInvalidPortsAndPreservesExactTargets() {
+        val path = "/probe%2Fraw?check=a%2Bb&check=two+values"
+        fun signed(target: String) = sign(payload().copy(
+            activation = Gate(30, false, listOf(Check("internet", "https_204", target)))
+        ))
+        for (host in listOf("probe.example.invalid", "[2001:db8::7]")) {
+            for (suffix in listOf("", ":1", ":443", ":8443", ":65535")) {
+                val target = "https://$host$suffix$path"
+                val validated = verify(signed(target)).payload.activation.checks.single()
+                assertEquals(target, validated.target)
+                assertEquals(host + suffix, validated.https204Uri().rawAuthority)
+            }
+            for (suffix in listOf(":", ":0", ":00000", ":65536", ":9999999999", ":-1", ":80:443")) {
+                val raw = signed("https://$host$suffix$path")
+                invalid { verify(raw) }
+            }
+        }
+    }
     @Test fun unmanagedHealthHasExplicitProductionAndEmulatorDefaults() {
         assertEquals("https://www.gstatic.com/generate_204",Policy.internetChecks(false,null,"").single().target)
         assertEquals("https://health.example.org/generate_204",Policy.internetChecks(false,null,"",true).single().target)
@@ -215,23 +233,85 @@ class PolicyTest {
         invalid { verify(sign(candidate.copy(schemaVersion=1,keyThumbprint="",
             requiredCapabilities=candidate.requiredCapabilities-"policy.keybound.v2"))) }
     }
-    @Test fun independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal() {
+    private fun decisionPolicy(): Payload {
         val engine = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},"route_failover":{}}"""
-        val base = payload().let { it.copy(schemaVersion = 2, keyThumbprint = enc(ByteArray(32) { 9 }),
+        return payload().let { it.copy(schemaVersion = 2, keyThumbprint = enc(ByteArray(32) { 9 }),
             algorithmRevision = Policy.CONFIRMED_ALGORITHM, engineConfigB64 = enc(engine.toByteArray()),
             contentHash = Policy.hash(engine), requiredCapabilities = it.requiredCapabilities + listOf(
                 "policy.keybound.v2", "route.health.v1", "route.failover.v1", Policy.ROUTE_DECISION, Policy.DECISION_BUNDLE)) }
-        fun program(policy: Payload, count: Int = 4, mutate: (JsonObject) -> JsonObject = { it }): String {
-            val body = buildJsonObject { put("revision", 7); put("confirmations", count); put("minSwitchIntervalMs", 120000) }
-            val document = buildJsonObject {
-                put("schemaVersion", 1); put("algorithmId", Policy.CONFIRMED_ALGORITHM); put("evaluatorMin", 1); put("evaluatorMax", 1)
-                put("requiredCapabilities", buildJsonArray { add(Policy.DECISION_BUNDLE); add(Policy.ROUTE_DECISION) })
-                put("targetDevice", policy.targetDevice); put("keyThumbprint", policy.keyThumbprint); put("configHash", policy.contentHash)
-                put("notBeforeMs", policy.notBeforeMs); put("expiresMs", policy.offlineUntilMs)
-                put("policyHash", Policy.hash(Canonical.encode(body))); put("program", body)
-            }
-            return signText(Canonical.encode(mutate(document)), """{"alg":"ES256","kid":"test-root","typ":"syn443-decision+jws"}""")
+    }
+
+    private fun programBody(count: Int = 4) = buildJsonObject {
+        put("revision", 7); put("confirmations", count); put("minSwitchIntervalMs", 120000)
+    }
+
+    private fun program(policy: Payload, body: JsonObject = programBody(), mutate: (JsonObject) -> JsonObject = { it }): String {
+        val document = buildJsonObject {
+            put("schemaVersion", 1); put("algorithmId", Policy.CONFIRMED_ALGORITHM); put("evaluatorMin", 1); put("evaluatorMax", 1)
+            put("requiredCapabilities", buildJsonArray { add(Policy.DECISION_BUNDLE); add(Policy.ROUTE_DECISION) })
+            put("targetDevice", policy.targetDevice); put("keyThumbprint", policy.keyThumbprint); put("configHash", policy.contentHash)
+            put("notBeforeMs", policy.notBeforeMs); put("expiresMs", policy.offlineUntilMs)
+            put("policyHash", Policy.hash(Canonical.encode(body))); put("program", body)
         }
+        return signText(Canonical.encode(mutate(document)), """{"alg":"ES256","kid":"test-root","typ":"syn443-decision+jws"}""")
+    }
+
+    private fun assertDecisionRejectedBeforeStaging(body: JsonObject, forgeSignature: Boolean = false) {
+        val base = decisionPolicy()
+        fun bound(raw: String) = Policy.verifyBound(raw, roots, base.targetDevice, base.keyThumbprint, now)
+        val active = bound(sign(base.copy(decisionBundle = program(base))))
+        val applying = Policy.begin(Policy.stage(Journal(), active), listOf(true))
+        val committed = Policy.finish(applying, active, listOf(true), engineStarted = true)
+        assertEquals("committed", committed.phase)
+
+        val next = base.copy(revision = base.revision + 1)
+        val signed = program(next, body)
+        val inner = Policy.signedDocument(signed, roots, "syn443-decision+jws", 8192)
+        assertEquals(body, inner.getValue("program"))
+        assertEquals(JsonPrimitive(Policy.hash(Canonical.encode(body))), inner.getValue("policyHash"))
+        val bundle = if (forgeSignature) {
+            // Use a correctly encoded signature over another document, keeping this payload intact.
+            val other = program(next, programBody(5))
+            val forged = signed.substringBeforeLast('.') + "." + other.substringAfterLast('.')
+            assertThrows(IllegalArgumentException::class.java) {
+                Policy.signedDocument(forged, roots, "syn443-decision+jws", 8192)
+            }
+            forged
+        } else signed
+        val envelope = sign(next.copy(decisionBundle = bundle))
+        val outer = Policy.signedDocument(envelope, roots, "syn443-policy+jws", 524_288)
+        assertEquals(JsonPrimitive(bundle), outer.getValue("decisionBundle"))
+        assertThrows(IllegalArgumentException::class.java) { bound(envelope) }
+
+        // The same revision with the supported program is eligible for staging.
+        val valid = bound(sign(next.copy(decisionBundle = program(next))))
+        val prepared = Policy.stage(committed, valid)
+        assertEquals(valid.envelope, prepared.candidate)
+        assertEquals(active.envelope, prepared.active)
+        assertEquals(active.envelope, prepared.lastGood)
+        assertEquals(committed.activationGeneration + 1, prepared.activationGeneration)
+    }
+
+    @Test fun signedDecisionLoopIsRejectedBeforeStaging() {
+        val loop = buildJsonObject { put("id", "start"); put("next", "start") }
+        assertDecisionRejectedBeforeStaging(JsonObject(programBody() + ("loop" to loop)))
+    }
+
+    @Test fun signedDecisionForbiddenActionIsRejectedBeforeStaging() {
+        assertDecisionRejectedBeforeStaging(JsonObject(programBody() + ("action" to JsonPrimitive("disable_watchdog"))))
+    }
+
+    @Test fun signedDecisionExecutableModuleIsRejectedBeforeStaging() {
+        val module = buildJsonObject { put("url", "https://engine.example.invalid/external.dex") }
+        assertDecisionRejectedBeforeStaging(JsonObject(programBody() + ("module" to module)))
+    }
+
+    @Test fun forgedDecisionSignatureInsideValidPolicyIsRejectedBeforeStaging() {
+        assertDecisionRejectedBeforeStaging(programBody(), forgeSignature = true)
+    }
+
+    @Test fun independentProgramIsBoundToTheLeaseAndItsSemanticHashSurvivesRenewal() {
+        val base = decisionPolicy()
         val first = verify(sign(base.copy(decisionBundle = program(base))))
         assertEquals(4, first.decisionProgram!!.confirmations)
         val lease = base.copy(revision = 2, offlineUntilMs = base.offlineUntilMs + 1000)
@@ -242,11 +322,11 @@ class PolicyTest {
         assertEquals(PolicyLeaseSemantics.authority(first, roots, anchor, anchor), PolicyLeaseSemantics.authority(renewed, roots, anchor, anchor))
         val rejected = Policy.rollback(Policy.stage(Journal(), first), 1, "activation_failed")
         invalid { Policy.stage(rejected, renewed) }
-        val changed = verify(sign(lease.copy(decisionBundle = program(lease, 5))))
+        val changed = verify(sign(lease.copy(decisionBundle = program(lease, programBody(5)))))
         assertFalse(PolicyLeaseSemantics.sameContent(first, changed))
         assertEquals("prepared", Policy.stage(rejected, changed).phase)
         invalid { verify(sign(lease.copy(decisionBundle = program(base)))) }
-        invalid { verify(sign(base.copy(decisionBundle = program(base, 2)))) }
+        invalid { verify(sign(base.copy(decisionBundle = program(base, programBody(2))))) }
         invalid { verify(sign(base.copy(decisionBundle = sign()))) }
         invalid { verify(sign(base)) }
         for ((key, value) in mapOf("targetDevice" to JsonPrimitive("other-device"), "keyThumbprint" to JsonPrimitive(enc(ByteArray(32))),
@@ -276,6 +356,39 @@ class PolicyTest {
         invalid { verify(sign(configured.copy(engineConfigB64 = base.engineConfigB64, contentHash = base.contentHash))) }
         invalid { verify(sign(configured.copy(schemaVersion = 1, keyThumbprint = "",
             requiredCapabilities = configured.requiredCapabilities - "policy.keybound.v2"))) }
+    }
+
+    @Test fun bodyProofNeedsAnIndependentSignedCapability() {
+        val digest = Policy.hash("synthetic body")
+        val body = """{"method":"https_body","target":"https://probe.example.invalid/","expected_body_sha256":"$digest"}"""
+        val status = """{"method":"https_status","target":"https://probe.example.invalid/","http_method":"HEAD","expected_status":200}"""
+        fun candidate(checks: String, vararg caps: String): Payload {
+            val engine = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},
+                "route_checks":[{"outbound":"direct","required":true,$checks}]}"""
+            val base = payload()
+            return base.copy(schemaVersion = 2, keyThumbprint = enc(ByteArray(32) { 7 }),
+                requiredCapabilities = base.requiredCapabilities + listOf("policy.keybound.v2", "route.health.v1") + caps,
+                engineConfigB64 = enc(engine.toByteArray()), contentHash = Policy.hash(engine))
+        }
+        val proof = candidate(""""checks":[$body]""", Policy.ROUTE_HTTPS_BODY)
+        val named = candidate(""""profile":{"schemaVersion":2,"id":"availability","revision":1,"deadlineMs":4000,
+            "leaves":[{"id":"service","check":$body}],"gates":["service"],"stages":[]}""",
+            Policy.ROUTE_CHECK_PLAN, Policy.ROUTE_HTTPS_BODY)
+        val both = candidate(""""checks":[$body,$status]""", Policy.ROUTE_HTTPS_BODY, Policy.ROUTE_HTTPS_STATUS)
+        val onlyStatus = candidate(""""checks":[$status]""", Policy.ROUTE_HTTPS_STATUS)
+        for (valid in listOf(proof, named, both, onlyStatus)) {
+            assertEquals(valid, verify(sign(valid)).payload)
+            val caps = valid.requiredCapabilities
+            for (cap in listOf(Policy.ROUTE_HTTPS_BODY, Policy.ROUTE_HTTPS_STATUS)) {
+                val changed = if (cap in caps) caps - cap else caps + cap
+                invalid { verify(sign(valid.copy(requiredCapabilities = changed))) }
+            }
+        }
+        invalid { verify(sign(proof.copy(operation = "release"))) }
+        invalid { verify(sign(proof.copy(requiredCapabilities = proof.requiredCapabilities - "route.health.v1"))) }
+        invalid { verify(sign(proof.copy(schemaVersion = 1, keyThumbprint = "",
+            requiredCapabilities = proof.requiredCapabilities - "policy.keybound.v2"))) }
+        invalid { verify(sign(named.copy(requiredCapabilities = named.requiredCapabilities - Policy.ROUTE_CHECK_PLAN))) }
     }
 
     @Test fun exitCheckRequiresMatchingCapabilityOnKeyBoundConfiguration() {

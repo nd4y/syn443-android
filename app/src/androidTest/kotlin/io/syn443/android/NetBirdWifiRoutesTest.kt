@@ -20,6 +20,12 @@ class NetBirdWifiRoutesTest {
     private fun rule(prefixes: Any, outbound: String = "mesh") =
         JSONObject().put("ip_cidr", prefixes).put("outbound", outbound)
 
+    private fun logical(mode: String, vararg children: JSONObject) =
+        JSONObject().put("type", "logical").put("mode", mode)
+            .put("rules", JSONArray(children.toList())).put("outbound", "mesh")
+
+    private fun cidr(value: Any) = JSONObject().put("ip_cidr", value)
+
     private fun config(vararg rows: JSONObject): JSONObject = JSONObject()
         .put("outbounds", JSONArray().put(JSONObject().put("type", "direct").put("tag", "local"))
             .put(JSONObject().put("type", "netbird").put("tag", "mesh")
@@ -64,6 +70,56 @@ class NetBirdWifiRoutesTest {
         assertFalse(checkNotNull(render(deny, mesh)).overlaps(lan()))
         assertTrue(checkNotNull(render(mesh, direct)).overlaps(left))
         assertTrue(checkNotNull(render(direct.put("port", 443), mesh)).overlaps(left))
+    }
+
+    @Test fun logicalDestinationsCombineByChildAndPreservePriority() {
+        val left = lan("192.0.2.13", 25)
+        val right = lan("192.0.2.150", 25)
+        val union = logical("or", cidr("198.51.100.1"), cidr("192.0.2.130/32"))
+            .put("outbound", "pool")
+        val projected = checkNotNull(render(union))
+        assertTrue(projected.overlaps(right))
+        assertTrue(projected.overlaps(lan("198.51.100.1", 32)))
+        assertFalse(projected.overlaps(left))
+        val first = cidr(JSONArray().put("192.0.2.0/24").put("192.0.2.0/25"))
+        val last = cidr("192.0.2.128/25").put("ip_version", 4).put("invert", false)
+        val intersection = logical("and", first, last)
+        assertFalse(checkNotNull(render(intersection)).overlaps(left))
+        assertTrue(checkNotNull(render(intersection)).overlaps(right))
+        val mesh = rule("192.0.2.0/24")
+        intersection.put("outbound", "local")
+        val shielded = checkNotNull(render(intersection, mesh))
+        assertTrue(shielded.overlaps(left))
+        assertFalse(shielded.overlaps(right))
+        assertTrue(checkNotNull(render(mesh, intersection)).overlaps(right))
+        val deny = logical("or", cidr("192.0.2.0/25"), last).put("action", "reject")
+        deny.remove("outbound")
+        assertFalse(checkNotNull(render(deny, mesh)).overlaps(lan()))
+        assertNull(render(logical("and", cidr("192.0.2.0/25"), last)))
+    }
+
+    @Test fun incompleteLogicalRulesCannotHideOverlapOrExceedTheSharedBudget() {
+        fun project(vararg rows: JSONObject) = NetBirdWifiRoutes.configured(config(*rows), setOf("mesh"))
+        val mesh = rule("192.0.2.0/24")
+        val first = cidr("192.0.2.0/24")
+        for (unsupported in listOf(
+            cidr("192.0.2.0/24").put("invert", true), cidr("192.0.2.0/24").put("port", 443),
+            cidr("192.0.2.0/24").put("ip_version", 6), logical("or", first),
+            cidr("2001:db8::/32"), cidr("unresolved.example.invalid"), cidr(JSONArray())
+        )) {
+            val mixed = logical("or", first, unsupported)
+            assertNull(project(mixed))
+            assertTrue(checkNotNull(project(mixed.put("outbound", "local"), mesh)).overlaps(lan()))
+        }
+        assertNull(project(logical("or", first).put("invert", true)))
+        assertNull(project(logical("unknown", first)))
+        val repeated = JSONArray()
+        repeat(4095) { repeated.put("192.0.2.1") }
+        val bounded = logical("or", cidr(repeated))
+        val other = rule("198.51.100.1", "local")
+        assertTrue(checkNotNull(project(other, bounded)).overlaps(lan()))
+        repeated.put("192.0.2.2")
+        assertNull(project(other, bounded))
     }
 
     @Test fun boundedProjectionOmitsInvalidAndUnobservedDestinations() {

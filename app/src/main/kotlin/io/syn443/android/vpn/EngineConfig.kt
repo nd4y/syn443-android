@@ -54,7 +54,7 @@ object EngineConfig {
             value(0); require(reader.peek() == android.util.JsonToken.END_DOCUMENT)
         }
         val value = JSONObject(raw)
-        if (RouteCheckPlans.hasProfiles(value)) io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
+        if (RouteCheckPlans.requiresStrictInspection(value)) io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
         require(value.keys().asSequence().all { it in setOf("outbounds", "dns", "route", "route_checks", "route_failover", "adaptive_routes", "home_proof", "network_mode", "cellular_detection") }) { "unsupported root field" }
         if (value.has("cellular_detection")) {
             require(value.has("adaptive_routes"))
@@ -93,9 +93,8 @@ object EngineConfig {
                 // empty list here, regardless of whether the config was imported or assigned.
                 val pins = item.opt("host_key")
                 require(item.keys().asSequence().none { it != "host_key" && it.equals("host_key", ignoreCase = true) } && when (pins) {
-                    is String -> validSshPin(pins)
-                    is JSONArray -> pins.length() in 1..16 &&
-                        (0 until pins.length()).all { validSshPin(pins.opt(it)) }
+                    is String -> AdaptiveRuntime.validSshHostPin(pins)
+                    is JSONArray -> validSshPins(pins)
                     else -> false
                 }) { "ssh_host_key_required" }
             }
@@ -107,7 +106,13 @@ object EngineConfig {
         }
         val final = value.optJSONObject("route")?.optString("final").orEmpty()
         require(final.isEmpty() || final in tags)
-        val paths = TransportPaths.validate(value, adaptive)
+        val paths = TransportPaths.validate(value, adaptive) { id, node ->
+            // Validate each normalized profile by itself, including unused
+            // profiles, before checking transport compatibility in the graph.
+            validateAdaptiveProfile(node)
+            val ordinary = JSONObject().put("outbounds", JSONArray().put(node)).put("route", JSONObject().put("final", id))
+            validate(ordinary.toString())
+        }
         RouteSnapshot.validate(value, paths)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
@@ -132,15 +137,6 @@ object EngineConfig {
             require(PathFeature.TCP in info.features && PathFeature.UDP !in info.features && PathFeature.ICMP !in info.features)
         }
         require(byTag.values.none { it.getString("type") == "urltest" })
-        // This stricter normalized-source guard is scoped to adaptive private
-        // profiles. Legacy imported ordinary configurations keep their existing
-        // validation behavior. Native typed construction is still mandatory.
-        for ((id, bytes) in runtime.catalogueProfiles()) {
-            val node = JSONObject(bytes.toString(Charsets.UTF_8))
-            validateAdaptiveProfile(node)
-            val ordinary = JSONObject().put("outbounds", JSONArray().put(node)).put("route", JSONObject().put("final", id))
-            validate(ordinary.toString())
-        }
         val rows = config.getJSONArray("route_checks")
         for ((group, tag) in tags) {
             val plans = (0 until rows.length()).map(rows::getJSONObject).filter {
@@ -279,8 +275,7 @@ object EngineConfig {
         if (type == "socks") require(text(node, "version", 8192) in setOf("", "5", "4", "4a"))
         if (type == "ssh") {
             text(node, "user", 256, true)
-            require(node.get("host_key") is JSONArray)
-            strings(node.get("host_key"), 8192)
+            require(validSshPins(node.getJSONArray("host_key")))
             if (text(node, "password", 8192).isEmpty()) strings(node.get("private_key"), 65536)
             for (key in listOf("private_key", "host_key_algorithms")) if (node.has(key)) strings(node.get(key), 65536)
         }
@@ -350,8 +345,11 @@ object EngineConfig {
         if (xmux.has("h_keep_alive_period")) integer(xmux, "h_keep_alive_period", Int.MIN_VALUE.toLong(), maximum)
     }
 
-    private fun validSshPin(pin: Any?): Boolean = pin is String && pin.isNotBlank() &&
-        '\u0000' !in pin && pin.toByteArray(Charsets.UTF_8).size <= 8192
+    private fun validSshPins(pins: JSONArray): Boolean =
+        pins.length() in 1..16 && (0 until pins.length()).all {
+            val pin = pins.opt(it)
+            pin is String && AdaptiveRuntime.validSshHostPin(pin)
+        }
 
     /** Overlay state must acquire an account namespace before managed enrollment advertises it. */
     fun validateAssigned(raw:String) = validateAssigned(raw,null)

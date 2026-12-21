@@ -332,8 +332,12 @@ class AdminProtocol internal constructor(private val identity:AdminIdentity,priv
                 val now=elapsed()
                 require(boot()==started.boot && now>=started.elapsed && now-started.elapsed<=20_000)
                 controlAccess(current)
-                exchange.request("POST",url,mapOf("Content-Type" to "application/json","Cache-Control" to "no-store",
-                    "Authorization" to "DPoP ${current.accessToken}","DPoP" to proof),body.copyOf(),it,action.maxReplyBytes)
+                val headers=linkedMapOf("Content-Type" to "application/json","Cache-Control" to "no-store",
+                    "Authorization" to "DPoP ${current.accessToken}","DPoP" to proof)
+                // Request only a finite rejection reason. The web review also
+                // adds metadata to a successful preview, outside our schema.
+                if(action.action==AdminLayerAction.REQUEST_GET)headers["X-SYN443-Configuration-Review"]="reasons"
+                exchange.request("POST",url,headers.toMap(),body.copyOf(),it,action.maxReplyBytes)
                     .also {controlAccess(current)}
             }
             if(reply.status!=200) {

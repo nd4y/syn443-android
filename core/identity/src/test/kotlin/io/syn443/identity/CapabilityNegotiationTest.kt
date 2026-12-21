@@ -27,7 +27,7 @@ class CapabilityNegotiationTest {
     }
     @Test fun malformedUnknownAndInconsistentHistoryCannotBecomeAvailability() {
         for(text in listOf("{}",raw(hash=Identity.hash("wrong".toByteArray())),raw(version=14),raw(version=1),raw().dropLast(1)+",\"approved\":true}",raw().replace("\"version\":0","\"version\":\"0\""),raw().dropLast(1)+",\"version\":0}"))fail {CapabilityNegotiation.snapshot(text)}
-        val oversized = base + List(16) { "feature$it" }
+        val oversized = base + List(17) { "feature$it" }
         for(caps in listOf(emptyList(),base.dropLast(1),base+base[0],base+"bad feature",base+"x".repeat(65),oversized))fail {CapabilityNegotiation.canonical(caps)}
         fail {CapabilityNegotiation.operation("device/scope",CapabilityNegotiation.snapshot(raw(extra,1)),base)}
         fail {CapabilityNegotiation.operation("invalid scope",CapabilityNegotiation.snapshot(raw()),extra)}
@@ -57,7 +57,7 @@ class CapabilityNegotiationTest {
 
     @Test fun xmuxExtendsSixteenCapabilitiesToVersionFourteenWithoutDowngrade() {
         val marker = io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
-        val current = IdentityOperation.supportedCapabilities
+        val current = IdentityOperation.xmuxCapabilities
         val legacy = current - marker
         assertEquals(17, current.size)
         assertEquals(16, legacy.size)
@@ -75,7 +75,7 @@ class CapabilityNegotiationTest {
     }
 
     @Test fun cellularAvailabilityReadsEighteenAtRevisionFifteenWithoutDeclaringIt() {
-        val declared=IdentityOperation.supportedCapabilities
+        val declared=IdentityOperation.xmuxCapabilities
         val approved=declared+CapabilityNegotiation.CELLULAR_DETECTION
         val head=CapabilityNegotiation.snapshot(raw(approved,15))
         assertEquals(approved.sorted(),head.capabilities)
@@ -86,6 +86,33 @@ class CapabilityNegotiationTest {
         fail { CapabilityNegotiation.operation("device/scope",previous,declared.dropLast(1)+CapabilityNegotiation.CELLULAR_DETECTION) }
     }
 
+    @Test fun bodyProofExtendsApprovedInventoryWithoutGrantingDetection() {
+        val declared = IdentityOperation.supportedCapabilities
+        val xmux = IdentityOperation.xmuxCapabilities
+        val detector = CapabilityNegotiation.CELLULAR_DETECTION
+        assertEquals(xmux + "route.https-body.v1", declared)
+        assertEquals(18, declared.size)
+        for (approved in listOf(xmux, xmux + detector)) {
+            val version = approved.size - base.size.toLong()
+            val before = CapabilityNegotiation.snapshot(raw(approved, version))
+            val operation = checkNotNull(CapabilityNegotiation.operation("device/scope", before, declared))
+            val wanted = (approved + "route.https-body.v1").sorted()
+            val body = Identity.objectJSON(operation.body)
+            assertEquals(wanted, body.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(before.hash, body.getValue("previousHash").jsonPrimitive.content)
+            assertEquals(version + 1, operation.expectedVersion)
+            val after = CapabilityNegotiation.snapshot(raw(wanted, version + 1))
+            assertEquals(after.hash, operation.proposedHash)
+            assertTrue(CapabilityNegotiation.coversDeviceDeclaration(after.capabilities, declared))
+            assertNull(CapabilityNegotiation.operation("device/scope", after, declared))
+            fail { CapabilityNegotiation.operation("device/scope", before, declared + detector) }
+            fail { CapabilityNegotiation.operation("device/scope", after, xmux) }
+            fail { CapabilityNegotiation.snapshot(raw(wanted, version + 2)) }
+        }
+        val partial = CapabilityNegotiation.snapshot(raw(IdentityOperation.legacyEnrollmentCapabilities + detector))
+        fail { CapabilityNegotiation.operation("device/scope", partial, declared) }
+    }
+
     @Test fun newEnrollmentUsesLegacyWireAndKeepsPersistedXmuxBodiesExact() {
         val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
             .generateKeyPair().public as ECPublicKey
@@ -93,7 +120,7 @@ class CapabilityNegotiationTest {
         val parsed = Identity.objectJSON(operation.body)
         fun body(caps: List<String>): String =
             Canonical.encode(JsonObject(parsed + ("capabilities" to JsonArray(caps.map(::JsonPrimitive)))))
-        val current = IdentityOperation.supportedCapabilities
+        val current = IdentityOperation.xmuxCapabilities
         val legacy = current - io.syn443.policy.Policy.ROUTE_XHTTP_XMUX
         val original = body(legacy)
         val retried = IdentityOperation(operation.path, original)

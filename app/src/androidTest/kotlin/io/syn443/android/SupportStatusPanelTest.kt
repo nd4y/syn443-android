@@ -1,6 +1,10 @@
 package io.syn443.android
 
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -9,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.support.DiagnosticWindowScreenOwner
@@ -167,11 +172,26 @@ class SupportStatusPanelTest {
             }
         }
         compose.onNodeWithTag("support-reconnect-start").performClick()
-        compose.onNodeWithTag("support-reconnect-dialog").assertExists()
+        // The semantics node can already exist while Android still sends Back
+        // to the activity. Wait for the dialog window itself to own input.
+        fun focusedDialog(view: View): Boolean =
+            if (view is DialogWindowProvider) view.isAttachedToWindow && view.isShown && view.hasWindowFocus()
+            else view is ViewGroup && (0 until view.childCount).any { focusedDialog(view.getChildAt(it)) }
+
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().size == 1 &&
+                compose.runOnIdle { WindowInspector.getGlobalWindowViews().any(::focusedDialog) }
+        }
+        compose.onNodeWithTag("support-reconnect-dialog").assertExists().assertIsDisplayed()
+        assertEquals(listOf("support-reconnect-start"), calls.toList())
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil((deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L)) {
+            calls.lastOrNull() == "support-reconnect-cancel" &&
+                compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().isEmpty()
+        }
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         compose.onNodeWithTag("support-reconnect-start").assertIsEnabled()
-        compose.waitUntil(5_000) { calls.lastOrNull() == "support-reconnect-cancel" }
         assertEquals(listOf("support-reconnect-start", "support-reconnect-cancel"), calls.toList())
     }
 }

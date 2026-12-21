@@ -15,6 +15,10 @@ import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
@@ -23,6 +27,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TechnicalTelemetryDiskTest {
+    // Strict queue schema from the APK before local source-gap accounting.
+    @Serializable private data class V1Losses(
+        val overflow: Long = 0, val expired: Long = 0, val future: Long = 0,
+    )
+    @Serializable private data class V1Snapshot(
+        val version: Int, val scope: String, val entries: List<TechnicalTelemetry.Queued>,
+        val losses: V1Losses = V1Losses(), val capturedThrough: Long = 0,
+    ) {
+        override fun toString() = "V1Snapshot([redacted])"
+    }
+    private fun v1Cipher(namespace: String, frame: ByteArray? = null): Cipher {
+        val secret = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            .getKey("syn443-$namespace", null) as SecretKey
+        return Cipher.getInstance("AES/GCM/NoPadding").apply {
+            if (frame == null) init(Cipher.ENCRYPT_MODE, secret)
+            else init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, frame, 1, 12))
+            updateAAD("syn443/technical-telemetry/$namespace".toByteArray(Charsets.US_ASCII))
+        }
+    }
+    private fun readV1(namespace: String): V1Snapshot {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val frame = File(context.noBackupFilesDir, "$namespace.bin").readBytes()
+        require(frame.size in 30..65_536 && frame[0] == 1.toByte())
+        val plain = v1Cipher(namespace, frame).doFinal(frame, 13, frame.size - 13)
+        return try { Canonical.json.decodeFromString<V1Snapshot>(plain.decodeToString()) }
+        finally { plain.fill(0) }
+    }
     @Test fun consentFenceDropsPriorEventsAndRawDiagnosticStrings() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val capture=TelemetryCapture(context,"test-consent-"+UUID.randomUUID().toString().replace("-",""))
@@ -351,6 +382,147 @@ class TechnicalTelemetryDiskTest {
             reopened.erase()
             assertTrue(reopened.read(owner).entries.isEmpty())
         }finally {first.erase()}
+    }
+
+    @Test fun sourceGapNeedsAnIntactRingAndCurrentConsentAcrossRestart() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "test-gap-" + UUID.randomUUID().toString().replace("-", "")
+        val capture = TelemetryCapture(context, namespace)
+        val disk = TechnicalTelemetryDisk(context, namespace)
+        val owner = Identity.random()
+        val now = 1_800_000_000_000L
+        fun ring(last: Int, count: Int = 64): JSONObject {
+            val rows = JSONArray()
+            for (n in last - count + 1..last) rows.put(JSONObject().put("sequence", n).put("at", now)
+                .put("elapsed", 50).put("networkEpoch", 1).put("code", "network_changed"))
+            return JSONObject().put("eventSequence", last).put("events", rows)
+        }
+        try {
+            capture.enable(owner, 100)
+            val consent = checkNotNull(capture.consent(owner))
+            val scope = Identity.hash(("syn443/telemetry-queue/" + owner + "/" + consent.session).toByteArray())
+            fun gap(state: JSONObject) = capture.sample(state, consent, 52).third
+            assertEquals(0L, gap(ring(99)))
+            assertEquals(0L, gap(ring(164)))
+            assertEquals(0L, gap(ring(169, 63)))
+            assertEquals(0L, gap(ring(169, 65)))
+            assertEquals(0L, gap(ring(169).apply { remove("eventSequence") }))
+            assertEquals(0L, gap(ring(169).put("eventSequence", 170)))
+            assertEquals(0L, gap(ring(169).apply { getJSONArray("events").getJSONObject(3).put("sequence", 108) }))
+            assertEquals(0L, gap(ring(169).apply { getJSONArray("events").getJSONObject(0).put("sequence", "106") }))
+
+            val previous = TechnicalTelemetry.Snapshot(1, scope, emptyList(), TechnicalTelemetry.Losses(overflow = 2), 97)
+            val encoded = Canonical.json.encodeToJsonElement(TechnicalTelemetry.Snapshot.serializer(), previous)
+            assertFalse("sourceGap" in encoded.jsonObject.getValue("losses").jsonObject)
+            disk.write(scope, previous)
+            assertEquals(previous, disk.read(scope))
+            val state = ring(169)
+            state.getJSONArray("events").getJSONObject(0).put("code", "filtered")
+            val (items, through, skipped) = capture.sample(state, consent, 52)
+            assertEquals(63, items.size)
+            assertEquals(5L, skipped)
+            val captured = previous.capture(scope, items, through, now, skipped)
+            assertEquals(TechnicalTelemetry.Losses(overflow = 2, sourceGap = 5), captured.losses)
+            disk.write(scope, captured)
+            assertEquals(V1Snapshot(1, scope, captured.entries, V1Losses(overflow = 2), through), readV1(namespace))
+            // Process death before SharedPreferences advanced must not recount the missing prefix.
+            val restored = TechnicalTelemetryDisk(context, namespace).read(scope)
+            assertEquals(captured, restored)
+            val cursor = consent.copy(through = maxOf(consent.through, restored.capturedThrough))
+            val (again, end, missed) = TelemetryCapture(context, namespace).sample(state, cursor, 52)
+            assertEquals(0L, missed)
+            assertEquals(restored, restored.capture(scope, again, end, now, missed))
+            assertEquals(1L, capture.sample(ring(234), cursor, 52).third)
+            assertTrue(capture.recorded(consent, through))
+            assertEquals(0L, gap(ring(234))) // stale cursor
+            capture.disable()
+            assertEquals(0L, capture.sample(ring(234), cursor, 52).third)
+            capture.enable(Identity.random(), 234)
+            assertEquals(0L, capture.sample(ring(300), cursor, 52).third)
+            capture.enable(owner, 300)
+            val fresh = checkNotNull(capture.consent(owner))
+            assertNotEquals(consent.session, fresh.session)
+            assertEquals(0L, capture.sample(ring(365), cursor, 52).third)
+            assertEquals(0L, capture.sample(ring(364), fresh, 52).third)
+            assertEquals(1L, capture.sample(ring(365), fresh, 52).third)
+            context.getSharedPreferences(namespace, android.content.Context.MODE_PRIVATE).edit().remove("through").apply()
+            assertEquals(0L, capture.sample(ring(365), fresh, 52).third)
+            capture.disable()
+            capture.enable(owner, 0)
+            assertEquals(1L, capture.sample(ring(65), checkNotNull(capture.consent(owner)), 52).third)
+        } finally {
+            capture.disable()
+            disk.erase()
+        }
+    }
+
+    @Test fun sourceGapSurvivesLegacyAcknowledgmentAndInterruptedQueueReplacement() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "test-downgrade-" + UUID.randomUUID().toString().replace("-", "")
+        val disk = TechnicalTelemetryDisk(context, namespace)
+        val file = File(context.noBackupFilesDir, "$namespace.bin")
+        val gaps = File(context.noBackupFilesDir, "$namespace.bin.gaps")
+        val scope = Identity.random()
+        val now = 1_800_000_000_000L
+        val key = TechnicalTelemetry.Key(Identity.random(), 52, 0, 1)
+        val entries = (1..33).map {
+            TechnicalTelemetry.Queued(key, TechnicalTelemetry.Event(Identity.random(), now, it.toLong(),
+                1, "network", "changed", "wifi"))
+        }
+        fun reopen() = TechnicalTelemetryDisk(context, namespace).read(scope)
+        fun writeV1(snapshot: V1Snapshot) {
+            val plain = Canonical.json.encodeToString(snapshot).toByteArray()
+            try {
+                val cipher = v1Cipher(namespace)
+                file.writeBytes(byteArrayOf(1) + cipher.iv + cipher.doFinal(plain))
+            } finally { plain.fill(0) }
+        }
+        try {
+            val initial = TechnicalTelemetry.Snapshot(1, scope, emptyList(), TechnicalTelemetry.Losses(3, 2, 1))
+            val captured = initial.capture(scope, entries, 69, now, 5)
+            assertThrows(SerializationException::class.java) {
+                Canonical.json.decodeFromString<V1Snapshot>(Canonical.json.encodeToString(captured))
+            }
+            disk.write(scope, captured)
+            assertEquals(5L, reopen().losses.sourceGap)
+            assertTrue(gaps.length() in 30L..512L)
+            assertFalse(gaps.readBytes().decodeToString().contains(scope))
+            val old = readV1(namespace)
+            assertEquals(V1Snapshot(1, scope, entries, V1Losses(3, 2, 1), 69), old)
+            val sent = checkNotNull(captured.peek(scope))
+            assertEquals(32, sent.events.size)
+            // Downgrade, acknowledge the first batch in the old format, then upgrade.
+            writeV1(old.copy(entries = old.entries.drop(sent.events.size)))
+            val acknowledged = captured.acknowledged(scope, sent)
+            assertEquals(acknowledged, reopen())
+            val committed = file.readBytes()
+            val next = acknowledged.recordSourceGap(scope, 140, 7)
+            disk.write(scope, next)
+            assertEquals(12L, reopen().losses.sourceGap)
+            // Crash after the counter rename but before the main AtomicFile rename.
+            file.writeBytes(committed)
+            assertEquals(acknowledged, reopen())
+            disk.write(scope, reopen().recordSourceGap(scope, 140, 7))
+            assertEquals(next, reopen())
+            assertEquals(old.copy(entries = entries.takeLast(1), capturedThrough = 140), readV1(namespace))
+            val other = Identity.random()
+            assertEquals(TechnicalTelemetry.Snapshot(1, other, emptyList()), disk.read(other))
+            // Simulate an old client purging and replacing the key and its queue:
+            // an orphaned encrypted counter must not affect a new readable main file.
+            val orphan = gaps.readBytes()
+            disk.erase()
+            val replacement = initial.copy(capturedThrough = 140, entries = entries.takeLast(1))
+            disk.write(scope, replacement)
+            gaps.writeBytes(orphan)
+            assertEquals(replacement, reopen())
+            disk.write(scope, replacement)
+            assertFalse(gaps.exists())
+            disk.write(scope, replacement.recordSourceGap(scope, 205, 1))
+            assertEquals(1L, reopen().losses.sourceGap)
+            disk.erase()
+            assertFalse(gaps.exists())
+            assertEquals(TechnicalTelemetry.Snapshot(1, scope, emptyList()), reopen())
+        } finally { disk.erase() }
     }
 
     @Test fun legacyEncryptedQueueUpgradesAndPersistsLossesAfterRestartAndAcknowledgment() {

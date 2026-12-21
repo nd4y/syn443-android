@@ -76,7 +76,7 @@ class AdaptiveEngineConfigTest {
             .put("transport", JSONObject().put("type", "xhttp").put("host", "cover.example.invalid").put("path", "/transport").put("mode", "packet-up")
                 .put("headers", JSONObject().put("X-Fixture", "bounded")))
         catalogue.getJSONObject("hop-003").put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass")
-            .put("host_key", JSONArray().put("ssh-ed25519 synthetic-public-host-key"))
+            .put("host_key", JSONArray().put("ssh-ed25519 synthetic-public-host-key").put("ssh-ed25519 rotated-fixture\r\n"))
         payload(config, "catalogueB64", catalogue)
         EngineConfig.validate(config.toString())
         EngineConfig.validateAssigned(config.toString())
@@ -93,16 +93,145 @@ class AdaptiveEngineConfigTest {
         ipv6ChecksMustFitReachableAdaptiveExits()
     }
 
-    private fun ipv6ChecksMustFitReachableAdaptiveExits() {
-        fun withSocks(version: String, chain: Boolean = false, prefix: Boolean = false): JSONObject {
-            val config = setting(2, chain = chain)
+    private fun withSocks(version: String, chain: Boolean = false, prefix: Boolean = false): JSONObject {
+        val config = setting(2, chain = chain)
+        val catalogue = payload(config, "catalogueB64")
+        catalogue.getJSONObject(if (prefix) "hop-000" else "hop-001")
+            .put("type", "socks").put("version", version)
+        if (prefix) catalogue.getJSONObject("hop-001").put("type", "vless").put("uuid", uuid)
+        payload(config, "catalogueB64", catalogue)
+        return config
+    }
+
+    private fun deniedChain(config: JSONObject, reason: String) {
+        reject(config)
+        val assigned = assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(config.toString()) }
+        assertEquals("invalid_adaptive_engine_config", assigned.message)
+        assertNull(assigned.cause)
+        val restored = assertThrows(IllegalArgumentException::class.java) { RouteSnapshot.validate(config) }
+        assertEquals(reason, restored.message)
+    }
+
+    @Test fun adaptiveXhttpCarrierMustSurviveEveryPrefix() {
+        fun chain(vararg kinds: String, firstAlpn: String = "h3", reality: Boolean = false): JSONObject {
+            val config = setting(kinds.size, chain = true)
             val catalogue = payload(config, "catalogueB64")
-            catalogue.getJSONObject(if (prefix) "hop-000" else "hop-001")
-                .put("type", "socks").put("version", version)
-            if (prefix) catalogue.getJSONObject("hop-001").put("type", "vless").put("uuid", uuid)
+            kinds.forEachIndexed { index, kind ->
+                val node = catalogue.getJSONObject("hop-%03d".format(index))
+                when (kind) {
+                    "http" -> Unit
+                    "ssh" -> node.put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass")
+                        .put("host_key", JSONArray().put("fixture-pin"))
+                    "4", "4a", "5" -> node.put("type", "socks").put("version", kind)
+                    "vless" -> node.put("type", "vless").put("uuid", uuid)
+                    "tcp" -> node.put("type", "vless").put("uuid", uuid).put("network", "tcp")
+                    "xhttp" -> {
+                        val tls = JSONObject().put("enabled", true).put("alpn", JSONArray().put(firstAlpn)
+                            .put(if (firstAlpn == "h3") "h2" else "h3"))
+                        if (reality) tls.put("reality", JSONObject().put("enabled", true).put("public_key", "A".repeat(43)))
+                        node.put("type", "vless").put("uuid", uuid).put("network", "tcp").put("tls", tls)
+                            .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))
+                    }
+                    else -> error("unknown_fixture_hop")
+                }
+            }
             payload(config, "catalogueB64", catalogue)
             return config
         }
+        for (entry in listOf("http", "ssh", "4", "4a", "tcp")) {
+            deniedChain(chain(entry, "xhttp"), "vless_carrier_unavailable")
+            EngineConfig.validateAssigned(chain(entry, "xhttp", firstAlpn = "h2").toString())
+        }
+        // SOCKS5 needs both its TCP control leg and the UDP relay.
+        deniedChain(chain("http", "5", "5", "xhttp"), "vless_carrier_unavailable")
+        EngineConfig.validateAssigned(chain("5", "5", "xhttp").toString())
+        EngineConfig.validateAssigned(chain("xhttp", "http").toString())
+        EngineConfig.validateAssigned(chain("http", "xhttp", reality = true).toString())
+        // VLESS itself can carry UDP packets over a TCP connection.
+        EngineConfig.validateAssigned(chain("http", "vless", "5", "xhttp").toString())
+        val disconnected = chain("http", "xhttp", "5")
+        val graph = payload(disconnected, "graphB64")
+        graph.getJSONArray("edges").remove(1)
+        payload(disconnected, "graphB64", graph)
+        EngineConfig.validateAssigned(disconnected.toString())
+    }
+
+    @Test fun adaptiveProxyServerFamilyDependsOnItsActualPredecessor() {
+        for (version in listOf("4", "4a", "5")) {
+            val config = withSocks(version, chain = true, prefix = true)
+            EngineConfig.validateAssigned(config.toString())
+            val catalogue = payload(config, "catalogueB64")
+            catalogue.getJSONObject("hop-001").put("server", "2001:db8::1")
+            payload(config, "catalogueB64", catalogue)
+            if (version == "5") EngineConfig.validateAssigned(config.toString())
+            else deniedChain(config, "ipv6_entry_unavailable")
+        }
+    }
+
+    @Test fun adaptiveBranchesCheckTheSameHopWithBothPrefixes() {
+        val config = setting(3, chain = true)
+        val catalogue = payload(config, "catalogueB64")
+        catalogue.getJSONObject("hop-000").put("type", "socks").put("version", "5")
+        catalogue.getJSONObject("hop-002").put("type", "vless").put("uuid", uuid)
+            .put("tls", JSONObject().put("enabled", true).put("alpn", "h3"))
+            .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))
+        payload(config, "catalogueB64", catalogue)
+        val graph = payload(config, "graphB64")
+        graph.getJSONArray("templates").getJSONObject(0).put("slots",
+            JSONArray().put(JSONArray().put("hop-000").put("hop-001")).put(JSONArray().put("hop-002")))
+        graph.getJSONArray("edges").getJSONObject(0).put("to", "hop-002")
+        payload(config, "graphB64", graph)
+        deniedChain(config, "vless_carrier_unavailable")
+        graph.getJSONArray("edges").remove(1)
+        payload(config, "graphB64", graph)
+        EngineConfig.validateAssigned(config.toString())
+    }
+
+    @Test fun adaptiveIpv6RoutesAndDetoursRequireEveryReachableExit() {
+        fun verify(config: JSONObject, tag: String, supportsIpv6: Boolean) {
+            fun expect(reason: String) {
+                if (supportsIpv6) {
+                    EngineConfig.validateAssigned(config.toString())
+                    return
+                }
+                reject(config)
+                val failure = assertThrows(IllegalArgumentException::class.java) { RouteSnapshot.validate(config) }
+                assertEquals(reason, failure.message)
+            }
+            val nodes = config.getJSONArray("outbounds")
+            if (tag == "outer") {
+                for ((selector, branch) in listOf("inner" to "managed-inside", "outer" to "inner")) {
+                    nodes.put(JSONObject().put("type", "selector").put("tag", selector).put("default", "direct")
+                        .put("outbounds", JSONArray().put("direct").put(branch)))
+                }
+            }
+            val rule = JSONObject().put("outbound", tag).put("ip_version", 4)
+            config.getJSONObject("route").put("rules", JSONArray().put(rule))
+            EngineConfig.validateAssigned(config.toString())
+            rule.put("ip_version", 6)
+            expect("route_ipv6_unavailable")
+            rule.remove("ip_version")
+            rule.put("ip_cidr", JSONArray().put("2001:db8::/32"))
+            expect("route_ipv6_unavailable")
+            rule.put("ip_cidr", "192.0.2.0/24")
+            val next = profile("next", 8443).put("detour", tag)
+            nodes.put(next)
+            EngineConfig.validateAssigned(config.toString())
+            next.put("server", "2001:db8::1")
+            expect("ipv6_entry_unavailable")
+        }
+        for (version in listOf("4", "4a", "5")) {
+            verify(withSocks(version), "managed-inside", version == "5")
+            verify(withSocks(version, chain = true), "outer", version == "5")
+        }
+        // An IPv4-only hop can still carry a connection to a dual-stack exit over IPv4.
+        verify(withSocks("4a", chain = true, prefix = true), "outer", true)
+        val disconnected = withSocks("4", chain = true)
+        payload(disconnected, "graphB64", payload(disconnected, "graphB64").put("edges", JSONArray()))
+        verify(disconnected, "managed-inside", true)
+    }
+
+    private fun ipv6ChecksMustFitReachableAdaptiveExits() {
         fun row(config: JSONObject) = config.getJSONArray("route_checks").getJSONObject(0)
         fun ipv6(config: JSONObject) {
             row(config).getJSONArray("checks").getJSONObject(0).put("target", "[2001:db8::1]:443")
@@ -256,6 +385,8 @@ class AdaptiveEngineConfigTest {
             { it.put("type", "socks").put("version", "6") },
             { it.put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass").put("host_key", JSONArray().put(" ")) },
             { it.put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass").put("host_key", JSONArray().put(123)) },
+            { it.put("type", "ssh").put("user", "fixture").put("password", "synthetic-pass")
+                .put("host_key", JSONArray().put("fixture").put("first\nsecond")) },
             { it.put("type", "ssh").put("user", "fixture").put("host_key", JSONArray().put("fixture-pin")) },
             { it.put("type", "netbird") },
         )

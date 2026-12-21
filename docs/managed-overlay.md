@@ -41,6 +41,27 @@ and runtime materialization. Route, DNS and transport policy remain separate.
 Real provider enrollment and physical identity continuity require separate
 acceptance.
 
+## Packaged overlay engines
+
+The native CI job reads the Go build information from the two actual JNI
+libraries in the AAR. Each ABI must link both the NetBird adapter and SDK.
+It checks replacement records as well as ordinary dependencies for known
+Tailscale and ZeroTier engine modules. A shared library such as WireGuard
+does not identify an overlay provider.
+
+The APK check separately restricts packaged native libraries to the two
+Go JNI targets and the AndroidX graphics library. These checks cover module
+identities and archive members. They do not identify code copied under an
+unrelated module name. The emulator suite also rejects a second NetBird
+network or a reserved provider anywhere in the graph, including a selector
+branch that is initially inactive.
+
+Before enabling another provider, require a separate server adapter, a
+licensed embedded engine with its own negotiated capability, and tests for
+resource limits, route and DNS ownership, and interaction with the single
+Android VpnService. Only then update the package checks and the associated
+provider-specific health tests.
+
 ## Identity and authority
 
 The namespace is the shared canonical SHA256 derivation from authenticated
@@ -58,6 +79,20 @@ are prerequisites. Metadata cannot authorize itself. New enrollment/invitation
 requests advertise the module; immutable older three-capability retry bodies stay
 unchanged. Updating capabilities of an already registered server device remains
 separate work and cannot be inferred from the new factory.
+
+## Emergency VLESS paths
+
+On startup and before each management, signal or relay dial, the adapter
+checks the resolved VLESS path. Every leaf must advertise TCP payload
+support. A selector cannot validate a group by presenting only its current
+member. A UDP-only or unknown capability blocks the entire dial until the
+configured group is usable again. The adapter never repairs such a group
+by dialing its destination directly.
+
+The ordinary and race jobs both exercise a capability change in an inactive
+member, including recovery and the exact number of outbound calls. These
+tests cover the adapter boundary. They do not establish automatic selection
+of a different policy or live access to an external provider.
 
 ## Worker preparation and protected grants
 

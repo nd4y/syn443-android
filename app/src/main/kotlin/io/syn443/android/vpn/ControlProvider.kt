@@ -707,6 +707,13 @@ class ControlProvider : ContentProvider() {
                             .put("page", view.page).put("request", view.request).toString())
                     }
                 }
+                "route-job-start", "route-job-status", "route-job-cancel" -> {
+                    require(io.syn443.android.BuildConfig.DEBUG && caller == 2000 && (extras == null || extras.isEmpty))
+                    val checkpoint = store.checkpoint()
+                    val result = LifecycleAccess.routeJob(method, requireNotNull(arg),
+                        if (checkpoint.desiredOn) checkpoint.generation else -1L)
+                    return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+                }
                 "routes-status" -> return Bundle().apply {
                     putBoolean("ok",true)
                     putString("json",RouteSnapshot.view(LifecycleAccess.engineStatus(context,store.read())).toString())
@@ -758,6 +765,19 @@ class ControlProvider : ContentProvider() {
                     require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing",
                         "ready-lookup-error", "identity-unavailable", "release") || releaseEpoch != null)
                     store.update { value ->
+                        if (extras != null && !extras.isEmpty) {
+                            val generation = extras.getLong("holdGeneration", -1L)
+                            require(arg == "release" || arg == "missing-underlay")
+                            require(Recovery.current(store.checkpoint(value), generation))
+                            require(value.optString("testNativeStart") == "hold" &&
+                                value.optLong("testNativeHoldGeneration", -1L) == generation &&
+                                value.optString("testNativeHoldState") == "held")
+                            value.put("testNativeHoldState", "requested")
+                        } else {
+                            // A new fixture or unqualified cleanup cannot release a held dispatch.
+                            value.remove("testNativeHoldGeneration")
+                            value.remove("testNativeHoldState")
+                        }
                         if (releaseEpoch != null) {
                             value.put("testReadyNetworkReleaseEpoch", releaseEpoch)
                             return@update
@@ -796,6 +816,8 @@ class ControlProvider : ContentProvider() {
                         val isolated = io.syn443.recovery.Checkpoint(generation = store.checkpoint(value).generation)
                         store.put(value, Recovery.command(isolated, false))
                         value.remove("testNativeStart")
+                        value.remove("testNativeHoldGeneration")
+                        value.remove("testNativeHoldState")
                         value.remove("testMissingNativeUnderlayObserved")
                         value.remove("testNativeUnderlayChecks")
                         value.remove("testNativeUnderlayRechecked")
@@ -836,6 +858,7 @@ class ControlProvider : ContentProvider() {
                 result.put("netbirdDiagnosticCancellation", true).put("overlayProviderHealth", true)
                 result.put("localConfigControl",io.syn443.android.BuildConfig.DEBUG)
                 result.put("operatorNetworkMode",io.syn443.android.BuildConfig.DEBUG)
+                if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) result.put("addressedRouteJobs", true)
                 if (result.optString("reason") == "policy_waiting_restart_budget" && result.optBoolean("desiredOn")) {
                     result.put("policyRetryAt", Recovery.replacementReadyAt(store.checkpoint(result), System.currentTimeMillis()))
                 }

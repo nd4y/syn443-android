@@ -1,5 +1,40 @@
 # Implementation and acceptance snapshot
 
+## Reserve confirmation and provider updates in versions 219 and 220
+
+Version 219 reports an empty provider response with a signed v2 marker
+and optional quota. Both upload endpoints use their own size limits.
+An invalid explicit port on an activation URL fails validation before DNS.
+See [device subscriptions](device-subscriptions.md) for server ordering.
+
+Version 220 uses one GET with strict response framing to confirm a TCP
+reserve and to reinstate a cooled-down primary. Ordinary latency checks
+retain HEAD. An early health check allows for IPC delivery and comparison
+without renewing the timer when the handler runs late. The original retry
+budget and the periodic check remain in effect. See the
+[recovery tests](TESTING.md#recovery-after-two-closed-tls-handshakes).
+
+On an earlier build, two separate tunnel requests reached 204 after a
+mandatory check reported consecutive TLS closures. Neither response
+establishes that the required target succeeded by its own deadline.
+The cause of the closures and the physical recovery p95 remain open.
+
+## Mobile administration and handover checks in version 210
+
+Only an authenticated poll for an existing configuration job asks for
+`X-SYN443-Configuration-Review: reasons`. On a rejected job, an authorized
+operator can see that a proxy chain is incompatible and edit the local
+draft. Successful previews retain their original signed shape. The client
+rejects this reason in a mutation receipt, an unrelated job, a result
+with a payload, or any other state. An older server can still report
+an ordinary denial. A poll never resends the publication.
+
+The AC12 and AC15 emulator checks reuse the network epoch confirmed by
+two independent observations. If the network changes during the traffic
+app's readiness check, both observations must be obtained again within
+the original deadline. DNS traffic is sent once. This change tests the
+measurement procedure. Physical recovery times require separate trials.
+
 ## Physical handover in version 190
 
 [Android PR 417](https://github.com/nd4y/syn443-android/pull/417) and the
@@ -44,6 +79,15 @@ Following process replacement, independent requests succeeded in
 2266 and 3953 ms respectively. Both the second physical client for
 AC12 and sustained mixed-use and unplugged idle evidence for AC13
 remain outstanding. The three-point USB trial only exercised collection.
+
+## Cellular confirmation in version 216
+
+When Android updates validation or metering on the same cellular link,
+the controller can reschedule one already pending health confirmation.
+It keeps the original start time, five-second minimum spacing, current
+backoff and thirty-second cooldown. A replaced link, captive portal or
+changed owner loses that wake. The next network epoch requires a fresh
+result. Physical recovery timing still needs a separate measurement.
 
 ## Wi-Fi probe dispatch in version 190
 
@@ -663,6 +707,28 @@ route-choice explanations and traffic checks across all four modes.
 
 ## Management outage on Wi-Fi
 
+AC17 now combines the connectivity test with a full encrypted queue.
+Only the Android test APK seeds 128 synthetic records on a disposable
+emulator after enrollment and consent, before VPN startup. The fixture
+rejects telemetry with HTTP 503, including while management is reachable.
+The test requires a complete batch of 32 before interrupting the shared
+management path. After the traffic checks and policy renewal, it stops
+the VPN and reads the same consent-bound queue. It requires 128 entries,
+a new event, positive overflow and zero time-based removals. The
+instrumentation returns only a verdict. It does not measure throughput
+or claim an existing TCP stream survived process death.
+
+Local source gaps count missing sequence positions ahead of a complete
+64-record lifecycle ring. They provide no evidence about the kind of
+records lost. They are separate from encrypted queue overflow and never
+enter a wire batch. The main encrypted queue retains its exact v1
+format. A separate encrypted checkpoint uses the same erasable key
+and distinct authenticated context. It retains the previous count until
+the queue advances to the matching cursor. A legacy client can acknowledge
+events without knowing about this checkpoint. Missing or invalid counter
+data cannot supply a trusted count. Older clients do not count new gaps.
+
+
 The enrolled VPN test can disconnect the shared issuer, policy API and
 telemetry endpoint while the application proxy continues to answer. It checks
 a TCP refusal from the application UID before and after killing the controller,
@@ -806,6 +872,24 @@ the target after each echo. Both protocols have a final negative check with
 the selected listener closed. Unexpected delivery or use of another exit
 fails the test. These bounded loopback cases run in normal and race builds.
 Physical TUN handover and sustained load remain separate AC20 checks.
+
+A concurrent native case holds numbered echoes across two selector changes.
+Two TCP and two UDP flows start on each visit to a path. The fixture then
+closes the listeners and active connections of the selected path with frames
+outstanding. It accounts for received, disrupted and refused requests and
+requires recovery only after explicit selection of the reserve. Independent
+target and proxy observations detect unexpected deliveries. Normal and race
+runs must each execute the case once.
+
+## Split DNS over the Android tunnel
+
+The AC15 instrumentation case sends requests from a separate app UID.
+It verifies working public A and AAAA lookups around two private lookups
+while the NetBird service lacks registration. A public resolver trap must
+observe neither private request. A separate assigned test resolver returns
+the address used for a challenge-bound HTTP exchange. This positive path
+checks DNS-to-HTTP delivery through the tunnel. A provisioned overlay must
+still demonstrate the same delivery on a real network.
 
 ## Probe budget and reserved providers
 

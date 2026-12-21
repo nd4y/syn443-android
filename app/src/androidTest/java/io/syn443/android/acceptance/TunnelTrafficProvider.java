@@ -17,20 +17,27 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.SystemClock;
 
 import java.io.BufferedReader;
+import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /** Test APK only. A shell request starts fixed, unbound sockets from a different app UID. */
 public final class TunnelTrafficProvider extends ContentProvider {
@@ -43,12 +50,15 @@ public final class TunnelTrafficProvider extends ContentProvider {
     @Override public Bundle call(String method, String arg, Bundle extras) {
         boolean baseline = "handoverInitialPair".equals(method);
         boolean handover = baseline || "handoverChanged".equals(method);
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover)
+        boolean split = "splitDns".equals(method);
+        boolean signed = "signed-probe".equals(method);
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed)
                 || (extras != null && !extras.isEmpty())
-                || arg == null || !arg.matches("[a-f0-9]{16}")
+                || arg == null || !arg.matches(signed ? "[a-f0-9]{32}" : "[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
             throw new SecurityException();
         }
+        long deadline = signed ? SystemClock.elapsedRealtime() + 8_000L : 0L;
         long caller = Binder.clearCallingIdentity();
         Bundle result = new Bundle();
         String stage = "uid";
@@ -64,12 +74,51 @@ public final class TunnelTrafficProvider extends ContentProvider {
             ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
             stage = "before";
             Network vpn = requireTunnel(connectivity);
+            if (signed) {
+                stage = "connect";
+                String answer = signedProbe(arg, deadline);
+                stage = "after";
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                result.putString("result", SystemClock.elapsedRealtime() < deadline ? answer : "invalid_timeout");
+                return result;
+            }
             if ("ready".equals(method)) {
                 // Observe only this UID's link. Never send a warm-up packet or retry a sample.
                 result.putString("result", arg + "_ready");
                 return result;
             }
             stage = "dns_a";
+            if (split) {
+                // Bracket the failures with live public controls. All five requests
+                // use fresh unbound sockets and fixed names, never the system resolver.
+                String answer = dns(arg + ".outside", 1);
+                if ("timeout".equals(answer)) stage = "dns_a_timeout";
+                if (!"ok".equals(answer)) throw new IOException();
+                stage = "overlay_a";
+                requireUnavailable(arg, 1);
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                stage = "inside_http";
+                try {
+                    answer = dns(arg + ".inside", 1, Sample.ASSIGNED_HTTP);
+                } catch (SocketTimeoutException timeout) {
+                    // DNS receive timeouts are returned as a value by dns().
+                    stage = "inside_http_timeout";
+                    throw timeout;
+                }
+                if ("timeout".equals(answer)) stage = "inside_dns_timeout";
+                if (!"ok".equals(answer)) throw new IOException();
+                stage = "overlay_aaaa";
+                requireUnavailable(arg, 28);
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                stage = "public_aaaa";
+                answer = dns(arg + ".outside", 28);
+                if ("timeout".equals(answer)) stage = "public_aaaa_timeout";
+                if (!"ok".equals(answer)) throw new IOException();
+                stage = "after";
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                result.putString("result", arg + "_split_ok");
+                return result;
+            }
             if (handover) {
                 // One IPC, two independent unbound sockets. A failed initial
                 // sample is terminal. Never turn the cache check into a retry.
@@ -118,6 +167,55 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return active;
     }
 
+    private static int signedRemaining(long deadline) throws SocketTimeoutException {
+        long remaining = deadline - SystemClock.elapsedRealtime();
+        if (remaining <= 0) throw new SocketTimeoutException();
+        return (int) remaining;
+    }
+
+    private static String signedProbe(String token, long deadline) {
+        byte[] request = ("GET /syn443-start/" + token + " HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII);
+        byte[] expected = ("HTTP/1.1 204 No Content\r\nX-Syn443-Start: " + token + "\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII);
+        String stage = "connect";
+        // One ordinary socket from the test UID. No network binding or retries.
+        try (Socket socket = new Socket()) {
+            // SO_TIMEOUT covers reads only. Bound the write with the same deadline.
+            ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+            try {
+                timer.schedule(() -> {
+                    try { socket.close(); } catch (IOException ignored) { }
+                }, signedRemaining(deadline), TimeUnit.MILLISECONDS);
+                socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress("203.0.113.10"), 80),
+                        signedRemaining(deadline));
+                stage = "write";
+                signedRemaining(deadline);
+                socket.getOutputStream().write(request);
+                stage = "read";
+                InputStream input = socket.getInputStream();
+                byte[] actual = new byte[expected.length];
+                int offset = 0;
+                while (offset < actual.length) {
+                    socket.setSoTimeout(signedRemaining(deadline));
+                    int count = input.read(actual, offset, actual.length - offset);
+                    if (count <= 0) return "invalid_read";
+                    offset += count;
+                }
+                if (!Arrays.equals(expected, actual)) return "invalid_reply";
+                socket.setSoTimeout(signedRemaining(deadline));
+                if (input.read() != -1) return "invalid_reply";
+                return token + "_ok";
+            } finally {
+                timer.shutdownNow();
+            }
+        } catch (SocketTimeoutException timeout) {
+            return "invalid_timeout";
+        } catch (IOException failure) {
+            return "invalid_" + stage;
+        }
+    }
+
     private static String ipv6(String token) throws IOException {
         try (Socket socket = new Socket()) {
             socket.setSoTimeout(TIMEOUT_MS);
@@ -137,7 +235,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
     private static byte[] question(String token, int type) {
         ByteBuffer wire = ByteBuffer.allocate(64);
         wire.putShort((short) type).putShort((short) 0x0100).putShort((short) 1).position(12);
-        for (String label : new String[]{token, "example", "invalid"}) {
+        for (String label : (token + ".example.invalid").split("[.]")) {
             wire.put((byte) label.length()).put(label.getBytes(StandardCharsets.US_ASCII));
         }
         wire.put((byte) 0).putShort((short) type).putShort((short) 1);
@@ -184,6 +282,18 @@ public final class TunnelTrafficProvider extends ContentProvider {
     }
 
     private static String dns(String token, int type, boolean changed) throws IOException {
+        return dns(token, type, changed ? Sample.CHANGED : Sample.NORMAL);
+    }
+
+    private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP }
+
+    private static void requireUnavailable(String token, int type) throws IOException {
+        String result = dns(token + ".overlay", type, Sample.UNAVAILABLE);
+        if (!"timeout".equals(result) && !"denied".equals(result)) throw new IOException();
+    }
+
+    private static String dns(String token, int type, Sample sample) throws IOException {
+        boolean changed = sample == Sample.CHANGED;
         byte[] query = question(token, type);
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddresses.parseNumericAddress(VPN_DNS), 53);
@@ -197,9 +307,15 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 return "timeout";
             }
             ByteBuffer wire = ByteBuffer.wrap(bytes, 0, reply.getLength());
-            if (wire.getShort(0) != type || (wire.getShort(2) & 0x820f) != 0x8000
-                    || wire.getShort(4) != 1 || wire.getShort(6) != 1
+            if (wire.getShort(0) != type || (wire.getShort(2) & 0x8200) != 0x8000
+                    || wire.getShort(4) != 1 || reply.getLength() < query.length
                     || !Arrays.equals(Arrays.copyOfRange(query, 12, query.length), Arrays.copyOfRange(bytes, 12, query.length))) throw new IOException();
+            int code = wire.getShort(2) & 15;
+            if (sample == Sample.UNAVAILABLE) {
+                if (wire.getShort(6) != 0 || (code != 2 && code != 3 && code != 5)) throw new IOException();
+                return "denied";
+            }
+            if (code != 0 || wire.getShort(6) != 1) throw new IOException();
             // The embedded router may re-encode the answer owner with or without compression.
             wire.position(query.length);
             if (wire.getShort(query.length) == (short) 0xc00c) wire.getShort();
@@ -218,7 +334,24 @@ public final class TunnelTrafficProvider extends ContentProvider {
             // Signal a pre-handover answer separately without returning any bytes.
             if (changed && type == 1 && Arrays.equals(address(type, false), received)) return "stale";
             if (!Arrays.equals(ip, received)) throw new IOException();
+            if (sample == Sample.ASSIGNED_HTTP) assignedHttp(token, received);
             return "ok";
+        }
+    }
+
+    private static void assignedHttp(String name, byte[] answer) throws IOException {
+        // Use the validated answer directly. No second lookup or proxy environment.
+        String token = name.substring(0, name.indexOf('.'));
+        try (Socket socket = new Socket()) {
+            socket.setSoTimeout(TIMEOUT_MS);
+            socket.connect(new InetSocketAddress(InetAddress.getByAddress(answer), 80), TIMEOUT_MS);
+            String get = "GET /ac15/" + token + " HTTP/1.1\r\nHost: " + name + ".example.invalid\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(get.getBytes(StandardCharsets.US_ASCII));
+            byte[] expected = ("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n" + token)
+                    .getBytes(StandardCharsets.US_ASCII);
+            byte[] actual = new byte[expected.length];
+            new DataInputStream(socket.getInputStream()).readFully(actual);
+            if (!Arrays.equals(expected, actual)) throw new IOException();
         }
     }
 
