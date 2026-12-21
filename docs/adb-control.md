@@ -105,16 +105,20 @@ write. Neither triggers a second write.
 ## Addressed route checks in debug builds
 
 First check for `route-job-start` in debug capabilities. Choose an
-individually checkable route from `routes-status`. Use the returned
-32-character job ID for subsequent commands.
+individually checkable route from `routes-status`. Pass its route ID and
+the top-level `checkContext` from that same result. If the owner or
+configuration changes, read the routes again and confirm the selection.
+Use the returned 32-character job ID for subsequent commands.
 
 ```text
-python3 tools/syn443ctl.py --serial <adb-serial> --receipt route-job-start --route route-1
+python3 tools/syn443ctl.py --serial <adb-serial> --receipt route-job-start --route route-1 --stamp <checkContext>
 python3 tools/syn443ctl.py --serial <adb-serial> --receipt route-job-status --job-id <job-id>
 python3 tools/syn443ctl.py --serial <adb-serial> --receipt route-job-cancel --job-id <job-id>
 ```
 
-The controller retains one manual job in memory. A check can be `queued`,
+The controller retains one manual job in memory. The receipt includes the
+captured configuration revision when available. The engine has up to five
+seconds from the original request to begin. A check can be `queued`,
 `running` or `cancelling`. Stop polling when it becomes `finished`,
 `cancelled`, `rejected` or `stale`. A finished measurement can still
 report a failed route. Read `routes-status` for route health. The controller

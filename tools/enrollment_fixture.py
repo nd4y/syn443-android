@@ -85,6 +85,10 @@ class CapabilityHead:
             return dict(receipt)
 
 
+class _PolicyExample(str):
+    """Marks the example selected for this response, even if the next one is already queued."""
+
+
 class Fixture:
     def __init__(self,config, *, assigned_device=None, policy_ttl_seconds=600, oidc_only=False):
         self.assigned_device=assigned_device
@@ -289,8 +293,7 @@ class Fixture:
         envelope = self.envelopes[key]
         example = self.policy_example
         if example is not None:
-            envelope = example
-            self.example_deliveries[example] = self.example_deliveries.get(example, 0) + 1
+            envelope = _PolicyExample(example)
         if self.diagnostic_enabled:
             if not diagnostic_opt_in:
                 self.diagnostic_plain_pulls += 1
@@ -353,6 +356,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:status,value,headers=400,{'code':'fixture_request_rejected'},{}
         payload=b'' if value is None else value.encode() if isinstance(value,str) else canonical(value)
         self.send_response(status);self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(payload)))
-        for key,value in headers.items():self.send_header(key,value)
+        for key,header in headers.items():self.send_header(key,header)
         if 'Content-Type' not in headers:self.send_header('Content-Type','application/json')
-        self.end_headers();self.wfile.write(payload)
+        self.end_headers()
+        written = self.wfile.write(payload)
+        if isinstance(value, _PolicyExample):
+            if written != len(payload):
+                raise OSError('Incomplete policy example write')
+            self.wfile.flush()
+            deliveries = self.server.fixture.example_deliveries
+            deliveries[value] = deliveries.get(value, 0) + 1

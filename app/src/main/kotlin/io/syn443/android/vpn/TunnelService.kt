@@ -472,13 +472,19 @@ class TunnelService : VpnService() {
                     }
                 } else {
                     val tag = jobs.begin(job) ?: return@post
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - job.since !in 0L..5_000L) return@post jobs.finish(job, "stale")
                     if (adaptive != null) {
                         val accepted = adaptive.requestAddressedManual(job.scope, tag, job.ticket,
-                            SystemClock.elapsedRealtime()) { result -> jobs.finish(job, result) }
+                            now, job.since) { result -> jobs.finish(job, result) }
                         if (accepted) adaptiveTick() else jobs.finish(job, "rejected")
                     } else {
                         val request = jobs.staticBatch(job) ?: return@post jobs.finish(job, "rejected")
-                        engine.checkRoutes(session, request)
+                        val latestStart = minOf(job.since + 5_000L,
+                            now + io.syn443.decision.AdaptiveProbeBudget.MAX_HANDOFF_MS)
+                        val frame = JSONObject().put("kind", AddressedStaticHandoff.KIND)
+                            .put("check", JSONObject(request)).put(AdaptiveHandoff.DEADLINE, latestStart)
+                        engine.checkRoutes(session, frame.toString())
                     }
                 }
             }.onFailure { jobs.finish(job, "stale") }

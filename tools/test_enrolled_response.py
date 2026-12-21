@@ -6,7 +6,63 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import run_enrolled_vpn as driver
+from enrollment_fixture import Fixture, Handler
 from policy_fixture import b64
+
+
+class PolicyDeliveryTest(unittest.TestCase):
+    def setUp(self):
+        # Exercise the authenticated policy branch and HTTP writer without network or keys.
+        fixture = self.fixture = SimpleNamespace(
+            oidc_only=False, support_status_requests={}, support_reconnect_requests={},
+            telemetry_enabled=False, diagnostic_enabled=False,
+            proof=lambda *args: ('owner', {'nonce': 'n'}),
+            sessions={'owner': {'nonce': 'n', 'accessToken': 'synthetic'}},
+            policy_status=200, policy_requests=0, revision=3,
+            envelopes={('owner', 3): 'regular'}, policy_example='first', example_deliveries={})
+        fixture.request = lambda *args: Fixture.request(fixture, *args)
+        self.handler = SimpleNamespace(server=SimpleNamespace(fixture=fixture),
+            command='GET', path='/v1/device/policy', headers={'Authorization': 'DPoP synthetic'},
+            send_response=MagicMock(), send_header=MagicMock(), end_headers=MagicMock(), wfile=MagicMock())
+
+    def test_count_only_the_example_written_and_flushed_for_this_request(self):
+        def write(payload):
+            self.assertEqual(b'first', payload)
+            self.assertEqual({}, self.fixture.example_deliveries)
+            self.fixture.policy_example = 'next'
+            return len(payload)
+
+        def flush():
+            self.assertEqual({}, self.fixture.example_deliveries)
+
+        stream = self.handler.wfile
+        stream.write.side_effect = write
+        stream.flush.side_effect = flush
+        Handler.respond(self.handler)
+        self.handler.send_response.assert_called_once_with(200)
+        stream.write.assert_called_once_with(b'first')
+        stream.flush.assert_called_once_with()
+        self.assertEqual({'first': 1}, self.fixture.example_deliveries)
+        # A normal assignment with identical bytes cannot count as another negative example.
+        self.fixture.policy_example = None
+        self.fixture.envelopes['owner', 3] = 'first'
+        stream.write.side_effect = len
+        stream.flush.side_effect = None
+        Handler.respond(self.handler)
+        self.assertEqual({'first': 1}, self.fixture.example_deliveries)
+
+    def test_short_failed_or_unflushed_write_never_credits_or_replays_the_example(self):
+        for failure in ('short', 'write', 'flush'):
+            with self.subTest(failure=failure):
+                stream = self.handler.wfile = MagicMock()
+                stream.write.return_value = 4 if failure == 'short' else 5
+                if failure != 'short':
+                    getattr(stream, failure).side_effect = BrokenPipeError()
+                with self.assertRaises(OSError):
+                    Handler.respond(self.handler)
+                stream.write.assert_called_once_with(b'first')
+                self.assertEqual(int(failure == 'flush'), stream.flush.call_count)
+                self.assertEqual({}, self.fixture.example_deliveries)
 
 
 class EnrolledResponseTest(unittest.TestCase):

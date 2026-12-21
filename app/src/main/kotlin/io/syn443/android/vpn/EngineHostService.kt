@@ -410,11 +410,22 @@ class EngineHostService : Service() {
             }) overlayViewQueued.set(false)
         }
         override fun checkRoutes(session:String,request:String) {
-            if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid() || request.length>32768)return
-            val ordinaryEpoch = synchronized(controlLock) { ordinaryProbeEpoch }
+            if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid() ||
+                request.length>AddressedStaticHandoff.MAX_FRAME)return
+            val receivedAt = SystemClock.elapsedRealtime()
+            val ordinaryEpoch: Long
+            val authorityEpoch: Long
+            val submittedOwner: Runtime?
+            synchronized(controlLock) {
+                ordinaryEpoch = ordinaryProbeEpoch
+                authorityEpoch = assignedEpoch.get()
+                submittedOwner = engine.takeIf { session == token && assignedReady && !assignedNetworkPending }
+            }
             worker.post {if(session==token) {
                 val frame=runCatching {org.json.JSONObject(request)}.getOrNull()
-                if(frame?.has(RoutePollTask.CANCEL)==true) {
+                val addressed = frame?.opt("kind") == AddressedStaticHandoff.KIND
+                if(!addressed && request.length>AddressedStaticHandoff.MAX_BODY)return@post
+                if(!addressed && frame?.has(RoutePollTask.CANCEL)==true) {
                     val poll=routePoll ?: return@post
                     val runtime=engine ?: return@post
                     if(poll.canCancel(request,runtime,session,ordinaryEpoch,runtime::routeCheckStatus,SystemClock::elapsedRealtime)) {
@@ -447,12 +458,25 @@ class EngineHostService : Service() {
                     return@post
                 }
                 val mixed = frame?.opt("kind") == "mixed-static"
-                val body = if (mixed) frame?.optJSONObject("check") ?: return@post else frame ?: return@post
+                val body = if (mixed || addressed) frame?.optJSONObject("check") ?: return@post else frame ?: return@post
                 val key = body.opt("request") as? String
                 val runtime = engine
                 if(key!=null && key.length in 1..80) {
                     val accepted = runtime != null && runCatching {
-                        if (!mixed) runtime.startRouteChecks(request)
+                        if (addressed) {
+                            val envelope = checkNotNull(frame)
+                            val wire = AddressedStaticHandoff.payload(request, envelope, receivedAt)
+                                ?: return@runCatching false
+                            // Serialize the last ownership check and native admission with
+                            // network invalidation, lease replacement and Stop.
+                            synchronized(controlLock) {
+                                session == token && runtime === submittedOwner && runtime === engine &&
+                                    ordinaryEpoch == ordinaryProbeEpoch && authorityEpoch == assignedEpoch.get() &&
+                                    assignedReady && !assignedNetworkPending &&
+                                    AddressedStaticHandoff.allowed(envelope, receivedAt, SystemClock.elapsedRealtime(), desiredLease) &&
+                                    runtime.startRouteChecks(wire)
+                            }
+                        } else if (!mixed) runtime.startRouteChecks(request)
                         else synchronized(controlLock) {
                             session == token && engine === runtime && ordinaryEpoch == ordinaryProbeEpoch &&
                                 frame!!.keys().asSequence().toSet() == setOf("kind", "check", AdaptiveHandoff.DEADLINE) &&

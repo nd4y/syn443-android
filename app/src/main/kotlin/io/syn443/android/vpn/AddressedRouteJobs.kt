@@ -18,8 +18,11 @@ internal object AddressedRouteJobs {
     // Use the same monitor as the route snapshot. No Binder calls under this lock.
     private var slot: Job? = null
     private val validId = Regex("[0-9a-f]{32}")
-    private fun reply(id: String, state: String) =
-        JSONObject().put("schemaVersion", 1).put("jobId", id).put("state", state)
+    private val validRevision = Regex("[0-9a-f]{64}")
+    private fun reply(id: String, state: String, revision: String? = null) =
+        JSONObject().put("schemaVersion", 1).put("jobId", id).put("state", state).also {
+            if (revision != null && validRevision.matches(revision)) it.put("configRevision", revision)
+        }
 
     private fun refresh(job: Job, generation: Long, now: Long) {
         if (job.scope.intent != generation ||
@@ -32,63 +35,81 @@ internal object AddressedRouteJobs {
 
     // post only enqueues onto the controller's handler. Cancellation while queued
     // prevents dispatch, including if the handler was blocked on a network change.
-    fun start(route: String, generation: Long, now: Long = SystemClock.elapsedRealtime(),
+    fun start(route: String, generation: Long, displayed: String, now: Long? = null,
               post: (Job) -> Boolean): JSONObject = synchronized(RouteSnapshot) {
+        // Read the clock after acquiring the slot. A caller waiting for this
+        // lock must not retire an intervening owner's ticket as a clock reset.
+        val at = now ?: SystemClock.elapsedRealtime()
+        require(at >= 0)
         require(Regex("route-[1-9][0-9]?").matches(route))
         val scope = requireNotNull(RouteSnapshot.manualOwner(generation))
-        val stamp = requireNotNull(RouteSnapshot.captureManualCheck(route, generation, null))
-        slot?.let { refresh(it, generation, now); require(!it.active) }
-        val job = Job(scope, route, stamp, now)
+        val stamp = requireNotNull(RouteSnapshot.captureManualCheck(route, generation, displayed))
+        slot?.let {
+            require(!it.active || it.scope != scope || it.stamp != stamp || at >= it.since)
+            refresh(it, generation, at)
+            require(!it.active)
+        }
+        val job = Job(scope, route, stamp, at)
         slot = job
         if (!post(job)) job.state = "rejected"
-        reply(job.id, job.state)
+        reply(job.id, job.state, job.scope.config)
     }
 
-    fun observe(id: String, generation: Long, now: Long = SystemClock.elapsedRealtime(),
+    fun observe(id: String, generation: Long, now: Long? = null,
                 cancel: ((Job) -> Boolean)? = null): JSONObject = synchronized(RouteSnapshot) {
         require(validId.matches(id))
         val job = slot?.takeIf { it.id == id } ?: return@synchronized reply(id, "stale")
-        refresh(job, generation, now)
+        refresh(job, generation, now ?: SystemClock.elapsedRealtime())
         if (cancel != null) when (job.state) {
             "queued" -> job.state = "cancelled"
             "running" -> job.state = if (cancel(job)) "cancelling" else "stale"
         }
-        reply(id, job.state)
+        reply(id, job.state, job.scope.config)
     }
 
-    fun begin(job: Job, now: Long = SystemClock.elapsedRealtime()): String? = synchronized(RouteSnapshot) {
+    fun begin(job: Job, now: Long? = null): String? = synchronized(RouteSnapshot) {
         if (job !== slot) return@synchronized null
-        refresh(job, job.scope.intent, now)
+        refresh(job, job.scope.intent, now ?: SystemClock.elapsedRealtime())
         if (job.state != "queued") return@synchronized null
         job.state = "running"
         RouteSnapshot.resolveManualCheck(job.scope, job.route, job.stamp)
     }
 
     fun staticBatch(job: Job): String? = synchronized(RouteSnapshot) {
-        if (job === slot && job.state == "cancelling" && job.batch == null) job.state = "cancelled"
-        if (job !== slot || job.state != "running" || job.batch != null ||
-            RouteSnapshot.resolveManualCheck(job.scope, job.route, job.stamp) == null) return@synchronized null
-        val wire = RouteSnapshot.request(job.scope, only = job.route, force = true) ?: return@synchronized null
+        if (job !== slot || job.batch != null) return@synchronized null
+        refresh(job, job.scope.intent, SystemClock.elapsedRealtime())
+        if (job.state == "cancelling") job.state = "cancelled"
+        if (job.state != "running") return@synchronized null
+        val wire = RouteSnapshot.request(job.scope, only = job.route, force = true, addressed = true) ?: return@synchronized null
         job.batch = JSONObject(wire).getString("request")
         wire
     }
 
-    fun completedBatch(scope: RouteScope, key: String) = synchronized(RouteSnapshot) {
-        val job = slot ?: return@synchronized
-        refresh(job, job.scope.intent, SystemClock.elapsedRealtime())
-        if (job.scope == scope && job.batch == key && job.active) job.state = "finished"
+    fun ownsBatch(scope: RouteScope, key: String, now: Long): Boolean = synchronized(RouteSnapshot) {
+        val job = slot ?: return@synchronized false
+        if (job.scope != scope || job.batch != key) return@synchronized false
+        refresh(job, job.scope.intent, now)
+        job.active
     }
 
-    fun finish(job: Job, outcome: String, now: Long = SystemClock.elapsedRealtime()) = synchronized(RouteSnapshot) {
-        refresh(job, job.scope.intent, now)
+    fun completedBatch(scope: RouteScope, key: String, now: Long, empty: Boolean, measured: Boolean) = synchronized(RouteSnapshot) {
+        if (ownsBatch(scope, key, now)) checkNotNull(slot).state = when {
+            empty -> "rejected"
+            !measured -> "stale"
+            else -> "finished"
+        }
+    }
+
+    fun finish(job: Job, outcome: String, now: Long? = null) = synchronized(RouteSnapshot) {
+        refresh(job, job.scope.intent, now ?: SystemClock.elapsedRealtime())
         if (job === slot && job.active) job.state = when (outcome) {
             "finished", "cancelled", "rejected" -> outcome
             else -> "stale"
         }
     }
 
-    fun cancelling(job: Job, now: Long = SystemClock.elapsedRealtime()): Boolean = synchronized(RouteSnapshot) {
-        refresh(job, job.scope.intent, now)
+    fun cancelling(job: Job, now: Long? = null): Boolean = synchronized(RouteSnapshot) {
+        refresh(job, job.scope.intent, now ?: SystemClock.elapsedRealtime())
         job === slot && job.state == "cancelling"
     }
 
@@ -110,7 +131,7 @@ internal object AddressedRouteJobs {
     fun cancelledBatch(scope: RouteScope, key: String): Boolean = synchronized(RouteSnapshot) {
         val job = slot ?: return@synchronized false
         if (job.scope != scope || !cancelling(job) || pendingCancellation(job) != key) return@synchronized false
-        RouteSnapshot.cancelled()
+        if (!RouteSnapshot.withdrawAddressed(scope, key)) return@synchronized false
         job.state = "cancelled"
         true
     }

@@ -26,7 +26,11 @@ object LifecycleAccess {
         return when (method) {
             "route-job-start" -> {
                 val provider = requireNotNull(owner)
-                AddressedRouteJobs.start(arg, generation) { job ->
+                require(arg.length in 44..45)
+                val route = arg.substringBefore(':')
+                val displayed = arg.substringAfter(':', "")
+                require(displayed.length == 36 && java.util.UUID.fromString(displayed).toString() == displayed)
+                AddressedRouteJobs.start(route, generation, displayed) { job ->
                     provider.postRouteJob(job, false) { service?.get() === provider }
                 }
             }

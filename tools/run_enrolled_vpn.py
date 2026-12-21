@@ -878,12 +878,13 @@ def check_rejected_policies(fixture, proxy, generation):
 
     # The current policy remains valid for the whole exercise. Each example is
     # served to this session, and a new successful proxy exchange must follow it.
-    fixture.policy_example = examples[0][1]
-    fixture.config = changed
-    fixture.revision = 3
-    for stage, example in examples:
+    for index, (stage, example) in enumerate(examples):
+        # Take the baseline before exposing each example to an automatic refresh.
         deliveries = fixture.example_deliveries.get(example, 0)
         fixture.policy_example = example
+        if index == 0:
+            fixture.config = changed
+            fixture.revision = 3
         refresh_until(lambda: fixture.example_deliveries.get(example, 0) > deliveries and not call('auth-status')['busy'])
         assert committed(2)
         received_before = proxy.progress

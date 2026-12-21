@@ -27,7 +27,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     private data class CurrentFailure(val path:PlannedPath,val attempt:Long,val completedAt:Long,val nativeEpoch:Long,val nativeScope:String,
         val pathAttributable:Boolean)
     private class ManualCheck(val ticket:String,val group:String,val pathId:String,val expiresAt:Long,
-        val revision:Long?=null,val onFinish:((String)->Unit)?=null)
+        val revision:Long?=null,val onFinish:((String)->Unit)?=null,
+        val latestStart:Long=Decision.MAX_TIME)
     // A hint only orders a future probe. Its timestamp is the original native measurement.
     private data class WarmPath(val hops: List<String>, val measuredAt: Long) {
         fun fresh(now: Long) = now - measuredAt in 0L until 120_000L
@@ -935,7 +936,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val command=frame("start").put("request",work.request).put("group",work.group).put("hops",JSONArray(work.path.hops))
         val next=Pending(work.request,work.group,work.path,work.attempt,work.startedAt,work.nativeEpoch,work.nativeScope,
             work.frontierCandidate,work.manual,work.optional)
-        val latest=minOf(result.latestStartMs,work.startedAt+11_999,work.leaseDeadlineElapsed?.minus(1) ?: Decision.MAX_TIME)
+        val latest=minOf(result.latestStartMs,work.startedAt+11_999,work.leaseDeadlineElapsed?.minus(1) ?: Decision.MAX_TIME,
+            work.manual?.latestStart ?: Decision.MAX_TIME)
         val at=admissionTime(work,result,now) ?: return
         expireAddressedManual()
         if(work.manual?.onFinish!=null && manualCheck!==work.manual)return
@@ -992,8 +994,10 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     fun force() {groups.values.forEach {it.nextAt=0;it.forceCheck=it.current!=null}}
     /** Enqueue only the selected path. A rejected request never asks for
      * recovery or ordinary maintenance and never acquires another job's work. */
-    internal fun requestAddressedManual(scope:RouteScope,tag:String,ticket:String,now:Long,onFinish:(String)->Unit):Boolean {
+    internal fun requestAddressedManual(scope:RouteScope,tag:String,ticket:String,now:Long,
+                                       issuedAt:Long=now,onFinish:(String)->Unit):Boolean {
         if(scope!=routeScope || manualCheck!=null || pending!=null || pendingAdmission!=null || nativeRunning ||
+            issuedAt !in 0L..now || now-issuedAt>5_000 ||
             now !in lastNow..(Decision.MAX_TIME-600_000) || now-lastCommandAt<1000 || !addressedOwnerLive(now) ||
             ticket.length!=36 || runCatching {UUID.fromString(ticket).toString()}.getOrNull()!=ticket)return false
         val id=wire.groupTags().entries.singleOrNull {it.value==tag}?.key ?: return false
@@ -1004,7 +1008,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             !budget.canStart(now,routine=true))return false
         lastNow=now
         val deadline=minOf(now+30_000,boundPolicy?.leaseDeadlineElapsed ?: Decision.MAX_TIME)
-        manualCheck=ManualCheck(ticket,id,path.id,deadline,policyRevision,onFinish)
+        manualCheck=ManualCheck(ticket,id,path.id,deadline,policyRevision,onFinish,issuedAt+5_000)
         publishSearch()
         return true
     }
@@ -1015,6 +1019,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     private fun expireAddressedManual() {
         val request=manualCheck?.takeIf {it.onFinish!=null} ?: return
         if(lastNow>=request.expiresAt || request.revision!=policyRevision || !addressedOwnerLive(lastNow) ||
+            (lastNow>request.latestStart && pending?.manual!==request) ||
             !manualPathCurrent(request,lastNow))finishManual(request)
     }
     fun requestGroupCheck(scope:RouteScope, tag:String, activationStarted:Long?=null, manual:Boolean=false):Boolean {

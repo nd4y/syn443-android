@@ -338,7 +338,10 @@ class Device:
         uri = LOCAL_READ_URI if self.local_read else URI
         command = ["adb", "-s", self.serial, "shell", "content", "call", "--uri", uri, "--method", method]
         if argument is not None:
-            route = operation in ("routes-check", "route-job-start") and re.fullmatch(r"route-[1-9][0-9]?", argument)
+            route = operation == "routes-check" and re.fullmatch(r"route-[1-9][0-9]?", argument)
+            if operation == "route-job-start":
+                row, _, stamp = argument.partition(":")
+                route = re.fullmatch(r"route-[1-9][0-9]?", row) and MODE_STAMP.fullmatch(stamp)
             ticket = operation in CONFIG and re.fullmatch(r"(?:none|[0-9a-f]{64}):[0-9a-f]{64}:[0-9a-f]{32}", argument)
             bundle_id = operation in {"support-bundle-status", "support-bundle-cancel", "support-bundle-open",
                                       "support-bundle-shell-state", "support-bundle-shell-release"} and re.fullmatch(r"[0-9a-f]{32}", argument)
@@ -1038,7 +1041,7 @@ def main(argv=None):
     parser.add_argument("operation", choices=OPERATIONS)
     parser.add_argument("--route")
     parser.add_argument("--provider", choices=OVERLAY_PROVIDERS)
-    parser.add_argument("--stamp")
+    parser.add_argument("--stamp", help="checkContext from routes-status for route-job-start, or mode stamp for mode-set")
     parser.add_argument("--mode", choices=(*MODE_CHOICES, "AUTO"))
     parser.add_argument("--minutes", type=int)
     parser.add_argument("--section", choices=("peers", "diagnostics"))
@@ -1081,7 +1084,9 @@ def main(argv=None):
             args.operation != "config-apply" and (args.expected_revision is not None or args.expected_candidate is not None)
         ):
             raise ControlError("invalid_arguments", 2)
-        mode_fields = (args.stamp, args.mode, args.minutes)
+        if args.operation == "route-job-start" and not MODE_STAMP.fullmatch(args.stamp or ""):
+            raise ControlError("invalid_arguments", 2)
+        mode_fields = (None if args.operation == "route-job-start" else args.stamp, args.mode, args.minutes)
         if args.operation == "mode-set":
             if any(value is None for value in mode_fields) or not valid_mode_argument(f"{args.stamp}:{args.mode}:{args.minutes}"):
                 raise ControlError("invalid_arguments", 2)
@@ -1141,8 +1146,10 @@ def main(argv=None):
             data = {"operations": operations, "access": "debug_adb_shell",
                     "device": {**numbers(state, NUMBERS), "unlocked": state.get("phase") != "NeedsUnlock"}}
         elif args.operation in ROUTE_JOBS:
-            data = device.call(args.operation, args.route if args.operation == "route-job-start" else args.job_id)
-            if (not isinstance(data, dict) or set(data) != {"schemaVersion", "state", "jobId"}
+            argument = f"{args.route}:{args.stamp}" if args.operation == "route-job-start" else args.job_id
+            data = device.call(args.operation, argument)
+            if (not isinstance(data, dict) or set(data) - {"configRevision"} != {"schemaVersion", "state", "jobId"}
+                    or ("configRevision" in data and not support_hex(data["configRevision"], 64))
                     or type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1
                     or (args.job_id is not None and data["jobId"] != args.job_id)
                     or (args.operation == "route-job-start" and data["state"] not in ("queued", "rejected"))):

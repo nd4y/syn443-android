@@ -12,6 +12,7 @@ import syn443ctl
 class AdbControlTest(unittest.TestCase):
     def test_addressed_route_jobs_issue_one_call_and_match_the_exact_job(self):
         key = "1a" * 16
+        stamp = "33333333-2222-4444-8888-777777777777"
         for op, state, argument, status in (
             ("route-job-start", "queued", "route-2", "accepted"),
             ("route-job-status", "running", key, "accepted"),
@@ -21,27 +22,36 @@ class AdbControlTest(unittest.TestCase):
             ("route-job-cancel", "cancelled", key, "completed"),
         ):
             data = {"schemaVersion": 1, "jobId": key, "state": state}
+            if state != "stale":
+                data["configRevision"] = "ab" * 32
+            start = op == "route-job-start"
+            options = ["--route", argument, "--stamp", stamp] if start else ["--job-id", argument]
             output = ("Result: Bundle[{ok=true, json=" + json.dumps(data) + "}]").encode()
             with self.subTest(op=op, state=state), contextlib.redirect_stdout(io.StringIO()) as dest, \
                     patch.object(syn443ctl.Device, "_content_call", return_value=subprocess.CompletedProcess([], 0, output, b"")) as call:
-                self.assertEqual(0, syn443ctl.main(["--serial", "fixture", "--receipt", op,
-                                                   "--route" if op == "route-job-start" else "--job-id", argument]))
+                self.assertEqual(0, syn443ctl.main(["--serial", "fixture", "--receipt", op, *options]))
                 self.assertEqual(json.loads(dest.getvalue()), dict(schemaVersion=2, operation=op, result=data,
-                                                                    jobId=key, revision=None, state=status))
+                                                                    jobId=key, revision=data.get("configRevision"), state=status))
                 call.assert_called_once()
-                self.assertEqual(call.call_args.args[0][-4:], ["--method", op, "--arg", argument])
+                wire = argument + ":" + stamp if start else argument
+                self.assertEqual(call.call_args.args[0][-4:], ["--method", op, "--arg", wire])
 
     def test_no_route_job_fallback_or_cross_job_results(self):
         key = "2b" * 16
         with patch.object(syn443ctl.Device, "_content_call") as call, contextlib.redirect_stdout(io.StringIO()):
             for arguments in (["route-job-cancel"], ["route-job-status", "--job-id", key + "a"],
                               ["route-job-start"], ["route-job-start", "--route", "route-1;echo"],
+                              ["route-job-start", "--route", "route-1"],
+                              ["route-job-start", "--route", "route-1", "--stamp", key],
+                              ["route-job-start", "--route", "route-1", "--stamp", "bad;echo"],
+                              ["route-job-status", "--job-id", key, "--stamp", key],
                               ["route-job-start", "--route", "route-1", "--job-id", key]):
                 self.assertEqual(2, syn443ctl.main(["--serial", "fixture", *arguments]))
             self.assertEqual(4, syn443ctl.main(["--serial", "fixture", "--local-read", "route-job-cancel", "--job-id", key]))
             call.assert_not_called()
         base = dict(schemaVersion=1, state="running", jobId=key)
         for changes in (dict(jobId="c" * 32), dict(schemaVersion=True), dict(ticket="hidden"),
+                        dict(configRevision="aa" * 31), dict(configRevision=None),
                         dict(state="unverified"), dict(state=[])):
             with patch.object(syn443ctl.Device, "call", return_value=dict(base, **changes)) as call, \
                     contextlib.redirect_stdout(io.StringIO()) as dest:

@@ -1028,6 +1028,23 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun addressedManualCannotRestartItsClockAfterQueueOrAdmissionDelay() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000,100)
+            val outcomes=mutableListOf<String>()
+            val ticket=java.util.UUID.randomUUID().toString()
+            fun submit(issued:Long)=h.controller.requestAddressedManual(
+                h.scope,"managed-00",ticket,6_000,issued) {outcomes+=it}
+            assertFalse(submit(6_001))
+            assertFalse(submit(999))
+            assertTrue(submit(1_000))
+            assertNull(h.tick(6_001,false,false))
+            assertEquals(listOf("stale"),outcomes)
+            assertEquals(1,h.starts().size)
+        }
+    }
+
     @Test fun addressedManualExpiryCannotRefreshEvidenceOrFinishTwice() {
         for(commitSent in listOf(false,true))Harness(config(choices=1)).use {h->
             h.ready()
