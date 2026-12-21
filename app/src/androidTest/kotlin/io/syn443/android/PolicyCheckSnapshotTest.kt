@@ -100,6 +100,12 @@ class PolicyCheckSnapshotTest {
         state.reserveAdmission(owner, 999, true)
         clock = 999
         state.reserveAdmission(owner, 1_000, true)
+        // A clock regression hides the whole live projection. The rejected
+        // acknowledgement must still be absent when the sample is current.
+        assertFalse(current().getBoolean("current"))
+        absent(current())
+        clock = 1_000
+        assertTrue(current().getBoolean("current"))
         assertEquals("unknown", row().getString("reserveAdmission"))
         clock = 3_000
         state.reserveAdmission(owner, 1_000, true)
