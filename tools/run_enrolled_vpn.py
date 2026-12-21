@@ -2,18 +2,20 @@
 import base64
 import copy
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import selectors
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, Fixture, decode
+from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, ISSUER_DISCOVERY, Fixture, decode
 from emulator_policy_ui import classified_focus_snapshot, tap, tree
 from run_vpn_process_faults import ROOT, PACKAGE, URI, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
@@ -611,6 +613,78 @@ def verify_outage_queue(fixture):
         raise AssertionError('Missing bounded outage queue evidence')
 
 
+def _issuer_discovery(fixture, expected):
+    # Independent host-side witness. Only the loopback issuer is contacted,
+    # without redirects, environment proxies or changes to Android trust.
+    port = fixture.server.server_port
+    assert fixture.issuer == 'https://127.0.0.1:' + str(port) + '/realms/test'
+    connection = http.client.HTTPSConnection('127.0.0.1', port, timeout=5,
+                                              context=ssl.create_default_context(cafile=str(fixture.cert)))
+    try:
+        connection.request('GET', ISSUER_DISCOVERY)
+        response = connection.getresponse()
+        assert response.status == expected
+        body = json.loads(response.read(16384))
+        if expected == 503:
+            assert body == {'code': 'temporarily_unavailable'}
+        else:
+            assert expected == 200 and body['issuer'] == fixture.issuer
+    finally:
+        connection.close()
+
+
+def _issuer_tunnel(revision):
+    # A reused tun name or surviving engine PID alone cannot prove continuity.
+    state = call('status')
+    assert committed_online(state, revision) and state['desiredOn'] is True
+    assert all(type(state[key]) is int and state[key] > 0 for key in ('generation', 'networkEpoch'))
+    links = adb('shell', 'ip', 'link', 'show', timeout=8)
+    rows = re.findall(rb'(?m)^([1-9][0-9]*): (tun[0-9]+)(?:@[^:\s]+)?: <([^>\r\n]+)>', links)
+    assert len(rows) == 1 and b'UP' in rows[0][2].split(b',')
+    return state['generation'], state['networkEpoch'], rows[0][:2]
+
+
+def _refresh_until_revision(revision, served, timeout):
+    last_refresh = None
+
+    def renewed():
+        nonlocal last_refresh
+        if served() and committed_online(call('status'), revision):
+            return True
+        now = time.monotonic()
+        if last_refresh is None or now - last_refresh >= 7:
+            call('policy-refresh')
+            last_refresh = now
+        return False
+
+    await_condition(renewed, timeout)
+
+
+def enrolled_issuer_outage(fixture, proxy):
+    # Device sessions rotate at the API. Do not open a browser or restart
+    # instrumentation while the real TUN and its native owner are running.
+    assert fixture.telemetry_outage and not fixture.telemetry_receipts
+    before = _issuer_tunnel(1)
+    fixture.issuer_outage = True
+    try:
+        _issuer_discovery(fixture, 503)
+        expected = fixture.arm_issuer_refresh()
+        thumb, generation = expected
+        exchange_through_proxy(proxy)
+
+        def served():
+            return (fixture.issuer_policy_receipt == expected and fixture.revision == 2
+                    and fixture.sessions[thumb]['generation'] == generation and (thumb, 2) in fixture.envelopes)
+
+        _refresh_until_revision(2, served, 60)
+        exchange_through_proxy(proxy)
+        assert _issuer_tunnel(2) == before and served()
+        _issuer_discovery(fixture, 503)
+    finally:
+        fixture.issuer_outage = False
+    _issuer_discovery(fixture, 200)
+
+
 def enrolled_management_outage(fixture, proxy, generation):
     from process_failure_evidence import reverse_snapshot
 
@@ -643,6 +717,9 @@ def enrolled_management_outage(fixture, proxy, generation):
     exchange_through_proxy(proxy)
     original_controller, original_engine = pid(':controller'), pid(':engine')
     assert original_controller and original_engine and committed_online(call('status'), 1)
+    enrolled_issuer_outage(fixture, proxy)
+    assert bound() and pid(':controller') == original_controller and pid(':engine') == original_engine
+    assert committed_online(call('status'), 2)
     adb('reverse', '--remove', endpoint)
     try:
         offline()
@@ -651,7 +728,7 @@ def enrolled_management_outage(fixture, proxy, generation):
         call('fault-controller')
 
         def replaced():
-            if not committed_online(call('status'), 1):
+            if not committed_online(call('status'), 2):
                 return False
             controller, engine = pid(':controller'), pid(':engine')
             return controller not in ('', original_controller) and engine not in ('', original_engine)
@@ -665,20 +742,8 @@ def enrolled_management_outage(fixture, proxy, generation):
 
     confirm_mapping(True)
     requests = fixture.policy_requests
-    fixture.revision = 2
-    last_refresh = None
-
-    def renewed():
-        nonlocal last_refresh
-        if fixture.policy_requests > requests and committed_online(call('status'), 2):
-            return True
-        now = time.monotonic()
-        if last_refresh is None or now - last_refresh >= 7:
-            call('policy-refresh')
-            last_refresh = now
-        return False
-
-    await_condition(renewed, 90)
+    fixture.revision = 3
+    _refresh_until_revision(3, lambda: fixture.policy_requests > requests, 90)
     assert bound()
     exchange_through_proxy(proxy)
 
@@ -1496,6 +1561,7 @@ def main():
         fixture_port=fixture.server.server_port
         fixture.telemetry_enabled=telemetry is not None
         fixture.telemetry_outage = telemetry == 'pressure'
+        fixture.exercise_issuer_renewal = telemetry == 'pressure'
         fixture.diagnostic_enabled=diagnostic
         if support_status:
             fixture.support_status=SupportStatusScenario(fixture.publisher)

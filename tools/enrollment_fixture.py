@@ -25,6 +25,7 @@ def decode(value):return base64.urlsafe_b64decode(value+'='*(-len(value)%4))
 
 DIAGNOSTIC_COUNTER_PATH = '/v1/device/diagnostic-window/counters'
 DIAGNOSTIC_COUNTER_KEYS = ('lifecycle', 'recovery', 'network', 'dns', 'transport', 'engine', 'engine_failure')
+ISSUER_DISCOVERY = '/realms/test/.well-known/openid-configuration'
 
 
 def diagnostic_json(raw):
@@ -119,6 +120,11 @@ class Fixture:
         self.telemetry_enabled=False
         self.telemetry_receipts=[]
         self.telemetry_outage = False
+        self.exercise_issuer_renewal = False
+        self.issuer_outage = False
+        self._refresh_lock = threading.Lock()
+        self._expected_rotation = None
+        self.issuer_policy_receipt = None
         self.rejected_batch_sizes = []
         self.telemetry_requests=0
         self.diagnostic_enabled = False
@@ -166,10 +172,28 @@ class Fixture:
             if body is not None:assert claims['req_hash']==digest(body)
             else:assert 'req_hash' not in claims
         return thumb,claims
+    def _access_deadline(self, now):
+        # Keep the short access interval even after an early background refresh.
+        # The signed policy lease and the device refresh family never change.
+        return now + (40_000 if self.exercise_issuer_renewal and self.revision == 1 else 590_000)
+
+    def arm_issuer_refresh(self):
+        # Called only after the driver has observed a real TLS discovery 503.
+        # Serialize against a background rotation and require the NEXT one.
+        with self._refresh_lock:
+            assert self.exercise_issuer_renewal and self.issuer_outage and self.revision == 1
+            assert self._expected_rotation is None and self.issuer_policy_receipt is None
+            (thumb, session), = self.sessions.items()
+            assert (thumb, 1) in self.envelopes and (thumb, 2) not in self.envelopes
+            self._expected_rotation = (thumb, session['generation'] + 1)
+            return self._expected_rotation
+
     def request(self,method,path,headers,body):
         parsed=urlsplit(path);oidc='/realms/test/protocol/openid-connect'
-        if self.oidc_only and parsed.path not in ('/realms/test/.well-known/openid-configuration',
-                                                oidc+'/auth', oidc+'/token', oidc+'/certs'):
+        issuer_path = parsed.path in (ISSUER_DISCOVERY, oidc+'/auth', oidc+'/token', oidc+'/certs')
+        if self.issuer_outage and issuer_path:
+            return 503, {'code': 'temporarily_unavailable'}, {}
+        if self.oidc_only and not issuer_path:
             return 404,None,{}
         if parsed.path in self.support_status_requests:
             self.support_status_requests[parsed.path] += 1
@@ -205,7 +229,7 @@ class Fixture:
             if body not in self.receipts:
                 now=int(time.time()*1000);self.registrations+=1
                 session={'deviceId':self.assigned_device or secrets.token_urlsafe(32),'accessToken':secrets.token_urlsafe(32),'refreshToken':secrets.token_urlsafe(32),
-                    'accessUntilMs':now+590000,'refreshUntilMs':now+86000000,'generation':0,'nonce':secrets.token_urlsafe(32)}
+                    'accessUntilMs':self._access_deadline(now),'refreshUntilMs':now+86000000,'generation':0,'nonce':secrets.token_urlsafe(32)}
                 self.capability_heads[thumb]=CapabilityHead(session['deviceId'],value['capabilities'])
                 self.sessions[thumb]=session;self.receipts[body]=session.copy()
             return 200,self.receipts[body],{}
@@ -216,10 +240,16 @@ class Fixture:
         session=self.sessions[thumb]
         assert claims['nonce']==session['nonce']
         if parsed.path=='/v1/device/session/refresh':
-            assert token==session['refreshToken']
-            session.update(accessToken=secrets.token_urlsafe(32),refreshToken=secrets.token_urlsafe(32),
-                accessUntilMs=int(time.time()*1000)+590000,generation=session['generation']+1,nonce=secrets.token_urlsafe(32))
-            return 200,session,{}
+            with self._refresh_lock:
+                now = int(time.time()*1000)
+                assert method == 'POST' and token == session['refreshToken'] and now < session['refreshUntilMs']
+                generation = session['generation'] + 1
+                if self._expected_rotation is not None and self.revision == 1:
+                    assert self.issuer_outage and self._expected_rotation == (thumb, generation)
+                    self.revision = 2
+                session.update(accessToken=secrets.token_urlsafe(32),refreshToken=secrets.token_urlsafe(32),
+                    accessUntilMs=self._access_deadline(now),generation=generation,nonce=secrets.token_urlsafe(32))
+                return 200,session,{}
         assert token==session['accessToken']
         if parsed.path in (RECONNECT_OFFER_PATH, RECONNECT_RESULT_PATH):
             assert self.support_reconnect is not None and not parsed.query
@@ -282,6 +312,9 @@ class Fixture:
         if self.policy_requests<=getattr(self,'pending_policy_requests',0):return 202,{'code':'provisioning_pending'},{}
         if self.policy_status!=200:return self.policy_status,{'code':'fixture_unavailable'},{}
         key=(thumb,self.revision)
+        if self.exercise_issuer_renewal and self.revision == 2:
+            assert self._expected_rotation == (thumb, session['generation'])
+            assert session['accessUntilMs'] > int(time.time()*1000) and self.policy_example is None
         if key not in self.envelopes:
             self.publisher.device=session['deviceId']
             self.envelopes[key]=self.publisher.sign(self.config,revision=self.revision,key_thumbprint=thumb,ttl=self.policy_ttl_seconds,
@@ -300,6 +333,10 @@ class Fixture:
             elif diagnostic_opt_in == ['1']:
                 assert not example and not parsed.query
                 headers['X-SYN443-Diagnostic-Window'] = self.issue_diagnostic_offer(envelope,session,thumb)
+        if self.issuer_outage and self.exercise_issuer_renewal and self.revision == 2:
+            # The GET passed DPoP, access token, nonce and generation checks.
+            # Android still needs to receive, verify and commit this envelope.
+            self.issuer_policy_receipt = (thumb, session['generation'])
         return 200,envelope,headers
 
     def issue_diagnostic_offer(self, envelope, session, thumb):

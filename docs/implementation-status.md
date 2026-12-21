@@ -718,6 +718,16 @@ a new event, positive overflow and zero time-based removals. The
 instrumentation returns only a verdict. It does not measure throughput
 or claim an existing TCP stream survived process death.
 
+The issuer-only stage keeps the policy API reachable while telemetry
+continues to reject batches. The driver witnesses a discovery failure on
+the loopback TLS issuer and arms the next device-session rotation. It
+checks that the API accepted the new session for revision 2, the client
+committed that revision, the TUN interface and owner stayed the same,
+and independent traffic still used the assigned proxy. Once the combined
+outage ends, the restarted client must receive revision 3. This covers
+device-session renewal during an issuer outage. A fresh interactive login
+requires the issuer.
+
 Local source gaps count missing sequence positions ahead of a complete
 64-record lifecycle ring. They provide no evidence about the kind of
 records lost. They are separate from encrypted queue overflow and never
@@ -890,6 +900,12 @@ observe neither private request. A separate assigned test resolver returns
 the address used for a challenge-bound HTTP exchange. This positive path
 checks DNS-to-HTTP delivery through the tunnel. A provisioned overlay must
 still demonstrate the same delivery on a real network.
+
+On failure, the traffic UID reports whether the VPN, DNS and routes are
+still observable. The receiver records unrelated datagrams separately for
+each resolver before and after the test call begins. These observations
+cannot change the original verdict or identify the exact instant of loss.
+The fixture sends no additional probe and retains the 1,250 ms timeout.
 
 ## Probe budget and reserved providers
 

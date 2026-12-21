@@ -773,6 +773,82 @@ class StoppedControllerRecoveryTest(unittest.TestCase):
                 enrolled_management_outage(None, None, 0)
             adb.assert_not_called()
 
+    def test_issuer_outage_requires_new_session_policy_and_same_live_tunnel(self):
+        for failure in (None, 'discovery', 'stale', 'no_get', 'no_commit', 'replaced', 'epoch', 'generation'):
+            with self.subTest(failure=failure), ExitStack() as stack:
+                fixture = SimpleNamespace(telemetry_outage=True, telemetry_receipts=[], issuer_outage=False,
+                                          issuer_policy_receipt=None, revision=1, envelopes={},
+                                          sessions={'key': {'generation': 4}})
+                state = dict(desiredOn=True, phase='Online', engineActive=True, generation=7, networkEpoch=3,
+                             policy=dict(phase='committed', activeRevision=1))
+                observations = []
+                link = b'12: tun0: <POINTOPOINT,UP,LOWER_UP> mtu 1280\n'
+
+                def discovery(current, expected):
+                    self.assertIs(current, fixture)
+                    self.assertEqual(current.issuer_outage, expected == 503)
+                    observations.append(expected)
+                    if failure == 'discovery':
+                        raise AssertionError('missing issuer failure')
+
+                def arm():
+                    self.assertEqual(observations, [503])
+                    observations.append('armed')
+                    return 'key', 5
+
+                def control(method):
+                    nonlocal link
+                    if method == 'status':
+                        return state
+                    self.assertEqual(method, 'policy-refresh')
+                    self.assertTrue(fixture.issuer_outage)
+                    observations.append('refresh')
+                    fixture.sessions['key']['generation'] = 5
+                    fixture.revision = 2
+                    fixture.issuer_policy_receipt = ('key', 4 if failure == 'stale' else 5)
+                    if failure != 'no_get':
+                        fixture.envelopes[('key', 2)] = 'signed'
+                    if failure != 'no_commit':
+                        state['policy']['activeRevision'] = 2
+                    if failure == 'replaced':
+                        link = link.replace(b'12:', b'13:')
+                    if failure == 'epoch':
+                        state['networkEpoch'] += 1
+                    if failure == 'generation':
+                        state['generation'] += 1
+
+                def wait(predicate, timeout):
+                    self.assertFalse(predicate())
+                    if not predicate():
+                        raise AssertionError('missing device renewal')
+
+                fixture.arm_issuer_refresh = arm
+                stack.enter_context(patch.object(driver, '_issuer_discovery', side_effect=discovery))
+                stack.enter_context(patch.object(driver, 'call', side_effect=control))
+                stack.enter_context(patch.object(driver, 'adb', side_effect=lambda *args, **kwargs: link))
+                stack.enter_context(patch.object(driver, 'await_condition', side_effect=wait))
+                stack.enter_context(patch.object(driver, 'exchange_through_proxy',
+                                                 side_effect=lambda proxy: observations.append('traffic')))
+                if failure is None:
+                    driver.enrolled_issuer_outage(fixture, object())
+                    self.assertEqual(observations, [503, 'armed', 'traffic', 'refresh', 'traffic', 503, 200])
+                else:
+                    with self.assertRaises(AssertionError):
+                        driver.enrolled_issuer_outage(fixture, object())
+                self.assertFalse(fixture.issuer_outage)
+
+    def test_issuer_tunnel_requires_one_active_kernel_interface(self):
+        state = dict(desiredOn=True, phase='Online', engineActive=True, generation=7, networkEpoch=3,
+                     policy=dict(phase='committed', activeRevision=1))
+        up = b'42: tun0: <POINTOPOINT,UP,LOWER_UP> mtu 1280\n'
+        with patch.object(driver, 'call', return_value=state), patch.object(driver, 'adb') as links:
+            for invalid in (b'', up + up, up.replace(b',UP,', b','), up.replace(b'tun0', b'eth0')):
+                links.return_value = invalid
+                with self.assertRaises(AssertionError):
+                    driver._issuer_tunnel(1)
+            links.return_value = up
+            self.assertEqual(driver._issuer_tunnel(1), (7, 3, (b'42', b'tun0')))
+
     def test_queue_pressure_requires_rejected_full_batch_and_an_exact_observation_after_stop(self):
         from unittest.mock import call
         witness = b'INSTRUMENTATION_RESULT: outageQueue=bounded_with_loss\nINSTRUMENTATION_CODE: -1\n'
@@ -810,8 +886,9 @@ class StoppedControllerRecoveryTest(unittest.TestCase):
             adb = stack.enter_context(patch('run_enrolled_vpn.adb', side_effect=[
                 b"syn443-ci\nOK", b"emulator tcp:10001 tcp:10001", b"", b"emulator tcp:10002 tcp:10002", b""]))
             stack.enter_context(patch('run_enrolled_vpn.exchange_through_proxy'))
+            issuer = stack.enter_context(patch('run_enrolled_vpn.enrolled_issuer_outage'))
             stack.enter_context(patch('run_enrolled_vpn.pid', return_value='original'))
-            control = stack.enter_context(patch('run_enrolled_vpn.call'))
+            control = stack.enter_context(patch('run_enrolled_vpn.call', return_value={'generation': 1}))
             stack.enter_context(patch('run_enrolled_vpn.committed_online', return_value=True))
             stack.enter_context(patch('run_enrolled_vpn.subprocess.run',
                                       return_value=SimpleNamespace(returncode=0, stdout=b'', stderr=b'')))
@@ -819,7 +896,8 @@ class StoppedControllerRecoveryTest(unittest.TestCase):
                 enrolled_management_outage(fixture, proxy, 1)
             self.assertEqual([call('reverse', '--remove', port), call('reverse', '--list'),
                               call('reverse', port, port)], adb.call_args_list[-3:])
-            self.assertEqual([call('status')], control.call_args_list)
+            issuer.assert_called_once_with(fixture, proxy)
+            self.assertEqual([call('status'), call('auth-status'), call('status')], control.call_args_list)
 
     def test_failure_diagnostics_never_copy_untrusted_or_private_fields(self):
         import json
