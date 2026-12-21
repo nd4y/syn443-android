@@ -63,10 +63,12 @@ class RequiredHealthBackoffTest {
     @Test fun reserveWakePreservesBackoffSpacingAndPeriodicDeadline() {
         val health = RequiredHealthBackoff()
         health.failed(10_200, 0.5)
-        assertEquals(15_000L, health.reserveWakeAt(10_000, 10_200))
-        assertEquals(16_100L, health.reserveWakeAt(10_000, 12_100))
-        assertEquals(19_999L, health.reserveWakeAt(10_000, 15_999))
-        assertNull(health.reserveWakeAt(10_000, 16_000))
+        // A worker admitted at the final 2,000 ms boundary still has
+        // four seconds for the native reserve comparison.
+        assertEquals(16_200L, health.reserveWakeAt(10_000, 10_200))
+        assertEquals(18_100L, health.reserveWakeAt(10_000, 12_100))
+        assertEquals(19_999L, health.reserveWakeAt(10_000, 13_999))
+        assertNull(health.reserveWakeAt(10_000, 14_000))
         assertNull(health.reserveWakeAt(10_000, 20_000))
         assertNull(health.reserveWakeAt(0, 100))
         assertNull(health.reserveWakeAt(10_000, 9_999))
@@ -78,6 +80,28 @@ class RequiredHealthBackoffTest {
         assertFalse(health.ready(48_999))
         assertTrue(health.ready(49_000))
         assertNull(health.reserveWakeAt(39_000, 41_000))
+    }
+
+    @Test fun reserveWakeChargesDeliveryAndNativeTimeOnceOnTheUptimeClock() {
+        val health = RequiredHealthBackoff()
+        val sent = 10_200L
+        fun wake(now: Long) = health.reserveWakeAt(10_000, now, sent)
+        assertNull(wake(sent - 1))
+        assertNull(health.reserveWakeAt(10_000, 10_200, 9_999))
+        // Time in suspend belongs only to the IPC freshness check. Accidentally
+        // passing either elapsed-realtime stamp here must not grant an early wake.
+        assertNull(health.reserveWakeAt(10_000, 10_300, sent + 60_000))
+        assertNull(wake(10_300 + 60_000))
+        // Handler work before scheduling must neither shorten nor restart the window.
+        for (now in listOf(sent, 12_200L, 13_999L, 16_199L, 16_200L)) assertEquals(16_200L, wake(now))
+        assertEquals(16_201L, wake(16_201))
+        assertEquals(19_999L, wake(19_999))
+        assertNull(wake(20_000))
+        // A long backoff crossing the ordinary tick leaves that tick in charge.
+        repeat(4) { health.failed(12_200, 0.5) }
+        assertNull(wake(13_000))
+        assertFalse(health.ready(20_199))
+        assertTrue(health.ready(20_200))
     }
 
     @Test fun capabilityWakeUsesLaterOfProbeGapAndExistingBackoff() {

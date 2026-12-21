@@ -1977,6 +1977,9 @@ class TunnelService : VpnService() {
                 val after = if (recheckOwner != null && host === currentHost && result.complete)
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
                 val issuedAt = SystemClock.elapsedRealtime()
+                // IPC freshness includes suspend. The handler and native comparison
+                // use uptime, sampled no earlier than the IPC timestamp.
+                val issuedUptime = SystemClock.uptimeMillis()
                 val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
                 val comparisonSent = finalTcpRecheck.admit(
                     recheckOwner, after, batchStarted, result, issuedAt, proof,
@@ -2041,7 +2044,9 @@ class TunnelService : VpnService() {
                     val routes=RouteSnapshot.view(store.read()).getJSONArray("routes")
                     val partial=(0 until routes.length()).any {routes.getJSONObject(it).optString("state")=="working"}
                     phase(if(partial)"Degraded" else "Recovering", code, generation, measurement = measurement)
-                    if (retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
+                    // A remaining Wi-Fi handover allowance must not race a
+                    // reserve comparison or bypass its ordinary health backoff.
+                    if (!confirmReserve && retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
                             retryScope.transport, probeContext?.network?.validated == true,
                             realTargets = if (synthetic) emptyList() else targets) &&
                         handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis(),
@@ -2051,7 +2056,7 @@ class TunnelService : VpnService() {
                     } else {
                         handoverRecoveryProbe.discardAfterSuccess()
                         if (confirmReserve && !handler.hasCallbacks(earlyProbe)) {
-                            requiredHealthBackoff.reserveWakeAt(startedAt, SystemClock.uptimeMillis())?.let {
+                            requiredHealthBackoff.reserveWakeAt(startedAt, SystemClock.uptimeMillis(), issuedUptime)?.let {
                                 handler.postAtTime(earlyProbe, it)
                             }
                         }

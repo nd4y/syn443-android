@@ -30,15 +30,19 @@ class RequiredHealthBackoff {
     }
 
     /**
-     * Advance one ordinary check after the native reserve comparison has had
-     * its four-second window. A pending backoff and the minimum start gap
-     * still apply. Never book a second wake at or after the periodic tick.
+     * The one-way IPC can reach the native worker at the end of its delivery
+     * window. Only then does the four-second comparison clock start. Anchor
+     * both budgets to issuance so handler work cannot renew the wait.
+     * All times here are uptime. Suspend ages the IPC receipt separately but
+     * cannot count as time spent running the native comparison.
      */
-    fun reserveWakeAt(previousStart: Long, nowMs: Long): Long? {
-        if (previousStart <= 0L || nowMs < previousStart) return null
+    @JvmOverloads
+    fun reserveWakeAt(previousStart: Long, nowMs: Long, issuedUptimeMs: Long = nowMs): Long? {
+        if (previousStart <= 0L || issuedUptimeMs < previousStart || nowMs < issuedUptimeMs) return null
         val age = nowMs - previousStart
         if (age >= HandoverRecoveryProbe.PERIODIC_MS) return null
-        val wait = maxOf(RESERVE_WINDOW_MS, MIN_PROBE_GAP_MS - age, retryAtMs - nowMs)
+        val remaining = RESERVE_DELIVERY_MS + RESERVE_WINDOW_MS - (nowMs - issuedUptimeMs)
+        val wait = maxOf(remaining.coerceAtLeast(0L), MIN_PROBE_GAP_MS - age, retryAtMs - nowMs)
         if (wait >= HandoverRecoveryProbe.PERIODIC_MS - age || nowMs > Long.MAX_VALUE - wait) return null
         return nowMs + wait
     }
@@ -59,6 +63,7 @@ class RequiredHealthBackoff {
     }
 
     companion object {
+        const val RESERVE_DELIVERY_MS = 2_000L
         private const val RESERVE_WINDOW_MS = 4_000L
         const val MIN_PROBE_GAP_MS = 5_000L
     }

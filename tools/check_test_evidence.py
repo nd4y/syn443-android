@@ -236,6 +236,7 @@ if mode=="recovery":
         "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
         "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
         "reserveWakePreservesBackoffSpacingAndPeriodicDeadline",
+        "reserveWakeChargesDeliveryAndNativeTimeOnceOnTheUptimeClock",
         "capabilityWakeUsesLaterOfProbeGapAndExistingBackoff",
         "capabilityWakeDoesNotReplaceOrdinaryTickOrRenewAllowance",
     }} <= set(identities), "Required separate health backoff cases missing"

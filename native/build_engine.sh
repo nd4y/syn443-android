@@ -138,7 +138,10 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     for test in TestURLTestResetSkipsQueuedTCPProbes TestURLTestReportsOnlySelectedTCP TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{replied,queued-eof} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
-    for test in TestURLTestReserveTCPStatus/{success,network-reset} TestURLTestReserveTCPScheduled TestURLTestInvalidatesPreviousNetwork TestURLTestWaitingSelectionUsesNewGeneration TestURLTestInFlightSuccess TestURLTestInFlightSuccess/{tcp,udp,packet}/{handover,cancel,close,current}; do
+    for test in TestURLTestReserveTCPStatus/{success,network-reset,head-only,extra-byte,invalid-framing,missing-eof,interim,escaped-target} \
+                TestURLTestReserveTCPStatus/{excess-interim,header-limit,encoded,upgrade,length,trailer,bad-status,empty-port} \
+                TestURLTestReserveTCPScheduled TestURLTestInvalidatesPreviousNetwork TestURLTestWaitingSelectionUsesNewGeneration \
+                TestURLTestInFlightSuccess TestURLTestInFlightSuccess/{tcp,udp,packet}/{handover,cancel,close,current}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
     for test in TestRootTCPRefusalRequiresActualAssignedPhysicalConnect TestRootTCPRefusalIsSuppressedAfterSuccessfulRootFallback; do

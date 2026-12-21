@@ -1,5 +1,24 @@
 # Implementation and acceptance snapshot
 
+## Reserve confirmation and provider updates in versions 219 and 220
+
+Version 219 reports an empty provider response with a signed v2 marker
+and optional quota. Both upload endpoints use their own size limits.
+An invalid explicit port on an activation URL fails validation before DNS.
+See [device subscriptions](device-subscriptions.md) for server ordering.
+
+Version 220 uses one GET with strict response framing to confirm a TCP
+reserve and to reinstate a cooled-down primary. Ordinary latency checks
+retain HEAD. An early health check allows for IPC delivery and comparison
+without renewing the timer when the handler runs late. The original retry
+budget and the periodic check remain in effect. See the
+[recovery tests](TESTING.md#recovery-after-two-closed-tls-handshakes).
+
+On an earlier build, two separate tunnel requests reached 204 after a
+mandatory check reported consecutive TLS closures. Neither response
+establishes that the required target succeeded by its own deadline.
+The cause of the closures and the physical recovery p95 remain open.
+
 ## Mobile administration and handover checks in version 210
 
 Only an authenticated poll for an existing configuration job asks for

@@ -1,11 +1,16 @@
 package io.syn443.android
 
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.support.SupportReconnectDialog
@@ -114,10 +119,30 @@ class SupportReconnectDialogTest {
         compose.onNodeWithTag("support-reconnect-dismiss").performClick()
         assertEquals(listOf(SupportReconnectDisposition.DISMISSED), responses.map { it.disposition })
         assertEquals("dismissed", JSONObject(responses.single().body().toString(Charsets.UTF_8)).getString("disposition"))
+
+        // A visible Compose node can precede Android's transfer of input focus.
+        // First let the original dialog release the window, then require the
+        // replacement to own Back. All transitions share the original deadline.
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        val host = compose.activity
+        fun remaining() = (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L)
+        fun hostRestored() = compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().isEmpty() &&
+            compose.runOnIdle { host.lifecycle.currentState == Lifecycle.State.RESUMED && host.hasWindowFocus() }
+        fun focusedDialog(view: View): Boolean =
+            if (view is DialogWindowProvider) view.isAttachedToWindow && view.isShown && view.hasWindowFocus()
+            else view is ViewGroup && (0 until view.childCount).any { focusedDialog(view.getChildAt(it)) }
+
+        compose.waitUntil(remaining()) { hostRestored() }
         compose.runOnIdle { shown.value = second }
+        compose.waitUntil(remaining()) {
+            compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().size == 1 &&
+                compose.runOnIdle { WindowInspector.getGlobalWindowViews().count(::focusedDialog) == 1 }
+        }
         compose.onNodeWithTag("support-reconnect-dialog").assertIsDisplayed()
+        assertTrue(second.remainingMs() > 0L)
+        assertTrue(remaining() > 0L)
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("support-reconnect-dialog").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(remaining()) { hostRestored() }
         compose.onNodeWithTag("support-reconnect-dialog").assertDoesNotExist()
         assertEquals(1, responses.size)
         assertNull(second.choose(SupportReconnectDisposition.ACKNOWLEDGED))

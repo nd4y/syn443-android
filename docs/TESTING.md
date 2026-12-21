@@ -980,9 +980,12 @@ measurement and is omitted from passive snapshots.
 A previously healthy path can request an earlier HTTPS confirmation after
 a matching reserve comparison. Admission is limited to a single signed
 HTTPS target and the acknowledged network owner. The failed batch remains
-visible. The next check waits for the native comparison window, the normal
-minimum spacing and any longer backoff. If it would run at or after the
-ordinary tick it creates no extra wake. Only a fresh passing batch restores
+visible. IPC freshness includes time asleep. The handler counts time awake
+from dispatch, allowing up to two seconds for delivery and four seconds
+for comparison. The next early check also respects minimum spacing and
+backoff. A Wi-Fi handover cannot schedule a competing early confirmation.
+If the check would run at or after the ordinary tick it creates no extra
+wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.
 
 [API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
@@ -1016,13 +1019,19 @@ After a verified TCP reserve has taken over, expiry of the initial 30 seconds
 used to put the previous primary's old latency back into contention. The
 selector now prefers a fresh reserve for at most one further scan interval.
 During that interval a new scheduled scan can reinstate the primary by
-observing HTTP 204 on the original target. It uses the ordinary request.
+observing a complete HTTP 204 response to one GET on the original target.
+Both the reserve and primary confirmation require the exact request path,
+valid framing, no body and a clean end of the response before the deadline.
+An ordinary latency measurement can still use HEAD.
 A scan queued before the cooldown ended, a different target, a cancelled
 request and HTTP 200 cannot supply that confirmation. The last usable path
 remains eligible. Network changes discard the confirmation state.
 
-The race report must include both the success and network-reset cases in
-TestURLTestReserveTCPStatus. These exercise selection and state lifetime.
+The race report must include the success and network reset cases in
+`TestURLTestReserveTCPStatus` together with a HEAD-only endpoint, an
+unexpected body byte, invalid framing, a missing EOF, interim responses
+and an escaped request target.
+
 AC12 still requires independent physical measurements. The build 202
 single-device rapid sequence recovered after 20 switches, but the longer
 campaign stopped during its first return to Wi-Fi after repeated TLS EOF.
