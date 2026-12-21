@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.media.ExifInterface
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -20,6 +22,7 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
@@ -321,6 +324,75 @@ class ChatStorageTest {
             androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets.open(asset).use {input->file.outputStream().use {input.copyTo(it)}}
         }
     }
+    @Test fun chatVideoBitrateRejectsUnsupportedDurationsAtTheActualBudgetBoundary() {
+        assertEquals(2_000_000, ChatMedia.videoBitrate(1))
+        assertEquals(160_000, ChatMedia.videoBitrate(737_280))
+        for (ms in listOf(-1L, 0L, 737_281L, 900_000L, 900_001L, Long.MAX_VALUE)) {
+            val failure = assertThrows(ChatFailure::class.java) { ChatMedia.videoBitrate(ms) }
+            assertEquals("MEDIA_UNSUPPORTED", failure.code)
+        }
+    }
+
+    @Test fun chatMalformedVideoCannotFallBackToOriginal() = runBlocking {
+        val dir = File(context.cacheDir, "chat-test").apply { mkdirs() }
+        val input = File(dir, "source-${ChatLimits.id()}.mp4")
+        val before = mediaScratch()
+        try {
+            val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
+            for (bytes in listOf(byteArrayOf(), "invalid MP4 container".toByteArray())) {
+                input.writeBytes(bytes)
+                val error = runCatching { ChatMedia.prepare(context, uri, true) {}.use {} }.exceptionOrNull()
+                assertEquals("MEDIA_UNSUPPORTED", (error as? ChatFailure)?.code)
+                assertEquals(AttachmentProblem.UNSUPPORTED_MEDIA, AttachmentProblem.from(requireNotNull(error)))
+                assertEquals(before, mediaScratch())
+                assertArrayEquals(bytes, input.readBytes())
+            }
+            // Only a separate, explicit file selection may return the unchanged original.
+            ChatMedia.prepare(context, uri, false) {}.use {
+                assertEquals("file", it.kind)
+                assertArrayEquals(input.readBytes(), it.file.readBytes())
+            }
+            assertEquals(before, mediaScratch())
+        } finally { input.delete() }
+    }
+
+    @Test fun chatVideoEncoderStartFailureAndNoSpaceCleanUpBeforeRetry() = runBlocking {
+        val input = videoFixture("chat-rotated.mp4")
+        val before = mediaScratch()
+        try {
+            val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
+            val original = input.readBytes()
+            val noSpace = IOException("synthetic write", ErrnoException("write", OsConstants.ENOSPC))
+            for ((failure, expected) in listOf(
+                IllegalStateException("synthetic encoder refusal") to "MEDIA_UNSUPPORTED",
+                noSpace to "MEDIA_STORAGE_FULL",
+                CancellationException("synthetic cancellation").apply { initCause(noSpace) } to null,
+            )) {
+                var attempted = false
+                val error = runCatching {
+                    ChatMedia.prepare(context, uri, true, {}) { _, _, output ->
+                        output.writeBytes(byteArrayOf(1, 2, 3))
+                        attempted = true
+                        throw failure
+                    }.use {}
+                }.exceptionOrNull()
+                assertTrue(attempted)
+                if (expected == null) assertTrue(error is CancellationException)
+                else assertEquals(expected, (error as? ChatFailure)?.code)
+                assertEquals(before, mediaScratch())
+                assertArrayEquals(original, input.readBytes())
+            }
+            ChatMedia.prepare(context, uri, true) {}.use {
+                assertEquals("video", it.kind)
+                assertEquals("video/mp4", it.mime)
+                assertTrue(it.file.length() in 1..ChatLimits.file.toLong())
+                assertFalse(original.contentEquals(it.file.readBytes()))
+            }
+            assertArrayEquals(original, input.readBytes())
+            assertEquals(before, mediaScratch())
+        } finally { input.delete() }
+    }
+
     @Test fun chatDecoderSelectionPreservesPhysicalCodecsAndExcludesBrokenVirtualDecoder() {
         val defaults=androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
         for(mime in listOf("video/avc","audio/mp4a-latm")) {

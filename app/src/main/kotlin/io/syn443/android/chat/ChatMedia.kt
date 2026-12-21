@@ -50,10 +50,27 @@ object ChatMedia {
     }
     private fun safeName(value:String)=value.filter { !it.isISOControl() && it!='/' && it!='\\' && Character.getType(it)!=Character.FORMAT.toInt() }
         .take(60).trim().takeUnless {it.isEmpty() || it=="." || it==".."}?:"attachment"
-    suspend fun prepare(context:Context,uri:Uri,compress:Boolean,progress:(String)->Unit):PreparedMedia {
+    internal fun videoBitrate(durationMs: Long): Int {
+        if (durationMs !in 1..900_000L) throw ChatFailure("MEDIA_UNSUPPORTED")
+        // Reserve ten percent for the container and 96 kbit/s for AAC.
+        val bitrate = ChatLimits.file.toLong() * 8 * 900 / durationMs - 96_000
+        if (bitrate < 160_000) throw ChatFailure("MEDIA_UNSUPPORTED")
+        return bitrate.coerceAtMost(2_000_000).toInt()
+    }
+
+    suspend fun prepare(context:Context,uri:Uri,compress:Boolean,progress:(String)->Unit):PreparedMedia =
+        prepare(context, uri, compress, progress) { transformer, item, output ->
+            transformer.start(item, output.path)
+        }
+
+    internal suspend fun prepare(
+        context: Context, uri: Uri, compress: Boolean, progress: (String) -> Unit,
+        startExport: (Transformer, EditedMediaItem, File) -> Unit,
+    ): PreparedMedia {
         require(uri.scheme=="content")
         val raw=ChatScratch.input(context.cacheDir)
         val output=ChatScratch.output(context.cacheDir)
+        var preparingVideo = false
         var transferred: File? = null
         fun finish(file: File, name: String, mime: String, kind: String): PreparedMedia =
             PreparedMedia(file, name, mime, kind).also { transferred = file }
@@ -61,6 +78,7 @@ object ChatMedia {
             val metadata=withContext(Dispatchers.IO) {
                 val name=context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {if(it.moveToFirst())it.getString(0) else null}?:"attachment"
                 val mime=context.contentResolver.getType(uri)?:"application/octet-stream"
+                preparingVideo = compress && mime.startsWith("video/")
                 context.contentResolver.openInputStream(uri).use {input->
                     requireNotNull(input);raw.outputStream().use {out->
                         val buf=ByteArray(65536);var total=0L
@@ -93,18 +111,20 @@ object ChatMedia {
                 require(output.length() in 1..ChatLimits.file.toLong())
                 return finish(output,name.substringBeforeLast('.',name)+".jpg","image/jpeg","photo")
             }
-            require(mime.startsWith("video/"))
+            if (!preparingVideo) throw ChatFailure("MEDIA_UNSUPPORTED")
             val duration=withContext(Dispatchers.IO) {
-                MediaMetadataRetriever().use {it.setDataSource(raw.path);requireNotNull(it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())}
+                MediaMetadataRetriever().use {
+                    it.setDataSource(raw.path)
+                    require(it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes")
+                    requireNotNull(it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
+                }
             }
-            require(duration in 1..900_000)
-            // Leave room for MP4 overhead and AAC, then check the actual output.
-            val bitrate=(ChatLimits.file.toLong()*8*900/duration-96_000).coerceAtMost(2_000_000).toInt()
-            require(bitrate>=160_000)
+            val bitrate = videoBitrate(duration)
             progress("Сжатие видео на устройстве")
             withContext(Dispatchers.Main.immediate) {withVideoPreparationTimeout {
                 var transformer:Transformer?=null
                 var monitor:Job?=null
+                var failed = false
                 try {
                     suspendCancellableCoroutine<Unit> {cont->
                         val encoder=DefaultEncoderFactory.Builder(context)
@@ -118,19 +138,13 @@ object ChatMedia {
                             .addListener(object:Transformer.Listener {
                                 override fun onCompleted(composition:Composition,result:ExportResult) {if(cont.isActive)cont.resume(Unit)}
                                 override fun onError(composition:Composition,result:ExportResult,error:ExportException) {
-                                    val code = if (AttachmentProblem.from(error) == AttachmentProblem.STORAGE_FULL)
-                                        "MEDIA_STORAGE_FULL" else "MEDIA_UNSUPPORTED"
-                                    if(cont.isActive)cont.resumeWithException(ChatFailure(code).apply {
-                                        // The UI keeps a fixed message; synthetic instrumentation
-                                        // retains the codec cause instead of losing its failure stage.
-                                        if(io.syn443.android.BuildConfig.DEBUG)initCause(error)
-                                    })
+                                    if(cont.isActive)cont.resumeWithException(error)
                                 }
                             }).build()
                         val edited=EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(raw)))
                             .setEffects(Effects(emptyList(),listOf(BoundedVideoFrame(),FrameDropEffect.createDefaultFrameDropEffect(30f)))).build()
                         val activeTransformer=requireNotNull(transformer)
-                        activeTransformer.start(edited,output.path)
+                        startExport(activeTransformer, edited, output)
                         progress("Сжатие видео: 0%")
                         monitor=launch {
                             val holder=ProgressHolder()
@@ -141,10 +155,31 @@ object ChatMedia {
                             }
                         }
                     }
-                } finally {monitor?.cancel();transformer?.cancel()}
+                } catch (failure: Exception) {
+                    failed = true
+                    throw failure
+                } finally {
+                    monitor?.cancel()
+                    // Cleanup of a partly started encoder must not mask cancellation or ENOSPC.
+                    try { transformer?.cancel() } catch (cleanup: Exception) {
+                        if (!failed) throw cleanup
+                    }
+                }
             }}
+            currentCoroutineContext().ensureActive()
             require(output.length() in 1..ChatLimits.file.toLong())
             return finish(output,name.substringBeforeLast('.',name)+".mp4","video/mp4","video")
+        } catch (error: Exception) {
+            if (!preparingVideo || error is CancellationException) throw error
+            currentCoroutineContext().ensureActive()
+            if (error is ChatFailure) throw error
+            // Metadata, synchronous startup and asynchronous codec failures are local.
+            // Keep storage exhaustion actionable and expose only fixed codes in release.
+            val code = if (AttachmentProblem.from(error) == AttachmentProblem.STORAGE_FULL)
+                "MEDIA_STORAGE_FULL" else "MEDIA_UNSUPPORTED"
+            throw ChatFailure(code).apply {
+                if (io.syn443.android.BuildConfig.DEBUG && error is ExportException) initCause(error)
+            }
         } finally {
             if (raw != transferred) raw.delete()
             if (output != transferred) output.delete()

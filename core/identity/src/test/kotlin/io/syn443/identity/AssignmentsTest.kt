@@ -337,7 +337,13 @@ class AssignmentsTest {
         assertEquals(2,Assignments.authorized(changed,acknowledged(changed),payload,1,1000,true).payload.revision)
         val applying=Assignments.begin(state,current,payload,listOf(false),1,1000)
         invalid {receive(applying,policy(2),current)}
-        invalid {Assignments.begin(state,current,payload,emptyList(),1,1000)}
+        assertTrue(applying.journal.baseline.isEmpty())
+        // An absent measurement is allowed, but it cannot bypass acknowledgment.
+        invalid { Assignments.begin(changed, current, payload, emptyList(), 1, 1000) }
+        val resumed = Assignments.begin(changed, acknowledged(changed), payload, emptyList(), 1, 1000)
+        assertEquals("applying", resumed.journal.phase)
+        assertEquals(changed.journal.candidate, resumed.journal.candidate)
+        assertTrue(resumed.journal.baseline.isEmpty())
     }
     @Test fun failedCandidateCannotReplayAndLastKnownGoodMustRemainAuthorized() {
         val first=receive();val current=acknowledged(first)

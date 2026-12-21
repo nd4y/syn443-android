@@ -13,6 +13,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing full stability window outcomes')
 
+    def test_chat_selection_and_media_failures_require_exact_device_outcomes(self):
+        self.assert_named_outcome_gate('CHAT_PICKER_REQUIRED', [
+            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat selection and export outcomes')
+
     def test_native_owner_requires_frozen_prelock_and_receipt_outcomes(self):
         self.assert_named_outcome_gate('NATIVE_OWNER_REQUIRED', [
             ('host', 2, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),

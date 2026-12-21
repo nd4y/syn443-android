@@ -989,6 +989,23 @@ STABILITY_WINDOW_REQUIRED = {
 if mode in STABILITY_WINDOW_REQUIRED:
     assert set(STABILITY_WINDOW_REQUIRED[mode]) <= set(identities), 'Missing full stability window outcomes'
 
+CHAT_PICKER_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatComposerTest', 'changingRecipientDisposesFocusedComposerEvenInTheSameSession'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'pickerResultIsSingleUseAndCannotConsumeANewerLaunch'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'logoutSwitchAndReopeningTheSameDialogRejectStalePicksBeforeImport'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'sessionChangeAfterImportRemovesOnlyThisRowAndPreservesNewComposer'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'cancellationAfterFileCommitReclaimsRowWithoutPublishing'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'delayedDraftCannotFollowNewRecipientOrClearReplacementText'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'downloadNeverSuggestsRemotePathsOrControlCharacters'),
+        ('io.syn443.android.ChatStorageTest', 'chatVideoBitrateRejectsUnsupportedDurationsAtTheActualBudgetBoundary'),
+        ('io.syn443.android.ChatStorageTest', 'chatMalformedVideoCannotFallBackToOriginal'),
+        ('io.syn443.android.ChatStorageTest', 'chatVideoEncoderStartFailureAndNoSpaceCleanUpBeforeRetry'),
+    ],
+}
+if mode in CHAT_PICKER_REQUIRED:
+    assert set(CHAT_PICKER_REQUIRED[mode]) <= set(identities), 'Missing chat selection and export outcomes'
+
 NATIVE_OWNER_REQUIRED = {
     'host': [
         ('io.syn443.host.NativeOwnerReceiptTest', 'onlyTheOriginalProcessInTheSameBootCanBeRetired'),

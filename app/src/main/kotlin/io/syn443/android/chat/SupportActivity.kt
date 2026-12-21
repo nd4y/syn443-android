@@ -113,8 +113,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     var client by remember {mutableStateOf<ChatClient?>(null)}
     var store by remember {mutableStateOf<ChatOutbox?>(null)}
     var admin by remember {mutableStateOf(false)}
-    var conversation by remember {mutableStateOf("")}
-    var attachmentProblem by remember(generation, conversation) { mutableStateOf<AttachmentProblem?>(null) }
+    var dialog by remember { mutableStateOf<ChatDialogOwner?>(null) }
+    val conversation by remember { derivedStateOf { dialog?.conversation.orEmpty() } }
+    var attachmentProblem by remember(dialog) { mutableStateOf<AttachmentProblem?>(null) }
     var inbox by remember {mutableStateOf(ChatInboxWindow())}
     var messages by remember {mutableStateOf(ChatMessageWindow())}
     var peerRead by remember {mutableStateOf(0L)}
@@ -131,7 +132,6 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     var manualRefresh by remember {mutableStateOf(false)}
     var refreshNonce by remember {mutableStateOf(0L)}
     var retryReady by remember {mutableStateOf(false)}
-    var download by remember {mutableStateOf<JSONObject?>(null)}
     var incidentPreview by remember { mutableStateOf<SupportIncident?>(null) }
     var incidentOwner by remember { mutableStateOf(-1L) }
     var incidentError by remember { mutableStateOf<String?>(null) }
@@ -160,7 +160,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
             if (owner < 0) incidentError = "Для обращения войдите в SYN443."
         }
     }
-    val busy=operations.busy
+    val displayed = dialog
+    val picker = displayed?.picker
+    val busy = operations.busy || picker != null
     DisposableEffect(lifecycle,operations) {
         val observer=LifecycleEventObserver {_,_->
             visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -184,12 +186,18 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         }
     }
     fun selectConversation(id: String) {
-        conversation = id
+        dialog = if (id.isEmpty()) null else ChatDialogOwner(generation, id)
+        files = emptyList()
+        text = TextFieldValue()
         messages = ChatMessageWindow()
         peerRead = 0L
-        download = null
         pending = emptyList()
     }
+    suspend fun currentSession(): Long {
+        if (client?.generation != generation) return -1L
+        return withContext(Dispatchers.IO) { runCatching(::currentIncidentOwner).getOrDefault(-1L) }
+    }
+    suspend fun current(owner: ChatDialogOwner): Boolean = owner.current({ dialog }, ::currentSession)
     fun currentDrafts(drafts: List<Pair<String, JSONObject>>) = pendingInConversation(drafts,conversation)
     suspend fun refreshInbox(older: Boolean) {
         val api = client ?: return
@@ -240,53 +248,93 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         }
         refresh()
     }
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {uri->
-        val attachment=download;download=null
-        if(uri!=null && attachment!=null)run {
+    fun handleFile(owner: ChatDialogOwner, request: ChatDialogOwner.Picker, uri: android.net.Uri) { run {
+        // A refresh ahead of us in chatQueue may have changed the account or revoked admin.
+        if (!current(owner)) return@run
+        val api = client?.takeIf { it.generation == owner.generation } ?: return@run
+        val db = store ?: return@run
+        val attachment = request.download
+        if (attachment != null) {
             val temporary=ChatScratch.download(context.cacheDir)
             try {
-                ChatTransfer.download(requireNotNull(client),attachment,temporary) {status=it}
+                ChatTransfer.download(api,attachment,temporary) { if (dialog === owner) status=it }
+                if (!current(owner)) return@run
                 withContext(Dispatchers.IO) {context.contentResolver.openOutputStream(uri,"wt").use {out->requireNotNull(out);temporary.inputStream().use {it.copyTo(out)}}}
-                status="Файл сохранён"
+                if (dialog === owner) status="Файл сохранён"
             } finally {temporary.delete()}
+            return@run
         }
-    }
-    fun prepare(uri:android.net.Uri,compress:Boolean) {run {
         require(files.size<4)
         attachmentProblem = null
         val previousStatus = status
-        val file = try {
-            ChatMedia.prepare(context,uri,compress) {status=it}.use { prepared ->
-                withContext(Dispatchers.IO) {
-                    val owner = currentCoroutineContext()
-                    requireNotNull(store).importFile(prepared.file,prepared.name,prepared.mime,prepared.kind) {owner.ensureActive()}
-                }
+        try {
+            ChatMedia.prepare(context,uri,request.compress) { if (dialog === owner) status=it }.use { prepared ->
+                stagePickedChatFile(
+                    current = { db === store && current(owner) },
+                    stage = { checkActive -> db.importFile(prepared.file, prepared.name, prepared.mime, prepared.kind, checkActive) },
+                    discard = db::removeFile,
+                    publish = { file ->
+                        files = files + file
+                        status = "Файл подготовлен"
+                    },
+                )
             }
         } catch (cancelled: CancellationException) {
-            status = previousStatus
+            if (dialog === owner) status = previousStatus
             throw cancelled
         } catch (error: Exception) {
+            if (!current(owner)) return@run
             attachmentProblem = AttachmentProblem.from(error) ?: throw error
             status = previousStatus
-            return@run
         }
-        files = files + file
-        status="Файл подготовлен"
     }}
-    val document=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->if(uri!=null)prepare(uri,false)}
-    val media=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->if(uri!=null)prepare(uri,true)}
+    if (displayed != null && picker != null) {
+        val request = picker
+        // The registry key and callback belong to this launch, even on rapid re-selection.
+        key(request) {
+            val result: (android.net.Uri?) -> Unit = { uri ->
+                if (dialog === displayed && displayed.take(request) && uri != null)
+                    handleFile(displayed, request, uri)
+            }
+            suspend fun launchPicker(launch: () -> Unit) {
+                if (!current(displayed) || displayed.picker !== request) {
+                    displayed.take(request)
+                    return
+                }
+                try {
+                    launch()
+                } catch (_: android.content.ActivityNotFoundException) {
+                    result(null)
+                    status = "На устройстве нет приложения для выбора файлов."
+                } catch (_: SecurityException) {
+                    result(null)
+                    status = "Система запретила доступ к выбору файлов."
+                }
+            }
+            val download = request.download
+            if (download == null) {
+                val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), result)
+                LaunchedEffect(request) {
+                    launchPicker { launcher.launch(if (request.compress) arrayOf("image/*", "video/*") else arrayOf("*/*")) }
+                }
+            } else {
+                val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), result)
+                LaunchedEffect(request) { launchPicker { launcher.launch(attachmentDisplayName(download)) } }
+            }
+        }
+    }
     LaunchedEffect(visible,refreshNonce) {
         if(visible)while(true) {
             try {mutex.withLock {
                 val login=withContext(Dispatchers.IO) {JSONObject(context.contentResolver.call("content://io.syn443.control".toUri(),"auth-status",null,null)?.getString("json")?:"{}")}
                 val next=login.optLong("generation",-1)
                 if(login.optString("phase") !in setOf("PROVISIONING","POLICY_CACHED","REFRESHING")) {
-                    generation= -1;client=null;store=null;selectConversation("");inbox=ChatInboxWindow();files=emptyList();text=TextFieldValue();admin=false
+                    generation= -1;client=null;store=null;selectConversation("");inbox=ChatInboxWindow();admin=false
                     refreshGate=ChatRefreshGate();connectionProblem=false;manualRefresh=false
                     status="Для чата войдите в SYN443 на главном экране."
                 } else {
                     if(generation!=next) {
-                        selectConversation("");files=emptyList();text=TextFieldValue();inbox=ChatInboxWindow();admin=false
+                        selectConversation("");inbox=ChatInboxWindow();admin=false
                         client=null;store=null;generation=next;refreshGate=ChatRefreshGate();nextAttempt=0
                     }
                     val gate=refreshGate
@@ -307,12 +355,12 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                             pending=currentDrafts(local)
                             val own=requireNotNull(client).objectCall("self")
                             val permittedAdmin=own.getBoolean("admin")
-                            if(admin && !permittedAdmin) {selectConversation("");inbox=ChatInboxWindow();files=emptyList();text=TextFieldValue()}
+                            if(admin && !permittedAdmin) {selectConversation("");inbox=ChatInboxWindow()}
                             admin=permittedAdmin
                             val ownId = own.getJSONObject("conversation").getString("id")
                             withContext(Dispatchers.IO) { requireNotNull(store).bindOwnIncidents(own) }
                             unaddressed = emptyList()
-                            if(!admin)conversation=ownId
+                            if(!admin && conversation != ownId)selectConversation(ownId)
                             if(admin && conversation.isEmpty() && !inbox.historical) refreshInbox(false)
                             refresh()
                             val eligible=withContext(Dispatchers.IO) {requireNotNull(store).drafts()}.filter { (_, draft) ->
@@ -395,7 +443,12 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         } }
         if(admin) {
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(onClick={selectConversation(""); run { if (!inbox.historical) refreshInbox(false) }},
+                Button(onClick={
+                    if (displayed == null || dialog !== displayed || operations.busy || displayed.picker != null ||
+                        refreshRunning || text.text.isNotBlank() || text.composition != null || files.isNotEmpty()) return@Button
+                    selectConversation("")
+                    run { if (!inbox.historical) refreshInbox(false) }
+                },
                     enabled=conversation.isNotEmpty() && !busy && !refreshRunning && text.text.isBlank() && text.composition == null && files.isEmpty()) {Text("Все диалоги")}
                 Text("Администратор")
             }
@@ -403,11 +456,16 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(admin && conversation.isEmpty()) {
                 if(inbox.historical)item {TextButton(onClick={run {refreshInbox(false)}},enabled=!busy && !refreshRunning) {Text("К началу списка диалогов")}}
-                items(inbox.rows,key={it.getString("id")}) {row->
-                    Button(onClick={selectConversation(row.getString("id"));run {
-                        pending=currentDrafts(withContext(Dispatchers.IO) {requireNotNull(store).drafts()})
-                        refresh(HistoryMove.LATEST)
-                    }},enabled=!busy && !refreshRunning) {
+                val page = inbox
+                items(page.rows,key={it.getString("id")}) {row->
+                    Button(onClick={
+                        if (!admin || dialog != null || inbox !== page || operations.busy || refreshRunning) return@Button
+                        selectConversation(row.getString("id"))
+                        run {
+                            pending=currentDrafts(withContext(Dispatchers.IO) {requireNotNull(store).drafts()})
+                            refresh(HistoryMove.LATEST)
+                        }
+                    },enabled=!busy && !refreshRunning) {
                         Text("Пользователь ${row.getString("owner").take(10)}"+if(row.getLong("lastSeq")>row.getLong("readSeq"))" - новые сообщения" else "")
                     }
                 }
@@ -418,7 +476,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                     Card(Modifier.fillMaxWidth()) {Column(Modifier.padding(12.dp)) {
                         Text(if(msg.getString("senderRole")=="admin")"Администратор" else "Пользователь",style=MaterialTheme.typography.labelMedium)
                         SelectionContainer {Text(msg.getString("text"))}
-                        for(file in msg.getJSONArray("attachments").objects())TextButton(onClick={download=file;save.launch(file.getString("name"))},enabled=!busy) {Text("Сохранить: ${file.getString("name")} (${file.getLong("size")/1024} КБ)")}
+                        for(file in msg.getJSONArray("attachments").objects())TextButton(onClick={
+                            if (dialog === displayed && !operations.busy) displayed?.open(download = file)
+                        },enabled=!busy) {Text("Сохранить: ${attachmentDisplayName(file)} (${file.getLong("size")/1024} КБ)")}
                         Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(java.util.Date(msg.getLong("createdAt")*1000))+
                             if(msg.getLong("sequence")<=peerRead)" - прочитано" else "",style=MaterialTheme.typography.labelSmall)
                     }}
@@ -439,35 +499,38 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                     } })
             }
         }
-        if(client!=null && conversation.isNotEmpty()) {
-            for(file in files)TextButton(onClick={run {withContext(Dispatchers.IO) {store!!.removeFile(file.getString("localId"))};files=files-file}},enabled=!busy) {Text("${file.getString("name")} - убрать")}
+        if(client!=null && displayed != null) {
+            val attachments = files
+            for(file in attachments)TextButton(onClick={run {
+                if (!current(displayed) || file !in files) return@run
+                val db = requireNotNull(store)
+                withContext(Dispatchers.IO) { db.removeFile(file.getString("localId")) }
+                if (dialog === displayed) files = files - file
+            }},enabled=!busy) {Text("${file.getString("name")} - убрать")}
             attachmentProblem?.let { ChatAttachmentNotice(it) }
-            ChatComposer(text, { text = it }, busy, files.size,
-                pickMedia = { media.launch(arrayOf("image/*","video/*")) },
-                pickDocument = { document.launch(arrayOf("*/*")) },
+            ChatComposer(text, { if (dialog === displayed) text = it }, busy, attachments.size, owner = displayed,
+                pickMedia = { if (dialog === displayed && !operations.busy) displayed.open(compress = true) },
+                pickDocument = { if (dialog === displayed && !operations.busy) displayed.open() },
                 send = { message ->
-                    val selected = conversation
-                    val owner = generation
-                    val attachments = files.toList()
                     run {
-                        if (conversation != selected || generation != owner || text.composition != null ||
-                            text.text != message || files != attachments) return@run
+                        if (dialog !== displayed) return@run
+                        val db = store ?: return@run
                         val id = ChatLimits.id()
-                        val draft = JSONObject().put("conversation",selected).put("text",message).put("files",JSONArray(attachments))
-                        val key = DraftSelection(owner, selected, id, draft)
-                        if (!ownerStillCurrent(key)) return@run
+                        val draft = JSONObject().put("conversation",displayed.conversation).put("text",message).put("files",JSONArray(attachments))
+                        val key = DraftSelection(displayed.generation, displayed.conversation, id, draft)
                         savingDraft = true
-                        try {
-                            val db = requireNotNull(store)
-                            persistChatDraft({ db.saveDraft(id, draft) }) {
-                                if (generation == owner && conversation == selected && db === store) {
-                                    text = TextFieldValue()
-                                    files = emptyList()
-                                    pending = currentDrafts(withContext(Dispatchers.IO) { db.drafts() })
-                                }
+                        val dispatch = try {
+                            displayed.queue({ dialog }, ::currentSession, unchanged = {
+                                db === store && displayed.picker == null && text.composition == null &&
+                                    text.text == message && files == attachments
+                            }, save = { db.saveDraft(id, draft) }) {
+                                text = TextFieldValue()
+                                files = emptyList()
+                                val rows = withContext(Dispatchers.IO) { db.drafts() }
+                                if (dialog === displayed && db === store) pending = currentDrafts(rows)
                             }
                         } finally { savingDraft = false }
-                        sendPending(key)
+                        if (dispatch) sendPending(key)
                     }
                 })
         }
@@ -479,7 +542,8 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
             }
         } else if (!savingDraft && (busy || refreshRunning)) TextButton(onClick = {
             if (outgoing == null && !savingDraft) {
-                if (busy) operations.cancel() else refreshNonce++
+                if (displayed != null && picker != null) displayed.take(picker)
+                else if (operations.busy) operations.cancel() else refreshNonce++
             }
         }) {Text("Отменить операцию")}
     }
@@ -520,7 +584,8 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
 internal fun ChatComposer(
     value: TextFieldValue, change: (TextFieldValue) -> Unit, busy: Boolean, fileCount: Int,
     pickMedia: () -> Unit, pickDocument: () -> Unit, send: (String) -> Unit,
-) {
+    owner: ChatDialogOwner? = null,
+) = key(owner) {
     val valid = ChatLimits.text(value.text)
     val composing = value.composition != null
     OutlinedTextField(
