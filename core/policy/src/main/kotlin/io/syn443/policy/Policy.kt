@@ -52,8 +52,25 @@ enum class Preparation { WAIT, REVOKE_OWNER, BEGIN_WITHOUT_BASELINE, CHECK_BASEL
 /** JCS subset: safe integers only; engine JSON is an opaque, hashed UTF-8 string. */
 object Canonical {
     val json = Json { encodeDefaults = true; explicitNulls = true }
-    fun parse(text: String): JsonElement {
-        require(text.toByteArray(Charsets.UTF_8).size <= 524_288)
+    private enum class Scope { OTHER, ENGINE, ROUTE, RULES }
+
+    fun parse(text: String): JsonElement = parseDocument(text, Scope.OTHER, 524_288)
+
+    /** Read the hashed engine, never the signed envelope. The compiler may append
+     * one transport guard after all 128 portable rules in root.route.rules. */
+    fun parseEngine(text: String): JsonObject =
+        parseDocument(text, Scope.ENGINE, 262_144) as? JsonObject
+            ?: throw IllegalArgumentException("invalid_engine")
+
+    private fun transportDrop(value: JsonElement): Boolean {
+        if (value !is JsonObject || value.size != 3 ||
+            value["action"] != JsonPrimitive("reject") || value["method"] != JsonPrimitive("drop")) return false
+        val network = (value["network"] as? JsonArray)?.singleOrNull()
+        return network == JsonPrimitive("tcp") || network == JsonPrimitive("udp")
+    }
+
+    private fun parseDocument(text: String, root: Scope, limit: Int): JsonElement {
+        require(text.length <= limit && text.toByteArray(Charsets.UTF_8).size <= limit)
         class Parser {
             var i = 0
             fun ws() { while (i < text.length && text[i] in " \t\r\n") i++ }
@@ -77,16 +94,30 @@ object Canonical {
                 }
                 error("json_string")
             }
-            fun value(depth: Int): JsonElement {
+            fun value(depth: Int, scope: Scope = Scope.OTHER): JsonElement {
                 require(depth <= 24)
                 return when (peek()) {
                     '{' -> { take('{'); val map = linkedMapOf<String, JsonElement>()
                         if (peek() != '}') while (true) {
                             require(map.size < 64); val key = string(); require(!map.containsKey(key)); take(':')
-                            map[key] = value(depth + 1); if (peek() == '}') break; take(',')
+                            val child = when {
+                                scope == Scope.ENGINE && key == "route" -> Scope.ROUTE
+                                scope == Scope.ROUTE && key == "rules" -> Scope.RULES
+                                else -> Scope.OTHER
+                            }
+                            map[key] = value(depth + 1, child); if (peek() == '}') break; take(',')
                         }; take('}'); JsonObject(map) }
                     '[' -> { take('['); val list = arrayListOf<JsonElement>()
-                        if (peek() != ']') while (true) { require(list.size < 128); list.add(value(depth + 1)); if (peek() == ']') break; take(',') }
+                        if (peek() != ']') while (true) {
+                            if (list.size == 128) {
+                                require(scope == Scope.RULES && list.all { it is JsonObject })
+                                val guard = value(depth + 1)
+                                require(transportDrop(guard) && peek() == ']')
+                                list.add(guard)
+                                break
+                            }
+                            list.add(value(depth + 1)); if (peek() == ']') break; take(',')
+                        }
                         take(']'); JsonArray(list) }
                     '"' -> JsonPrimitive(string())
                     't', 'f', 'n' -> { val word = when (peek()) { 't' -> "true"; 'f' -> "false"; else -> "null" }
@@ -100,7 +131,7 @@ object Canonical {
                 }
             }
         }
-        val parser = Parser(); val value = parser.value(0); parser.ws(); require(parser.i == text.length); return value
+        val parser = Parser(); val value = parser.value(0, root); parser.ws(); require(parser.i == text.length); return value
     }
     fun encode(value: JsonElement): String = when (value) {
         is JsonObject -> value.keys.sorted().joinToString(",", "{", "}") { json.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(it)) + ":" + encode(value.getValue(it)) }

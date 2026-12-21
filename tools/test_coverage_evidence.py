@@ -7,6 +7,13 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_handoff_requires_every_policy_identity_and_emulator_outcome(self):
+        self.assert_named_outcome_gate('HANDOFF_REQUIRED', [
+            ('policy', 2, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 8, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing managed NetBird handoff outcomes')
+
     def test_restricted_netbird_requires_signed_plan_and_graph_tests(self):
         self.assert_named_outcome_gate('RESTRICTED_NETBIRD_REQUIRED', [
             ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),

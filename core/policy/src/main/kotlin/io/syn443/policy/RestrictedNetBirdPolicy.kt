@@ -91,7 +91,7 @@ class RestrictedNetBirdPolicy private constructor(val overlayTag: String, val re
         fun fromEngine(raw: String): RestrictedNetBirdPolicy? = try {
             require(raw.length in 1..262_144 && raw.toByteArray(Charsets.UTF_8).size <= 262_144)
             if (!hasMarker(raw)) null else {
-                val root = Canonical.parse(raw).jsonObject
+                val root = Canonical.parseEngine(raw)
                 require(root.keys.none { key -> planFields.any { key != it && key.equals(it, ignoreCase = true) } })
                 require(root["adaptive_routes"] is JsonObject && root["cellular_detection"] is JsonObject)
                 val nodes = root.getValue("outbounds").jsonArray

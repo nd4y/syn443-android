@@ -27,6 +27,28 @@ class OverlayAssignmentsTest {
         val transport=JsonObject(outbound()+("connection_mode" to JsonPrimitive("vless"))+("detour" to JsonPrimitive("emergency")))
         assertEquals(b,resolve(policy(listOf(transport))))
     }
+    @Test fun managedIdentitySurvivesOnlyTheExactTerminalDropBeyondPortableRules() {
+        val base = policy()
+        val binding = requireNotNull(resolve(base))
+        val guard = """{"network":["udp"],"action":"reject","method":"drop"}"""
+        fun rule(index: Int) = """{"port":[${4000 + index}],"action":"route","outbound":"home"}"""
+        fun assigned(count: Int, last: String, path: String = "route"): Verified {
+            val rows = List(count, ::rule).joinToString(",")
+            val engine = base.engineConfig.dropLast(1) +
+                ""","$path":{"rules":[$rows,$last],"final":"home"}}"""
+            return base.copy(engineConfig = engine, payload = base.payload.copy(
+                engineConfigB64 = Identity.encode(engine.toByteArray()), contentHash = Policy.hash(engine)))
+        }
+        for (count in listOf(127, 128)) assertEquals(binding, resolve(assigned(count, guard)))
+        for (bad in listOf(
+            assigned(128, rule(128)), assigned(128, guard, "dns"),
+            assigned(128, guard.replace("drop", "default")), assigned(129, guard),
+            assigned(128, guard).copy(payload = base.payload),
+        )) {
+            val error = assertThrows(IllegalArgumentException::class.java) { resolve(bad) }
+            assertEquals("overlay_assignment_invalid", error.message)
+        }
+    }
     @Test fun oneAssignedNetworkOnlyEvenWhenTheSecondHasAnotherProviderOrNetwork() {
         val original = checkNotNull(resolve())
         val other = JsonObject(outbound() + ("tag" to JsonPrimitive("second")))

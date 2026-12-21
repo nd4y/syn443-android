@@ -7,14 +7,17 @@ import io.syn443.decision.AdaptiveRuntime
 import io.syn443.decision.Decision
 import io.syn443.decision.ExitClass
 import io.syn443.decision.PathFeature
+import io.syn443.policy.RestrictedNetBirdPolicy
 import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 
 object EngineConfig {
     private val supported = setOf("direct", "http", "socks", "vless", "ssh", "selector", "urltest", "netbird")
-    fun validate(raw: String) { validatedOverlayTags(raw) }
-    private fun validatedOverlayTags(raw: String): Set<String> {
+    private class CheckedGraph(val value: JSONObject, val overlayTags: Set<String>)
+
+    fun validate(raw: String) { validated(raw) }
+    private fun validated(raw: String): CheckedGraph {
         var adaptive = false
         try { return validateInternal(raw) { adaptive = true } }
         catch (failure: Exception) {
@@ -22,7 +25,9 @@ object EngineConfig {
             throw failure
         }
     }
-    private fun validateInternal(raw: String, adaptiveSeen: () -> Unit): Set<String> {
+    private fun validateInternal(
+        raw: String, branch: RestrictedOverlayRender.Branch? = null, adaptiveSeen: () -> Unit,
+    ): CheckedGraph {
         // JSONObject alone silently drops duplicate keys; preserve their rejection.
         android.util.JsonReader(java.io.StringReader(raw)).use { reader ->
             fun value(depth: Int, tlsOptions: Boolean = false) {
@@ -36,7 +41,8 @@ object EngineConfig {
                             // Graph validity alone cannot authorize a network switch.
                             // Reject the reserved key before a local import, projection
                             // or SDK decoder could discard it and silently start direct.
-                            require(!key.equals("restricted_detour", ignoreCase = true)) {
+                            require(!key.equals("restricted_detour", ignoreCase = true) ||
+                                (branch != null && depth == 2 && key == "restricted_detour")) {
                                 "restricted_overlay_unavailable"
                             }
                             require(keys.size < 256 && keys.add(key))
@@ -84,6 +90,10 @@ object EngineConfig {
         } else null
         val outbounds = value.getJSONArray("outbounds")
         require(outbounds.length() in 1..64)
+        if (branch != null) {
+            val index = (0 until outbounds.length()).single { outbounds.getJSONObject(it).has("restricted_detour") }
+            outbounds.put(index, branch.project(outbounds.getJSONObject(index)))
+        }
         val tags = mutableSetOf<String>()
         var overlays = 0
         for (i in 0 until outbounds.length()) {
@@ -122,7 +132,7 @@ object EngineConfig {
         RouteSnapshot.validate(value, paths)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
-        return paths.overlayTags
+        return CheckedGraph(value, paths.overlayTags)
     }
     private fun utf8Bytes(value: String): Int = java.nio.charset.StandardCharsets.UTF_8.newEncoder()
         .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
@@ -360,8 +370,9 @@ object EngineConfig {
     /** Overlay state must acquire an account namespace before managed enrollment advertises it. */
     fun validateAssigned(raw:String) = validateAssigned(raw,null)
     internal fun validateAssigned(raw:String,material:OverlayRuntimeMaterial?) {
-        validate(raw)
-        val config=JSONObject(raw)
+        checkAssignment(raw, validated(raw).value, material)
+    }
+    private fun checkAssignment(raw:String,config:JSONObject,material:OverlayRuntimeMaterial?) {
         val outbounds=config.getJSONArray("outbounds")
         if(outbounds.getJSONObject(0).getString("type")=="direct" &&
             (1 until outbounds.length()).any {outbounds.getJSONObject(it).getString("type")!="direct"}) {
@@ -392,10 +403,42 @@ object EngineConfig {
         require(io.syn443.policy.Policy.hash(raw)==material.configHash);material.requireCurrent()
         return renderInternal(raw,stateRoot,material,routes,observe).also{material.requireCurrent()}
     }
+
+    internal fun renderHandoff(
+        raw: String, stateRoot: java.io.File, material: OverlayRuntimeMaterial, permit: OverlayHandoff.Permit,
+    ): String = permit.consume(material, raw) { plan, viaVless ->
+        try {
+            require(material.launchMode == "keyless")
+            material.requireCurrent()
+            val signed = requireNotNull(RestrictedNetBirdPolicy.fromEngine(raw))
+            require(signed.overlayTag == plan.overlayTag && signed.restrictedDetour == plan.restrictedDetour)
+            // Validate both choices against the exact original bytes, including
+            // adaptive input size, duplicate fields, owner and credential binding.
+            // Only the selected copy receives a native identity namespace.
+            fun checked(vless: Boolean): CheckedGraph {
+                val graph = validateInternal(raw, RestrictedOverlayRender.Branch(signed, vless)) {}
+                checkAssignment(raw, graph.value, material)
+                return graph
+            }
+            val direct = checked(false)
+            val reserve = checked(true)
+            renderChecked(if (viaVless) reserve else direct, stateRoot, material, null, null)
+                .also { material.requireCurrent() }
+        } catch (_: Exception) {
+            throw IllegalArgumentException("restricted_overlay_unavailable")
+        }
+    }
+
     private fun renderInternal(raw:String?,stateRoot:java.io.File,material:OverlayRuntimeMaterial?,
         routes: ((NetBirdWifiRoutes?) -> Unit)?, observe: ((EffectiveConfig) -> Unit)?):String {
-        val tags = if (raw == null) emptySet() else validatedOverlayTags(raw)
-        val value = if (raw == null) JSONObject("""{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}""") else JSONObject(raw)
+        val graph = if (raw == null) CheckedGraph(JSONObject("""{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""), emptySet())
+            else validated(raw)
+        return renderChecked(graph, stateRoot, material, routes, observe)
+    }
+    private fun renderChecked(graph:CheckedGraph,stateRoot:java.io.File,material:OverlayRuntimeMaterial?,
+        routes: ((NetBirdWifiRoutes?) -> Unit)?, observe: ((EffectiveConfig) -> Unit)?):String {
+        val tags = graph.overlayTags
+        val value = graph.value
         // Native adaptive construction extracts its immutable approved checks
         // together with adaptive_routes before parsing ordinary SDK options.
         val adaptive = value.has("adaptive_routes")

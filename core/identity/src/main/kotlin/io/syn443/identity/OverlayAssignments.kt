@@ -42,7 +42,7 @@ object OverlayAssignments {
         val p=verified.payload
         require(p.contentHash==Policy.hash(verified.engineConfig) && Policy.utf8(Policy.decode64(p.engineConfigB64))==verified.engineConfig)
         require(p.operation=="configure" && p.schemaVersion==2 && p.targetDevice==deviceId && p.keyThumbprint==keyThumbprint)
-        val root=Canonical.parse(verified.engineConfig).jsonObject
+        val root=Canonical.parseEngine(verified.engineConfig)
         require(root.keys.none { it != "outbounds" && it.equals("outbounds", ignoreCase = true) })
         val outbounds=root.getValue("outbounds").jsonArray;require(outbounds.size in 1..64)
         var result:OverlayCredentialBinding?=null

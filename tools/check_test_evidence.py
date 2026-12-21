@@ -972,6 +972,30 @@ RESTRICTED_NETBIRD_REQUIRED = {
 if mode in RESTRICTED_NETBIRD_REQUIRED:
     assert set(RESTRICTED_NETBIRD_REQUIRED[mode]) <= set(identities), 'Missing negotiated NetBird detour outcomes'
 
+HANDOFF_REQUIRED = {
+    'policy': [
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedManagedAdaptiveCellularEnginePreservesFullRuleBudgetAndTerminalDrop'),
+        ('io.syn443.policy.AdaptivePolicyTest', 'engineRuleBudgetRejectsExtraRoutesAndMalformedOrMisplacedGuards'),
+    ],
+    'identity': [
+        ('io.syn443.identity.OverlayAssignmentsTest', 'managedIdentitySurvivesOnlyTheExactTerminalDropBeyondPortableRules'),
+    ],
+    'emulator': [
+        ('io.syn443.android.RestrictedOverlayRenderTest', 'handoffProjectionPreservesIdentityAndOnlyDirectKeepsItsIceTimeout'),
+        ('io.syn443.android.RestrictedOverlayRenderTest', 'handoffProjectionRejectsAliasesLocalMaterialAndForeignPathsWithoutDisclosure'),
+        ('io.syn443.android.RestrictedOverlayRenderTest', 'handoffProjectionCannotRebindTheOriginalMaterialOrRenderThroughOrdinaryEntryPoints'),
+        ('io.syn443.android.OverlayHandoffTest', 'directAndVlessRenderTheSamePeerOnlyAfterConfirmedStop'),
+        ('io.syn443.android.OverlayHandoffTest', 'failedOrAmbiguousStopCannotResumeOrAuthorizeDirect'),
+        ('io.syn443.android.OverlayHandoffTest', 'expiredReplacedOrReplayedProofCannotAuthorizeAHandoff'),
+        ('io.syn443.android.OverlayHandoffTest', 'staleOwnerOrLostAdmissionFencesBothSidesOfRendering'),
+        ('io.syn443.android.OverlayHandoffTest', 'onlyAutomaticCorroboratedDetectionAndExactExitAuthorizeChange'),
+    ],
+}
+if mode in HANDOFF_REQUIRED:
+    required = set(HANDOFF_REQUIRED[mode])
+    assert len(required) == len(HANDOFF_REQUIRED[mode]) == {'policy': 2, 'identity': 1, 'emulator': 8}[mode]
+    assert required <= set(identities), 'Missing managed NetBird handoff outcomes'
+
 CELLULAR_DETECTION_REQUIRED = {
     'policy': [
         ('io.syn443.policy.CellularDetectionPolicyTest', 'goGrantPreservesIndependentTargetsAndDefensiveMetadata'),
