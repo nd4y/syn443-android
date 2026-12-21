@@ -3826,6 +3826,9 @@
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayConnection.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerControl.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerControlTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
         "docs/adb-control.md"
       ]
     },

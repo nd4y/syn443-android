@@ -435,6 +435,7 @@ if mode=="emulator":
         ("io.syn443.android.TechnicalTelemetryDiskTest","encryptedQueueRestartsWithoutExposingAnotherEnrollment"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","legacyEncryptedQueueUpgradesAndPersistsLossesAfterRestartAndAcknowledgment"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","sourceGapNeedsAnIntactRingAndCurrentConsentAcrossRestart"),
+        ("io.syn443.android.TechnicalTelemetryDiskTest","sourceGapSurvivesLegacyAcknowledgmentAndInterruptedQueueReplacement"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","productionNetworkTransitionsUseThePriorityEventVocabulary"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","consentFenceDropsPriorEventsAndRawDiagnosticStrings"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","onlyConfirmedRouteSelectionCarriesItsPolicyAndAlgorithmRevisions"),

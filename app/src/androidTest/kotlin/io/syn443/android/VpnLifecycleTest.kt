@@ -663,8 +663,7 @@ class VpnLifecycleTest {
             awaitOwnedDefaultRoutes()
             val native = checkNotNull(pid())
             val generation = status().getLong("generation")
-            awaitHandoverBaseline(native, generation, token)
-            val epoch = status().getLong("networkEpoch")
+            val epoch = awaitHandoverBaseline(native, generation, token)
             val command = "content call --uri content://io.syn443.android.test.traffic --method"
             val result = shell("$command splitDns --arg $token").toString(Charsets.UTF_8)
             val failureStage = Regex("result=invalid_([a-z_]{1,20})").find(result)?.groupValues?.get(1) ?: "unknown"
@@ -1031,50 +1030,79 @@ class VpnLifecycleTest {
             ?: Regex("result=(invalid_(?:uid|before|dns_a|between|repeat|after))\\b").find(output)?.groupValues?.get(1) ?: "invalid"
     }
 
-    // Online can precede the initial native interface reset. Require the actual
-    // traffic UID to see the tunnel in two separate batches. No DNS warm-up.
-    private fun awaitHandoverBaseline(owner: Int, generation: Long, token: String) {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val tunnel = checkNotNull(connectivity.activeNetwork)
-        val endpoint = InetAddresses.parseNumericAddress("192.0.2.2")
-        var firstEpoch = -1L
-        var firstSample = -1L
-        var lastChecked = -1L
-        await {
-            val current = status()
-            assertEquals(owner, pid())
-            assertEquals(generation, current.getLong("generation"))
-            assertTrue(current.getBoolean("desiredOn"))
-            val epoch = current.getLong("networkEpoch")
-            val health = current.getJSONObject("internetChecks")
-            val caps = connectivity.getNetworkCapabilities(tunnel)
-            val link = connectivity.getLinkProperties(tunnel)
-            if (current.optString("phase") != "Online" || current.opt("engineActive") != true ||
-                health.opt("current") != true || connectivity.activeNetwork != tunnel ||
-                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true ||
-                link?.dnsServers?.contains(endpoint) != true || !wifiPresent(requireValidated = true)) {
-                firstEpoch = -1L
-                firstSample = -1L
-                return@await false
+    private data class HandoverSample(val epoch: Long, val sampled: Long)
+
+    private class HandoverBaseline {
+        private var firstEpoch: Long? = null
+        private var lastChecked = -1L
+
+        fun confirm(before: HandoverSample?, afterReady: () -> HandoverSample?): Long? {
+            if (before == null) {
+                firstEpoch = null
+                return null
             }
-            val sampled = health.getJSONObject("lastBatch").getLong("sampledElapsedMs")
-            if (sampled <= lastChecked) return@await false
-            lastChecked = sampled
-            if (handoverTraffic("ready", token) != "ready") {
-                firstEpoch = -1L
-                firstSample = -1L
-                return@await false
+            if (before.sampled <= lastChecked) return null
+            lastChecked = before.sampled
+            // A network change during the other UID's link check invalidates
+            // the pair. Neither side of that check proves the new epoch ready.
+            val after = afterReady()
+            if (after == null || after.epoch != before.epoch || after.sampled < before.sampled) {
+                firstEpoch = null
+                return null
             }
-            if (firstSample < 0 || firstEpoch != epoch) {
-                firstEpoch = epoch
-                firstSample = sampled
-                return@await false
-            }
-            sampled > firstSample
+            if (firstEpoch == before.epoch) return before.epoch
+            firstEpoch = before.epoch
+            return null
         }
     }
 
+    private fun verifyHandoverEpochChangeDuringReady() {
+        val baseline = HandoverBaseline()
+        val first = HandoverSample(7L, 10L)
+        val second = HandoverSample(7L, 20L)
+        val changed = HandoverSample(8L, 30L)
+        val next = HandoverSample(8L, 40L)
+        assertNull(baseline.confirm(first) { first })
+        assertNull(baseline.confirm(second) { changed })
+        assertNull(baseline.confirm(changed) { changed })
+        assertNull(baseline.confirm(changed) { error("Repeated sample must not poll the traffic UID") })
+        assertEquals(8L, checkNotNull(baseline.confirm(next) { next }))
+    }
+
+    // Online can precede the initial native interface reset. Require the actual
+    // traffic UID to see the tunnel in two separate batches. No DNS warm-up.
+    private fun awaitHandoverBaseline(owner: Int, generation: Long, token: String): Long {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val tunnel = checkNotNull(connectivity.activeNetwork)
+        val endpoint = InetAddresses.parseNumericAddress("192.0.2.2")
+        fun sample(): HandoverSample? {
+            assertEquals(owner, pid())
+            val caps = connectivity.getNetworkCapabilities(tunnel)
+            val link = connectivity.getLinkProperties(tunnel)
+            val wifi = wifiPresent(requireValidated = true)
+            val current = status()
+            assertEquals(generation, current.getLong("generation"))
+            assertTrue(current.getBoolean("desiredOn"))
+            val health = current.getJSONObject("internetChecks")
+            if (current.optString("phase") != "Online" || current.opt("engineActive") != true ||
+                health.opt("current") != true || connectivity.activeNetwork != tunnel ||
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true ||
+                link?.dnsServers?.contains(endpoint) != true || !wifi) return null
+            return HandoverSample(current.getLong("networkEpoch"), health.getJSONObject("lastBatch").getLong("sampledElapsedMs"))
+        }
+        val baseline = HandoverBaseline()
+        var confirmed: Long? = null
+        await {
+            confirmed = baseline.confirm(sample()) {
+                if (handoverTraffic("ready", token) == "ready") sample() else null
+            }
+            confirmed != null
+        }
+        return checkNotNull(confirmed)
+    }
+
     @Test fun nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent() {
+        verifyHandoverEpochChangeDuringReady()
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         call("operator-read-access", "revoke")
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
@@ -1110,11 +1138,10 @@ class VpnLifecycleTest {
             val generation = status().getLong("generation")
             val connectivity = context.getSystemService(ConnectivityManager::class.java)
             val tunnel = checkNotNull(connectivity.activeNetwork)
-            awaitHandoverBaseline(owner, generation, token)
+            val baselineEpoch = awaitHandoverBaseline(owner, generation, token)
             // Exercise unbound UDP sockets in a separate app UID. Keep failures
             // distinguishable by line in sanitized CI without logging DNS data.
             val started = android.os.SystemClock.elapsedRealtime()
-            val baselineEpoch = status().getLong("networkEpoch")
             val baselineAnswer = handoverTraffic("handoverInitialPair", token)
             try {
                 assertFalse(worker.isDone)

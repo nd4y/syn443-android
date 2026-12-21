@@ -1,5 +1,21 @@
 # Implementation and acceptance snapshot
 
+## Mobile administration and handover checks in version 210
+
+Only an authenticated poll for an existing configuration job asks for
+`X-SYN443-Configuration-Review: reasons`. On a rejected job, an authorized
+operator can see that a proxy chain is incompatible and edit the local
+draft. Successful previews retain their original signed shape. The client
+rejects this reason in a mutation receipt, an unrelated job, a result
+with a payload, or any other state. An older server can still report
+an ordinary denial. A poll never resends the publication.
+
+The AC12 and AC15 emulator checks reuse the network epoch confirmed by
+two independent observations. If the network changes during the traffic
+app's readiness check, both observations must be obtained again within
+the original deadline. DNS traffic is sent once. This change tests the
+measurement procedure. Physical recovery times require separate trials.
+
 ## Physical handover in version 190
 
 [Android PR 417](https://github.com/nd4y/syn443-android/pull/417) and the
@@ -677,9 +693,12 @@ or claim an existing TCP stream survived process death.
 Local source gaps count missing sequence positions ahead of a complete
 64-record lifecycle ring. They provide no evidence about the kind of
 records lost. They are separate from encrypted queue overflow and never
-enter a wire batch. Older queues default to zero. Once a nonzero gap is
-stored, retain a compatible reader when rolling back to avoid making
-the local queue unreadable.
+enter a wire batch. The main encrypted queue retains its exact v1
+format. A separate encrypted checkpoint uses the same erasable key
+and distinct authenticated context. It retains the previous count until
+the queue advances to the matching cursor. A legacy client can acknowledge
+events without knowing about this checkpoint. Missing or invalid counter
+data cannot supply a trusted count. Older clients do not count new gaps.
 
 
 The enrolled VPN test can disconnect the shared issuer, policy API and

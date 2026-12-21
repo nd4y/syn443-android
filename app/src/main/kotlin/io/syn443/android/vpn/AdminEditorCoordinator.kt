@@ -554,7 +554,14 @@ internal class AdminEditorCoordinator(private val storeFactory:()->AdminEditorSt
                 "rejected","expired","cancelled"->{
                     resolve(text(),access);clearReview();clearComparison()
                     phase=if(reply.error=="configuration_conflict")AdminEditorPhase.CONFLICT else AdminEditorPhase.LOCAL_DIRTY
-                    error=when(reply.error){"configuration_conflict"->"CONFIGURATION_CONFLICT";"configuration_denied"->"ACCESS_DENIED";"deadline_or_retry_limit"->"REVIEW_EXPIRED";""->"REVIEW_REQUIRED";else->"INVALID_REPLY"}
+                    error=when(reply.error) {
+                        "configuration_conflict"->"CONFIGURATION_CONFLICT"
+                        "configuration_denied"->"ACCESS_DENIED"
+                        "unsupported"->"UNSUPPORTED_CHAIN"
+                        "deadline_or_retry_limit"->"REVIEW_EXPIRED"
+                        ""->"REVIEW_REQUIRED"
+                        else->"INVALID_REPLY"
+                    }
                 }
                 else->fail("INVALID_REPLY")
             }
