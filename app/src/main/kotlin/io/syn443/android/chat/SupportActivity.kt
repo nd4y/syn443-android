@@ -11,11 +11,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -108,16 +110,19 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     val context=LocalContext.current;val scope=rememberCoroutineScope();val mutex=chatQueue
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
+    val window = LocalWindowInfo.current
     val operations=remember(scope,lifecycle) {ChatOperationOwner(scope)}
     var generation by remember {mutableStateOf(-1L)}
     var client by remember {mutableStateOf<ChatClient?>(null)}
     var store by remember {mutableStateOf<ChatOutbox?>(null)}
     var admin by remember {mutableStateOf(false)}
+    var selfOwner by remember { mutableStateOf("") }
     var dialog by remember { mutableStateOf<ChatDialogOwner?>(null) }
     val conversation by remember { derivedStateOf { dialog?.conversation.orEmpty() } }
     var attachmentProblem by remember(dialog) { mutableStateOf<AttachmentProblem?>(null) }
     var inbox by remember {mutableStateOf(ChatInboxWindow())}
     var messages by remember {mutableStateOf(ChatMessageWindow())}
+    var readRefresh by remember { mutableLongStateOf(0L) }
     var peerRead by remember {mutableStateOf(0L)}
     var outgoing by remember { mutableStateOf<ChatSend?>(null) }
     var savingDraft by remember { mutableStateOf(false) }
@@ -161,6 +166,7 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         }
     }
     val displayed = dialog
+    val historyList = key(displayed) { rememberLazyListState() }
     val picker = displayed?.picker
     val busy = operations.busy || picker != null
     DisposableEffect(lifecycle,operations) {
@@ -185,8 +191,8 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
             }
         }
     }
-    fun selectConversation(id: String) {
-        dialog = if (id.isEmpty()) null else ChatDialogOwner(generation, id)
+    fun selectConversation(id: String, readSeq: Long = 0L) {
+        dialog = if (id.isEmpty()) null else ChatDialogOwner(generation, id, readSeq)
         files = emptyList()
         text = TextFieldValue()
         messages = ChatMessageWindow()
@@ -211,15 +217,25 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     }
     suspend fun refresh(move: HistoryMove = HistoryMove.POLL) {
         val api=client?:return
-        val id=conversation
-        if(id.isEmpty())return
+        val selected = dialog ?: return
         val previous = messages
-        loadChatMessagePage(id, previous, move,
+        loadChatMessagePage(selected.conversation, previous, move,
             fetch = { api.objectCall("messages", it) },
-            current = { client === api && conversation == id && messages === previous },
-            visible = { visible },
-            publish = { page, read -> messages = page; peerRead = read },
-            acknowledge = { api.call("read", it) })
+            current = { client === api && dialog === selected && messages === previous },
+            publish = { page, read -> messages = page; peerRead = read; readRefresh++ })
+    }
+    val readClient = client
+    if (displayed != null && readClient != null && window.isWindowFocused && !incidentRequested && picker == null) {
+        val page = messages
+        val version = readRefresh
+        ChatReadObserver(displayed, page, historyList, version, mutex,
+            current = {
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && window.isWindowFocused &&
+                    dialog === displayed && displayed.picker == null && client === readClient && generation == displayed.generation &&
+                    messages === page && readRefresh == version
+            },
+            session = ::currentSession,
+            read = { if (readClient.objectCall("read", it).opt("ok") != true) throw ChatFailure("INVALID_REPLY") })
     }
     suspend fun ownerStillCurrent(key: DraftSelection): Boolean {
         if (client?.generation != key.generation || conversation != key.conversation || generation != key.generation) return false
@@ -329,12 +345,12 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 val login=withContext(Dispatchers.IO) {JSONObject(context.contentResolver.call("content://io.syn443.control".toUri(),"auth-status",null,null)?.getString("json")?:"{}")}
                 val next=login.optLong("generation",-1)
                 if(login.optString("phase") !in setOf("PROVISIONING","POLICY_CACHED","REFRESHING")) {
-                    generation= -1;client=null;store=null;selectConversation("");inbox=ChatInboxWindow();admin=false
+                    generation= -1;client=null;store=null;selfOwner="";selectConversation("");inbox=ChatInboxWindow();admin=false
                     refreshGate=ChatRefreshGate();connectionProblem=false;manualRefresh=false
                     status="Для чата войдите в SYN443 на главном экране."
                 } else {
                     if(generation!=next) {
-                        selectConversation("");inbox=ChatInboxWindow();admin=false
+                        selectConversation("");inbox=ChatInboxWindow();admin=false;selfOwner=""
                         client=null;store=null;generation=next;refreshGate=ChatRefreshGate();nextAttempt=0
                     }
                     val gate=refreshGate
@@ -357,10 +373,14 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                             val permittedAdmin=own.getBoolean("admin")
                             if(admin && !permittedAdmin) {selectConversation("");inbox=ChatInboxWindow()}
                             admin=permittedAdmin
-                            val ownId = own.getJSONObject("conversation").getString("id")
+                            val ownConversation = own.getJSONObject("conversation")
+                            val ownId = ownConversation.getString("id")
+                            selfOwner = (ownConversation.opt("owner") as? String)?.takeIf { it.isNotBlank() }
+                                ?: throw ChatFailure("INVALID_REPLY")
                             withContext(Dispatchers.IO) { requireNotNull(store).bindOwnIncidents(own) }
                             unaddressed = emptyList()
                             if(!admin && conversation != ownId)selectConversation(ownId)
+                            if (conversation == ownId) dialog?.reads?.observe(ownConversation.getLong("readSeq"))
                             if(admin && conversation.isEmpty() && !inbox.historical) refreshInbox(false)
                             refresh()
                             val eligible=withContext(Dispatchers.IO) {requireNotNull(store).drafts()}.filter { (_, draft) ->
@@ -453,14 +473,14 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 Text("Администратор")
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = historyList, verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(admin && conversation.isEmpty()) {
                 if(inbox.historical)item {TextButton(onClick={run {refreshInbox(false)}},enabled=!busy && !refreshRunning) {Text("К началу списка диалогов")}}
                 val page = inbox
                 items(page.rows,key={it.getString("id")}) {row->
                     Button(onClick={
                         if (!admin || dialog != null || inbox !== page || operations.busy || refreshRunning) return@Button
-                        selectConversation(row.getString("id"))
+                        selectConversation(row.getString("id"), row.getLong("readSeq"))
                         run {
                             pending=currentDrafts(withContext(Dispatchers.IO) {requireNotNull(store).drafts()})
                             refresh(HistoryMove.LATEST)
@@ -472,15 +492,14 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 if(inbox.olderAvailable)item {Button(onClick={run {refreshInbox(true)}},enabled=!busy && !refreshRunning) {Text("Следующие диалоги")}}
             } else {
                 if(messages.olderAvailable)item {TextButton(onClick={run {refresh(HistoryMove.OLDER)}},enabled=!busy && !refreshRunning) {Text("Предыдущие сообщения")}}
-                items(messages.rows,key={it.getString("id")}) {msg->
+                items(messages.rows,key=::chatMessageKey) {msg->
                     Card(Modifier.fillMaxWidth()) {Column(Modifier.padding(12.dp)) {
                         Text(if(msg.getString("senderRole")=="admin")"Администратор" else "Пользователь",style=MaterialTheme.typography.labelMedium)
                         SelectionContainer {Text(msg.getString("text"))}
                         for(file in msg.getJSONArray("attachments").objects())TextButton(onClick={
                             if (dialog === displayed && !operations.busy) displayed?.open(download = file)
                         },enabled=!busy) {Text("Сохранить: ${attachmentDisplayName(file)} (${file.getLong("size")/1024} КБ)")}
-                        Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(java.util.Date(msg.getLong("createdAt")*1000))+
-                            if(msg.getLong("sequence")<=peerRead)" - прочитано" else "",style=MaterialTheme.typography.labelSmall)
+                        ChatMessageStamp(msg, selfOwner, peerRead)
                     }}
                 }
                 if(messages.newerAvailable)item {

@@ -28,8 +28,10 @@ internal fun attachmentDisplayName(file: JSONObject): String {
 }
 
 /** One visit to one dialog. Neither a visit nor its picker request survives recreation. */
-internal class ChatDialogOwner(val generation: Long, val conversation: String) {
+internal class ChatDialogOwner(val generation: Long, val conversation: String, readSeq: Long = 0L) {
     init { require(generation >= 0 && conversation.isNotEmpty()) }
+
+    val reads = ChatReadCursor(readSeq)
 
     class Picker(val compress: Boolean, val download: JSONObject?)
     var picker by mutableStateOf<Picker?>(null)

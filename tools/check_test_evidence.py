@@ -989,6 +989,18 @@ STABILITY_WINDOW_REQUIRED = {
 if mode in STABILITY_WINDOW_REQUIRED:
     assert set(STABILITY_WINDOW_REQUIRED[mode]) <= set(identities), 'Missing full stability window outcomes'
 
+CHAT_READ_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatReadReceiptsTest', 'sentAndReadLabelsRequireTheExactSenderRegardlessOfRole'),
+        ('io.syn443.android.ChatReadReceiptsTest', 'lazyListSkipsClippedTailAndNavigationAndCoalescesRepeatedRefreshes'),
+        ('io.syn443.android.ChatReadReceiptsTest', 'leavingThePageCancelsInFlightReadWithoutConfirmingItsCursor'),
+        ('io.syn443.android.ChatReadReceiptsTest', 'staleForeignAndFailedReadsDoNotConsumeTheCurrentPage'),
+        ('io.syn443.android.ChatHistoryWindowTest', 'lateForeignOrHiddenPagesCannotAcknowledgeTheActiveConversation'),
+    ],
+}
+if mode in CHAT_READ_REQUIRED:
+    assert set(CHAT_READ_REQUIRED[mode]) <= set(identities), 'Missing visible chat receipt outcomes'
+
 CHAT_PICKER_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ChatComposerTest', 'changingRecipientDisposesFocusedComposerEvenInTheSameSession'),

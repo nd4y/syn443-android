@@ -13,6 +13,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing full stability window outcomes')
 
+    def test_chat_read_requires_exact_visible_history_outcomes(self):
+        self.assert_named_outcome_gate('CHAT_READ_REQUIRED', [
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing visible chat receipt outcomes')
+
     def test_chat_selection_and_media_failures_require_exact_device_outcomes(self):
         self.assert_named_outcome_gate('CHAT_PICKER_REQUIRED', [
             ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
