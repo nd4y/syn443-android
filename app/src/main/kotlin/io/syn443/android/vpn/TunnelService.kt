@@ -445,6 +445,46 @@ class TunnelService : VpnService() {
                 runCatching { host?.cancelNetBirdDiagnostic(session, jobId) }
         }
     }
+    internal fun postRouteJob(job: AddressedRouteJobs.Job, cancel: Boolean, attached: () -> Boolean): Boolean {
+        val generation = job.scope.intent
+        if (!ownsReadyEngine(generation) || token != job.scope.engine) return false
+        return handler.post {
+            val jobs = AddressedRouteJobs
+            val session = job.scope.engine
+            runCatching {
+                val engine = host
+                if (engine == null || !attached() || !ownsReadyEngine(generation) || network == null ||
+                    !Recovery.current(store.checkpoint(), generation) || routeScope() != job.scope) {
+                    jobs.finish(job, "stale")
+                    return@post
+                }
+                val adaptive = adaptiveRoutes
+                if (cancel) {
+                    if (!jobs.cancelling(job)) return@post
+                    if (adaptive != null) {
+                        val accepted = adaptive.cancelManual(job.scope, job.ticket, SystemClock.elapsedRealtime()) {
+                            engine.checkRoutes(session, it)
+                        }
+                        if (!accepted) jobs.cancellationRefused(job)
+                    } else {
+                        val key = jobs.pendingCancellation(job) ?: return@post jobs.finish(job, "stale")
+                        engine.checkRoutes(session, JSONObject().put(RoutePollTask.CANCEL, key).toString())
+                    }
+                } else {
+                    val tag = jobs.begin(job) ?: return@post
+                    if (adaptive != null) {
+                        val accepted = adaptive.requestAddressedManual(job.scope, tag, job.ticket,
+                            SystemClock.elapsedRealtime()) { result -> jobs.finish(job, result) }
+                        if (accepted) adaptiveTick() else jobs.finish(job, "rejected")
+                    } else {
+                        val request = jobs.staticBatch(job) ?: return@post jobs.finish(job, "rejected")
+                        engine.checkRoutes(session, request)
+                    }
+                }
+            }.onFailure { jobs.finish(job, "stale") }
+        }
+    }
+
     internal fun cancelManualAdaptiveCheck(generation:Long,ticket:String):Boolean {
         if(!ownsReadyEngine(generation) || !RouteSnapshot.canCancelAdaptiveManual(generation,ticket))return false
         val session=token ?: return false
@@ -1440,6 +1480,11 @@ class TunnelService : VpnService() {
             val state=policies.read()
             val scope=routeScope(state) ?: return@post
             val parsed=runCatching {org.json.JSONObject(raw)}.getOrNull()
+            if (parsed?.has(RoutePollTask.CANCELLED) == true) {
+                val key = parsed.opt(RoutePollTask.CANCELLED)
+                if (parsed.length() == 1 && key is String) AddressedRouteJobs.cancelledBatch(scope, key)
+                return@post
+            }
             val rejected=parsed?.let {AdaptiveHandoff.parseRejection(it)}
             if(rejected!=null) {
                 val policy=adaptivePolicy() ?: return@post

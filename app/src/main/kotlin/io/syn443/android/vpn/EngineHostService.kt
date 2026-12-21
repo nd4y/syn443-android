@@ -86,7 +86,7 @@ class EngineHostService : Service() {
     private val proofRunning=java.util.concurrent.atomic.AtomicBoolean()
     private val overlayViewQueued=java.util.concurrent.atomic.AtomicBoolean()
     private var managedProofEnabled=false
-    private var routePoll:Runnable?=null // native worker only
+    private var routePoll:RoutePollTask<Runtime>?=null // native worker only
     private var adaptivePoll:Runnable?=null
     private var adaptivePollUntil=0L
     private fun publishAdaptive(session:String,runtime:Runtime,refusedStart:org.json.JSONObject?=null) {
@@ -114,16 +114,15 @@ class EngineHostService : Service() {
         routePoll?.let(worker::removeCallbacks)
         routePoll=null
     }
-    private fun startRoutePoll(session:String,request:String,runtime:Runtime) {
+    private fun startRoutePoll(session:String,request:String,runtime:Runtime,staticEpoch:Long?) {
         stopRoutePoll()
-        val window=RouteReportWindow(request,SystemClock.elapsedRealtime())
-        val task=object:Runnable {
+        val task=object:RoutePollTask<Runtime>(runtime,session,staticEpoch,request,SystemClock.elapsedRealtime()) {
             override fun run() {
                 if(routePoll!==this)return
                 if(token!=session || engine!==runtime) {stopRoutePoll();return}
                 val report=runCatching {runtime.routeCheckStatus()}.getOrNull()
                 val parsed=report?.let {runCatching {org.json.JSONObject(it)}.getOrNull()}
-                val decision=parsed?.let {window.accept(it.optString("request"),it.optBoolean("running"),SystemClock.elapsedRealtime())}
+                val decision=parsed?.let {observe(it,SystemClock.elapsedRealtime())}
                     ?:RouteReportWindow.Decision.DISCARD
                 if(report!=null && decision!=RouteReportWindow.Decision.DISCARD)
                     runCatching {callback?.routeState(session,report)}
@@ -415,6 +414,23 @@ class EngineHostService : Service() {
             val ordinaryEpoch = synchronized(controlLock) { ordinaryProbeEpoch }
             worker.post {if(session==token) {
                 val frame=runCatching {org.json.JSONObject(request)}.getOrNull()
+                if(frame?.has(RoutePollTask.CANCEL)==true) {
+                    val poll=routePoll ?: return@post
+                    val runtime=engine ?: return@post
+                    if(poll.canCancel(request,runtime,session,ordinaryEpoch,runtime::routeCheckStatus,SystemClock::elapsedRealtime)) {
+                        val key = frame.getString(RoutePollTask.CANCEL)
+                        val stopped = synchronized(controlLock) {
+                            poll === routePoll && runtime === engine && session == token &&
+                                ordinaryEpoch == ordinaryProbeEpoch && runtime.cancelStaticRouteRequest(key)
+                        }
+                        if (stopped) {
+                            stopRoutePoll()
+                            val ack = org.json.JSONObject().put(RoutePollTask.CANCELLED, key)
+                            runCatching { callback?.routeState(session, ack.toString()) }
+                        }
+                    }
+                    return@post
+                }
                 if(frame?.optString("kind")=="adaptive") {
                     val runtime=engine ?: return@post
                     val command=frame.optString("commandJson")
@@ -444,7 +460,7 @@ class EngineHostService : Service() {
                                 runtime.startRouteChecks(body.toString()).also { if (it) mixedProbeStarted = true }
                         }
                     }.getOrDefault(false)
-                    if (accepted && runtime != null) startRoutePoll(session,key,runtime)
+                    if (accepted && runtime != null) startRoutePoll(session,key,runtime,ordinaryEpoch.takeUnless { mixed })
                     else callback?.routeState(session,org.json.JSONObject().put("request",key)
                         .put("running",false).put("results",org.json.JSONArray()).toString())
                 }

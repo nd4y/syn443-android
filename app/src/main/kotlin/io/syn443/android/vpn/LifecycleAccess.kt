@@ -20,6 +20,23 @@ object LifecycleAccess {
         service?.get()?.cancelNetBirdDiagnostic(generation, jobId) == true
     internal fun cancelManualAdaptiveCheck(generation:Long,ticket:String):Boolean =
         service?.get()?.cancelManualAdaptiveCheck(generation,ticket)==true
+    internal fun routeJob(method: String, arg: String, generation: Long): JSONObject {
+        val owner = service?.get()?.takeIf { generation >= 0 && it.ownsReadyEngine(generation) }
+        val current = if (owner == null) -1L else generation
+        return when (method) {
+            "route-job-start" -> {
+                val provider = requireNotNull(owner)
+                AddressedRouteJobs.start(arg, generation) { job ->
+                    provider.postRouteJob(job, false) { service?.get() === provider }
+                }
+            }
+            "route-job-status" -> AddressedRouteJobs.observe(arg, current)
+            "route-job-cancel" -> AddressedRouteJobs.observe(arg, current) { job ->
+                owner?.postRouteJob(job, true) { service?.get() === owner } == true
+            }
+            else -> error("unsupported_operation")
+        }
+    }
     @Synchronized fun attach(value:TunnelService){service=java.lang.ref.WeakReference(value)}
     @Synchronized fun detach(value:TunnelService){if(service?.get()===value)service=null}
     @Synchronized internal fun recordControllerStartup(store: StateStore) {

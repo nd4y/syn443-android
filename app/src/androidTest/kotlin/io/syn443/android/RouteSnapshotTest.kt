@@ -2,6 +2,7 @@ package io.syn443.android
 
 import io.syn443.android.vpn.RouteProbeDurations
 import io.syn443.android.vpn.RouteSnapshot
+import io.syn443.android.vpn.AddressedRouteJobs
 import io.syn443.android.vpn.EngineConfig
 import io.syn443.android.vpn.LifecycleAccess
 import io.syn443.recovery.RouteScope
@@ -14,6 +15,111 @@ import org.junit.Test
 class RouteSnapshotTest {
     private val config="""{"outbounds":[{"type":"direct","tag":"public"},{"type":"direct","tag":"internal"},{"type":"direct","tag":"unused"}],"route":{"final":"public"},"route_checks":[{"outbound":"public","required":true,"checks":[{"method":"https_204","target":"https://probe.example.org/generate_204"}]},{"outbound":"internal","checks":[{"method":"ssh_banner","target":"192.0.2.9:22"}]}]}"""
     private val scope=RouteScope(4,2,3,"test-session","config-test")
+    private fun manualOwner(): RouteScope {
+        val active = scope.copy(config = java.util.UUID.randomUUID().toString())
+        RouteSnapshot.configure(config, active.config)
+        RouteSnapshot.owner(active)
+        return active
+    }
+
+    @Test fun queuedCancellationCannotRunOrFollowAnUnrelatedRouteJob() {
+        val owner = manualOwner()
+        val jobs = AddressedRouteJobs
+        lateinit var job: AddressedRouteJobs.Job
+        val reply = jobs.start("route-1", owner.intent) { job = it; true }
+        assertEquals(setOf("schemaVersion", "jobId", "state"), reply.keys().asSequence().toSet())
+        assertEquals("queued", reply.getString("state"))
+        assertEquals(job.id, reply.getString("jobId"))
+        assertNotEquals(job.ticket.replace("-", ""), job.id)
+        assertThrows(IllegalArgumentException::class.java) {
+            jobs.start("route-2", owner.intent) { error("busy") }
+        }
+        fun cancel(id: String) = jobs.observe(id, owner.intent) { error("nothing dispatched") }.getString("state")
+        assertEquals("stale", cancel("a".repeat(32)))
+        assertEquals("cancelled", cancel(job.id))
+        assertNull(jobs.begin(job))
+        assertEquals("cancelled", cancel(job.id))
+        val failed = jobs.start("route-1", owner.intent) { false }
+        assertEquals("rejected", failed.getString("state"))
+        assertEquals("stale", cancel(job.id))
+        RouteSnapshot.owner(null)
+    }
+
+    @Test fun addressedCancelNeverTakesOverAnAutomaticBatchOrAnotherNetwork() {
+        val owner = manualOwner()
+        val jobs = AddressedRouteJobs
+        lateinit var job: AddressedRouteJobs.Job
+        jobs.start("route-1", owner.intent) { job = it; true }
+        assertEquals("public", jobs.begin(job))
+        val key = JSONObject(requireNotNull(jobs.staticBatch(job))).getString("request")
+        assertNotEquals(job.id, key.replace("-", ""))
+        assertEquals("cancelling", jobs.observe(job.id, owner.intent) { true }.getString("state"))
+        assertEquals("cancelling", jobs.observe(job.id, owner.intent) { error("duplicate") }.getString("state"))
+        RouteSnapshot.cancelled()
+        val automatic = requireNotNull(RouteSnapshot.request(owner, force = true))
+        assertNull(jobs.pendingCancellation(job))
+        assertFalse(jobs.cancelledBatch(owner, key))
+        assertEquals("stale", jobs.observe(job.id, owner.intent).getString("state"))
+        assertTrue(RouteSnapshot.update(owner, report(automatic, true)))
+        jobs.start("route-2", owner.intent) { job = it; true }
+        RouteSnapshot.owner(owner.copy(network = owner.network + 1))
+        assertNull(jobs.begin(job))
+        assertEquals("stale", jobs.observe(job.id, owner.intent).getString("state"))
+        RouteSnapshot.owner(null)
+    }
+
+    @Test fun addressedStaticJobFinishesOnlyOnItsOwnTerminalReceipt() {
+        val owner = manualOwner()
+        val jobs = AddressedRouteJobs
+        lateinit var job: AddressedRouteJobs.Job
+        jobs.start("route-1", owner.intent) { job = it; true }
+        requireNotNull(jobs.begin(job))
+        val wire = requireNotNull(jobs.staticBatch(job))
+        val terminal = JSONObject(report(wire, false))
+        terminal.getJSONArray("results").remove(1)
+        assertFalse(RouteSnapshot.update(owner, JSONObject(terminal.toString()).put("request", "foreign").toString()))
+        assertEquals("running", jobs.observe(job.id, owner.intent).getString("state"))
+        jobs.observe(job.id, owner.intent) { true }
+        val late = requireNotNull(jobs.pendingCancellation(job))
+        assertFalse(jobs.cancelledBatch(owner, "other"))
+        assertTrue(RouteSnapshot.update(owner, terminal.toString()))
+        assertFalse(jobs.cancelledBatch(owner, late))
+        assertEquals("finished", jobs.observe(job.id, owner.intent) { error("terminal") }.getString("state"))
+        jobs.start("route-2", owner.intent) { job = it; true }
+        requireNotNull(jobs.begin(job))
+        val next = JSONObject(requireNotNull(jobs.staticBatch(job))).getString("request")
+        jobs.observe(job.id, owner.intent) { true }
+        assertEquals(next, jobs.pendingCancellation(job))
+        assertFalse(jobs.cancelledBatch(owner.copy(network = owner.network + 1), next))
+        assertTrue(jobs.cancelledBatch(owner, next))
+        assertFalse(jobs.cancelledBatch(owner, next))
+        assertEquals("cancelled", jobs.observe(job.id, owner.intent).getString("state"))
+        RouteSnapshot.owner(null)
+    }
+
+    @Test fun routeJobTimeoutAndOwnerLossDiscardLateCompletion() {
+        val owner = manualOwner()
+        val jobs = AddressedRouteJobs
+        lateinit var job: AddressedRouteJobs.Job
+        jobs.start("route-1", owner.intent, 100) { job = it; true }
+        assertNull(jobs.begin(job, 35_100))
+        jobs.finish(job, "finished")
+        assertEquals("stale", jobs.observe(job.id, owner.intent, 35_100).getString("state"))
+        jobs.start("route-1", owner.intent, 100) { job = it; true }
+        requireNotNull(jobs.begin(job, 101))
+        jobs.finish(job, "finished", 35_100)
+        assertEquals("stale", jobs.observe(job.id, owner.intent, 35_100).getString("state"))
+        jobs.start("route-1", owner.intent) { job = it; true }
+        requireNotNull(jobs.begin(job))
+        jobs.observe(job.id, owner.intent) { true }
+        jobs.cancellationRefused(job)
+        assertEquals("running", jobs.observe(job.id, owner.intent).getString("state"))
+        jobs.finish(job, "finished")
+        assertEquals("finished", jobs.observe(job.id, owner.intent).getString("state"))
+        jobs.start("route-1", owner.intent) { job = it; true }
+        assertEquals("stale", jobs.observe(job.id, owner.intent + 1) { error("owner changed") }.getString("state"))
+        RouteSnapshot.owner(null)
+    }
     private fun setup(){RouteSnapshot.configure(config,"test-${java.util.UUID.randomUUID()}");RouteSnapshot.owner(scope)}
     private fun report(request:String,ok:Boolean,running:Boolean=false)=JSONObject().put("request",JSONObject(request).getString("request")).put("running",running).put("results",org.json.JSONArray()
         .put(JSONObject().put("id","route-1").put("complete",true).put("ok",ok).put("code",if(ok)"ok" else "dial_failed").put("elapsedMs",5).put("sampledElapsedMs",android.os.SystemClock.elapsedRealtime()).put("path",org.json.JSONArray().put("route-1")))

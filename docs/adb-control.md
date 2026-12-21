@@ -80,6 +80,54 @@ including the expected previous revision, submitted digest and observed
 write state. If the receipt is invalid, check the current revision before
 retrying an apply. The device may already have committed it.
 
+## Command receipts
+
+Add `--receipt` to any command to opt in to schema version 2. Existing
+scripts receive version 1 by default. Each JSON line, including a follow
+snapshot or error, has an operation, state and revision. The revision is
+the confirmed configuration digest when the operation exposes it. It is
+`null` when unknown, including all local-read replies. There is no extra
+request to fill this field. A job ID appears only for supported operations.
+
+- `accepted` means the device acknowledged the request. Poll for the outcome.
+- `completed` means the command returned a result. Check the result before
+  treating a path as reachable.
+- `rejected` means the request was refused.
+- `unknown` means the outcome cannot be confirmed. Reconcile the current
+  state before repeating a command that could change it.
+
+Exit 0 means a valid reply was returned, including a job status reporting a
+refused request. Exit 2 signals invalid arguments, 3 transport failure,
+4 device refusal or unsupported access, 5 an invalid response and 130 an
+interruption. A transport timeout or an interrupt can follow a successful
+write. Neither triggers a second write.
+
+## Addressed route checks in debug builds
+
+First check for `route-job-start` in debug capabilities. Choose an
+individually checkable route from `routes-status`. Use the returned
+32-character job ID for subsequent commands.
+
+```text
+python3 tools/syn443ctl.py --serial <adb-serial> --receipt route-job-start --route route-1
+python3 tools/syn443ctl.py --serial <adb-serial> --receipt route-job-status --job-id <job-id>
+python3 tools/syn443ctl.py --serial <adb-serial> --receipt route-job-cancel --job-id <job-id>
+```
+
+The controller retains one manual job in memory. A check can be `queued`,
+`running` or `cancelling`. Stop polling when it becomes `finished`,
+`cancelled`, `rejected` or `stale`. A finished measurement can still
+report a failed route. Read `routes-status` for route health. The controller
+withdraws a running static measurement only after the engine acknowledges
+cancellation of its exact request. A completed measurement wins a late race.
+The adaptive scheduler can reject a busy, unsupported or ineligible group.
+It uses the existing check budget. A background batch has no public job ID.
+
+An owner change, lost controller, replaced job or expired observation
+window can produce `stale`. Wait at most 35 seconds for an active job.
+Never use the unscoped legacy `routes-cancel` as a fallback. Job operations
+are unavailable through the release local-read grant.
+
 ## Development controls
 
 Use `python3 tools/syn443ctl.py --serial <adb-serial> capabilities` to check
@@ -102,11 +150,8 @@ through ADB shell. It does not open a management port.
 | `mode-set --stamp <stamp> --mode WIFI --minutes 15` | Submit one temporary choice from the latest `mode-get`. Use `--mode AUTO --minutes 0` to clear a manual choice. Read `mode-get` again for the effective mode. |
 | `config-plan`, `config-apply` | Validate and optionally write an unmanaged local config while the VPN is fully Off |
 
-A successful command submission is not a successful connection. Read
-`status` for the actual state. Every response has `schemaVersion` and
-`operation`. Exit codes: 0 for a response, 2 for invalid arguments,
-3 for ADB timeout/transport failure, 4 for a rejected command, 5 for a
-malformed reply, and 130 for interruption.
+Read `status` to confirm the connection after submitting a command.
+See [Command receipts](#command-receipts) for the exit codes.
 
 To update a local config, run `config-plan --file <config.json>`, inspect
 the returned `baseRevision` and `candidateRevision`, then supply both to

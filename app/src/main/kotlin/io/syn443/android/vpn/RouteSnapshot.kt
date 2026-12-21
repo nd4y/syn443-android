@@ -366,6 +366,10 @@ object RouteSnapshot {
         if(scope!=live || scope.config!=revision || stamp==null || stamp!=manualContext) return null
         return rows.singleOrNull {it.id==id && it.individuallyCheckable()}?.tag
     }
+    @Synchronized internal fun manualOwner(generation: Long): RouteScope? =
+        live?.takeIf { it.intent == generation && it.config == revision }
+    @Synchronized internal fun pendingManual(scope: RouteScope, key: String): Boolean =
+        key.isNotEmpty() && scope == live && scope == current && key == pending
     /** Read the current snapshot's opaque route ID without creating a manual
      * stamp, starting probes, or importing any health observation. */
     @Synchronized internal fun resolveAssignedRoute(
@@ -494,6 +498,7 @@ object RouteSnapshot {
         if(!running) {
             for (id in queued - measuredInRequest) recordMissingResult(id, scope, now)
             completedReceipt=pending
+            AddressedRouteJobs.completedBatch(scope, pending)
             pending="";queued=emptySet()
         }
         return true

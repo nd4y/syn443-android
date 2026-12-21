@@ -707,6 +707,13 @@ class ControlProvider : ContentProvider() {
                             .put("page", view.page).put("request", view.request).toString())
                     }
                 }
+                "route-job-start", "route-job-status", "route-job-cancel" -> {
+                    require(io.syn443.android.BuildConfig.DEBUG && caller == 2000 && (extras == null || extras.isEmpty))
+                    val checkpoint = store.checkpoint()
+                    val result = LifecycleAccess.routeJob(method, requireNotNull(arg),
+                        if (checkpoint.desiredOn) checkpoint.generation else -1L)
+                    return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+                }
                 "routes-status" -> return Bundle().apply {
                     putBoolean("ok",true)
                     putString("json",RouteSnapshot.view(LifecycleAccess.engineStatus(context,store.read())).toString())
@@ -836,6 +843,7 @@ class ControlProvider : ContentProvider() {
                 result.put("netbirdDiagnosticCancellation", true).put("overlayProviderHealth", true)
                 result.put("localConfigControl",io.syn443.android.BuildConfig.DEBUG)
                 result.put("operatorNetworkMode",io.syn443.android.BuildConfig.DEBUG)
+                if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) result.put("addressedRouteJobs", true)
                 if (result.optString("reason") == "policy_waiting_restart_budget" && result.optBoolean("desiredOn")) {
                     result.put("policyRetryAt", Recovery.replacementReadyAt(store.checkpoint(result), System.currentTimeMillis()))
                 }

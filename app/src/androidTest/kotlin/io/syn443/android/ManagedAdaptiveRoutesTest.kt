@@ -920,6 +920,184 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun addressedManualRequiresAnIdleOwnerAndConfirmsOnlyTheRequestedIncumbent() {
+        Harness(config(groupCount=2,choices=1)).use {h->
+            val ticket=java.util.UUID.randomUUID().toString()
+            val outcomes=mutableListOf<String>()
+            fun request(now:Long,tag:String="managed-00",scope:RouteScope=h.scope,id:String=ticket) =
+                h.controller.requestAddressedManual(scope,tag,id,now) {outcomes+=it}
+            assertFalse(request(1_000))
+            h.ready()
+            assertFalse(request(1_000))
+            val other=checkNotNull(h.tick(1_000))
+            assertEquals("group-01",other.getString("group"))
+            h.selected(other,1_000)
+            val first=checkNotNull(h.tick(6_000))
+            assertFalse(request(6_000,tag="managed-01"))
+            h.selected(first,6_000)
+            assertFalse(request(10_999))
+            assertFalse(request(11_000,scope=h.scope.copy(network=h.scope.network+1)))
+            assertFalse(request(11_000,tag="missing"))
+            assertFalse(request(11_000,id="not-a-ticket"))
+            assertTrue(request(11_000))
+            assertFalse(request(11_000,tag="managed-01",id=java.util.UUID.randomUUID().toString()))
+            assertNull(h.manualStatus())
+            assertFalse(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,ticket))
+            assertEquals(2,h.starts().size)
+            val probe=checkNotNull(h.tick(11_000,false,false))
+            assertEquals("group-00",probe.getString("group"))
+            assertEquals(hopsOf(first),hopsOf(probe))
+            assertNotEquals(ticket,probe.getString("request"))
+            assertEquals("commit",h.measured(probe,11_100,12).getString("command"))
+            assertTrue(outcomes.isEmpty())
+            assertFalse(h.cancelManual(ticket,11_200))
+            val ack=h.result(probe,"selected",selected=true)
+            h.report(ack,11_300)
+            h.report(ack,11_400)
+            assertEquals(listOf("finished"),outcomes)
+            assertNull(h.manualStatus())
+            assertNull(h.tick(16_000,false,false))
+            assertEquals(3,h.starts().size)
+        }
+    }
+
+    @Test fun addressedManualTicketStaysPrivateWhileLocalManualControlRemainsAvailable() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val ticket=java.util.UUID.randomUUID().toString()
+            val results=mutableListOf<String>()
+            fun assertPrivate() {
+                assertNull(h.manualStatus())
+                assertNull(h.manualStatus(own=false))
+                assertFalse(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,ticket))
+                assertFalse(h.view(includeIngressDependencies=true,includeStability=true).toString().contains(ticket))
+                assertTrue(h.frames.none {it.contains(ticket)})
+            }
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",ticket,6_000) {results+=it})
+            assertPrivate()
+            val probe=checkNotNull(h.tick(6_000,false,false))
+            assertPrivate()
+            assertTrue(h.cancelManual(ticket,6_100))
+            assertPrivate()
+            h.report(h.result(probe,"cancelled",selected=true).put("checkCode",""),6_200)
+            assertPrivate()
+            assertEquals(listOf("cancelled"),results)
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val local=checkNotNull(h.manualStatus()).getString("ticket")
+            assertNotEquals(ticket,local)
+            assertTrue(RouteSnapshot.canCancelAdaptiveManual(h.scope.intent,local))
+            assertFalse(h.cancelManual(ticket,6_300))
+            assertTrue(h.cancelManual(local,6_300))
+            assertEquals(listOf("cancelled"),results)
+        }
+    }
+
+    @Test fun addressedManualCancellationNeverBorrowsATicketOrAcceptsALateResult() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val results=mutableListOf<String>()
+            fun request(ticket:String,now:Long) =
+                h.controller.requestAddressedManual(h.scope,"managed-00",ticket,now) {results+=it}
+            val first=java.util.UUID.randomUUID().toString()
+            assertTrue(h.controller.requestGroupCheck(h.scope,"managed-00",manual=true))
+            val local=checkNotNull(h.manualStatus()).getString("ticket")
+            assertFalse(request(first,6_000))
+            assertFalse(h.cancelManual(first,6_000))
+            assertTrue(h.cancelManual(local,6_000))
+            assertTrue(request(first,6_000))
+            assertTrue(h.cancelManual(first,6_100))
+            assertEquals(listOf("cancelled"),results)
+            assertEquals(1,h.starts().size)
+            val second=java.util.UUID.randomUUID().toString()
+            assertTrue(request(second,6_200))
+            val probe=checkNotNull(h.tick(6_200,false,false))
+            assertFalse(h.cancelManual(first,6_300))
+            assertTrue(h.cancelManual(second,6_400))
+            h.report(h.result(probe,"verified"),6_500)
+            val ack=h.result(probe,"cancelled",selected=true).put("checkCode","")
+            h.report(JSONObject(ack.toString()).put("running",true),6_600)
+            assertEquals(listOf("cancelled"),results)
+            h.report(ack,6_700)
+            h.report(ack,6_800)
+            h.report(h.result(probe,"selected",selected=true),6_900)
+            assertEquals(listOf("cancelled","cancelled"),results)
+            assertEquals(1,h.commands.count {it.optString("command")=="commit"})
+            assertNull(h.manualStatus())
+        }
+    }
+
+    @Test fun addressedManualExpiryCannotRefreshEvidenceOrFinishTwice() {
+        for(commitSent in listOf(false,true))Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000,100)
+            val outcomes=mutableListOf<String>()
+            val ticket=java.util.UUID.randomUUID().toString()
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",ticket,6_000) {outcomes+=it})
+            val probe=checkNotNull(h.tick(6_000,false,false))
+            if(commitSent)assertEquals("commit",h.measured(probe,6_100,20).getString("command"))
+            assertNull(h.tick(36_000,false,false))
+            assertEquals(listOf("stale"),outcomes)
+            assertNull(h.manualStatus())
+            if(commitSent) {
+                h.report(h.result(probe,"selected",selected=true),36_100)
+            } else {
+                assertEquals("discard",h.measured(probe,36_100,20).getString("command"))
+                h.report(h.result(probe,"discarded"),36_200)
+            }
+            val row=h.view().getJSONArray("routes").getJSONObject(0)
+            assertEquals(100,row.getInt("latencyMs"))
+            assertTrue(row.getLong("ageMs")>=35_000)
+            assertEquals(listOf("stale"),outcomes)
+        }
+    }
+
+    @Test fun addressedManualLosesAuthorityOnOwnerChangeLeaseExpiryOrRejectedDispatch() {
+        for(change in listOf("network","native","lease","rejected","guard"))Harness(config(choices=1)).use {h->
+            val policy=AdaptivePolicyBinding(4,h.scope.config,Policy.hash("fixture-authority"),7_000,1)
+            h.controller.bind(h.scope,NetworkMode.WIFI,policy,1_000)
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val outcomes=mutableListOf<String>()
+            val ticket=java.util.UUID.randomUUID().toString()
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",ticket,6_000) {outcomes+=it})
+            if(change=="guard") {
+                h.controller.tickGuarded(6_000,false,false,{false}) {fail("lost guard dispatched")}
+            } else {
+                val probe=checkNotNull(h.tick(6_000,false,false))
+                val late=h.result(probe,"verified")
+                when(change) {
+                    "network" -> h.rebind(h.scope.copy(network=h.scope.network+1))
+                    "native" -> assertTrue(h.controller.awaitInvalidatedOwner(h.epoch+1,6_100))
+                    "lease" -> assertNull(h.tick(7_000,false,false))
+                    "rejected" -> h.controller.rejectAdmission(AdaptiveHandoff.Rejection(probe.getString("request"),
+                        probe.getLong("nativeEpoch"),probe.getString("scope")),6_100)
+                }
+                h.report(late,7_100)
+            }
+            assertEquals(change,listOf("stale"),outcomes)
+            assertNull(h.manualStatus())
+            assertEquals(1,h.commands.count {it.optString("command")=="commit"})
+        }
+    }
+
+    @Test fun addressedManualFinishedDoesNotCertifyThePath() {
+        Harness(config(choices=1)).use {h->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)),1_000)
+            val outcomes=mutableListOf<String>()
+            assertTrue(h.controller.requestAddressedManual(h.scope,"managed-00",java.util.UUID.randomUUID().toString(),6_000) {outcomes+=it})
+            val probe=checkNotNull(h.tick(6_000,false,false))
+            h.report(h.result(probe,"check_failed",selected=true).put("checkCode","dial_failed")
+                .put("checkCompletedBootMs",6_100L),6_200)
+            assertEquals(listOf("finished"),outcomes)
+            assertFalse(h.view().getBoolean("requiredReady"))
+            assertFalse(h.controller.requestAddressedManual(h.scope,"managed-00",java.util.UUID.randomUUID().toString(),11_000) {outcomes+=it})
+            assertNull(h.manualStatus())
+        }
+    }
+
     @Test fun queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork() {
         Harness(config(groupCount=2,choices=1)).use { h ->
             h.ready()

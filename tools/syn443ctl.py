@@ -36,11 +36,13 @@ METHODS = {
     "support-bundle-read": "bundle-read",
     "support-bundle-shell-state": "bundle-shell-state", "support-bundle-shell-release": "bundle-shell-release",
 }
+ROUTE_JOBS = ("route-job-start", "route-job-status", "route-job-cancel")
+METHODS.update({operation: operation for operation in ROUTE_JOBS})
 OPERATIONS = ("capabilities", "status", "auth-status", "logs", "diagnostic-bundle", "routes-status", "routes-cooldown-status",
               "routes-check", "routes-cancel", "overlay-status", "netbird-status", "netbird-diagnose", "netbird-view", "netbird-cancel",
               "vpn-start", "vpn-stop", "vpn-resume", "config-plan", "config-apply", "mode-get", "mode-set",
               "support-bundle", "support-bundle-collect", "support-bundle-status",
-              "support-bundle-cancel", "support-bundle-export", "config-render", "routes-stability-status")
+              "support-bundle-cancel", "support-bundle-export", "config-render", "routes-stability-status", *ROUTE_JOBS)
 OVERLAY_PROVIDERS = ("netbird", "tailscale", "zerotier")
 CONFIG = {"config-plan", "config-apply"}
 MAX_CONFIG = 262_144
@@ -324,6 +326,7 @@ class Device:
             raise ControlError("invalid_serial", 2)
         self.serial, self.timeout = serial, timeout
         self.local_read = local_read
+        self.receipt = False
 
     def _content_call(self, command):
         return subprocess.run(command, capture_output=True, timeout=self.timeout, check=False)
@@ -335,14 +338,14 @@ class Device:
         uri = LOCAL_READ_URI if self.local_read else URI
         command = ["adb", "-s", self.serial, "shell", "content", "call", "--uri", uri, "--method", method]
         if argument is not None:
-            route = operation == "routes-check" and re.fullmatch(r"route-[1-9][0-9]?", argument)
+            route = operation in ("routes-check", "route-job-start") and re.fullmatch(r"route-[1-9][0-9]?", argument)
             ticket = operation in CONFIG and re.fullmatch(r"(?:none|[0-9a-f]{64}):[0-9a-f]{64}:[0-9a-f]{32}", argument)
             bundle_id = operation in {"support-bundle-status", "support-bundle-cancel", "support-bundle-open",
                                       "support-bundle-shell-state", "support-bundle-shell-release"} and re.fullmatch(r"[0-9a-f]{32}", argument)
             bundle_read = operation == "support-bundle-read" and re.fullmatch(r"[0-9a-f]{32}:(?:0|[1-9][0-9]{0,5})", argument) and int(argument.split(":")[1]) <= SUPPORT_MAX
             events_before = operation == "support-bundle-collect-before" and valid_events_before(argument)
             view = canonical_view(argument) if operation == "netbird-view" else None
-            cancel = operation == "netbird-cancel" and support_hex(argument, 32)
+            cancel = operation in {"netbird-cancel", "route-job-status", "route-job-cancel"} and support_hex(argument, 32)
             provider = operation == "overlay-status" and argument in OVERLAY_PROVIDERS
             mode_change = operation == "mode-set" and valid_mode_argument(argument)
             if (not mode_change and not provider and not cancel and not route and not ticket and not bundle_id
@@ -351,7 +354,7 @@ class Device:
             # adb shell joins arguments into an Android shell command. Our closed
             # ASCII view has no apostrophe; single quoting preserves JSON quotes.
             command.extend(["--arg", "'" + view + "'" if view is not None else argument])
-        elif operation in {"netbird-view", "netbird-cancel", "overlay-status", "mode-set", "support-bundle-collect-before"}:
+        elif operation in ROUTE_JOBS or operation in {"netbird-view", "netbird-cancel", "overlay-status", "mode-set", "support-bundle-collect-before"}:
             raise ControlError("invalid_arguments", 2)
         try:
             result = self._content_call(command)
@@ -361,7 +364,8 @@ class Device:
             raise ControlError("adb_unavailable", 3) from err
         if len(result.stdout) > 262_144 or len(result.stderr) > 32_768:
             raise ControlError("reply_too_large", 5)
-        strict = self.local_read or operation.startswith("support-bundle-") or operation in CONFIG or operation == "logs"
+        strict = (self.receipt or self.local_read or operation.startswith("support-bundle-")
+                  or operation in CONFIG or operation in ROUTE_JOBS or operation == "logs")
         try:
             output = result.stdout.decode("utf-8", errors="strict" if strict else "replace")
         except UnicodeDecodeError as err:
@@ -912,13 +916,89 @@ def emit(obj):
     print(json.dumps(obj, separators=(",", ":"), ensure_ascii=True, allow_nan=False), flush=True)
 
 
+def job_receipt_fields(result):
+    """Map an explicitly authorized job reply, never a client-supplied ID."""
+    states = {"queued": "accepted", "running": "accepted", "cancelling": "accepted",
+              "finished": "completed", "cancelled": "completed", "rejected": "rejected", "stale": "unknown"}
+    if (not isinstance(result, dict) or not support_hex(result.get("jobId"), 32)
+            or not isinstance(result.get("state"), str) or result["state"] not in states):
+        raise ControlError("invalid_reply", 5)
+    revision = result.get("configRevision")
+    return {"state": states[result["state"]], "jobId": result["jobId"],
+            "revision": revision if support_hex(revision, 64) else None}
+
+
+def receipt_fields(operation, result, local_read):
+    # A receipt describes this command, never the outcome of work it merely queued.
+    # Use only its projected response. Never poll a second RPC for metadata.
+    fields = {"state": "completed", "revision": None}
+    if local_read:
+        return fields
+    if operation in ROUTE_JOBS:
+        return job_receipt_fields(result)
+    if operation in CONFIG:
+        revision = result.get("currentRevision")
+    elif operation in ("status", "vpn-start", "vpn-stop", "vpn-resume", "routes-check", "routes-cancel"):
+        revision = result.get("configRevision")
+    else:
+        revision = None
+    if support_hex(revision, 64):
+        fields["revision"] = revision
+
+    job = None
+    if operation in ("vpn-start", "vpn-stop", "vpn-resume", "routes-check", "routes-cancel", "mode-set"):
+        fields["state"] = "accepted"
+    elif operation in ("netbird-diagnose", "netbird-view", "netbird-cancel"):
+        if result.get("pending") is not True:
+            raise ControlError("invalid_reply", 5)
+        fields["state"] = "accepted"
+    elif operation == "netbird-status":
+        # Only expose a cancellation handle under the same conditions as the app.
+        overlay = result.get("netbird")
+        if isinstance(overlay, dict) and overlay.get("active") is True:
+            diagnostics = overlay.get("diagnostics")
+            if (isinstance(diagnostics, dict) and diagnostics.get("stale") is False
+                    and diagnostics.get("state") in ("preparing", "running")):
+                job = diagnostics.get("job_id")
+    elif operation in ("support-bundle-collect", "support-bundle-status", "support-bundle-cancel"):
+        if operation == "support-bundle-collect":
+            if result["state"] == "busy":
+                # This ID belongs to an existing collection, not the rejected request.
+                fields["state"] = "rejected"
+                return fields
+            if result["state"] == "collecting":
+                fields["state"] = "accepted"
+        job = result.get("id")
+    if support_hex(job, 32):
+        fields["jobId"] = job
+    return fields
+
+
+def emit_result(device, operation, result):
+    reply = {"schemaVersion": 2 if device.receipt else 1, "operation": operation, "result": result}
+    if device.receipt:
+        reply.update(receipt_fields(operation, result, device.local_read))
+    emit(reply)
+
+
+def emit_error(receipt, operation, code, exit_status):
+    reply = {"schemaVersion": 2 if receipt else 1, "operation": operation, "error": code}
+    if receipt:
+        # A timeout, interrupt or malformed acknowledgement does not prove nonexecution.
+        reply.update(state="rejected" if exit_status in (2, 4) else "unknown", revision=None)
+    if code == POLICY_REFRESH_REJECTION:
+        reply["hint"] = "Open SYN443 to refresh the VPN policy, then connect."
+    emit(reply)
+    return exit_status
+
+
 def follow(device, duration, interval):
     deadline = time.monotonic() + duration
     previous = None
     while previous is None or time.monotonic() < deadline:
         snapshot = log_snapshot(device.call("logs"))
         if snapshot != previous:
-            emit({"schemaVersion": 1, "operation": "logs", "result": snapshot})
+            emit_result(device, "logs", snapshot)
             previous = snapshot
         remaining = deadline - time.monotonic()
         if remaining > 0:
@@ -945,7 +1025,13 @@ class Arguments(argparse.ArgumentParser):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    receipt = "--receipt" in options
     parser = Arguments(description=__doc__)
+    # Keep all legacy option abbreviations unchanged unless the exact switch is supplied.
+    if receipt or "--help" in options or "-h" in options:
+        parser.add_argument("--receipt", action="store_true", help="emit a v2 command receipt for each JSON response")
     parser.add_argument("--local-read", action="store_true", help="use the local 15-minute release diagnostics grant")
     parser.add_argument("--serial", required=True, help="explicit adb device serial")
     parser.add_argument("--timeout", type=int, choices=range(1, 61), default=12, metavar="1..60")
@@ -966,12 +1052,9 @@ def main(argv=None):
                         help="include events before this device elapsed time (debug support bundles, 1..9007199254740991 ms)")
     parser.add_argument("--job-id")
     parser.add_argument("--follow-seconds", type=int, choices=range(0, 301), default=0, metavar="0..300")
+    args = None
     try:
         args = parser.parse_args(argv)
-    except ControlError as err:
-        emit({"schemaVersion": 1, "operation": None, "error": err.code})
-        return err.exit_status
-    try:
         if (args.output is not None) != (args.operation in {"support-bundle", "support-bundle-export"}) or (
             (args.bundle_id is not None) != (args.operation in {"support-bundle-status", "support-bundle-cancel", "support-bundle-export"})
         ) or (args.bundle_id is not None and not support_hex(args.bundle_id, 32)):
@@ -984,9 +1067,12 @@ def main(argv=None):
             events_before = events_before[0]
         if (args.provider is not None) != (args.operation == "overlay-status"):
             raise ControlError("invalid_arguments", 2)
-        if (args.job_id is not None) != (args.operation == "netbird-cancel") or (args.job_id is not None and not support_hex(args.job_id, 32)):
+        if (args.job_id is not None) != (args.operation in ("netbird-cancel", "route-job-status", "route-job-cancel")) or (
+                args.job_id is not None and not support_hex(args.job_id, 32)):
             raise ControlError("invalid_arguments", 2)
-        if (args.route is not None and args.operation != "routes-check") or (args.follow_seconds and args.operation != "logs"):
+        if (args.route is not None and args.operation not in ("routes-check", "route-job-start")) or (
+                args.operation == "route-job-start" and not re.fullmatch(r"route-[1-9][0-9]?", args.route or "")) or (
+                args.follow_seconds and args.operation != "logs"):
             raise ControlError("invalid_arguments", 2)
         if (args.operation == "netbird-view") != (args.section is not None and args.page is not None) or \
                 (args.operation != "netbird-view" and (args.section is not None or args.page is not None)):
@@ -1005,6 +1091,7 @@ def main(argv=None):
                 args.operation in LOCAL_READ_ONLY and not args.local_read):
             raise ControlError("unsupported_operation", 4)
         device = Device(args.serial, args.timeout, local_read=True) if args.local_read else Device(args.serial, args.timeout)
+        device.receipt = receipt
         if args.local_read and args.operation == "capabilities":
             data = {"access": "local_read_grant", "operations": local_read_operations(device.call("capabilities"))}
         elif args.operation == "auth-status":
@@ -1049,9 +1136,18 @@ def main(argv=None):
                 and (op not in {"mode-get", "mode-set"} or state.get("operatorNetworkMode") is True)
                 and (op != "overlay-status" or state.get("overlayProviderHealth") is True)
                 and (op != "netbird-cancel" or state.get("netbirdDiagnosticCancellation") is True)
+                and (op not in ROUTE_JOBS or state.get("addressedRouteJobs") is True)
             ]
             data = {"operations": operations, "access": "debug_adb_shell",
                     "device": {**numbers(state, NUMBERS), "unlocked": state.get("phase") != "NeedsUnlock"}}
+        elif args.operation in ROUTE_JOBS:
+            data = device.call(args.operation, args.route if args.operation == "route-job-start" else args.job_id)
+            if (not isinstance(data, dict) or set(data) != {"schemaVersion", "state", "jobId"}
+                    or type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1
+                    or (args.job_id is not None and data["jobId"] != args.job_id)
+                    or (args.operation == "route-job-start" and data["state"] not in ("queued", "rejected"))):
+                raise ControlError("invalid_reply", 5)
+            job_receipt_fields(data)
         elif args.operation in {"mode-get", "mode-set"}:
             if not device.supports_type("network-mode", b"application/vnd.syn443.network-mode-v1"):
                 raise ControlError("unsupported_operation", 4)
@@ -1093,15 +1189,13 @@ def main(argv=None):
                 data = log_snapshot(data)
             elif args.operation == "netbird-status":
                 data = {"netbird": data.get("netbird"), **numbers(data, NUMBERS)}
-        emit({"schemaVersion": 1, "operation": args.operation, "result": data})
+        emit_result(device, args.operation, data)
         return 0
     except ControlError as err:
-        reply = {"schemaVersion": 1, "operation": args.operation, "error": err.code}
-        if err.code == POLICY_REFRESH_REJECTION:
-            reply["hint"] = "Open SYN443 to refresh the VPN policy, then connect."
-        emit(reply)
-        return err.exit_status
+        return emit_error(receipt, args.operation if args else None, err.code, err.exit_status)
     except KeyboardInterrupt:
+        if receipt:
+            return emit_error(True, args.operation if args else None, "interrupted", 130)
         return 130
 
 
