@@ -129,6 +129,48 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 f'AC21 checkpoint: phase=baseline, step=window_before, result={result}, receipts=000',
             ])
 
+    def test_ac21_apply_boundary_and_dns_completion_are_closed_failure_categories(self):
+        states = ('missing', 'pending', 'sent')
+        for phase in ('baseline', 'restored', 'no_reader'):
+            boundaries = ('no_reader',) if phase == 'no_reader' else (
+                'unchecked', 'stable', 'unavailable', 'changed', 'incomplete')
+            for boundary, a, aaaa in product(boundaries, states, states):
+                receipts = f'{int(a != "missing")}{int(aaaa != "missing")}1'
+                head = (f'java.lang.AssertionError: SYN443_AC21_V2 phase={phase} step=provider '
+                        f'result=timeout_ok_ok receipts={receipts} apply={boundary} a={a} aaaa={aaaa}')
+                self.assertEqual((phase, 'provider', 'timeout_ok_ok', receipts, boundary, a, aaaa),
+                                 ac21_checkpoint(head))
+        head = ('java.lang.AssertionError: SYN443_AC21_V2 phase=restored step=provider '
+                'result=timeout_ok_ok receipts=011 apply=stable a=missing aaaa=sent')
+        for code in (-1, -2):
+            self.assertEqual(self._ac21_report(head + '\nCaused by: private-token', AC21_IDENTITY, code), [
+                'failure: ' + '.'.join(AC21_IDENTITY) if code == -2 else 'error: ' + '.'.join(AC21_IDENTITY),
+                'Test failure category: assertion',
+                'AC21 checkpoint: phase=restored, step=provider, result=timeout_ok_ok, receipts=011, '
+                'apply=stable, a=missing, aaaa=sent',
+            ])
+
+    def test_ac21_apply_boundary_disallows_untrusted_and_conflicting_receipts(self):
+        head = ('java.lang.AssertionError: SYN443_AC21_V2 phase=restored step=window_after '
+                'result=timeout_ok_ok receipts=111 apply=changed a=pending aaaa=sent')
+        for invalid in (
+            head.replace('V2', 'V1'), head.replace('V2', 'V3'), head.partition(' apply=')[0],
+            head.replace('changed', 'no_reader'), head.replace('restored', 'no_reader'),
+            head.replace('changed', 'private-token'), head.replace('sent', 'private-token'),
+            head.replace('pending', 'private-token'), head + ' private-token',
+            head.replace('111', '011'), head.replace('111', '101'), head.replace('pending', 'missing'),
+            head.replace('sent', 'missing'), head + ' aaaa=sent', head + '\n',
+        ):
+            self.assertIsNone(ac21_checkpoint(invalid))
+        for stack, identity, code in (
+            (head, HANDOVER_IDENTITY, -2), (head, AC15_IDENTITY, -2),
+            (head, AC21_IDENTITY, 0), (head, AC21_IDENTITY, -3), (head, AC21_IDENTITY, -4),
+            (head + '\nINSTRUMENTATION_STATUS: stack=' + head, AC21_IDENTITY, -2),
+            ('private-token\nINSTRUMENTATION_STATUS: stack=' + head, AC21_IDENTITY, -2),
+        ):
+            lines = self._ac21_report(stack, identity, code)
+            self.assertFalse(any('AC21 checkpoint' in line or 'private-token' in line for line in lines))
+
     def test_ac21_rejects_injected_duplicate_foreign_and_nonfailure_evidence(self):
         owner, method = AC21_IDENTITY
         head = 'java.lang.AssertionError: SYN443_AC21_V1 phase=restored step=provider result=ok_ok_ok receipts=111'

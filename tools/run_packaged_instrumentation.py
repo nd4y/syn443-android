@@ -154,12 +154,22 @@ def vpn_lifecycle_snapshot(stack_head):
 def ac21_checkpoint(stack_head):
     # Admit only the synthetic outcome, never the per-probe challenge, shell reply or exception text.
     match = re.fullmatch(
-        r'java\.lang\.AssertionError: SYN443_AC21_V1 phase=(baseline|no_reader|restored) '
+        r'java\.lang\.AssertionError: SYN443_AC21_V([12]) phase=(baseline|no_reader|restored) '
         r'step=(window_before|provider|window_after|receipts) '
         r'result=(none|uid|before|dns_a|dns_aaaa|ipv6|after|unknown|(?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout)) '
-        r'receipts=([01]{3})', stack_head,
+        r'receipts=([01]{3})(?: apply=(unchecked|no_reader|incomplete|changed|unavailable|stable) '
+        r'a=(missing|pending|sent) aaaa=(missing|pending|sent))?', stack_head,
     )
-    return match.groups() if match else None
+    if not match:
+        return None
+    version, phase, step, result, receipts, boundary, a, aaaa = match.groups()
+    if version == '1':
+        return (phase, step, result, receipts) if boundary is None else None
+    if boundary is None or (phase == 'no_reader') != (boundary == 'no_reader'):
+        return None
+    if (a == 'missing') != (receipts[0] == '0') or (aaaa == 'missing') != (receipts[1] == '0'):
+        return None
+    return phase, step, result, receipts, boundary, a, aaaa
 
 
 def handover_checkpoint(stack_head):
@@ -318,8 +328,12 @@ def parse_run(output, *, timed_out=False, timing=None):
                 button, result, error, lifecycle = resource_ui_checkpoints[classname, method]
                 print(f'Resource UI checkpoint: button={button}, result={result}, error={error}, lifecycle={lifecycle}')
             if code in (-1, -2) and ac21_checkpoints.get((classname, method)) is not None:
-                phase, step, result, receipts = ac21_checkpoints[classname, method]
-                print(f'AC21 checkpoint: phase={phase}, step={step}, result={result}, receipts={receipts}')
+                phase, step, result, receipts, *observations = ac21_checkpoints[classname, method]
+                line = f'AC21 checkpoint: phase={phase}, step={step}, result={result}, receipts={receipts}'
+                if observations:
+                    boundary, a, aaaa = observations
+                    line += f', apply={boundary}, a={a}, aaaa={aaaa}'
+                print(line)
             if code in (-1, -2) and handover_checkpoints.get((classname, method)) is not None:
                 result, udp, same = handover_checkpoints[classname, method]
                 print(f'Handover baseline: result={result}, received/matched/sent={udp}, '

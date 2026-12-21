@@ -419,7 +419,9 @@ class VpnLifecycleTest {
         await { wifiPresent(requireValidated = true) }
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
         val challenge = AtomicReference<String>()
-        val dnsReceipts = ConcurrentHashMap.newKeySet<String>()
+        // Absent means no matching question. False records a match before send()
+        // returns, so even an unfinished reply fails the stopped-phase check.
+        val dnsReceipts = ConcurrentHashMap<String, Boolean>()
         val listening = java.util.concurrent.CountDownLatch(1)
         val worker = workers.submit {
             try {
@@ -430,8 +432,10 @@ class VpnLifecycleTest {
                     val token = challenge.get() ?: continue
                     val type = TunnelTrafficProvider.prepareReply(packet, token)
                     if (type != 0) {
-                        dnsReceipts.add("$token-$type")
+                        val key = "$token-$type"
+                        dnsReceipts.putIfAbsent(key, false)
                         resolver.send(packet)
+                        dnsReceipts[key] = true
                     }
                 }
             } catch (error: SocketException) {
@@ -469,11 +473,30 @@ class VpnLifecycleTest {
                 }
                 return current.getLong("networkEpoch")
             }
+            data class Applied(val sent: Long, val completed: Long)
+            val unavailable = Applied(-1, -1)
+            fun applied(epoch: Long): Applied? {
+                val timing = networkApplyTiming()
+                // A newly started owner may not have received an interface update.
+                // Its absence must remain stable, just like a completed update.
+                return when (timing.getString("availability")) {
+                    "unavailable" -> unavailable
+                    "current" -> {
+                        val sent = timing.optLong("sentElapsedMs", -1)
+                        val completed = timing.optLong("appliedElapsedMs", -1)
+                        if (timing.optLong("generation", -1) != generation ||
+                            timing.optLong("networkEpoch", -1) != epoch ||
+                            sent < 0 || completed < sent) null else Applied(sent, completed)
+                    }
+                    else -> error("Unknown interface timing state")
+                }
+            }
             fun sample(phase: String, expectedPid: Int?) {
                 val expected = expectedPid != null
                 val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
                 val command = "content call --uri content://io.syn443.android.test.traffic --method"
                 var readyEpoch = -1L
+                var readyApply = unavailable
                 if (expected) {
                     // The first Online can precede an asynchronous native interface reset.
                     // Both ordinary batches must see the test UID ready on the same applied
@@ -496,57 +519,83 @@ class VpnLifecycleTest {
                         if (epoch == checkedEpoch && sampled <= checkedHealth) return@await false
                         checkedEpoch = epoch
                         checkedHealth = sampled
-                        val timing = networkApplyTiming()
-                        val applied = when (timing.getString("availability")) {
-                            "unavailable" -> 0L
-                            "current" -> {
-                                val receipt = timing.optLong("appliedElapsedMs", -1)
-                                if (timing.optLong("generation", -1) != generation ||
-                                    timing.optLong("networkEpoch", -1) != epoch || receipt !in 0L..sampled) {
-                                    readyEpoch = -1L
-                                    return@await false
-                                }
-                                receipt
-                            }
-                            else -> error("Unknown interface timing state")
+                        val observed = applied(epoch)
+                        if (sampled < 0 || observed == null || observed.completed > sampled) {
+                            readyEpoch = -1L
+                            return@await false
                         }
                         val link = shell("$command ready --arg $token").toString(Charsets.UTF_8)
                         if ("result=${token}_ready" !in link) {
                             readyEpoch = -1L
                             return@await false
                         }
-                        if (readyEpoch != epoch || firstHealth < applied) {
+                        if (readyEpoch != epoch || readyApply != observed || firstHealth < observed.completed) {
                             readyEpoch = epoch
+                            readyApply = observed
                             firstHealth = sampled
                             return@await false
                         }
-                        sampled > firstHealth
+                        if (sampled <= firstHealth) return@await false
+                        // Recheck after the cross-UID link observation. A new
+                        // update invalidates both batches before any send.
+                        if (applied(epoch) != observed) {
+                            readyEpoch = -1L
+                            return@await false
+                        }
+                        true
                     }
                 }
                 var step = "window_before"
                 var result = "none"
+                var boundary = if (expected) "unchecked" else "no_reader"
                 try {
                     val epoch = assertWindow(expectedPid)
-                    if (expected) assertEquals(readyEpoch, epoch)
+                    fun inspectBoundary(): String {
+                        val observed = applied(epoch)
+                        return when {
+                            observed == null -> "incomplete"
+                            observed != readyApply -> "changed"
+                            observed == unavailable -> "unavailable"
+                            else -> "stable"
+                        }
+                    }
+                    if (expected) {
+                        assertEquals(readyEpoch, epoch)
+                        boundary = inspectBoundary()
+                        assertTrue(boundary == "stable" || boundary == "unavailable")
+                    }
                     step = "provider"
                     challenge.set(token)
                     val reply = shell("$command sample --arg $token").toString(Charsets.UTF_8)
+                    // One provider invocation contains all three probes. Observe the
+                    // boundary immediately on return, even when the first probe timed out.
+                    if (expected) boundary = inspectBoundary()
                     val invalid = Regex("""result=invalid_(uid|before|dns_aaaa|dns_a|ipv6|after)\b""")
                     val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
                     result = invalid.find(reply)?.groupValues?.get(1)
                         ?: outcomes.find(reply)?.groupValues?.get(1) ?: "unknown"
                     step = "window_after"
                     assertEquals(epoch, assertWindow(expectedPid))
+                    if (expected) assertTrue(boundary == "stable" || boundary == "unavailable")
                     step = "provider"
                     assertEquals(if (expected) "ok_ok_ok" else "timeout_timeout_timeout", result)
                     step = "receipts"
-                    assertEquals(expected, "$token-1" in dnsReceipts)
-                    assertEquals(expected, "$token-28" in dnsReceipts)
+                    val requiredReceipt: Boolean? = if (expected) true else null
+                    assertEquals(requiredReceipt, dnsReceipts["$token-1"])
+                    assertEquals(requiredReceipt, dnsReceipts["$token-28"])
                     assertEquals(expected, token in ipv6Receipts)
-                } catch (failure: AssertionError) {
-                    val receipts = listOf("$token-1" in dnsReceipts, "$token-28" in dnsReceipts, token in ipv6Receipts)
+                } catch (_: AssertionError) {
+                    fun state(receipt: Boolean?) = when (receipt) {
+                        null -> "missing"
+                        false -> "pending"
+                        true -> "sent"
+                    }
+                    val a = dnsReceipts["$token-1"]
+                    val aaaa = dnsReceipts["$token-28"]
+                    val receipts = listOf(a != null, aaaa != null, token in ipv6Receipts)
                         .joinToString("") { if (it) "1" else "0" }
-                    throw AssertionError("SYN443_AC21_V1 phase=$phase step=$step result=$result receipts=$receipts", failure)
+                    throw AssertionError("SYN443_AC21_V2 phase=$phase step=$step result=$result receipts=$receipts " +
+                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)}")
                 }
             }
             sample("baseline", original)
