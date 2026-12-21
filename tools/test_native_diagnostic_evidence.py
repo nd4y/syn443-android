@@ -13,7 +13,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(82, verify(rows, names, package))
+        self.assertEqual(101, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -21,6 +21,21 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
         for stream in ('native-tests', 'native-race-tests'):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
+
+    def test_xhttp_aaaa_requires_every_protocol_and_both_auth_failures(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        group = 'TestRegisteredDNSAAAAThroughXHTTP'
+        required = {group} | {f'{group}/{transport}/{case}'
+                              for transport in ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
+                              for case in ('valid', 'wrong-uuid', 'wrong-entry-auth')}
+        self.assertEqual(required, {name for name in names if name.startswith(group)})
+        for name in required:
+            others = self.rows(names - {name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), self.rows({name}, package=package) * 2):
+                with self.subTest(name=name), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
 
     def test_requires_all_real_start_and_pass_records(self):
         self.assertEqual(24, verify(self.rows()))

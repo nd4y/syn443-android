@@ -11,6 +11,7 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredVLESSIPv6Loopback',
     'TestRegisteredDNSAAAA',
     'TestRegisteredDNSAAAAThroughSSH',
+    'TestRegisteredDNSAAAAThroughXHTTP',
 }
 _XHTTP_MODES = ('auto', 'packet-up', 'stream-up', 'stream-one')
 TRANSPORT_REQUIRED.update(
@@ -32,6 +33,10 @@ TRANSPORT_REQUIRED.update(
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredDNSAAAAThroughSSH/{transport}/{case}'
     for transport in ('tls', 'https') for case in ('valid', 'wrong-host'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredDNSAAAAThroughXHTTP/{transport}/{case}'
+    for transport in ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
+    for case in ('valid', 'wrong-uuid', 'wrong-entry-auth'))
 
 REQUIRED = {
     'TestVLESSDetourRechecksTCPBeforeEachDial',

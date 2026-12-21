@@ -102,6 +102,54 @@ func TestRegisteredDNSAAAAThroughSSH(t *testing.T) {
 	}
 }
 
+func TestRegisteredDNSAAAAThroughXHTTP(t *testing.T) {
+	// h3 and QUIC here are DNS transports inside VLESS. The outer XHTTP
+	// stream uses TLS/h2 so the first hop only needs TCP CONNECT.
+	for _, transport := range []string{"udp", "tcp", "tls", "https", "quic", "h3"} {
+		for _, scenario := range []string{"valid", "wrong-uuid", "wrong-entry-auth"} {
+			t.Run(transport+"/"+scenario, func(t *testing.T) {
+				// Recheck after the client, both hops and the resolver retire.
+				// A late retry must not escape the immediate Exchange assertion.
+				var calls *atomic.Int32
+				t.Cleanup(func() {
+					var want int32
+					if scenario == "valid" {
+						want = 1
+					}
+					if calls != nil && calls.Load() != want {
+						t.Error("unexpected final DNS question count")
+					}
+				})
+				server, calls := dnsQuestionWire(t, transport, mdns.TypeAAAA)
+				exit, _ := vlessWire(t, "xhttp-h2")
+				destination := net.JoinHostPort(exit["server"].(string), strconv.Itoa(exit["server_port"].(int)))
+				// Observe the XHTTP socket separately: a rejected CONNECT must
+				// stop here, whereas a bad UUID must reach the VLESS endpoint.
+				ingress := listenWire(t, func(c net.Conn) { relayWire(c, c, destination) })
+				exit["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+				entry := httpWire(t, ingress.listener.Addr().String(), "fixture-user", "fixture-pass")
+				node := entry.node("http", "entry")
+				node["username"], node["password"] = "fixture-user", "fixture-pass"
+				switch scenario {
+				case "wrong-uuid":
+					exit["uuid"] = wireUUID(t)
+				case "wrong-entry-auth":
+					node["password"] = "wrong-pass"
+				}
+				exit["detour"], server["detour"] = "entry", "exit"
+				checkAAAAWire(t, server, calls, scenario == "valid", exit, node)
+				viaEntry, viaXHTTP := entry.calls.Load(), ingress.calls.Load()
+				if viaEntry == 0 || (viaXHTTP == 0) != (scenario == "wrong-entry-auth") {
+					t.Fatal("DNS reached an unexpected proxy stage")
+				}
+				if scenario == "valid" && (viaEntry != 1 || viaXHTTP != 1) {
+					t.Fatal("DNS duplicated the configured proxy path")
+				}
+			})
+		}
+	}
+}
+
 func checkAAAAWire(t *testing.T, server map[string]any, calls *atomic.Int32, valid bool, hops ...map[string]any) {
 	t.Helper()
 	// Keep a working direct outbound present to make a bypass observable.
