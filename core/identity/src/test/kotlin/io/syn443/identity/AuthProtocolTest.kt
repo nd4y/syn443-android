@@ -384,7 +384,7 @@ class AuthProtocolTest {
             f.handler = { method, url, headers, _, _, _ ->
                 assertEquals("GET", method)
                 assertEquals(b.apiOrigin + "/v1/devices/capabilities", url)
-                assertFalse(header in headers)
+                assertEquals("1", headers[header])
                 json(text = capabilitySnapshot(available, version))
             }
             val declaration = f.client.existingEnrollmentDeclaration(f.user(), IdentityScope())
@@ -402,8 +402,9 @@ class AuthProtocolTest {
         val durable = IdentityOperation.enroll(pub, (xmux + detector).sorted())
         val replay = Fixture()
         var submissions = 0
-        replay.handler = { method, url, _, body, _, _ ->
+        replay.handler = { method, url, headers, body, _, _ ->
             if (url.endsWith("/devices/enroll")) {
+                assertFalse(header in headers)
                 assertEquals(durable.body, checkNotNull(body).toString(Charsets.UTF_8))
                 submissions++
                 if (submissions == 1) json(409, """{"code":"capabilities_update_required"}""")
@@ -411,6 +412,7 @@ class AuthProtocolTest {
             } else {
                 assertEquals("GET", method)
                 assertEquals(b.apiOrigin + "/v1/devices/capabilities", url)
+                assertEquals("1", headers[header])
                 json(text = capabilitySnapshot((current + detector).sorted(), 16))
             }
         }
@@ -437,6 +439,58 @@ class AuthProtocolTest {
         }
         error(AuthFailure.INVALID_REPLY) { stale.client.negotiateCapabilities(stale.current(), current, IdentityScope()) }
         assertTrue(posted)
+    }
+
+    @Test fun sameKeyOidcReadsFullHttpsBodyApprovalWithoutAuthorizingCellularDetection() {
+        val header = "X-SYN443-Accept-HTTPS-Body"
+        val detector = CapabilityNegotiation.CELLULAR_DETECTION
+        val read = b.apiOrigin + "/v1/devices/capabilities"
+        val enroll = b.apiOrigin + "/v1/devices/enroll"
+        val policy = b.apiOrigin + "/v1/device/policy"
+        for (withDetector in listOf(false, true)) {
+            val f = Fixture()
+            val user = f.user()
+            val full = IdentityOperation.supportedCapabilities
+            val approved = (if (withDetector) full + detector else full).sorted()
+            val version = if (withDetector) 16L else 15L
+            assertEquals(if (withDetector) 19 else 18, approved.size)
+            assertTrue(Policy.ROUTE_HTTPS_BODY in approved)
+            f.handler = { method, url, headers, body, _, maximum ->
+                assertFalse("X-SYN443-Accept-Cellular-Detection" in headers)
+                when (url) {
+                    read -> {
+                        assertEquals("GET", method)
+                        assertNull(body)
+                        assertEquals(8192, maximum)
+                        assertEquals("DPoP " + user.accessToken, headers["Authorization"])
+                        assertEquals("1", headers[header])
+                        json(text = capabilitySnapshot(approved, version))
+                    }
+                    enroll -> {
+                        assertEquals("POST", method)
+                        assertFalse(header in headers)
+                        val submitted = Identity.objectJSON(checkNotNull(body).toString(Charsets.UTF_8))
+                        assertEquals(Identity.jwk(pub), submitted.getValue("key"))
+                        assertEquals(approved, submitted.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content }.sorted())
+                        json(text = sessionWire())
+                    }
+                    else -> {
+                        assertEquals(policy, url)
+                        assertEquals("GET", method)
+                        assertEquals("1", headers[header])
+                        json(503)
+                    }
+                }
+            }
+            val declaration = f.client.existingEnrollmentDeclaration(user, IdentityScope())
+            assertEquals(approved, declaration.sorted())
+            val current = f.client.enroll(IdentityOperation.enroll(pub, declaration), user, IdentityScope())
+            assertEquals(session().deviceId, current.session.deviceId)
+            assertEquals(user.keyThumbprint, current.keyThumbprint)
+            // Repeating an approved declaration is not approval for a detector policy read.
+            error(AuthFailure.UNAVAILABLE) { f.client.policy(current, IdentityScope()) }
+            assertEquals(listOf(read, enroll, policy), f.requests)
+        }
     }
 
     @Test fun sameKeyEnrollmentOnlyRepeatsAnAlreadyApprovedXmuxDeclaration() {
@@ -621,14 +675,25 @@ class AuthProtocolTest {
     @Test fun oidcCapabilityApprovalRetainsTheOriginalDurableEnrollmentOperation() {
         val f=Fixture();val op=IdentityOperation.enroll(pub);val enrolls=mutableListOf<String>();val upgrades=mutableListOf<String>()
         var approved=false;var queued=true
-        f.handler={method,url,_,body,_,_->when {
-            url.endsWith("/devices/enroll")->{enrolls+=checkNotNull(body).toString(Charsets.UTF_8)
-                if(!approved)json(409,"""{"code":"capabilities_update_required"}""") else json(text=sessionWire())}
-            method=="GET"->json(text=capabilitySnapshot(IdentityOperation.requiredCapabilities,0))
-            else->{val raw=checkNotNull(body);upgrades+=raw.toString(Charsets.UTF_8)
-                if(queued) {queued=false;json(text=capabilityReply(raw,"queued"))}
-                else {approved=true;json(text=capabilityReply(raw,"approved",1))}}
-        }}
+        f.handler = { method, url, headers, body, _, _ ->
+            val header = "X-SYN443-Accept-HTTPS-Body"
+            if (method == "GET") assertEquals("1", headers[header]) else assertFalse(header in headers)
+            when {
+                url.endsWith("/devices/enroll") -> {
+                    enrolls += checkNotNull(body).toString(Charsets.UTF_8)
+                    if (!approved) json(409, """{"code":"capabilities_update_required"}""") else json(text = sessionWire())
+                }
+                method == "GET" -> json(text = capabilitySnapshot(IdentityOperation.requiredCapabilities, 0))
+                else -> {
+                    assertEquals("POST", method)
+                    assertEquals(b.apiOrigin + "/v1/devices/capabilities", url)
+                    val raw = checkNotNull(body)
+                    upgrades += raw.toString(Charsets.UTF_8)
+                    if (queued) { queued = false; json(text = capabilityReply(raw, "queued")) }
+                    else { approved = true; json(text = capabilityReply(raw, "approved", 1)) }
+                }
+            }
+        }
         error(AuthFailure.PENDING){f.client.enroll(op,f.user(),IdentityScope())}
         assertEquals(session().deviceId,f.client.enroll(op,f.user(),IdentityScope()).session.deviceId)
         assertEquals(3,enrolls.size);assertTrue(enrolls.all {it==op.body});assertEquals(upgrades[0],upgrades[1])

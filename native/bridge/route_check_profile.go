@@ -314,19 +314,24 @@ func newRouteCheckProgram(checks []routeCheck, profile *routeCheckProfile) (*rou
 	if len(checks) != 0 {
 		return nil, errPrivatePath
 	}
-	raw, err := json.Marshal(profile)
-	if err != nil {
+	// Revalidate an owned copy without expanding each '&' in a signed URL
+	// to six bytes. The wire limits still apply to the original input and
+	// this copy. Keep the canonical encoding below unchanged for plan hashes.
+	var raw bytes.Buffer
+	encoder := json.NewEncoder(&raw)
+	encoder.SetEscapeHTML(false)
+	if encoder.Encode(profile) != nil {
 		return nil, errPrivatePath
 	}
 	var owned routeCheckProfile
-	if json.Unmarshal(raw, &owned) != nil {
+	if json.Unmarshal(raw.Bytes(), &owned) != nil {
 		return nil, errPrivatePath
 	}
-	p.profile = &owned
-	p.encoded, err = json.Marshal(&owned)
+	encoded, err := json.Marshal(&owned)
 	if err != nil {
 		return nil, errPrivatePath
 	}
+	p.profile, p.encoded = &owned, encoded
 	digest := sha256.Sum256(append([]byte("syn443-route-check-plan-v2\n"), p.encoded...))
 	p.hash = hex.EncodeToString(digest[:])
 	return p, nil

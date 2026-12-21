@@ -70,8 +70,10 @@ internal object TransportPaths {
             val detour = node.text("detour")
             val path = if (type == "selector" || type == "urltest") {
                 require(detour.isEmpty())
+                // Native probeOutbound.Members is a string array even for a single member.
+                require(node.opt("outbounds") is JSONArray) { "invalid_group_members" }
                 val members = node.list("outbounds")
-                require(members.isNotEmpty() && members.size == members.toSet().size)
+                require(members.isNotEmpty() && members.size == members.toSet().size) { "invalid_group_members" }
                 require(node.text("default").let { it.isEmpty() || it in members })
                 val branches = members.map { visit(it, depth + 1) }
                 Path(branches.all { it.tcp }, branches.all { it.udp }, branches.all { it.ipv6 },

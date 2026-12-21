@@ -131,6 +131,7 @@ class TransportPathsTest {
     }
 
     @Test fun relayAndPhysicalUnderlayAreNotInterchangeable() {
+        groupMembersRequireArrays()
         val mesh = hop("mesh", "netbird").put("management_url", "https://control.example.invalid")
         val pool = group("pool", "first", "second").put("type", "urltest")
         val second = hop("second", "vless")
@@ -162,6 +163,27 @@ class TransportPathsTest {
         denied(root, "unsafe_overlay_path")
         mesh.put("connection_mode", "direct")
         denied(root, "unsafe_overlay_path")
+    }
+
+    private fun groupMembersRequireArrays() {
+        for (type in listOf("selector", "urltest")) {
+            val pool = group("pool", "exit").put("type", type)
+            val exit = hop("exit", "vless").put("network", "tcp")
+            val ordinary = config(pool, exit).put("route", JSONObject().put("final", "pool"))
+            val mesh = hop("mesh", "netbird", "nested").put("connection_mode", "vless")
+                .put("management_url", "https://control.example.invalid")
+            val overlay = config(mesh, group("nested", "pool"), pool, exit)
+            for (root in listOf(ordinary, overlay)) {
+                pool.put("outbounds", JSONArray().put("exit"))
+                valid(root)
+                for (invalid in listOf("exit", JSONObject.NULL, JSONArray(), JSONArray().put("exit").put("exit"))) {
+                    pool.put("outbounds", invalid)
+                    denied(root, "invalid_group_members")
+                }
+                pool.remove("outbounds")
+                denied(root, "invalid_group_members")
+            }
+        }
     }
 
     @Test fun explicitRoutesBlockUnsupportedPacketsAndLocalKeyFiles() {
