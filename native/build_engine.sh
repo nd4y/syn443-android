@@ -64,6 +64,11 @@ check_selector_sessions() {
     jq -es '[.[] | select(.Package == "io.syn443/bridge" and
         .Test == "TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow" and
         .Action != "output") | .Action] == ["run","pass"]' "$1"
+    local udp_trace=TestUDPSelectorProxyTraceRejectsEqualCountSubstitution
+    for test in "$udp_trace" "$udp_trace"/{reordered,swapped,duplicate,unexpected-on-reserve}; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"

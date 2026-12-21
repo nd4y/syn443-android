@@ -225,6 +225,53 @@ func (f switchWireFlow) exchange(deadline time.Time, id uint64) error {
 	return nil
 }
 
+// A target receipt plus per-exit counts cannot detect two proxies exchanging
+// equally many datagrams. Decode each sequence at the exit that forwarded it.
+type switchUDPProxyTrace [2]*switchTrafficLedger
+
+func (trace switchUDPProxyTrace) observer(t *testing.T, member int) func([]byte) {
+	return func(payload []byte) {
+		if len(payload) != 8 {
+			t.Error("malformed UDP sequence at proxy")
+			return
+		}
+		trace[member].record(payload)
+	}
+}
+
+func (trace switchUDPProxyTrace) matches(want [2]map[uint64]int) bool {
+	return maps.Equal(trace[0].snapshot(), want[0]) && maps.Equal(trace[1].snapshot(), want[1])
+}
+
+func TestUDPSelectorProxyTraceRejectsEqualCountSubstitution(t *testing.T) {
+	want := [2]map[uint64]int{{1: 1, 2: 1}, {3: 1, 4: 1}}
+	for _, test := range []struct {
+		name string
+		ids  [2][2]uint64
+		ok   bool
+	}{
+		{"reordered", [2][2]uint64{{2, 1}, {4, 3}}, true},
+		{"swapped", [2][2]uint64{{1, 3}, {2, 4}}, false},
+		{"duplicate", [2][2]uint64{{1, 1}, {3, 4}}, false},
+		{"unexpected-on-reserve", [2][2]uint64{{1, 2}, {3, 5}}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			trace := switchUDPProxyTrace{newSwitchTrafficLedger(), newSwitchTrafficLedger()}
+			var frame [8]byte
+			for member, ids := range test.ids {
+				observe := trace.observer(t, member)
+				for _, id := range ids {
+					binary.BigEndian.PutUint64(frame[:], id)
+					observe(frame[:])
+				}
+			}
+			if trace.matches(want) != test.ok {
+				t.Fatal("incorrect UDP sequence attribution")
+			}
+		})
+	}
+}
+
 func TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
@@ -251,8 +298,9 @@ func TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow(t *te
 	udpAddress := udpTarget.LocalAddr().(*net.UDPAddr)
 	tcpA := switchRecoveryTCPProxy(t, ctx, tcpAddress, tcpAFrames)
 	tcpB := switchRecoveryTCPProxy(t, ctx, tcpAddress, tcpBFrames)
-	udpA, udpAForwarded := socksUDPWire(t, udpAddress)
-	udpB, udpBForwarded := socksUDPWire(t, udpAddress)
+	udpFrames := switchUDPProxyTrace{newSwitchTrafficLedger(), newSwitchTrafficLedger()}
+	udpA, udpAForwarded := socksUDPWireObserved(t, udpAddress, udpFrames.observer(t, 0))
+	udpB, udpBForwarded := socksUDPWireObserved(t, udpAddress, udpFrames.observer(t, 1))
 	selectorNode := func(tag, primary, reserve string) map[string]any {
 		return map[string]any{"type": "selector", "tag": tag, "default": primary,
 			"outbounds": []string{primary, reserve}, "interrupt_exist_connections": false}
@@ -326,13 +374,15 @@ func TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow(t *te
 	}
 	wantTCP, wantUDP := map[uint64]int{}, map[uint64]int{}
 	wantTCPFrames := [2]map[uint64]int{{}, {}}
+	wantUDPFrames := [2]map[uint64]int{{}, {}}
 	var wantUDPForwarded [2]int32
 	var sequence uint64
 	var successful, interruptedCount int
 	account := func() {
 		t.Helper()
 		if !maps.Equal(tcpLedger.snapshot(), wantTCP) || !maps.Equal(udpLedger.snapshot(), wantUDP) ||
-			!maps.Equal(tcpAFrames.snapshot(), wantTCPFrames[0]) || !maps.Equal(tcpBFrames.snapshot(), wantTCPFrames[1]) {
+			!maps.Equal(tcpAFrames.snapshot(), wantTCPFrames[0]) || !maps.Equal(tcpBFrames.snapshot(), wantTCPFrames[1]) ||
+			!udpFrames.matches(wantUDPFrames) {
 			t.Fatal("missing, duplicate or incorrectly routed sequence at proxy or target")
 		}
 		if tcpA.calls.Load() != tcpConnections[0] || tcpB.calls.Load() != tcpConnections[1] ||
@@ -358,7 +408,7 @@ func TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow(t *te
 		}
 		results := make(chan result, len(flows))
 		pendingTCP, pendingUDP := map[uint64]bool{}, map[uint64]bool{}
-		pendingProxy := [2]map[uint64]bool{{}, {}}
+		pendingProxy := [2]map[uint64]string{{}, {}}
 		for _, flow := range flows {
 			sequence++
 			id := sequence
@@ -366,13 +416,15 @@ func TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow(t *te
 			if flow.member == failMember {
 				flowGate = failedGate
 			}
+			// IDs are unique across protocols. Wait for the expected proxy as
+			// well as the target before releasing an echo or changing paths.
+			pendingProxy[index(flow.member)][id] = flow.network
 			if flow.network == "tcp" {
 				wantTCP[id], wantTCPFrames[index(flow.member)][id] = 1, 1
 				tcpLedger.hold(id, flowGate)
 				pendingTCP[id] = true
-				pendingProxy[index(flow.member)][id] = true
 			} else {
-				wantUDP[id] = 1
+				wantUDP[id], wantUDPFrames[index(flow.member)][id] = 1, 1
 				wantUDPForwarded[index(flow.member)]++
 				udpLedger.hold(id, flowGate)
 				pendingUDP[id] = true
@@ -399,13 +451,23 @@ func TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow(t *te
 				}
 				delete(pendingUDP, id)
 			case id := <-tcpAFrames.arrivals:
-				if !pendingProxy[0][id] {
+				if pendingProxy[0][id] != "tcp" {
 					t.Fatal("unexpected TCP sequence on primary proxy")
 				}
 				delete(pendingProxy[0], id)
 			case id := <-tcpBFrames.arrivals:
-				if !pendingProxy[1][id] {
+				if pendingProxy[1][id] != "tcp" {
 					t.Fatal("unexpected TCP sequence on reserve proxy")
+				}
+				delete(pendingProxy[1], id)
+			case id := <-udpFrames[0].arrivals:
+				if pendingProxy[0][id] != "udp" {
+					t.Fatal("unexpected UDP sequence on primary proxy")
+				}
+				delete(pendingProxy[0], id)
+			case id := <-udpFrames[1].arrivals:
+				if pendingProxy[1][id] != "udp" {
+					t.Fatal("unexpected UDP sequence on reserve proxy")
 				}
 				delete(pendingProxy[1], id)
 			case early := <-results:
