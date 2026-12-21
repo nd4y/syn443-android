@@ -55,6 +55,8 @@ if mode in ("identity", "emulator"):
 if mode == "emulator":
     from native_dispatch_owner import verify_emulator as verify_native_dispatch_emulator
     verify_native_dispatch_emulator(root, identities)
+    from collect_public_emulator import require_failover
+    require_failover(cases)
 ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
 if mode == "root-rotation":
     assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"

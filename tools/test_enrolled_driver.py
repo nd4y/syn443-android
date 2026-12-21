@@ -492,6 +492,129 @@ class DiagnosticForegroundTest(unittest.TestCase):
         self.tap.assert_not_called()
 
 
+class SignedFailoverEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.reserve = SimpleNamespace(progress_lock=driver.threading.Lock(), reserve_replies=None,
+                                       server_address=(None, 14002), ssh_ok=True, delay=0,
+                                       serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None)
+        self.case = ET.Element('testcase', classname='io.syn443.android.EnrolledVpn',
+                               name='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun')
+
+    def probe(self, mode='ok'):
+        # Exercise the real request parser and both writes, without opening a socket.
+        wire = io.BytesIO(b'CONNECT 192.0.2.9:22 HTTP/1.1\r\n\r\n')
+        writes = []
+
+        def send(data):
+            self.assertFalse(self.reserve.progress_lock.locked())
+            writes.append(data)
+            if mode == 'arm_during_write':
+                self.reserve.reserve_replies = 0
+            if len(writes) == 2 and mode == 'broken':
+                raise BrokenPipeError()
+
+        socket = SimpleNamespace(settimeout=lambda _: None, makefile=lambda _: wire, sendall=send)
+        driver._FailoverReserveProxy(socket, None, self.reserve)
+        self.assertEqual(2, len(writes))
+        self.assertEqual(b'SSH-2.0-synthetic\r\n' if self.reserve.ssh_ok else b'wrong-protocol\r\n', writes[-1])
+
+    def test_only_completed_correct_reserve_banners_started_after_outage_count(self):
+        self.probe()
+        self.assertIsNone(self.reserve.reserve_replies)
+        self.probe('arm_during_write')
+        self.reserve.ssh_ok = False
+        self.probe()
+        self.reserve.ssh_ok = True
+        with self.assertRaises(BrokenPipeError):
+            self.probe('broken')
+        self.assertEqual(0, self.reserve.reserve_replies)
+        for expected in (1, 2, 3, 4, 4):
+            self.probe()
+            self.assertEqual(expected, self.reserve.reserve_replies)
+
+    def trial(self, fault=None):
+        primary = SimpleNamespace(ssh_ok=True)
+        fixture = SimpleNamespace(config={'outbounds': [{'tag': 'primary'}], 'route': {}},
+                                  sessions={'key': {'deviceId': 'device'}}, registrations=1)
+        exchanges = []
+        waits = []
+
+        def control(action):
+            if action == 'policy-refresh':
+                self.assertTrue(primary.ssh_ok)
+                return
+            if action == 'status':
+                return {'phase': 'Online', 'engineActive': True,
+                        'policy': {'phase': 'committed', 'activeRevision': 2, 'activationGeneration': 1}}
+            if action == 'auth-status':
+                return {'generation': 9 if fault == 'session' else 8}
+            self.assertEqual('routes-status', action)
+            selected = 'primary' if primary.ssh_ok else 'reserve'
+            return {'routes': [{'id': selected, 'label': selected},
+                               {'id': 'group', 'label': 'internal', 'state': 'working',
+                                'measuredPath': ['group', selected]}]}
+
+        def wait(condition, timeout):
+            waits.append(timeout)
+            if timeout == 240:
+                self.assertFalse(primary.ssh_ok)
+                self.assertEqual(0, self.reserve.reserve_replies)
+                for _ in range(3 if fault == 'short' else 4):
+                    self.probe()
+            self.assertTrue(condition())
+
+        def exchange(proxy, destination=None, *, expected_status=204):
+            self.assertNotIn('failoverRecoveryMs', self.case.attrib)
+            exchanges.append((proxy is self.reserve, destination is None, expected_status))
+            if destination is not None and fault == 'default':
+                raise RuntimeError('wrong default')
+
+        def updates(*args):
+            self.assertEqual([100, 240], waits)
+            self.assertEqual([(False, True, 204), (False, True, 503), (True, True, 204), (False, False, 503)], exchanges)
+            self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+            if fault == 'ac51':
+                raise RuntimeError('next case')
+
+        with ExitStack() as stack:
+            server = stack.enter_context(patch.object(driver, 'Server', return_value=self.reserve))
+            stack.enter_context(patch.object(driver.threading, 'Thread'))
+            stack.enter_context(patch.object(driver, 'adb'))
+            stack.enter_context(patch.object(driver, 'call', side_effect=control))
+            stack.enter_context(patch.object(driver, 'pid', return_value='engine'))
+            stack.enter_context(patch.object(driver, 'await_condition', side_effect=wait))
+            stack.enter_context(patch.object(driver, 'exchange_through_proxy', side_effect=exchange))
+            stack.enter_context(patch.object(driver.time, 'monotonic_ns', side_effect=[1_000_000_000, 13_345_999_999]))
+            next_case = stack.enter_context(patch.object(driver, 'rejected_program_updates', side_effect=updates))
+            stack.enter_context(patch('builtins.print'))
+            driver.signed_program_failover(fixture, primary, 8, self.case)
+            self.assertIs(driver._FailoverReserveProxy, server.call_args.args[1])
+            next_case.assert_called_once()
+
+    def test_four_sends_and_complete_ac10_publish_one_monotonic_duration_before_ac51(self):
+        self.trial()
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+        self.assertEqual({'name', 'classname', 'failoverRecoveryMs'}, set(self.case.attrib))
+
+    def test_failover_measurement_rejects_other_tests_and_existing_receipts_before_dispatch(self):
+        with patch.object(driver, 'Server') as server:
+            for field, value in (('name', 'other'), ('classname', 'other'), ('failoverRecoveryMs', '1')):
+                case = copy.deepcopy(self.case)
+                case.set(field, value)
+                with self.subTest(field=field), self.assertRaises(AssertionError):
+                    driver.signed_program_failover(None, None, None, case)
+            server.assert_not_called()
+
+    def test_incomplete_ac10_never_publishes_and_ac51_does_not_erase_the_measurement(self):
+        for fault, error in (('short', AssertionError), ('default', RuntimeError), ('session', AssertionError)):
+            with self.subTest(fault=fault), self.assertRaises(error):
+                self.trial(fault)
+            self.assertNotIn('failoverRecoveryMs', self.case.attrib)
+        with self.assertRaisesRegex(RuntimeError, 'next case'):
+            self.trial('ac51')
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+
+
 class SignedPolicyReadinessTest(unittest.TestCase):
     def test_connect_tap_requires_stable_unique_app_control_and_never_retries_delivery(self):
         def screen(x=8, package=PACKAGE, duplicate=False):

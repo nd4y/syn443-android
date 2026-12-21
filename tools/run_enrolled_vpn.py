@@ -452,9 +452,26 @@ def tap_connect_once():
     raise AssertionError('No stable enabled VPN Connect button on the app home screen')
 
 
+class _FailoverReserveProxy(RouteProxy):
+    def handle(self):
+        # An earlier connection finishing its reply during the outage is not
+        # evidence for the signed failover. Never hold a lock during socket I/O.
+        with self.server.progress_lock:
+            self._during_outage = self.server.reserve_replies is not None
+        super().handle()
+
+    def ssh_banner(self):
+        if self._send_ssh_banner() and self._during_outage:
+            with self.server.progress_lock:
+                self.server.reserve_replies = min(4, self.server.reserve_replies + 1)
+
+
 def signed_program_failover(fixture, primary, generation, case):
-    reserve = Server(('127.0.0.1', 0), RouteProxy)
-    reserve.ssh_ok, reserve.health_ok, reserve.delay, reserve.route_probes = True, True, 0, 0
+    assert case.tag == 'testcase' and case.get('classname') == 'io.syn443.android.EnrolledVpn'
+    assert case.get('name') == 'enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun'
+    assert 'failoverRecoveryMs' not in case.attrib
+    reserve = Server(('127.0.0.1', 0), _FailoverReserveProxy)
+    reserve.ssh_ok, reserve.health_ok, reserve.delay, reserve.reserve_replies = True, True, 0, None
     port = reserve.server_address[1]
     threading.Thread(target=reserve.serve_forever, daemon=True).start()
     try:
@@ -494,21 +511,24 @@ def signed_program_failover(fixture, primary, generation, case):
         outage_ns = time.monotonic_ns()
         primary.refuse_payload = True
         exchange_through_proxy(primary, expected_status=503)
-        before = reserve.route_probes
-        primary.ssh_ok = False
+        with reserve.progress_lock:
+            primary.ssh_ok = False
+            reserve.reserve_replies = 0
         # No check or switch command is issued after the outage.
         await_condition(lambda: measured('reserve'), 240)
-        assert reserve.route_probes >= before+4, 'Reserve lacked a successful comparator for four batches'
+        with reserve.progress_lock:
+            assert reserve.reserve_replies == 4, 'Reserve lacked four completed SSH banner writes'
         exchange_through_proxy(reserve)
         recovery_ms = (time.monotonic_ns() - outage_ns) // 1_000_000
-        case.set('failoverRecoveryMs', str(recovery_ms))
-        print(f'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs={recovery_ms}', flush=True)
         # This destination is outside the signed selector rule. It must still
         # reach the original failing egress, including after the scoped recovery.
         exchange_through_proxy(primary, "203.0.113.11", expected_status=503)
         print("Signed Wi-Fi failover payloads: primary=204, primary=503, reserve=204, default=503", flush=True)
         assert active() and pid(':engine')==original and call('status')['policy']['activationGeneration']==activation
         assert call('auth-status')['generation']==generation and fixture.registrations==1 and fixture.sessions[thumb]['deviceId']==original_device
+        assert recovery_ms > 0
+        case.set('failoverRecoveryMs', str(recovery_ms))
+        print(f'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs={recovery_ms}', flush=True)
         rejected_program_updates(fixture, reserve, generation, original, activation, thumb, original_device)
     finally:
         primary.refuse_payload = False

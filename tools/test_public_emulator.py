@@ -1,9 +1,70 @@
 import unittest
 import xml.etree.ElementTree as ET
-from collect_public_emulator import sanitize
+from collect_public_emulator import require_failover, sanitize
 
 
 class PublicEmulatorTest(unittest.TestCase):
+    def test_full_suite_requires_one_passing_exact_failover_case_and_value(self):
+        doc = ET.Element('testsuite')
+        case = self.failover_case(doc, '8415')
+        require_failover([case])
+        wrong = ET.Element('testcase', dict(case.attrib, classname='io.syn443.Other'))
+        for batch in ([], [wrong], [case, case], [self.failover_case(doc, None)]):
+            with self.assertRaises(ValueError):
+                require_failover(batch)
+        for tag in ('failure', 'error', 'skipped'):
+            failed = self.failover_case(doc, '15000')
+            ET.SubElement(failed, tag)
+            with self.assertRaises(ValueError):
+                require_failover([failed])
+
+    def failover_case(self, doc, duration):
+        case = ET.SubElement(doc, 'testcase', classname='io.syn443.android.EnrolledVpn',
+                             name='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun')
+        if duration is not None:
+            case.set('failoverRecoveryMs', duration)
+        return case
+
+    def test_only_the_exact_successful_failover_case_publishes_bounded_milliseconds(self):
+        for duration in ('1', '12345', '600000'):
+            with self.subTest(duration=duration):
+                doc = ET.Element('testsuite', failoverRecoveryMs='sensitive')
+                case = self.failover_case(doc, duration)
+                case.set('time', 'sensitive')
+                ET.SubElement(case, 'system-out').text = 'sensitive'
+                self.failover_case(doc, '99').set('classname', 'io.syn443.android.Other')
+                self.failover_case(doc, 'sensitive').set('name', 'other')
+                result = sanitize(doc)
+                self.assertEqual([duration, None, None], [row.get('failoverRecoveryMs') for row in result])
+                self.assertNotIn(b'sensitive', ET.tostring(result))
+
+    def test_missing_noncanonical_or_unbounded_success_duration_is_rejected_without_echo(self):
+        for duration in (None, '', '0', '00', '01', '+1', '-1', ' 1', '1 ', '1\n', '1.0', '1e2',
+                         '１', '1٢', '600001', '1000000', '9' * 5000, 'sensitive'):
+            with self.subTest():
+                doc = ET.Element('testsuite')
+                self.failover_case(doc, duration)
+                with self.assertRaisesRegex(ValueError, '^Missing or invalid failover recovery duration$'):
+                    sanitize(doc)
+
+    def test_failed_or_skipped_failover_preserves_outcome_without_a_measurement(self):
+        for tag in ('failure', 'error', 'skipped'):
+            for duration in (None, '123', 'sensitive'):
+                with self.subTest(tag=tag, duration=duration):
+                    doc = ET.Element('testsuite')
+                    ET.SubElement(self.failover_case(doc, duration), tag, message='sensitive')
+                    result = sanitize(doc)
+                    self.assertIsNotNone(result.find('testcase/' + tag))
+                    self.assertNotIn(b'failoverRecoveryMs', ET.tostring(result))
+                    self.assertNotIn(b'sensitive', ET.tostring(result))
+
+    def test_duplicate_failover_cannot_supply_two_measurements(self):
+        doc = ET.Element('testsuite')
+        self.failover_case(doc, '5')
+        self.failover_case(doc, '6')
+        with self.assertRaisesRegex(ValueError, 'Duplicate test case'):
+            sanitize(doc)
+
     def test_allowlist_removes_payloads_and_system_metadata(self):
         doc = ET.Element('testsuite', hostname='sensitive-host', name='sensitive-suite')
         props = ET.SubElement(doc, 'properties')

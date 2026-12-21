@@ -6,6 +6,23 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parent.parent
 CLASS = re.compile(r"io\.syn443\.[A-Za-z0-9_.$]+")
 METHOD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+FAILOVER_CASE = ('io.syn443.android.EnrolledVpn', 'enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun')
+
+
+def failover_duration(case):
+    duration = case.get('failoverRecoveryMs', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,5}', duration) or int(duration) > 600_000:
+        raise ValueError('Missing or invalid failover recovery duration')
+    return duration
+
+
+def require_failover(cases):
+    # Applied to full successful emulator suites only. Other reports include
+    # partial failures and separate upgrade scenarios.
+    matches = [c for c in cases if (c.get('classname'), c.get('name')) == FAILOVER_CASE]
+    if len(matches) != 1 or any(matches[0].find(tag) is not None for tag in ('failure', 'error', 'skipped')):
+        raise ValueError('Missing unique successful signed failover case')
+    failover_duration(matches[0])
 
 
 def sanitize(doc):
@@ -26,6 +43,9 @@ def sanitize(doc):
             if case.find(tag) is not None:
                 ET.SubElement(public, tag, message='Details retained in Actions job log')
                 counts[counter] += 1
+        # The driver may record the duration before a later assertion fails.
+        if identity == FAILOVER_CASE and len(public) == 0:
+            public.set('failoverRecoveryMs', failover_duration(case))
     if not counts['tests']:
         raise ValueError('No actual test case evidence')
     result.attrib.update({key: str(value) for key, value in counts.items()})

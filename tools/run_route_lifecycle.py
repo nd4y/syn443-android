@@ -55,9 +55,14 @@ class RouteProxy(socketserver.BaseRequestHandler):
 
     def ssh_banner(self):
         self.server.route_probes += 1
+        self._send_ssh_banner()
+
+    def _send_ssh_banner(self):
         self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
         time.sleep(self.server.delay)
-        self.request.sendall(b'SSH-2.0-synthetic\r\n' if self.server.ssh_ok else b'wrong-protocol\r\n')
+        valid = self.server.ssh_ok
+        self.request.sendall(b'SSH-2.0-synthetic\r\n' if valid else b'wrong-protocol\r\n')
+        return valid
 
 
 class LifecycleRouteProxy(RouteProxy):
