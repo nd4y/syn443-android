@@ -109,6 +109,7 @@ class Fixture:
         self.config=config;self.revision=1;self.policy_status=200;self.envelopes={};self.policy_requests=0;self.registrations=0
         self.capability_heads={}
         self.activation_reports={}
+        self.activation_attempts={}
         self.policy_example=None
         self.example_deliveries={}
         self.telemetry_enabled=False
@@ -251,10 +252,15 @@ class Fixture:
             assert set(report)=={'version','policyRevision','envelopeHash','activationGeneration','outcome','activePolicyRevision'}
             for field in ('version','policyRevision','activationGeneration','activePolicyRevision'):assert type(report[field]) is int
             revision,active=report['policyRevision'],report['activePolicyRevision']
+            # Count authenticated attempts even when a stale revision or a
+            # different envelope is about to be refused. Never retain its body.
+            key=(thumb,revision)
+            assert len(self.activation_attempts)<32 or key in self.activation_attempts
+            self.activation_attempts[key]=self.activation_attempts.get(key,0)+1
             assert report['version']==1 and report['activationGeneration']>0
             assert report['outcome'] in ('committed','degraded','rolled_back')
             assert 0<=active<revision if report['outcome']=='rolled_back' else active==revision
-            key=(thumb,revision);envelope=self.envelopes.get(key)
+            envelope=self.envelopes.get(key)
             if revision!=self.revision or not envelope or report['envelopeHash']!=digest(envelope.encode()):
                 return 409,{'code':'idempotency_conflict'},{}
             previous=self.activation_reports.get(key)

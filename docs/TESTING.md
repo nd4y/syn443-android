@@ -672,6 +672,47 @@ carry, require fresh native selection and retain shared start debt. Physical
 token tests use synthetic observations, never real network identifiers. No
 source fixture closes managed rollout, LTE, persistence or battery acceptance.
 
+## Contextual negative history
+
+AC45 was verified in [run 50640177433](https://github.com/nd4y/syn443-android/actions/runs/50640177433)
+on revision `72a01578`. The JVM report includes three RouteHealthMemory
+cases for the same path ID. After two failures on restricted cellular,
+a new Wi-Fi context discards the quarantine, ignores stale completions
+and waits for a fresh success before applying the path. Separate cases
+change only the credential or only the port. An unchanged configuration
+retains its authorization failure.
+
+The API 29, 35 and 37 reports each contain the same seven checks for
+controller continuity, stale reports and policy ownership across
+AdaptivePathContinuityTest, ManagedAdaptiveRoutesTest and
+AssignedPolicyRuntimeContinuityTest. They use synthetic network events.
+Physical reconnection times and data service on a carrier belong to AC12.
+
+The emulator suite also exercises one controller with an unchanged
+policy across ordinary and restricted cellular to Wi-Fi. The same hop
+becomes eligible before the old quarantine expires. Selection requires
+a fresh Wi-Fi probe and its own receipt. Late cellular results or an
+old receipt on a new request cannot confirm the route.
+
+## Rejected policies and route-specific probes
+
+For AC06 the enrolled VPN fixture serves a damaged signature, another
+recipient, a stale revision, a missing capability and a foreign target
+in an otherwise valid signed decision bundle. After each refusal a
+separate test UID sends a fresh challenge through the original VPN.
+The fixture checks the exact reply, engine process and activation
+generation, and counts acknowledgement attempts before rejecting an
+incorrect revision or envelope hash. The final valid revision must
+activate a changed configuration and acknowledge it.
+
+For AC57 the route lifecycle driver loads the [delivery fixture](../tools/testdata/route-check-delivery.json)
+and terminates three synthetic targets on two local proxies. The proxy
+allowlist is independent of the input. Two SSH banner checks use different addresses and
+ports. A TCP check traverses a selector. A targeted ADB check must
+recover the failed optional route with one additional connection to its
+own target and none to the other two. This checks the Android payload
+and ADB path. End-to-end delivery from the server editor remains separate.
+
 ### Packaged HTTP and VLESS chain
 
 `PackagedProxyChainTest` calls the production JNI runtime from Android

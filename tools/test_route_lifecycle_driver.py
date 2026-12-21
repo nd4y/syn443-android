@@ -1,8 +1,9 @@
 import subprocess
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
-from run_route_lifecycle import direct_boot_diagnostics, locked_boot_boundary, off_after_reboot, resume_blocked, completed_route_batch, wifi_loss_recovery
+from run_route_lifecycle import check_selected_route, direct_boot_diagnostics, locked_boot_boundary, off_after_reboot, resume_blocked, completed_route_batch, wifi_loss_recovery
 from run_vpn_process_faults import ControlUnavailable, await_condition, vpn_stopped
 
 
@@ -137,6 +138,69 @@ class RouteBatchCompletionTest(unittest.TestCase):
         for change in ({'running':None},{'requiredReady':False},{'requiredReady':None}):
             with self.subTest(change=change),self.assertRaisesRegex(AssertionError,'completion proof'):
                 self.check(dict(self.report(),**change))
+
+
+class SelectedRouteTest(unittest.TestCase):
+    def exercise(self, fault=None):
+        first = SimpleNamespace(progress_lock=threading.Lock(), target_counts=[2, 0, 2])
+        second = SimpleNamespace(progress_lock=threading.Lock(), target_counts=[0, 2, 0], ssh_ok=False)
+        requests = []
+        phase = 'before'
+
+        def call(method, arg=None):
+            if method == 'routes-check':
+                requests.append(arg)
+                assert second.ssh_ok
+                return {}
+            assert method == 'routes-status'
+            report = RouteBatchCompletionTest().report()
+            report['checkContext'] = 'initial'
+            for row in report['routes']:
+                row['checkPending'] = False
+            selected = report['routes'][1]
+            selected.update(individualCheck=True, reason='ssh_banner_mismatch')
+            if phase == 'pending':
+                report['running'] = True
+                selected['checkPending'] = True
+            elif phase == 'complete':
+                selected.update(state='working', reason='ok', ageMs=35_000)
+                if fault != 'missing':
+                    second.target_counts[1] += 1
+                if fault == 'duplicate':
+                    second.target_counts[1] += 1
+                if fault == 'neighbor':
+                    first.target_counts[2] += 1
+                if fault == 'foreign':
+                    report['checkContext'] = 'other'
+                if fault == 'stale':
+                    selected['ageMs'] += 1
+                if fault == 'wrong-path':
+                    selected['measuredPath'] = ['route-1']
+            return report
+
+        def wait(predicate, timeout):
+            nonlocal phase
+            self.assertEqual(35, timeout)
+            self.assertFalse(predicate())  # command acknowledged, previous result still visible
+            phase = 'pending'
+            self.assertFalse(predicate())
+            phase = 'complete'
+            self.assertTrue(predicate())
+
+        with patch('run_route_lifecycle.await_condition', side_effect=wait):
+            try:
+                check_selected_route(SimpleNamespace(call=call), [first, second])
+            finally:
+                self.assertFalse(second.ssh_ok)
+                self.assertEqual(['route-2'], requests)
+
+    def test_targeted_retry_needs_new_delivery_after_ack_and_pending(self):
+        self.exercise()
+
+    def test_neighbor_probe_duplicate_wrong_path_stale_or_foreign_result_never_passes(self):
+        for fault in ('missing', 'neighbor', 'duplicate', 'wrong-path', 'stale', 'foreign'):
+            with self.subTest(fault=fault), self.assertRaises(AssertionError):
+                self.exercise(fault)
 
 
 if __name__=='__main__':unittest.main()

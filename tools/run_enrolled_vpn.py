@@ -90,14 +90,64 @@ def stopped_rollback_recovered(controller,generation):
         state['policy']['phase']=='rolled_back' and state['policy'].get('activeRevision')==1 and
         not call('auth-status')['busy'])
 
-def known_start_response(proxy):
-    """Read the app UID's reply with stdin open. Timestamp bytes before process cleanup."""
+class _StartReply:
+    def __init__(self, expected):
+        self.expected = expected
+        self.writing = threading.Event()
+        self.written = threading.Event()
+        self.failed = threading.Event()
+
+    def snapshot(self):
+        if self.failed.is_set():
+            return 'write_failed'
+        if self.written.is_set():
+            return 'sent'
+        return 'writing' if self.writing.is_set() else 'unseen'
+
+
+class _ObservedReplySocket:
+    """Observe only the exact challenge reply, never a periodic health response."""
+    def __init__(self, stream, witness):
+        self.settimeout = stream.settimeout
+        self.makefile = stream.makefile
+        self._send = stream.sendall
+        self._witness = witness
+
+    def sendall(self, data):
+        if data != self._witness.expected:
+            return self._send(data)
+        self._witness.writing.set()
+        try:
+            self._send(data)
+        except OSError:
+            self._witness.failed.set()
+            raise
+        self._witness.written.set()
+
+
+class EnrolledRouteProxy(RouteProxy):
+    def handle(self):
+        # Bind to the current trial before reading. A late write cannot mark a new trial.
+        witness = getattr(self.server, 'start_witness', None)
+        if witness is not None:
+            self.request = _ObservedReplySocket(self.request, witness)
+        super().handle()
+
+
+def known_start_response(proxy, *, package=PACKAGE, stage='startup'):
+    """Read a fresh proxy challenge from a test UID. Timestamp before cleanup."""
+    assert package in (PACKAGE, PACKAGE + '.test')
+    if type(stage) is not str or stage not in (
+            'startup', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed'):
+        raise ValueError("Unknown application trial")
     challenge = secrets.token_hex(16).encode("ascii")
     request = b"GET /syn443-start/" + challenge + b" HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n"
     expected = b"HTTP/1.1 204 No Content\r\nX-Syn443-Start: " + challenge + b"\r\nConnection: close\r\n\r\n"
+    witness = _StartReply(expected)
+    proxy.start_witness = witness
     proxy.start_challenge = challenge
     try:
-        args = ["adb", "-e", "shell", "-T", "run-as", PACKAGE, "toybox", "nc", "-w", "5", "203.0.113.10", "80"]
+        args = ["adb", "-e", "shell", "-T", "run-as", package, "toybox", "nc", "-w", "5", "203.0.113.10", "80"]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as client:
             try:
                 client.stdin.write(request)
@@ -111,7 +161,14 @@ def known_start_response(proxy):
                             raise RecoveryTimeout("Known-start application response timed out")
                         part = os.read(client.stdout.fileno(), len(expected)-len(reply))
                         if not part:
-                            raise AssertionError("Known-start application response was incomplete")
+                            # Snapshot at EOF, before killing adb. A completed local write
+                            # alone says nothing about delivery to the application UID.
+                            written = witness.snapshot()
+                            prefix = 'empty' if not reply else 'prefix' if expected.startswith(reply) else 'other'
+                            code = client.poll()
+                            child = 'running' if code is None else 'clean' if code == 0 else 'failed'
+                            raise AssertionError("Known-start application response was incomplete "
+                                                 f"(stage={stage}, proxy={written}, input={prefix}, adb={child})")
                         reply.extend(part)
                     received = time.monotonic_ns()
                 if reply != expected:
@@ -121,6 +178,7 @@ def known_start_response(proxy):
                 client.kill()
     finally:
         proxy.start_challenge = None
+        proxy.start_witness = None
 
 
 def measure_known_starts(proxy, fixture, generation):
@@ -698,6 +756,14 @@ def check_rejected_policies(fixture, proxy, generation):
     """Deliver each negative AC06 example over the normal, authenticated policy endpoint."""
     from policy_fixture import b64
 
+    # The separate test APK has INTERNET and shares neither the VPN owner's
+    # UID nor its sockets. A periodic proxy health request cannot answer the
+    # fresh challenge read by that client.
+    peer = PACKAGE + '.test'
+    owner_uid, peer_uid = (int(adb('shell', 'run-as', package, 'id', '-u').strip())
+                           for package in (PACKAGE, peer))
+    assert owner_uid >= 10000 and peer_uid >= 10000 and peer_uid != owner_uid
+
     def committed(revision):
         return committed_online(call('status'), revision)
 
@@ -718,13 +784,19 @@ def check_rejected_policies(fixture, proxy, generation):
     thumb, = fixture.sessions
     device = fixture.sessions[thumb]['deviceId']
     first = fixture.envelopes[(thumb, 1)]
+    await_condition(lambda: (thumb, 1) in fixture.activation_reports, 45)
+    first_attempts = fixture.activation_attempts[(thumb, 1)]
     fixture.revision = 2
     refresh_until(lambda: committed(2))
     engine = pid(':engine')
     activation = call('status')['policy']['activationGeneration']
     assert engine
 
-    next_policy = fixture.publisher.sign(fixture.config, revision=3, key_thumbprint=thumb)
+    # Unlike revision 2's lease-only renewal, revision 3 must actually apply
+    # and acknowledge a changed configuration. Keep the same proxy endpoint.
+    changed = copy.deepcopy(fixture.config)
+    changed['outbounds'][0]['tag'] = changed['route']['final'] = 'next-proxy'
+    next_policy = fixture.publisher.sign(changed, revision=3, key_thumbprint=thumb)
     header_text, payload_text, signature = next_policy.split('.')
     header = json.loads(decode(header_text))
     payload = json.loads(decode(payload_text))
@@ -733,11 +805,11 @@ def check_rejected_policies(fixture, proxy, generation):
     invalid_signature = '.'.join([header_text, payload_text, b64(damaged)])
     other_device = dict(payload, targetDevice='different-synthetic-recipient')
     unsupported = dict(payload, requiredCapabilities=payload['requiredCapabilities'] + ['future.fixture.v1'])
-    examples = [invalid_signature, fixture.publisher.signed_document(header, other_device),
-                first, fixture.publisher.signed_document(header, unsupported)]
+    examples = [('signature', invalid_signature), ('recipient', fixture.publisher.signed_document(header, other_device)),
+                ('old_revision', first), ('unsupported', fixture.publisher.signed_document(header, unsupported))]
 
     # A valid outer signature cannot retarget the separately signed decision program.
-    comparison = dict(fixture.config, route_failover={})
+    comparison = dict(changed, route_failover={})
     with_program = fixture.publisher.sign(comparison, revision=3, key_thumbprint=thumb,
         extra_capabilities=('route.health.v1', 'route.failover.v1'),
         decision_program={'revision': 7, 'confirmations': 4, 'minSwitchIntervalMs': 120000})
@@ -745,27 +817,38 @@ def check_rejected_policies(fixture, proxy, generation):
     inner_header, inner_body, _ = nested_policy['decisionBundle'].split('.')
     foreign = dict(json.loads(decode(inner_body)), targetDevice='different-synthetic-recipient')
     nested_policy['decisionBundle'] = fixture.publisher.signed_document(json.loads(decode(inner_header)), foreign)
-    examples.append(fixture.publisher.signed_document(header, nested_policy))
+    examples.append(('nested_recipient', fixture.publisher.signed_document(header, nested_policy)))
 
     # The current policy remains valid for the whole exercise. Each example is
     # served to this session, and a new successful proxy exchange must follow it.
-    fixture.policy_example = examples[0]
+    fixture.policy_example = examples[0][1]
+    fixture.config = changed
     fixture.revision = 3
-    for example in examples:
+    for stage, example in examples:
         deliveries = fixture.example_deliveries.get(example, 0)
         fixture.policy_example = example
         refresh_until(lambda: fixture.example_deliveries.get(example, 0) > deliveries and not call('auth-status')['busy'])
         assert committed(2)
         received_before = proxy.progress
         await_condition(lambda: proxy.progress > received_before, 100)
+        known_start_response(proxy, package=peer, stage=stage)
         assert committed(2) and pid(':engine') == engine
         assert call('status')['policy']['activationGeneration'] == activation
         assert fixture.registrations == 1 and set(fixture.sessions) == {thumb}
         assert fixture.sessions[thumb]['deviceId'] == device and call('auth-status')['generation'] == generation
         assert (thumb, 3) not in fixture.activation_reports
+        assert (thumb, 3) not in fixture.activation_attempts
+        assert fixture.activation_attempts[(thumb, 1)] == first_attempts
 
     fixture.policy_example = None
     refresh_until(lambda: committed(3))
+    await_condition(lambda: (thumb, 3) in fixture.activation_reports, 45)
+    report = fixture.activation_reports[(thumb, 3)]
+    assert report['outcome'] == 'committed' and report['activePolicyRevision'] == 3
+    assert report['activationGeneration'] == call('status')['policy']['activationGeneration'] > activation
+    assert fixture.activation_attempts[(thumb, 3)] > 0
+    known_start_response(proxy, package=peer, stage='committed')
+    assert committed(3)
     assert fixture.registrations == 1 and fixture.sessions[thumb]['deviceId'] == device
     assert call('auth-status')['generation'] == generation
 
@@ -1059,7 +1142,7 @@ def main():
         out=upgrade_directory(historical=True)/'result.xml'
     if root_rotation:
         out=upgrade_directory(root_rotation=True)/'result.xml'
-    proxy=Server(('127.0.0.1',0),RouteProxy);threading.Thread(target=proxy.serve_forever,daemon=True).start()
+    proxy=Server(('127.0.0.1',0),EnrolledRouteProxy);threading.Thread(target=proxy.serve_forever,daemon=True).start()
     proxy.ssh_ok=True;proxy.delay=0;proxy.health_ok=True;proxy.route_probes=0
     port=proxy.server_address[1];adb('reverse','tcp:'+str(port),'tcp:'+str(port))
     config={'outbounds':[{'type':'http','tag':'enrolled-proxy','server':'127.0.0.1','server_port':port}], 'route':{'final':'enrolled-proxy'}}
