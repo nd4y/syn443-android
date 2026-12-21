@@ -447,6 +447,7 @@ class NetBirdPagingUiTest {
     @Test fun peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests() = withRestoredClock {
         val value = mutableStateOf(NetBirdReportFixture.overlay(total = 1027).also { overlay ->
             val peers = overlay.getJSONObject("peer_state").put("relay_connected", 1).put("relay_servers", 2)
+                .put("sampled_at", java.time.Instant.now().toString())
             peers.getJSONObject("view").put("start", 0)
             peers.getJSONArray("peers").getJSONObject(0).put("local_ice", "host").put("remote_ice", "srflx")
                 .put("last_handshake", "2020-01-01T00:00:00Z").put("bytes_tx", 23).put("bytes_rx", 41)

@@ -989,6 +989,19 @@ STABILITY_WINDOW_REQUIRED = {
 if mode in STABILITY_WINDOW_REQUIRED:
     assert set(STABILITY_WINDOW_REQUIRED[mode]) <= set(identities), 'Missing full stability window outcomes'
 
+NETBIRD_PATH_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.NetBirdPeerPathTest', 'directAndRelayRequireConsistentPeerEvidence'),
+        ('io.syn443.identity.NetBirdPeerPathTest', 'missingFlagsAndInactivePeersNeverProveAPath'),
+    ],
+    'emulator': [
+        ('io.syn443.android.NetBirdProfileStateTest', 'peerRowsAndSummaryRejectConflictingOrRetiredPathEvidence'),
+        ('io.syn443.android.NetBirdProfileStateTest', 'peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay'),
+    ],
+}
+if mode in NETBIRD_PATH_REQUIRED:
+    assert set(NETBIRD_PATH_REQUIRED[mode]) <= set(identities), 'Missing NetBird peer path outcomes'
+
 CHAT_READ_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ChatReadReceiptsTest', 'sentAndReadLabelsRequireTheExactSenderRegardlessOfRole'),

@@ -1,6 +1,10 @@
 package io.syn443.android
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -208,6 +212,80 @@ class NetBirdProfileStateTest {
             assertEquals("unknown", result.getString("peerPath"))
             assertEquals("unknown", result.getString("routes"))
         }
+    }
+
+    @Test fun peerRowsAndSummaryRejectConflictingOrRetiredPathEvidence() {
+        fun first(overlay: JSONObject, age: Long = 0) =
+            NetBirdPresentation.read(overlay, NetBirdReportFixture.NOW + age).peers.rows.first()
+        fun unknown(overlay: JSONObject, age: Long = 0) {
+            assertEquals("unknown", detailed(overlay, age = age).getString("peerPath"))
+            val peer = first(overlay, age)
+            assertEquals("путь н/д", peer.peerPath)
+            assertNull(peer.localIce)
+            assertNull(peer.remoteIce)
+        }
+        val direct = fresh().put("snapshotAgeMs", 25_000)
+        assertEquals("P2P · ICE host → srflx", first(direct, 25_000).peerPath)
+        unknown(direct, 25_001)
+        unknown(fresh().put("snapshotAgeMs", 25_001))
+        unknown(fresh().put("configuredInRunningProfile", false))
+        unknown(fresh().put("connectionState", "VLESS"))
+        unknown(fresh().also { it.getJSONObject("peer_state").put("connection_unknown", true) })
+        unknown(fresh().also { it.getJSONObject("peer_state").put("selected_proxy", "unexpected") })
+        unknown(fresh().also { it.getJSONObject("peer_state").put("metadata_unknown", true) })
+        unknown(fresh(2).also { row(it, 1).put("ip", row(it).getString("ip")) })
+        unknown(fresh().also { row(it).remove("relayed") })
+        for (flag in listOf("false", JSONObject.NULL, 0, true)) {
+            unknown(fresh().also { row(it).put("relayed", flag) })
+        }
+        for (field in listOf("local_ice", "remote_ice")) {
+            unknown(fresh().also { row(it).remove(field) })
+            for (value in listOf("relay", "HOST", JSONObject.NULL, true, "")) {
+                unknown(fresh().also { row(it).put(field, value) })
+            }
+        }
+        val relay = fresh()
+        row(relay).put("relayed", true).put("local_ice", "").put("remote_ice", "")
+        assertEquals("relay", first(relay).peerPath)
+        assertEquals("relay", detailed(relay).getString("peerPath"))
+        row(relay).remove("remote_ice")
+        row(relay).remove("local_ice")
+        unknown(relay) // A current report cannot borrow the legacy omission rule.
+
+        val mixed = fresh(2)
+        row(mixed, 1).put("remote_ice", "relay").put("bytes_tx", 123L).put("stats_valid", true)
+        val rows = NetBirdPresentation.read(mixed, NetBirdReportFixture.NOW).peers.rows
+        assertEquals("P2P · ICE host → srflx", rows[0].peerPath)
+        assertEquals("путь н/д", rows[1].peerPath)
+        assertEquals(123L, rows[1].sent)
+        assertEquals("unknown", detailed(mixed).getString("peerPath"))
+    }
+
+    @Test fun peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay() {
+        fun live(mode: String, relay: Boolean = false) = fresh().also { value ->
+            value.put("mode", mode).put("connectionState", if (mode == "vless") "VLESS" else "DIRECT")
+            value.getJSONObject("peer_state").put("mode", mode).put("sampled_at", Instant.now().toString())
+            if (relay) row(value).put("relayed", true).put("local_ice", "").put("remote_ice", "")
+        }
+        val sample = mutableStateOf(live("direct"))
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(sample.value) { _, _ -> error("unexpected command") }
+            }
+        }
+        val summary = compose.onNodeWithTag("overlay-peer-path")
+        val peer = compose.onNodeWithTag("netbird-peer-0")
+        summary.assertTextContains("есть подключённые пиры · P2P", substring = true)
+        peer.assertTextContains("подключён · P2P · ICE host → srflx", substring = true)
+        compose.runOnIdle { sample.value = live("vless") }
+        summary.assertTextContains("Пиры · путь неизвестен")
+        peer.assertTextContains("подключён · путь н/д", substring = true)
+        compose.runOnIdle { sample.value = live("vless", relay = true) }
+        summary.assertTextContains("есть подключённые пиры · relay", substring = true)
+        peer.assertTextContains("подключён · relay", substring = true)
+        compose.runOnIdle { sample.value = live("direct").also { row(it).put("remote_ice", "relay") } }
+        summary.assertTextContains("Пиры · путь неизвестен")
+        peer.assertTextContains("подключён · путь н/д", substring = true)
     }
 
     @Test fun overlayHealthSummaryLimitsClaimsToCurrentPageAndClearsRetiredPeers() {

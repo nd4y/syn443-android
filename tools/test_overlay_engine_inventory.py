@@ -34,7 +34,7 @@ ARM, X86 = library(183), library(62)
 AAR = [("classes.jar", b"fixture"), ("jni/arm64-v8a/libgojni.so", ARM), ("jni/x86_64/libgojni.so", X86)]
 APK = [("lib/arm64-v8a/libgojni.so", ARM), ("lib/x86_64/libgojni.so", X86)]
 GRAPHICS = [(f"lib/{abi}/libandroidx.graphics.path.so", data) for abi, data in (
-    ("arm64-v8a", ARM), ("x86_64", X86), ("armeabi-v7a", b"arm32"), ("x86", b"x86"))]
+    ("arm64-v8a", ARM), ("x86_64", X86))]
 
 
 def package(entries):
@@ -65,6 +65,29 @@ class OverlayInventoryTest(unittest.TestCase):
             self.assertEqual(check_apk(package(APK + GRAPHICS)), 4)
             self.assertEqual(check_apk(package(APK)), 2)
         self.assertEqual(inspected, [ARM, X86])
+
+    def test_apk_rejects_graphics_only_abis_and_unapproved_engine_targets(self):
+        # Older APKs exposed two 32-bit AndroidX directories without a Go runtime.
+        # Check inventory rejection before ELF parsing, even with valid ELF64 bytes.
+        legacy = [(f"lib/{abi}/libandroidx.graphics.path.so", data)
+                  for abi, data in (("armeabi-v7a", ARM), ("x86", X86))]
+        for extras in (legacy, [legacy[0]], [legacy[1]],
+                       [("lib/riscv64/libandroidx.graphics.path.so", ARM)],
+                       legacy + [("lib/x86/libgojni.so", X86)]):
+            with self.subTest(entries=[name for name, _ in extras]), self.assertRaisesRegex(
+                ValueError, "Unexpected or duplicate native library"
+            ):
+                check_apk(package(APK + GRAPHICS + extras))
+
+    def test_apk_checks_machine_and_alignment_of_both_graphics_libraries(self):
+        for index, (name, data) in enumerate(GRAPHICS):
+            misaligned = bytearray(data)
+            struct.pack_into("<Q", misaligned, 112, 4096)
+            for invalid in (GRAPHICS[1 - index][1], bytes(misaligned)):
+                entries = GRAPHICS.copy()
+                entries[index] = (name, invalid)
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    check_apk(package(APK + entries))
 
     def test_shared_libraries_and_build_flags_are_not_overlay_engines(self):
         check_go_modules(INFO +
@@ -137,6 +160,7 @@ class OverlayInventoryTest(unittest.TestCase):
         for entries in (APK[:1] + GRAPHICS, APK + [APK[0]], APK + [GRAPHICS[0]] * 2,
                         APK + [("lib/x86/libgojni.so", X86)], APK + [("assets/other.so", ARM)],
                         APK + [("lib/arm64-v8a/libother.so", ARM)], APK + [("lib/x86_64/foreign.so.1", X86)],
+                        APK + [("lib/arm64-v8a/libandroidx.graphics.path.so", b"")],
                         APK + [("lib/armeabi-v7a/libandroidx.graphics.path.so", b"")]):
             with self.subTest(entries=[n for n, _ in entries]), self.assertRaises(ValueError):
                 check_apk(package(entries))

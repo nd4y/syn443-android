@@ -38,7 +38,8 @@ internal fun NetBirdControls(
         Text("В текущей конфигурации VPN нет NetBird", Modifier.testTag("netbird-profile-absent"))
         return
     }
-    val model = NetBirdPresentation.read(overlay)
+    val now = System.currentTimeMillis()
+    val model = NetBirdPresentation.read(overlay, now)
     var peerPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var diagnosticPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var peerTimeout by remember { mutableStateOf(false) }
@@ -75,7 +76,7 @@ internal fun NetBirdControls(
         Text(model.transport, Modifier.testTag("netbird-transport"))
         Text("Серверы relay · ${model.relayStatus ?: "н/д"}", Modifier.testTag("netbird-relay"))
         if (overlay.opt("configuredInRunningProfile") == true) {
-            val health = OverlayProviderHealth.details("netbird") {
+            val health = OverlayProviderHealth.details("netbird", now) {
                 OverlayProviderHealth.Sample(overlay, NetBirdPresentation.target(routeHealth))
             }
             OverlayHealthSummary(health)

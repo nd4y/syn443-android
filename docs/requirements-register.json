@@ -97,7 +97,9 @@
       "evidence": [
         "docs/m1-vpn.md",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "docs/non-lte-acceptance-20261115.md"
+        "docs/non-lte-acceptance-20261115.md",
+        "tools/test_overlay_engine_inventory.py",
+        "tools/check_apk.py"
       ],
       "implementationScope": " The dated2026-11-15 checkpoint records exact accepted source, CI and physical/live scope; statuses remain partial.",
       "remainingScope": " Full normative clauses and excluded physical/operational gates remain required."
@@ -218,7 +220,9 @@
       "text": "Поставка включает инструкции воспроизводимого обновления каждого движка, тесты чистой сборки и 16KiB alignment для native-библиотек. Stage0 проверяет реальные ограничения Go runtime, linker/JNI и изоляции до выбора бинарных границ. [Android modularization](https://developer.android.com/topic/modularization/patterns), [динамическая загрузка кода](https://developer.android.com/privacy-and-security/risks/dynamic-code-loading).",
       "status": "partial",
       "evidence": [
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/engine-maintenance.md",
+        "tools/test_check_apk.py"
       ],
       "implementationScope": "Embedded isolated adapters, source locks, alignment and reproducible native/Android tests.",
       "remainingScope": "Complete capabilities/version/SBOM/release/update and physical acceptance."
@@ -761,7 +765,7 @@
     {
       "id": "PROTO-04",
       "text": "Первая версия поддерживает один активный NetBird account/network на устройстве. Общая модель должна различать providerType, resourceId, networkId и локальную идентичность overlay, не делая NetBird единственным допустимым архитектурным типом. Одновременные overlay-сети, несколько NetBird сетей, Tailscale/ZeroTier и межсетевое объединение не входят в реализацию 1.0.",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "docs/managed-overlay.md#provider-binding-in-version-1",
@@ -770,10 +774,10 @@
         "core/identity/src/main/kotlin/io/syn443/identity/OverlayAssignments.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/EngineConfig.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/OverlayAssignmentsTest.kt",
-        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/ManagedOverlayTest.kt",
+        "docs/implementation-status.md#single-overlay-network"
       ],
-      "implementationScope": "The v1 binding separates provider, resource, network and identity. The signed assignment reader and engine preflight reject a second overlay, even with a different network or tag.",
-      "remainingScope": "Managed physical acceptance and identity continuity across incompatible configuration updates are still required."
+      "implementationScope": "The v1 binding separates provider, resource, network and identity. The signed assignment reader and engine preflight reject a second overlay, even with a different network or tag."
     },
     {
       "id": "NB-01",
@@ -2605,7 +2609,9 @@
         "app/src/main/kotlin/io/syn443/android/chat/SupportActivity.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ChatPauseTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ChatPauseUiTest.kt",
-        "docs/chat-recovery.md#pausing-an-attachment-upload"
+        "docs/chat-recovery.md#pausing-an-attachment-upload",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatReadReceipts.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatReadReceiptsTest.kt"
       ],
       "text": "Отправка использует постоянный clientMessageId и идемпотентную фиксацию. Повтор после потери ответа возвращает то же сообщение; тот же ID с другим содержимым отклоняется. Порядок задаёт серверная последовательность внутри диалога, а не часы телефона. Состояния UI: подготовка, очередь, отправляется, отправлено, прочитано, ошибка; получение сервером не обозначается как прочтение."
     },

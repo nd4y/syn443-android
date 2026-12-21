@@ -73,8 +73,10 @@ android {
         applicationId = "io.syn443.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = 229
-        versionName = "0.9.201-confirm-overlay-stop"
+        // A dependency's native helpers must never advertise an ABI without the VPN engine.
+        ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
+        versionCode = 230
+        versionName = "0.9.202-verified-peer-path"
         testInstrumentationRunner = "io.syn443.android.EnrollmentDriver"
         manifestPlaceholders["enrollmentLinkHost"] = enrollmentLinkHost
         buildConfigField("String", "ENROLLMENT_LINK_HOST", "\"$enrollmentLinkHost\"")

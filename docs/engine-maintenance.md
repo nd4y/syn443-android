@@ -85,6 +85,10 @@ Inspect the `native`, `jvm-and-apk` and `emulator` jobs for the same commit.
   Repeat the Android handover and owner checks in the emulator matrix.
 - **Binary contents.** [Inspect the AAR](../tools/check_native.py) for the
   bridge, sing-box, NetBird adapter and SDK on both `arm64-v8a` and `x86_64`.
+  Keep the [application ABI filters](../app/build.gradle.kts) synchronized
+  with both engine targets. AndroidX graphics helpers must ship only for
+  those ABIs. An extra directory containing only graphics libraries can make
+  an APK installable on a device that cannot load the VPN engine.
   Reject planned overlay engines. Check [APK ELF alignment](../tools/check_apk.py)
   and the workflow's ZIP alignment check for 16 KiB pages. Check [assets](../tools/check_apk_assets.py)
   against the lock and notices. [Release inventory](../tools/release_input.py)

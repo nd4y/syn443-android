@@ -1,5 +1,23 @@
 # Implementation and acceptance snapshot
 
+## Single overlay network
+
+PROTO-04 was verified on the two main branches. The provider, resource,
+network and device-local identity have separate scopes. Version 1 accepts
+one active NetBird network. The additional provider names remain reserved.
+
+- [Android 2a000c2e](https://github.com/nd4y/syn443-android/actions/runs/50870408963)
+  passed all eight managed identity and assignment unit cases. API 29, 35
+  and 37.0 each rejected both a second network behind a selector and a
+  reserved provider with or without managed metadata.
+- [Control Plane d5368621](https://github.com/nd4y/syn443-control-plane/actions/runs/50903187782)
+  passed eight distinct Go and PostgreSQL cases across shared identity
+  vectors, network preparation, signing, catalogue validation, malformed
+  references and reservation.
+
+Physical enrollment, handover and identity continuity during incompatible
+upgrades remain separate checks. This result covers the one-network model.
+
 ## Reserve confirmation and provider updates in versions 219 and 220
 
 Version 219 reports an empty provider response with a signed v2 marker

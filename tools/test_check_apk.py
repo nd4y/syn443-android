@@ -18,6 +18,10 @@ class ElfTests(unittest.TestCase):
         with self.assertRaises(ValueError):check_elf(bytes(data),"arm64-v8a")
     def test_wrong_machine_rejected(self):
         with self.assertRaises(ValueError):check_elf(bytes(elf()),"x86_64")
+    def test_unknown_abi_rejected_even_with_valid_elf64(self):
+        for abi in ("armeabi-v7a", "x86", "riscv64"):
+            with self.subTest(abi=abi), self.assertRaises(ValueError):
+                check_elf(bytes(elf()), abi)
     def test_truncated_rejected(self):
         for length in (0,63,119):
             with self.assertRaises(ValueError):check_elf(bytes(elf()[:length]),"arm64-v8a")
