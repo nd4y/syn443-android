@@ -17,21 +17,26 @@ import org.junit.Test
 
 class OverlayHandoffTest {
     private class Fixture(val restricted: Boolean = true) {
-        val digest = Identity.hash("fixture-reference".toByteArray())
+        val digest: String = Identity.hash("fixture-reference".toByteArray())
         val origin = "https://control.example.invalid"
         private val grant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
-        val raw = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = 1, groupCount = 1)).apply {
-            put("cellular_detection", JSONObject(grant))
-            getJSONArray("outbounds")
+        val raw: String = buildEngine(digest)
+        private fun buildEngine(reference: String): String {
+            val material = JSONObject().put("overlayId", "overlay").put("resourceId", "resource")
+                .put("networkId", "tenant").put("identityEpoch", 1)
+                .put("setupReference", reference).put("setupVersion", 1)
+            val engine = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = 1, groupCount = 1))
+            engine.put("cellular_detection", JSONObject(grant))
+            engine.getJSONArray("outbounds")
                 .put(JSONObject().put("type", "vless").put("tag", "Exit").put("server", "192.0.2.5")
                     .put("server_port", 443).put("uuid", "00000000-0000-4000-8000-000000000001"))
                 .put(JSONObject().put("type", "netbird").put("tag", "Mesh")
                     .put("management_url", origin).put("connection_mode", "direct")
                     .put("direct_ice_timeout_seconds", 8).put("restricted_detour", "Exit")
-                    .put("managed", JSONObject().put("overlayId", "overlay").put("resourceId", "resource")
-                        .put("networkId", "tenant").put("identityEpoch", 1)
-                        .put("setupReference", digest).put("setupVersion", 1)))
-        }.toString()
+                    .put("managed", material))
+            return engine.toString()
+        }
+
         val hash = Policy.hash(raw)
         val grantPlan = requireNotNull(CellularDetectionPolicy.fromEngine(raw))
         val plan = requireNotNull(RestrictedNetBirdPolicy.fromEngine(raw))
