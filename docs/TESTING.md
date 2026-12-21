@@ -238,6 +238,20 @@ closed projection, wrong recipient/time/shape rejection and foreground/session
 cancellation. The new facts class retains the 90% class gate. These additive
 named gates do not change historical floors or establish live/physical acceptance.
 
+### Device subscription HTML quarantine
+
+A nonempty HTTP 200 labelled text/html cannot supply profiles or cache
+validators, even when it contains syntactically valid profile bytes.
+The device signs the status and explicit HTML marker in the v2 result.
+Only a single bounded quota header can accompany it. Control Plane checks
+the provider deadline before quarantining the rejected content. Upgrade the
+enrollment service and worker before rolling this client out. Legacy upload
+cannot represent the marker and must refuse the body. JVM tests check the
+signed metadata, ambiguous headers, complete reads and ordinary provider
+responses. Live provider delivery remains separate.
+
+### Instrumentation failure diagnostics
+
 For failed split DNS, retained TUN and handover checks, the test APK
 distinguishes observed synthetic name and type, strict match and reply sent.
 The per-call socket code records a successful send on a new local port (n),

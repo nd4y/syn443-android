@@ -301,6 +301,87 @@ class AuthProtocolTest {
         val metadata=Identity.objectJSON(one.copyOfRange(96,one.size-1).decodeToString())
         assertEquals(setOf("etag","status"),metadata.keys)
     }
+    @Test fun subscriptionHtmlSignsOnlyMarkerAndOptionalQuotaAndRejectsLegacy() {
+        val f=Fixture();val session=f.current();val scope=IdentityScope()
+        val lease=DeviceSubscription.Lease(Identity.random(),Identity.random(),now/1000+60,listOf("wifi"),
+            SubscriptionCredential("https://source.example.invalid/list"),DeviceSubscription.Validators("\"previous\""))
+        val claim=DeviceSubscription.Claim(lease,true,session.time,conditional=true)
+        val legacy=claim.copy(lease=lease.copy(validators=null),conditional=false)
+        val profile="socks5://proxy.example.invalid:1080#synthetic".toByteArray()
+        var sent=0
+        for(quota in listOf(null,"upload=1; download=2; total=3; expire=1","expire="+"1".repeat(1017))) {
+            val fields=mutableMapOf("content-type" to listOf("TeXT/HtmL; ChArSeT=\"UTF-8\""),
+                "etag" to listOf("\"untrusted\""),"last-modified" to listOf("Wed, 21 Oct 2015 07:28:00 GMT"))
+            if(quota!=null)fields["subscription-userinfo"]=listOf(quota)
+            val reply=Reply(200,fields,profile.copyOf())
+            f.handler={method,url,headers,body,_,_->
+                assertEquals("POST",method)
+                assertEquals(b.apiOrigin+DeviceSubscription.CONDITIONAL_RESULT_PATH,url)
+                assertTrue(reply.body.all {it==0.toByte()})
+                val raw=checkNotNull(body)
+                val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+                assertEquals(Identity.hash(raw),proof.getValue("req_hash").jsonPrimitive.content)
+                val metadata=Canonical.encode(buildJsonObject {
+                    put("html",true);put("status",200)
+                    if(quota!=null)put("quota",quota)
+                }).toByteArray()
+                val prefix=(lease.jobId+"\n"+lease.lease+"\n").toByteArray()+byteArrayOf(0,83,52,52,51,2)
+                val size=byteArrayOf((metadata.size ushr 8).toByte(),metadata.size.toByte())
+                assertTrue((prefix+size+metadata).contentEquals(raw))
+                sent++
+                json(204,text="")
+            }
+            f.client.submitSubscriptionResult(claim,reply,session,scope)
+            val previous=reply.copy(body=profile.copyOf())
+            error(AuthFailure.INVALID_REPLY) {f.client.submitSubscriptionResult(legacy,previous,session,scope)}
+            assertTrue(previous.body.all {it==0.toByte()})
+        }
+        assertEquals(3,sent)
+        f.handler={_,url,_,body,_,_->
+            assertEquals(b.apiOrigin+DeviceSubscription.RESULT_PATH,url)
+            val expected=(lease.jobId+"\n"+lease.lease+"\n").toByteArray()+profile
+            assertTrue(expected.contentEquals(checkNotNull(body)))
+            sent++
+            json(204,text="")
+        }
+        f.client.submitSubscriptionResult(legacy,Reply(200,mapOf("content-type" to listOf("text/plain")),
+            profile.copyOf()),session,scope)
+        assertEquals(4,sent)
+    }
+
+    @Test fun subscriptionHtmlRejectsAmbiguousHeadersBeforeSubmission() {
+        val f=Fixture();val session=f.current();val scope=IdentityScope()
+        val lease=DeviceSubscription.Lease(Identity.random(),Identity.random(),now/1000+60,listOf("wifi"),
+            SubscriptionCredential("https://source.example.invalid/list"))
+        val claim=DeviceSubscription.Claim(lease,true,session.time,conditional=true)
+        f.handler={_,_,_,_,_,_->throw AssertionError("unexpected provider submission")}
+        val html=mapOf("content-type" to listOf("text/html"))
+        val invalid=listOf(
+            html+("Content-Type" to listOf("text/plain")),
+            mapOf("content-type" to listOf("text/plain","text/html")),
+            mapOf("content-type" to listOf("text/html","text/html")),
+            mapOf("content-type" to listOf("text/plain; charset=utf-8, text/html")),
+            mapOf("content-type" to listOf("text/html; charset=UTF-8; Charset=other")),
+            mapOf("content-type" to listOf("text/html; charset=\"unfinished")),
+            mapOf("content-type" to listOf("text /html")),
+            mapOf("content-type" to listOf("text/*")),
+            mapOf("content-type" to listOf("")),
+            html+("subscription-userinfo" to listOf("expire=1","expire=2")),
+            html+("subscription-userinfo" to listOf("")),
+            html+("subscription-userinfo" to listOf(" ")),
+            html+("subscription-userinfo" to listOf("expire=1\n")),
+            html+("subscription-userinfo" to listOf("x".repeat(1025)))
+        )
+        for(fields in invalid)for(conditional in listOf(true,false)) {
+            val reply=Reply(200,fields,"synthetic-private-body".toByteArray())
+            error(AuthFailure.INVALID_REPLY) {
+                f.client.submitSubscriptionResult(claim.copy(conditional=conditional),reply,session,scope)
+            }
+            assertTrue(reply.body.all {it==0.toByte()})
+            assertFalse(reply.toString().contains("synthetic-private-body"))
+        }
+    }
+
     @Test fun activationReportBindsBodyToCurrentDeviceProofAndSupportsOlderServers() {
         val f=Fixture();val current=f.current()
         val report=DeviceActivationReport(1,2,Identity.random(),3,"rolled_back",1)

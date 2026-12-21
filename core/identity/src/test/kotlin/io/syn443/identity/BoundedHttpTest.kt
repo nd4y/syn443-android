@@ -160,6 +160,66 @@ class BoundedHttpTest {
             }.reason)
         }
     }
+    @Test fun subscriptionHtmlUsesOnlyCompleteDecodedRepresentations() {
+        val lease=DeviceSubscription.Lease(Identity.random(),Identity.random(),1,listOf("wifi"),
+            SubscriptionCredential("https://source.example.invalid/list"))
+        val payload="socks5://proxy.example.invalid:1080#synthetic".toByteArray()
+        val quota="upload=1; download=2; total=3; expire=1"
+        val headers="HTTP/1.1 200 OK\r\ncoNTent-TYpe:\tTeXt/HtML \t; charset=\"UTF-8\"\r\n"+
+            "Subscription-UserInfo: $quota\r\nETag: \"discard\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n"
+        fun read(bytes:ByteArray,limit:Int=payload.size)=response(bytes.inputStream(),limit,allowGzip=true)
+        fun fixed(bytes:ByteArray)=("${headers}Content-Length: ${bytes.size}\r\n\r\n").toByteArray()+bytes
+        val compressed=ByteArrayOutputStream().apply {GZIPOutputStream(this).use {it.write(payload)}}.toByteArray()
+        val gzip=("${headers}Content-Encoding: gzip\r\nContent-Length: ${compressed.size}\r\n\r\n").toByteArray()+compressed
+        val chunked=("${headers}Transfer-Encoding: chunked\r\n\r\n${payload.size.toString(16)}\r\n").toByteArray()+
+            payload+"\r\n0\r\nContent-Type: text/plain\r\n\r\n".toByteArray()
+        for(candidate in listOf(read(fixed(payload)),read(gzip,compressed.size+payload.size),read(chunked))) {
+            assertTrue(candidate.body.contentEquals(payload))
+            val frame=lease.conditionalFrame(candidate)
+            val metadata="""{"html":true,"quota":"$quota","status":200}""".toByteArray()
+            assertEquals(96+metadata.size,frame.size)
+            assertTrue(metadata.contentEquals(frame.copyOfRange(96,frame.size)))
+            assertTrue(candidate.body.all {it==0.toByte()})
+        }
+        val truncated=fixed(payload).let {it.copyOf(it.size-1)}
+        assertThrows(java.io.EOFException::class.java) {read(truncated)}
+        assertThrows(DeliveryException::class.java) {read(fixed(payload),payload.size-1)}
+        val duplicate=("${headers}CONTENT-TYPE: text/plain\r\nContent-Length: 1\r\n\r\nx").toByteArray()
+        val ambiguous=read(duplicate)
+        assertEquals(2,ambiguous.headers.getValue("content-type").size)
+        assertThrows(IllegalArgumentException::class.java) {lease.conditionalFrame(ambiguous)}
+        assertEquals(0,ambiguous.body.single().toInt())
+    }
+
+    @Test fun subscriptionHtmlLeavesProfilesEmptyAndNotModifiedFramesIntact() {
+        val lease=DeviceSubscription.Lease(Identity.random(),Identity.random(),1,listOf("wifi"),
+            SubscriptionCredential("https://source.example.invalid/list"),DeviceSubscription.Validators("\"prior\""))
+        fun wire(status:Int,type:String?,body:String):Reply {
+            val mime=type?.let {"Content-Type: $it\r\n"}.orEmpty()
+            val bytes="HTTP/1.1 $status OK\r\n${mime}ETag: \"safe\"\r\nContent-Length: ${body.length}\r\n\r\n$body"
+            return response(bytes.byteInputStream(),1024,allowGzip=true)
+        }
+        val profile="socks5://proxy.example.invalid:1080#synthetic"
+        for(mime in listOf(null,"text/plain; charset=UTF-8;","application/octet-stream",
+            "application/vnd.synthetic+json; name=\"one,two;three\"","text/html-extra")) {
+            val framed=lease.conditionalFrame(wire(200,mime,profile))
+            val expected="""{"etag":"\"safe\"","status":200}"""+profile
+            assertTrue(expected.toByteArray().contentEquals(framed.copyOfRange(96,framed.size)))
+        }
+        for(mime in listOf("text/html","TEXT/HTML; charset=utf-8;")) {
+            val reply=wire(200,mime,"<html>synthetic</html>")
+            val frame=lease.conditionalFrame(reply)
+            val expected="""{"html":true,"status":200}""".toByteArray()
+            assertTrue(expected.contentEquals(frame.copyOfRange(96,frame.size)))
+            assertTrue(reply.body.all {it==0.toByte()})
+        }
+        for(status in listOf(200,204,304)) {
+            val framed=lease.conditionalFrame(wire(status,"text/html",""))
+            val expected=if(status==304)"""{"etag":"\"safe\"","status":304}""" else """{"empty":true,"status":$status}"""
+            assertTrue(expected.toByteArray().contentEquals(framed.copyOfRange(96,framed.size)))
+        }
+    }
+
     @Test fun actualTlsUsesTrustAndHostnameVerificationAndDoesNotFollowRedirects() {
         assertEquals("ok",String(tlsRequest().body))
         assertEquals("ok",String(tlsRequest(body="Привет".toByteArray(Charsets.UTF_8)).body))

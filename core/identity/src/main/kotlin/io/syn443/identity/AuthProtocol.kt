@@ -675,7 +675,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     fun submitSubscriptionResult(claim:DeviceSubscription.Claim,response:Reply,current:SessionReply,scope:IdentityScope)=checked {
         sendSubscription(claim,current,scope) {
             if(claim.conditional)it.conditionalFrame(response)
-            else {require(response.status==200);it.frame(response.body)}
+            else it.frame(response)
         }
     }
     fun uploadTechnicalTelemetry(batch:TechnicalTelemetry.Batch,current:SessionReply,scope:IdentityScope):Boolean=checked {
