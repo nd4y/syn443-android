@@ -6,6 +6,7 @@ import io.syn443.health.Failure
 import io.syn443.health.Outcome
 import io.syn443.health.Stage
 import io.syn443.health.TlsFailureDetail
+import io.syn443.recovery.HandoverRecoveryProbe
 import io.syn443.recovery.PhysicalCandidate
 import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.RequiredHealthBackoff
@@ -24,6 +25,8 @@ internal class FinalTcpRecheck {
     }
 
     companion object {
+        private const val MIN_INTERVAL_MS = 30_000L
+
         // A digest is a comparison against the existing signed URL. It never
         // supplies a host, a proxy, a request payload or an alternative URL.
         fun reserveProof(targets: List<io.syn443.policy.Check>): String {
@@ -53,12 +56,18 @@ internal class FinalTcpRecheck {
     private var observedEpoch = -1L
     private var issuedEpoch = -1L
     private var issuedAt = -1L
+    private class CellularEvidence(val owner: Owner, val proof: String, val at: Long, val firstResponse: Boolean = false)
+    private var verified: CellularEvidence? = null
+    private var confirmation: CellularEvidence? = null
+    private var lastConfirmationAt = -1L
 
     // A capability-only change may advance Android's epoch without a native
     // reset. Break the series but retain the actual acknowledged IPC owner.
     fun resetSeries() {
         previous = null
         previousStart = -1L
+        verified = null
+        confirmation = null
     }
 
     fun pathChanged() {
@@ -92,20 +101,30 @@ internal class FinalTcpRecheck {
     // the first streams. A capability update without a new native owner
     // cannot extend that window. Keep the ordinary failure hint independent.
     fun arm(
-        before: Owner?, after: Owner?, batch: Batch, proof: String,
+        before: Owner?, after: Owner?, batch: Batch, proof: String, completedAt: Long = -1L,
     ): NetworkApplyTiming.Owner? {
+        verified = null
+        confirmation = null
         if (before == null || before != after || before.applied != applied ||
-            before.applied.epoch <= observedEpoch || before.checks != 1 || !isDigest(proof)) return null
+            before.checks != 1 || !isDigest(proof)) return null
         val row = batch.observations.singleOrNull() ?: return null
         if (row.outcome != Outcome.PASS || row.stage != Stage.RESPONSE || row.failure != null) return null
+        // A later 204 can verify the current cellular target without rearming native observation.
+        if (before.transport == PhysicalTransport.CELLULAR && completedAt >= 0L) {
+            verified = CellularEvidence(before, proof, completedAt)
+        }
+        if (before.applied.epoch <= observedEpoch) return null
         observedEpoch = before.applied.epoch
         return before.applied
     }
 
     fun admit(
         before: Owner?, after: Owner?, startedAt: Long, batch: Batch, elapsedMs: Long,
-        reserveProof: String = "",
+        reserveProof: String = "", previouslyHealthy: Boolean = false, firstResponseProof: String = "",
     ): NetworkApplyTiming.Owner? {
+        val success = verified
+        verified = null
+        confirmation = null
         val first = batch.observations.firstOrNull()
         if (before == null || before != after || before.applied != applied || startedAt < 0 ||
             elapsedMs < startedAt || !batch.complete || first == null || batch.observations.size != before.checks ||
@@ -123,13 +142,51 @@ internal class FinalTcpRecheck {
         // path may use this evidence. The group must still verify its 204.
         val paired = before.checks == 1 && first.repeatedTlsEof &&
             elapsedMs - startedAt <= 5_000L && isDigest(reserveProof)
-        if ((!consecutive && !paired) || before.applied.epoch <= issuedEpoch ||
-            issuedAt >= 0 && elapsedMs - issuedAt < 30_000L) return null
+        if (!consecutive && !paired) {
+            // The GET was a mandatory probe. Only its own first response timeout
+            // can spend an unused handover allowance, never a native comparison.
+            if (before.transport == PhysicalTransport.CELLULAR && before.checks == 1 &&
+                first.failure == Failure.TIMEOUT && first.stage == Stage.RESPONSE &&
+                !previouslyHealthy && success == null && before.applied.epoch > observedEpoch &&
+                before.applied.epoch > issuedEpoch && elapsedMs - startedAt <= 5_000L &&
+                firstResponseProof == reserveProof && isDigest(reserveProof)) {
+                confirmation = CellularEvidence(before, reserveProof, startedAt, firstResponse = true)
+            }
+            return null
+        }
+        if (before.applied.epoch <= issuedEpoch || issuedAt >= 0 && elapsedMs - issuedAt < MIN_INTERVAL_MS) {
+            // Only an exhausted comparison budget can offer a normal check.
+            // Never race an admitted comparison, even if its Binder call throws.
+            if (paired && previouslyHealthy && success != null && before == success.owner &&
+                reserveProof == success.proof && startedAt > success.at && elapsedMs - success.at <= MIN_INTERVAL_MS) {
+                confirmation = CellularEvidence(before, reserveProof, startedAt)
+            }
+            return null
+        }
         // Charge the attempt even if IPC fails. Never retry an uncertain delivery.
         issuedEpoch = before.applied.epoch
         issuedAt = elapsedMs
         resetSeries()
         return before.applied
+    }
+
+    val cellularPending: Boolean get() = confirmation != null
+
+    // Elapsed time includes suspend. Uptime spacing and backoff are checked by the ordinary probe.
+    fun cellularDue(now: Long): Boolean {
+        val pending = confirmation ?: return false
+        return now >= pending.at && now - pending.at < HandoverRecoveryProbe.PERIODIC_MS &&
+            (lastConfirmationAt < 0 || now - lastConfirmationAt >= MIN_INTERVAL_MS)
+    }
+
+    fun consumeCellular(owner: Owner?, proof: String, now: Long, claimFirstResponse: () -> Boolean = { false }): Boolean {
+        val pending = confirmation ?: return false
+        val current = cellularDue(now) && pending.owner == owner && pending.owner.applied == applied &&
+            pending.proof == proof
+        confirmation = null
+        if (!current || pending.firstResponse && !claimFirstResponse()) return false
+        lastConfirmationAt = now
+        return true
     }
 
     private fun transportFailure(row: CheckObservation): Boolean {

@@ -86,6 +86,56 @@ class NetBirdViewControlTest(unittest.TestCase):
             if code == 0:
                 self.assertEqual(json.loads(out.getvalue())["result"], expected)
 
+    def test_overlay_health_is_opt_in_and_filters_invalid_scopes_and_private_fields(self):
+        cmd = ["--serial", "usb-fixture", "overlay-health", "--provider", "netbird"]
+        compact = dict(schemaVersion=1, provider="netbird", implementation="available",
+                       configured=True, control="connected", controlTransport="direct")
+        detailed = dict(compact, network="assigned", peerScope="page", dataPlane="connected_peers",
+                        peerPath="mixed", routes="failed")
+        with self.assertRaises(syn443ctl.ControlError):
+            syn443ctl.overlay_health("netbird", detailed)
+        with self.assertRaises(syn443ctl.ControlError):
+            syn443ctl.overlay_health("netbird", compact, detailed=True)
+        for provider in ("tailscale", "zerotier"):
+            planned = {"schemaVersion": 1, "provider": provider, "implementation": "not_implemented"}
+            self.assertEqual(syn443ctl.overlay_health(provider, planned, detailed=True), planned)
+            with self.assertRaises(syn443ctl.ControlError):
+                syn443ctl.overlay_health(provider, dict(planned, peerPath="unknown"), detailed=True)
+
+        def result(raw):
+            return subprocess.CompletedProcess([], 0, raw, b"")
+
+        def reply(data):
+            return result(("Result: Bundle[{ok=true, json=" + json.dumps(data) + "}]").encode())
+
+        detected = result(b"Result: application/vnd.syn443.overlay-health-v1")
+        for value, code in [
+            (detailed, 0), (dict(detailed, dataPlane="no_peers", peerPath="unknown", peerScope="all"), 0),
+            (dict(detailed, network="unknown"), 5), (dict(detailed, dataPlane="unknown"), 5),
+            (dict(detailed, dataPlane="no_connected_peers"), 5), (dict(detailed, peerScope="unknown"), 5),
+            (dict(detailed, peerPath="unknown"), 5), (dict(detailed, dataPlane="no_peers", peerPath="unknown"), 5),
+            (dict(detailed, controlTransport="unknown"), 5), (dict(detailed, routes="synthetic-private"), 5),
+            (dict(detailed, controlTransport="vless"), 5),
+            (dict(detailed, control="unknown", controlTransport="unknown"), 5),
+            (dict(detailed, address="synthetic-private"), 5),
+        ]:
+            with patch("syn443ctl.subprocess.run", side_effect=[detected, reply(value)]) as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(syn443ctl.main(cmd), code)
+            self.assertEqual(run.call_args.args[0][-4:], ["--method", "overlay-health", "--arg", "netbird"])
+            self.assertNotIn("synthetic-private", out.getvalue())
+            if code == 0:
+                self.assertEqual(json.loads(out.getvalue())["result"], value)
+        for supported in (False, True):
+            capabilities = dict(schemaVersion=1, operations=list(syn443ctl.LOCAL_READ_BASE),
+                                optionalOperations=["overlay-health"] if supported else ["overlay-status"])
+            with patch("syn443ctl.subprocess.run", side_effect=[reply(capabilities), reply(detailed)]) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(syn443ctl.main(["--local-read", *cmd]), 0 if supported else 4)
+            self.assertEqual(run.call_count, 2 if supported else 1)
+            for call in run.call_args_list:
+                self.assertIn(syn443ctl.LOCAL_READ_URI, call.args[0])
+
     def test_overlay_compatibility_rejects_inconsistent_current_transport(self):
         report = dict(schemaVersion=1, provider="netbird", implementation="available",
                       configured=True, control="connected", controlTransport="vless")

@@ -2,6 +2,7 @@ package io.syn443.android
 
 import io.syn443.android.vpn.RouteProbeDurations
 import io.syn443.android.vpn.RouteSnapshot
+import io.syn443.android.vpn.OverlayTarget
 import io.syn443.android.vpn.AddressedRouteJobs
 import io.syn443.android.vpn.EngineConfig
 import io.syn443.android.vpn.LifecycleAccess
@@ -224,6 +225,37 @@ class RouteSnapshotTest {
     private fun report(request:String,ok:Boolean,running:Boolean=false)=JSONObject().put("request",JSONObject(request).getString("request")).put("running",running).put("results",org.json.JSONArray()
         .put(JSONObject().put("id","route-1").put("complete",true).put("ok",ok).put("code",if(ok)"ok" else "dial_failed").put("elapsedMs",5).put("sampledElapsedMs",android.os.SystemClock.elapsedRealtime()).put("path",org.json.JSONArray().put("route-1")))
         .put(JSONObject().put("id","route-2").put("complete",true).put("ok",false).put("code","ssh_banner_mismatch").put("elapsedMs",8).put("sampledElapsedMs",android.os.SystemClock.elapsedRealtime()).put("path",org.json.JSONArray().put("route-2")))).toString()
+    @Test fun passiveOverlayHealthUsesOnlyCurrentAssignedRouteAndPreservesPendingChecks() {
+        val owner = scope.copy(config = java.util.UUID.randomUUID().toString())
+        val raw = JSONObject(config)
+        raw.getJSONArray("outbounds").getJSONObject(1).put("type", "netbird")
+        fun target(active: RouteScope = owner) =
+            RouteSnapshot.overlayTarget(active.intent, active.network, active.config)
+        try {
+            RouteSnapshot.configure(raw.toString(), owner.config)
+            RouteSnapshot.owner(owner)
+            assertEquals(OverlayTarget.UNKNOWN, target())
+            val request = requireNotNull(RouteSnapshot.request(owner, force = true))
+            repeat(2) { assertEquals(OverlayTarget.PENDING, target()) }
+            assertTrue(RouteSnapshot.update(owner, report(request, true)))
+            // The public route passed, the separate overlay target failed.
+            assertEquals(OverlayTarget.FAILED, target())
+            assertEquals(OverlayTarget.UNKNOWN, target(owner.copy(network = owner.network + 1)))
+            assertEquals(OverlayTarget.UNKNOWN, target(owner.copy(intent = owner.intent + 1)))
+            assertEquals(OverlayTarget.UNKNOWN, target(owner.copy(config = "changed")))
+            val next = requireNotNull(RouteSnapshot.request(owner, force = true))
+            assertEquals(OverlayTarget.PENDING, target())
+            val success = JSONObject(report(next, false))
+            success.getJSONArray("results").getJSONObject(1).put("ok", true).put("code", "ok")
+            assertTrue(RouteSnapshot.update(owner, success.toString()))
+            assertEquals(OverlayTarget.WORKING, target())
+            RouteSnapshot.owner(owner.copy(activation = owner.activation + 1))
+            assertEquals(OverlayTarget.UNKNOWN, target())
+        } finally {
+            RouteSnapshot.owner(null)
+        }
+    }
+
     @Test fun ordinaryHttpsAndConflictingCountryChecksCannotConfirmAnExitClass() {
         fun status(vararg requiredClasses: String): JSONObject {
             val raw = JSONObject(config)

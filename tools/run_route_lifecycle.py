@@ -26,9 +26,8 @@ class RouteProxy(socketserver.BaseRequestHandler):
             request = stream.readline(4096)
             challenge = getattr(self.server, 'start_challenge', None)
             if challenge and request == b'GET /syn443-start/' + challenge + b' HTTP/1.1\r\n':
-                Proxy.headers(stream)
-                self.request.sendall(b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge +
-                                     b'\r\nConnection: close\r\n\r\n')
+                self.start_reply(stream, b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge +
+                                 b'\r\nConnection: close\r\n\r\n')
                 return
             if request.startswith(b'GET /syn443-payload '):
                 received = getattr(self.server, 'payload_received', None)
@@ -46,15 +45,24 @@ class RouteProxy(socketserver.BaseRequestHandler):
         else:
             self.route_probe(line)
 
+    def start_reply(self, stream, response):
+        Proxy.headers(stream)
+        self.request.sendall(response)
+
     def route_probe(self, line):
         if line.startswith(b'CONNECT 192.0.2.9:22 '):
             self.ssh_banner()
 
     def ssh_banner(self):
         self.server.route_probes += 1
+        self._send_ssh_banner()
+
+    def _send_ssh_banner(self):
         self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
         time.sleep(self.server.delay)
-        self.request.sendall(b'SSH-2.0-synthetic\r\n' if self.server.ssh_ok else b'wrong-protocol\r\n')
+        valid = self.server.ssh_ok
+        self.request.sendall(b'SSH-2.0-synthetic\r\n' if valid else b'wrong-protocol\r\n')
+        return valid
 
 
 class LifecycleRouteProxy(RouteProxy):

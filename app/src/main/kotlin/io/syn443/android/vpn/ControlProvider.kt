@@ -85,6 +85,8 @@ class ControlProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
+        val debugLocalWrite = io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&
+            (method == "import" || method == "config-apply-file") && (extras == null || extras.isEmpty)
         val requestedAt = if (method == "netbird-diagnose") android.os.SystemClock.elapsedRealtime() else 0L
         require(caller == Process.myUid() || (io.syn443.android.BuildConfig.DEBUG && caller == 2000)) { "unauthorized caller" }
         if(!LifecycleAccess.unlocked(context))return Bundle().apply {
@@ -135,9 +137,11 @@ class ControlProvider : ContentProvider() {
                 }
                 return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
             }
-            if (method == "overlay-status") {
+            if (method == "overlay-status" || method == "overlay-health") {
                 require(extras == null || extras.isEmpty)
-                val result = OverlayProviderHealth.live(context, requireNotNull(arg))
+                val provider = requireNotNull(arg)
+                val result = if (method == "overlay-health") OverlayProviderHealth.health(context, provider)
+                    else OverlayProviderHealth.live(context, provider)
                 return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
             }
             if (method == "route-explain") {
@@ -564,7 +568,8 @@ class ControlProvider : ContentProvider() {
                         }finally {bytes.fill(0)}
                     }finally {check(!file.exists() || file.delete())}
                     val plan=store.serialized {
-                        val checked=store.localConfig(raw,fields[0],fields[1],method=="config-apply-file")
+                        val checked=store.localConfig(raw,fields[0],fields[1],method=="config-apply-file",
+                            debugShell = debugLocalWrite)
                         if(checked.getBoolean("written"))RouteSnapshot.configure(raw,fields[1])
                         checked
                     }
@@ -582,7 +587,8 @@ class ControlProvider : ContentProvider() {
                             file.readText(Charsets.UTF_8)
                         } finally { file.delete() }
                     } else Base64.decode(requireNotNull(arg), Base64.NO_WRAP).toString(Charsets.UTF_8)
-                    store.importConfig(raw)
+                    store.importConfig(raw, debugShell = debugLocalWrite &&
+                        arg == Base64.encodeToString(raw.toByteArray(), Base64.NO_WRAP))
                     RouteSnapshot.configure(raw,store.read().optString("configRevision"))
                 }
                 "connect", "disconnect", "connect-renewed" -> {
@@ -856,6 +862,7 @@ class ControlProvider : ContentProvider() {
                 }
                 result.put("physicalLink", LifecycleAccess.physicalLink(result) ?: org.json.JSONObject.NULL)
                 result.put("netbirdDiagnosticCancellation", true).put("overlayProviderHealth", true)
+                if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) result.put("overlayDetailedHealth", true)
                 result.put("localConfigControl",io.syn443.android.BuildConfig.DEBUG)
                 result.put("operatorNetworkMode",io.syn443.android.BuildConfig.DEBUG)
                 if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) result.put("addressedRouteJobs", true)
@@ -885,6 +892,11 @@ class ControlProvider : ContentProvider() {
                 for(key in listOf("alwaysOn","lockdown"))result.put(key,if(os.optBoolean("known"))os.getBoolean(key) else org.json.JSONObject.NULL)
             }
             Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
+        } catch (_: StateStore.ManagedPolicyLocked) {
+            Bundle().apply {
+                putBoolean("ok", false)
+                putString("error", if (debugLocalWrite) "managed_policy_locked" else "command_rejected")
+            }
         } catch (_: ForegroundPolicyRenewalRequired) {
             Bundle().apply { putBoolean("ok", false); putString("error", "policy_refresh_requires_foreground") }
         } catch (_: Exception) {
@@ -898,6 +910,7 @@ class ControlProvider : ContentProvider() {
             "content://io.syn443.control/support-bundle-session" -> "application/vnd.syn443.bundle-session-v1"
             "content://io.syn443.control/network-mode" -> "application/vnd.syn443.network-mode-v1"
             "content://io.syn443.control/overlay-status" -> "application/vnd.syn443.overlay-status-v1"
+            "content://io.syn443.control/overlay-health" -> "application/vnd.syn443.overlay-health-v1"
             else -> null
         }
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null

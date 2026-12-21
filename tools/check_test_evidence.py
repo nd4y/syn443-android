@@ -55,6 +55,8 @@ if mode in ("identity", "emulator"):
 if mode == "emulator":
     from native_dispatch_owner import verify_emulator as verify_native_dispatch_emulator
     verify_native_dispatch_emulator(root, identities)
+    from collect_public_emulator import require_failover
+    require_failover(cases)
 ROOT_ROTATION_REQUIRED = ('io.syn443.android.EnrolledVpn', 'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation')
 if mode == "root-rotation":
     assert identities == [ROOT_ROTATION_REQUIRED], "Missing exact installed APK root migration outcome"
@@ -221,6 +223,7 @@ if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
+        "firstCellularResponsePreflightRequiresAnUnusedCurrentPath",
         "wifiFollowUpAlignsExistingTickWithoutAddingAnAttempt",
         "wifiTickUsesOnlyAnUnspentCurrentWindow",
         "wifiTickHandlesClockBoundariesWithoutPollingAnOverdueProbe",
@@ -236,6 +239,7 @@ if mode=="recovery":
         "repeatedProbeTimeoutsLeaveTheFirstEngineRetryAtItsOwnDeadline",
         "freshPathAndSustainedSuccessResetOnlyHealthBackoff",
         "reserveWakePreservesBackoffSpacingAndPeriodicDeadline",
+        "cellularConfirmationUsesOnlyAnOrdinaryTickWithinBackoffBounds",
         "reserveWakeChargesDeliveryAndNativeTimeOnceOnTheUptimeClock",
         "capabilityWakeUsesLaterOfProbeGapAndExistingBackoff",
         "capabilityWakeDoesNotReplaceOrdinaryTickOrRenewAllowance",
@@ -302,6 +306,7 @@ if mode=="emulator":
     )} <= set(identities), "Missing local route explanation outcomes"
     assert {
         ("io.syn443.android.RouteSnapshotTest", "terminalOmissionAndDeadlineClearOnlyMissingMeasurements"),
+        ("io.syn443.android.RouteSnapshotTest", "passiveOverlayHealthUsesOnlyCurrentAssignedRouteAndPreservesPendingChecks"),
         ("io.syn443.android.RouteSnapshotTest", "incompleteAttemptDropsPathAttributionAndKeepsCompletedSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestTerminalSampleCannotProveReadinessOrReplaceFreshSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestRunningSampleDoesNotConsumeTheFreshRouteReceipt"),
@@ -335,6 +340,10 @@ if mode=="emulator":
         "profileWithoutNetBirdHasOneExplanationAndConfiguredModuleKeepsItsControls",
         "plannedProvidersNeverInspectNetBirdAndReturnOnlyTheirAvailability",
         "overlayControlTransportRequiresMatchingNetBirdEvidenceAndNeverClaimsAPeerPath",
+        "overlayHealthSeparatesControlPeerPathAndAssignedTargetWithoutIdentifiers",
+        "overlayHealthRejectsStaleConflictingAndIncompleteEvidenceAtPageAndTimeLimits",
+        "overlayHealthRechecksReadyOwnerGenerationEpochAndRevision",
+        "overlayHealthSummaryLimitsClaimsToCurrentPageAndClearsRetiredPeers",
     )} <= set(identities), "Missing NetBird profile-presence outcomes"
     assert {("io.syn443.android.PhysicalLinkDetailsTest", name) for name in (
         "familyFactsExcludeLinkLocalAndKeepAddressAndDefaultRouteSeparate",
@@ -550,6 +559,10 @@ if mode=="identity":
         ('io.syn443.identity.AuthProtocolTest','sourceFetchUploadBindsTheCompleteBinaryFrameToTheDeviceProof'),
         ('io.syn443.identity.AuthProtocolTest','conditionalSourceLeaseSignsMetadataAndFallsBackOnOldServers'),
         ('io.syn443.identity.AuthProtocolTest','emptyProviderResultsSignOnlyTheStatusMarkerAndOptionalQuota'),
+        ('io.syn443.identity.AuthProtocolTest','subscriptionHtmlSignsOnlyMarkerAndOptionalQuotaAndRejectsLegacy'),
+        ('io.syn443.identity.AuthProtocolTest','subscriptionHtmlRejectsAmbiguousHeadersBeforeSubmission'),
+        ('io.syn443.identity.BoundedHttpTest','subscriptionHtmlUsesOnlyCompleteDecodedRepresentations'),
+        ('io.syn443.identity.BoundedHttpTest','subscriptionHtmlLeavesProfilesEmptyAndNotModifiedFramesIntact'),
         ('io.syn443.identity.BoundedHttpTest','emptyProviderTlsReportsExpiryAndRejectsPayloadOnNoContent'),
         ('io.syn443.identity.BoundedHttpTest','subscriptionTlsPreservesQueryAndBoundsDecodedGzip'),
         ('io.syn443.identity.BoundedHttpTest','conditionalProviderLengthDoesNotCreateBodyOrRelaxIdentityFraming'),
@@ -655,6 +668,7 @@ if mode=="emulator":
     assert ('io.syn443.android.LoginControllerTest','activationDeliveryUsesDurableDecisionAndCannotChangeLoginOnFailure') in {
         (c.get('classname'),c.get('name')) for c in cases}, 'Required Android activation reporting case missing'
     assert {('io.syn443.android.PolicyCheckSnapshotTest',name) for name in {
+        'reserveAdmissionIsCurrentSingleUseAndNeverAHealthSuccess',
         'handshakeRetryIsVisibleOnlyInCurrentInternetChecks',
         'diagnosticsArePositionalBoundedAndReturnedAsIndependentCopies',
         'changedOwnerIntentNetworkActivationOrStoppedVpnCannotRelabelEvidenceAsCurrent',
@@ -681,6 +695,12 @@ if mode=="emulator":
         "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
         "onlyAFreshSuccessfulRequiredResponseCanArmEarlyStreams",
         "earlyStreamAuthorityExpiresWithTheAppliedNetwork",
+        "firstCellularResponseTimeoutUsesOneOrdinaryTickBeforeSuccess",
+        "firstCellularResponseTimeoutRejectsUnownedOrChangedChecks",
+        "firstCellularResponseTimeoutCannotRaceNativeComparison",
+        "cellularConfirmationNeedsTheSameVerifiedTargetAndNoNativeAdmission",
+        "cellularConfirmationRejectsChangedOwnersAndNonEofResults",
+        "cellularConfirmationIsSingleUseAndRateLimitedAcrossPaths",
         "pairedTlsEofCanOnlyRequestOneFreshVerifiedReserve",
         "twoDistinctCurrentFailuresRequestOnlyTheAppliedPath",
         "successMixedIncompleteOrUnsafeResultsBreakTheSeries",
@@ -896,11 +916,13 @@ if mode in SLOW_ENGINE_STOP_REQUIRED:
 
 SPLIT_DNS_TUN_REQUIRED = {
     'emulator': [('io.syn443.android.VpnLifecycleTest',
-                  'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')],
+                  'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid'),
+                 ('io.syn443.android.DnsFixtureReceiptTest', 'arrivalCannotTurnAnUnanswerableQuestionIntoAReply'),
+                 ('io.syn443.android.DnsFixtureReceiptTest', 'assertionMetadataAcceptsOnlyOneBoundedFixtureCode')],
 }
 if mode in SPLIT_DNS_TUN_REQUIRED:
     assert set(SPLIT_DNS_TUN_REQUIRED[mode]) <= set(identities), "Missing split DNS and assigned HTTP device evidence"
-    minimum += 1
+    minimum += 3
     assert len(identities) >= minimum, "Missing additive split DNS device outcome"
 
 RETAINED_TUN_REQUIRED = {
@@ -1102,6 +1124,9 @@ if mode in ADAPTIVE_REQUIRED:
         ADAPTIVE_REQUIRED[mode].append(('io.syn443.android.ManagedAdaptiveRoutesTest', 'otherPhysicalTransportStartsIndependentAdaptiveSearchAndRetiresWifiProof'))
         ADAPTIVE_REQUIRED[mode].extend([
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'delayedSelectionKeepsTheProbeTimeForStatusAndMaintenance'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureKeepsVerifiedRecoveryWithoutPathPenalty'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureRequiresOneMatchingTargetAndCause'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureDoesNotMaskANewIncumbentFailure'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'malformedCompletionCannotSelectAndOlderReceiptsAgeFromStart'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'manualGroupRecheckKeepsOtherHealthyGroupsOnTheirOriginalCadence'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'queuedManualCancellationFencesOldStampsAndDoesNotBorrowBackgroundWork'),

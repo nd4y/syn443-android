@@ -65,11 +65,11 @@ public final class ForeignOperatorActivity extends Activity {
             }
         }
         if (!readFound || !privateFound) throw new AssertionError("Both installed providers are required");
-        for (String method : new String[]{"capabilities", "status", "logs", "auth-status", "overlay-status",
+        for (String method : new String[]{"capabilities", "status", "logs", "auth-status", "overlay-status", "overlay-health",
                 "routes-status", "routes-cooldown-status", "routes-stability-status", "network-apply-status", "config-render"}) {
             requireDenied(READ, method, false);
         }
-        for (String method : new String[]{"status", "config-plan-file", "bundle-collect", "bundle-collect-before"}) {
+        for (String method : new String[]{"status", "overlay-health", "config-plan-file", "bundle-collect", "bundle-collect-before"}) {
             requireDenied(CONTROL, method, true);
         }
     }
@@ -79,7 +79,7 @@ public final class ForeignOperatorActivity extends Activity {
         try (ContentProviderClient client = getContentResolver().acquireUnstableContentProviderClient(uri)) {
             if (client == null && mayBeHidden) return;
             if (client == null) throw new AssertionError("Exported provider missing");
-            client.call(method, "overlay-status".equals(method) ? "netbird" : null, null);
+            client.call(method, ("overlay-status".equals(method) || "overlay-health".equals(method)) ? "netbird" : null, null);
         } catch (SecurityException expected) {
             return;
         }

@@ -60,6 +60,25 @@ class RequiredHealthBackoffTest {
         assertTrue(probe.dispatched(next, 32_000))
     }
 
+    @Test fun cellularConfirmationUsesOnlyAnOrdinaryTickWithinBackoffBounds() {
+        val health = RequiredHealthBackoff()
+        health.failed(10_500, 0.5)
+        assertFalse(health.cellularConfirmationDue(0, 6_000))
+        assertFalse(health.cellularConfirmationDue(10_000, 9_999))
+        assertFalse(health.cellularConfirmationDue(10_000, 14_999))
+        assertTrue(health.cellularConfirmationDue(10_000, 15_000))
+        assertTrue(health.cellularConfirmationDue(10_000, 19_999))
+        assertFalse(health.cellularConfirmationDue(10_000, 20_000))
+        health.failed(20_500, 0.5)
+        health.failed(30_500, 0.5)
+        health.failed(40_500, 0.5)
+        assertFalse(health.cellularConfirmationDue(40_000, 48_499))
+        assertTrue(health.cellularConfirmationDue(40_000, 48_500))
+        health.failed(50_500, 0.5)
+        assertFalse(health.cellularConfirmationDue(50_000, 59_999))
+        assertFalse(health.cellularConfirmationDue(50_000, 66_500))
+    }
+
     @Test fun reserveWakePreservesBackoffSpacingAndPeriodicDeadline() {
         val health = RequiredHealthBackoff()
         health.failed(10_200, 0.5)

@@ -238,6 +238,43 @@ closed projection, wrong recipient/time/shape rejection and foreground/session
 cancellation. The new facts class retains the 90% class gate. These additive
 named gates do not change historical floors or establish live/physical acceptance.
 
+### Shared HTTPS failures on adaptive routes
+
+For AC47 and AC60, two distinct paths can fail the same mandatory check
+before a third path recovers. When the sole target and typed TLS or HTTP
+failure agree, the earlier result cannot identify one faulty path.
+Preserve the failed route state until a verified replacement is selected.
+Do not write the first failure to that path's history on later selection.
+A subsequent fresh measurement of the incumbent starts a new comparison.
+The original recovery deadline stays fixed. Tests cover legacy checks,
+single-leaf versioned reports, additional required routes, mixed errors,
+multiple targets, stale reports and a subsequent independent failure.
+These comparisons do not identify a common DNS resolver or demonstrate
+that any particular proxy caused a failure on a physical network.
+
+### Device subscription HTML quarantine
+
+A nonempty HTTP 200 labelled text/html cannot supply profiles or cache
+validators, even when it contains syntactically valid profile bytes.
+The device signs the status and explicit HTML marker in the v2 result.
+Only a single bounded quota header can accompany it. Control Plane checks
+the provider deadline before quarantining the rejected content. Upgrade the
+enrollment service and worker before rolling this client out. Legacy upload
+cannot represent the marker and must refuse the body. JVM tests check the
+signed metadata, ambiguous headers, complete reads and ordinary provider
+responses. Live provider delivery remains separate.
+
+### Instrumentation failure diagnostics
+
+For failed split DNS, retained TUN and handover checks, the test APK
+distinguishes observed synthetic name and type, strict match and reply sent.
+The per-call socket code records a successful send on a new local port (n),
+a reused one (r) or no observed send (x). Overlay codes separate denial (d),
+timeout (t) and missing evidence (x). No port number, query name, raw provider
+output or packet is exported. A name match alone never authorizes an answer.
+One datagram per question and the 1250 ms response budget are unchanged.
+A client send without a resolver match cannot identify the point of loss.
+
 Packaged instrumentation failure diagnostics record **host-observed receipt
 offsets**, using the host monotonic clock after spawning the owned ADB client.
 They are not on-device execution durations: ADB/host buffering can make several
@@ -987,6 +1024,31 @@ backoff. A Wi-Fi handover cannot schedule a competing early confirmation.
 If the check would run at or after the ordinary tick it creates no extra
 wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.
+
+A passive stream hint must leave all four seconds for the native check
+inside its 25-second window. A late hint cannot consume the attempt, even
+when a background scan owns the pending result. An explicit request is
+independent of that passive deadline. The current internet sample exposes
+reserveAdmission only for an explicit paired-EOF comparison. Accepted or
+declined is the native decision, not a switch or a successful HTTPS check.
+A missing, stale or mismatched reply leaves the decision unknown. Neither
+the receipt nor its correlation key is included in passive exports.
+
+If the cellular owner has already spent its comparison allowance, a paired
+EOF after a recent success on that same target can use an existing controller
+tick for one ordinary confirmation. No new timer or native request is created.
+The minimum spacing, health backoff and 30-second rate limit still apply.
+An admitted comparison retains its full delivery and execution window even
+if the cellular Binder call throws. These paths require physical testing
+before attributing a recovery to a specific cause.
+
+For a new cellular path, a timeout while waiting for the first required
+HTTPS 204 response can use one existing tick after the minimum five-second
+gap and before the normal ten-second probe. It must also claim the unused
+handover allowance. The owner and signed target must match before and after
+the observation and at dispatch. A previous success, a changed target, an
+admitted comparison, missing authority or a spent allowance disqualifies
+that path. There is no retry of user traffic or relaxation of TLS checks.
 
 [API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
 uploaded its report before cancellation at 90 minutes. The larger job

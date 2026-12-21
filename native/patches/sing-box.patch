@@ -1866,10 +1866,10 @@ index 730040f..ecc27ec 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..00ca735
+index 0000000..e23faf3
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,503 @@
 +package group
 +
 +import (
@@ -2230,6 +2230,13 @@ index 0000000..00ca735
 +	return s.recheckBoundTCP(expectedLinkSHA256, nil)
 +}
 +
++// A passive hint must remain valid for the entire comparison, including
++// time spent waiting for a scan. The explicit check owns its own budget.
++func tcpRecheckDeadline(start time.Time, hint *earlyTCPWindow) (time.Time, bool) {
++	deadline := start.Add(4 * time.Second)
++	return deadline, hint == nil || !deadline.After(hint.started.Add(earlyTCPDuration))
++}
++
 +func (s *URLTest) recheckBoundTCP(expectedLinkSHA256 string, hint *earlyTCPWindow) bool {
 +	g := s.group
 +	if g == nil {
@@ -2281,7 +2288,6 @@ index 0000000..00ca735
 +			return false
 +		}
 +		pending = &pendingTCPReserve{primary: member, ready: make(chan reserveEvidence, 1)}
-+		scan.waiting = pending
 +	} else if verifyReserve {
 +		evidence := g.freshTCPLocked(reserve, now)
 +		if evidence == nil {
@@ -2289,7 +2295,14 @@ index 0000000..00ca735
 +		}
 +		reserveStamp, reserveDelay = evidence.Time, evidence.Delay
 +	}
-+	ctx, cancel := context.WithTimeout(g.probeCtx, 4*time.Second)
++	deadline, fits := tcpRecheckDeadline(time.Now(), hint)
++	if !fits {
++		return false
++	}
++	ctx, cancel := context.WithDeadline(g.probeCtx, deadline)
++	if pending != nil {
++		scan.waiting = pending
++	}
 +	r.issued = true
 +	r.next, r.running, r.cancel = now.Add(30*time.Second), make(chan struct{}), cancel
 +	generation, stamp, delay := g.generation.Load(), h.Time, h.Delay
@@ -2623,10 +2636,10 @@ index 0000000..ae04d4e
 +}
 diff --git a/protocol/group/urltest_early_tcp_test.go b/protocol/group/urltest_early_tcp_test.go
 new file mode 100644
-index 0000000..8152a74
+index 0000000..78c7e7c
 --- /dev/null
 +++ b/protocol/group/urltest_early_tcp_test.go
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,450 @@
 +package group
 +
 +import (
@@ -2900,7 +2913,70 @@ index 0000000..8152a74
 +
 +func (r earlyRoots) Pool() *x509.CertPool { return r.pool }
 +
++func checkLateTCPHint(t *testing.T) {
++	t.Helper()
++	var dials, requests atomic.Int32
++	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests.Add(1)
++		if r.Method != http.MethodGet || !r.Close || r.RequestURI != "/check" || r.Host != "127.0.0.1" {
++			t.Error("unexpected explicit reserve request")
++		}
++		w.WriteHeader(http.StatusNoContent)
++	}))
++	defer origin.Close()
++	s, _ := newReserveTest(t, func(ctx context.Context) (net.Conn, error) {
++		dials.Add(1)
++		return (&net.Dialer{}).DialContext(ctx, "tcp", origin.Listener.Addr().String())
++	})
++	g := s.group
++	g.link = "https://127.0.0.1/check"
++	roots := x509.NewCertPool()
++	roots.AddCert(origin.Certificate())
++	g.probeCtx = service.ContextWith[adapter.CertificateStore](g.probeCtx, earlyRoots{pool: roots})
++	digest := reserveDigest(g.link)
++	if !s.ArmEarlyTCP(digest, func() bool { return true }) {
++		t.Fatal("arm late window")
++	}
++	w := g.tcpRecheck.early
++	last := w.started.Add(21 * time.Second)
++	if end, ok := tcpRecheckDeadline(last, w); !ok || !end.Equal(w.started.Add(25*time.Second)) {
++		t.Fatal("full comparison budget rejected")
++	}
++	if _, ok := tcpRecheckDeadline(last.Add(time.Nanosecond), w); ok {
++		t.Fatal("partial comparison budget admitted")
++	}
++	// The active scan has not published its reserve yet. A late passive
++	// signal must leave both the scan waiter and the shared slot free.
++	g.history.DeleteURLTestHistory("b")
++	scan := g.reserveScan(g.probeCtx)
++	if scan == nil {
++		t.Fatal("scan not reserved")
++	}
++	defer scan.cancel()
++	g.selectionAccess.Lock()
++	w.started = time.Now().Add(-24 * time.Second)
++	w.last.Store(earlyTCPQueued)
++	current := g.earlyCurrentLocked(w, time.Now())
++	g.selectionAccess.Unlock()
++	if !current || s.recheckBoundTCP(digest, w) || scan.waiting != nil || g.tcpRecheck.issued ||
++		g.tcpRecheck.running != nil || !g.tcpRecheck.next.IsZero() || dials.Load() != 0 {
++		t.Fatal("late hint spent the explicit check slot")
++	}
++	if !s.RecheckReserveTCP(digest) {
++		t.Fatal("explicit check rejected after late hint")
++	}
++	g.selectionAccess.Lock()
++	g.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 101})
++	g.offerTCPReserveLocked(scan)
++	g.selectionAccess.Unlock()
++	finishTCPRecheck(t, g)
++	if dials.Load() != 1 || requests.Load() != 1 || s.NowTCP() != "b" || s.NowUDP() != "a" || s.RecheckReserveTCP(digest) {
++		t.Fatal("explicit comparison did not switch TCP exactly once")
++	}
++}
++
 +func TestURLTestEarlyTCPReserve(t *testing.T) {
++	checkLateTCPHint(t)
 +	for _, event := range []string{"success", "wrong-status", "revoked", "replied", "queued-eof", "changed", "network"} {
 +		t.Run(event, func(t *testing.T) {
 +			var attempts, dials atomic.Int32

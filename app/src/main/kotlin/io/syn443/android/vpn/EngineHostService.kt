@@ -297,7 +297,10 @@ class EngineHostService : Service() {
                     if (current()) runCatching {
                         if (armOnly) runtime.armFinalTcp(targetHash)
                         else if (targetHash.isEmpty()) runtime.recheckFinalTcp()
-                        else runtime.recheckFinalTcpReserve(targetHash)
+                        else {
+                            val admitted = runtime.recheckFinalTcpReserve(targetHash)
+                            if (current()) callback?.reserveAdmission(session, generation, epoch, issuedAt, admitted)
+                        }
                     }
                 } finally {
                     queued.set(false)

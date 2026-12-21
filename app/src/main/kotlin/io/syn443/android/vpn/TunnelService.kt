@@ -1043,7 +1043,11 @@ class TunnelService : VpnService() {
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
-    private fun periodicProbeDue(now: Long) = ready && network != null && now - lastProbe >= HandoverRecoveryProbe.PERIODIC_MS
+    private fun periodicProbeDue(now: Long) = ready && network != null &&
+        (now - lastProbe >= HandoverRecoveryProbe.PERIODIC_MS ||
+            !internetHealthy && policyJob == null && finalTcpRecheck.cellularPending &&
+            requiredHealthBackoff.cellularConfirmationDue(lastProbe, now) &&
+            finalTcpRecheck.cellularDue(SystemClock.elapsedRealtime()))
 
     private val tick = object : Runnable {
         override fun run() {
@@ -1600,6 +1604,13 @@ class TunnelService : VpnService() {
                 current()
             } catch (_: Exception) { false }
         }
+        override fun reserveAdmission(session: String, generation: Long, reportedEpoch: Long, issuedAt: Long, admitted: Boolean) {
+            if (Binder.getCallingUid() != Process.myUid()) return
+            handler.post {
+                if (!ownsReadyEngine(generation) || token != session || pendingReadyNetwork != null) return@post
+                PolicyChecks.reserveAdmission(NetworkApplyTiming.Owner(session, generation, reportedEpoch), issuedAt, admitted)
+            }
+        }
         override fun networkApplied(session: String, generation: Long, reportedEpoch: Long, appliedAt: Long) {
             if (Binder.getCallingUid() != Process.myUid()) return
             val timingConsent = if (appliedAt > 0) OperatorReadGrant.activeTimingScope() else null
@@ -1924,6 +1935,19 @@ class TunnelService : VpnService() {
         // checks retain their original single-handshake behavior.
         val currentHost = host
         val recheckOwner = runCatching { finalTcpOwner(initialPolicy, targets.size, synthetic) }.getOrNull()
+        val firstResponseProof = if (!internetHealthy && recheckOwner?.transport == PhysicalTransport.CELLULAR &&
+            retryScope != null && handoverRecoveryProbe.canConfirmFirstCellularResponse(retryScope, startedAt))
+            FinalTcpRecheck.reserveProof(targets) else ""
+        if (finalTcpRecheck.cellularPending && startedAt - lastProbe < HandoverRecoveryProbe.PERIODIC_MS) {
+            // The ordinary tick keeps spacing and backoff even when the first
+            // response timeout also needs the unused path allowance.
+            if (earlyHandover || internetHealthy || !requiredHealthBackoff.cellularConfirmationDue(lastProbe, startedAt)) return
+            val elapsed = SystemClock.elapsedRealtime()
+            val confirmed = finalTcpRecheck.consumeCellular(recheckOwner, FinalTcpRecheck.reserveProof(targets), elapsed) {
+                retryScope != null && handoverRecoveryProbe.claimFirstCellularResponse(retryScope, startedAt, elapsed)
+            }
+            if (!confirmed) return
+        }
         val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
         healthJob = job
         lastProbe = startedAt
@@ -1981,9 +2005,14 @@ class TunnelService : VpnService() {
                 // use uptime, sampled no earlier than the IPC timestamp.
                 val issuedUptime = SystemClock.uptimeMillis()
                 val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
-                val comparisonSent = finalTcpRecheck.admit(
+                val fresh = FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)
+                val admitted = finalTcpRecheck.admit(
                     recheckOwner, after, batchStarted, result, issuedAt, proof,
-                )?.let { owner ->
+                    previouslyHealthy = internetHealthy && fresh,
+                    firstResponseProof = if (fresh && !internetHealthy && retryScope != null &&
+                        handoverRecoveryProbe.canConfirmFirstCellularResponse(retryScope, issuedUptime)) firstResponseProof else "",
+                )
+                val comparisonSent = admitted?.let { owner ->
                     currentHost != null && runCatching {
                         currentHost.recheckFinalTcp(owner.session, owner.generation, owner.epoch, issuedAt,
                             proof, false)
@@ -1993,17 +2022,25 @@ class TunnelService : VpnService() {
                 // check for a previously healthy signed single-target route and
                 // two independent pre-request EOFs. Admission above is once per
                 // acknowledged path and already enforces the 30-second limit.
-                val confirmReserve = comparisonSent && internetHealthy &&
+                // A failed Binder return on cellular is also an uncertain delivery.
+                // Leave the entire delivery and comparison window to the native owner.
+                val confirmReserve = (comparisonSent || admitted != null && after?.transport == PhysicalTransport.CELLULAR) &&
+                    internetHealthy &&
                     FinalTcpRecheck.isDigest(proof) && result.observations.singleOrNull()?.repeatedTlsEof == true
                 if (ok && after != null && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)) {
-                    finalTcpRecheck.arm(recheckOwner, after, result, proof)?.let { owner ->
+                    finalTcpRecheck.arm(recheckOwner, after, result, proof, batchCompleted)?.let { owner ->
                         runCatching {
                             currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch,
                                 batchCompleted, proof, true)
                         }
                     }
                 }
-                PolicyChecks.recordInternet(result,generation,currentEpoch,activation)
+                // A one-way dispatch alone cannot attest that native admitted a comparison.
+                // Both the sample and any reply are processed on this handler.
+                val request = if (admitted != null && FinalTcpRecheck.isDigest(proof) &&
+                    result.observations.singleOrNull()?.repeatedTlsEof == true)
+                    PolicyCheckSnapshot.ReserveRequest(admitted, issuedAt) else null
+                PolicyChecks.recordInternet(result, generation, currentEpoch, activation, request)
                 if (!result.complete) {
                     handoverRecoveryProbe.discardAfterSuccess()
                     internetHealthy=false

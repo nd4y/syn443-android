@@ -11,6 +11,9 @@ import io.syn443.android.vpn.VpnStatusSummary
 import java.time.Instant
 import io.syn443.android.vpn.NetBirdControls
 import io.syn443.android.vpn.OverlayProviderHealth
+import io.syn443.android.vpn.OverlayHealthSummary
+import io.syn443.android.vpn.OverlayTarget
+import io.syn443.android.vpn.NetBirdPresentation
 import io.syn443.android.vpn.OverlaySnapshot
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -35,11 +38,19 @@ class NetBirdProfileStateTest {
             assertEquals(reply.keys().asSequence().toSet(), observed.keys().asSequence().toSet())
             assertEquals(provider, observed.getString("provider"))
             assertEquals("not_implemented", observed.getString("implementation"))
+            val health = OverlayProviderHealth.details(provider) { error("unexpected snapshot read") }
+            assertEquals(reply.toString(), health.toString())
+            val details = requireNotNull(resolver.call(uri, "overlay-health", provider, null))
+            assertTrue(details.getBoolean("ok"))
+            assertEquals(reply.toString(), details.getString("json"))
         }
         for (name in listOf("other", "", "NETBIRD", "overlay.netbird", "overlay.tailscale", "overlay.zerotier")) {
             assertFalse(OverlayProviderHealth.supports(name))
             assertThrows(IllegalArgumentException::class.java) {
                 OverlayProviderHealth.read(name) { error("unexpected snapshot read") }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                OverlayProviderHealth.details(name) { error("unexpected snapshot read") }
             }
         }
     }
@@ -69,6 +80,150 @@ class NetBirdProfileStateTest {
         overlay.remove("configuredInRunningProfile")
         assertTrue(observed("DIRECT").isNull("configured"))
         assertEquals("unknown", observed("DIRECT").getString("controlTransport"))
+    }
+
+    private fun fresh(total: Int = 1, page: Int = 0): JSONObject {
+        val overlay = NetBirdReportFixture.overlay(total = total, peerPage = page).put("phase", "Started")
+            .put("configuredInRunningProfile", true).put("connectionState", "DIRECT")
+        val peers = overlay.getJSONObject("peer_state").put("ip", "192.0.2.1").put("ip_valid", true)
+            .put("connection_unknown", false).put("tag", "synthetic-private").getJSONArray("peers")
+        for (i in 0 until peers.length()) {
+            peers.getJSONObject(i).put("ip", "192.0.2.${i + 2}").put("local_ice", "host").put("remote_ice", "srflx")
+        }
+        return overlay
+    }
+
+    private fun detailed(overlay: JSONObject, route: OverlayTarget = OverlayTarget.UNKNOWN, age: Long = 0) =
+        OverlayProviderHealth.details("netbird", NetBirdReportFixture.NOW + age) {
+            OverlayProviderHealth.Sample(overlay, route)
+        }
+
+    private fun row(overlay: JSONObject, i: Int = 0) =
+        overlay.getJSONObject("peer_state").getJSONArray("peers").getJSONObject(i)
+
+    @Test fun overlayHealthSeparatesControlPeerPathAndAssignedTargetWithoutIdentifiers() {
+        val overlay = fresh(2)
+        val report = detailed(overlay, OverlayTarget.FAILED)
+        assertEquals(setOf("schemaVersion", "provider", "implementation", "configured", "control", "controlTransport",
+            "network", "dataPlane", "peerScope", "peerPath", "routes"), report.keys().asSequence().toSet())
+        assertEquals("direct", report.getString("controlTransport"))
+        assertEquals("assigned", report.getString("network"))
+        assertEquals("connected_peers", report.getString("dataPlane"))
+        assertEquals("p2p", report.getString("peerPath"))
+        assertEquals("failed", report.getString("routes"))
+        assertEquals("all", report.getString("peerScope"))
+        assertFalse(report.toString().contains("synthetic"))
+        assertFalse(report.toString().contains("192.0.2."))
+        row(overlay).put("relayed", true).put("local_ice", "").put("remote_ice", "")
+        assertEquals("mixed", detailed(overlay).getString("peerPath"))
+        row(overlay, 1).put("relayed", true).put("local_ice", "").put("remote_ice", "")
+        assertEquals("relay", detailed(overlay).getString("peerPath"))
+        overlay.put("mode", "vless").put("connectionState", "VLESS")
+        overlay.getJSONObject("peer_state").put("mode", "vless").put("selected_proxy", "synthetic-private")
+        val detour = detailed(overlay, OverlayTarget.WORKING)
+        assertEquals("vless", detour.getString("controlTransport"))
+        assertEquals("relay", detour.getString("peerPath"))
+        assertEquals("working", detour.getString("routes"))
+        assertFalse(detour.toString().contains("synthetic"))
+        val empty = detailed(fresh(0))
+        assertEquals("no_peers", empty.getString("dataPlane"))
+        assertEquals("unknown", empty.getString("peerPath"))
+        val disconnected = fresh()
+        row(disconnected).put("state", "disconnected").put("local_ice", "").put("remote_ice", "")
+        assertEquals("no_connected_peers", detailed(disconnected).getString("dataPlane"))
+        assertEquals("unknown", detailed(disconnected).getString("routes"))
+    }
+
+    @Test fun overlayHealthRejectsStaleConflictingAndIncompleteEvidenceAtPageAndTimeLimits() {
+        val boundary = fresh(16).put("snapshotAgeMs", 25_000)
+        assertEquals("p2p", detailed(boundary, age = 25_000).getString("peerPath"))
+        for (report in listOf(
+            detailed(boundary, age = 25_001), detailed(boundary, age = -1),
+            detailed(fresh().put("snapshotAgeMs", 25_001)), detailed(fresh().put("snapshotAgeMs", "1")),
+            detailed(fresh().put("mode", "vless")), detailed(fresh().put("connectionState", "VLESS")),
+            detailed(fresh().put("configuredInRunningProfile", false)),
+            detailed(fresh().also { it.getJSONObject("peer_state").put("signal_connected", false) }),
+            detailed(fresh().also { it.getJSONObject("peer_state").put("selected_proxy", "synthetic") }),
+        )) {
+            for (field in listOf("control", "controlTransport", "network", "dataPlane", "peerScope", "peerPath", "routes"))
+                assertEquals(field, "unknown", report.getString(field))
+        }
+        for (bad in listOf(
+            fresh().also { row(it).put("relayed", "false") }, fresh().also { row(it).put("relayed", true) },
+            fresh().also { row(it).put("remote_ice", "relay") }, fresh().also { row(it).put("state", "future") },
+            fresh().put("mode", "vless").put("connectionState", "VLESS").also {
+                it.getJSONObject("peer_state").put("mode", "vless")
+            },
+            fresh(2).also { row(it, 1).put("ip", row(it).getString("ip")) },
+            fresh().also { it.getJSONObject("peer_state").put("metadata_unknown", true) },
+            fresh().also { it.getJSONObject("peer_state").put("ip", "synthetic.example.invalid") },
+            fresh().also { it.getJSONObject("peer_state").getJSONObject("view").put("shown", 0) },
+            fresh(16).also { it.getJSONObject("peer_state").getJSONArray("peers").put(JSONObject()) },
+        )) {
+            val result = detailed(bad)
+            assertEquals("unknown", result.getString("dataPlane"))
+            assertEquals("unknown", result.getString("peerPath"))
+            assertEquals("unknown", result.getString("peerScope"))
+        }
+        val row = JSONObject().put("type", "netbird").put("state", "working").put("configured", true)
+            .put("ageMs", io.syn443.recovery.RouteEvidence.DEFAULT_TTL_MS).put("checkPending", false)
+        val health = JSONObject().put("routes", org.json.JSONArray().put(row))
+        assertEquals(OverlayTarget.WORKING, NetBirdPresentation.target(health))
+        row.put("checkPending", true)
+        assertEquals(OverlayTarget.PENDING, NetBirdPresentation.target(health))
+        row.put("checkPending", "false")
+        assertEquals(OverlayTarget.UNKNOWN, NetBirdPresentation.target(health))
+    }
+
+    @Test fun overlayHealthRechecksReadyOwnerGenerationEpochAndRevision() {
+        fun ready() = ReadyConfig(8, EffectiveConfig.fromRendered(
+            JSONObject("""{"outbounds":[{"type":"netbird"}]}""")))
+        val before = JSONObject().put("generation", 8).put("networkEpoch", 12).put("configRevision", "synthetic")
+            .put("desiredOn", true).put("engineActive", true)
+        fun capture(after: JSONObject, restart: Boolean = false): JSONObject {
+            var owner = ready()
+            var first = true
+            return OverlayProviderHealth.details("netbird", NetBirdReportFixture.NOW) {
+                OverlayProviderHealth.capture({ if (first) before else after }, { owner },
+                    { generation, epoch, desired, active ->
+                        assertEquals(8L, generation)
+                        assertEquals(12L, epoch)
+                        assertTrue(desired && active)
+                        fresh()
+                    }, { _, _, _ ->
+                        first = false
+                        if (restart) owner = ready()
+                        OverlayTarget.WORKING
+                    })
+            }
+        }
+        assertEquals("working", capture(before).getString("routes"))
+        val changes = listOf("generation" to 9, "networkEpoch" to 13, "configRevision" to "new",
+            "desiredOn" to false, "engineActive" to false)
+        for (result in changes.map { (key, value) -> capture(JSONObject(before.toString()).put(key, value)) } +
+            capture(before, restart = true)) {
+            assertTrue(result.isNull("configured"))
+            assertEquals("unknown", result.getString("network"))
+            assertEquals("unknown", result.getString("control"))
+            assertEquals("unknown", result.getString("peerPath"))
+            assertEquals("unknown", result.getString("routes"))
+        }
+    }
+
+    @Test fun overlayHealthSummaryLimitsClaimsToCurrentPageAndClearsRetiredPeers() {
+        val value = mutableStateOf(detailed(fresh(17, page = 1), OverlayTarget.FAILED))
+        compose.setContent { androidx.compose.foundation.layout.Column { OverlayHealthSummary(value.value) } }
+        compose.onNodeWithTag("overlay-network").assertTextContains("адрес назначен", substring = true)
+        compose.onNodeWithTag("netbird-connection").assertTextContains("Управление и сигнализация доступны")
+        compose.onNodeWithTag("overlay-peer-path").assertTextContains("Пиры на этой странице · есть подключённые пиры · P2P")
+        compose.onNodeWithTag("netbird-assigned-target").assertTextContains("Назначенная цель NetBird · проверка не пройдена")
+        compose.runOnIdle { value.value = detailed(fresh(), OverlayTarget.WORKING, age = 25_001) }
+        compose.onNodeWithTag("netbird-connection").assertTextContains("Управление и сигнализация · нет свежих данных")
+        compose.onNodeWithTag("overlay-peer-path").assertTextContains("Пиры · путь неизвестен")
+        compose.onNodeWithTag("netbird-assigned-target").assertTextContains("Назначенная цель NetBird · нет свежей проверки")
+        compose.runOnIdle { value.value = OverlayProviderHealth.details("tailscale") { error("unexpected read") } }
+        compose.onNodeWithTag("overlay-network").assertDoesNotExist()
+        compose.onNodeWithTag("overlay-peer-path").assertDoesNotExist()
     }
 
     @Test fun runningProfileEvidenceRequiresAReadyCurrentOwnerAndSuppressesRetiredRows() {

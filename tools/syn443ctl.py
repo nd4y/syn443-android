@@ -21,11 +21,13 @@ URI = "content://io.syn443.control"
 LOCAL_READ_URI = "content://io.syn443.operator.read"
 LOCAL_READ_BASE = ("capabilities", "status", "logs")
 LOCAL_READ_ONLY = ("config-render", "routes-cooldown-status", "routes-stability-status")
-LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + ("overlay-status", "routes-status", "auth-status") + LOCAL_READ_ONLY
+OVERLAY_READS = ("overlay-status", "overlay-health")
+LOCAL_READ_OPERATIONS = LOCAL_READ_BASE + OVERLAY_READS + ("routes-status", "auth-status") + LOCAL_READ_ONLY
 METHODS = {
     "auth-status": "auth-status", "status": "status", "logs": "logs", "routes-status": "routes-status",
     "routes-check": "routes-check", "routes-cancel": "routes-cancel",
-    "overlay-status": "overlay-status", "netbird-status": "status", "netbird-diagnose": "netbird-diagnose", "netbird-view": "netbird-view", "netbird-cancel": "netbird-cancel",
+    "overlay-status": "overlay-status", "overlay-health": "overlay-health",
+    "netbird-status": "status", "netbird-diagnose": "netbird-diagnose", "netbird-view": "netbird-view", "netbird-cancel": "netbird-cancel",
     "vpn-start": "connect", "vpn-stop": "disconnect", "vpn-resume": "resume",
     "resources": "resources", "engine-exits": "engine-exits", "health-workers": "health-workers",
     "mode-get": "operator-mode-get", "mode-set": "operator-mode-set",
@@ -39,7 +41,7 @@ METHODS = {
 ROUTE_JOBS = ("route-job-start", "route-job-status", "route-job-cancel")
 METHODS.update({operation: operation for operation in ROUTE_JOBS})
 OPERATIONS = ("capabilities", "status", "auth-status", "logs", "diagnostic-bundle", "routes-status", "routes-cooldown-status",
-              "routes-check", "routes-cancel", "overlay-status", "netbird-status", "netbird-diagnose", "netbird-view", "netbird-cancel",
+              "routes-check", "routes-cancel", *OVERLAY_READS, "netbird-status", "netbird-diagnose", "netbird-view", "netbird-cancel",
               "vpn-start", "vpn-stop", "vpn-resume", "config-plan", "config-apply", "mode-get", "mode-set",
               "support-bundle", "support-bundle-collect", "support-bundle-status",
               "support-bundle-cancel", "support-bundle-export", "config-render", "routes-stability-status", *ROUTE_JOBS)
@@ -257,9 +259,9 @@ def local_route_cooldown(data):
     return data
 
 
-def overlay_health(provider, data):
+def overlay_health(provider, data, *, detailed=False):
     base = {"schemaVersion", "provider", "implementation"}
-    if (type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1 or
+    if (not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1 or
             data.get("provider") != provider):
         raise ControlError("invalid_reply", 5)
     if provider in ("tailscale", "zerotier"):
@@ -268,12 +270,29 @@ def overlay_health(provider, data):
         raise ControlError("invalid_reply", 5)
     states = ("unknown", "off", "starting", "recovering", "needs_action", "unavailable",
               "management_unavailable", "signal_unavailable", "connected")
+    if detailed:
+        base |= {"network", "dataPlane", "peerScope", "peerPath", "routes"}
     if (provider != "netbird" or set(data) != base | {"configured", "control", "controlTransport"} or
             data["implementation"] != "available" or type(data["configured"]) not in (bool, type(None)) or
             data["control"] not in states or data["controlTransport"] not in ("direct", "vless", "unknown") or
             (data["configured"] is not True and data["control"] != "unknown") or
             (data["control"] != "connected" and data["controlTransport"] != "unknown")):
         raise ControlError("invalid_reply", 5)
+    if detailed:
+        plane, scope, path = data["dataPlane"], data["peerScope"], data["peerPath"]
+        if (data["network"] not in ("assigned", "unknown") or
+                plane not in ("connected_peers", "no_connected_peers", "no_peers", "unknown") or
+                scope not in ("all", "page", "unknown") or path not in ("p2p", "relay", "mixed", "unknown") or
+                data["routes"] not in ("working", "failed", "checking", "incomplete", "not_configured", "unknown") or
+                (data["control"] == "connected" and data["controlTransport"] == "unknown") or
+                (data["controlTransport"] == "vless" and path in ("p2p", "mixed")) or
+                (data["control"] in ("off", "starting", "recovering", "needs_action", "unknown") and
+                 (data["network"] != "unknown" or data["routes"] != "unknown")) or
+                (data["network"] != "assigned" and plane != "unknown") or
+                (plane == "unknown") != (scope == "unknown") or
+                (plane == "connected_peers") != (path != "unknown") or
+                (plane == "no_peers" and scope != "all")):
+            raise ControlError("invalid_reply", 5)
     return data
 
 
@@ -332,7 +351,7 @@ class Device:
         return subprocess.run(command, capture_output=True, timeout=self.timeout, check=False)
 
     def call(self, operation, argument=None):
-        if self.local_read and (operation not in LOCAL_READ_OPERATIONS or argument is not None and operation != "overlay-status"):
+        if self.local_read and (operation not in LOCAL_READ_OPERATIONS or argument is not None and operation not in OVERLAY_READS):
             raise ControlError("unsupported_operation", 4)
         method = operation if self.local_read else METHODS[operation]
         uri = LOCAL_READ_URI if self.local_read else URI
@@ -349,7 +368,7 @@ class Device:
             events_before = operation == "support-bundle-collect-before" and valid_events_before(argument)
             view = canonical_view(argument) if operation == "netbird-view" else None
             cancel = operation in {"netbird-cancel", "route-job-status", "route-job-cancel"} and support_hex(argument, 32)
-            provider = operation == "overlay-status" and argument in OVERLAY_PROVIDERS
+            provider = operation in OVERLAY_READS and argument in OVERLAY_PROVIDERS
             mode_change = operation == "mode-set" and valid_mode_argument(argument)
             if (not mode_change and not provider and not cancel and not route and not ticket and not bundle_id
                     and not bundle_read and not events_before and view is None):
@@ -357,7 +376,7 @@ class Device:
             # adb shell joins arguments into an Android shell command. Our closed
             # ASCII view has no apostrophe; single quoting preserves JSON quotes.
             command.extend(["--arg", "'" + view + "'" if view is not None else argument])
-        elif operation in ROUTE_JOBS or operation in {"netbird-view", "netbird-cancel", "overlay-status", "mode-set", "support-bundle-collect-before"}:
+        elif operation in ROUTE_JOBS or operation in OVERLAY_READS or operation in {"netbird-view", "netbird-cancel", "mode-set", "support-bundle-collect-before"}:
             raise ControlError("invalid_arguments", 2)
         try:
             result = self._content_call(command)
@@ -1068,7 +1087,7 @@ def main(argv=None):
                     or not valid_events_before(events_before[0])):
                 raise ControlError("invalid_arguments", 2)
             events_before = events_before[0]
-        if (args.provider is not None) != (args.operation == "overlay-status"):
+        if (args.provider is not None) != (args.operation in OVERLAY_READS):
             raise ControlError("invalid_arguments", 2)
         if (args.job_id is not None) != (args.operation in ("netbird-cancel", "route-job-status", "route-job-cancel")) or (
                 args.job_id is not None and not support_hex(args.job_id, 32)):
@@ -1140,6 +1159,7 @@ def main(argv=None):
                 if op not in LOCAL_READ_ONLY and (op not in CONFIG or state.get("localConfigControl") is True)
                 and (op not in {"mode-get", "mode-set"} or state.get("operatorNetworkMode") is True)
                 and (op != "overlay-status" or state.get("overlayProviderHealth") is True)
+                and (op != "overlay-health" or state.get("overlayDetailedHealth") is True)
                 and (op != "netbird-cancel" or state.get("netbirdDiagnosticCancellation") is True)
                 and (op not in ROUTE_JOBS or state.get("addressedRouteJobs") is True)
             ]
@@ -1165,13 +1185,14 @@ def main(argv=None):
         elif args.operation == "logs" and args.follow_seconds:
             follow(device, args.follow_seconds, 2.0)
             return 0
-        elif args.operation == "overlay-status":
+        elif args.operation in OVERLAY_READS:
             if args.local_read:
-                if "overlay-status" not in local_read_operations(device.call("capabilities")):
+                if args.operation not in local_read_operations(device.call("capabilities")):
                     raise ControlError("unsupported_by_device", 4)
-            elif not device.supports_type("overlay-status", b"application/vnd.syn443.overlay-status-v1"):
+            elif not device.supports_type(args.operation, f"application/vnd.syn443.{args.operation}-v1".encode("ascii")):
                 raise ControlError("unsupported_by_device", 4)
-            data = overlay_health(args.provider, device.call(args.operation, args.provider))
+            data = overlay_health(args.provider, device.call(args.operation, args.provider),
+                                  detailed=args.operation == "overlay-health")
         elif args.operation == "netbird-cancel":
             data = device.call(args.operation, args.job_id)
         elif args.operation == "netbird-view":

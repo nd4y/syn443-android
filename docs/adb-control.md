@@ -145,6 +145,7 @@ through ADB shell. It does not open a management port.
 | `logs` | Bounded technical event history; `--follow-seconds 60` emits changed snapshots as JSON Lines |
 | `diagnostic-bundle` | Redacted state, captive-portal events, current transport and IP-family availability, activation-check freshness, route totals and process counters; no peer names, profiles, config or credentials |
 | `routes-status`, `routes-check`, `routes-cancel` | Current results, request checks, or cancel; add `--route route-2` to check just one route |
+| `overlay-health --provider NAME` | Read the [current overlay path](managed-overlay.md#read-provider-health), network assignment, peer sample scope and assigned route check. This command uses the same consent as `overlay-status`. |
 | `overlay-status --provider NAME` | Accepts `netbird`, `tailscale` and `zerotier`. Planned modules return `not_implemented`. NetBird reports management and signal status. Read peer data paths with `netbird-view`. |
 | `netbird-status`, `netbird-diagnose` | Read overlay status or request one peer check on the current network. A pending reply acknowledges the queue. Read the next status to see a result. |
 | `netbird-cancel --job-id <id>` | Request cancellation of the diagnostic job shown by status |

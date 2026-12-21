@@ -1,6 +1,7 @@
 """Actual TLS/PKCE/DPoP -> controller -> signed policy -> isolated Go/TUN on a disposable emulator."""
 import base64
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import time
 import xml.etree.ElementTree as ET
 from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, Fixture, decode
 from emulator_policy_ui import classified_focus_snapshot, tap, tree
-from run_vpn_process_faults import ROOT, PACKAGE, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
+from run_vpn_process_faults import ROOT, PACKAGE, URI, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
 from known_start_slo import SAMPLES, StartupCampaign
 from support_status_fixture import OFFER_PATH, RESULT_PATH, SupportStatusScenario
@@ -93,6 +94,7 @@ def stopped_rollback_recovered(controller,generation):
 class _StartReply:
     def __init__(self, expected):
         self.expected = expected
+        self.requested = threading.Event()
         self.writing = threading.Event()
         self.written = threading.Event()
         self.failed = threading.Event()
@@ -102,36 +104,31 @@ class _StartReply:
             return 'write_failed'
         if self.written.is_set():
             return 'sent'
-        return 'writing' if self.writing.is_set() else 'unseen'
-
-
-class _ObservedReplySocket:
-    """Observe only the exact challenge reply, never a periodic health response."""
-    def __init__(self, stream, witness):
-        self.settimeout = stream.settimeout
-        self.makefile = stream.makefile
-        self._send = stream.sendall
-        self._witness = witness
-
-    def sendall(self, data):
-        if data != self._witness.expected:
-            return self._send(data)
-        self._witness.writing.set()
-        try:
-            self._send(data)
-        except OSError:
-            self._witness.failed.set()
-            raise
-        self._witness.written.set()
+        if self.writing.is_set():
+            return 'writing'
+        return 'get_received' if self.requested.is_set() else 'unseen'
 
 
 class EnrolledRouteProxy(RouteProxy):
     def handle(self):
-        # Bind to the current trial before reading. A late write cannot mark a new trial.
-        witness = getattr(self.server, 'start_witness', None)
-        if witness is not None:
-            self.request = _ObservedReplySocket(self.request, witness)
+        # Bind before reading. A late GET or write cannot mark another trial.
+        self._witness = getattr(self.server, 'start_witness', None)
         super().handle()
+
+    def start_reply(self, stream, response):
+        # RouteProxy matched the exact challenge request line. Header reads
+        # can still fail before any attempt to write the corresponding reply.
+        if self._witness is None or response != self._witness.expected:
+            return super().start_reply(stream, response)
+        self._witness.requested.set()
+        Proxy.headers(stream)
+        self._witness.writing.set()
+        try:
+            self.request.sendall(response)
+        except OSError:
+            self._witness.failed.set()
+            raise
+        self._witness.written.set()
 
 
 def known_start_response(proxy, *, package=PACKAGE, stage='startup'):
@@ -179,6 +176,70 @@ def known_start_response(proxy, *, package=PACKAGE, stage='startup'):
     finally:
         proxy.start_challenge = None
         proxy.start_witness = None
+
+
+def _expect_write_refusal(method, argument, code):
+    try:
+        reply = adb('shell', 'content', 'call', '--uri', URI, '--method', method, '--arg', argument)
+    except (OSError, subprocess.SubprocessError):
+        raise AssertionError('Managed write transport failed') from None
+    # content call serializes a Bundle in either key order. Never accept a
+    # substring, the driver's generic AssertionError, or a second response.
+    refusal = b'error=' + code
+    if reply.rstrip(b'\r\n') not in (b'Result: Bundle[{ok=false, ' + refusal + b'}]',
+                                     b'Result: Bundle[{' + refusal + b', ok=false}]'):
+        raise AssertionError('Unexpected managed write receipt for ' + method)
+
+
+def _stopped_assignment_stamp(revision):
+    state = call('status')
+    policy = state.get('policy')
+    if (state.get('desiredOn') is not False or state.get('phase') != 'Off'
+            or state.get('engineStateKnown') is not True or state.get('engineActive') is not False
+            or state.get('configRevision') != revision or type(state.get('generation')) is not int
+            or not isinstance(policy, dict) or policy.get('managed') is not True or policy.get('source') != 'account'
+            or policy.get('phase') != 'committed' or type(policy.get('activeRevision')) is not int
+            or policy['activeRevision'] != 1 or type(policy.get('activationGeneration')) is not int):
+        raise AssertionError('Stopped signed assignment not confirmed')
+    # A managed status alone can mask a write to the dormant local fallback.
+    digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', 'no_backup/vpn-config.enc').split()
+    if len(digest) != 2 or not re.fullmatch(rb'[0-9a-f]{64}', digest[0]) or digest[1] != b'no_backup/vpn-config.enc':
+        raise AssertionError('Local configuration not confirmed')
+    entries = adb('shell', 'run-as', PACKAGE, 'ls', '-1', 'no_backup').splitlines()
+    if b'vpn-config.enc' not in entries or any(name.startswith(b'operator-local-config-') for name in entries):
+        raise AssertionError('Local configuration staging cleanup not confirmed')
+    return state['generation'], policy['activationGeneration'], digest[0]
+
+
+def verify_enrolled_write_lock(config):
+    # setup imports these exact bytes before the first signed assignment.
+    base = hashlib.sha256(json.dumps(config, separators=(',', ':')).encode()).hexdigest()
+    before = _stopped_assignment_stamp(base)
+    local = copy.deepcopy(config)
+    local['outbounds'][0]['tag'] = local['route']['final'] = 'local-only'
+    raw = json.dumps(local, separators=(',', ':')).encode()
+    candidate = hashlib.sha256(raw).hexdigest()
+    if candidate == base:
+        raise AssertionError('Expected a different local configuration')
+
+    def unchanged():
+        if _stopped_assignment_stamp(base) != before:
+            raise AssertionError('Managed refusal changed the assignment or local configuration')
+
+    # Invalid config and invalid digest must not produce the policy-specific receipt.
+    _expect_write_refusal('import', base64.b64encode(b'{}').decode(), b'command_rejected')
+    _expect_write_refusal('import', base64.b64encode(raw).decode(), b'managed_policy_locked')
+    unchanged()
+    for digest, expected in ((base, b'command_rejected'), (candidate, b'managed_policy_locked')):
+        nonce = secrets.token_hex(16)
+        path = 'no_backup/operator-local-config-' + nonce + '.json'
+        try:
+            subprocess.run(['adb', '-e', 'shell', '-T', 'run-as', PACKAGE, 'dd', 'of=' + path],
+                           input=raw, capture_output=True, check=True, timeout=15)
+            _expect_write_refusal('config-apply-file', ':'.join((base, digest, nonce)), expected)
+            unchanged()  # Check provider cleanup before any driver-side cleanup.
+        finally:
+            adb('shell', 'run-as', PACKAGE, 'rm', '-f', path)
 
 
 def measure_known_starts(proxy, fixture, generation):
@@ -391,9 +452,26 @@ def tap_connect_once():
     raise AssertionError('No stable enabled VPN Connect button on the app home screen')
 
 
+class _FailoverReserveProxy(RouteProxy):
+    def handle(self):
+        # An earlier connection finishing its reply during the outage is not
+        # evidence for the signed failover. Never hold a lock during socket I/O.
+        with self.server.progress_lock:
+            self._during_outage = self.server.reserve_replies is not None
+        super().handle()
+
+    def ssh_banner(self):
+        if self._send_ssh_banner() and self._during_outage:
+            with self.server.progress_lock:
+                self.server.reserve_replies = min(4, self.server.reserve_replies + 1)
+
+
 def signed_program_failover(fixture, primary, generation, case):
-    reserve = Server(('127.0.0.1', 0), RouteProxy)
-    reserve.ssh_ok, reserve.health_ok, reserve.delay, reserve.route_probes = True, True, 0, 0
+    assert case.tag == 'testcase' and case.get('classname') == 'io.syn443.android.EnrolledVpn'
+    assert case.get('name') == 'enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun'
+    assert 'failoverRecoveryMs' not in case.attrib
+    reserve = Server(('127.0.0.1', 0), _FailoverReserveProxy)
+    reserve.ssh_ok, reserve.health_ok, reserve.delay, reserve.reserve_replies = True, True, 0, None
     port = reserve.server_address[1]
     threading.Thread(target=reserve.serve_forever, daemon=True).start()
     try:
@@ -433,21 +511,24 @@ def signed_program_failover(fixture, primary, generation, case):
         outage_ns = time.monotonic_ns()
         primary.refuse_payload = True
         exchange_through_proxy(primary, expected_status=503)
-        before = reserve.route_probes
-        primary.ssh_ok = False
+        with reserve.progress_lock:
+            primary.ssh_ok = False
+            reserve.reserve_replies = 0
         # No check or switch command is issued after the outage.
         await_condition(lambda: measured('reserve'), 240)
-        assert reserve.route_probes >= before+4, 'Reserve lacked a successful comparator for four batches'
+        with reserve.progress_lock:
+            assert reserve.reserve_replies == 4, 'Reserve lacked four completed SSH banner writes'
         exchange_through_proxy(reserve)
         recovery_ms = (time.monotonic_ns() - outage_ns) // 1_000_000
-        case.set('failoverRecoveryMs', str(recovery_ms))
-        print(f'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs={recovery_ms}', flush=True)
         # This destination is outside the signed selector rule. It must still
         # reach the original failing egress, including after the scoped recovery.
         exchange_through_proxy(primary, "203.0.113.11", expected_status=503)
         print("Signed Wi-Fi failover payloads: primary=204, primary=503, reserve=204, default=503", flush=True)
         assert active() and pid(':engine')==original and call('status')['policy']['activationGeneration']==activation
         assert call('auth-status')['generation']==generation and fixture.registrations==1 and fixture.sessions[thumb]['deviceId']==original_device
+        assert recovery_ms > 0
+        case.set('failoverRecoveryMs', str(recovery_ms))
+        print(f'Signed Wi-Fi failover: single Connect tap, failoverRecoveryMs={recovery_ms}', flush=True)
         rejected_program_updates(fixture, reserve, generation, original, activation, thumb, original_device)
     finally:
         primary.refuse_payload = False
@@ -785,7 +866,11 @@ def signed_probe_response(proxy, *, package, stage):
         # and teardown, but never replay the call after an uncertain delivery.
         try:
             raw = adb('shell', 'content', 'call', '--uri', 'content://' + package + '.traffic',
-                      '--method', 'signed-probe', '--arg', token, timeout=15).strip()
+                      '--method', 'signed-probe', '--arg', token, timeout=15)
+            if type(raw) is not bytes:
+                raw = b''
+            else:
+                raw = raw[:-2] if raw.endswith(b'\r\n') else raw.removesuffix(b'\n')
         except subprocess.TimeoutExpired:
             reason = 'adb_timeout'
         except (OSError, subprocess.CalledProcessError):
@@ -793,12 +878,13 @@ def signed_probe_response(proxy, *, package, stage):
         else:
             if raw == b'Result: Bundle[{result=' + challenge + b'_ok}]':
                 # The device can consume a local write just before sendall returns.
-                if witness.written.wait(1) and not witness.failed.is_set():
+                if witness.written.wait(1) and witness.requested.is_set() and not witness.failed.is_set():
                     return
                 reason = 'missing_proxy_send'
             else:
                 failure = re.fullmatch(
-                    rb'Result: Bundle\[\{result=invalid_(uid|before|connect|write|read|reply|after|timeout)\}\]', raw)
+                    rb'Result: Bundle\[\{result=invalid_(uid|before|connect|write|read|reply|eof|after|'
+                    rb'timeout(?:_(?:before|connect|write|read|eof|after))?)\}\]', raw)
                 reason = failure[1].decode('ascii') if failure else 'invalid_receipt'
         raise AssertionError(f'Signed policy probe failed (stage={stage}, proxy={witness.snapshot()}, reason={reason})')
     finally:
@@ -1496,8 +1582,7 @@ def main():
                     await_condition(lambda:observed_report(1,'committed',1),45)
                     exchange_through_proxy(proxy)
                     call('disconnect');await_condition(vpn_stopped)
-                    try:call('import',base64.b64encode(json.dumps(config).encode()).decode());raise RuntimeError('managed import unexpectedly accepted')
-                    except AssertionError:pass
+                    verify_enrolled_write_lock(config)
                     measure_known_starts(proxy,fixture,generation)
                 elif name=='enrolledManagementOutageRetainsTunnelThroughControllerDeath':
                     # No telemetry acknowledgements, including while the API/IdP listener

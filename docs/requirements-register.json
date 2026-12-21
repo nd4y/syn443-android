@@ -967,7 +967,7 @@
     {
       "id": "OVL-07",
       "text": "Общий UI/health API показывает provider, сеть, управление, data plane, маршруты и фактический путь в пределах capabilities. В 1.0 данные отдаёт только NetBird; planned provider возвращает not_implemented и не получает ложный Connected. Контракт проверяется синтетическими моделями без реальных подключений будущих систем.",
-      "status": "partial",
+      "status": "implemented",
       "evidence": [
         "docs/netbird-diagnostic-lifecycle.md",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
@@ -975,8 +975,13 @@
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
         "docs/implementation-status.md#common-probe-failure-and-netbird-status",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
-        "docs/adb-control.md"
-      ]
+        "docs/adb-control.md",
+        "docs/managed-overlay.md#read-provider-health",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
+        "tools/syn443ctl.py"
+      ],
+      "implementationScope": "The phone and consent-gated CLI distinguish network assignment, control transport, peer coverage, data path and the assigned route check. Future providers have no live reader.",
+      "remainingScope": "Verify synthetic samples, operator consent and on-device rendering in the hosted matrix."
     },
     {
       "id": "MODE-01",
@@ -3371,13 +3376,14 @@
     {
       "id": "AC06",
       "specRow": " Неверная подпись, чужой адресат, replay, несовместимая capability | Кандидат не активируется, предыдущая разрешённая версия работает |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "tools/run_policy_activation.py",
         "tools/run_enrolled_vpn.py",
-        "tools/check_test_evidence.py"
+        "tools/check_test_evidence.py",
+        "docs/verified-policy-and-routing.md#ac06"
       ],
-      "remainingScope": "The enrolled emulator scenario serves five invalid or stale policy responses, requires an independent payload after each and a new acknowledgement only for an authorized change. Verify all three APIs and keep physical handover acceptance separate."
+      "implementationScope": "Five rejected policy updates kept the authorized tunnel usable from a separate UID. A subsequent authorized revision committed. Android run 50752532241 and Control Plane run 50758583176."
     },
     {
       "id": "AC07",
@@ -3482,10 +3488,11 @@
         "docs/TESTING.md",
         "native/patches/netbird.patch",
         "native/engine-netbird/options.go",
-        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "docs/verified-policy-and-routing.md#remaining-checks"
       ],
-      "implementationScope": "Hosted native run 46430609453 verified initial direct P2P and delivery over the authenticated local relay after controlled direct link loss while preserving management, live processes and overlay identity. Its isolated emergency VLESS fixture verified the selected upstream and no hidden direct fallback after the local VLESS entrance closed.",
-      "remainingScope": "The same-peer return to P2P phase with the shortened fixture monitor interval requires new hosted evidence. Real Cloud provisioning, default-interval recovery timing, and physical Android Wi-Fi and restricted LTE acceptance remain open."
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed.",
+      "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {
       "id": "AC15",
@@ -3821,7 +3828,7 @@
     {
       "id": "AC42",
       "specRow": " Запросы на planned panel/overlay типы и неподдержанную цепочку | Структурированный not_implemented/unsupported, нет upstream запроса, бинарника или ложного Connected; реальная интеграция x-ui/3x-ui/Tailscale/ZeroTier не требуется |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "docs/managed-overlay.md#packaged-overlay-engines",
@@ -3835,8 +3842,10 @@
         "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerControl.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerControlTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt",
-        "docs/adb-control.md"
-      ]
+        "docs/adb-control.md",
+        "docs/verified-policy-and-routing.md#ac42"
+      ],
+      "implementationScope": "The server refused reserved providers and unsupported chains. Android showed no false connection and the native and APK inventories excluded deferred engines. Android run 50752532241 and Control Plane run 50758583176."
     },
     {
       "id": "AC43",
@@ -3952,7 +3961,7 @@
     {
       "id": "AC51",
       "specRow": " Поддельный/несовместимый DSL bundle, бесконечная ветка, запрещённое действие | Policy отклонена до активации, hard invariants сохранены; исполняемый код не загружается |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/policy/src/main/kotlin/io/syn443/policy/Policy.kt",
         "core/policy/src/main/kotlin/io/syn443/policy/VerifiedFailoverProgram.kt",
@@ -3965,9 +3974,10 @@
         "tools/run_enrolled_vpn.py#rejected_program_updates",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#decisionRevisionMustMatchKeyBoundFailoverCapability",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#sevenNodeDepthFourProgramAndExactIntegerEndpointsStayBounded",
-        "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#duplicateDefinitionsReferencesAndUnknownOrUnusedLeavesCannotInflateQuorum"
+        "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt#duplicateDefinitionsReferencesAndUnknownOrUnusedLeavesCannotInflateQuorum",
+        "docs/verified-policy-and-routing.md#ac51"
       ],
-      "implementationScope": "Tests reject altered or wrongly bound signed decision bundles, unsupported algorithm revisions and incompatible capabilities. Separate check-profile tests bound expression depth and reject duplicate or unknown references. Arbitrary looping programs, all prohibited actions and executable provisioning attempts remain outside these tests."
+      "implementationScope": "The supported declarative format rejected forbidden, unbounded, forged and incompatible inputs. Each emulator retained a working reserve after all four nested refusals. Android run 50752532241 and Control Plane run 50758583176."
     },
     {
       "id": "AC52",
@@ -4043,13 +4053,14 @@
     {
       "id": "AC57",
       "specRow": " Разные проверки домашнего/RU/NON_RU и произвольных иных маршрутов | Targets/методы задаются данными, нет жёсткой привязки к 2ip/gstatic; интерфейсы server/client/ADB согласованы |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/policy/src/test/resources/portable-probe-targets.json",
         "core/policy/src/test/kotlin/io/syn443/policy/RouteCheckProfileTest.kt",
-        "native/bridge/route_check_wire_test.go"
+        "native/bridge/route_check_wire_test.go",
+        "docs/verified-policy-and-routing.md#ac57"
       ],
-      "implementationScope": "Shared target fixtures for named hosts, TCP, SSH, TLS and HTTPS in the managed policy decoder and the native bridge. End-to-end editing, ADB and device execution remain open."
+      "implementationScope": "The editor and compiler delivered the same per-outbound targets used by the Android ADB, selective probe and recovery scenarios. Android run 50752532241 and Control Plane run 50758583176."
     },
     {
       "id": "AC58",
@@ -4174,8 +4185,11 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LoginJournal.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
-        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart"
-      ]
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart",
+        "docs/verified-policy-and-routing.md"
+      ],
+      "implementationScope": "PostgreSQL replay, exact refresh receipt, competing claim and ownership checks passed in run 50758583176. Android run 50752532241 covered absent and replaced keys after restart using an isolated alias.",
+      "remainingScope": "Verify loss and recovery with a separate physical test enrollment while preserving existing device keys."
     },
     {
       "id": "AC71",

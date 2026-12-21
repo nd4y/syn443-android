@@ -76,8 +76,11 @@ class PolicyChecks(synthetic: Boolean = false, retryClosedHandshake: Boolean = f
             checkMillis = 2_500, batchMillis = 9_000)
         private val results = PolicyCheckSnapshot()
         private val internet = PolicyCheckSnapshot(includeHandshakeRetry = true)
-        internal fun recordInternet(batch: io.syn443.health.Batch, intent: Long, network: Long, activation: Long) =
-            internet.record(batch,intent,network,activation)
+        internal fun recordInternet(batch: io.syn443.health.Batch, intent: Long, network: Long, activation: Long,
+            request: PolicyCheckSnapshot.ReserveRequest? = null) =
+            internet.record(batch, intent, network, activation, request)
+        internal fun reserveAdmission(owner: NetworkApplyTiming.Owner, issuedAt: Long, admitted: Boolean) =
+            internet.reserveAdmission(owner, issuedAt, admitted)
         internal fun internetView(intent: Long, network: Long, activation: Long, active: Boolean) =
             internet.read(intent,network,activation,active)
         internal fun record(batch: io.syn443.health.Batch, intent: Long, network: Long, activation: Long) = results.record(batch,intent,network,activation)

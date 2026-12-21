@@ -1,4 +1,8 @@
+import base64
 import copy
+import hashlib
+import io
+import json
 import os
 import subprocess
 import xml.etree.ElementTree as ET
@@ -12,12 +16,122 @@ from run_vpn_process_faults import ControlUnavailable
 from run_enrolled_vpn import PACKAGE, tap_connect_once, tap_diagnostics_once, verify_outage_queue
 
 
+class ManagedWriteLockTest(unittest.TestCase):
+    def setUp(self):
+        self.config = {'outbounds': [{'type': 'direct', 'tag': 'original'}], 'route': {'final': 'original'}}
+        self.base = hashlib.sha256(json.dumps(self.config, separators=(',', ':')).encode()).hexdigest()
+        self.state = dict(phase='Off', generation=5, desiredOn=False, engineActive=False,
+                          engineStateKnown=True, configRevision=self.base,
+                          policy=dict(source='account', managed=True, phase='committed',
+                                      activeRevision=1, activationGeneration=4))
+        self.fingerprint = b'c' * 64
+        self.writes = []
+        self.staged = {}
+        self.removed = []
+        self.keep_file = False
+        self.last_reply = b'Result: Bundle[{error=managed_policy_locked, ok=false}]\n'
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(driver, 'call', return_value=self.state))
+        stack.enter_context(patch.object(driver, 'adb', side_effect=self.adb))
+        stack.enter_context(patch.object(driver.subprocess, 'run', side_effect=self.stage))
+
+    def stage(self, command, *, input, capture_output, check, timeout):
+        self.assertEqual(['adb', '-e', 'shell', '-T', 'run-as', PACKAGE, 'dd'], command[:-1])
+        self.assertRegex(command[-1], r'^of=no_backup/operator-local-config-[0-9a-f]{32}\.json$')
+        self.assertTrue(capture_output and check and timeout > 0)
+        self.staged[command[-1][3:]] = input
+
+    def adb(self, *args):
+        if args[:3] == ('shell', 'run-as', PACKAGE):
+            if args[3:] == ('sha256sum', 'no_backup/vpn-config.enc'):
+                return self.fingerprint + b'  no_backup/vpn-config.enc\n'
+            if args[3:] == ('ls', '-1', 'no_backup'):
+                return b'vpn-config.enc\n' + b''.join(k.split('/')[1].encode() + b'\n' for k in self.staged)
+            self.assertEqual(('rm', '-f'), args[3:5])
+            self.removed.append(args[5])
+            self.staged.pop(args[5], None)
+            return b''
+        self.assertEqual(('shell', 'content', 'call', '--uri', driver.URI, '--method'), args[:6])
+        self.assertEqual('--arg', args[7])
+        method, arg = args[6], args[8]
+        self.writes.append(method)
+        if method == 'import':
+            self.raw = base64.b64decode(arg, validate=True)
+            if self.raw == b'{}':
+                return b'Result: Bundle[{error=command_rejected, ok=false}]\n'
+            self.assertEqual('local-only', json.loads(self.raw)['route']['final'])
+            return b'Result: Bundle[{ok=false, error=managed_policy_locked}]\n'
+        self.assertEqual('config-apply-file', method)
+        base, digest, nonce = arg.split(':')
+        self.assertEqual(self.base, base)
+        path = 'no_backup/operator-local-config-' + nonce + '.json'
+        self.assertEqual(self.raw, self.staged[path])
+        if not self.keep_file:
+            del self.staged[path]
+        if digest == base:
+            return b'Result: Bundle[{ok=false, error=command_rejected}]\n'
+        self.assertEqual(hashlib.sha256(self.raw).hexdigest(), digest)
+        return self.last_reply
+
+    def test_confirms_distinct_valid_candidate_and_rejects_invalid_input_separately(self):
+        driver.verify_enrolled_write_lock(self.config)
+        self.assertEqual(['import', 'import', 'config-apply-file', 'config-apply-file'], self.writes)
+        self.assertEqual(2, len(set(self.removed)))
+        self.assertEqual('original', self.config['route']['final'])
+
+    def test_never_confuses_generic_errors_mixed_replies_or_success_with_a_lock(self):
+        for raw in (b'', b'PRIVATE', b'Result: Bundle[{ok=false, error=command_rejected}]',
+                    b'Result: Bundle[{ok=true, error=managed_policy_locked}]',
+                    b'Result: Bundle[{ok=false, error=managed_policy_locked, json=PRIVATE}]',
+                    self.last_reply * 2, self.last_reply + b'PRIVATE'):
+            with self.subTest(), patch.object(driver, 'adb', return_value=raw):
+                with self.assertRaisesRegex(AssertionError, '^Unexpected managed write receipt for import$'):
+                    driver._expect_write_refusal('import', 'PRIVATE', b'managed_policy_locked')
+        with patch.object(driver, 'adb', side_effect=subprocess.TimeoutExpired('PRIVATE', 1)):
+            with self.assertRaisesRegex(AssertionError, '^Managed write transport failed$'):
+                driver._expect_write_refusal('import', 'PRIVATE', b'managed_policy_locked')
+
+    def test_file_rejection_requires_exact_code_and_no_retry(self):
+        self.last_reply = b'Result: Bundle[{ok=false, error=command_rejected}]'
+        with self.assertRaisesRegex(AssertionError, 'Unexpected managed write receipt for config-apply-file'):
+            driver.verify_enrolled_write_lock(self.config)
+        self.assertEqual(2, self.writes.count('config-apply-file'))
+        self.assertEqual(2, len(self.removed))
+
+    def test_driver_cleanup_cannot_mask_a_provider_leak(self):
+        self.keep_file = True
+        with self.assertRaisesRegex(AssertionError, 'staging cleanup'):
+            driver.verify_enrolled_write_lock(self.config)
+        self.assertFalse(self.staged)
+        self.assertEqual(1, len(self.removed))
+
+    def test_stamp_rejects_wrong_assignment_or_fallback_changed_behind_managed_status(self):
+        for change in (dict(activeRevision=True), dict(activeRevision=2), dict(phase='prepared'),
+                       dict(managed=False), dict(source='legacy')):
+            with self.subTest(change=change), patch.dict(self.state['policy'], change):
+                with self.assertRaisesRegex(AssertionError, 'Stopped signed assignment'):
+                    driver.verify_enrolled_write_lock(self.config)
+        with patch.dict(self.state, configRevision='d' * 64):
+            with self.assertRaisesRegex(AssertionError, 'Stopped signed assignment'):
+                driver.verify_enrolled_write_lock(self.config)
+        self.assertFalse(self.writes)
+        original = self.adb
+        def changed(*args):
+            if 'config-apply-file' in args:
+                self.fingerprint = b'd' * 64
+            return original(*args)
+        with patch.object(driver, 'adb', side_effect=changed):
+            with self.assertRaisesRegex(AssertionError, 'Managed refusal changed'):
+                driver.verify_enrolled_write_lock(self.config)
+
+
 class SignedProbeTest(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}))
-        self.proxy = SimpleNamespace()
+        self.proxy = SimpleNamespace(health_ok=True, progress=0)
         self.peer = PACKAGE + '.test'
         self.token = 'ab' * 16
         self.raw = self.token.encode('ascii')
@@ -32,15 +146,34 @@ class SignedProbeTest(unittest.TestCase):
             witness = self.proxy.start_witness
             self.assertEqual(self.expected, witness.expected)
             self.assertEqual('unseen', witness.snapshot())
+            request = b'GET /syn443-start/' + self.raw + b' HTTP/1.1\r\n'
+            if send == 'health':
+                request = b'GET /generate_204 HTTP/1.1\r\n'
+            elif send == 'foreign':
+                request = request.replace(self.raw, b'cd' * 16)
+            elif send == 'stale_handler':
+                # The connection was accepted before the next trial was armed.
+                self.proxy.start_witness = driver._StartReply(self.expected.replace(self.raw, b'cd' * 16))
+            source = io.BytesIO(b'CONNECT 203.0.113.10:80 HTTP/1.1\r\n\r\n' + request + b'\r\n')
+
+            def read(limit):
+                if send == 'stale_handler':
+                    self.proxy.start_witness = witness
+                if send == 'headers_timeout' and witness.requested.is_set():
+                    raise TimeoutError(self.token)
+                return source.readline(limit)
+
             def write(data):
-                if send == 'broken':
-                    raise OSError()
-            stream = SimpleNamespace(settimeout=None, makefile=None, sendall=write)
-            socket = driver._ObservedReplySocket(stream, witness)
+                if data == self.expected and send != 'stale_handler':
+                    self.assertEqual('writing', witness.snapshot())
+                    if send == 'broken':
+                        raise OSError(self.token)
+            socket = SimpleNamespace(settimeout=lambda _: None, makefile=lambda _: SimpleNamespace(readline=read),
+                                     sendall=write)
             try:
-                socket.sendall(self.expected if send != 'health' else b'HTTP/1.1 204 No Content\r\n\r\n')
+                driver.EnrolledRouteProxy(socket, None, self.proxy)
             except OSError:
-                self.assertEqual('broken', send)
+                self.assertIn(send, ('broken', 'headers_timeout'))
             if isinstance(reply, Exception):
                 raise reply
             return reply
@@ -57,20 +190,39 @@ class SignedProbeTest(unittest.TestCase):
 
     def test_only_the_exact_peer_receipt_plus_matching_proxy_send_is_accepted(self):
         self.trial(self.ok)
-        for send in ('health', 'broken'):
+        self.trial(self.ok.replace(b'\n', b'\r\n'))
+        for send in ('health', 'foreign', 'stale_handler', 'broken', 'headers_timeout'):
             with self.subTest(send=send), patch.object(driver.threading.Event, 'wait', return_value=False) as wait, \
                     self.assertRaisesRegex(AssertionError, 'reason=missing_proxy_send'):
                 try:
                     self.trial(self.ok, send=send)
                 finally:
                     wait.assert_called_once_with(1)
-        for raw in (b'', self.ok.replace(self.raw, b'cd' * 16), self.ok + self.ok,
+        for raw in (None, self.ok.decode(), b'', self.ok.replace(self.raw, b'cd' * 16), self.ok + self.ok, b' ' + self.ok, self.ok + b'\n',
                     self.ok.replace(b'_ok', b'_ready'), self.ok + b'private data'):
             with self.assertRaisesRegex(AssertionError, 'reason=invalid_receipt'):
                 self.trial(raw)
 
+    def test_signed_probe_timeout_stage_and_exact_get_are_independent_of_reply(self):
+        for stage in ('before', 'connect', 'write', 'read', 'eof', 'after'):
+            raw = f'Result: Bundle[{{result=invalid_timeout_{stage}}}]'.encode()
+            for send, observed in (('foreign', 'unseen'), ('health', 'unseen'), ('headers_timeout', 'get_received'),
+                                   ('broken', 'write_failed'), ('exact', 'sent')):
+                with self.subTest(stage=stage, send=send), self.assertRaises(AssertionError) as failure:
+                    self.trial(raw, send=send)
+                self.assertEqual(f'Signed policy probe failed (stage=signature, proxy={observed}, reason=timeout_{stage})',
+                                 str(failure.exception))
+                self.assertIsNone(failure.exception.__context__)
+
+    def test_unknown_signed_probe_timeout_is_redacted_and_terminal(self):
+        for suffix in (b'uid', b'reply', b'', b'read_extra', b'read\nextra', self.raw, b'after}]\nother'):
+            with self.assertRaises(AssertionError) as failure:
+                self.trial(b'Result: Bundle[{result=invalid_timeout_' + suffix + b'}]', send='headers_timeout')
+            self.assertEqual('Signed policy probe failed (stage=signature, proxy=get_received, reason=invalid_receipt)',
+                             str(failure.exception))
+
     def test_provider_failure_and_ambiguous_delivery_do_not_replay_or_expose_payloads(self):
-        for stage in ('uid', 'before', 'connect', 'write', 'read', 'reply', 'after', 'timeout'):
+        for stage in ('uid', 'before', 'connect', 'write', 'read', 'reply', 'eof', 'after', 'timeout'):
             with self.assertRaisesRegex(AssertionError, f'reason={stage}\\)'):
                 self.trial(f'Result: Bundle[{{result=invalid_{stage}}}]'.encode())
         for cause, reply in (('adb_timeout', subprocess.TimeoutExpired(self.token, 15)),
@@ -89,7 +241,7 @@ class SignedProbeTest(unittest.TestCase):
         with patch.dict(os.environ, {'SYN443_CI_AVD': 'other'}), self.assertRaises(ValueError):
             driver.signed_probe_response(self.proxy, package=self.peer, stage='baseline')
         self.call.assert_not_called()
-        self.assertFalse(vars(self.proxy))
+        self.assertEqual({'health_ok': True, 'progress': 0}, vars(self.proxy))
 
 
 class DiagnosticEntryTest(unittest.TestCase):
@@ -338,6 +490,129 @@ class DiagnosticForegroundTest(unittest.TestCase):
             self.assertIn(category, str(error.exception))
         self.assertEqual(0, self.starts())
         self.tap.assert_not_called()
+
+
+class SignedFailoverEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.reserve = SimpleNamespace(progress_lock=driver.threading.Lock(), reserve_replies=None,
+                                       server_address=(None, 14002), ssh_ok=True, delay=0,
+                                       serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None)
+        self.case = ET.Element('testcase', classname='io.syn443.android.EnrolledVpn',
+                               name='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun')
+
+    def probe(self, mode='ok'):
+        # Exercise the real request parser and both writes, without opening a socket.
+        wire = io.BytesIO(b'CONNECT 192.0.2.9:22 HTTP/1.1\r\n\r\n')
+        writes = []
+
+        def send(data):
+            self.assertFalse(self.reserve.progress_lock.locked())
+            writes.append(data)
+            if mode == 'arm_during_write':
+                self.reserve.reserve_replies = 0
+            if len(writes) == 2 and mode == 'broken':
+                raise BrokenPipeError()
+
+        socket = SimpleNamespace(settimeout=lambda _: None, makefile=lambda _: wire, sendall=send)
+        driver._FailoverReserveProxy(socket, None, self.reserve)
+        self.assertEqual(2, len(writes))
+        self.assertEqual(b'SSH-2.0-synthetic\r\n' if self.reserve.ssh_ok else b'wrong-protocol\r\n', writes[-1])
+
+    def test_only_completed_correct_reserve_banners_started_after_outage_count(self):
+        self.probe()
+        self.assertIsNone(self.reserve.reserve_replies)
+        self.probe('arm_during_write')
+        self.reserve.ssh_ok = False
+        self.probe()
+        self.reserve.ssh_ok = True
+        with self.assertRaises(BrokenPipeError):
+            self.probe('broken')
+        self.assertEqual(0, self.reserve.reserve_replies)
+        for expected in (1, 2, 3, 4, 4):
+            self.probe()
+            self.assertEqual(expected, self.reserve.reserve_replies)
+
+    def trial(self, fault=None):
+        primary = SimpleNamespace(ssh_ok=True)
+        fixture = SimpleNamespace(config={'outbounds': [{'tag': 'primary'}], 'route': {}},
+                                  sessions={'key': {'deviceId': 'device'}}, registrations=1)
+        exchanges = []
+        waits = []
+
+        def control(action):
+            if action == 'policy-refresh':
+                self.assertTrue(primary.ssh_ok)
+                return
+            if action == 'status':
+                return {'phase': 'Online', 'engineActive': True,
+                        'policy': {'phase': 'committed', 'activeRevision': 2, 'activationGeneration': 1}}
+            if action == 'auth-status':
+                return {'generation': 9 if fault == 'session' else 8}
+            self.assertEqual('routes-status', action)
+            selected = 'primary' if primary.ssh_ok else 'reserve'
+            return {'routes': [{'id': selected, 'label': selected},
+                               {'id': 'group', 'label': 'internal', 'state': 'working',
+                                'measuredPath': ['group', selected]}]}
+
+        def wait(condition, timeout):
+            waits.append(timeout)
+            if timeout == 240:
+                self.assertFalse(primary.ssh_ok)
+                self.assertEqual(0, self.reserve.reserve_replies)
+                for _ in range(3 if fault == 'short' else 4):
+                    self.probe()
+            self.assertTrue(condition())
+
+        def exchange(proxy, destination=None, *, expected_status=204):
+            self.assertNotIn('failoverRecoveryMs', self.case.attrib)
+            exchanges.append((proxy is self.reserve, destination is None, expected_status))
+            if destination is not None and fault == 'default':
+                raise RuntimeError('wrong default')
+
+        def updates(*args):
+            self.assertEqual([100, 240], waits)
+            self.assertEqual([(False, True, 204), (False, True, 503), (True, True, 204), (False, False, 503)], exchanges)
+            self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+            if fault == 'ac51':
+                raise RuntimeError('next case')
+
+        with ExitStack() as stack:
+            server = stack.enter_context(patch.object(driver, 'Server', return_value=self.reserve))
+            stack.enter_context(patch.object(driver.threading, 'Thread'))
+            stack.enter_context(patch.object(driver, 'adb'))
+            stack.enter_context(patch.object(driver, 'call', side_effect=control))
+            stack.enter_context(patch.object(driver, 'pid', return_value='engine'))
+            stack.enter_context(patch.object(driver, 'await_condition', side_effect=wait))
+            stack.enter_context(patch.object(driver, 'exchange_through_proxy', side_effect=exchange))
+            stack.enter_context(patch.object(driver.time, 'monotonic_ns', side_effect=[1_000_000_000, 13_345_999_999]))
+            next_case = stack.enter_context(patch.object(driver, 'rejected_program_updates', side_effect=updates))
+            stack.enter_context(patch('builtins.print'))
+            driver.signed_program_failover(fixture, primary, 8, self.case)
+            self.assertIs(driver._FailoverReserveProxy, server.call_args.args[1])
+            next_case.assert_called_once()
+
+    def test_four_sends_and_complete_ac10_publish_one_monotonic_duration_before_ac51(self):
+        self.trial()
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
+        self.assertEqual({'name', 'classname', 'failoverRecoveryMs'}, set(self.case.attrib))
+
+    def test_failover_measurement_rejects_other_tests_and_existing_receipts_before_dispatch(self):
+        with patch.object(driver, 'Server') as server:
+            for field, value in (('name', 'other'), ('classname', 'other'), ('failoverRecoveryMs', '1')):
+                case = copy.deepcopy(self.case)
+                case.set(field, value)
+                with self.subTest(field=field), self.assertRaises(AssertionError):
+                    driver.signed_program_failover(None, None, None, case)
+            server.assert_not_called()
+
+    def test_incomplete_ac10_never_publishes_and_ac51_does_not_erase_the_measurement(self):
+        for fault, error in (('short', AssertionError), ('default', RuntimeError), ('session', AssertionError)):
+            with self.subTest(fault=fault), self.assertRaises(error):
+                self.trial(fault)
+            self.assertNotIn('failoverRecoveryMs', self.case.attrib)
+        with self.assertRaisesRegex(RuntimeError, 'next case'):
+            self.trial('ac51')
+        self.assertEqual('12345', self.case.get('failoverRecoveryMs'))
 
 
 class SignedPolicyReadinessTest(unittest.TestCase):

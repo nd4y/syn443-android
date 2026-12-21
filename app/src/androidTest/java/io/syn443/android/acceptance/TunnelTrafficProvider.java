@@ -1,12 +1,14 @@
 package io.syn443.android.acceptance;
 
 import android.Manifest;
+import android.app.KeyguardManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.hardware.display.DisplayManager;
 import android.net.ConnectivityManager;
 import android.net.InetAddresses;
 import android.net.LinkProperties;
@@ -16,8 +18,10 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.Display;
 
 import java.io.BufferedReader;
 import java.io.DataInputStream;
@@ -52,7 +56,8 @@ public final class TunnelTrafficProvider extends ContentProvider {
         boolean handover = baseline || "handoverChanged".equals(method);
         boolean split = "splitDns".equals(method);
         boolean signed = "signed-probe".equals(method);
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed)
+        boolean display = "enrollmentDisplay".equals(method);
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !display)
                 || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches(signed ? "[a-f0-9]{32}" : "[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
@@ -61,6 +66,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
         long deadline = signed ? SystemClock.elapsedRealtime() + 8_000L : 0L;
         long caller = Binder.clearCallingIdentity();
         Bundle result = new Bundle();
+        DnsTrace trace = new DnsTrace(split ? 5 : handover && !baseline ? 1 : 2);
         String stage = "uid";
         try {
             Context context = getContext();
@@ -71,15 +77,42 @@ public final class TunnelTrafficProvider extends ContentProvider {
                     || context.checkSelfPermission(Manifest.permission.DUMP) != PackageManager.PERMISSION_DENIED) {
                 throw new SecurityException();
             }
+            if (display) {
+                // The test APK observes the default display without starting
+                // the enrollment app or opening a network connection.
+                stage = "display";
+                PowerManager power = context.getSystemService(PowerManager.class);
+                KeyguardManager lock = context.getSystemService(KeyguardManager.class);
+                DisplayManager screens = context.getSystemService(DisplayManager.class);
+                if (power == null || lock == null || screens == null) throw new IOException();
+                Display primary = screens.getDisplay(Display.DEFAULT_DISPLAY);
+                if (primary == null || !primary.isValid()) throw new IOException();
+                String state;
+                if (!power.isInteractive()) state = "asleep";
+                else if (primary.getState() != Display.STATE_ON) state = "off";
+                else if (lock.isKeyguardLocked() || lock.isDeviceLocked()) state = "locked";
+                else state = "awake";
+                result.putString("result", arg + "_" + state);
+                return result;
+            }
             ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
             stage = "before";
             Network vpn = requireTunnel(connectivity);
             if (signed) {
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    result.putString("result", "invalid_timeout_before");
+                    return result;
+                }
                 stage = "connect";
                 String answer = signedProbe(arg, deadline);
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
-                result.putString("result", SystemClock.elapsedRealtime() < deadline ? answer : "invalid_timeout");
+                // A late post-check invalidates success, but must not replace an
+                // earlier socket failure with an unrelated timeout.
+                if (answer.equals(arg + "_ok") && SystemClock.elapsedRealtime() >= deadline) {
+                    answer = "invalid_timeout_after";
+                }
+                result.putString("result", answer);
                 return result;
             }
             if ("ready".equals(method)) {
@@ -91,15 +124,15 @@ public final class TunnelTrafficProvider extends ContentProvider {
             if (split) {
                 // Bracket the failures with live public controls. All five requests
                 // use fresh unbound sockets and fixed names, never the system resolver.
-                String answer = dns(arg + ".outside", 1);
+                String answer = dns(arg + ".outside", 1, Sample.NORMAL, trace);
                 if ("timeout".equals(answer)) stage = "dns_a_timeout";
                 if (!"ok".equals(answer)) throw new IOException();
                 stage = "overlay_a";
-                requireUnavailable(arg, 1);
+                requireUnavailable(arg, 1, trace);
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 stage = "inside_http";
                 try {
-                    answer = dns(arg + ".inside", 1, Sample.ASSIGNED_HTTP);
+                    answer = dns(arg + ".inside", 1, Sample.ASSIGNED_HTTP, trace);
                 } catch (SocketTimeoutException timeout) {
                     // DNS receive timeouts are returned as a value by dns().
                     stage = "inside_http_timeout";
@@ -108,10 +141,10 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 if ("timeout".equals(answer)) stage = "inside_dns_timeout";
                 if (!"ok".equals(answer)) throw new IOException();
                 stage = "overlay_aaaa";
-                requireUnavailable(arg, 28);
+                requireUnavailable(arg, 28, trace);
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 stage = "public_aaaa";
-                answer = dns(arg + ".outside", 28);
+                answer = dns(arg + ".outside", 28, Sample.NORMAL, trace);
                 if ("timeout".equals(answer)) stage = "public_aaaa_timeout";
                 if (!"ok".equals(answer)) throw new IOException();
                 stage = "after";
@@ -122,12 +155,12 @@ public final class TunnelTrafficProvider extends ContentProvider {
             if (handover) {
                 // One IPC, two independent unbound sockets. A failed initial
                 // sample is terminal. Never turn the cache check into a retry.
-                String answer = dns(arg, 1, !baseline);
+                String answer = dns(arg, 1, baseline ? Sample.NORMAL : Sample.CHANGED, trace);
                 if (baseline && "ok".equals(answer)) {
                     stage = "between";
                     if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                     stage = "repeat";
-                    answer = dns(arg, 1, false);
+                    answer = dns(arg, 1, Sample.NORMAL, trace);
                     if ("timeout".equals(answer)) answer = "repeat_timeout";
                 }
                 stage = "after";
@@ -135,9 +168,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 result.putString("result", arg + "_" + answer);
                 return result;
             }
-            String a = dns(arg, 1);
+            String a = dns(arg, 1, Sample.NORMAL, trace);
             stage = "dns_aaaa";
-            String aaaa = dns(arg, 28);
+            String aaaa = dns(arg, 28, Sample.NORMAL, trace);
             stage = "ipv6";
             String outcomes = a + "_" + aaaa + "_" + ipv6(arg);
             stage = "after";
@@ -148,6 +181,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
             result.putString("result", "invalid_" + stage);
         } finally {
             Binder.restoreCallingIdentity(caller);
+            if (split || handover || "sample".equals(method)) trace.publish(result, split);
         }
         return result;
     }
@@ -189,9 +223,10 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 }, signedRemaining(deadline), TimeUnit.MILLISECONDS);
                 socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress("203.0.113.10"), 80),
                         signedRemaining(deadline));
-                stage = "write";
                 signedRemaining(deadline);
+                stage = "write";
                 socket.getOutputStream().write(request);
+                signedRemaining(deadline);
                 stage = "read";
                 InputStream input = socket.getInputStream();
                 byte[] actual = new byte[expected.length];
@@ -199,19 +234,26 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 while (offset < actual.length) {
                     socket.setSoTimeout(signedRemaining(deadline));
                     int count = input.read(actual, offset, actual.length - offset);
+                    signedRemaining(deadline);
                     if (count <= 0) return "invalid_read";
                     offset += count;
                 }
                 if (!Arrays.equals(expected, actual)) return "invalid_reply";
+                stage = "eof";
                 socket.setSoTimeout(signedRemaining(deadline));
-                if (input.read() != -1) return "invalid_reply";
+                int trailing = input.read();
+                signedRemaining(deadline);
+                if (trailing != -1) return "invalid_reply";
                 return token + "_ok";
             } finally {
                 timer.shutdownNow();
             }
         } catch (SocketTimeoutException timeout) {
-            return "invalid_timeout";
+            return "invalid_timeout_" + stage;
         } catch (IOException failure) {
+            // The deadline task closes the socket and can interrupt a blocking
+            // operation with SocketException instead of SocketTimeoutException.
+            if (SystemClock.elapsedRealtime() >= deadline) return "invalid_timeout_" + stage;
             return "invalid_" + stage;
         }
     }
@@ -277,28 +319,68 @@ public final class TunnelTrafficProvider extends ContentProvider {
         return 0;
     }
 
-    private static String dns(String token, int type) throws IOException {
-        return dns(token, type, false);
+    // Compare only the synthetic QNAME and type before applying the stricter reply
+    // checks. A malformed envelope can be observed without becoming answerable.
+    public static int fixtureQuestion(DatagramPacket packet, String token) {
+        byte[] expected = question(token, 1);
+        int end = expected.length - 4;
+        if (packet.getLength() < end + 2) return 0;
+        byte[] wire = packet.getData();
+        int offset = packet.getOffset();
+        for (int i = 12; i < end; i++) {
+            int b = wire[offset + i] & 0xff;
+            if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+            if (b != expected[i]) return 0;
+        }
+        int type = ((wire[offset + end] & 0xff) << 8) | (wire[offset + end + 1] & 0xff);
+        return type == 1 || type == 28 ? type : 0;
     }
 
-    private static String dns(String token, int type, boolean changed) throws IOException {
-        return dns(token, type, changed ? Sample.CHANGED : Sample.NORMAL);
+    // Per IPC only. Nothing that identifies a socket, device or query leaves this UID.
+    // n = first use in this call, r = reuse, x = no successful send observed.
+    private static final class DnsTrace {
+        private final int[] seen;
+        private final char[] sends;
+        private final char[] overlay = {'x', 'x'};
+        private int count;
+        private boolean unknown;
+        DnsTrace(int size) {
+            seen = new int[size];
+            sends = new char[size];
+            Arrays.fill(sends, 'x');
+        }
+        void sent(int port) {
+            if (port <= 0 || count >= seen.length) {
+                unknown = true;
+                return;
+            }
+            boolean reused = false;
+            for (int i = 0; i < count; i++) reused |= seen[i] == port;
+            seen[count] = port;
+            sends[count++] = reused ? 'r' : 'n';
+        }
+        void publish(Bundle reply, boolean split) {
+            reply.putString("udpSockets", unknown ? "unknown" : new String(sends));
+            if (split) reply.putString("udpOverlay", new String(overlay));
+        }
     }
 
     private enum Sample { NORMAL, CHANGED, UNAVAILABLE, ASSIGNED_HTTP }
 
-    private static void requireUnavailable(String token, int type) throws IOException {
-        String result = dns(token + ".overlay", type, Sample.UNAVAILABLE);
+    private static void requireUnavailable(String token, int type, DnsTrace trace) throws IOException {
+        String result = dns(token + ".overlay", type, Sample.UNAVAILABLE, trace);
         if (!"timeout".equals(result) && !"denied".equals(result)) throw new IOException();
+        trace.overlay[type == 1 ? 0 : 1] = "timeout".equals(result) ? 't' : 'd';
     }
 
-    private static String dns(String token, int type, Sample sample) throws IOException {
+    private static String dns(String token, int type, Sample sample, DnsTrace trace) throws IOException {
         boolean changed = sample == Sample.CHANGED;
         byte[] query = question(token, type);
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddresses.parseNumericAddress(VPN_DNS), 53);
             socket.setSoTimeout(TIMEOUT_MS);
             socket.send(new DatagramPacket(query, query.length));
+            trace.sent(socket.getLocalPort());
             byte[] bytes = new byte[512];
             DatagramPacket reply = new DatagramPacket(bytes, bytes.length);
             try {

@@ -151,54 +151,109 @@ def vpn_lifecycle_snapshot(stack_head):
             wifi, fixture[1] if fixture is not None else None)
 
 
+def valid_udp_sockets(sockets, size):
+    # One isolated call. Only successful sends are recorded, in order.
+    return sockets == 'unknown' or (len(sockets) == size and
+                                    re.fullmatch(r'(?:n[nr]*)?x*', sockets) is not None)
+
+
 def ac21_checkpoint(stack_head):
     # Admit only the synthetic outcome, never the per-probe challenge, shell reply or exception text.
     match = re.fullmatch(
-        r'java\.lang\.AssertionError: SYN443_AC21_V([12]) phase=(baseline|no_reader|restored) '
+        r'java\.lang\.AssertionError: SYN443_AC21_V([123]) phase=(baseline|no_reader|restored) '
         r'step=(window_before|provider|window_after|receipts) '
         r'result=(none|uid|before|dns_a|dns_aaaa|ipv6|after|unknown|(?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout)) '
         r'receipts=([01]{3})(?: apply=(unchecked|no_reader|incomplete|changed|unavailable|stable) '
-        r'a=(missing|pending|sent) aaaa=(missing|pending|sent))?', stack_head,
+        r'a=(missing|pending|sent) aaaa=(missing|pending|sent))?'
+        r'(?: named=([01]{2}) sockets=([nrx]{2}|unknown))?', stack_head,
     )
     if not match:
         return None
-    version, phase, step, result, receipts, boundary, a, aaaa = match.groups()
+    version, phase, step, result, receipts, boundary, a, aaaa, named, sockets = match.groups()
+    if (version == '3') != (named is not None):
+        return None
     if version == '1':
         return (phase, step, result, receipts) if boundary is None else None
     if boundary is None or (phase == 'no_reader') != (boundary == 'no_reader'):
         return None
     if (a == 'missing') != (receipts[0] == '0') or (aaaa == 'missing') != (receipts[1] == '0'):
         return None
-    return phase, step, result, receipts, boundary, a, aaaa
+    basic = phase, step, result, receipts, boundary, a, aaaa
+    if version == '2':
+        return basic
+    if not valid_udp_sockets(sockets, 2) or any(m > n for m, n in zip(receipts[:2], named)):
+        return None
+    if sockets != 'unknown' and result.count('_') == 2 and 'x' in sockets:
+        return None
+    return basic + (named, sockets)
+
+
+def handover_receipt(match, size):
+    if not match:
+        return None
+    version, result, udp, same, named, sockets = match.groups()
+    if version == '1':
+        return (result, udp, same) if named is None else None
+    if named is None or not valid_udp_sockets(sockets, size) or not (udp[0] >= named >= udp[1] >= udp[2]):
+        return None
+    if sockets != 'unknown' and result in ('ok', 'repeat_timeout', 'timeout'):
+        expected = 1 if result == 'timeout' else size
+        if len(sockets.rstrip('x')) != expected:
+            return None
+    return result, udp, same, named, sockets
 
 
 def handover_checkpoint(stack_head):
     match = re.fullmatch(
-        r'java\.lang\.AssertionError: SYN443_HANDOVER_V1 phase=baseline '
+        r'java\.lang\.AssertionError: SYN443_HANDOVER_V([12]) phase=baseline '
         r'result=(ready|ok|timeout|repeat_timeout|stale|invalid(?:_uid|_before|_dns_a|_between|_repeat|_after)?) '
-        r'udp=([012]{3}) same=([01]{5}|unknown)', stack_head,
+        r'udp=([012]{3}) same=([01]{5}|unknown)(?: named=([012]) sockets=([nrx]{2}|unknown))?', stack_head,
     )
-    return match.groups() if match else None
+    return handover_receipt(match, 2)
 
 
 def dns_checkpoint(identity, stack_head):
     # Never emit exception messages, queries, addresses, names or process IDs.
     if identity == AC15_IDENTITY:
         match = re.fullmatch(
-            r'java\.lang\.AssertionError: SYN443_AC15_V1 stage='
+            r'java\.lang\.AssertionError: SYN443_AC15_V([12]) stage='
             r'(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|inside_dns_timeout|inside_http_timeout|'
-            r'overlay_aaaa|public_aaaa|public_aaaa_timeout|after|unknown) receipts=([01]{7}) same=([01]{5}|unknown)',
+            r'overlay_aaaa|public_aaaa|public_aaaa_timeout|after|unknown) receipts=([01]{7}) same=([01]{5}|unknown)'
+            r'(?: named=([01]{3}) sent=([01]{3}) sockets=([nrx]{5}|unknown) overlay=([dtx]{2}|unknown))?',
             stack_head,
         )
+        if not match:
+            return None
+        version, stage, bits, same, named, sent, sockets, overlay = match.groups()
+        if version == '1':
+            return (stage, bits, same) if named is None else None
+        if named is None or not valid_udp_sockets(sockets, 5):
+            return None
+        if sockets != 'unknown':
+            required = {'uid': 0, 'before': 0, 'dns_a_timeout': 1, 'inside_dns_timeout': 3,
+                        'inside_http_timeout': 3, 'public_aaaa_timeout': 5, 'after': 5}
+            if stage in required and len(sockets.rstrip('x')) != required[stage]:
+                return None
+        # Per-zone order: public A, inside A, public AAAA.
+        matched = bits[1:3] + bits[4]
+        if any(not (n >= m >= s) for n, m, s in zip(named, matched, sent)):
+            return None
+        if overlay != 'unknown':
+            if overlay[0] == 'x' and overlay[1] != 'x':
+                return None
+            if sockets != 'unknown' and any((answer != 'x' and sockets[i] == 'x') or
+                                            (answer == 'x' and sockets[i+1] != 'x')
+                                            for i, answer in zip((1, 3), overlay)):
+                return None
+        return stage, bits, same, named, sent, sockets, overlay
     elif identity == HANDOVER_IDENTITY:
         match = re.fullmatch(
-            r'java\.lang\.AssertionError: SYN443_HANDOVER_CHANGED_V1 '
+            r'java\.lang\.AssertionError: SYN443_HANDOVER_CHANGED_V([12]) '
             r'result=(ok|timeout|stale|invalid(?:_uid|_before|_dns_a|_after)?) '
-            r'udp=([012]{3}) same=([01]{5}|unknown)', stack_head,
+            r'udp=([012]{3}) same=([01]{5}|unknown)(?: named=([012]) sockets=([nx]|unknown))?', stack_head,
         )
-    else:
-        return None
-    return match.groups() if match else None
+        return handover_receipt(match, 1)
+    return None
 
 
 def resource_ui_checkpoint(stack_line):
@@ -331,20 +386,28 @@ def parse_run(output, *, timed_out=False, timing=None):
                 phase, step, result, receipts, *observations = ac21_checkpoints[classname, method]
                 line = f'AC21 checkpoint: phase={phase}, step={step}, result={result}, receipts={receipts}'
                 if observations:
-                    boundary, a, aaaa = observations
+                    boundary, a, aaaa, *trace = observations
                     line += f', apply={boundary}, a={a}, aaaa={aaaa}'
+                    if trace:
+                        line += f', named={trace[0]}, sockets={trace[1]}'
                 print(line)
             if code in (-1, -2) and handover_checkpoints.get((classname, method)) is not None:
-                result, udp, same = handover_checkpoints[classname, method]
+                result, udp, same, *trace = handover_checkpoints[classname, method]
+                extra = f', named={trace[0]}, sockets={trace[1]}' if trace else ''
                 print(f'Handover baseline: result={result}, received/matched/sent={udp}, '
-                      f'same-owner/generation/epoch/tunnel/online={same}')
+                      f'same-owner/generation/epoch/tunnel/online={same}{extra}')
             if code in (-1, -2) and dns_checkpoints.get((classname, method)) is not None:
-                outcome, bits, same = dns_checkpoints[classname, method]
+                outcome, bits, same, *trace = dns_checkpoints[classname, method]
                 if (classname, method) == AC15_IDENTITY:
-                    print(f'AC15 DNS checkpoint: stage={outcome}, receipts={bits}, same={same}')
+                    extra = ''
+                    if trace:
+                        named, sent, sockets, overlay = trace
+                        extra = f', named={named}, sent={sent}, sockets={sockets}, overlay={overlay}'
+                    print(f'AC15 DNS checkpoint: stage={outcome}, receipts={bits}, same={same}{extra}')
                 else:
+                    extra = f', named={trace[0]}, sockets={trace[1]}' if trace else ''
                     print(f'Handover changed: result={outcome}, received/matched/sent={bits}, '
-                          f'same-owner/generation/epoch/tunnel/online={same}')
+                          f'same-owner/generation/epoch/tunnel/online={same}{extra}')
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
