@@ -221,6 +221,7 @@ if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
+        "firstCellularResponsePreflightRequiresAnUnusedCurrentPath",
         "wifiFollowUpAlignsExistingTickWithoutAddingAnAttempt",
         "wifiTickUsesOnlyAnUnspentCurrentWindow",
         "wifiTickHandlesClockBoundariesWithoutPollingAnOverdueProbe",
@@ -688,6 +689,9 @@ if mode=="emulator":
         "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
         "onlyAFreshSuccessfulRequiredResponseCanArmEarlyStreams",
         "earlyStreamAuthorityExpiresWithTheAppliedNetwork",
+        "firstCellularResponseTimeoutUsesOneOrdinaryTickBeforeSuccess",
+        "firstCellularResponseTimeoutRejectsUnownedOrChangedChecks",
+        "firstCellularResponseTimeoutCannotRaceNativeComparison",
         "cellularConfirmationNeedsTheSameVerifiedTargetAndNoNativeAdmission",
         "cellularConfirmationRejectsChangedOwnersAndNonEofResults",
         "cellularConfirmationIsSingleUseAndRateLimitedAcrossPaths",

@@ -1935,11 +1935,18 @@ class TunnelService : VpnService() {
         // checks retain their original single-handshake behavior.
         val currentHost = host
         val recheckOwner = runCatching { finalTcpOwner(initialPolicy, targets.size, synthetic) }.getOrNull()
+        val firstResponseProof = if (!internetHealthy && recheckOwner?.transport == PhysicalTransport.CELLULAR &&
+            retryScope != null && handoverRecoveryProbe.canConfirmFirstCellularResponse(retryScope, startedAt))
+            FinalTcpRecheck.reserveProof(targets) else ""
         if (finalTcpRecheck.cellularPending && startedAt - lastProbe < HandoverRecoveryProbe.PERIODIC_MS) {
-            // This is an ordinary check, never the handover exemption. Re-read
-            // the signed target, assignment and live owner before spending it.
-            if (earlyHandover || internetHealthy || !requiredHealthBackoff.cellularConfirmationDue(lastProbe, startedAt) ||
-                !finalTcpRecheck.consumeCellular(recheckOwner, FinalTcpRecheck.reserveProof(targets), SystemClock.elapsedRealtime())) return
+            // The ordinary tick keeps spacing and backoff even when the first
+            // response timeout also needs the unused path allowance.
+            if (earlyHandover || internetHealthy || !requiredHealthBackoff.cellularConfirmationDue(lastProbe, startedAt)) return
+            val elapsed = SystemClock.elapsedRealtime()
+            val confirmed = finalTcpRecheck.consumeCellular(recheckOwner, FinalTcpRecheck.reserveProof(targets), elapsed) {
+                retryScope != null && handoverRecoveryProbe.claimFirstCellularResponse(retryScope, startedAt, elapsed)
+            }
+            if (!confirmed) return
         }
         val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
         healthJob = job
@@ -1998,9 +2005,12 @@ class TunnelService : VpnService() {
                 // use uptime, sampled no earlier than the IPC timestamp.
                 val issuedUptime = SystemClock.uptimeMillis()
                 val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
+                val fresh = FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)
                 val admitted = finalTcpRecheck.admit(
                     recheckOwner, after, batchStarted, result, issuedAt, proof,
-                    previouslyHealthy = internetHealthy && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt),
+                    previouslyHealthy = internetHealthy && fresh,
+                    firstResponseProof = if (fresh && !internetHealthy && retryScope != null &&
+                        handoverRecoveryProbe.canConfirmFirstCellularResponse(retryScope, issuedUptime)) firstResponseProof else "",
                 )
                 val comparisonSent = admitted?.let { owner ->
                     currentHost != null && runCatching {

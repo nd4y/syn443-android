@@ -69,6 +69,20 @@ class HandoverRecoveryProbe {
         }
     }
 
+    private fun intervalReady(scope: Scope, nowMs: Long): Boolean {
+        val last = lastDispatchedAt[scope.transport] ?: return true
+        return nowMs >= last && nowMs - last >= MIN_INTERVAL_MS
+    }
+
+    /** A read-only preflight. The ordinary tick must still claim and spend the same allowance. */
+    fun canConfirmFirstCellularResponse(scope: Scope, nowMs: Long): Boolean =
+        scope.transport == PhysicalTransport.CELLULAR && armed == scope && firstSuccessMs == null &&
+            pending == null && intervalReady(scope, nowMs)
+
+    fun claimFirstCellularResponse(scope: Scope, nowMs: Long, elapsedMs: Long): Boolean =
+        canConfirmFirstCellularResponse(scope, nowMs) && request(scope, nowMs, elapsedMs = elapsedMs) &&
+            dispatched(scope, nowMs, elapsedMs)
+
     fun request(scope: Scope, nowMs: Long, closedHandshake: Boolean = false, elapsedMs: Long = nowMs): Boolean {
         if (armed != scope) return false
         armed = null
@@ -76,8 +90,7 @@ class HandoverRecoveryProbe {
             discardAfterSuccess()
             return false
         }
-        val last = lastDispatchedAt[scope.transport]
-        if (last != null && nowMs - last < MIN_INTERVAL_MS) return false
+        if (!intervalReady(scope, nowMs)) return false
         pending = scope
         return true
     }

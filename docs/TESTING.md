@@ -1014,6 +1014,14 @@ An admitted comparison retains its full delivery and execution window even
 if the cellular Binder call throws. These paths require physical testing
 before attributing a recovery to a specific cause.
 
+For a new cellular path, a timeout while waiting for the first required
+HTTPS 204 response can use one existing tick after the minimum five-second
+gap and before the normal ten-second probe. It must also claim the unused
+handover allowance. The owner and signed target must match before and after
+the observation and at dispatch. A previous success, a changed target, an
+admitted comparison, missing authority or a spent allowance disqualifies
+that path. There is no retry of user traffic or relaxation of TLS checks.
+
 [API 37 run 50535216029](https://github.com/nd4y/syn443-android/actions/runs/50535216029)
 uploaded its report before cancellation at 90 minutes. The larger job
 budget allows cleanup. The instrumentation and network deadlines are unchanged.

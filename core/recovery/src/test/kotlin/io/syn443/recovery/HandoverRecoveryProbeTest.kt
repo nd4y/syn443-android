@@ -148,6 +148,34 @@ class HandoverRecoveryProbeTest {
         assertFalse(retry.dispatched(current, 5_004))
     }
 
+    @Test fun firstCellularResponsePreflightRequiresAnUnusedCurrentPath() {
+        val gate = HandoverRecoveryProbe()
+        val path = HandoverRecoveryProbe.Scope(3, 10, PhysicalTransport.CELLULAR)
+        val wifi = path.copy(transport = PhysicalTransport.WIFI)
+        assertFalse(gate.canConfirmFirstCellularResponse(path, 1_000))
+        gate.pathChanged(wifi)
+        assertFalse(gate.canConfirmFirstCellularResponse(wifi, 1_000))
+        gate.pathChanged(path)
+        for (other in listOf(path.copy(epoch = 11), path.copy(generation = 4), wifi)) {
+            assertFalse(gate.claimFirstCellularResponse(other, 2_000, 2_000))
+        }
+        assertTrue(gate.canConfirmFirstCellularResponse(path, 2_000))
+        assertTrue(gate.canConfirmFirstCellularResponse(path, 5_000))
+        assertTrue(gate.claimFirstCellularResponse(path, 7_000, 7_000))
+        assertFalse(gate.isPending(path))
+        assertFalse(gate.claimFirstCellularResponse(path, 37_000, 37_000))
+        val next = path.copy(epoch = 11)
+        gate.pathChanged(next)
+        assertFalse(gate.canConfirmFirstCellularResponse(next, 36_999))
+        assertTrue(gate.canConfirmFirstCellularResponse(next, 37_000))
+        assertTrue(gate.request(next, 37_000))
+        assertFalse(gate.claimFirstCellularResponse(next, 37_001, 37_001))
+        assertTrue(gate.dispatched(next, 37_001))
+        gate.pathChanged(path)
+        gate.succeeded(path, false, 68_000)
+        assertFalse(gate.claimFirstCellularResponse(path, 70_000, 70_000))
+    }
+
     @Test fun repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds() {
         val retry = HandoverRecoveryProbe()
         val first = HandoverRecoveryProbe.Scope(3, 10, PhysicalTransport.CELLULAR)

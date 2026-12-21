@@ -56,7 +56,7 @@ internal class FinalTcpRecheck {
     private var observedEpoch = -1L
     private var issuedEpoch = -1L
     private var issuedAt = -1L
-    private class CellularEvidence(val owner: Owner, val proof: String, val at: Long)
+    private class CellularEvidence(val owner: Owner, val proof: String, val at: Long, val firstResponse: Boolean = false)
     private var verified: CellularEvidence? = null
     private var confirmation: CellularEvidence? = null
     private var lastConfirmationAt = -1L
@@ -120,7 +120,7 @@ internal class FinalTcpRecheck {
 
     fun admit(
         before: Owner?, after: Owner?, startedAt: Long, batch: Batch, elapsedMs: Long,
-        reserveProof: String = "", previouslyHealthy: Boolean = false,
+        reserveProof: String = "", previouslyHealthy: Boolean = false, firstResponseProof: String = "",
     ): NetworkApplyTiming.Owner? {
         val success = verified
         verified = null
@@ -142,7 +142,18 @@ internal class FinalTcpRecheck {
         // path may use this evidence. The group must still verify its 204.
         val paired = before.checks == 1 && first.repeatedTlsEof &&
             elapsedMs - startedAt <= 5_000L && isDigest(reserveProof)
-        if (!consecutive && !paired) return null
+        if (!consecutive && !paired) {
+            // The GET was a mandatory probe. Only its own first response timeout
+            // can spend an unused handover allowance, never a native comparison.
+            if (before.transport == PhysicalTransport.CELLULAR && before.checks == 1 &&
+                first.failure == Failure.TIMEOUT && first.stage == Stage.RESPONSE &&
+                !previouslyHealthy && success == null && before.applied.epoch > observedEpoch &&
+                before.applied.epoch > issuedEpoch && elapsedMs - startedAt <= 5_000L &&
+                firstResponseProof == reserveProof && isDigest(reserveProof)) {
+                confirmation = CellularEvidence(before, reserveProof, startedAt, firstResponse = true)
+            }
+            return null
+        }
         if (before.applied.epoch <= issuedEpoch || issuedAt >= 0 && elapsedMs - issuedAt < MIN_INTERVAL_MS) {
             // Only an exhausted comparison budget can offer a normal check.
             // Never race an admitted comparison, even if its Binder call throws.
@@ -168,13 +179,14 @@ internal class FinalTcpRecheck {
             (lastConfirmationAt < 0 || now - lastConfirmationAt >= MIN_INTERVAL_MS)
     }
 
-    fun consumeCellular(owner: Owner?, proof: String, now: Long): Boolean {
+    fun consumeCellular(owner: Owner?, proof: String, now: Long, claimFirstResponse: () -> Boolean = { false }): Boolean {
         val pending = confirmation ?: return false
         val current = cellularDue(now) && pending.owner == owner && pending.owner.applied == applied &&
             pending.proof == proof
         confirmation = null
-        if (current) lastConfirmationAt = now
-        return current
+        if (!current || pending.firstResponse && !claimFirstResponse()) return false
+        lastConfirmationAt = now
+        return true
     }
 
     private fun transportFailure(row: CheckObservation): Boolean {
