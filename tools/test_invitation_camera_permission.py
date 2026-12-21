@@ -1,3 +1,5 @@
+import os
+import subprocess
 import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
@@ -6,6 +8,19 @@ import run_invitation_camera_permission as camera
 
 
 class CameraPermissionTest(unittest.TestCase):
+    def setUp(self):
+        # Tests always supply synthetic ADB observations, even on a machine
+        # where a real device or a different emulator happens to be present.
+        self.enterContext(patch.object(camera, 'adb', side_effect=AssertionError('Unmocked ADB')))
+        self.enterContext(patch.object(camera, 'tap', side_effect=AssertionError('Unexpected tap')))
+        self.enterContext(patch.object(camera, 'tree', side_effect=AssertionError('Unexpected UI observation')))
+        self.now = 0
+        self.enterContext(patch.object(camera.time, 'monotonic', side_effect=lambda: self.now))
+        self.enterContext(patch.object(camera.time, 'sleep', side_effect=self.advance))
+
+    def advance(self, delay):
+        self.now += delay
+
     def test_preflight_queries_current_user_without_launching_target_instrumentation(self):
         with patch.object(camera, 'adb', side_effect=[b'10\n', b'-1\n']) as adb:
             camera.require_initial_camera_denied()
@@ -62,6 +77,7 @@ class CameraPermissionTest(unittest.TestCase):
                             **{'resource-id': 'android:id/aerr_close'}),
                  ET.Element('node', package='private.example', text='private-other-content')]
         with patch.object(camera, 'tree', return_value=ET.Element('hierarchy')) as tree, \
+                patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
                 patch.object(camera, 'anr_owner_diagnostic',
                              return_value={'category': 'syn443_app', 'correlated': True}) as owner, \
                 patch.object(camera, 'observe_recent_crash_events', return_value=['other']), \
@@ -83,7 +99,8 @@ class CameraPermissionTest(unittest.TestCase):
     def test_preexisting_system_error_fails_before_enrollment_launch(self):
         root = ET.Element('hierarchy')
         ET.SubElement(root, 'node', {'package': 'android', 'resource-id': 'android:id/aerr_wait'})
-        with patch.object(camera, 'adb', return_value=b'ranchu'), \
+        with patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'), \
+                patch.object(camera, 'adb', side_effect=[b'syn443-ci\nOK\n', b'ranchu', b'', b'']), \
                 patch.object(camera, 'require_initial_camera_denied'), \
                 patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
                 patch.object(camera, 'tree', return_value=root), \
@@ -96,6 +113,117 @@ class CameraPermissionTest(unittest.TestCase):
             launch.assert_not_called()
             tap.assert_not_called()
             self.assertIn('before enrollment launch', emit.call_args.args[0])
+
+    def test_only_disposable_ci_avd_can_enter_the_workflow(self):
+        with patch.dict(os.environ, GITHUB_ACTIONS='false'), patch.object(camera, 'adb') as adb:
+            with self.assertRaises(AssertionError):
+                camera.main()
+            adb.assert_not_called()
+        with patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'), \
+                patch.object(camera, 'adb', return_value=b'other\nOK\n') as adb:
+            with self.assertRaises(AssertionError):
+                camera.main()
+            adb.assert_called_once_with('emu', 'avd', 'name')
+
+    def test_only_unique_unlocked_primary_user_components_have_window_identity(self):
+        unlocked = b'mKeyguardShowing=false\n'
+        for package in sorted(camera.PERMISSION_OWNERS):
+            for name in ('.permission.ui.GrantPermissionsActivity', package + '.permission.ui.GrantPermissionsActivity',
+                         'com.android.permissioncontroller.permission.ui.GrantPermissionsActivity'):
+                window = f'mCurrentFocus=Window{{f00 u0 {package}/{name}}}\n'.encode()
+                with patch.object(camera, 'adb', side_effect=[unlocked, window]):
+                    category, identity = camera.focused_window()
+                self.assertEqual('permission', category)
+                self.assertEqual((package, b'f00'), (identity[0], identity[2]))
+        for name, category in (('io.syn443.android/.EnrollmentActivity', 'enrollment'),
+                               ('io.syn443.android/io.syn443.android.EnrollmentActivity', 'enrollment'),
+                               ('com.android.launcher3/.Launcher', 'launcher'),
+                               ('com.google.android.apps.nexuslauncher/.NexusLauncherActivity', 'launcher')):
+            window = f'mCurrentFocus=Window{{ab u0 {name}}}\n'.encode()
+            with patch.object(camera, 'adb', side_effect=[unlocked, window]):
+                self.assertEqual(category, camera.focused_window()[0])
+        window = b'mCurrentFocus=Window{abc u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity}\n'
+        for activity, report in (
+            (b'', window), (b'mKeyguardShowing=true', window), (unlocked + b'mAodShowing=true', window),
+            (unlocked, window + b'mKeyguardGoingAway=true'), (unlocked, window + window),
+            (unlocked, window.replace(b'u0', b'u10')), (unlocked, window.replace(b'GrantPermissions', b'Other')),
+            (unlocked, window.replace(b'com.android.', b'foreign.')), (unlocked, b'mCurrentFocus=null'),
+            (unlocked, b'x' * 1_048_577),
+        ):
+            with patch.object(camera, 'adb', side_effect=[activity, report]):
+                self.assertIsNone(camera.focused_window()[1])
+
+    def test_enrollment_waits_for_a_stable_awake_launcher_and_requires_exact_acknowledgment(self):
+        launcher = 'launcher', ('com.android.launcher3', 'com.android.launcher3.Launcher', b'1')
+        with patch.object(camera, 'adb', side_effect=[b'mWakefulness=Asleep'] + [b'mWakefulness=Awake'] * 3 +
+                          [b'Status: ok\r\n']) as adb, \
+                patch.object(camera, 'focused_window', side_effect=[('keyguard', None), launcher, launcher]):
+            camera.start_enrollment(45)
+            self.assertEqual(('shell', 'am', 'start', '-W'), adb.call_args.args[:4])
+            self.assertEqual(5, adb.call_count)
+        for reply, category in ((b'Status: timeout\n', 'activity_timeout'),
+                                (b'Status: private-token', 'unknown_status'),
+                                (b'private-token', 'missing_status'),
+                                (b'Status: ok\nStatus: ok\n', 'ambiguous_status'),
+                                (b'Error: private-token\nStatus: ok\n', 'activity_error'),
+                                (subprocess.TimeoutExpired('private-token', 1), 'command_timeout'),
+                                (OSError('private-token'), 'command_failed')):
+            with patch.object(camera, 'adb', side_effect=[reply]), patch.object(camera, 'await_launcher'), \
+                    self.assertRaisesRegex(AssertionError, category) as error:
+                camera.start_enrollment(45)
+            self.assertNotIn('private-token', str(error.exception))
+
+    def test_keyguard_requires_explicit_consistent_false_even_on_legacy_window_dump(self):
+        unlocked = b'mKeyguardShowing=false, mAodShowing=false\n'
+        focus = b'mCurrentFocus=Window{abc u0 com.android.launcher3/.uioverrides.QuickstepLauncher}\n'
+        for activity, windows in ((b'', unlocked + focus), (unlocked, focus), (unlocked, unlocked + focus)):
+            with patch.object(camera, 'adb', side_effect=[activity, windows]) as adb:
+                self.assertEqual('launcher', camera.focused_window()[0])
+                if not activity:
+                    self.assertEqual(('shell', 'dumpsys', 'window'), adb.call_args.args)
+        for invalid in (b'true', b'falsex', b'False', b'unknown', b'', b'false,private', b'false;'):
+            with patch.object(camera, 'adb', side_effect=[unlocked, focus + b'mKeyguardShowing=' + invalid]):
+                self.assertEqual(('keyguard', None), camera.focused_window())
+        self.assertFalse(camera.unlocked(b'mKeyguardShowing=unknown', unlocked))
+        self.assertFalse(camera.unlocked(b'mKeyguardShowing', unlocked))
+        self.assertFalse(camera.unlocked(b'mAodShowing=false', focus))
+
+    def test_locked_or_unrecognized_display_does_not_start_enrollment(self):
+        for category in ('keyguard', 'ambiguous', 'foreign', 'permission', 'unknown'):
+            with patch.object(camera, 'focused_window', return_value=(category, None)), \
+                    patch.object(camera, 'adb', return_value=b'mWakefulness=Awake') as adb, \
+                    self.assertRaisesRegex(AssertionError, 'display not ready'):
+                camera.start_enrollment(self.now + 1)
+            self.assertTrue(all(c.args == ('shell', 'dumpsys', 'power') for c in adb.call_args_list))
+
+    @staticmethod
+    def prompt(owner='com.android.permissioncontroller'):
+        root = ET.Element('hierarchy', rotation='0')
+        for name, text in (('permission_message', 'Allow SYN443 to take pictures and record video?'),
+                           ('permission_deny_button', 'Deny')):
+            ET.SubElement(root, 'node', package=owner, text=text, enabled='true', clickable='true',
+                          bounds='[10,20][80,60]', **{'resource-id': owner + ':id/' + name})
+        return root
+
+    def test_camera_must_be_visible_unambiguous_and_in_bounds(self):
+        for bounds in ('[-1,2][3,4]', '[0,0][10,11]', '[0,0][11,10]', '[2,2][2,3]', '[0,4][2,3]', '0 0 1 1'):
+            self.assertIsNone(camera.visible_bounds(ET.Element('node', bounds=bounds), (10, 10)))
+        self.assertEqual((0, 0, 10, 10), camera.visible_bounds(ET.Element('node', bounds='[0,0][10,10]'), (10, 10)))
+        for index, field, value in ((0, 'text', 'Allow SYN443x to use your camera?'),
+                                    (0, 'text', 'Allow SYN443 to access your photos and videos?'),
+                                    (0, 'visible-to-user', 'false'), (1, 'visible-to-user', 'false'),
+                                    (1, 'resource-id', 'foreign:id/permission_deny_button'),
+                                    (1, 'package', 'com.google.android.permissioncontroller')):
+            root = self.prompt()
+            root[index].set(field, value)
+            self.assertIsNone(camera.camera_deny_target(list(root)))
+        root = self.prompt()
+        ET.SubElement(root, 'node', package='other')
+        self.assertIsNone(camera.camera_deny_target(list(root)))
+        google = self.prompt('com.google.android.permissioncontroller')
+        for node in google:
+            node.set('resource-id', node.get('resource-id').replace('com.google.', 'com.'))
+        self.assertIs(google[1], camera.camera_deny_target(list(google)))
 
     def test_recent_crash_events_keep_only_fixed_categories_and_bounded_scope(self):
         def event(time, process):
@@ -110,3 +238,123 @@ class CameraPermissionTest(unittest.TestCase):
                          camera.recent_crash_event_categories(events, 1700000000))
         self.assertEqual([], camera.recent_crash_event_categories(b'', 1700000000))
         self.assertEqual(['oversized'], camera.recent_crash_event_categories(b'x' * 1_048_577, 1700000000))
+
+    def test_deny_requires_two_fresh_matching_observations_then_user_set(self):
+        root = self.prompt()
+        package = root[0].get('package')
+        first = 'permission', (package, 'grant', b'abc')
+        second = 'permission', (package, 'grant', b'def')
+        windows = iter([first, ('keyguard', None), first, second, second])
+        trace = []
+
+        def permission():
+            trace.append('pm')
+            return False, 'tap' in trace
+
+        def hierarchy():
+            trace.append('tree')
+            return root
+
+        def focus():
+            trace.append('focus')
+            return next(windows)
+
+        with patch.object(camera, 'tree', side_effect=hierarchy), \
+                patch.object(camera, 'installed_camera_state', side_effect=permission), \
+                patch.object(camera, 'focused_window', side_effect=focus), \
+                patch.object(camera, 'adb', return_value=b'Physical size: 1080x1920\n'), \
+                patch.object(camera, 'tap', side_effect=lambda _: trace.append('tap')) as tap:
+            camera.deny_camera()
+            tap.assert_called_once_with(root[1])
+        self.assertEqual(['pm', 'tree', 'focus'] * 5 + ['tap', 'pm'], trace)
+
+    def test_changed_or_foreign_display_cannot_receive_a_denial_tap(self):
+        root = self.prompt()
+        root[0].set('bounds', '[0,0][10,2]')
+        owner = root[0].get('package')
+        focused = 'permission', (owner, 'grant', b'1')
+        for focus, bounds, rotation in (
+            (('permission', ('com.google.android.permissioncontroller', 'grant', b'2')), '[0,0][1,1]', '0'),
+            (('foreign', None), '[0,0][1,1]', '0'), (('keyguard', None), '[0,0][1,1]', '0'),
+            (focused, '[0,0][11,10]', '0'), (focused, '[0,0][10,10]', '1'),
+        ):
+            root[1].set('bounds', bounds)
+            root.set('rotation', rotation)
+            with patch.object(camera, 'tree', return_value=root), \
+                    patch.object(camera, 'display_size', return_value=(10, 10)), \
+                    patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
+                    patch.object(camera, 'focused_window', return_value=focus), \
+                    self.assertRaisesRegex(AssertionError, 'taps=0') as error:
+                camera.deny_camera()
+            self.assertNotIn(owner, str(error.exception))
+        camera.tap.assert_not_called()
+
+    def test_tap_limit_interval_user_decision_and_deadline_are_enforced(self):
+        root = self.prompt()
+        window = ('permission', (root[0].get('package'), 'grant', b'1'))
+        taps = []
+        with patch.object(camera, 'tree', return_value=root), \
+                patch.object(camera, 'focused_window', return_value=window) as focus, \
+                patch.object(camera, 'display_size', return_value=(1080, 1920)), \
+                patch.object(camera, 'installed_camera_state', return_value=(False, False)) as state, \
+                patch.object(camera, 'tap', side_effect=lambda _: taps.append(self.now)):
+            with self.assertRaisesRegex(AssertionError, 'taps=3'):
+                camera.deny_camera()
+            self.assertEqual(3, len(taps))
+            self.assertTrue(all(2 <= later - earlier for earlier, later in zip(taps, taps[1:])))
+            self.assertTrue(all(t < 45 for t in taps))
+            taps.clear()
+            focus.side_effect = lambda: (self.advance(23), window)[1]
+            with self.assertRaisesRegex(AssertionError, 'taps=0'):
+                camera.deny_camera()
+            for decision in ((False, True), (True, True), (True, False)):
+                state.return_value = decision
+                with self.assertRaises(AssertionError):
+                    camera.deny_camera()
+            self.assertFalse(taps)
+
+    def test_failed_denial_never_sends_back_to_a_foreign_or_locked_window(self):
+        for focus in ('permission', 'keyguard', 'foreign', 'launcher'):
+            with patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'), \
+                    patch.object(camera, 'adb', side_effect=[b'syn443-ci\nOK\n', b'ranchu', b'', b'']) as adb, \
+                    patch.object(camera, 'require_initial_camera_denied'), \
+                    patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
+                    patch.object(camera, 'tree', return_value=ET.Element('hierarchy')), \
+                    patch.object(camera, 'start_enrollment'), patch.object(camera, 'find_node'), \
+                    patch.object(camera, 'tap'), patch.object(camera, 'focused_window', return_value=(focus, None)), \
+                    patch.object(camera, 'deny_camera', side_effect=AssertionError('no denial')), \
+                    self.assertRaisesRegex(AssertionError, 'no denial'):
+                camera.main()
+            self.assertFalse(any('KEYCODE_BACK' in call.args for call in adb.call_args_list))
+
+    def test_both_alternatives_and_instrumented_denial_still_required_for_evidence(self):
+        enrollment = ET.Element('hierarchy')
+        for text, kind in (('Сканировать QR', 'android.widget.Button'), ('QR из фото', 'android.widget.Button'),
+                           ('', 'android.widget.EditText')):
+            ET.SubElement(enrollment, 'node', package=camera.PACKAGE, enabled='true',
+                          bounds='[100,100][700,180]', text=text, **{'class': kind})
+        for decision in ('granted', 'denied'):
+            report = f'INSTRUMENTATION_RESULT: cameraPermission={decision}\nINSTRUMENTATION_CODE: -1\n'.encode()
+            replies = [b'syn443-ci\nOK\n', b'ranchu', b'', b'', b'EnrollmentActivity', b'', report]
+            with patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'), \
+                    patch.object(camera, 'adb', side_effect=replies) as adb, \
+                    patch.object(camera, 'require_initial_camera_denied'), \
+                    patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
+                    patch.object(camera, 'tree', side_effect=[ET.Element('hierarchy')] + [enrollment] * 3) as trees, \
+                    patch.object(camera, 'display_size', return_value=(1080, 1920)), \
+                    patch.object(camera, 'focused_window', return_value=('enrollment', ('app', 'enroll', b'a'))), \
+                    patch.object(camera, 'start_enrollment'), patch.object(camera, 'deny_camera') as deny, \
+                    patch.object(camera, 'tap') as tap, patch.object(camera, 'ROOT'), \
+                    patch.object(camera.ET.ElementTree, 'write') as evidence:
+                if decision == 'denied':
+                    camera.main()
+                    evidence.assert_called_once()
+                else:
+                    with self.assertRaises(AssertionError):
+                        camera.main()
+                    evidence.assert_not_called()
+                self.assertEqual(4, trees.call_count)
+                tap.assert_called_once_with(enrollment[0])
+                deny.assert_called_once()
+                self.assertIn('KEYCODE_BACK', adb.call_args_list[-2].args)
+                self.assertIn('observeCameraPermission', adb.call_args.args)

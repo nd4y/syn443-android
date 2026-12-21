@@ -1,4 +1,5 @@
 """Exercise the system camera prompt on a fresh, disposable Actions emulator."""
+import os
 import re
 import subprocess
 import time
@@ -20,6 +21,77 @@ def require_initial_camera_denied():
 
 PERMISSION_OWNERS = {'com.android.permissioncontroller', 'com.google.android.permissioncontroller',
                      'com.android.packageinstaller'}
+LAUNCHERS = {
+    ('com.android.launcher3', 'com.android.launcher3.Launcher'),
+    ('com.android.launcher3', 'com.android.launcher3.uioverrides.QuickstepLauncher'),
+    ('com.google.android.apps.nexuslauncher', 'com.google.android.apps.nexuslauncher.NexusLauncherActivity'),
+}
+FALSE_VALUE = re.compile(rb'[ \t]*=[ \t]*false(?=[ \t\r\n]|,(?:\s|$)|$)')
+
+
+def unlocked(activity, windows):
+    # Android releases place this field in different dumps. Accept consistent
+    # false markers, including comma-separated records. Ambiguous input is closed.
+    seen = False
+    for report in (activity, windows):
+        for flag in re.finditer(rb'\bm(KeyguardShowing|AodShowing|KeyguardGoingAway|ShowingLockscreen)\b', report):
+            if not FALSE_VALUE.match(report, flag.end()):
+                return False
+            seen |= flag[1] == b'KeyguardShowing'
+    return seen
+
+
+def focused_window():
+    """The window ID stays local. Only fixed categories may reach the report."""
+    try:
+        activity = adb('shell', 'dumpsys', 'activity', 'activities', timeout=3)
+        # Older images can expose the lock state only in the full window dump.
+        section = ('displays',) if b'mKeyguardShowing' in activity else ()
+        windows = adb('shell', 'dumpsys', 'window', *section, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return 'unavailable', None
+    if max(len(activity), len(windows)) > 1_048_576:
+        return 'unavailable', None
+    if not unlocked(activity, windows):
+        return 'keyguard', None
+    focus = re.findall(rb'(?m)^[ \t]*mCurrentFocus=([^\r\n]*)', windows)
+    if len(focus) != 1:
+        return 'ambiguous', None
+    match = re.fullmatch(rb'Window\{([a-f0-9]+) u0 ([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)\}', focus[0].strip())
+    if not match:
+        return 'unknown', None
+    package, name = (value.decode('ascii') for value in match.group(2, 3))
+    if name.startswith('.'):
+        name = package + name
+    identity = package, name, match[1]
+    if package == PACKAGE and name == PACKAGE + '.EnrollmentActivity':
+        return 'enrollment', identity
+    if (package, name) in LAUNCHERS:
+        return 'launcher', identity
+    if package in PERMISSION_OWNERS and name in {
+            owner + '.permission.ui.GrantPermissionsActivity' for owner in PERMISSION_OWNERS}:
+        return 'permission', identity
+    return 'foreign', None
+
+
+def display_size():
+    sizes = re.findall(rb'(?m)^(?:Physical|Override) size: ([1-9]\d{0,4})x([1-9]\d{0,4})\r?$',
+                       adb('shell', 'wm', 'size', timeout=3))
+    if not 1 <= len(sizes) <= 2:
+        raise AssertionError('Unknown camera fixture display')
+    return tuple(map(int, sizes[-1]))
+
+
+def visible_bounds(node, size):
+    if node.get('visible-to-user', 'true') != 'true':
+        return None
+    match = re.fullmatch(r'\[(\d{1,5}),(\d{1,5})\]\[(\d{1,5}),(\d{1,5})\]', node.get('bounds', ''))
+    if not match:
+        return None
+    left, top, right, bottom = map(int, match.groups())
+    if 0 <= left < right <= size[0] and 0 <= top < bottom <= size[1]:
+        return left, top, right, bottom
+    return None
 
 
 def camera_state(report):
@@ -46,17 +118,28 @@ def installed_camera_state():
 
 
 def camera_deny_target(nodes):
-    prompts = [node for node in nodes if node.get('package') in PERMISSION_OWNERS
-               and node.get('resource-id', '').endswith(':id/permission_message')]
-    if len(prompts) != 1:
+    owners = {node.get('package') for node in nodes}
+    if len(owners) != 1 or not owners <= PERMISSION_OWNERS:
+        return None
+    owner, = owners
+    # Google builds can keep the AOSP resource namespace.
+    namespaces = {owner, owner.replace('com.google.android.', 'com.android.')}
+    prompts = [node for node in nodes if node.get('resource-id', '').endswith(':id/permission_message')]
+    if (len(prompts) != 1 or prompts[0].get('visible-to-user', 'true') != 'true'
+            or prompts[0].get('resource-id') not in {name + ':id/permission_message' for name in namespaces}):
         return None
     text = prompts[0].get('text', '').casefold()
-    if 'syn443' not in text or not any(word in text for word in ('camera', 'pictures', 'video')):
+    if not re.search(r'\bsyn443\b', text) or not re.search(r'\b(camera|take pictures|record videos?)\b', text):
         return None
-    candidates = [node for node in nodes if node.get('package') == prompts[0].get('package')
-                  and node.get('enabled') == 'true' and node.get('clickable') == 'true'
-                  and node.get('resource-id', '').endswith(':id/permission_deny_button')]
-    return candidates[0] if len(candidates) == 1 else None
+    candidates = [node for node in nodes if node.get('resource-id', '').endswith(':id/permission_deny_button')]
+    if len(candidates) != 1:
+        return None
+    button, = candidates
+    if (button.get('enabled') == 'true' and button.get('clickable') == 'true'
+            and button.get('visible-to-user', 'true') == 'true'
+            and button.get('resource-id') in {name + ':id/permission_deny_button' for name in namespaces}):
+        return button
+    return None
 
 
 ERROR_CONTROLS = {'aerr_close', 'aerr_wait', 'aerr_report'}
@@ -122,28 +205,50 @@ def deny_camera():
     deadline = time.monotonic() + 45
     stable = None
     attempts = 0
-    last_tap = 0.0
+    last_tap = -2.0
     observed = set()
     while time.monotonic() < deadline:
-        nodes = list(tree().iter('node'))
-        fail_on_error_dialog(nodes, 'deny permission')
+        # PackageManager can be slow on a cold image. Read it before taking
+        # the UI snapshot, never between the last focus check and the tap.
         granted, user_set = installed_camera_state()
         assert not granted, 'Camera was granted during the denial scenario'
-        target = camera_deny_target(nodes)
-        observed.add((visible_owner(nodes), target is not None, user_set))
-        if user_set and attempts > 0:
+        if time.monotonic() >= deadline:
+            break
+        if user_set:
+            assert attempts > 0, 'Unexpected camera decision before denial'
             return
-        bounds = target.get('bounds') if target is not None else None
+        root = tree()
+        nodes = list(root.iter('node'))
+        fail_on_error_dialog(nodes, 'deny permission')
+        target = camera_deny_target(nodes)
+        if target is not None:
+            size = display_size()
+            message = next(n for n in nodes if n.get('resource-id', '').endswith(':id/permission_message'))
+            bounds = visible_bounds(message, size) and visible_bounds(target, size)
+        focus, window = focused_window()
+        observation = None
+        category = 'no_target'
+        if target is not None:
+            if bounds is None or root.get('rotation', '0') != '0':
+                category = 'offscreen'
+            elif focus != 'permission' or window[0] != target.get('package'):
+                category = 'wrong_window'
+            else:
+                category = 'ready'
+                observation = window, bounds
+        observed.add((visible_owner(nodes), category, focus))
         now = time.monotonic()
-        if not user_set and bounds and bounds == stable and attempts < 3 and now - last_tap >= 2:
+        if now >= deadline:
+            break
+        if observation is not None and observation == stable and attempts < 3 and now - last_tap >= 2:
             tap(target)
             attempts += 1
-            last_tap = now
+            last_tap = time.monotonic()
             stable = None
         else:
-            stable = bounds
+            stable = observation
         time.sleep(.3)
-    raise AssertionError(f'Camera denial was not acknowledged; taps={attempts}, observations={sorted(observed)}')
+    raise AssertionError(f'Camera denial was not acknowledged; taps={attempts}, observations={sorted(observed)[:8]}')
 
 
 def visible_owner(nodes):
@@ -159,10 +264,46 @@ def visible_owner(nodes):
     return 'other'
 
 
-def start_enrollment():
-    start = adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.EnrollmentActivity',
-                '-f', '0x10008000')
-    assert re.search(rb'(?m)^Status: ok\s*$', start), 'The enrollment Activity did not start'
+def await_launcher(deadline):
+    last = None
+    category = 'unavailable'
+    while time.monotonic() < deadline:
+        try:
+            power = adb('shell', 'dumpsys', 'power', timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            power = b''
+        if (len(power) <= 1_048_576 and
+                set(re.findall(rb'(?m)^[ \t]*mWakefulness=([^\r\n]*)', power)) == {b'Awake'}):
+            category, window = focused_window()
+            if category == 'launcher' and window is not None and window == last and time.monotonic() < deadline:
+                return
+            last = window if category == 'launcher' else None
+        else:
+            last = None
+            category = 'not_awake'
+        time.sleep(.3)
+    raise AssertionError('Enrollment display not ready: ' + category)
+
+
+def start_enrollment(deadline):
+    await_launcher(deadline)
+    try:
+        start = adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.EnrollmentActivity',
+                    '-f', '0x10008000')
+    except subprocess.TimeoutExpired:
+        raise AssertionError('Enrollment launch: command_timeout') from None
+    except (OSError, subprocess.SubprocessError):
+        raise AssertionError('Enrollment launch: command_failed') from None
+    statuses = re.findall(rb'(?m)^[ \t]*Status:[ \t]*([^\r\n]*)', start)
+    if re.search(rb'(?m)^[ \t]*(?:Error[: ]|Exception |Security exception:)', start):
+        category = 'activity_error'
+    elif len(statuses) != 1:
+        category = 'ambiguous_status' if statuses else 'missing_status'
+    elif statuses[0].strip() == b'ok':
+        return
+    else:
+        category = 'activity_timeout' if statuses[0].strip() == b'timeout' else 'unknown_status'
+    raise AssertionError('Enrollment launch: ' + category)
 
 
 def find_node(predicate, stage, reveal=False, recover_initial_focus=False):
@@ -173,31 +314,34 @@ def find_node(predicate, stage, reveal=False, recover_initial_focus=False):
         nodes = list(tree().iter('node'))
         fail_on_error_dialog(nodes, stage)
         matches = [node for node in nodes if node.get('enabled') == 'true' and predicate(node)]
-        if len(matches) == 1:
-            return matches[0]
-        owned = [node for node in nodes if node.get('package') == PACKAGE]
         owner = visible_owner(nodes)
-        observed.add((owner, len(matches)))
-        if recover_initial_focus and not owned and owner in ('other', 'launcher', 'system_ui') and time.monotonic() >= retry_after:
-            # Package replacement may leave the launcher or another task over the
-            # first Activity. Recover only before opening the system permission dialog.
+        packages = {node.get('package') for node in nodes}
+        size = display_size() if packages == {PACKAGE} else None
+        focus, window = focused_window()
+        observed.add((owner, focus, min(2, len(matches))))
+        if time.monotonic() >= deadline:
+            break
+        if recover_initial_focus and focus == 'launcher' and packages == {window[0]} and time.monotonic() >= retry_after:
             recover_initial_focus = False
-            adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
-            adb('shell', 'wm', 'dismiss-keyguard')
-            start_enrollment()
+            start_enrollment(deadline)
             continue
-        panes = [node for node in owned if node.get('scrollable') == 'true']
-        if reveal and not matches and len(panes) == 1:
-            bounds = [int(value) for value in re.findall(r'\d+', panes[0].get('bounds', ''))]
-            if len(bounds) == 4:
-                left, top, right, bottom = bounds
-                x = str((left + right) // 2)
-                adb('shell','input','swipe',x,str((top + 3*bottom)//4),x,str((3*top + bottom)//4),'250')
+        if focus == 'enrollment' and size is not None:
+            if len(matches) == 1 and visible_bounds(matches[0], size):
+                return matches[0]
+            panes = [node for node in nodes if node.get('scrollable') == 'true']
+            if reveal and not matches and len(panes) == 1:
+                bounds = visible_bounds(panes[0], size)
+                if bounds:
+                    left, top, right, bottom = bounds
+                    x = str((left + right) // 2)
+                    adb('shell','input','swipe',x,str((top + 3*bottom)//4),x,str((3*top + bottom)//4),'250')
         time.sleep(.3)
-    raise AssertionError(f'Camera permission stage {stage} lacked a unique visible control; observed {sorted(observed)}')
+    raise AssertionError(f'Camera permission stage {stage} lacked a unique visible control; observed {sorted(observed)[:8]}')
 
 
 def main():
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
+    assert adb('emu', 'avd', 'name').splitlines() == [b'syn443-ci', b'OK']
     assert adb('shell', 'getprop', 'ro.hardware').strip() in (b'ranchu', b'goldfish')
     def require_denied():
         report = adb('shell', 'am', 'instrument', '-w', '-e', 'observeCameraPermission', 'true',
@@ -209,7 +353,7 @@ def main():
     adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
     adb('shell', 'wm', 'dismiss-keyguard')
     fail_on_error_dialog(list(tree().iter('node')), 'before enrollment launch')
-    start_enrollment()
+    start_enrollment(time.monotonic() + 45)
     try:
         def label(text):
             return lambda n: n.get('package') == PACKAGE and n.get('text') == text
@@ -219,7 +363,8 @@ def main():
         find_node(lambda n: n.get('package') == PACKAGE and n.get('class') == 'android.widget.EditText', 'paste alternative')
         assert b'EnrollmentActivity' in adb('shell', 'dumpsys', 'activity', 'top')
     finally:
-        adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+        if focused_window()[0] == 'enrollment':
+            adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     require_denied()
     suite = ET.Element('testsuite', name='InvitationCameraPermission', tests='1', failures='0')
     ET.SubElement(suite, 'testcase', classname='io.syn443.android.InvitationCameraPermission', name='systemDenialReturnsToEnrollmentWithImageAndPaste')
