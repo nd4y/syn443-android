@@ -90,7 +90,17 @@ jobs:
           path: public-evidence/netbird-emergency/emergency-slo.json
           if-no-files-found: error
           retention-days: 14
-      - run: python3 tools/check_native.py native/build/engine.aar
+      - name: Verify both linked module inventories and generate the native SBOMs
+        run: |
+          python3 tools/check_native.py native/build/engine.aar public-evidence/native-sbom
+          python3 tools/check_public_data.py public-evidence/native-sbom
+          bash tools/scan_secrets.sh public-evidence/native-sbom
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-engine-sbom
+          path: public-evidence/native-sbom/*.cdx.json
+          if-no-files-found: error
+          retention-days: 14
       - run: python3 tools/check_public_data.py native/build/engine.aar
       - run: bash tools/scan_secrets.sh native/build/engine.aar
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

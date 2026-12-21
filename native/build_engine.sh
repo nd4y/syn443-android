@@ -2,57 +2,73 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$root/native/build"
-# The managed runtime decoder retains the shared vectors and actual native race gate.
-mkdir -p "$work"
-(
-    cd "$root/native/routegraph"
-    test -z "$(gofmt -l .)"
-    go test -race -count=1 -json ./... | tee "$work/routegraph-tests.jsonl"
-    python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/routegraph-tests.jsonl" --route-graph
-    go test -run '^$' -fuzz '^FuzzRouteGraphDecode$' -fuzztime=15s -parallel=2
-)
-mkdir -p "$work"
-python3 - "$root/native" "$work" <<'PY'
-import hashlib,json,pathlib,subprocess,sys
-root,work=map(pathlib.Path,sys.argv[1:])
-lock=json.loads((root/'engine-lock.json').read_text())
-assert subprocess.check_output(['go','env','GOVERSION'],text=True).strip()=='go'+lock['go'], 'Use the exact patched Go toolchain from engine-lock.json'
-for name,source in lock['sources'].items():
-    patch=(root/'patches'/f'{name}.patch').read_bytes()
-    assert hashlib.sha256(patch).hexdigest()==source['patchSha256']
+export GOTOOLCHAIN=local GOWORK=off PYTHONDONTWRITEBYTECODE=1
+gomobile=v0.1.12
+require_clean_source() {
+    local changes
+    changes="$(git -C "$root" status --porcelain --untracked-files=all)"
+    if [[ -n "$changes" ]]; then
+        echo "Native build requires an unchanged source checkout" >&2
+        exit 1
+    fi
+}
+require_clean_source
+python3 - "$root/native" "$gomobile" <<'PY'
+import pathlib,subprocess,sys
+root=pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root.parent/'tools'))
+from check_native_workspace import prepare
+
+go=subprocess.check_output(['go','env','GOVERSION'],text=True).strip()
+work,sources,patches=prepare(root, go, sys.argv[2])
+for name,source in sources.items():
+    patch=patches[name]
     target=work/name
-    if not (target/'.git').is_dir():
-        subprocess.run(['git','init',str(target)],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run(['git','-C',str(target),'fetch','--depth=1',source['url'],source['base']],check=True)
-        subprocess.run(['git','-C',str(target),'checkout','--detach','FETCH_HEAD'],check=True)
-        if patch: subprocess.run(['git','-C',str(target),'apply','--binary','-'],input=patch,check=True)
+    target.mkdir()
+    subprocess.run(['git','init',str(target)],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['git','-C',str(target),'fetch','--depth=1',source['url'],source['base']],check=True)
+    subprocess.run(['git','-C',str(target),'checkout','--detach','FETCH_HEAD'],check=True)
+    if subprocess.check_output(['git','-C',str(target),'rev-parse','HEAD'],text=True).strip()!=source['base']:
+        raise SystemExit('Fetched native base differs from engine-lock.json')
+    if patch: subprocess.run(['git','-C',str(target),'apply','--binary','-'],input=patch,check=True)
     if name=='sing-box':
-        compat=(root/'patches/http2-compat.patch').read_bytes()
-        assert hashlib.sha256(compat).hexdigest()==lock['compatibilityPatchSha256']
+        compat=patches['http2-compat']
         test=subprocess.run(['git','-C',str(target),'apply','--check','-'],input=compat,capture_output=True)
         if test.returncode==0: subprocess.run(['git','-C',str(target),'apply','-'],input=compat,check=True)
         else: subprocess.run(['git','-C',str(target),'apply','--reverse','--check','-'],input=compat,check=True)
 PY
 python3 "$root/tools/check_netbird_notices.py" "$work/netbird"
-mkdir -p "$work/bridge"
-gofmt -w "$root"/native/bridge/*.go "$root"/native/engine-netbird/*.go
+mkdir "$work/bridge"
 cp -R "$root/native/engine-netbird" "$work/"
 cp -R "$root/native/routegraph" "$work/"
+# Keep the relative path to ../../contracts used by the route graph tests.
+# A fuzz failure must write only to the disposable copy.
+mkdir -p "$work/graph-tests/native" "$work/graph-tests/contracts/v1"
+cp -R "$work/routegraph" "$work/graph-tests/native/"
+cp "$root/contracts/v1/route-graph-vectors.json" "$work/graph-tests/contracts/v1/"
+(
+    cd "$work/graph-tests/native/routegraph"
+    test -z "$(gofmt -l .)"
+    go test -race -count=1 -json ./... | tee "$work/routegraph-tests.jsonl"
+    python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/routegraph-tests.jsonl" --route-graph
+    go test -run '^$' -fuzz '^FuzzRouteGraphDecode$' -fuzztime=15s -parallel=2
+)
 cp "$root"/native/bridge/*.go "$root"/native/bridge/go.mod "$root"/native/bridge/go.sum "$work/bridge/"
+gofmt -w "$work"/engine-netbird/*.go
 mkdir -p "$work/bridge/testdata"
 cp "$root/core/policy/src/test/resources/portable-probe-targets.json" "$work/bridge/testdata/portable-probe-targets.json"
 cp "$root/contracts/v1/route-check-profile-v2-vectors.json" "$work/bridge/testdata/route-check-profile-v2-vectors.json"
 cp "$root/contracts/v1/https-status-check-vectors.json" "$work/bridge/testdata/https-status-check-vectors.json"
 cd "$work/bridge"
-export GOMAXPROCS="${GOMAXPROCS:-2}" GOFLAGS="-p=1" GOTOOLCHAIN=local
+export GOMAXPROCS="${GOMAXPROCS:-2}" GOFLAGS="-p=1"
 export GOMEMLIMIT="${GOMEMLIMIT:-1400MiB}" GOGC="${GOGC:-50}"
 export GOMODCACHE="$(go env GOPATH)/pkg/mod"
-export PATH="$(go env GOPATH)/bin:$PATH"
-go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
-go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
-export GOBIND="$(go env GOPATH)/bin/gobind"
+export PATH="$work/bin:$PATH"
+GOBIN="$work/bin" go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile"
+GOBIN="$work/bin" go install "github.com/sagernet/gomobile/cmd/gobind@$gomobile"
+export GOBIND="$work/bin/gobind"
 go mod tidy
-go get github.com/sagernet/gomobile/bind@v0.1.12
+go get "github.com/sagernet/gomobile/bind@$gomobile"
 gofmt -w ./*.go
 check_body_responses() {
     for test in TestHTTPSResponseCannotOutrunContextDeadline TestHTTPS204RequiresEmptyUnencodedResponseAndBoundedHeaders TestHTTPS204TailReadKeepsOriginalDeadline TestHTTPSBodyWireStrictAndProgramEquality TestHTTPSBodyUsesSelectedTrustedTLSAndExactBytes TestHTTPSBodyRejectsInvalidFramingAndBounds TestHTTPSBodyRejectsCancelledOrLateEvidence; do
@@ -165,5 +181,6 @@ go test github.com/netbirdio/netbird/client/internal/peer -run 'Test(DirectFirst
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1
 gomobile bind -target=android/arm64,android/amd64 -androidapi=29 -trimpath -tags=with_gvisor,with_utls,with_quic -ldflags='-checklinkname=0 -s -w -linkmode=external -extldflags=-Wl,-z,max-page-size=16384' -o "$work/engine.aar" .
-cp go.mod go.sum "$root/native/bridge/"
+# Leave the resolved module files in native/build/bridge for the inventory.
+require_clean_source
 echo 'Embedded engine AAR built from pinned source'

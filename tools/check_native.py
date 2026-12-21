@@ -1,4 +1,5 @@
 """Check the actual Go modules linked into both packaged engine ABIs."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -10,7 +11,16 @@ import zipfile
 from check_apk import PRIMARY_ABIS, check_elf, native_inventory
 
 
-REQUIRED_OVERLAY = {"github.com/netbirdio/netbird", "io.syn443/engine-netbird"}
+BRIDGE = "io.syn443/bridge"
+LOCAL_MODULES = {
+    "github.com/sagernet/sing-box": "sing-box",
+    "github.com/netbirdio/netbird": "netbird",
+    "io.syn443/engine-netbird": "engine-netbird",
+    "io.syn443/routegraph": "routegraph",
+    "github.com/metacubex/utls": "utls",
+    "golang.org/x/net": "net",
+}
+GO_ARCH = {"arm64-v8a": "arm64", "x86_64": "amd64"}
 # Match engine module identities, not entire organizations. WireGuard, hujson
 # and management clients can be shared by unrelated providers.
 RESERVED_ENGINES = {
@@ -22,17 +32,22 @@ RESERVED_ENGINES = {
 RESERVED_DIRECTORIES = {name.rsplit("/", 1)[-1] for name in RESERVED_ENGINES} | {"zerotier"}
 
 
-def check_go_modules(metadata: str, expected: str) -> None:
+def check_go_modules(metadata: str, expected: str, abi: str | None = None) -> dict:
+    """Read go version -m without exposing the build host or its paths."""
     lines = metadata.splitlines()
     if not lines or lines[0].rsplit(": ", 1)[-1] != expected:
         raise ValueError("Embedded runtime differs from patched engine lock")
-    dependencies = set()
+    paths, roots = [], []
+    dependencies = {}
     previous = None
     for line in lines[1:]:
         # The tab-separated path of a local replacement can contain spaces.
         row = line.strip()
         fields = row.split("\t") if "\t" in row else row.split()
+        if fields and fields[0] == "path":
+            paths.append(fields[1:])
         if not fields or fields[0] not in {"dep", "mod", "=>"}:
+            previous = None
             continue
         if len(fields) < 3 or not fields[1] or not fields[2]:
             raise ValueError("Incomplete linked Go module record")
@@ -44,19 +59,38 @@ def check_go_modules(metadata: str, expected: str) -> None:
         directory = identity.rsplit("/", 1)[-1]
         if identity in RESERVED_ENGINES or (local and directory in RESERVED_DIRECTORIES):
             raise ValueError("Unreleased overlay engine in Go build information")
-        if kind == "=>" and previous in REQUIRED_OVERLAY:
-            if module != previous and not (local and directory == previous.rsplit("/", 1)[-1]):
-                raise ValueError("Unexpected NetBird module replacement")
-        if kind == "dep":
-            if module in dependencies:
-                raise ValueError("Duplicate linked Go module")
-            dependencies.add(module)
-        previous = module
-    if not REQUIRED_OVERLAY.issubset(dependencies):
-        raise ValueError("Missing linked NetBird adapter or SDK")
+        if kind == "mod":
+            roots.append((module, version))
+            previous = None
+        elif kind == "dep":
+            if module in dependencies or version == "(devel)":
+                raise ValueError("Duplicate or unversioned linked Go module")
+            dependencies[module] = {"version": version}
+            previous = module
+        else:
+            if not previous:
+                raise ValueError("Orphan or repeated module replacement")
+            if local:
+                if previous not in LOCAL_MODULES or module != "../" + LOCAL_MODULES[previous]:
+                    raise ValueError("Unexpected local module replacement")
+                dependencies[previous]["local"] = LOCAL_MODULES[previous]
+            else:
+                if previous in LOCAL_MODULES:
+                    raise ValueError("Embedded engine must use its local source")
+                dependencies[previous]["replacement"] = {"name": module, "version": version}
+            previous = None
+    if roots != [(BRIDGE, "(devel)")] or BRIDGE in dependencies:
+        raise ValueError("Missing or ambiguous Android bridge")
+    if abi is not None and paths != [[f"{BRIDGE}/build/{GO_ARCH[abi]}/libgojni"]]:
+        raise ValueError("Bridge build target does not match JNI architecture")
+    for module, directory in LOCAL_MODULES.items():
+        if dependencies.get(module, {}).get("local") != directory:
+            raise ValueError("Missing linked local source for " + module)
+    return dependencies
 
 
-def check_native(path: Path, expected: str) -> None:
+def check_native(path: Path, expected: str) -> dict:
+    components = {}
     with zipfile.ZipFile(path) as archive:
         members = native_inventory(archive, aar=True)
         if archive.namelist().count("classes.jar") != 1:
@@ -68,11 +102,16 @@ def check_native(path: Path, expected: str) -> None:
                 library = Path(directory) / "libgojni.so"
                 library.write_bytes(payload)
                 metadata = subprocess.check_output(["go", "version", "-m", str(library)], text=True)
-                check_go_modules(metadata, expected)
+                modules = check_go_modules(metadata, expected, abi)
+                components[abi] = {"sha256": hashlib.sha256(payload).hexdigest(), "modules": modules}
+    return components
 
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
     version = json.loads((root / "native/engine-lock.json").read_bytes())["go"]
-    check_native(Path(sys.argv[1]), "go" + version)
-    print("Embedded Go engine: both primary ABIs, NetBird inventory and ELF16KiB alignment valid")
+    inventory = check_native(Path(sys.argv[1]), "go" + version)
+    if len(sys.argv) == 3:
+        from native_sbom import write_sbom
+        write_sbom(root, Path(sys.argv[1]), inventory, Path(sys.argv[2]))
+    print("Embedded Go engine: both primary ABIs, linked components and ELF16KiB alignment valid")
