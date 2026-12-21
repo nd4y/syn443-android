@@ -302,6 +302,7 @@ if mode=="emulator":
     )} <= set(identities), "Missing local route explanation outcomes"
     assert {
         ("io.syn443.android.RouteSnapshotTest", "terminalOmissionAndDeadlineClearOnlyMissingMeasurements"),
+        ("io.syn443.android.RouteSnapshotTest", "passiveOverlayHealthUsesOnlyCurrentAssignedRouteAndPreservesPendingChecks"),
         ("io.syn443.android.RouteSnapshotTest", "incompleteAttemptDropsPathAttributionAndKeepsCompletedSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestTerminalSampleCannotProveReadinessOrReplaceFreshSibling"),
         ("io.syn443.android.RouteSnapshotTest", "preRequestRunningSampleDoesNotConsumeTheFreshRouteReceipt"),
@@ -335,6 +336,10 @@ if mode=="emulator":
         "profileWithoutNetBirdHasOneExplanationAndConfiguredModuleKeepsItsControls",
         "plannedProvidersNeverInspectNetBirdAndReturnOnlyTheirAvailability",
         "overlayControlTransportRequiresMatchingNetBirdEvidenceAndNeverClaimsAPeerPath",
+        "overlayHealthSeparatesControlPeerPathAndAssignedTargetWithoutIdentifiers",
+        "overlayHealthRejectsStaleConflictingAndIncompleteEvidenceAtPageAndTimeLimits",
+        "overlayHealthRechecksReadyOwnerGenerationEpochAndRevision",
+        "overlayHealthSummaryLimitsClaimsToCurrentPageAndClearsRetiredPeers",
     )} <= set(identities), "Missing NetBird profile-presence outcomes"
     assert {("io.syn443.android.PhysicalLinkDetailsTest", name) for name in (
         "familyFactsExcludeLinkLocalAndKeepAddressAndDefaultRouteSeparate",

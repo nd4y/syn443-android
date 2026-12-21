@@ -395,6 +395,18 @@ object RouteSnapshot {
     }
     @Synchronized internal fun canCancelAdaptiveManual(generation:Long,ticket:String):Boolean =
         adaptiveManual?.let {it.scope==live && it.scope.intent==generation && it.ticket==ticket && !it.cancelling}==true
+    // A passive read must never retire a pending batch or update the admission state.
+    @Synchronized internal fun overlayTarget(generation: Long, epoch: Long, config: String): OverlayTarget {
+        val scope = live ?: return OverlayTarget.UNKNOWN
+        if (scope.intent != generation || scope.network != epoch || scope.config != config || revision != config)
+            return OverlayTarget.UNKNOWN
+        val row = rows.singleOrNull { it.type == "netbird" } ?: return OverlayTarget.UNKNOWN
+        if (!row.configured()) return OverlayTarget.UNASSIGNED
+        if (row.id in queued) return OverlayTarget.PENDING
+        return OverlayTarget.from(RouteEvidence.classify(true, true, scope, observations[row.id], false,
+            SystemClock.elapsedRealtime()))
+    }
+
     @Synchronized fun view(status:JSONObject,includeManual:Boolean=false,includeIngressDependencies:Boolean=false,includeStability:Boolean=false):JSONObject {
         val scope = live?.copy(intent=status.optLong("generation"),network=status.optLong("networkEpoch"))
         val on = status.optBoolean("desiredOn")

@@ -72,7 +72,7 @@ class OperatorReadProvider : ContentProvider() {
         val validMethod = when (method) {
             "capabilities", "status", "logs", "routes-status", "routes-cooldown-status", "auth-status", "config-render",
             "network-apply-status", "routes-stability-status" -> arg == null
-            "overlay-status" -> OverlayProviderHealth.supports(arg)
+            "overlay-status", "overlay-health" -> OverlayProviderHealth.supports(arg)
             else -> false
         }
         if (!validMethod || (extras != null && !extras.isEmpty)) {
@@ -86,7 +86,7 @@ class OperatorReadProvider : ContentProvider() {
                     "capabilities" -> JSONObject().put("schemaVersion", 1).put("operations",
                         JSONArray(listOf("capabilities", "status", "logs")))
                         .put("optionalOperations", JSONArray(listOf("overlay-status", "routes-status", "auth-status",
-                            "config-render", "routes-cooldown-status", "routes-stability-status")))
+                            "config-render", "routes-cooldown-status", "routes-stability-status", "overlay-health")))
                     "auth-status" -> LoginController.operatorLoginStatus()
                     "network-apply-status" -> {
                         val timing = OperatorReadGrant.activeTimingScope()?.let(LifecycleAccess::nativeNetworkApplyTiming)
@@ -104,6 +104,7 @@ class OperatorReadProvider : ContentProvider() {
                         )
                     }
                     "overlay-status" -> OverlayProviderHealth.live(app, requireNotNull(arg))
+                    "overlay-health" -> OverlayProviderHealth.health(app, requireNotNull(arg))
                     "routes-status", "routes-stability-status" -> {
                         val status = LifecycleAccess.engineStatus(app, StateStore.get(app).read())
                         val showStability = method == "routes-stability-status"

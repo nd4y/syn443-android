@@ -120,23 +120,32 @@ internal object NetBirdPresentation {
 
     // Only the controller's separate, scoped route observation can confirm
     // the assigned target. Peer echoes, control and relay are independent.
-    fun resourceStatus(health: JSONObject?): String {
-        val unknown = "нет свежей проверки"
+    fun resourceStatus(health: JSONObject?): String = target(health).label
+
+    fun target(health: JSONObject?): OverlayTarget {
+        val unknown = OverlayTarget.UNKNOWN
         val routes = health?.optJSONArray("routes") ?: return unknown
         if (routes.length() !in 1..64) return unknown
-        val row = (0 until routes.length()).mapNotNull { routes.optJSONObject(it) }
+        val row = (0 until routes.length()).map { routes.optJSONObject(it) ?: return unknown }
             .singleOrNull { it.opt("type") == "netbird" } ?: return unknown
-        if (row.opt("configured") == false) return "проверка не назначена"
+        if (row.opt("configured") == false) return OverlayTarget.UNASSIGNED
         if (row.opt("configured") != true) return unknown
-        if (row.opt("checkPending") == true || row.opt("state") == "checking") return "идёт проверка"
+        if (row.opt("checkPending") == true || row.opt("state") == "checking") return OverlayTarget.PENDING
+        if (row.opt("checkPending") != false) return unknown
         val age = boundedLong(row, "ageMs") ?: return unknown
         if (age > RouteEvidence.DEFAULT_TTL_MS) return unknown
         return when (row.opt("state")) {
-            "working" -> "проверка пройдена"
-            "failed" -> "проверка не пройдена"
-            "incomplete" -> "проверка не завершена"
+            "working" -> OverlayTarget.WORKING
+            "failed" -> OverlayTarget.FAILED
+            "incomplete" -> OverlayTarget.INCOMPLETE
             else -> unknown
         }
+    }
+
+    internal fun peerView(owner: JSONObject): View? {
+        val rows = owner.optJSONArray("peers") ?: return null
+        if (rows.length() > 16) return null
+        return view(owner, rows.length())
     }
 
     private fun view(owner: JSONObject?, length: Int?): View? {

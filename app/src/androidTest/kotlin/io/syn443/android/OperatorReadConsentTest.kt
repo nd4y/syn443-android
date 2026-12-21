@@ -44,6 +44,7 @@ class OperatorReadConsentTest {
             assertTrue(shell("operator-read-access", privateUri, "grant").contains("ok=false"))
             assertTrue(shell("logs").contains("local_consent_required"))
             assertTrue(shell("overlay-status", argument = "netbird").contains("local_consent_required"))
+            assertTrue(shell("overlay-health", argument = "netbird").contains("local_consent_required"))
             ui.setContent { DiagnosticsRoute() }
             val enable = ui.onNodeWithText("Разрешить на 15 минут")
             val revoke = ui.onNodeWithText("Отозвать доступ")
@@ -54,6 +55,9 @@ class OperatorReadConsentTest {
             assertTrue(shell("overlay-status", argument = "netbird").contains("\"controlTransport\""))
             assertTrue(shell("overlay-status", argument = "tailscale").contains("not_implemented"))
             assertTrue(shell("overlay-status", argument = "invalid").contains("ok=false"))
+            assertTrue(shell("overlay-health", argument = "netbird").contains("\"peerPath\""))
+            assertTrue(shell("overlay-health", argument = "zerotier").contains("not_implemented"))
+            assertTrue(shell("overlay-health", argument = "invalid").contains("ok=false"))
             assertTrue(shell("capabilities").contains("routes-status"))
             assertTrue(shell("routes-status").contains("\"routes\""))
             assertTrue(shell("routes-status", argument = "unexpected").contains("ok=false"))

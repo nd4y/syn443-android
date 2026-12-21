@@ -967,7 +967,7 @@
     {
       "id": "OVL-07",
       "text": "Общий UI/health API показывает provider, сеть, управление, data plane, маршруты и фактический путь в пределах capabilities. В 1.0 данные отдаёт только NetBird; planned provider возвращает not_implemented и не получает ложный Connected. Контракт проверяется синтетическими моделями без реальных подключений будущих систем.",
-      "status": "partial",
+      "status": "implemented",
       "evidence": [
         "docs/netbird-diagnostic-lifecycle.md",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
@@ -975,8 +975,13 @@
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
         "docs/implementation-status.md#common-probe-failure-and-netbird-status",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
-        "docs/adb-control.md"
-      ]
+        "docs/adb-control.md",
+        "docs/managed-overlay.md#read-provider-health",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
+        "tools/syn443ctl.py"
+      ],
+      "implementationScope": "The phone and consent-gated CLI distinguish network assignment, control transport, peer coverage, data path and the assigned route check. Future providers have no live reader.",
+      "remainingScope": "Verify synthetic samples, operator consent and on-device rendering in the hosted matrix."
     },
     {
       "id": "MODE-01",
@@ -3486,7 +3491,7 @@
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "docs/verified-policy-and-routing.md#remaining-checks"
       ],
-      "implementationScope": "In Android run 50752532241 the same peers delivered via direct P2P, fallback relay and direct P2P again after recovery. The isolated VLESS test confirmed the selected path and no direct fallback with the entrance down.",
+      "implementationScope": "Android run 50752532241 and main job 156717433685 in run 50783774557 verified direct P2P, local relay after controlled loss, and return to P2P for the same peers. The isolated VLESS test confirmed the selected path and no hidden direct fallback when its entrance closed.",
       "remainingScope": "Real provider provisioning, default-interval recovery timing, and physical Wi-Fi and restricted cellular acceptance remain open."
     },
     {

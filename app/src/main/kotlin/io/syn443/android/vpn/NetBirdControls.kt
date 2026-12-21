@@ -73,10 +73,17 @@ internal fun NetBirdControls(
         if (model.active == null) Text("Состояние модуля: неизвестно")
         else if (!model.active) Text("Модуль NetBird не активен")
         Text(model.transport, Modifier.testTag("netbird-transport"))
-        Text(model.connection, Modifier.testTag("netbird-connection"))
         Text("Серверы relay · ${model.relayStatus ?: "н/д"}", Modifier.testTag("netbird-relay"))
-        Text("Назначенная цель NetBird · ${NetBirdPresentation.resourceStatus(routeHealth)}",
-            Modifier.testTag("netbird-assigned-target"))
+        if (overlay.opt("configuredInRunningProfile") == true) {
+            val health = OverlayProviderHealth.details("netbird") {
+                OverlayProviderHealth.Sample(overlay, NetBirdPresentation.target(routeHealth))
+            }
+            OverlayHealthSummary(health)
+        } else {
+            Text(model.connection, Modifier.testTag("netbird-connection"))
+            Text("Назначенная цель NetBird · ${NetBirdPresentation.resourceStatus(routeHealth)}",
+                Modifier.testTag("netbird-assigned-target"))
+        }
         if (model.stale) Text("Статус NetBird устарел или ещё не получен")
         model.reason?.let { Text("NetBird: $it") }
         model.failure?.let { Text("Ошибка NetBird: $it") }
@@ -157,6 +164,37 @@ internal fun NetBirdControls(
             Text("$name · ${row.ip ?: "н/д"}\n$label", Modifier.testTag("netbird-result-$index"))
         }
     }
+}
+
+@Composable
+internal fun OverlayHealthSummary(health: JSONObject) {
+    if (health.opt("provider") != "netbird" || health.opt("implementation") != "available") return
+    val network = if (health.opt("network") == "assigned") "адрес назначен" else "нет свежих данных"
+    val control = when (health.opt("control")) {
+        "connected" -> "Управление и сигнализация доступны"
+        "management_unavailable" -> "Управление недоступно, сигнализация доступна"
+        "signal_unavailable" -> "Управление доступно, сигнализация недоступна"
+        "unavailable" -> "Управление и сигнализация недоступны"
+        else -> "Управление и сигнализация · нет свежих данных"
+    }
+    val scope = if (health.opt("peerScope") == "page") " на этой странице" else ""
+    val path = when (health.opt("peerPath")) {
+        "p2p" -> "P2P"
+        "relay" -> "relay"
+        "mixed" -> "P2P и relay"
+        else -> "путь неизвестен"
+    }
+    val peers = when (health.opt("dataPlane")) {
+        "connected_peers" -> "есть подключённые пиры · $path"
+        "no_connected_peers" -> "нет подключённых пиров"
+        "no_peers" -> "список пуст"
+        else -> "путь неизвестен"
+    }
+    val target = OverlayTarget.entries.firstOrNull { it.wire == health.opt("routes") } ?: OverlayTarget.UNKNOWN
+    Text("Сеть NetBird · $network", Modifier.testTag("overlay-network"))
+    Text(control, Modifier.testTag("netbird-connection"))
+    Text("Пиры$scope · $peers", Modifier.testTag("overlay-peer-path"))
+    Text("Назначенная цель NetBird · ${target.label}", Modifier.testTag("netbird-assigned-target"))
 }
 
 @Composable

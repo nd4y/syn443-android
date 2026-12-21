@@ -135,9 +135,11 @@ class ControlProvider : ContentProvider() {
                 }
                 return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
             }
-            if (method == "overlay-status") {
+            if (method == "overlay-status" || method == "overlay-health") {
                 require(extras == null || extras.isEmpty)
-                val result = OverlayProviderHealth.live(context, requireNotNull(arg))
+                val provider = requireNotNull(arg)
+                val result = if (method == "overlay-health") OverlayProviderHealth.health(context, provider)
+                    else OverlayProviderHealth.live(context, provider)
                 return Bundle().apply { putBoolean("ok", true); putString("json", result.toString()) }
             }
             if (method == "route-explain") {
@@ -856,6 +858,7 @@ class ControlProvider : ContentProvider() {
                 }
                 result.put("physicalLink", LifecycleAccess.physicalLink(result) ?: org.json.JSONObject.NULL)
                 result.put("netbirdDiagnosticCancellation", true).put("overlayProviderHealth", true)
+                if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) result.put("overlayDetailedHealth", true)
                 result.put("localConfigControl",io.syn443.android.BuildConfig.DEBUG)
                 result.put("operatorNetworkMode",io.syn443.android.BuildConfig.DEBUG)
                 if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) result.put("addressedRouteJobs", true)
@@ -898,6 +901,7 @@ class ControlProvider : ContentProvider() {
             "content://io.syn443.control/support-bundle-session" -> "application/vnd.syn443.bundle-session-v1"
             "content://io.syn443.control/network-mode" -> "application/vnd.syn443.network-mode-v1"
             "content://io.syn443.control/overlay-status" -> "application/vnd.syn443.overlay-status-v1"
+            "content://io.syn443.control/overlay-health" -> "application/vnd.syn443.overlay-health-v1"
             else -> null
         }
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null

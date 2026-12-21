@@ -172,9 +172,9 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
                    return_value=reply(b"Result: Bundle[{ok=false, error=local_consent_required}]\n")) as run:
             with redirect_stdout(output):
                 denied(client)
-        self.assertEqual(run.call_count, 9)
+        self.assertEqual(run.call_count, 10)
         methods = [c.args[0][c.args[0].index("--method")+1] for c in run.call_args_list]
-        self.assertCountEqual(methods, ["status", "capabilities", "logs", "overlay-status", "routes-status",
+        self.assertCountEqual(methods, ["status", "capabilities", "logs", "overlay-status", "overlay-health", "routes-status",
                                         "auth-status", "config-render", "routes-cooldown-status", "routes-stability-status"])
         self.assertEqual(run.call_args_list[-1].args[0][-1], "routes-stability-status")
         self.assertTrue(all(call.args[0][3:6] == ["shell", "content", "call"] for call in run.call_args_list))
@@ -191,7 +191,9 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
             ("shell", "wm", "dismiss-keyguard"),
             ("shell", "am", "start", "-W", "-n", "io.syn443.android/.MainActivity"),
         ])
-        self.assertEqual(content.call_count, 9)
+        self.assertEqual(content.call_count, 10)
+        attempts = [c.args[0][c.args[0].index("--method")+1] for c in content.call_args_list]
+        self.assertEqual(attempts.count("overlay-health"), 1)
         with patch("run_release_operator_consent.adb", side_effect=[b"", b"", b"Status: timeout\n"]), \
                 patch("run_release_operator_consent.subprocess.run") as content:
             with self.assertRaises(AssertionError):
