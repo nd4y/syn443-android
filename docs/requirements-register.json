@@ -967,7 +967,7 @@
     {
       "id": "OVL-07",
       "text": "Общий UI/health API показывает provider, сеть, управление, data plane, маршруты и фактический путь в пределах capabilities. В 1.0 данные отдаёт только NetBird; planned provider возвращает not_implemented и не получает ложный Connected. Контракт проверяется синтетическими моделями без реальных подключений будущих систем.",
-      "status": "partial",
+      "status": "implemented",
       "evidence": [
         "docs/netbird-diagnostic-lifecycle.md",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
@@ -975,8 +975,13 @@
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdProfileStateTest.kt",
         "docs/implementation-status.md#common-probe-failure-and-netbird-status",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayProviderHealth.kt",
-        "docs/adb-control.md"
-      ]
+        "docs/adb-control.md",
+        "docs/managed-overlay.md#read-provider-health",
+        "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
+        "tools/syn443ctl.py"
+      ],
+      "implementationScope": "The phone and consent-gated CLI distinguish network assignment, control transport, peer coverage, data path and the assigned route check. Future providers have no live reader.",
+      "remainingScope": "Verify synthetic samples, operator consent and on-device rendering in the hosted matrix."
     },
     {
       "id": "MODE-01",
@@ -3484,8 +3489,8 @@
         "native/engine-netbird/options.go",
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
       ],
-      "implementationScope": "Hosted native run 46430609453 verified initial direct P2P and delivery over the authenticated local relay after controlled direct link loss while preserving management, live processes and overlay identity. Its isolated emergency VLESS fixture verified the selected upstream and no hidden direct fallback after the local VLESS entrance closed.",
-      "remainingScope": "The same-peer return to P2P phase with the shortened fixture monitor interval requires new hosted evidence. Real Cloud provisioning, default-interval recovery timing, and physical Android Wi-Fi and restricted LTE acceptance remain open."
+      "implementationScope": "Hosted native job 156717433685 in Actions 50783774557 verified direct P2P, controlled loss, delivery via a local relay, and return to P2P for the same peers with an accelerated monitor. The isolated VLESS fixture rejected hidden direct fallback when its entrance closed.",
+      "remainingScope": "Real Cloud provisioning, default-interval recovery timing and physical Android Wi-Fi and restricted LTE acceptance remain open."
     },
     {
       "id": "AC15",

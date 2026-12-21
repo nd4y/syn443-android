@@ -184,7 +184,7 @@ def press(label):
 
 def denied(client):
     for method, arg in (("status", None), ("capabilities", None), ("logs", None),
-                        ("overlay-status", "netbird"), ("routes-status", None),
+                        ("overlay-status", "netbird"), ("overlay-health", "netbird"), ("routes-status", None),
                         ("auth-status", None), ("config-render", None), ("routes-cooldown-status", None),
                         ("routes-stability-status", None)):
         try:
@@ -276,7 +276,8 @@ def run():
             capabilities = client.call("capabilities")
             assert capabilities["operations"] == ["capabilities", "status", "logs"]
             assert capabilities["optionalOperations"] == ["overlay-status", "routes-status", "auth-status",
-                                                           "config-render", "routes-cooldown-status", "routes-stability-status"]
+                                                           "config-render", "routes-cooldown-status", "routes-stability-status",
+                                                           "overlay-health"]
             netbird = client.call("overlay-status", "netbird")
             assert set(netbird) == {"schemaVersion", "provider", "implementation", "configured", "control", "controlTransport"}
             assert netbird["control"] == netbird["controlTransport"] == "unknown"
@@ -284,6 +285,11 @@ def run():
                        "--local-read", "overlay-status", "--provider", "netbird"]
             projection = json.loads(subprocess.check_output(command, timeout=20))
             assert projection["result"] == netbird
+            health_command = command[:command.index("overlay-status")] + ["overlay-health", "--provider", "netbird"]
+            health = client.call("overlay-health", "netbird")
+            assert health == dict(netbird, network="unknown", dataPlane="unknown", peerScope="unknown",
+                                  peerPath="unknown", routes="unknown")
+            assert json.loads(subprocess.check_output(health_command, timeout=20))["result"] == health
             route_command = command[:command.index("overlay-status")] + ["routes-status"]
             login_command = command[:command.index("overlay-status")] + ["auth-status"]
             login = client.call("auth-status")
@@ -306,6 +312,7 @@ def run():
             assert json.loads(subprocess.check_output(cooldown_command, timeout=20))["result"] == empty_cooldown
             for reserved in ("tailscale", "zerotier"):
                 assert client.call("overlay-status", reserved) == {"schemaVersion":1,"provider":reserved,"implementation":"not_implemented"}
+                assert client.call("overlay-health", reserved) == {"schemaVersion":1,"provider":reserved,"implementation":"not_implemented"}
             assert (PACKAGE + ":engine").encode() not in adb("shell", "ps", "-A", "-o", "NAME").splitlines()
             assert status["desiredOn"] is False and type(status["generation"]) is int
             assert isinstance(client.call("logs")["events"], list)

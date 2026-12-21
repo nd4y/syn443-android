@@ -7,6 +7,25 @@ It does not adopt the operator NetBird identity or activate future providers.
 
 ## Read provider health
 
+With a temporary read grant on a release device, run
+`python3 tools/syn443ctl.py --serial SERIAL --local-read overlay-health --provider netbird`.
+For a debug device omit `--local-read`. The NetBird screen uses the same
+summary. Reading it sends no probes and returns no peer names, addresses,
+network IDs, proxy settings or credentials.
+
+| Field | Observation |
+| --- | --- |
+| `network` | `assigned` confirms a current address in the overlay. It says nothing about reachability. |
+| `control`, `controlTransport` | Management and signal state, plus the direct or VLESS transport when observed. |
+| `peerScope` | `all` covers the reported set. `page` restricts every peer statement to the returned page. |
+| `dataPlane` | `connected_peers`, `no_connected_peers` or `no_peers` describes the sample. A connected peer can still fail a route check. |
+| `peerPath` | `p2p`, `relay` or `mixed` describes connected peers with consistent connection evidence. |
+| `routes` | The assigned target can be `working`, `failed`, `checking`, `incomplete` or `not_configured`. This result covers only that target. |
+
+Missing, inconsistent or stale observations yield `unknown` for the affected
+fields. A change of owner, network epoch or configuration during capture
+invalidates the sample. The original six-field response stays available.
+
 On a debug device, run `syn443ctl.py --serial SERIAL overlay-status --provider netbird` for the observed control transport. The home screen and the operator command use the same freshness-checked NetBird state. A VLESS result identifies the path to the NetBird services. Peers can have different data paths; inspect their individual rows in the app or through the existing paged view.
 
 The provider query returns `not_implemented` for Tailscale and ZeroTier before opening the runtime snapshot. Older APKs that lack the query return `unsupported_by_device` through the CLI. [ADB control reference](adb-control.md)

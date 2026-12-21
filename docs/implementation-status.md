@@ -660,7 +660,7 @@ The shared user and administrator composer keeps the IME composition range. A me
 
 A failed check at the same destination on both the active and reserve paths leaves both eligible for another attempt. The coordinator needs a fresh, independently verified and selected replacement before attributing a failure to the previous path. A cancelled or unavailable check has its own status. This covers the shared-target case in CHECK-07. Wider correlation across independently managed health services still needs acceptance.
 
-The Android NetBird screen distinguishes a reported connection from missing evidence, limits the peer list to the current owner, and shows the reported direct or proxy path. The OVL-07 register entry covers this NetBird view. The generic status surface for future overlay providers remains open. [Protected source and emulator checks](https://github.com/nd4y/syn443-android/actions/runs/44923778498)
+The Android NetBird screen distinguishes a reported connection from missing evidence, limits the peer list to the current owner, and shows the reported direct or proxy path. The OVL-07 register entry covers this NetBird view. The optional [overlay health query](managed-overlay.md#read-provider-health) adds a scoped peer path and an independent route result. Reserved providers return only their implementation status. The linked older run covers the original view. [Protected source and emulator checks](https://github.com/nd4y/syn443-android/actions/runs/44923778498)
 
 ## Assigned home Wi-Fi TLS checks
 
