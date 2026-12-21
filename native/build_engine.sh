@@ -67,8 +67,14 @@ export PATH="$work/bin:$PATH"
 GOBIN="$work/bin" go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile"
 GOBIN="$work/bin" go install "github.com/sagernet/gomobile/cmd/gobind@$gomobile"
 export GOBIND="$work/bin/gobind"
-go mod tidy
-go get "github.com/sagernet/gomobile/bind@$gomobile"
+# Dependency updates are reviewed source changes, never a side effect of
+# assembling a release. Both gomobile tools and the bind package are pinned.
+test "$(go list -mod=readonly -m -f '{{.Version}}' github.com/sagernet/gomobile)" = "$gomobile"
+require_bridge_lock() {
+    cmp "$root/native/bridge/go.mod" "$work/bridge/go.mod"
+    cmp "$root/native/bridge/go.sum" "$work/bridge/go.sum"
+}
+require_bridge_lock
 gofmt -w ./*.go
 check_body_responses() {
     for test in TestHTTPSResponseCannotOutrunContextDeadline TestHTTPS204RequiresEmptyUnencodedResponseAndBoundedHeaders TestHTTPS204TailReadKeepsOriginalDeadline TestHTTPSBodyWireStrictAndProgramEquality TestHTTPSBodyUsesSelectedTrustedTLSAndExactBytes TestHTTPSBodyRejectsInvalidFramingAndBounds TestHTTPSBodyRejectsCancelledOrLateEvidence; do
@@ -180,7 +186,8 @@ fi
 go test github.com/netbirdio/netbird/client/internal/peer -run 'Test(DirectFirstDefersRelayUntilUnreachable|SuccessfulP2PDoesNotOpenRelayUntilLost|DirectFirstWaitCancelsWithEngine)$' -count=1
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1
+require_bridge_lock
 gomobile bind -target=android/arm64,android/amd64 -androidapi=29 -trimpath -tags=with_gvisor,with_utls,with_quic -ldflags='-checklinkname=0 -s -w -linkmode=external -extldflags=-Wl,-z,max-page-size=16384' -o "$work/engine.aar" .
-# Leave the resolved module files in native/build/bridge for the inventory.
+require_bridge_lock
 require_clean_source
 echo 'Embedded engine AAR built from pinned source'

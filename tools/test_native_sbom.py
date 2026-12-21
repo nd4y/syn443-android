@@ -27,7 +27,8 @@ class NativeSbomTest(unittest.TestCase):
             if directory in ("bridge", "engine-netbird", "routegraph"):
                 tracked = self.native / directory
                 tracked.mkdir()
-                (tracked / "go.mod").write_bytes(b"tracked")
+                (tracked / "go.mod").write_bytes(b"resolved")
+                (tracked / "go.sum").write_bytes(b"sums")
                 (work / "engine.go").write_bytes(directory.encode())
             else:
                 (self.patches / (directory + ".patch")).write_bytes(b"change")
@@ -55,7 +56,8 @@ class NativeSbomTest(unittest.TestCase):
             self.assertEqual(bridge["name"], BRIDGE)
             self.assertEqual(bridge["hashes"], [{"alg": "SHA-256", "content": self.inventory[abi]["sha256"]}])
             p = {pair["name"]: pair["value"] for pair in bridge["properties"]}
-            self.assertNotEqual(p["syn443:working-go.mod"], p["syn443:tracked-go.mod"])
+            self.assertEqual(p["syn443:working-go.mod"], p["syn443:tracked-go.mod"])
+            self.assertEqual(p["syn443:working-go.sum"], p["syn443:tracked-go.sum"])
             deps = {entry["bom-ref"]: entry for entry in doc["components"]}
             self.assertTrue(set(LOCAL_MODULES).issubset(deps))
             if abi == "x86_64":
@@ -63,6 +65,18 @@ class NativeSbomTest(unittest.TestCase):
                 self.assertEqual(deps["example.org/one"]["version"], "v1.2.0")
             else:
                 self.assertNotIn("example.org/one", deps)
+
+    def test_bridge_lock_drift_after_binding_blocks_inventory(self):
+        for directory in ("build/bridge", "bridge"):
+            for name in ("go.mod", "go.sum"):
+                path = self.native / directory / name
+                original = path.read_bytes()
+                with self.subTest(directory=directory, name=name):
+                    path.write_bytes(original + b"changed")
+                    with self.assertRaisesRegex(ValueError, "Bridge dependencies differ"):
+                        self.docs()
+                    path.write_bytes(original)
+        self.assertEqual(2, len(self.docs()))
 
     def test_module_version_changes_only_when_its_inputs_change(self):
         def versions():

@@ -54,8 +54,10 @@ def source_versions(native, lock):
                 tracked = native / directory / n
                 if tracked.is_file():
                     details["tracked-" + n] = digest(tracked)
-            if directory == "bridge" and "go.sum" not in inputs:
-                raise ValueError("Missing bridge checksums")
+            if directory == "bridge":
+                for name in ("go.mod", "go.sum"):
+                    if name not in inputs or inputs[name] != details.get("tracked-" + name):
+                        raise ValueError("Bridge dependencies differ from the reviewed source")
         attrs = {k: v for k, v in inputs.items() if k in ("base", "patch", "http2-compat")}
         versions[directory] = {"version": "src-" + fingerprint(inputs), "attributes": {**attrs, **details}}
     return versions

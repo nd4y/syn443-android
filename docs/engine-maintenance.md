@@ -31,7 +31,9 @@ Download the `native-engine-sbom` artifact for the same Actions run and
 attempt as the AAR. Each CycloneDX file lists the linked Go dependencies
 of one JNI library, including effective replacement versions. Match its
 SHA-256 and the AAR digest against the [build manifest](../tools/build_manifest.py).
-Compare the recorded working and tracked module file hashes before release.
+The bridge must use the reviewed module files unchanged. CI compares their
+bytes before tests, before and after binding, and again while producing the
+inventory. Update dependencies separately in the source change when needed.
 These inventories cover JNI, not the whole Android application.
 
 The [inventory generator](../tools/native_sbom.py) computes a separate
