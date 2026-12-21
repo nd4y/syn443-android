@@ -765,6 +765,19 @@ class ControlProvider : ContentProvider() {
                     require(arg in setOf("hold", "missing-underlay", "expired-policy", "ready-missing",
                         "ready-lookup-error", "identity-unavailable", "release") || releaseEpoch != null)
                     store.update { value ->
+                        if (extras != null && !extras.isEmpty) {
+                            val generation = extras.getLong("holdGeneration", -1L)
+                            require(arg == "release" || arg == "missing-underlay")
+                            require(Recovery.current(store.checkpoint(value), generation))
+                            require(value.optString("testNativeStart") == "hold" &&
+                                value.optLong("testNativeHoldGeneration", -1L) == generation &&
+                                value.optString("testNativeHoldState") == "held")
+                            value.put("testNativeHoldState", "requested")
+                        } else {
+                            // A new fixture or unqualified cleanup cannot release a held dispatch.
+                            value.remove("testNativeHoldGeneration")
+                            value.remove("testNativeHoldState")
+                        }
                         if (releaseEpoch != null) {
                             value.put("testReadyNetworkReleaseEpoch", releaseEpoch)
                             return@update
@@ -803,6 +816,8 @@ class ControlProvider : ContentProvider() {
                         val isolated = io.syn443.recovery.Checkpoint(generation = store.checkpoint(value).generation)
                         store.put(value, Recovery.command(isolated, false))
                         value.remove("testNativeStart")
+                        value.remove("testNativeHoldGeneration")
+                        value.remove("testNativeHoldState")
                         value.remove("testMissingNativeUnderlayObserved")
                         value.remove("testNativeUnderlayChecks")
                         value.remove("testNativeUnderlayRechecked")

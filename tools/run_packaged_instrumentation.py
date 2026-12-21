@@ -95,6 +95,7 @@ def interruption(reporter_line, completed, total, active):
 VPN_LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid')
 HANDOVER_IDENTITY = (VPN_LIFECYCLE_CLASS, 'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent')
+AC15_IDENTITY = (VPN_LIFECYCLE_CLASS, 'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
 VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recovering', 'Degraded',
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
@@ -170,6 +171,26 @@ def handover_checkpoint(stack_head):
     return match.groups() if match else None
 
 
+def dns_checkpoint(identity, stack_head):
+    # Never emit exception messages, queries, addresses, names or process IDs.
+    if identity == AC15_IDENTITY:
+        match = re.fullmatch(
+            r'java\.lang\.AssertionError: SYN443_AC15_V1 stage='
+            r'(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|inside_dns_timeout|inside_http_timeout|'
+            r'overlay_aaaa|public_aaaa|public_aaaa_timeout|after|unknown) receipts=([01]{7}) same=([01]{5}|unknown)',
+            stack_head,
+        )
+    elif identity == HANDOVER_IDENTITY:
+        match = re.fullmatch(
+            r'java\.lang\.AssertionError: SYN443_HANDOVER_CHANGED_V1 '
+            r'result=(ok|timeout|stale|invalid(?:_uid|_before|_dns_a|_after)?) '
+            r'udp=([012]{3}) same=([01]{5}|unknown)', stack_head,
+        )
+    else:
+        return None
+    return match.groups() if match else None
+
+
 def resource_ui_checkpoint(stack_line):
     match = re.fullmatch(
         r'\s*Suppressed: java\.lang\.AssertionError: SYN443_RESOURCE_UI_V1 '
@@ -190,6 +211,7 @@ def parse_run(output, *, timed_out=False, timing=None):
     vpn_snapshots = {}
     ac21_checkpoints = {}
     handover_checkpoints = {}
+    dns_checkpoints = {}
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
     reading_stack = False
@@ -223,6 +245,8 @@ def parse_run(output, *, timed_out=False, timing=None):
                     ac21_checkpoints[active] = ac21_checkpoint(value) if active not in ac21_checkpoints else None
                 if active == HANDOVER_IDENTITY:
                     handover_checkpoints[active] = handover_checkpoint(value) if active not in handover_checkpoints else None
+                if active in (AC15_IDENTITY, HANDOVER_IDENTITY):
+                    dns_checkpoints[active] = dns_checkpoint(active, value) if active not in dns_checkpoints else None
                 if active[0] == VPN_LIFECYCLE_CLASS:
                     snapshot = vpn_lifecycle_snapshot(value)
                     if snapshot is not None:
@@ -300,6 +324,13 @@ def parse_run(output, *, timed_out=False, timing=None):
                 result, udp, same = handover_checkpoints[classname, method]
                 print(f'Handover baseline: result={result}, received/matched/sent={udp}, '
                       f'same-owner/generation/epoch/tunnel/online={same}')
+            if code in (-1, -2) and dns_checkpoints.get((classname, method)) is not None:
+                outcome, bits, same = dns_checkpoints[classname, method]
+                if (classname, method) == AC15_IDENTITY:
+                    print(f'AC15 DNS checkpoint: stage={outcome}, receipts={bits}, same={same}')
+                else:
+                    print(f'Handover changed: result={outcome}, received/matched/sent={bits}, '
+                          f'same-owner/generation/epoch/tunnel/online={same}')
             if (classname, method) in vpn_snapshots:
                 phase, reason, wifi, fixture = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')

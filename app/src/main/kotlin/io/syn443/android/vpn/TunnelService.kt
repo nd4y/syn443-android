@@ -1681,13 +1681,35 @@ class TunnelService : VpnService() {
                 check(verifiedPid())
                 binder.linkToDeath({ handler.post { if (session == token && !retiring) failed("native_died") } }, 0)
                 if (nativeUnderlayFixture() == "hold") {
+                    // A PID can appear before this callback. Only this verified binding
+                    // can acknowledge the emulator fixture and consume its release.
+                    var armed = false
+                    store.updateCurrent(generation) { value ->
+                        if (value.optString("testNativeStart") == "hold" && !value.has("testNativeHoldGeneration")) {
+                            value.put("testNativeHoldGeneration", generation).put("testNativeHoldState", "held")
+                            armed = true
+                        }
+                    }
+                    if (!armed) {
+                        retire(false)
+                        return
+                    }
                     val holdUntil = SystemClock.uptimeMillis() + 8_000
                     handler.post(object : Runnable {
                         override fun run() {
                             if (destroyed || session != token || retiring) return
                             if (nativeUnderlayFixture() == "hold" && SystemClock.uptimeMillis() < holdUntil) {
                                 handler.postDelayed(this, 100)
-                            } else startConnectedEngine(session, generation, dispatch)
+                                return
+                            }
+                            var released = false
+                            store.updateCurrent(generation) { value ->
+                                if (value.optLong("testNativeHoldGeneration", -1L) != generation) return@updateCurrent
+                                released = value.optString("testNativeHoldState") == "requested" &&
+                                    SystemClock.uptimeMillis() < holdUntil
+                                value.put("testNativeHoldState", if (released) "released" else "expired")
+                            }
+                            if (released) startConnectedEngine(session, generation, dispatch) else retire(false)
                         }
                     })
                 } else {

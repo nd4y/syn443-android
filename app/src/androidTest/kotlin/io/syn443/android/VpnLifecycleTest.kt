@@ -603,12 +603,14 @@ class VpnLifecycleTest {
         val insideDns = DatagramSocket(0, loopback)
         val assigned = ServerSocket(0, 1, loopback)
         val receipts = ConcurrentHashMap.newKeySet<String>()
+        val received = AtomicBoolean()
         val fixtures = Executors.newFixedThreadPool(3)
         fun listen(socket: DatagramSocket, zone: String) = fixtures.submit {
             try {
                 while (!socket.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     socket.receive(packet)
+                    received.set(true)
                     val type = TunnelTrafficProvider.prepareReply(packet, "$token.$zone")
                     if (type != 0) {
                         receipts.add("$zone-$type")
@@ -663,11 +665,31 @@ class VpnLifecycleTest {
             awaitOwnedDefaultRoutes()
             val native = checkNotNull(pid())
             val generation = status().getLong("generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            val tunnel = checkNotNull(connectivity.activeNetwork)
             val epoch = awaitHandoverBaseline(native, generation, token)
             val command = "content call --uri content://io.syn443.android.test.traffic --method"
-            val result = shell("$command splitDns --arg $token").toString(Charsets.UTF_8)
-            val failureStage = Regex("result=invalid_([a-z_]{1,20})").find(result)?.groupValues?.get(1) ?: "unknown"
-            assertTrue("Split DNS or assigned payload failed at $failureStage", "result=${token}_split_ok" in result)
+            val result = try {
+                shell("$command splitDns --arg $token").toString(Charsets.UTF_8)
+            } catch (_: Exception) {
+                "" // A failed shell call is terminal. Do not log the command or retry.
+            }
+            if ("result=${token}_split_ok" !in result) {
+                // Only closed outcomes and presence bits leave the fixture. Do not send more traffic.
+                val stage = Regex("result=invalid_(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|" +
+                    "inside_dns_timeout|inside_http_timeout|overlay_aaaa|public_aaaa|public_aaaa_timeout|after)\\b")
+                    .find(result)?.groupValues?.get(1) ?: "unknown"
+                val bits = listOf(received.get(), "outside-1" in receipts, "inside-1" in receipts,
+                    "assigned-http" in receipts, "outside-28" in receipts, receipts.any { it.startsWith("misrouted-") },
+                    publicWorker.isDone || insideWorker.isDone).joinToString("") { if (it) "1" else "0" }
+                val same = runCatching {
+                    val current = status()
+                    listOf(native == pid(), generation == current.getLong("generation"),
+                        epoch == current.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
+                        current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
+                }.getOrDefault("unknown")
+                fail("SYN443_AC15_V1 stage=$stage receipts=$bits same=$same")
+            }
             httpWorker.get(2, TimeUnit.SECONDS)
             val after = status()
             assertEquals(generation, after.getLong("generation"))
@@ -809,23 +831,49 @@ class VpnLifecycleTest {
         }
     }
 
+    private fun heldBindStatus(generation: Long): JSONObject = status().also { current ->
+        assertEquals(generation, current.getLong("generation"))
+        assertNotEquals("Native bind hold expired", "expired", current.optString("testNativeHoldState"))
+    }
+
+    private fun awaitHeldBind(generation: Long) = await {
+        val current = heldBindStatus(generation)
+        current.optLong("testNativeHoldGeneration", -1L) == generation &&
+            current.optString("testNativeHoldState") == "held" &&
+            current.optString("phase") == "Connecting" && pid() != null
+    }
+
+    private fun releaseHeldBind(generation: Long, action: String) {
+        val extras = android.os.Bundle().apply { putLong("holdGeneration", generation) }
+        val reply = context.contentResolver.call(uri, "test-native-start", action, extras)
+        assertTrue("Native bind release rejected", reply?.getBoolean("ok") == true)
+    }
+
+    private fun waitingWithoutEngine(current: JSONObject, held: Boolean): Boolean =
+        (!held || current.optLong("testNativeHoldGeneration", -1L) == current.getLong("generation") &&
+            current.optString("testNativeHoldState") == "released") &&
+            current.optBoolean("engineStateKnown") && current.opt("engineActive") == false &&
+            current.optString("phase") == "NoNetwork" && pid() == null
+
     @Test fun networkLossDuringNativeBindWaitsWithoutSpendingRestartBudget() {
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
         val before = status()
+        val generation = before.getLong("generation") + 1
         call("test-native-start", "hold")
         try {
             call("connect")
-            await { pid() != null && status().optString("phase") == "Connecting" }
+            awaitHeldBind(generation)
             assertEquals(0, tunnels.get())
             shell("svc wifi disable")
-            await { !wifiPresent() && status().optString("phase") == "NoNetwork" }
-            assertNotNull("Loss must be observed while the native startup is held", pid())
-            call("test-native-start", "release")
             await {
-                val observed = status()
-                pid() == null && !observed.optBoolean("engineActive") && observed.optString("phase") == "NoNetwork"
+                val current = heldBindStatus(generation)
+                current.optString("testNativeHoldState") == "held" &&
+                    !wifiPresent() && current.optString("phase") == "NoNetwork"
             }
-            val waiting = status()
+            assertNotNull("Loss must be observed while the native startup is held", pid())
+            releaseHeldBind(generation, "release")
+            await { waitingWithoutEngine(heldBindStatus(generation), held = true) }
+            val waiting = heldBindStatus(generation)
             assertTrue(waiting.getBoolean("desiredOn"))
             assertEquals("network_unavailable", waiting.getString("reason"))
             assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
@@ -848,21 +896,21 @@ class VpnLifecycleTest {
             if (!duringBind) await { wifiPresent(requireValidated = true) }
             call("test-reset")
             val before = status()
+            val generation = before.getLong("generation") + 1
             val requestCount = tunnels.get()
             call("test-native-start", if (duringBind) "hold" else "missing-underlay")
             try {
                 call("connect")
                 if (duringBind) {
-                    await { pid() != null && status().optString("phase") == "Connecting" }
-                    call("test-native-start", "missing-underlay")
+                    awaitHeldBind(generation)
+                    releaseHeldBind(generation, "missing-underlay")
                 }
                 await {
-                    val current = status()
-                    pid() == null && !current.optBoolean("engineActive") && current.optString("phase") == "NoNetwork" &&
-                        current.optBoolean("testMissingNativeUnderlayObserved")
+                    val current = heldBindStatus(generation)
+                    current.optBoolean("testMissingNativeUnderlayObserved") && waitingWithoutEngine(current, held = duringBind)
                 }
                 assertTrue("Platform Wi-Fi observation must still exist", wifiPresent())
-                val waiting = status()
+                val waiting = heldBindStatus(generation)
                 assertEquals("network_unavailable", waiting.getString("reason"))
                 assertEquals(before.getInt("attempt"), waiting.getInt("attempt"))
                 assertEquals(before.getLong("nextWallMs"), waiting.getLong("nextWallMs"))
@@ -1218,25 +1266,38 @@ class VpnLifecycleTest {
             val packetsBefore = received.get()
             val sentBefore = sent.get()
             val answer = handoverTraffic("handoverChanged", token)
-            assertFalse(worker.isDone)
-            assertNotEquals("invalid_uid", answer)
-            assertNotEquals("invalid_before", answer)
-            assertNotEquals("invalid_after", answer)
-            assertNotEquals("invalid", answer)
-            assertNotEquals("stale", answer)
-            assertTrue("No new datagram", received.get() > packetsBefore)
-            assertTrue("New path must reach the resolver", receipts.get() > before)
-            assertNotEquals("invalid_dns_a", answer)
-            assertNotEquals("timeout", answer)
-            assertEquals("ok", answer)
-            assertEquals(tunnel, connectivity.activeNetwork)
-            assertEquals(sampleEpoch, status().getLong("networkEpoch"))
-            assertTrue("Original DNS TTL must not expire during the handover",
-                android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
-            assertEquals(owner, pid())
-            assertEquals(generation, status().getLong("generation"))
-            // UDP delivery can precede the fixture thread incrementing its counter.
-            await(2_000) { sent.get() > sentBefore }
+            try {
+                assertFalse(worker.isDone)
+                assertNotEquals("invalid_uid", answer)
+                assertNotEquals("invalid_before", answer)
+                assertNotEquals("invalid_after", answer)
+                assertNotEquals("invalid", answer)
+                assertNotEquals("stale", answer)
+                assertTrue("No new datagram", received.get() > packetsBefore)
+                assertTrue("New path must reach the resolver", receipts.get() > before)
+                assertNotEquals("invalid_dns_a", answer)
+                assertNotEquals("timeout", answer)
+                assertEquals("ok", answer)
+                assertEquals(tunnel, connectivity.activeNetwork)
+                assertEquals(sampleEpoch, status().getLong("networkEpoch"))
+                assertTrue("Original DNS TTL must not expire during the handover",
+                    android.os.SystemClock.elapsedRealtime() - started < TunnelTrafficProvider.HANDOVER_TTL_SECONDS * 1000L)
+                assertEquals(owner, pid())
+                assertEquals(generation, status().getLong("generation"))
+                // UDP delivery can precede the fixture thread incrementing its counter.
+                await(2_000) { sent.get() > sentBefore }
+            } catch (failure: AssertionError) {
+                val udp = listOf(received.get() - packetsBefore, receipts.get() - before, sent.get() - sentBefore)
+                    .joinToString("") { it.coerceIn(0, 2).toString() }
+                val same = runCatching {
+                    val observed = status()
+                    listOf(owner == pid(), generation == observed.getLong("generation"),
+                        sampleEpoch == observed.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
+                        observed.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
+                }.getOrDefault("unknown")
+                throw AssertionError("SYN443_HANDOVER_CHANGED_V1 result=$answer udp=$udp same=$same", failure)
+                    .apply { stackTrace = failure.stackTrace }
+            }
             val denied = shell("content call --uri content://io.syn443.operator.read --method network-apply-status")
             assertTrue(denied.toString(Charsets.UTF_8).contains("local_consent_required"))
         } finally {

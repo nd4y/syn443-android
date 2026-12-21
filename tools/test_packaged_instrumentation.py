@@ -15,6 +15,7 @@ from run_packaged_instrumentation import (
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
     AC21_IDENTITY, ac21_checkpoint,
     HANDOVER_IDENTITY, handover_checkpoint,
+    AC15_IDENTITY, dns_checkpoint,
     deadline_failure, parse_run, verify_apks,
     main,
 )
@@ -44,6 +45,31 @@ class PackagedInstrumentationTest(unittest.TestCase):
         if code:
             self.assertEqual(f'AndroidJUnitRunner status {code}', suite[1][0].get('message'))
         return log.getvalue().splitlines()
+
+    def test_split_dns_and_changed_checkpoint_accept_only_their_own_closed_failure(self):
+        for identity, body, want in (
+            (AC15_IDENTITY, 'SYN443_AC15_V1 stage=dns_a_timeout receipts=0101110 same=10111',
+             'AC15 DNS checkpoint: stage=dns_a_timeout, receipts=0101110, same=10111'),
+            (HANDOVER_IDENTITY, 'SYN443_HANDOVER_CHANGED_V1 result=timeout udp=021 same=10111',
+             'Handover changed: result=timeout, received/matched/sent=021, same-owner/generation/epoch/tunnel/online=10111'),
+        ):
+            head = 'java.lang.AssertionError: ' + body
+            other = AC15_IDENTITY if identity == HANDOVER_IDENTITY else HANDOVER_IDENTITY
+            owner, name = identity
+            stack = f'{head}\n    at {owner}.{name}(VpnLifecycleTest.kt:1234)\nCaused by: private-value'
+            for code in (-2, -1):
+                printed = self._ac21_report(stack, identity, code)
+                self.assertEqual(printed[-1], want)
+                self.assertIn('Test source line: 1234', printed)
+                self.assertNotIn('private-value', str(printed))
+            for invalid in (head + ' private-value', head + '\n', head.replace('timeout', 'forged'),
+                            head.replace('10111', '10121'), head.replace(' same=', '1 same=')):
+                self.assertIsNone(dns_checkpoint(identity, invalid))
+            self.assertIsNone(dns_checkpoint(other, head))
+            self.assertNotIn(want, self._ac21_report(stack, other))
+            self.assertNotIn(want, self._ac21_report(stack, identity, 0))
+            for first, second in ((head, head), ('private-value', head), (head, 'private-value')):
+                self.assertNotIn(want, self._ac21_report(first + '\nINSTRUMENTATION_STATUS: stack=' + second, identity))
 
     def test_handover_baseline_reports_only_bounded_outcomes_and_original_line(self):
         owner, method = HANDOVER_IDENTITY

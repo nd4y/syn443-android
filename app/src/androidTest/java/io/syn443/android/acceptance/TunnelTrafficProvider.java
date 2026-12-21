@@ -91,17 +91,29 @@ public final class TunnelTrafficProvider extends ContentProvider {
             if (split) {
                 // Bracket the failures with live public controls. All five requests
                 // use fresh unbound sockets and fixed names, never the system resolver.
-                if (!"ok".equals(dns(arg + ".outside", 1))) throw new IOException();
+                String answer = dns(arg + ".outside", 1);
+                if ("timeout".equals(answer)) stage = "dns_a_timeout";
+                if (!"ok".equals(answer)) throw new IOException();
                 stage = "overlay_a";
                 requireUnavailable(arg, 1);
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 stage = "inside_http";
-                if (!"ok".equals(dns(arg + ".inside", 1, Sample.ASSIGNED_HTTP))) throw new IOException();
+                try {
+                    answer = dns(arg + ".inside", 1, Sample.ASSIGNED_HTTP);
+                } catch (SocketTimeoutException timeout) {
+                    // DNS receive timeouts are returned as a value by dns().
+                    stage = "inside_http_timeout";
+                    throw timeout;
+                }
+                if ("timeout".equals(answer)) stage = "inside_dns_timeout";
+                if (!"ok".equals(answer)) throw new IOException();
                 stage = "overlay_aaaa";
                 requireUnavailable(arg, 28);
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 stage = "public_aaaa";
-                if (!"ok".equals(dns(arg + ".outside", 28))) throw new IOException();
+                answer = dns(arg + ".outside", 28);
+                if ("timeout".equals(answer)) stage = "public_aaaa_timeout";
+                if (!"ok".equals(answer)) throw new IOException();
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
                 result.putString("result", arg + "_split_ok");
