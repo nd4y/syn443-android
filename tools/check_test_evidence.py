@@ -906,7 +906,9 @@ if mode in SLOW_ENGINE_STOP_REQUIRED:
 
 SPLIT_DNS_TUN_REQUIRED = {
     'emulator': [('io.syn443.android.VpnLifecycleTest',
-                  'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')],
+                  'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid'),
+                 ('io.syn443.android.DnsFixtureReceiptTest', 'arrivalCannotTurnAnUnanswerableQuestionIntoAReply'),
+                 ('io.syn443.android.DnsFixtureReceiptTest', 'assertionMetadataAcceptsOnlyOneBoundedFixtureCode')],
 }
 if mode in SPLIT_DNS_TUN_REQUIRED:
     assert set(SPLIT_DNS_TUN_REQUIRED[mode]) <= set(identities), "Missing split DNS and assigned HTTP device evidence"

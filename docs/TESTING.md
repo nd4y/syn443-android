@@ -238,6 +238,15 @@ closed projection, wrong recipient/time/shape rejection and foreground/session
 cancellation. The new facts class retains the 90% class gate. These additive
 named gates do not change historical floors or establish live/physical acceptance.
 
+For failed split DNS, retained TUN and handover checks, the test APK
+distinguishes observed synthetic name and type, strict match and reply sent.
+The per-call socket code records a successful send on a new local port (n),
+a reused one (r) or no observed send (x). Overlay codes separate denial (d),
+timeout (t) and missing evidence (x). No port number, query name, raw provider
+output or packet is exported. A name match alone never authorizes an answer.
+One datagram per question and the 1250 ms response budget are unchanged.
+A client send without a resolver match cannot identify the point of loss.
+
 Packaged instrumentation failure diagnostics record **host-observed receipt
 offsets**, using the host monotonic clock after spawning the owned ADB client.
 They are not on-device execution durations: ADB/host buffering can make several

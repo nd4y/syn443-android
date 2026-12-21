@@ -71,6 +71,93 @@ class PackagedInstrumentationTest(unittest.TestCase):
             for first, second in ((head, head), ('private-value', head), (head, 'private-value')):
                 self.assertNotIn(want, self._ac21_report(first + '\nINSTRUMENTATION_STATUS: stack=' + second, identity))
 
+    def test_udp_checkpoints_distinguish_same_name_receipt_reply_and_local_socket_reuse(self):
+        head = 'java.lang.AssertionError: '
+        for identity, body, want in (
+            (AC15_IDENTITY, 'SYN443_AC15_V2 stage=public_aaaa_timeout receipts=1111000 same=11111 '
+             'named=110 sent=110 sockets=nnnnr overlay=dt',
+             'AC15 DNS checkpoint: stage=public_aaaa_timeout, receipts=1111000, same=11111, '
+             'named=110, sent=110, sockets=nnnnr, overlay=dt'),
+            (AC15_IDENTITY, 'SYN443_AC15_V2 stage=dns_a_timeout receipts=0000000 same=11111 '
+             'named=000 sent=000 sockets=nxxxx overlay=xx',
+             'AC15 DNS checkpoint: stage=dns_a_timeout, receipts=0000000, same=11111, '
+             'named=000, sent=000, sockets=nxxxx, overlay=xx'),
+            (AC21_IDENTITY, 'SYN443_AC21_V3 phase=restored step=provider result=ok_timeout_ok receipts=111 '
+             'apply=stable a=sent aaaa=pending named=11 sockets=nn',
+             'AC21 checkpoint: phase=restored, step=provider, result=ok_timeout_ok, receipts=111, '
+             'apply=stable, a=sent, aaaa=pending, named=11, sockets=nn'),
+            (HANDOVER_IDENTITY, 'SYN443_HANDOVER_V2 phase=baseline result=repeat_timeout udp=211 same=11111 '
+             'named=1 sockets=nr',
+             'Handover baseline: result=repeat_timeout, received/matched/sent=211, '
+             'same-owner/generation/epoch/tunnel/online=11111, named=1, sockets=nr'),
+            (HANDOVER_IDENTITY, 'SYN443_HANDOVER_CHANGED_V2 result=timeout udp=100 same=unknown named=1 sockets=n',
+             'Handover changed: result=timeout, received/matched/sent=100, '
+             'same-owner/generation/epoch/tunnel/online=unknown, named=1, sockets=n'),
+        ):
+            stack = head + body
+            for code in (-1, -2):
+                report = self._ac21_report(stack + '\nCaused by: private-value', identity, code)
+                self.assertEqual(want, report[-1])
+                self.assertNotIn('private-value', str(report))
+            other = AC15_IDENTITY if identity != AC15_IDENTITY else AC21_IDENTITY
+            for invalid, case, status in (
+                (stack, other, -2), (stack, identity, 0), (stack, identity, -3), (stack, identity, -4),
+                (stack + ' private-value', identity, -2), (stack.replace('sockets=', 'sockets=private-value'), identity, -2),
+                (stack.partition(' named=')[0], identity, -2),
+                (stack + '\nINSTRUMENTATION_STATUS: stack=' + stack, identity, -2),
+                ('private-value\nINSTRUMENTATION_STATUS: stack=' + stack, identity, -2),
+            ):
+                report = self._ac21_report(invalid, case, status)
+                self.assertFalse(any('sockets=' in line or 'private-value' in line for line in report))
+
+    def test_udp_checkpoints_reject_mixed_versions_and_impossible_receipts(self):
+        head = 'java.lang.AssertionError: '
+        split = (head + 'SYN443_AC15_V2 stage=public_aaaa_timeout receipts=1111000 same=11111 '
+                 'named=111 sent=110 sockets=nnnnn overlay=tt')
+        self.assertIsNotNone(dns_checkpoint(AC15_IDENTITY, split))
+        for bad in (split.replace('V2', 'V1'), split.replace('sent=110', 'sent=111'), split.replace('named=111', 'named=101'),
+                    split.replace('nnnnn', 'rnnnn'), split.replace('nnnnn', 'nxnnn'), split.replace('nnnnn', 'nnnnx'),
+                    split.replace('nnnnn', 'nnnnnn'), split.replace('tt', 'xt'), split.replace('tt', 'dx'),
+                    split.replace('tt', 'private-value'), split.replace('named=111', 'named=1111')):
+            self.assertIsNone(dns_checkpoint(AC15_IDENTITY, bad))
+        ac21 = (head + 'SYN443_AC21_V3 phase=no_reader step=provider result=timeout_timeout_timeout '
+                'receipts=000 apply=no_reader a=missing aaaa=missing named=00 sockets=nr')
+        self.assertIsNotNone(ac21_checkpoint(ac21))
+        self.assertIsNotNone(ac21_checkpoint(ac21.replace('nr', 'unknown')))
+        self.assertIsNotNone(ac21_checkpoint(ac21.replace('timeout_timeout_timeout', 'dns_aaaa').replace('nr', 'nx')))
+        for bad in (ac21.replace('V3', 'V2'), ac21.replace('nr', 'rx'), ac21.replace('nr', 'nx'),
+                    ac21.replace('apply=no_reader', 'apply=stable'), ac21.replace('named=00', 'named=02'),
+                    ac21.replace('000', '100').replace(' a=missing', ' a=sent')):
+            self.assertIsNone(ac21_checkpoint(bad))
+        baseline = head + 'SYN443_HANDOVER_V2 phase=baseline result=repeat_timeout udp=211 same=11111 named=1 sockets=nn'
+        for bad in (baseline.replace('V2', 'V1'), baseline.replace('named=1', 'named=0'),
+                    baseline.replace('211', '212'), baseline.replace('nn', 'nx'), baseline.replace('nn', 'rn')):
+            self.assertIsNone(handover_checkpoint(bad))
+        changed = head + 'SYN443_HANDOVER_CHANGED_V2 result=timeout udp=111 same=11111 named=1 sockets=n'
+        for bad in (changed.replace('V2', 'V1'), changed.replace('named=1', 'named=2'),
+                    changed.replace('sockets=n', 'sockets=nn'), changed.replace('sockets=n', 'sockets=r')):
+            self.assertIsNone(dns_checkpoint(HANDOVER_IDENTITY, bad))
+
+    def test_udp_checkpoints_keep_the_original_single_send_and_timeout(self):
+        root = Path(__file__).resolve().parent.parent / 'app/src/androidTest'
+        traffic = (root / 'java/io/syn443/android/acceptance/TunnelTrafficProvider.java').read_text(encoding='utf-8')
+        self.assertIn('private static final int TIMEOUT_MS = 1250;', traffic)
+        dns = traffic.split('private static String dns(', 1)[1].split('private static void assignedHttp(', 1)[0]
+        self.assertEqual(1, dns.count('new DatagramSocket()'))
+        self.assertEqual(1, dns.count('socket.setSoTimeout(TIMEOUT_MS)'))
+        self.assertEqual(1, dns.count('socket.send('))
+        self.assertEqual(1, dns.count('socket.receive('))
+        self.assertLess(dns.index('socket.send('), dns.index('trace.sent(socket.getLocalPort())'))
+        self.assertNotRegex(dns, r'\b(?:for|while)\s*\(')
+        trace = traffic.split('private static final class DnsTrace', 1)[1].split('private enum Sample', 1)[0]
+        self.assertEqual(['udpSockets', 'udpOverlay'], re.findall(r'reply\.putString\("(\w+)"', trace))
+        self.assertNotRegex(trace, r'\bstatic\s+(?:final\s+)?int\[\]|\.putInt|\.putLong|\.toString\(')
+        tests = (root / 'kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
+        for marker in ('SYN443_AC21_V3', 'SYN443_AC15_V2', 'SYN443_HANDOVER_V2', 'SYN443_HANDOVER_CHANGED_V2'):
+            self.assertEqual(1, tests.count(marker))
+        self.assertEqual(1, tests.count('shell("$command splitDns --arg $token")'))
+        self.assertIn('assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())', tests)
+
     def test_handover_baseline_reports_only_bounded_outcomes_and_original_line(self):
         owner, method = HANDOVER_IDENTITY
         self.assertEqual(('io.syn443.android.VpnLifecycleTest',

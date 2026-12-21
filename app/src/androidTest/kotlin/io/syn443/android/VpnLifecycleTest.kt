@@ -41,6 +41,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+// Never return the provider's shell output. Only a single, delimited token
+// from the finite fixture vocabulary can enter an assertion.
+internal fun udpTrace(reply: String, size: Int, overlay: Boolean = false): String {
+    val key = if (overlay) "udpOverlay" else "udpSockets"
+    val alphabet = if (overlay) "dtx" else "nrx"
+    return Regex("""(?:^|[\[{, ])$key=([$alphabet]{$size})(?=[,\]} ]|$)""")
+        .findAll(reply).singleOrNull()?.groupValues?.get(1) ?: "unknown"
+}
+
 /** Hermetic real TUN -> Go TCP/IP stack -> HTTP CONNECT proxy -> synthetic HTTP response. */
 class VpnLifecycleTest {
     @get:Rule val testName = TestName()
@@ -422,6 +431,7 @@ class VpnLifecycleTest {
         // Absent means no matching question. False records a match before send()
         // returns, so even an unfinished reply fails the stopped-phase check.
         val dnsReceipts = ConcurrentHashMap<String, Boolean>()
+        val arrivals = ConcurrentHashMap.newKeySet<String>()
         val listening = java.util.concurrent.CountDownLatch(1)
         val worker = workers.submit {
             try {
@@ -430,6 +440,8 @@ class VpnLifecycleTest {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     resolver.receive(packet)
                     val token = challenge.get() ?: continue
+                    val observed = TunnelTrafficProvider.fixtureQuestion(packet, token)
+                    if (observed != 0) arrivals.add("$token-$observed")
                     val type = TunnelTrafficProvider.prepareReply(packet, token)
                     if (type != 0) {
                         val key = "$token-$type"
@@ -547,6 +559,7 @@ class VpnLifecycleTest {
                 }
                 var step = "window_before"
                 var result = "none"
+                var sockets = "unknown"
                 var boundary = if (expected) "unchecked" else "no_reader"
                 try {
                     val epoch = assertWindow(expectedPid)
@@ -570,6 +583,7 @@ class VpnLifecycleTest {
                     // One provider invocation contains all three probes. Observe the
                     // boundary immediately on return, even when the first probe timed out.
                     if (expected) boundary = inspectBoundary()
+                    sockets = udpTrace(reply, 2)
                     val invalid = Regex("""result=invalid_(uid|before|dns_aaaa|dns_a|ipv6|after)\b""")
                     val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
                     result = invalid.find(reply)?.groupValues?.get(1)
@@ -594,8 +608,9 @@ class VpnLifecycleTest {
                     val aaaa = dnsReceipts["$token-28"]
                     val receipts = listOf(a != null, aaaa != null, token in ipv6Receipts)
                         .joinToString("") { if (it) "1" else "0" }
-                    throw AssertionError("SYN443_AC21_V2 phase=$phase step=$step result=$result receipts=$receipts " +
-                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)}")
+                    val named = listOf("$token-1", "$token-28").joinToString("") { if (it in arrivals) "1" else "0" }
+                    throw AssertionError("SYN443_AC21_V3 phase=$phase step=$step result=$result receipts=$receipts " +
+                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)} named=$named sockets=$sockets")
                 }
             }
             sample("baseline", original)
@@ -652,6 +667,8 @@ class VpnLifecycleTest {
         val insideDns = DatagramSocket(0, loopback)
         val assigned = ServerSocket(0, 1, loopback)
         val receipts = ConcurrentHashMap.newKeySet<String>()
+        val arrivals = ConcurrentHashMap.newKeySet<String>()
+        val replies = ConcurrentHashMap.newKeySet<String>()
         val received = AtomicBoolean()
         val fixtures = Executors.newFixedThreadPool(3)
         fun listen(socket: DatagramSocket, zone: String) = fixtures.submit {
@@ -660,10 +677,13 @@ class VpnLifecycleTest {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     socket.receive(packet)
                     received.set(true)
+                    val observed = TunnelTrafficProvider.fixtureQuestion(packet, "$token.$zone")
+                    if (observed != 0) arrivals.add("$zone-$observed")
                     val type = TunnelTrafficProvider.prepareReply(packet, "$token.$zone")
                     if (type != 0) {
                         receipts.add("$zone-$type")
                         socket.send(packet)
+                        replies.add("$zone-$type")
                     } else if (String(packet.data, 0, packet.length, Charsets.ISO_8859_1).contains(token, ignoreCase = true)) {
                         // Count a leak even if the unexpected packet is malformed or has another QTYPE.
                         receipts.add("misrouted-$zone")
@@ -728,16 +748,24 @@ class VpnLifecycleTest {
                 val stage = Regex("result=invalid_(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|" +
                     "inside_dns_timeout|inside_http_timeout|overlay_aaaa|public_aaaa|public_aaaa_timeout|after)\\b")
                     .find(result)?.groupValues?.get(1) ?: "unknown"
+                // Read completion before match before arrival. Late replies cannot
+                // manufacture a sent-without-match diagnostic across these reads.
+                val questions = listOf("outside-1", "inside-1", "outside-28")
+                val sent = questions.joinToString("") { if (it in replies) "1" else "0" }
                 val bits = listOf(received.get(), "outside-1" in receipts, "inside-1" in receipts,
                     "assigned-http" in receipts, "outside-28" in receipts, receipts.any { it.startsWith("misrouted-") },
                     publicWorker.isDone || insideWorker.isDone).joinToString("") { if (it) "1" else "0" }
+                val named = questions.joinToString("") { if (it in arrivals) "1" else "0" }
+                val sockets = udpTrace(result, 5)
+                val overlay = udpTrace(result, 2, overlay = true)
                 val same = runCatching {
                     val current = status()
                     listOf(native == pid(), generation == current.getLong("generation"),
                         epoch == current.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
                         current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
                 }.getOrDefault("unknown")
-                fail("SYN443_AC15_V1 stage=$stage receipts=$bits same=$same")
+                fail("SYN443_AC15_V2 stage=$stage receipts=$bits same=$same " +
+                    "named=$named sent=$sent sockets=$sockets overlay=$overlay")
             }
             httpWorker.get(2, TimeUnit.SECONDS)
             val after = status()
@@ -1118,11 +1146,12 @@ class VpnLifecycleTest {
         }
     }
 
-    private fun handoverTraffic(method: String, token: String): String {
+    private fun handoverTraffic(method: String, token: String, trace: ((String) -> Unit)? = null): String {
         require(method in setOf("ready", "handoverInitialPair", "handoverChanged"))
         require(token.matches(Regex("[a-f0-9]{16}")))
         val output = shell("content call --uri content://io.syn443.android.test.traffic --method $method --arg $token")
             .toString(Charsets.UTF_8)
+        trace?.invoke(udpTrace(output, if (method == "handoverInitialPair") 2 else 1))
         return Regex("result=${token}_(ready|ok|timeout|repeat_timeout|stale)\\b").find(output)?.groupValues?.get(1)
             ?: Regex("result=(invalid_(?:uid|before|dns_a|between|repeat|after))\\b").find(output)?.groupValues?.get(1) ?: "invalid"
     }
@@ -1207,6 +1236,7 @@ class VpnLifecycleTest {
         val changed = AtomicBoolean()
         val listening = java.util.concurrent.CountDownLatch(1)
         val received = AtomicInteger()
+        val named = AtomicInteger()
         val receipts = AtomicInteger()
         val sent = AtomicInteger()
         val worker = workers.submit {
@@ -1216,6 +1246,7 @@ class VpnLifecycleTest {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     resolver.receive(packet)
                     received.incrementAndGet()
+                    if (TunnelTrafficProvider.fixtureQuestion(packet, token) == 1) named.incrementAndGet()
                     if (TunnelTrafficProvider.prepareHandoverReply(packet, token, changed.get())) {
                         receipts.incrementAndGet()
                         resolver.send(packet)
@@ -1239,7 +1270,8 @@ class VpnLifecycleTest {
             // Exercise unbound UDP sockets in a separate app UID. Keep failures
             // distinguishable by line in sanitized CI without logging DNS data.
             val started = android.os.SystemClock.elapsedRealtime()
-            val baselineAnswer = handoverTraffic("handoverInitialPair", token)
+            var initialSockets = "unknown"
+            val baselineAnswer = handoverTraffic("handoverInitialPair", token) { initialSockets = it }
             try {
                 assertFalse(worker.isDone)
                 assertNotEquals("invalid_uid", baselineAnswer)
@@ -1264,7 +1296,10 @@ class VpnLifecycleTest {
                 assertEquals(baselineEpoch, afterPair.getLong("networkEpoch"))
             } catch (failure: AssertionError) {
                 // Observe only after failure. Each digit is 0, 1 or at least 2.
-                val udp = listOf(received.get(), receipts.get(), sent.get()).joinToString("") { it.coerceAtMost(2).toString() }
+                val sentCount = sent.get()
+                val matches = receipts.get()
+                val namedCount = named.get().coerceAtMost(2)
+                val udp = listOf(received.get(), matches, sentCount).joinToString("") { it.coerceAtMost(2).toString() }
                 val same = runCatching {
                     val current = status()
                     listOf(owner == pid(), generation == current.getLong("generation"),
@@ -1272,7 +1307,8 @@ class VpnLifecycleTest {
                         current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
                 }.getOrDefault("unknown")
                 // Keep the original assertion line for the CI parser. No DNS data or identifiers.
-                throw AssertionError("SYN443_HANDOVER_V1 phase=baseline result=$baselineAnswer udp=$udp same=$same", failure)
+                throw AssertionError("SYN443_HANDOVER_V2 phase=baseline result=$baselineAnswer udp=$udp same=$same " +
+                    "named=$namedCount sockets=$initialSockets", failure)
                     .apply { stackTrace = failure.stackTrace }
             }
             call("test-native-start", "ready-missing")
@@ -1314,7 +1350,9 @@ class VpnLifecycleTest {
             val before = receipts.get()
             val packetsBefore = received.get()
             val sentBefore = sent.get()
-            val answer = handoverTraffic("handoverChanged", token)
+            val namedBefore = named.get()
+            var changedSockets = "unknown"
+            val answer = handoverTraffic("handoverChanged", token) { changedSockets = it }
             try {
                 assertFalse(worker.isDone)
                 assertNotEquals("invalid_uid", answer)
@@ -1336,7 +1374,10 @@ class VpnLifecycleTest {
                 // UDP delivery can precede the fixture thread incrementing its counter.
                 await(2_000) { sent.get() > sentBefore }
             } catch (failure: AssertionError) {
-                val udp = listOf(received.get() - packetsBefore, receipts.get() - before, sent.get() - sentBefore)
+                val sentCount = sent.get() - sentBefore
+                val matches = receipts.get() - before
+                val namedCount = (named.get() - namedBefore).coerceIn(0, 2)
+                val udp = listOf(received.get() - packetsBefore, matches, sentCount)
                     .joinToString("") { it.coerceIn(0, 2).toString() }
                 val same = runCatching {
                     val observed = status()
@@ -1344,7 +1385,8 @@ class VpnLifecycleTest {
                         sampleEpoch == observed.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
                         observed.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
                 }.getOrDefault("unknown")
-                throw AssertionError("SYN443_HANDOVER_CHANGED_V1 result=$answer udp=$udp same=$same", failure)
+                throw AssertionError("SYN443_HANDOVER_CHANGED_V2 result=$answer udp=$udp same=$same " +
+                    "named=$namedCount sockets=$changedSockets", failure)
                     .apply { stackTrace = failure.stackTrace }
             }
             val denied = shell("content call --uri content://io.syn443.operator.read --method network-apply-status")
