@@ -83,11 +83,15 @@ class RouteSearchStatusTest {
         for (at in 1_001L..1_002L) assertTrue(history.observe(key, at, at, at, ProbeVerdict.VERIFIED))
         select(1_002, history.selectedSnapshot(key, 1_002, 1_002))
         compose.runOnIdle { screen.value = display(1_002) }
-        label.assertTextEquals("Три последние проверки успешны · за 10 мин учтено 5 проверок")
-        compose.runOnIdle { screen.value = display(121_003) }
+        label.assertTextEquals("Недостаточно данных для оценки стабильности · за 10 мин учтено 5 проверок")
+        for (at in 1_003L..1_004L) assertTrue(history.observe(key, at, at, at, ProbeVerdict.VERIFIED))
+        select(1_004, history.selectedSnapshot(key, 1_004, 1_004))
+        compose.runOnIdle { screen.value = display(1_004) }
+        label.assertTextEquals("Пять последних проверок успешны · за 10 мин учтено 5 проверок")
+        compose.runOnIdle { screen.value = display(121_005) }
         label.assertDoesNotExist()
         RouteSnapshot.adaptiveOwnerChanged(scope, setOf("managed-00"))
-        assertFalse(read(1_002).toString().contains("stability"))
+        assertFalse(read(1_004).toString().contains("stability"))
     }
 
     @Test fun ingressDependencyProjectionRequiresOptInCurrentScopeAndUnexpiredClock() {

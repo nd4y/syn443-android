@@ -159,10 +159,13 @@ class PathStabilityHistory {
     }
 
     private companion object {
-        fun classify(samples: List<Sample>, degraded: Boolean): Quality = when {
-            degraded -> Quality.DEGRADED
-            samples.takeLast(3).let { it.size == 3 && it.all(Sample::success) } -> Quality.STEADY
-            else -> Quality.INSUFFICIENT
+        fun classify(samples: List<Sample>, degraded: Boolean): Quality {
+            // Three attributed failures trigger recovery independently. Clearing that
+            // alarm after three successes does not yet prove statistical stability.
+            if (degraded) return Quality.DEGRADED
+            val rank = Decision.stabilityClass(samples.size.toLong(),
+                samples.takeLastWhile(Sample::success).size.toLong(), samples.count { !it.success }.toLong(), false)
+            return if (rank == 0) Quality.STEADY else Quality.INSUFFICIENT
         }
 
         const val WINDOW_MS = 600_000L

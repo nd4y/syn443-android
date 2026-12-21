@@ -506,16 +506,19 @@ class ManagedAdaptiveRoutesTest {
                 assertEquals(hopsOf(chain), hopsOf(check))
                 h.selected(check, now, 20)
             }
-            for (now in listOf(306_000L, 311_000L, 316_000L)) {
+            for (now in 306_000L..326_000L step 5_000L) {
                 val shorter = checkNotNull(h.tick(now))
                 assertEquals(hopsOf(unavailable), hopsOf(shorter))
-                if (now < 316_000L) {
+                if (now < 326_000L) {
                     assertEquals("discard", h.measured(shorter, now, 200).getString("command"))
                     h.report(h.result(shorter, "discarded", selected = true), now)
+                    assertEquals(JSONArray(hopsOf(chain)).toString(),
+                        h.view().getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath").toString())
                 } else {
                     h.selected(shorter, now, 200)
                 }
             }
+            h.expectStability("STEADY", 5)
             val row = h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals(single, row.getJSONArray("measuredPath").getString(0))
             assertEquals(1, row.getJSONArray("measuredPath").length())
@@ -543,16 +546,17 @@ class ManagedAdaptiveRoutesTest {
         Harness(competingExitConfig(shared = false, mixed = true)).use { h ->
             val primary = prepareHealthy(h, 200)
             assertEquals(listOf("hop-02"), hopsOf(primary))
-            for (now in listOf(301_000L, 306_000L, 311_000L)) {
+            for (now in 301_000L..321_000L step 5_000L) {
                 val faster = checkNotNull(h.tick(now))
                 assertEquals(listOf("hop-00", "hop-01"), hopsOf(faster))
-                if (now < 311_000L) {
+                if (now < 321_000L) {
                     assertEquals("discard", h.measured(faster, now, 20).getString("command"))
                     h.report(h.result(faster, "discarded", selected = true), now)
+                    assertEquals(200, h.view().getJSONArray("routes").getJSONObject(0).getInt("latencyMs"))
                 } else h.selected(faster, now, 20)
             }
             assertEquals(20, h.view().getJSONArray("routes").getJSONObject(0).getInt("latencyMs"))
-            h.expectStability("STEADY", 3)
+            h.expectStability("STEADY", 5)
         }
     }
 
@@ -1207,21 +1211,23 @@ class ManagedAdaptiveRoutesTest {
             assertFalse(allowOptionalRouteProbe(true, false, capacity))
             assertFalse(allowOptionalRouteProbe(false, true, capacity))
         }
-        // Even a reserve with two faster measurements needs fresh permission
-        // for its third sample. Incumbent maintenance must not be delayed.
+        // Check both the fresh-confirmation and the statistical threshold.
+        // Incumbent maintenance must not be delayed by a constrained reserve.
         for ((unmetered, power) in listOf(false to true, true to false)) {
-            Harness(config()).use { h ->
+            for (count in listOf(2, 4)) Harness(config()).use { h ->
                 val current = prepareHealthy(h)
-                for (at in listOf(301000L, 306000L)) {
+                for (i in 0 until count) {
+                    val at = 301_000L + i * 5_000L
                     val reserve = checkNotNull(h.tick(at))
                     assertNotEquals(hopsOf(current), hopsOf(reserve))
                     assertEquals("discard", h.measured(reserve, at, 40).getString("command"))
                     h.report(h.result(reserve, "discarded", latency = 40, selected = true), at)
                 }
-                val check = checkNotNull(h.tick(311000, unmetered, power))
+                val due = 301_000L + count * 5_000L
+                val check = checkNotNull(h.tick(due, unmetered, power))
                 assertEquals(hopsOf(current), hopsOf(check))
-                h.selected(check, 311000, 100)
-                assertNull(h.tick(316000))
+                h.selected(check, due, 100)
+                assertNull(h.tick(due + 5_000))
             }
         }
         Harness(config()).use { h ->
@@ -1235,32 +1241,34 @@ class ManagedAdaptiveRoutesTest {
             assertEquals(hopsOf(current), hopsOf(checkNotNull(h.tick(311000, true, false))))
         }
         for (interruption in listOf("admission", "waiting", "report")) {
-            Harness(config()).use { h ->
+            for (count in listOf(2, 4)) Harness(config()).use { h ->
                 val current = prepareHealthy(h)
-                for (at in listOf(301000L, 306000L)) {
+                for (i in 0 until count) {
+                    val at = 301_000L + i * 5_000L
                     val reserve = checkNotNull(h.tick(at))
                     assertEquals("discard", h.measured(reserve, at, 40).getString("command"))
                     h.report(h.result(reserve, "discarded", latency = 40, selected = true), at)
                 }
+                val due = 301_000L + count * 5_000L
                 var allowed = interruption != "admission"
                 var submitted: JSONObject? = null
-                h.controller.tickBudgeted(311000, true, true, { true }, { allowed }) { raw, _ ->
+                h.controller.tickBudgeted(due, true, true, { true }, { allowed }) { raw, _ ->
                     submitted = JSONObject(JSONObject(raw).getString("commandJson"))
                     true
                 }
                 if (interruption == "admission") {
                     assertNull(submitted)
                 } else {
-                    val third = checkNotNull(submitted)
-                    if (interruption == "waiting") assertNull(h.tick(312000, false, false))
+                    val interrupted = checkNotNull(submitted)
+                    if (interruption == "waiting") assertNull(h.tick(due + 1_000, false, false))
                     if (interruption == "report") allowed = false
-                    assertEquals("discard", h.measured(third, 313000, 40).getString("command"))
-                    h.report(h.result(third, "discarded", latency = 40, selected = true), 313000)
+                    assertEquals("discard", h.measured(interrupted, due + 2_000, 40).getString("command"))
+                    h.report(h.result(interrupted, "discarded", latency = 40, selected = true), due + 2_000)
                 }
-                val next = checkNotNull(h.tick(317000))
+                val next = checkNotNull(h.tick(due + 6_000))
                 assertEquals(hopsOf(current), hopsOf(next))
-                h.selected(next, 317000)
-                assertNull(h.tick(322000))
+                h.selected(next, due + 6_000)
+                assertNull(h.tick(due + 11_000))
             }
         }
         for ((mode, unmetered, explore) in listOf(Triple(NetworkMode.CELLULAR, false, true), Triple(NetworkMode.CELLULAR_RESTRICTED, false, true), Triple(NetworkMode.WIFI, true, false))) {
@@ -1291,17 +1299,21 @@ class ManagedAdaptiveRoutesTest {
         val a = hopsOf(first)
         h.selected(first, 1_000)
         for (i in recent - 1 downTo 0) {
-            val at = 261_000L - 25_000L * i
+            val at = 251_000L - 25_000L * i
             h.controller.force()
             val probe = checkNotNull(h.tick(at))
             assertEquals(a, hopsOf(probe))
             h.selected(probe, at)
         }
-        val reserve = checkNotNull(h.tick(321_000))
+        val reserve = checkNotNull(h.tick(311_000))
         val b = hopsOf(reserve)
         assertNotEquals(a, b)
-        discardVerified(h, reserve, 321_000, 80)
-        discardVerified(h, checkNotNull(h.tick(326_000)), 326_000, 80)
+        discardVerified(h, reserve, 311_000, 80)
+        for (at in 316_000L..326_000L step 5_000L) {
+            val confirmation = checkNotNull(h.tick(at))
+            assertEquals(b, hopsOf(confirmation))
+            discardVerified(h, confirmation, at, 80)
+        }
         h.selected(checkNotNull(h.tick(331_000)), 331_000, 80)
         for (i in 1..4) {
             val at = 331_000L + 60_000L * i
@@ -1380,7 +1392,15 @@ class ManagedAdaptiveRoutesTest {
                 val third=checkNotNull(h.tick(311000))
                 assertEquals(second.getJSONArray("hops").toString(),third.getJSONArray("hops").toString())
                 assertNotEquals(second.getString("request"),third.getString("request"))
-                h.selected(third,311000,candidate)
+                discardVerified(h,third,311000,candidate)
+                val fourth=checkNotNull(h.tick(316000))
+                assertEquals(hopsOf(reserve), hopsOf(fourth))
+                assertNotEquals(third.getString("request"),fourth.getString("request"))
+                discardVerified(h,fourth,316000,candidate)
+                val fifth=checkNotNull(h.tick(321000))
+                assertEquals(hopsOf(reserve), hopsOf(fifth))
+                assertNotEquals(fourth.getString("request"),fifth.getString("request"))
+                h.selected(fifth,321000,candidate)
                 val view = h.view().getJSONArray("routes").getJSONObject(0)
                 assertEquals(candidate, view.getLong("latencyMs"))
                 assertEquals(second.getJSONArray("hops").toString(), view.getJSONArray("measuredPath").toString())
@@ -1431,13 +1451,14 @@ class ManagedAdaptiveRoutesTest {
             assertTrue("primary needs a fresh recovery sample before exploration", recoveredAt in 181000L..291000L)
             h.expectStability("DEGRADED", 5)
             val exploreAt = maxOf(301000L, recoveredAt + 60000L)
-            for (i in 0..2) {
+            for (i in 0..4) {
                 val now = exploreAt + i * 5000L
                 val reserve = checkNotNull(h.tick(now))
                 assertNotEquals(primary, reserve.getJSONArray("hops").toString())
-                if (i < 2) {
+                if (i < 4) {
                     assertEquals("discard", h.measured(reserve, now, 400).getString("command"))
                     h.report(h.result(reserve, "discarded", selected = true), now)
+                    h.expectStability("DEGRADED", 5)
                 } else {
                     h.selected(reserve, now, 400)
                 }
@@ -1445,7 +1466,7 @@ class ManagedAdaptiveRoutesTest {
             val selected = h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals(400, selected.getInt("latencyMs"))
             assertNotEquals(primary, selected.getJSONArray("measuredPath").toString())
-            h.expectStability("STEADY", 3)
+            h.expectStability("STEADY", 5)
         }
     }
 

@@ -972,6 +972,23 @@ RESTRICTED_NETBIRD_REQUIRED = {
 if mode in RESTRICTED_NETBIRD_REQUIRED:
     assert set(RESTRICTED_NETBIRD_REQUIRED[mode]) <= set(identities), 'Missing negotiated NetBird detour outcomes'
 
+STABILITY_WINDOW_REQUIRED = {
+    'jvm': [
+        ('io.syn443.decision.PathStabilityHistoryTest', 'threeAndFourSuccessesRemainProvisionalAndTheFifthExpiresWithItsWindow'),
+        ('io.syn443.decision.PathStabilityHistoryTest', 'everyFiveSampleHistoryUsesTheReferenceSteadyBoundaryIncludingFailures'),
+    ],
+    'emulator': [
+        ('io.syn443.android.RouteSearchStatusTest', 'onlyFreshSelectedRoutesShowPassiveStabilityForTheirCurrentOwner'),
+        ('io.syn443.android.OperatorReadConsentTest', 'stabilityProjectionRequiresExplicitOptInFreshEvidenceAndClosedFields'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'mixedTransportsUseLatencyInsteadOfInventingSetupCosts'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'recoveredSharedExitWithFewerProxySessionsNeedsThreeFreshSuccesses'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'cheaperIndependentExitNeedsThreeFreshConfirmedChecks'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'latencySwitchRequiresThreeFreshSignificantComparableSamples'),
+    ],
+}
+if mode in STABILITY_WINDOW_REQUIRED:
+    assert set(STABILITY_WINDOW_REQUIRED[mode]) <= set(identities), 'Missing full stability window outcomes'
+
 NATIVE_OWNER_REQUIRED = {
     'host': [
         ('io.syn443.host.NativeOwnerReceiptTest', 'onlyTheOriginalProcessInTheSameBootCanBeRetired'),

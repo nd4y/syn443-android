@@ -60,6 +60,7 @@ object Decision {
     private val hash = Regex("^[a-f0-9]{64}$")
     const val MAX_GENERATION = 2147483647L
     const val MAX_TIME = 9007199254740991L
+    const val MIN_STABLE_SAMPLES = 5
 
     fun validId(value: String): Boolean = id.matches(value)
 
@@ -113,8 +114,8 @@ object Decision {
 
     internal fun stabilityClass(samples: Long, trailingSuccesses: Long, failures: Long, optionalDegraded: Boolean) = when {
         optionalDegraded -> 2
-        samples >= 5 && trailingSuccesses >= 3 && failures * 100 <= samples * 5 -> 0
-        samples >= 5 -> 2
+        samples >= MIN_STABLE_SAMPLES && trailingSuccesses >= 3 && failures * 100 <= samples * 5 -> 0
+        samples >= MIN_STABLE_SAMPLES -> 2
         else -> 1
     }
 

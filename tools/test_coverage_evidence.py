@@ -7,6 +7,12 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_route_stability_window_requires_history_selection_and_projection_outcomes(self):
+        self.assert_named_outcome_gate('STABILITY_WINDOW_REQUIRED', [
+            ('jvm', 2, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing full stability window outcomes')
+
     def test_native_owner_requires_frozen_prelock_and_receipt_outcomes(self):
         self.assert_named_outcome_gate('NATIVE_OWNER_REQUIRED', [
             ('host', 2, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),

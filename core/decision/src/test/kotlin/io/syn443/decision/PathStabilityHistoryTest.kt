@@ -88,11 +88,51 @@ class PathStabilityHistoryTest {
         assertFalse(history.strongerConfidence(path, 17, active, 599_005, 600_117))
     }
 
+    @Test fun threeAndFourSuccessesRemainProvisionalAndTheFifthExpiresWithItsWindow() {
+        val history = PathStabilityHistory()
+        for (n in 1L..5L) {
+            val at = 99L + n
+            assertTrue(history.observeVerified(path, n, at, at, 20))
+            val expected = if (n == 5L) PathStabilityHistory.Quality.STEADY else PathStabilityHistory.Quality.INSUFFICIENT
+            assertEquals(expected, history.quality(path, at))
+            assertEquals(PathStabilityHistory.Assessment(expected, n.toInt()), history.selectedSnapshot(path, n, at)?.at(at))
+            assertEquals(n == 5L, Decision.stabilityClass(n, n, 0, false) == 0)
+        }
+        val selected = checkNotNull(history.selectedSnapshot(path, 5, 104))
+        for ((now, size) in listOf(600_099L to 5, 600_100L to 4, 600_101L to 3)) {
+            val expected = if (size == 5) PathStabilityHistory.Quality.STEADY else PathStabilityHistory.Quality.INSUFFICIENT
+            assertEquals(expected, history.quality(path, now))
+            assertEquals(PathStabilityHistory.Assessment(expected, size), selected.at(now))
+        }
+        assertFalse(history.observeVerified(path, 6, 104, 600_101, 20))
+        assertTrue(history.observeVerified(path, 6, 600_102, 600_102, 20))
+        assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, history.quality(path, 600_102))
+    }
+
+    @Test fun everyFiveSampleHistoryUsesTheReferenceSteadyBoundaryIncludingFailures() {
+        for (mask in 0 until 32) {
+            val history = PathStabilityHistory()
+            val outcomes = List(5) { mask and (1 shl it) != 0 }
+            outcomes.forEachIndexed { index, success ->
+                val at = 1L + index
+                assertTrue(history.observe(path, at, at, at, if (success) pass else fail))
+            }
+            val rank = Decision.stabilityClass(5, outcomes.takeLastWhile { it }.size.toLong(),
+                outcomes.count { !it }.toLong(), false)
+            assertEquals(mask == 31, rank == 0)
+            assertEquals(rank == 0, history.quality(path, 5) == PathStabilityHistory.Quality.STEADY)
+            if (outcomes.last()) {
+                val selected = checkNotNull(history.selectedSnapshot(path, 5, 5))
+                assertEquals(rank == 0, selected.at(5)?.quality == PathStabilityHistory.Quality.STEADY)
+            }
+        }
+    }
+
     @Test fun threeAttributedFailuresAmongFiveRequireThreeFreshSuccessesForRecovery() {
         val history = PathStabilityHistory()
-        val outcomes = listOf(fail, pass, fail, pass, fail, pass, pass, pass)
+        val outcomes = listOf(fail, pass, fail, pass, fail, pass, pass, pass, pass, pass)
         val expected = listOf("INSUFFICIENT", "INSUFFICIENT", "INSUFFICIENT", "INSUFFICIENT",
-            "DEGRADED", "DEGRADED", "DEGRADED", "STEADY")
+            "DEGRADED", "DEGRADED", "DEGRADED", "INSUFFICIENT", "INSUFFICIENT", "STEADY")
         outcomes.forEachIndexed { i, outcome ->
             val at = 100L + i
             assertTrue(history.observe(path, at, at, at, outcome))
@@ -111,11 +151,11 @@ class PathStabilityHistoryTest {
         assertFalse(history.observe(path, 4, 2, 4, pass))
         assertFalse(history.observe(path, 4, 4, 30_005, pass))
         val other = path.copy(metricGroup = "other")
-        for (i in 30_006L..30_008L) assertTrue(history.observe(other, i, i, i, pass))
-        assertEquals(PathStabilityHistory.Quality.DEGRADED, history.quality(path, 30_008))
-        assertEquals(PathStabilityHistory.Quality.STEADY, history.quality(other, 30_008))
+        for (i in 30_006L..30_010L) assertTrue(history.observe(other, i, i, i, pass))
+        assertEquals(PathStabilityHistory.Quality.DEGRADED, history.quality(path, 30_010))
+        assertEquals(PathStabilityHistory.Quality.STEADY, history.quality(other, 30_010))
         history.clear()
-        assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, history.quality(path, 30_009))
+        assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, history.quality(path, 30_011))
     }
 
     @Test fun oldAndEvictedMeasurementsDoNotBecomePositiveEvidence() {
@@ -153,26 +193,26 @@ class PathStabilityHistoryTest {
         expect(600_102, PathStabilityHistory.Quality.INSUFFICIENT, 1)
         expect(600_103, PathStabilityHistory.Quality.INSUFFICIENT, 0)
         // A read at a later clock must not advance or expire the live decision history.
-        for (at in 104L..105L) assertTrue(history.observe(path, at, at, at, pass))
-        val steady = checkNotNull(history.selectedSnapshot(path, 105, 105))
+        for (at in 104L..107L) assertTrue(history.observe(path, at, at, at, pass))
+        val steady = checkNotNull(history.selectedSnapshot(path, 107, 107))
         history.clear()
         expect(105, PathStabilityHistory.Quality.DEGRADED, 4)
         assertEquals(PathStabilityHistory.Quality.STEADY, steady.at(600_102)?.quality)
         assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, steady.at(600_103)?.quality)
-        assertNull(history.selectedSnapshot(path, 105, 105))
+        assertNull(history.selectedSnapshot(path, 107, 107))
     }
 
     @Test fun advisoryResetKeepsOtherPathsAndRejectsLateOrReplayedEvidence() {
         val history = PathStabilityHistory()
         val other = path.copy(metricGroup = "other")
         val neverObserved = path.copy(metricGroup = "missing")
-        for (i in 1L..3L) {
-            assertTrue(history.observe(path, i, i, i, fail))
+        for (i in 1L..5L) {
+            if (i <= 3) assertTrue(history.observe(path, i, i, i, fail))
             assertTrue(history.observe(other, i, i, i, pass))
         }
         assertFalse(history.resetAdvisory(path, 2))
-        assertFalse(history.resetAdvisory(neverObserved, 4))
-        assertEquals(PathStabilityHistory.Quality.DEGRADED, history.quality(path, 4))
+        assertFalse(history.resetAdvisory(neverObserved, 5))
+        assertEquals(PathStabilityHistory.Quality.DEGRADED, history.quality(path, 5))
         assertTrue(history.resetAdvisory(path, 5))
         assertEquals(PathStabilityHistory.Quality.INSUFFICIENT, history.quality(path, 5))
         assertEquals(PathStabilityHistory.Quality.STEADY, history.quality(other, 5))
