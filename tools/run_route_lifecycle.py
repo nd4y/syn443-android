@@ -26,9 +26,8 @@ class RouteProxy(socketserver.BaseRequestHandler):
             request = stream.readline(4096)
             challenge = getattr(self.server, 'start_challenge', None)
             if challenge and request == b'GET /syn443-start/' + challenge + b' HTTP/1.1\r\n':
-                Proxy.headers(stream)
-                self.request.sendall(b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge +
-                                     b'\r\nConnection: close\r\n\r\n')
+                self.start_reply(stream, b'HTTP/1.1 204 No Content\r\nX-Syn443-Start: ' + challenge +
+                                 b'\r\nConnection: close\r\n\r\n')
                 return
             if request.startswith(b'GET /syn443-payload '):
                 received = getattr(self.server, 'payload_received', None)
@@ -45,6 +44,10 @@ class RouteProxy(socketserver.BaseRequestHandler):
                 self.server.progress+=1
         else:
             self.route_probe(line)
+
+    def start_reply(self, stream, response):
+        Proxy.headers(stream)
+        self.request.sendall(response)
 
     def route_probe(self, line):
         if line.startswith(b'CONNECT 192.0.2.9:22 '):

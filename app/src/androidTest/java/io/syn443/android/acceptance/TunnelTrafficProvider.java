@@ -99,11 +99,20 @@ public final class TunnelTrafficProvider extends ContentProvider {
             stage = "before";
             Network vpn = requireTunnel(connectivity);
             if (signed) {
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    result.putString("result", "invalid_timeout_before");
+                    return result;
+                }
                 stage = "connect";
                 String answer = signedProbe(arg, deadline);
                 stage = "after";
                 if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
-                result.putString("result", SystemClock.elapsedRealtime() < deadline ? answer : "invalid_timeout");
+                // A late post-check invalidates success, but must not replace an
+                // earlier socket failure with an unrelated timeout.
+                if (answer.equals(arg + "_ok") && SystemClock.elapsedRealtime() >= deadline) {
+                    answer = "invalid_timeout_after";
+                }
+                result.putString("result", answer);
                 return result;
             }
             if ("ready".equals(method)) {
@@ -214,9 +223,10 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 }, signedRemaining(deadline), TimeUnit.MILLISECONDS);
                 socket.connect(new InetSocketAddress(InetAddresses.parseNumericAddress("203.0.113.10"), 80),
                         signedRemaining(deadline));
-                stage = "write";
                 signedRemaining(deadline);
+                stage = "write";
                 socket.getOutputStream().write(request);
+                signedRemaining(deadline);
                 stage = "read";
                 InputStream input = socket.getInputStream();
                 byte[] actual = new byte[expected.length];
@@ -224,19 +234,26 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 while (offset < actual.length) {
                     socket.setSoTimeout(signedRemaining(deadline));
                     int count = input.read(actual, offset, actual.length - offset);
+                    signedRemaining(deadline);
                     if (count <= 0) return "invalid_read";
                     offset += count;
                 }
                 if (!Arrays.equals(expected, actual)) return "invalid_reply";
+                stage = "eof";
                 socket.setSoTimeout(signedRemaining(deadline));
-                if (input.read() != -1) return "invalid_reply";
+                int trailing = input.read();
+                signedRemaining(deadline);
+                if (trailing != -1) return "invalid_reply";
                 return token + "_ok";
             } finally {
                 timer.shutdownNow();
             }
         } catch (SocketTimeoutException timeout) {
-            return "invalid_timeout";
+            return "invalid_timeout_" + stage;
         } catch (IOException failure) {
+            // The deadline task closes the socket and can interrupt a blocking
+            // operation with SocketException instead of SocketTimeoutException.
+            if (SystemClock.elapsedRealtime() >= deadline) return "invalid_timeout_" + stage;
             return "invalid_" + stage;
         }
     }

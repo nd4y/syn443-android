@@ -93,6 +93,7 @@ def stopped_rollback_recovered(controller,generation):
 class _StartReply:
     def __init__(self, expected):
         self.expected = expected
+        self.requested = threading.Event()
         self.writing = threading.Event()
         self.written = threading.Event()
         self.failed = threading.Event()
@@ -102,36 +103,31 @@ class _StartReply:
             return 'write_failed'
         if self.written.is_set():
             return 'sent'
-        return 'writing' if self.writing.is_set() else 'unseen'
-
-
-class _ObservedReplySocket:
-    """Observe only the exact challenge reply, never a periodic health response."""
-    def __init__(self, stream, witness):
-        self.settimeout = stream.settimeout
-        self.makefile = stream.makefile
-        self._send = stream.sendall
-        self._witness = witness
-
-    def sendall(self, data):
-        if data != self._witness.expected:
-            return self._send(data)
-        self._witness.writing.set()
-        try:
-            self._send(data)
-        except OSError:
-            self._witness.failed.set()
-            raise
-        self._witness.written.set()
+        if self.writing.is_set():
+            return 'writing'
+        return 'get_received' if self.requested.is_set() else 'unseen'
 
 
 class EnrolledRouteProxy(RouteProxy):
     def handle(self):
-        # Bind to the current trial before reading. A late write cannot mark a new trial.
-        witness = getattr(self.server, 'start_witness', None)
-        if witness is not None:
-            self.request = _ObservedReplySocket(self.request, witness)
+        # Bind before reading. A late GET or write cannot mark another trial.
+        self._witness = getattr(self.server, 'start_witness', None)
         super().handle()
+
+    def start_reply(self, stream, response):
+        # RouteProxy matched the exact challenge request line. Header reads
+        # can still fail before any attempt to write the corresponding reply.
+        if self._witness is None or response != self._witness.expected:
+            return super().start_reply(stream, response)
+        self._witness.requested.set()
+        Proxy.headers(stream)
+        self._witness.writing.set()
+        try:
+            self.request.sendall(response)
+        except OSError:
+            self._witness.failed.set()
+            raise
+        self._witness.written.set()
 
 
 def known_start_response(proxy, *, package=PACKAGE, stage='startup'):
@@ -785,7 +781,11 @@ def signed_probe_response(proxy, *, package, stage):
         # and teardown, but never replay the call after an uncertain delivery.
         try:
             raw = adb('shell', 'content', 'call', '--uri', 'content://' + package + '.traffic',
-                      '--method', 'signed-probe', '--arg', token, timeout=15).strip()
+                      '--method', 'signed-probe', '--arg', token, timeout=15)
+            if type(raw) is not bytes:
+                raw = b''
+            else:
+                raw = raw[:-2] if raw.endswith(b'\r\n') else raw.removesuffix(b'\n')
         except subprocess.TimeoutExpired:
             reason = 'adb_timeout'
         except (OSError, subprocess.CalledProcessError):
@@ -793,12 +793,13 @@ def signed_probe_response(proxy, *, package, stage):
         else:
             if raw == b'Result: Bundle[{result=' + challenge + b'_ok}]':
                 # The device can consume a local write just before sendall returns.
-                if witness.written.wait(1) and not witness.failed.is_set():
+                if witness.written.wait(1) and witness.requested.is_set() and not witness.failed.is_set():
                     return
                 reason = 'missing_proxy_send'
             else:
                 failure = re.fullmatch(
-                    rb'Result: Bundle\[\{result=invalid_(uid|before|connect|write|read|reply|after|timeout)\}\]', raw)
+                    rb'Result: Bundle\[\{result=invalid_(uid|before|connect|write|read|reply|eof|after|'
+                    rb'timeout(?:_(?:before|connect|write|read|eof|after))?)\}\]', raw)
                 reason = failure[1].decode('ascii') if failure else 'invalid_receipt'
         raise AssertionError(f'Signed policy probe failed (stage={stage}, proxy={witness.snapshot()}, reason={reason})')
     finally:

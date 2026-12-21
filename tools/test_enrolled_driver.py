@@ -1,4 +1,5 @@
 import copy
+import io
 import os
 import subprocess
 import xml.etree.ElementTree as ET
@@ -17,7 +18,7 @@ class SignedProbeTest(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}))
-        self.proxy = SimpleNamespace()
+        self.proxy = SimpleNamespace(health_ok=True, progress=0)
         self.peer = PACKAGE + '.test'
         self.token = 'ab' * 16
         self.raw = self.token.encode('ascii')
@@ -32,15 +33,34 @@ class SignedProbeTest(unittest.TestCase):
             witness = self.proxy.start_witness
             self.assertEqual(self.expected, witness.expected)
             self.assertEqual('unseen', witness.snapshot())
+            request = b'GET /syn443-start/' + self.raw + b' HTTP/1.1\r\n'
+            if send == 'health':
+                request = b'GET /generate_204 HTTP/1.1\r\n'
+            elif send == 'foreign':
+                request = request.replace(self.raw, b'cd' * 16)
+            elif send == 'stale_handler':
+                # The connection was accepted before the next trial was armed.
+                self.proxy.start_witness = driver._StartReply(self.expected.replace(self.raw, b'cd' * 16))
+            source = io.BytesIO(b'CONNECT 203.0.113.10:80 HTTP/1.1\r\n\r\n' + request + b'\r\n')
+
+            def read(limit):
+                if send == 'stale_handler':
+                    self.proxy.start_witness = witness
+                if send == 'headers_timeout' and witness.requested.is_set():
+                    raise TimeoutError(self.token)
+                return source.readline(limit)
+
             def write(data):
-                if send == 'broken':
-                    raise OSError()
-            stream = SimpleNamespace(settimeout=None, makefile=None, sendall=write)
-            socket = driver._ObservedReplySocket(stream, witness)
+                if data == self.expected and send != 'stale_handler':
+                    self.assertEqual('writing', witness.snapshot())
+                    if send == 'broken':
+                        raise OSError(self.token)
+            socket = SimpleNamespace(settimeout=lambda _: None, makefile=lambda _: SimpleNamespace(readline=read),
+                                     sendall=write)
             try:
-                socket.sendall(self.expected if send != 'health' else b'HTTP/1.1 204 No Content\r\n\r\n')
+                driver.EnrolledRouteProxy(socket, None, self.proxy)
             except OSError:
-                self.assertEqual('broken', send)
+                self.assertIn(send, ('broken', 'headers_timeout'))
             if isinstance(reply, Exception):
                 raise reply
             return reply
@@ -57,20 +77,39 @@ class SignedProbeTest(unittest.TestCase):
 
     def test_only_the_exact_peer_receipt_plus_matching_proxy_send_is_accepted(self):
         self.trial(self.ok)
-        for send in ('health', 'broken'):
+        self.trial(self.ok.replace(b'\n', b'\r\n'))
+        for send in ('health', 'foreign', 'stale_handler', 'broken', 'headers_timeout'):
             with self.subTest(send=send), patch.object(driver.threading.Event, 'wait', return_value=False) as wait, \
                     self.assertRaisesRegex(AssertionError, 'reason=missing_proxy_send'):
                 try:
                     self.trial(self.ok, send=send)
                 finally:
                     wait.assert_called_once_with(1)
-        for raw in (b'', self.ok.replace(self.raw, b'cd' * 16), self.ok + self.ok,
+        for raw in (None, self.ok.decode(), b'', self.ok.replace(self.raw, b'cd' * 16), self.ok + self.ok, b' ' + self.ok, self.ok + b'\n',
                     self.ok.replace(b'_ok', b'_ready'), self.ok + b'private data'):
             with self.assertRaisesRegex(AssertionError, 'reason=invalid_receipt'):
                 self.trial(raw)
 
+    def test_signed_probe_timeout_stage_and_exact_get_are_independent_of_reply(self):
+        for stage in ('before', 'connect', 'write', 'read', 'eof', 'after'):
+            raw = f'Result: Bundle[{{result=invalid_timeout_{stage}}}]'.encode()
+            for send, observed in (('foreign', 'unseen'), ('health', 'unseen'), ('headers_timeout', 'get_received'),
+                                   ('broken', 'write_failed'), ('exact', 'sent')):
+                with self.subTest(stage=stage, send=send), self.assertRaises(AssertionError) as failure:
+                    self.trial(raw, send=send)
+                self.assertEqual(f'Signed policy probe failed (stage=signature, proxy={observed}, reason=timeout_{stage})',
+                                 str(failure.exception))
+                self.assertIsNone(failure.exception.__context__)
+
+    def test_unknown_signed_probe_timeout_is_redacted_and_terminal(self):
+        for suffix in (b'uid', b'reply', b'', b'read_extra', b'read\nextra', self.raw, b'after}]\nother'):
+            with self.assertRaises(AssertionError) as failure:
+                self.trial(b'Result: Bundle[{result=invalid_timeout_' + suffix + b'}]', send='headers_timeout')
+            self.assertEqual('Signed policy probe failed (stage=signature, proxy=get_received, reason=invalid_receipt)',
+                             str(failure.exception))
+
     def test_provider_failure_and_ambiguous_delivery_do_not_replay_or_expose_payloads(self):
-        for stage in ('uid', 'before', 'connect', 'write', 'read', 'reply', 'after', 'timeout'):
+        for stage in ('uid', 'before', 'connect', 'write', 'read', 'reply', 'eof', 'after', 'timeout'):
             with self.assertRaisesRegex(AssertionError, f'reason={stage}\\)'):
                 self.trial(f'Result: Bundle[{{result=invalid_{stage}}}]'.encode())
         for cause, reply in (('adb_timeout', subprocess.TimeoutExpired(self.token, 15)),
@@ -89,7 +128,7 @@ class SignedProbeTest(unittest.TestCase):
         with patch.dict(os.environ, {'SYN443_CI_AVD': 'other'}), self.assertRaises(ValueError):
             driver.signed_probe_response(self.proxy, package=self.peer, stage='baseline')
         self.call.assert_not_called()
-        self.assertFalse(vars(self.proxy))
+        self.assertEqual({'health_ok': True, 'progress': 0}, vars(self.proxy))
 
 
 class DiagnosticEntryTest(unittest.TestCase):
