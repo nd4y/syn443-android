@@ -365,6 +365,10 @@ func reportSelectedProxy(manager adapter.OutboundManager, tag string) string {
 		return ""
 	}
 	graph := &reportProxyGraph{OutboundManager: manager, nodes: make(map[string]adapter.Outbound)}
+	return graph.selectedTCP(tag)
+}
+
+func (graph *reportProxyGraph) selectedTCP(tag string) string {
 	if _, err := validatedVLESSDetour(graph, tag); err != nil {
 		return ""
 	}

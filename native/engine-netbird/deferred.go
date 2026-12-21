@@ -29,8 +29,9 @@ type Deferred struct {
 	adapter.Outbound
 	mu             sync.RWMutex
 	current        *Outbound
-	reportEpoch    uint64 // guarded by mu, including final sampler publication
-	reportUpdates  int    // overlapping physical updates keep both caches fenced
+	probeCancel    context.CancelFunc // occupied through actual management probe completion
+	reportEpoch    uint64             // guarded by mu, including final sampler publication
+	reportUpdates  int                // overlapping physical updates keep both caches fenced
 	makePeer       func() (*Outbound, error)
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -174,6 +175,9 @@ func (d *Deferred) InterfaceUpdated() {
 	// The outbound can survive a handover. Retire both cached pages and the
 	// fallback header before waiting for its job lock or the underlay reset.
 	d.reportUpdates++
+	if d.probeCancel != nil {
+		d.probeCancel()
+	}
 	d.header.Store(connectionHeader{Mode: reportMode(d.options.ConnectionMode), ConnectionUnknown: true})
 	d.resetReportViewsLocked()
 	d.mu.Unlock()
@@ -329,6 +333,9 @@ func (d *Deferred) run() {
 		}
 		d.failure.Store(redactStartupFailure(err, d.options.SetupKey))
 		d.mu.Lock()
+		if d.probeCancel != nil {
+			d.probeCancel()
+		}
 		d.current = nil
 		d.mu.Unlock()
 		if d.ctx.Err() != nil {

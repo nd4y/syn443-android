@@ -81,6 +81,10 @@ check_selector_sessions() {
     jq -es '[.[] | select(.Package == "io.syn443/bridge" and
         .Test == "TestDefaultURLTestVLESSRecoversAfterInnerTLSClosure" and
         .Action != "output") | .Action] == ["run","pass"]' "$1"
+    for test in TestManagementProbeUsesSingleAuthenticatedExchange TestManagementProbeRejectsTLSAndEmptyResponse TestManagementProbeRejectsInvalidOriginsBeforeDial TestManagementProbeBoundsCancellationAndLateDial TestManagementProbeNeverRedialsOrRetries TestControlProbePinsTCPLeafAndRequiresSameOriginOwner TestControlProbeRejectsUnsafeOrChangedSelection TestControlProbeRetiresAcrossRealNetworkUpdate; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/engine-netbird" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     for test in TestFinalTCPWindowRequiresUnchangedLease TestFinalTCPRecheckConfiguration TestFinalTCPRecheckRequiresLiveOwner TestFinalTCPRecheckSignalsManagedURLTest TestRuntimeHandoverNotificationOrder; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
