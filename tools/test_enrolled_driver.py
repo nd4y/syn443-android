@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from run_enrolled_vpn import stopped_rollback_recovered, failure_summary, logout, committed_online, enrolled_management_outage, prepare_emulator_wifi, operator_mode_candidates
 from run_vpn_process_faults import ControlUnavailable
-from run_enrolled_vpn import PACKAGE, tap_connect_once
+from run_enrolled_vpn import PACKAGE, tap_connect_once, verify_outage_queue
 
 
 class SignedPolicyReadinessTest(unittest.TestCase):
@@ -167,6 +167,31 @@ class StoppedControllerRecoveryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 enrolled_management_outage(None, None, 0)
             adb.assert_not_called()
+
+    def test_queue_pressure_requires_rejected_full_batch_and_an_exact_observation_after_stop(self):
+        from unittest.mock import call
+        witness = b'INSTRUMENTATION_RESULT: outageQueue=bounded_with_loss\nINSTRUMENTATION_CODE: -1\n'
+        fixture = SimpleNamespace(telemetry_outage=True, rejected_batch_sizes=[32], telemetry_receipts=[])
+        with patch('run_enrolled_vpn.call') as stop, patch('run_enrolled_vpn.await_condition') as wait, \
+                patch('run_enrolled_vpn.adb', return_value=witness) as reader:
+            wait.side_effect = lambda predicate: stop.assert_called_once_with('disconnect')
+            verify_outage_queue(fixture)
+            self.assertEqual(reader.call_args, call('shell', 'am', 'instrument', '-w', '-e',
+                'verifyOutageQueue', 'true', PACKAGE + '.test/io.syn443.android.EnrollmentDriver', timeout=45))
+            wait.assert_called_once()
+        for invalid in [b'', witness + witness, witness.replace(b'bounded_with_loss', b'failed'),
+                        witness.replace(b'-1', b'0'), witness + b'INSTRUMENTATION_FAILED: private\n']:
+            with self.subTest(invalid=invalid), patch('run_enrolled_vpn.call'), \
+                    patch('run_enrolled_vpn.await_condition'), patch('run_enrolled_vpn.adb', return_value=invalid):
+                with self.assertRaisesRegex(AssertionError, '^Missing bounded outage queue evidence$'):
+                    verify_outage_queue(fixture)
+        for sizes, receipts in [([], []), ([31], []), ([32], [1]), ([32, 33], []), ([32]*17, [])]:
+            fixture.rejected_batch_sizes, fixture.telemetry_receipts = sizes, receipts
+            with patch('run_enrolled_vpn.call') as stop, patch('run_enrolled_vpn.adb') as reader:
+                with self.assertRaises(AssertionError):
+                    verify_outage_queue(fixture)
+                reader.assert_not_called()
+                stop.assert_not_called()
 
     def test_management_port_is_restored_if_the_app_does_not_observe_a_refusal(self):
         from unittest.mock import call

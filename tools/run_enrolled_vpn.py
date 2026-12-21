@@ -513,6 +513,23 @@ def rejected_program_updates(fixture, reserve, generation, engine, activation, t
         fixture.policy_example = None
 
 
+def verify_outage_queue(fixture):
+    # Read the encrypted queue only after the last traffic and binding checks.
+    # Instrumentation may restart the app so this must never precede those checks.
+    assert fixture.telemetry_outage and not fixture.telemetry_receipts
+    assert 1 <= len(fixture.rejected_batch_sizes) <= 16
+    assert fixture.rejected_batch_sizes[0] == 32 and all(1 <= size <= 32 for size in fixture.rejected_batch_sizes)
+    call('disconnect')
+    await_condition(vpn_stopped)
+    result = adb('shell', 'am', 'instrument', '-w', '-e', 'verifyOutageQueue', 'true',
+                 PACKAGE + '.test/io.syn443.android.EnrollmentDriver', timeout=45)
+    lines = result.splitlines()
+    if (lines.count(b'INSTRUMENTATION_RESULT: outageQueue=bounded_with_loss') != 1
+            or lines.count(b'INSTRUMENTATION_CODE: -1') != 1
+            or any(line.startswith(b'INSTRUMENTATION_FAILED') for line in lines)):
+        raise AssertionError('Missing bounded outage queue evidence')
+
+
 def enrolled_management_outage(fixture, proxy, generation):
     from process_failure_evidence import reverse_snapshot
 
@@ -1173,6 +1190,7 @@ def main():
         fixture=Fixture(config,assigned_device=device,policy_ttl_seconds=3600 if telemetry=='stopped' else 600)
         fixture_port=fixture.server.server_port
         fixture.telemetry_enabled=telemetry is not None
+        fixture.telemetry_outage = telemetry == 'pressure'
         fixture.diagnostic_enabled=diagnostic
         if support_status:
             fixture.support_status=SupportStatusScenario(fixture.publisher)
@@ -1185,7 +1203,7 @@ def main():
         call('auth-bootstrap-file');await_condition(lambda:call('auth-status').get('configured') and not call('auth-status').get('busy'),20)
         before=proxy.progress
         driver=subprocess.run(['adb','-e','shell','am','instrument','-w','-e','fixturePort',str(fixture_port),'-e','fixtureCa',fixture.ca,
-            *(['-e','fixtureTelemetry','stopped' if telemetry=='stopped' else 'true'] if telemetry else []),
+            *(['-e','fixtureTelemetry',telemetry if telemetry in ('stopped', 'pressure') else 'true'] if telemetry else []),
             PACKAGE+'.test/io.syn443.android.EnrollmentDriver'],capture_output=True,timeout=(150 if telemetry=='stopped' else 75) + (60 if telemetry else 0))
         result=driver.stdout.decode()
         if driver.returncode or 'synthetic_enrollment_verified' not in result or 'INSTRUMENTATION_CODE: -1' not in result:
@@ -1234,7 +1252,7 @@ def main():
         for name in names:
             case=ET.SubElement(suite,'testcase',classname='io.syn443.android.EnrolledVpn',name=name)
             try:
-                telemetry_modes={'enrolledManagementOutageRetainsTunnelThroughControllerDeath':'foreground',
+                telemetry_modes={'enrolledManagementOutageRetainsTunnelThroughControllerDeath':'pressure',
                                  'enrolledCandidateRegressionRollsBack':'foreground',
                                  'enrolledStoppedTelemetryUsesScheduledWorkWithoutRevivingVpn':'stopped'}
                 driver_result=setup(name=='enrolledPendingAssignmentRetriesWhileVisible',
@@ -1260,7 +1278,13 @@ def main():
                     except AssertionError:pass
                     measure_known_starts(proxy,fixture,generation)
                 elif name=='enrolledManagementOutageRetainsTunnelThroughControllerDeath':
+                    # No telemetry acknowledgements, including while the API/IdP listener
+                    # is up. Require a real full batch before cutting the shared path.
+                    assert fixture.telemetry_outage
+                    await_condition(lambda: bool(fixture.rejected_batch_sizes), 90)
+                    assert fixture.rejected_batch_sizes[0] == 32 and not fixture.telemetry_receipts
                     enrolled_management_outage(fixture, proxy, generation)
+                    verify_outage_queue(fixture)
                 elif name=='enrolledDiagnosticWindowSendsFrozenCountersOnce':
                     enrolled_diagnostic_window(fixture, proxy, generation)
                 elif name=='enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt':

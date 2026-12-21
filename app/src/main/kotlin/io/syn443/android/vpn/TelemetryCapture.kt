@@ -39,6 +39,7 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
     companion object {
         const val ROUTINE_MS = 300_000L
         const val URGENT_MS = 60_000L
+        private val opaque = Regex("[A-Za-z0-9_-]{43}")
 
         private fun criticalEvent(code: String) = when (code) {
             "native_disconnected" -> "engine" to "unexpected_exit"
@@ -51,7 +52,7 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
         fun hasNewPressure(snapshot: JSONObject, through: Long): Boolean {
             val events = snapshot.optJSONArray("events") ?: return false
             var pending = 0
-            for (i in 0 until minOf(events.length(), 64)) {
+            for (i in 0 until minOf(events.length(), TechnicalTelemetry.SOURCE_RING_SIZE)) {
                 val row = events.optJSONObject(i) ?: continue
                 if (row.optLong("sequence") <= through) continue
                 pending++
@@ -107,11 +108,35 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
         if (latest.attemptedAt > 0 && nowMs - latest.attemptedAt < interval) return false
         return commit { putLong("attempt", nowMs); putString("attemptFirst", first) }
     }
-    fun sample(state:JSONObject,consent:Consent,build:Int):Pair<List<TechnicalTelemetry.Queued>,Long> {
-        val rows=state.optJSONArray("events") ?: return emptyList<TechnicalTelemetry.Queued>() to consent.through
+    /** StateStore evicts only the oldest row. A gap is provable only from an
+     * intact, full tail and an explicit cursor in the same consent session.
+     * Filtering a retained row never creates a source loss. */
+    @Synchronized private fun sourceGap(state: JSONObject, cursor: Consent): Long {
+        val rows = state.optJSONArray("events") ?: return 0
+        if (rows.length() != TechnicalTelemetry.SOURCE_RING_SIZE || !prefs.contains("through") ||
+            !opaque.matches(cursor.scope) || !opaque.matches(cursor.session)) return 0
+        val live = consent(cursor.scope) ?: return 0
+        if (live.session != cursor.session || live.through !in 0..cursor.through) return 0
+        fun exact(value: Any?): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }
+        val last = exact(state.opt("eventSequence")) ?: return 0
+        if (last !in 1L..9_007_199_254_740_991L) return 0
+        val missingThrough = last - TechnicalTelemetry.SOURCE_RING_SIZE
+        if (missingThrough <= cursor.through) return 0
+        for (i in 0 until rows.length()) {
+            if (exact(rows.optJSONObject(i)?.opt("sequence")) != missingThrough + 1 + i) return 0
+        }
+        return missingThrough - cursor.through
+    }
+
+    fun sample(state:JSONObject,consent:Consent,build:Int):Triple<List<TechnicalTelemetry.Queued>,Long,Long> {
+        val rows=state.optJSONArray("events") ?: return Triple(emptyList(), consent.through, 0L)
         val output=ArrayList<TechnicalTelemetry.Queued>()
         var through=consent.through
-        for(i in 0 until rows.length().coerceAtMost(64)) {
+        for(i in 0 until rows.length().coerceAtMost(TechnicalTelemetry.SOURCE_RING_SIZE)) {
             val row=rows.optJSONObject(i) ?: continue
             val sequence=row.optLong("sequence")
             if(sequence<=through)continue
@@ -164,6 +189,6 @@ internal class TelemetryCapture(context:Context,namespace:String="technical-tele
             if(runCatching {event.validate()}.isSuccess)output+=TechnicalTelemetry.Queued(
                 TechnicalTelemetry.Key(consent.session,build,policyRevision,algorithmRevision),event)
         }
-        return output to through
+        return Triple(output, through, sourceGap(state, consent))
     }
 }

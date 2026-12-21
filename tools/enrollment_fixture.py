@@ -114,6 +114,8 @@ class Fixture:
         self.example_deliveries={}
         self.telemetry_enabled=False
         self.telemetry_receipts=[]
+        self.telemetry_outage = False
+        self.rejected_batch_sizes = []
         self.telemetry_requests=0
         self.diagnostic_enabled = False
         self.diagnostic_plain_pulls = 0
@@ -243,6 +245,10 @@ class Fixture:
                 ids.append(event['id'])
                 outcomes.append((event['kind'],event['code']))
             assert len(set(ids))==len(ids)
+            if self.telemetry_outage:
+                assert len(self.rejected_batch_sizes) < 16
+                self.rejected_batch_sizes.append(len(ids))
+                return 503, {'code': 'temporarily_unavailable'}, {}
             self.telemetry_receipts.append((time.monotonic(),outcomes))
             return 200,{'schemaVersion':1,'eventIds':ids},{}
         if parsed.path=='/v1/device/policy/status':

@@ -1,6 +1,8 @@
 package io.syn443.identity
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -9,6 +11,7 @@ object TechnicalTelemetry {
     const val MAX_BYTES=16_384
     const val MAX_BATCH=32
     const val MAX_QUEUE=128
+    const val SOURCE_RING_SIZE=64
     private const val MAX_TIME=9_007_199_254_740_991L
     private const val RETRY_WINDOW=7*24*60*60*1000L
     private const val FUTURE_TOLERANCE=300_000L
@@ -62,9 +65,15 @@ object TechnicalTelemetry {
         }
     }
 
-    @Serializable data class Losses(val overflow: Long = 0, val expired: Long = 0, val future: Long = 0) {
+    @OptIn(ExperimentalSerializationApi::class)
+    @Serializable data class Losses(
+        val overflow: Long = 0, val expired: Long = 0, val future: Long = 0,
+        // Missing source positions, not inferred event types or upload failures.
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val sourceGap: Long = 0,
+    ) {
         internal fun validate() {
             require(overflow in 0..MAX_TIME && expired in 0..MAX_TIME && future in 0..MAX_TIME)
+            require(sourceGap in 0..MAX_TIME)
         }
 
         internal fun withOverflow() = copy(overflow = (overflow + 1).coerceAtMost(MAX_TIME))
@@ -100,6 +109,7 @@ object TechnicalTelemetry {
             require(entries.map {it.event.id}.toSet().size==entries.size)
             entries.forEach(Queued::validate)
             losses.validate()
+            require(losses.sourceGap <= capturedThrough)
         }
 
         fun offer(current:String,item:Queued):Snapshot {
@@ -131,10 +141,21 @@ object TechnicalTelemetry {
             return copy(entries = retained, losses = losses.withAgeLosses(stale, dropped.size - stale))
         }
 
+        /** A full ring can contain only filtered rows. No upload or clock is needed to record its gap. */
+        fun recordSourceGap(current: String, through: Long, missing: Long): Snapshot {
+            validate()
+            require(current == scope && through in capturedThrough..MAX_TIME && missing in 1..MAX_TIME)
+            if (through == capturedThrough) return this
+            require(missing <= through - capturedThrough - SOURCE_RING_SIZE)
+            return copy(capturedThrough = through,
+                losses = losses.copy(sourceGap = (losses.sourceGap + missing).coerceAtMost(MAX_TIME)))
+        }
+
         /** Commit the capture cursor with losses so a retry cannot recount discarded events. */
-        fun capture(current: String, items: List<Queued>, through: Long, nowMs: Long): Snapshot {
+        fun capture(current: String, items: List<Queued>, through: Long, nowMs: Long, sourceGap: Long = 0): Snapshot {
             require(through >= capturedThrough)
             var queue = expired(current, nowMs)
+            if (sourceGap != 0L) queue = queue.recordSourceGap(current, through, sourceGap)
             if (through == capturedThrough || items.isEmpty()) return queue
 
             val window = ageWindow(nowMs)

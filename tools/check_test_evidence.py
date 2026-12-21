@@ -434,6 +434,7 @@ if mode=="emulator":
         ("io.syn443.android.TechnicalTelemetryDiskTest","firstOrdinaryEventAfterEmptyOptInUsesTheExistingTickAndKeepsRetryLimits"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","encryptedQueueRestartsWithoutExposingAnotherEnrollment"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","legacyEncryptedQueueUpgradesAndPersistsLossesAfterRestartAndAcknowledgment"),
+        ("io.syn443.android.TechnicalTelemetryDiskTest","sourceGapNeedsAnIntactRingAndCurrentConsentAcrossRestart"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","productionNetworkTransitionsUseThePriorityEventVocabulary"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","consentFenceDropsPriorEventsAndRawDiagnosticStrings"),
         ("io.syn443.android.TechnicalTelemetryDiskTest","onlyConfirmedRouteSelectionCarriesItsPolicyAndAlgorithmRevisions"),
@@ -529,6 +530,7 @@ if mode=="identity":
         ("io.syn443.identity.TelemetryTest","queueCapsBatchesAndExpiresOldEvidenceWithoutReordering"),
         ("io.syn443.identity.TelemetryTest","protectedEventsDisplaceTheOldestLowerPriorityWithoutReordering"),
         ("io.syn443.identity.TelemetryTest","refusedCaptureIsCountedOnceAndAcknowledgmentPreservesItsLocalMetadata"),
+        ("io.syn443.identity.TelemetryTest","sourceGapIsLocalBoundedAndCommittedWithTheCaptureCursor"),
         ("io.syn443.identity.TelemetryTest","captureExpiresBeforeEvictionAndKeepsTheSevenDayAndClockBoundaries"),
     } <= {(c.get("classname"),c.get("name")) for c in cases}, "Required telemetry queue or wire cases missing"
     assert ("io.syn443.identity.BootstrapTrustTest", "enrollmentCannotSupplyAnEngineLocationOrExecutableModule") in {

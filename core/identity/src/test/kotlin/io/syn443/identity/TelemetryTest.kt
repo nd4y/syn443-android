@@ -81,6 +81,32 @@ class TelemetryTest {
         assertEquals(9L, acked.capturedThrough)
     }
 
+    @Test fun sourceGapIsLocalBoundedAndCommittedWithTheCaptureCursor() {
+        val initial = TechnicalTelemetry.Snapshot(1, owner, listOf(queued(1)),
+            TechnicalTelemetry.Losses(overflow = 2, expired = 1), capturedThrough = 12)
+        val row = queued(2)
+        val plain = initial.capture(owner, listOf(row), 79, now)
+        val captured = initial.capture(owner, listOf(row), 79, now, sourceGap = 3)
+        assertEquals(plain.copy(losses = initial.losses.copy(sourceGap = 3)), captured)
+        assertArrayEquals(checkNotNull(plain.peek(owner)).body(), checkNotNull(captured.peek(owner)).body())
+        assertEquals(captured, captured.capture(owner, listOf(row), 79, now, sourceGap = 3))
+
+        val acknowledged = captured.acknowledged(owner, checkNotNull(captured.peek(owner)))
+        val empty = acknowledged.capture(owner, emptyList(), 144, now, sourceGap = 1)
+        assertNull(empty.peek(owner))
+        assertEquals(144L, empty.capturedThrough)
+        assertEquals(4L, empty.losses.sourceGap)
+        assertEquals(empty, empty.recordSourceGap(owner, 144, 1))
+        assertThrows(IllegalArgumentException::class.java) { empty.capture(other, emptyList(), 209, now, 1) }
+        assertThrows(IllegalArgumentException::class.java) { empty.recordSourceGap(other, 209, 1) }
+        assertThrows(IllegalArgumentException::class.java) { empty.recordSourceGap(owner, 143, 1) }
+        assertThrows(IllegalArgumentException::class.java) { empty.recordSourceGap(owner, 209, 2) }
+        assertThrows(IllegalArgumentException::class.java) { empty.capture(owner, emptyList(), 209, now, -1) }
+        assertThrows(IllegalArgumentException::class.java) {
+            empty.copy(losses = empty.losses.copy(sourceGap = Long.MAX_VALUE)).validate()
+        }
+    }
+
     @Test fun captureExpiresBeforeEvictionAndKeepsTheSevenDayAndClockBoundaries() {
         val week = 7 * 24 * 60 * 60 * 1000L
         val stale = event(1, "engine", "native_crash", age = week + 1)

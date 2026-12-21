@@ -3526,10 +3526,14 @@
       "status": "partial",
       "evidence": [
         "docs/implementation-status.md#management-outage-on-wi-fi",
+        "app/src/androidTest/kotlin/io/syn443/android/EnrollmentDriver.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/TechnicalTelemetryDiskTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/TelemetryTest.kt",
+        "tools/test_enrolled_driver.py",
         "tools/run_enrolled_vpn.py",
         "app/src/main/kotlin/io/syn443/android/vpn/PhysicalIdentityRoute.kt"
       ],
-      "implementationScope": "The enrolled Wi-Fi scenario retains the active tunnel through a simulated management outage and controller death.",
+      "implementationScope": "The enrolled Wi-Fi scenario requires useful traffic before and after management loss, controller restart and lease renewal. The test seeds a full queue under synthetic consent, requires a rejected full batch and checks local eviction after recovery.",
       "remainingScope": "Repeat with independent identity, subscription and control outages, verify lease expiry, durable queues and recovery on physical networks."
     },
     {

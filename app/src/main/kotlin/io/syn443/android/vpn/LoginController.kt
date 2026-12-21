@@ -2011,8 +2011,8 @@ class LoginController private constructor(private val context:android.app.Applic
             val queueKey=Identity.hash(("syn443/telemetry-queue/"+authority.scope+"/"+consent.session).toByteArray(Charsets.US_ASCII))
             val old=telemetryDisk.read(queueKey)
             val capture = consent.copy(through = maxOf(consent.through, old.capturedThrough))
-            val (new, through) = telemetryCapture.sample(state().read(), capture, io.syn443.android.BuildConfig.VERSION_CODE)
-            val queue = old.capture(queueKey, new, through, now)
+            val (new, through, gap) = telemetryCapture.sample(state().read(), capture, io.syn443.android.BuildConfig.VERSION_CODE)
+            val queue = old.capture(queueKey, new, through, now, gap)
             currentConsent()
             if(queue!=old)telemetryDisk.write(queueKey,queue)
             val batch = queue.peek(queueKey)
@@ -2126,8 +2126,12 @@ class LoginController private constructor(private val context:android.app.Applic
         if (cachedTime != null && telemetryCapture.retryDelay(consent, cachedTime.lowerMs) > 0) return true
         val old = telemetryDisk.read(queueKey)
         val capture = consent.copy(through = maxOf(consent.through, old.capturedThrough))
-        val (events, through) = telemetryCapture.sample(stopped, capture, io.syn443.android.BuildConfig.VERSION_CODE)
+        val (events, through, gap) = telemetryCapture.sample(stopped, capture, io.syn443.android.BuildConfig.VERSION_CODE)
         if (events.isEmpty() && old.entries.isEmpty()) {
+            if (gap > 0L) {
+                checkOwner()
+                telemetryDisk.write(queueKey, old.recordSourceGap(queueKey, through, gap))
+            }
             return through == consent.through || telemetryCapture.recorded(consent, through)
         }
         val physical = PhysicalIdentityRoute.capture(context, wifiOnly=true, unmeteredOnly=true)
@@ -2161,7 +2165,7 @@ class LoginController private constructor(private val context:android.app.Applic
                 if (!permission.technicalTelemetry) return@withProtocol true
                 val window = permission.time.window(boot(),elapsed())
                 val now = window.upperMs
-                val queue = old.capture(queueKey, events, through, now)
+                val queue = old.capture(queueKey, events, through, now, gap)
                 if (queue != old) telemetryDisk.write(queueKey, queue)
                 if (!telemetryCapture.recorded(consent, through)) return@withProtocol true
                 val batch = queue.peek(queueKey) ?: return@withProtocol true

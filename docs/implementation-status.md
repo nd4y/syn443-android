@@ -663,6 +663,25 @@ route-choice explanations and traffic checks across all four modes.
 
 ## Management outage on Wi-Fi
 
+AC17 now combines the connectivity test with a full encrypted queue.
+Only the Android test APK seeds 128 synthetic records on a disposable
+emulator after enrollment and consent, before VPN startup. The fixture
+rejects telemetry with HTTP 503, including while management is reachable.
+The test requires a complete batch of 32 before interrupting the shared
+management path. After the traffic checks and policy renewal, it stops
+the VPN and reads the same consent-bound queue. It requires 128 entries,
+a new event, positive overflow and zero time-based removals. The
+instrumentation returns only a verdict. It does not measure throughput
+or claim an existing TCP stream survived process death.
+
+Local source gaps count missing sequence positions ahead of a complete
+64-record lifecycle ring. They provide no evidence about the kind of
+records lost. They are separate from encrypted queue overflow and never
+enter a wire batch. Older queues default to zero. Once a nonzero gap is
+stored, retain a compatible reader when rolling back to avoid making
+the local queue unreadable.
+
+
 The enrolled VPN test can disconnect the shared issuer, policy API and
 telemetry endpoint while the application proxy continues to answer. It checks
 a TCP refusal from the application UID before and after killing the controller,

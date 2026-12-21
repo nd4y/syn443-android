@@ -353,6 +353,77 @@ class TechnicalTelemetryDiskTest {
         }finally {first.erase()}
     }
 
+    @Test fun sourceGapNeedsAnIntactRingAndCurrentConsentAcrossRestart() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "test-gap-" + UUID.randomUUID().toString().replace("-", "")
+        val capture = TelemetryCapture(context, namespace)
+        val disk = TechnicalTelemetryDisk(context, namespace)
+        val owner = Identity.random()
+        val now = 1_800_000_000_000L
+        fun ring(last: Int, count: Int = 64): JSONObject {
+            val rows = JSONArray()
+            for (n in last - count + 1..last) rows.put(JSONObject().put("sequence", n).put("at", now)
+                .put("elapsed", 50).put("networkEpoch", 1).put("code", "network_changed"))
+            return JSONObject().put("eventSequence", last).put("events", rows)
+        }
+        try {
+            capture.enable(owner, 100)
+            val consent = checkNotNull(capture.consent(owner))
+            val scope = Identity.hash(("syn443/telemetry-queue/" + owner + "/" + consent.session).toByteArray())
+            fun gap(state: JSONObject) = capture.sample(state, consent, 52).third
+            assertEquals(0L, gap(ring(99)))
+            assertEquals(0L, gap(ring(164)))
+            assertEquals(0L, gap(ring(169, 63)))
+            assertEquals(0L, gap(ring(169, 65)))
+            assertEquals(0L, gap(ring(169).apply { remove("eventSequence") }))
+            assertEquals(0L, gap(ring(169).put("eventSequence", 170)))
+            assertEquals(0L, gap(ring(169).apply { getJSONArray("events").getJSONObject(3).put("sequence", 108) }))
+            assertEquals(0L, gap(ring(169).apply { getJSONArray("events").getJSONObject(0).put("sequence", "106") }))
+
+            val previous = TechnicalTelemetry.Snapshot(1, scope, emptyList(), TechnicalTelemetry.Losses(overflow = 2), 97)
+            val encoded = Canonical.json.encodeToJsonElement(TechnicalTelemetry.Snapshot.serializer(), previous)
+            assertFalse("sourceGap" in encoded.jsonObject.getValue("losses").jsonObject)
+            disk.write(scope, previous)
+            assertEquals(previous, disk.read(scope))
+            val state = ring(169)
+            state.getJSONArray("events").getJSONObject(0).put("code", "filtered")
+            val (items, through, skipped) = capture.sample(state, consent, 52)
+            assertEquals(63, items.size)
+            assertEquals(5L, skipped)
+            val captured = previous.capture(scope, items, through, now, skipped)
+            assertEquals(TechnicalTelemetry.Losses(overflow = 2, sourceGap = 5), captured.losses)
+            disk.write(scope, captured)
+            // Process death before SharedPreferences advanced must not recount the missing prefix.
+            val restored = TechnicalTelemetryDisk(context, namespace).read(scope)
+            assertEquals(captured, restored)
+            val cursor = consent.copy(through = maxOf(consent.through, restored.capturedThrough))
+            val (again, end, missed) = TelemetryCapture(context, namespace).sample(state, cursor, 52)
+            assertEquals(0L, missed)
+            assertEquals(restored, restored.capture(scope, again, end, now, missed))
+            assertEquals(1L, capture.sample(ring(234), cursor, 52).third)
+            assertTrue(capture.recorded(consent, through))
+            assertEquals(0L, gap(ring(234))) // stale cursor
+            capture.disable()
+            assertEquals(0L, capture.sample(ring(234), cursor, 52).third)
+            capture.enable(Identity.random(), 234)
+            assertEquals(0L, capture.sample(ring(300), cursor, 52).third)
+            capture.enable(owner, 300)
+            val fresh = checkNotNull(capture.consent(owner))
+            assertNotEquals(consent.session, fresh.session)
+            assertEquals(0L, capture.sample(ring(365), cursor, 52).third)
+            assertEquals(0L, capture.sample(ring(364), fresh, 52).third)
+            assertEquals(1L, capture.sample(ring(365), fresh, 52).third)
+            context.getSharedPreferences(namespace, android.content.Context.MODE_PRIVATE).edit().remove("through").apply()
+            assertEquals(0L, capture.sample(ring(365), fresh, 52).third)
+            capture.disable()
+            capture.enable(owner, 0)
+            assertEquals(1L, capture.sample(ring(65), checkNotNull(capture.consent(owner)), 52).third)
+        } finally {
+            capture.disable()
+            disk.erase()
+        }
+    }
+
     @Test fun legacyEncryptedQueueUpgradesAndPersistsLossesAfterRestartAndAcknowledgment() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val namespace = "test-loss-" + UUID.randomUUID().toString().replace("-", "")
