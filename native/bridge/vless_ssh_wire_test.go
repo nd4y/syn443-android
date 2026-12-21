@@ -110,6 +110,27 @@ func xhttpWire(t *testing.T, version, clientMode, serverMode string) (map[string
 
 func vlessTransportWire(t *testing.T, alpn []string, clientOptions, serverOptions map[string]any) (map[string]any, *box.Box) {
 	t.Helper()
+	in, out := vlessWireNodes(t, alpn, clientOptions, serverOptions)
+	server := wireConfiguredBox(t, []map[string]any{in}, []map[string]any{{"type": "direct", "tag": "direct"}})
+	return out, server
+}
+
+// Only the exit server is permitted to resolve the isolated control name.
+// The Android-facing client still fails the test on any physical DNS lookup.
+func vlessWireWithResolver(t *testing.T, resolver Protector) (map[string]any, *box.Box) {
+	t.Helper()
+	in, out := vlessWireNodes(t, []string{"h2", "http/1.1"}, nil, nil)
+	network := map[string]any{"dns": map[string]any{
+		"servers": []any{map[string]any{"type": "local", "tag": "control"}},
+		"final":   "control",
+	}}
+	server, _ := wireNetworkBoxWithResolver(t, []map[string]any{in},
+		[]map[string]any{{"type": "direct", "tag": "direct"}}, network, resolver)
+	return out, server
+}
+
+func vlessWireNodes(t *testing.T, alpn []string, clientOptions, serverOptions map[string]any) (map[string]any, map[string]any) {
+	t.Helper()
 	cert, key, _ := wireTLS(t)
 	uuid := wireUUID(t)
 	var port int
@@ -132,8 +153,7 @@ func vlessTransportWire(t *testing.T, alpn []string, clientOptions, serverOption
 		in["transport"] = serverOptions
 		out["transport"] = clientOptions
 	}
-	server := wireConfiguredBox(t, []map[string]any{in}, []map[string]any{{"type": "direct", "tag": "direct"}})
-	return out, server
+	return in, out
 }
 
 func TestRegisteredVLESSTLSTransportsActualPayloadAndDetour(t *testing.T) {
