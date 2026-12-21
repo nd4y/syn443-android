@@ -60,6 +60,16 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
     // also spends the retry, but cannot prove a pair of early TLS closures.
     @Volatile internal var handshakeRetryWasEof = false
         private set
+    @Volatile internal var secondHandshakeEof = false
+        private set
+
+    // Stage.TLS includes wrapping the socket, setting parameters and checking
+    // the peer. Only the handshake itself can supply the second observation.
+    internal fun recordHandshakeFailure(error: IOException) {
+        secondHandshakeEof = stage == Stage.TLS && handshakeRetried && handshakeRetryWasEof &&
+            transientTlsClosure(error) == TlsFailureDetail.EOF
+    }
+
     // A silent first ClientHello must leave time for a different address
     // family, but only if both handshakes have a useful budget left.
     internal fun dualStackHandshakeMillis(): Int? {
@@ -234,7 +244,7 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
                 if (scope.stage == Stage.TLS && typedFailure in tlsDetailFailures) {
                     tlsDetail = classifyTlsFailure(cause)
                     transientTlsTransport = provesTransientTlsTransport(cause)
-                    repeatedTlsEof = check.required && check.type == "https_204" && scope.handshakeRetryWasEof &&
+                    repeatedTlsEof = check.required && check.type == "https_204" && scope.secondHandshakeEof &&
                         transientTlsTransport && tlsDetail == TlsFailureDetail.EOF
                 }
                 failed(typedFailure)

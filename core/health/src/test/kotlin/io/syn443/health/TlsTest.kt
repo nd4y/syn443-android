@@ -212,12 +212,74 @@ class TlsTest {
         assertEquals(if (success) 1 else 0, http.get())
         assertEquals(if (success) Outcome.PASS else Outcome.FAIL, result.outcome)
         assertEquals(expectedAttempts.size > tcpFailures + 1, result.handshakeRetried)
-        if (success || useDefault || silentFirst) assertFalse(result.repeatedTlsEof)
+        assertEquals(closedPeers == 2 && !silentFirst, result.repeatedTlsEof)
         if (!success) {
             assertEquals(Stage.TLS, result.stage)
             assertTrue(result.transientTlsTransport)
         }
     }
+
+    // Only the first peer receives a ClientHello. An EOF before the second
+    // startHandshake() must not authorize a comparison of the reserve.
+    private fun retryFactoryEof(duringWrap: Boolean) {
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val server = java.net.ServerSocket(0, 2, loopback).apply { soTimeout = 3_000 }
+        val worker = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
+        val serving = worker.submit<Unit> {
+            server.accept().use { closeDuringHello(it) }
+            if (duringWrap) server.accept().use { peer ->
+                peer.soTimeout = 2_000
+                assertEquals(-1, peer.getInputStream().read())
+            }
+        }
+        val created = AtomicInteger()
+        val wrapped = AtomicInteger()
+        val sockets = mutableListOf<Socket>()
+        val factory = object : SSLSocketFactory() {
+            override fun getDefaultCipherSuites() = trustedFactory.defaultCipherSuites
+            override fun getSupportedCipherSuites() = trustedFactory.supportedCipherSuites
+            override fun createSocket(socket: Socket, host: String, port: Int, autoClose: Boolean): Socket {
+                if (wrapped.incrementAndGet() == 2) throw SSLHandshakeException("TLS wrapper").apply {
+                    initCause(EOFException())
+                }
+                return trustedFactory.createSocket(socket, host, port, autoClose)
+            }
+            override fun createSocket(host: String, port: Int): Socket = error("expected a connected socket")
+            override fun createSocket(host: InetAddress, port: Int): Socket = error("expected a connected socket")
+            override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int): Socket =
+                error("expected a connected socket")
+            override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int): Socket =
+                error("expected a connected socket")
+        }
+        val probe = NetworkProbe(tls = factory, resolve = { listOf(loopback) }, socketFactory = {
+            check(sockets.all { it.isClosed })
+            if (created.incrementAndGet() == 2 && !duringWrap) throw EOFException()
+            Socket().also { sockets.add(it) }
+        }, retryClosedHandshake = true)
+        val result = try {
+            val target = Check("tls", "https_204", "https://localhost:${server.localPort}/generate_204")
+            ProbePool().use { CheckJob(it, probe).run(listOf(target)).observations.single() }
+        } finally {
+            // The client can fail while the second connection is still in the accept queue.
+            try { serving.get(4, TimeUnit.SECONDS) } finally {
+                server.close()
+                worker.shutdownNow()
+            }
+        }
+        assertEquals(2, created.get())
+        assertEquals(if (duringWrap) 2 else 1, wrapped.get())
+        assertEquals(wrapped.get(), sockets.size)
+        assertTrue(sockets.all { it.isClosed })
+        assertEquals(Outcome.FAIL, result.outcome)
+        assertEquals(if (duringWrap) Stage.TLS else Stage.CONNECT, result.stage)
+        assertEquals(if (duringWrap) Failure.TLS else Failure.EOF, result.failure)
+        assertEquals(if (duringWrap) TlsFailureDetail.EOF else null, result.tlsDetail)
+        assertTrue(result.handshakeRetried)
+        assertFalse(result.repeatedTlsEof)
+    }
+
+    @Test fun rawSocketCreationEofIsNotASecondHandshake() = retryFactoryEof(duringWrap = false)
+    @Test fun tlsSocketWrappingEofIsNotASecondHandshake() = retryFactoryEof(duringWrap = true)
 
     @Test fun dualStackTlsTimeoutFallsBackWithinTheOriginalCheck() {
         // The first peer reads ClientHello, then sends nothing. The other
@@ -284,11 +346,13 @@ class TlsTest {
                         check: Check = target): CheckObservation {
                 val probe = Probe { _, scope ->
                     scope.enter(Stage.TLS)
+                    scope.recordHandshakeFailure(first)
                     val admitted = if (first is SocketTimeoutException) scope.beforeFamilyFallback(first)
                         else scope.beforeHandshakeRetry(first) { _, _ -> }
                     if (!admitted) throw first
                     scope.enter(Stage.CONNECT)
                     scope.enter(stage)
+                    if (stage == Stage.TLS) scope.recordHandshakeFailure(last)
                     throw last
                 }
                 return CheckJob(pool, probe).run(listOf(check)).observations.single()

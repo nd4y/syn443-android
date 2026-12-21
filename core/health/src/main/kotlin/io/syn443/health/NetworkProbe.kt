@@ -34,11 +34,11 @@ class NetworkProbe(private val synthetic: Boolean = false,
         while (index < 4) {
             scope.requireActive()
             val address = addresses[minOf(index, addresses.lastIndex)]
+            scope.enter(Stage.CONNECT)
             val socket = socketFactory()
             try { scope.attach(socket) } catch (error: Throwable) { runCatching { socket.close() }; throw error }
             try {
                 socket.soTimeout = 3_000
-                scope.enter(Stage.CONNECT)
                 val last = index >= addresses.lastIndex || scope.handshakeRetried
                 socket.connect(InetSocketAddress(address, port), if (last) 3_000 else 500)
                 scope.requireActive()
@@ -58,6 +58,7 @@ class NetworkProbe(private val synthetic: Boolean = false,
                 try {
                     sessionSocket.startHandshake()
                 } catch (error: java.io.IOException) {
+                    scope.recordHandshakeFailure(error)
                     // A transport failure before request bytes. Never retry factory,
                     // certificate, pin, request or response errors. Preserve the same
                     // deadline, DNS snapshot, worker and total four-connection budget.
