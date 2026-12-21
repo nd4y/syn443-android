@@ -106,7 +106,13 @@ object EngineConfig {
         }
         val final = value.optJSONObject("route")?.optString("final").orEmpty()
         require(final.isEmpty() || final in tags)
-        val paths = TransportPaths.validate(value, adaptive)
+        val paths = TransportPaths.validate(value, adaptive) { id, node ->
+            // Validate each normalized profile by itself, including unused
+            // profiles, before checking transport compatibility in the graph.
+            validateAdaptiveProfile(node)
+            val ordinary = JSONObject().put("outbounds", JSONArray().put(node)).put("route", JSONObject().put("final", id))
+            validate(ordinary.toString())
+        }
         RouteSnapshot.validate(value, paths)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
@@ -131,15 +137,6 @@ object EngineConfig {
             require(PathFeature.TCP in info.features && PathFeature.UDP !in info.features && PathFeature.ICMP !in info.features)
         }
         require(byTag.values.none { it.getString("type") == "urltest" })
-        // This stricter normalized-source guard is scoped to adaptive private
-        // profiles. Legacy imported ordinary configurations keep their existing
-        // validation behavior. Native typed construction is still mandatory.
-        for ((id, bytes) in runtime.catalogueProfiles()) {
-            val node = JSONObject(bytes.toString(Charsets.UTF_8))
-            validateAdaptiveProfile(node)
-            val ordinary = JSONObject().put("outbounds", JSONArray().put(node)).put("route", JSONObject().put("final", id))
-            validate(ordinary.toString())
-        }
         val rows = config.getJSONArray("route_checks")
         for ((group, tag) in tags) {
             val plans = (0 until rows.length()).map(rows::getJSONObject).filter {

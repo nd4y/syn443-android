@@ -720,7 +720,9 @@
         "native/bridge/route_probe_family_test.go",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt"
       ]
     },
     {
@@ -733,7 +735,9 @@
         "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt"
       ]
     },
     {
@@ -3393,7 +3397,9 @@
         "native/bridge/route_probe_family_test.go",
         "native/bridge/ipv6_wire_test.go",
         "native/bridge/xhttp_ssh_matrix_wire_test.go",
-        "native/bridge/ssh_outbound.go"
+        "native/bridge/ssh_outbound.go",
+        "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt"
       ]
     },
     {

@@ -69,6 +69,32 @@ class RouteGraph private constructor(
         }
     }
 
+    /** Static preflight only. A prefix matters only if it can reach an allowed exit
+     * in the same template. Bound the walk by the declared slot products and keep
+     * one path of at most four hops. A shared path may be checked more than once. */
+    fun checkDeclaredChains(check: (List<String>) -> Unit) {
+        val path = ArrayList<String>(4)
+        for (group in groups.values) for (templateID in group.templates) {
+            val slots = templates.getValue(templateID).slots
+            if (slots.size == 1) continue
+            fun visit(index: Int) {
+                for (id in slots[index]) {
+                    if (id in path) continue
+                    val hop = hopByID.getValue(id)
+                    if (index == 0) {
+                        if (hop.entryModes.isEmpty() || !hop.features.containsAll(group.features)) continue
+                    } else if (edgeByPair[path.last() to id]?.containsAll(group.features) != true) continue
+                    // Decoding checks that edge features are supported by both endpoints.
+                    if (index == slots.lastIndex && !hop.declaresExit(group.intent)) continue
+                    path.add(id)
+                    if (index == slots.lastIndex) check(path.toList()) else visit(index + 1)
+                    path.removeAt(index)
+                }
+            }
+            visit(0)
+        }
+    }
+
     /** Whether a simple, declared path in any allowed underlay can end at a given profile. */
     internal fun hasReachableExit(groupID: String, terminals: Set<String>): Boolean {
         val group = groups.getValue(groupID)

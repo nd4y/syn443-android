@@ -49,6 +49,71 @@ internal object TransportPaths {
         require(if (udp) prefix.udp else prefix.tcp) { "vless_carrier_unavailable" }
     }
 
+    // The prefix carries the connection to the proxy. Its payload can use
+    // different protocols (e.g. VLESS UDP packets over a TCP connection).
+    private class ProxyHop(
+        private val type: String,
+        private val ipv6Server: Boolean,
+        private val h3: Boolean,
+        private val payload: Path,
+        val xhttp: JSONObject?,
+    ) {
+        private val tcpOnly = if (type == "socks" && payload.udp) payload.copy(udp = false) else payload
+
+        fun through(prefix: Path): Path {
+            if (ipv6Server) require(prefix.ipv6) { "ipv6_entry_unavailable" }
+            when (type) {
+                "vless" -> requireCarrier(prefix, h3)
+                "socks" -> {
+                    require(prefix.tcp) { "socks_control_unavailable" }
+                    if (!prefix.udp) return tcpOnly
+                }
+                else -> require(prefix.tcp) { "tcp_entry_unavailable" }
+            }
+            return payload
+        }
+    }
+
+    private fun proxyHop(node: JSONObject, networks: List<String> = node.list("network")): ProxyHop {
+        val type = node.text("type")
+        if (type == "vless" || type == "socks") {
+            require(networks.all { it == "tcp" || it == "udp" }) { "invalid_payload_network" }
+        }
+        fun allows(kind: String) = networks.isEmpty() || kind in networks
+        val transport = if (type == "vless") node.optJSONObject("transport") else null
+        transport?.canonical("type")
+        val xhttp = transport?.takeIf { it.text("type") == "xhttp" }
+        val h3 = type == "vless" && usesHTTP3(node) && xhttp != null
+        val payload = when (type) {
+            "vless" -> Path(tcp = allows("tcp"), udp = allows("udp"), vlessExit = true)
+            "socks" -> {
+                val v5 = node.text("version") in setOf("", "5")
+                Path(tcp = allows("tcp"), udp = v5 && allows("udp"), ipv6 = v5)
+            }
+            "http", "ssh" -> {
+                if (type == "ssh") require(!node.has("private_key_path")) { "ssh_inline_key_required" }
+                Path(udp = false)
+            }
+            else -> error("invalid_transport")
+        }
+        return ProxyHop(type, ':' in node.text("server"), h3, payload, xhttp)
+    }
+
+    private fun validatePrefixes(runtime: AdaptiveRuntime, inspectProfile: ((String, JSONObject) -> Unit)?) {
+        // Compile once per profile, including profiles that currently have no
+        // reachable chain. The native registry supplies the preceding detour.
+        val hops = runtime.catalogueProfiles().mapValues { (id, bytes) ->
+            val node = JSONObject(bytes.toString(Charsets.UTF_8))
+            inspectProfile?.invoke(id, node)
+            proxyHop(node).also { require(it.xhttp?.has("download") != true) { "invalid_xhttp_download" } }
+        }
+        val physical = Path()
+        runtime.graph.checkDeclaredChains { chain ->
+            var prefix = physical
+            for (id in chain) prefix = hops.getValue(id).through(prefix)
+        }
+    }
+
     // A bit for each of TCP4, TCP6, UDP4, UDP6. Keep the two explicit
     // requirements separate from possible matches: a domain by itself
     // doesn't request UDP or IPv6. Never expand a logical rule to DNF.
@@ -129,9 +194,15 @@ internal object TransportPaths {
 
     class Capabilities(val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>)
 
-    fun validate(config: JSONObject, adaptive: AdaptiveRuntime? = null): Capabilities {
+    fun validate(
+        config: JSONObject,
+        adaptive: AdaptiveRuntime? = null,
+        inspectProfile: ((String, JSONObject) -> Unit)? = null,
+    ): Capabilities {
         val runtime by lazy(LazyThreadSafetyMode.NONE) {
-            adaptive ?: AdaptiveRuntime.decode(config.getJSONObject("adaptive_routes").toString().toByteArray(Charsets.UTF_8))
+            val decoded = adaptive ?: AdaptiveRuntime.decode(config.getJSONObject("adaptive_routes").toString().toByteArray(Charsets.UTF_8))
+            validatePrefixes(decoded, inspectProfile)
+            decoded
         }
         val nodes = config.getJSONArray("outbounds")
         val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
@@ -162,12 +233,10 @@ internal object TransportPaths {
                 var hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
                 require(hops <= 4) { "transport_hop_limit" }
                 var levels = if (detour.isEmpty()) 0 else prefix.levels + 1
-                if (':' in node.text("server")) require(prefix.ipv6) { "ipv6_entry_unavailable" }
-                val networks = node.list("network")
-                if (type == "vless" || type == "socks") {
-                    require(networks.all { it == "tcp" || it == "udp" }) { "invalid_payload_network" }
+                if (type in setOf("direct", "syn443-adaptive", "netbird") && ':' in node.text("server")) {
+                    require(prefix.ipv6) { "ipv6_entry_unavailable" }
                 }
-                fun allows(kind: String) = networks.isEmpty() || kind in networks
+                val networks = node.list("network")
                 val result = when (type) {
                     "direct" -> prefix.copy(vlessExit = false)
                     "syn443-adaptive" -> Path(
@@ -185,13 +254,10 @@ internal object TransportPaths {
                         require(if (direct) detour.isEmpty() else prefix.vlessExit && prefix.tcp) { "unsafe_overlay_path" }
                         Path(ipv6 = false, netBirdExit = true)
                     }
-                    "vless" -> {
-                        val transport = node.optJSONObject("transport")
-                        transport?.canonical("type")
-                        val xhttp = transport?.takeIf { it.text("type") == "xhttp" }
-                        // VLESS can carry UDP payloads over a TCP carrier.
-                        val h3 = usesHTTP3(node) && xhttp != null
-                        requireCarrier(prefix, h3)
+                    "vless", "socks", "http", "ssh" -> {
+                        val proxy = proxyHop(node, networks)
+                        val payload = proxy.through(prefix)
+                        val xhttp = proxy.xhttp
                         xhttp?.canonical("mode", "download")
                         if (xhttp != null && !xhttp.isNull("download")) {
                             // The pinned parser discards a download supplied with stream-one.
@@ -213,17 +279,7 @@ internal object TransportPaths {
                             if (':' in address) require(down.ipv6) { "ipv6_entry_unavailable" }
                             requireCarrier(down, usesHTTP3(download))
                         }
-                        Path(tcp = allows("tcp"), udp = allows("udp"), vlessExit = true)
-                    }
-                    "socks" -> {
-                        require(prefix.tcp) { "socks_control_unavailable" }
-                        val v5 = node.text("version") in setOf("", "5")
-                        Path(tcp = allows("tcp"), udp = v5 && prefix.udp && allows("udp"), ipv6 = v5)
-                    }
-                    "http", "ssh" -> {
-                        require(prefix.tcp) { "tcp_entry_unavailable" }
-                        if (type == "ssh") require(!node.has("private_key_path")) { "ssh_inline_key_required" }
-                        Path(udp = false)
+                        payload
                     }
                     else -> error("invalid_transport")
                 }
