@@ -123,12 +123,18 @@ internal object NetBirdPresentation {
     // the assigned target. Peer echoes, control and relay are independent.
     fun resourceStatus(health: JSONObject?): String = target(health).label
 
-    fun target(health: JSONObject?): OverlayTarget {
+    private fun assignedRow(health: JSONObject?): JSONObject? {
+        val routes = health?.optJSONArray("routes") ?: return null
+        if (routes.length() !in 1..64) return null
+        return (0 until routes.length()).map { routes.optJSONObject(it) ?: return null }
+            .singleOrNull { it.opt("type") == "netbird" }
+    }
+
+    fun target(health: JSONObject?): OverlayTarget = rowTarget(assignedRow(health))
+
+    private fun rowTarget(row: JSONObject?): OverlayTarget {
         val unknown = OverlayTarget.UNKNOWN
-        val routes = health?.optJSONArray("routes") ?: return unknown
-        if (routes.length() !in 1..64) return unknown
-        val row = (0 until routes.length()).map { routes.optJSONObject(it) ?: return unknown }
-            .singleOrNull { it.opt("type") == "netbird" } ?: return unknown
+        if (row == null) return unknown
         if (row.opt("configured") == false) return OverlayTarget.UNASSIGNED
         if (row.opt("configured") != true) return unknown
         if (row.opt("checkPending") == true || row.opt("state") == "checking") return OverlayTarget.PENDING
@@ -141,6 +147,51 @@ internal object NetBirdPresentation {
             "incomplete" -> OverlayTarget.INCOMPLETE
             else -> unknown
         }
+    }
+
+    class ResourceView(val target: OverlayTarget, val multiple: Boolean, val lines: List<String>)
+
+    fun resources(health: JSONObject?): ResourceView {
+        val row = assignedRow(health)
+        val target = rowTarget(row)
+        val checks = row?.optJSONArray("resourceChecks")
+        if (checks == null || checks.length() !in 2..4) return ResourceView(target, false, emptyList())
+        return ResourceView(target, true, resourceLines(checks, target))
+    }
+
+    // A complete ordered batch stops at the first failure. Never display a
+    // partial prefix, an unrecognized field or a target supplied by the wire.
+    private fun resourceLines(checks: JSONArray, target: OverlayTarget): List<String> {
+        if (target != OverlayTarget.WORKING && target != OverlayTarget.FAILED) return emptyList()
+        val lines = ArrayList<String>(checks.length())
+        var failed = false
+        for (index in 0 until checks.length()) {
+            val check = checks.optJSONObject(index) ?: return emptyList()
+            if (check.length() != 2) return emptyList()
+            val method = when (check.opt("method")) {
+                "tcp" -> "Соединение TCP"
+                "ssh_banner" -> "Приветствие SSH"
+                "tls" -> "Соединение TLS"
+                "https_204" -> "Ответ HTTPS 204"
+                "https_status" -> "Код ответа HTTPS"
+                "https_body" -> "Содержимое ответа HTTPS"
+                "https_exit_ip" -> "IP выхода по HTTPS"
+                "https_exit_country" -> "Страна выхода по HTTPS"
+                else -> return emptyList()
+            }
+            val state = when (check.opt("state")) {
+                "passed" -> if (!failed) "пройдена" else return emptyList()
+                "failed" -> {
+                    if (failed) return emptyList()
+                    failed = true
+                    "не пройдена"
+                }
+                "skipped" -> if (failed) "пропущена" else return emptyList()
+                else -> return emptyList()
+            }
+            lines.add("${index + 1}. $method · проверка $state")
+        }
+        return if (failed == (target == OverlayTarget.FAILED)) lines else emptyList()
     }
 
     internal fun peerView(owner: JSONObject): View? {

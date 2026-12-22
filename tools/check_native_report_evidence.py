@@ -20,10 +20,20 @@ MODULE_ROOTS = frozenset({
     'TestReportViewBlockedSnapshotAndCancelledWorkerRetainAdmission',
 })
 BRIDGE_ROOTS = frozenset({
+    'TestNetBirdAttemptedChecksCountOnlyCompletedPrefix',
+    'TestNetBirdAttemptedChecksRequireCurrentConfirmedPath',
+    'TestNetBirdAttemptedChecksStayOutOfOtherReports',
     'TestNetBirdViewBridgeRejectsInactiveRuntimeWithoutStartingOwner',
     'TestNetBirdViewBridgeRetainsLeaseExpiryAndNoOwnerRecovery',
 })
 MAX_BYTES = 64 * 1024 * 1024
+
+
+def report_sources(root):
+    module = (root / 'native/engine-netbird/report_view_test.go').read_text(encoding='utf-8')
+    bridge = '\n'.join((root / 'native/bridge' / name).read_text(encoding='utf-8')
+                       for name in ('netbird_view_test.go', 'route_attempted_checks_test.go'))
+    return module, bridge
 
 
 def source_bindings(module_source, bridge_source):
@@ -105,11 +115,10 @@ def main():
     path = Path(sys.argv[1])
     assert path.is_file() and 0 < path.stat().st_size <= MAX_BYTES, 'Missing native report evidence'
     root = Path(__file__).resolve().parent.parent
-    sources = [(root / name).read_text(encoding='utf-8') for name in (
-        'native/engine-netbird/report_view_test.go', 'native/bridge/netbird_view_test.go')]
+    sources = report_sources(root)
     with path.open(encoding='utf-8') as stream:
         result = verify(stream, *sources)
-    print('Native report evidence:8 module and2 bridge roots, ordered passes and both package completions')
+    print(f'Native report evidence for {len(MODULE_ROOTS)} module and {len(BRIDGE_ROOTS)} bridge roots, ordered passes and both package completions')
     return result
 
 

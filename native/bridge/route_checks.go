@@ -25,6 +25,7 @@ import (
 	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	netbird "io.syn443/engine-netbird"
 )
 
 type routeCheck struct {
@@ -59,6 +60,7 @@ type routeResult struct {
 	ElapsedMS        int64    `json:"elapsedMs"`
 	SampledElapsedMS int64    `json:"sampledElapsedMs"`
 	Path             []string `json:"path"`
+	AttemptedChecks  int      `json:"attemptedChecks,omitempty"`
 	outbound         string
 	selectionProof   bool
 	CheckPlan        *routeCheckPlanReport `json:"checkPlan,omitempty"`
@@ -92,9 +94,12 @@ type routeRunner struct {
 	limit          func() time.Duration
 }
 
-func (r *routeRunner) path(tag string, expectedChoices map[string]string) []string {
+// Keep the historical path (even a partial prefix) for ordinary reporting.
+// Only a fully resolved, fixed path can attribute a sequential NetBird check.
+func (r *routeRunner) path(tag string, expectedChoices map[string]string) ([]string, bool) {
 	path := []string{}
 	seen := map[string]bool{}
+	fixed := true
 	for tag != "" && !seen[tag] && len(path) < 64 {
 		seen[tag] = true
 		node, ok := r.nodes[tag]
@@ -106,8 +111,10 @@ func (r *routeRunner) path(tag string, expectedChoices map[string]string) []stri
 		if !ok {
 			break
 		}
+		fixed = fixed && node.ID != "" && node.Kind != "" && outbound != nil && node.Kind != "selector" && node.Kind != "urltest"
 		next := node.Detour
 		if selected, ok := outbound.(interface{ Now() string }); ok {
+			fixed = false
 			next = selected.Now()
 		}
 		if expectedChoices != nil && (node.Kind == "selector" || node.Kind == "urltest") {
@@ -115,7 +122,7 @@ func (r *routeRunner) path(tag string, expectedChoices map[string]string) []stri
 		}
 		tag = next
 	}
-	return path
+	return path, fixed && tag == "" && len(path) > 0
 }
 
 // One check may dial through nested groups. Record only the groups in its
@@ -193,7 +200,15 @@ func (r *routeRunner) configureSelection(raw string) bool {
 func (r *routeRunner) snapshot() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b, _ := json.Marshal(r.report)
+	report := r.report
+	if slices.ContainsFunc(report.Results, func(row routeResult) bool { return row.AttemptedChecks > 0 }) &&
+		(report.Running || r.ctx == nil || r.ctx.Err() != nil || !r.allowed()) {
+		report.Results = slices.Clone(report.Results)
+		for i := range report.Results {
+			report.Results[i].AttemptedChecks = 0
+		}
+	}
+	b, _ := json.Marshal(report)
 	return string(b)
 }
 func (r *routeRunner) stop() {
@@ -573,6 +588,11 @@ func (r *routeRunner) startPlans(q routeRequest, assigned *AssignedRouteCheck) b
 		if r.serial == serial {
 			if assigned == nil {
 				r.report.Running = false
+				if !routeBudgetCurrent(ctx) {
+					for i := range r.report.Results {
+						r.report.Results[i].AttemptedChecks = 0
+					}
+				}
 			} else if assigned.current() && ctx.Err() == nil && assigned.report.CheckPlan != nil {
 				assigned.report.State = "completed"
 			} else if !assigned.current() || ctx.Err() != nil {
@@ -623,6 +643,7 @@ func (c *authorizedRouteConn) Write(b []byte) (int, error) {
 func (c *authorizedRouteConn) NeedHandshakeForWrite() bool { return N.NeedHandshakeForWrite(c.Conn) }
 func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeResult) {
 	start := time.Now()
+	owner := r.ownerEpoch.Load()
 	approved := r.selectionPlans[p.Outbound]
 	program, programErr := newRouteCheckProgram(p.Checks, p.Profile)
 	approvedProgram, _ := newRouteCheckProgram(approved.Checks, approved.Profile)
@@ -653,6 +674,11 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 			result.Path = []string{}
 		}
 		result.SampledElapsedMS = bootMillis()
+		if result.AttemptedChecks > 0 && (!result.Complete || len(result.Path) == 0 ||
+			result.SampledElapsedMS < profileStarted || result.SampledElapsedMS == math.MaxInt64 ||
+			r.ctx == nil || r.ctx.Err() != nil || r.ownerEpoch.Load() != owner) {
+			result.AttemptedChecks = 0
+		}
 	}()
 	if programErr != nil {
 		result.OK, result.Complete, result.Code = false, false, "unsupported"
@@ -665,7 +691,8 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		return
 	}
 	expectedChoices := map[string]string{}
-	result.Path = r.path(p.Outbound, expectedChoices)
+	var fixed bool
+	result.Path, fixed = r.path(p.Outbound, expectedChoices)
 	outbound, ok := r.lookup(p.Outbound)
 	if !ok {
 		result.OK = false
@@ -717,10 +744,15 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 	}
 	pathChanged := false
 	observePath := func() {
-		pathChanged = pathChanged || !slices.Equal(result.Path, r.path(p.Outbound, nil))
+		if !pathChanged {
+			path, concrete := r.path(p.Outbound, nil)
+			fixed = fixed && concrete
+			pathChanged = !slices.Equal(result.Path, path)
+		}
 	}
 	dial := func(c context.Context, n string, a M.Socksaddr) (net.Conn, error) {
 		if !r.allowed() || !routeBudgetCurrent(ctx) {
+			fixed = false
 			return nil, errLeaseExpired
 		}
 		observePath()
@@ -733,12 +765,14 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 			return nil, nil
 		} // Invalid adapter result is contained by probeRoute.
 		if !r.allowed() || !routeBudgetCurrent(ctx) {
+			fixed = false
 			conn.Close()
 			return nil, errLeaseExpired
 		}
 		return &authorizedRouteConn{Conn: conn, allowed: func() bool { return r.allowed() && routeBudgetCurrent(ctx) }}, nil
 	}
 	pathUnconfirmed := false
+	attempted := 0
 	for _, c := range p.Checks {
 		probeCtx := ctx
 		var witness *routeChoiceWitness
@@ -747,6 +781,9 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 			probeCtx = group.WithTCPChoiceObserver(ctx, witness.observe)
 		}
 		code, complete := probeRouteWithDetail(probeCtx, dial, c, nil, bootMillis, &result.Cause)
+		if complete {
+			attempted++
+		}
 		if witness != nil {
 			observed, changed := witness.status()
 			pathChanged = pathChanged || changed
@@ -769,6 +806,11 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		if result.OK {
 			result.OK, result.Complete, result.Code = false, false, "probe_unavailable"
 		}
+	} else if node := r.nodes[p.Outbound]; fixed && result.Complete && len(p.Checks) > 1 &&
+		node.Kind == netbird.Type && node.ID == p.ID {
+		// The prefix includes the first definitive failure. This is diagnostic
+		// evidence only, never a vote for a route or an additional dial.
+		result.AttemptedChecks = attempted
 	}
 	return
 }

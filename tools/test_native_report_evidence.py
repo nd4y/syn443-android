@@ -2,14 +2,13 @@ import json
 from pathlib import Path
 import unittest
 
-from check_native_report_evidence import MODULE, BRIDGE, MODULE_ROOTS, BRIDGE_ROOTS, source_bindings, verify
+from check_native_report_evidence import MODULE, BRIDGE, MODULE_ROOTS, BRIDGE_ROOTS, report_sources, source_bindings, verify
 
 
 class NativeReportEvidenceTest(unittest.TestCase):
     def sources(self):
         root = Path(__file__).resolve().parent.parent
-        return [(root / name).read_text(encoding='utf-8') for name in (
-            'native/engine-netbird/report_view_test.go', 'native/bridge/netbird_view_test.go')]
+        return report_sources(root)
 
     def rows(self):
         rows = []
@@ -24,7 +23,7 @@ class NativeReportEvidenceTest(unittest.TestCase):
         return verify([json.dumps(row) for row in rows], *self.sources())
 
     def test_actual_roots_are_source_bound_and_both_packages_complete(self):
-        self.assertEqual({MODULE: 10, BRIDGE: 2}, self.verify(self.rows()))
+        self.assertEqual({MODULE: 10, BRIDGE: 5}, self.verify(self.rows()))
         module, bridge = self.sources()
         with self.assertRaises(AssertionError):
             source_bindings(module.replace(next(iter(MODULE_ROOTS)), 'TestSubstituted'), bridge)

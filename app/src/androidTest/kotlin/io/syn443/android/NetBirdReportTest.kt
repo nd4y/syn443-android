@@ -2,6 +2,8 @@ package io.syn443.android
 
 import io.syn443.android.vpn.NetBirdPresentation
 import io.syn443.android.vpn.OverlaySnapshot
+import io.syn443.android.vpn.OverlayTarget
+import io.syn443.recovery.RouteEvidence
 import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +13,15 @@ import org.junit.Test
 /** Synthetic bounded reports only; no SDK, identity, provider or network access. */
 internal object NetBirdReportFixture {
     const val NOW = 1_800_000_000_000L
+
+    fun resourceHealth(state: String, vararg checks: Pair<String, String>): JSONObject {
+        val entries = JSONArray()
+        for ((method, result) in checks) entries.put(JSONObject().put("method", method).put("state", result))
+        val row = JSONObject().put("type", "netbird").put("configured", true).put("ageMs", 0)
+            .put("state", state).put("checkPending", false).put("resourceChecks", entries)
+        return JSONObject().put("routes", JSONArray().put(row))
+    }
+
     fun overlay(total: Int = 40, retained: Int = minOf(total, 1024), peerPage: Int = 0, diagnosticPage: Int = 0,
         peerRequest: String = "", diagnosticRequest: String = ""): JSONObject {
         fun section(page: Int, request: String, diagnostics: Boolean): JSONObject {
@@ -42,6 +53,72 @@ internal object NetBirdReportFixture {
 
 class NetBirdReportTest {
     private fun read(value: JSONObject) = NetBirdPresentation.read(value, NetBirdReportFixture.NOW)
+
+    @Test fun assignedResourceChecksRequireOrderedOutcomesMatchingTheFreshRoute() {
+        val passing = NetBirdReportFixture.resourceHealth("working", "tcp" to "passed", "ssh_banner" to "passed",
+            "tls" to "passed", "https_204" to "passed")
+        val row = passing.getJSONArray("routes").getJSONObject(0)
+        row.put("ageMs", RouteEvidence.DEFAULT_TTL_MS)
+        val healthy = NetBirdPresentation.resources(passing)
+        assertEquals(OverlayTarget.WORKING, healthy.target)
+        assertTrue(healthy.multiple)
+        assertEquals(listOf("1. Соединение TCP · проверка пройдена", "2. Приветствие SSH · проверка пройдена",
+            "3. Соединение TLS · проверка пройдена", "4. Ответ HTTPS 204 · проверка пройдена"), healthy.lines)
+        for ((field, value) in listOf("ageMs" to RouteEvidence.DEFAULT_TTL_MS + 1, "ageMs" to -1, "ageMs" to "0",
+            "checkPending" to true, "checkPending" to "false", "configured" to false, "type" to "direct",
+            "state" to "incomplete", "state" to "checking", "state" to "failed")) {
+            val changed = JSONObject(passing.toString())
+            changed.getJSONArray("routes").getJSONObject(0).put(field, value)
+            assertTrue(NetBirdPresentation.resources(changed).lines.isEmpty())
+        }
+        passing.getJSONArray("routes").put(row)
+        assertTrue(NetBirdPresentation.resources(passing).lines.isEmpty())
+
+        val mixed = NetBirdReportFixture.resourceHealth("failed", "https_status" to "passed", "https_body" to "failed",
+            "https_exit_ip" to "skipped", "https_exit_country" to "skipped")
+        val failed = NetBirdPresentation.resources(mixed)
+        assertEquals(OverlayTarget.FAILED, failed.target)
+        assertEquals(listOf("1. Код ответа HTTPS · проверка пройдена", "2. Содержимое ответа HTTPS · проверка не пройдена",
+            "3. IP выхода по HTTPS · проверка пропущена", "4. Страна выхода по HTTPS · проверка пропущена"), failed.lines)
+        fun outcomes(state: String, vararg results: String) = NetBirdPresentation.resources(
+            NetBirdReportFixture.resourceHealth(state, *results.map { "tcp" to it }.toTypedArray())).lines
+        assertEquals(2, outcomes("failed", "failed", "skipped").size)
+        assertEquals(2, outcomes("failed", "passed", "failed").size)
+        assertTrue(outcomes("working", "passed", "failed").isEmpty())
+        assertTrue(outcomes("working", "passed", "skipped").isEmpty())
+        assertTrue(outcomes("failed", "failed", "passed").isEmpty())
+        assertTrue(outcomes("failed", "skipped", "failed").isEmpty())
+        assertTrue(outcomes("failed", "failed", "failed").isEmpty())
+        assertTrue(outcomes("failed", "failed", "skipped", "passed").isEmpty())
+    }
+
+    @Test fun assignedResourceChecksRejectMalformedRowsAndUnknownMethods() {
+        val health = NetBirdReportFixture.resourceHealth("working", "tcp" to "passed", "tls" to "passed")
+        val row = health.getJSONArray("routes").getJSONObject(0)
+        val item = JSONObject().put("method", "tls").put("state", "passed")
+        fun reject(value: Any) {
+            row.put("resourceChecks", value)
+            val view = NetBirdPresentation.resources(health)
+            assertTrue(view.lines.isEmpty())
+            assertEquals(OverlayTarget.WORKING, view.target)
+        }
+        reject(JSONObject.NULL)
+        reject("[]")
+        for (count in listOf(0, 1, 5)) reject(JSONArray().apply { repeat(count) { put(item) } })
+        for (bad in listOf(JSONObject.NULL, "untrusted", JSONArray(), JSONObject(),
+            JSONObject().put("method", "tcp").put("result", "passed"),
+            JSONObject().put("method", 123).put("state", "passed"),
+            JSONObject().put("method", "https").put("state", "passed"),
+            JSONObject().put("method", "TCP").put("state", "passed"),
+            JSONObject().put("method", "tls").put("state", true),
+            JSONObject().put("method", "tls").put("state", "future"),
+            JSONObject(item.toString()).put("target", "private.example.invalid"))) {
+            reject(JSONArray().put(item).put(bad))
+        }
+        row.remove("resourceChecks")
+        assertFalse(NetBirdPresentation.resources(health).multiple)
+        assertEquals("проверка пройдена", NetBirdPresentation.resourceStatus(health))
+    }
 
     @Test fun selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence() {
         fun sample(): JSONObject = NetBirdReportFixture.overlay(total = 2).put("mode", "vless").also {
