@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import io.syn443.android.chat.ChatDialogOwner
 import io.syn443.android.chat.ChatHistoryNavigation
 import io.syn443.android.chat.ChatInboxWindow
 import io.syn443.android.chat.ChatMessageWindow
@@ -109,6 +110,7 @@ class ChatHistoryWindowTest {
 
     @Test fun lateForeignOrHiddenPagesCannotAcknowledgeTheActiveConversation() = runBlocking {
         val id = fixtureId(1)
+        val owner = ChatDialogOwner(1L, id)
         var window = ChatMessageWindow()
         val receipts = mutableListOf<Long>()
         var requests = 0
@@ -123,10 +125,14 @@ class ChatHistoryWindowTest {
         suspend fun load(move: HistoryMove, current: Boolean = true, foreign: Boolean = false) {
             loadChatMessagePage(id, window, move, fetch = { query ->
                 fetch(query).also { if (foreign) it.getJSONArray("messages").getJSONObject(0).put("conversation", fixtureId(2)) }
-            }, current = { current }, visible = { showing }, publish = { next, peer ->
+            }, current = { current }, publish = { next, peer ->
                 assertEquals(7L, peer)
                 window = next
-            }, acknowledge = { receipts.add(it.getLong("sequence")) })
+            })
+        }
+        suspend fun display(sequence: Long) {
+            owner.reads.advance(owner, window, sequence, visible = { if (showing) sequence else 0L },
+                session = { 1L }, read = { receipts.add(it.getLong("sequence")) })
         }
         load(HistoryMove.LATEST, current = false)
         assertTrue(window.rows.isEmpty())
@@ -134,12 +140,16 @@ class ChatHistoryWindowTest {
         assertTrue(window.rows.isEmpty())
         showing = false
         load(HistoryMove.LATEST)
+        display(42L)
         assertTrue(receipts.isEmpty())
         showing = true
         load(HistoryMove.LATEST)
+        assertTrue(receipts.isEmpty())
+        display(42L)
         assertEquals(listOf(42L), receipts)
         load(HistoryMove.OLDER)
         assertTrue(window.historical)
+        display(41L)
         val before = requests
         load(HistoryMove.POLL)
         assertEquals(before, requests)

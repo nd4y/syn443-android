@@ -126,7 +126,9 @@ object Identity {
     fun callback(raw: String, bootstrap: Bootstrap, pending: Pending, generation: Long, boot: Int, elapsedMs: Long): Callback {
         require(pending.current(generation, boot, elapsedMs) && raw.length <= 8192)
         val u = URI(raw)
-        require(u.scheme == "syn443" && u.host == "oauth" && u.rawPath == "/callback" && u.port == -1 && u.rawUserInfo == null && u.rawFragment == null)
+        // An empty port can parse as -1. Match the registered bytes before
+        // the response query, without normalising the authority or path.
+        require(raw.substringBefore('?') == Identity.callback && u.rawFragment == null)
         val q = query(requireNotNull(u.rawQuery))
         require(q.keys.all { it in setOf("code", "state", "iss", "session_state", "error", "error_description", "error_uri") })
         require(q["state"] == pending.state && q["iss"] == bootstrap.issuer)

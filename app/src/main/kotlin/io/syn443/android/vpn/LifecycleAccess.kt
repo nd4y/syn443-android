@@ -43,6 +43,7 @@ object LifecycleAccess {
     }
     @Synchronized fun attach(value:TunnelService){service=java.lang.ref.WeakReference(value)}
     @Synchronized fun detach(value:TunnelService){if(service?.get()===value)service=null}
+    internal fun controllerDetached(): Boolean = service?.get() == null
     @Synchronized internal fun recordControllerStartup(store: StateStore) {
         val state = store.read()
         val intent = store.checkpoint(state)

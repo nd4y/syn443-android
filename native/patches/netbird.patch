@@ -862,27 +862,27 @@ index 5edf1d9..7a33adb 100644
  	agentVersion := c.agentInfo.Version
  	peerID := c.agentInfo.peerID
 diff --git a/client/internal/peer/conn.go b/client/internal/peer/conn.go
-index b8a32b0..310b0a8 100644
---- a/client/internal/peer/conn.go
-+++ b/client/internal/peer/conn.go
+index b8a32b0..eca98b0 100644
 @@ -494,6 +494,11 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
  }
  
  func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
+-	conn.mu.Lock()
+-	defer conn.mu.Unlock()
++	conn.mu.Lock()
++	defer conn.mu.Unlock()
 +	defer func() {
 +		if conn.workerRelay != nil {
 +			conn.workerRelay.NotifyDirectLost()
 +		}
 +	}()
- 	conn.mu.Lock()
- 	defer conn.mu.Unlock()
  
 diff --git a/client/internal/peer/direct_first_test.go b/client/internal/peer/direct_first_test.go
 new file mode 100644
-index 0000000..54c0ffe
+index 0000000..8474263
 --- /dev/null
 +++ b/client/internal/peer/direct_first_test.go
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,120 @@
 +package peer
 +
 +import (
@@ -890,6 +890,9 @@ index 0000000..54c0ffe
 +	"sync/atomic"
 +	"testing"
 +	"time"
++
++	"github.com/netbirdio/netbird/client/internal/peer/conntype"
++	"github.com/netbirdio/netbird/client/internal/peer/worker"
 +)
 +
 +func TestDirectFirstDefersRelayUntilUnreachable(t *testing.T) {
@@ -932,6 +935,74 @@ index 0000000..54c0ffe
 +		t.Fatal("cancelled engine opened relay")
 +	}
 +}
++
++func TestDirectFirstRearmsAfterRestoration(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	conn := &Conn{statusICE: worker.NewAtomicStatus()}
++	w := &WorkerRelay{peerCtx: ctx, conn: conn, directLost: make(chan struct{}, 1)}
++	conn.workerRelay = w
++	opened := make(chan string, 4)
++	submit := func(address string, grace time.Duration) {
++		w.deferRelay(&OfferAnswer{RelaySrvAddress: address}, grace, func(offer *OfferAnswer) { opened <- offer.RelaySrvAddress })
++	}
++	expect := func(address string) {
++		t.Helper()
++		select {
++		case got := <-opened:
++			if got != address {
++				t.Fatalf("unexpected relay offer %q, wanted %q", got, address)
++			}
++		case <-time.After(time.Second):
++			t.Fatal("missing fallback")
++		}
++	}
++	requireDirect := func() {
++		t.Helper()
++		select {
++		case got := <-opened:
++			t.Fatalf("relay %q was admitted with ICE active", got)
++		case <-time.After(30 * time.Millisecond):
++		}
++	}
++	submit("initial", time.Millisecond)
++	expect("initial")
++	for i := 0; i < 2; i++ {
++		conn.mu.Lock()
++		conn.currentConnPriority = conntype.ICEP2P
++		conn.statusICE.SetConnected()
++		conn.mu.Unlock()
++		// A fresh offer and a delayed old loss are both insufficient.
++		submit("old", time.Hour)
++		w.NotifyDirectLost()
++		requireDirect()
++		submit("latest", time.Hour)
++		conn.mu.Lock()
++		conn.currentConnPriority = conntype.None
++		conn.statusICE.SetDisconnected()
++		w.NotifyDirectLost()
++		conn.mu.Unlock()
++		expect("latest")
++	}
++	// Do not add an extra grace period while ICE remains unavailable.
++	submit("still down", time.Hour)
++	expect("still down")
++}
++
++func TestDirectFirstDiscardsReplacedWorker(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	conn := &Conn{statusICE: worker.NewAtomicStatus()}
++	w := &WorkerRelay{peerCtx: ctx, conn: conn, directLost: make(chan struct{}, 1)}
++	conn.workerRelay = &WorkerRelay{}
++	opened := make(chan struct{}, 1)
++	w.deferRelay(&OfferAnswer{}, 0, func(*OfferAnswer) { opened <- struct{}{} })
++	select {
++	case <-opened:
++		t.Fatal("an old worker negotiated a relay after replacement")
++	case <-time.After(30 * time.Millisecond):
++	}
++}
 diff --git a/client/internal/peer/env.go b/client/internal/peer/env.go
 index ed6a3af..25a5240 100644
 --- a/client/internal/peer/env.go
@@ -955,10 +1026,10 @@ index ed6a3af..25a5240 100644
  	}
  	return strings.EqualFold(os.Getenv(EnvKeyNBForceRelay), "true")
 diff --git a/client/internal/peer/worker_relay.go b/client/internal/peer/worker_relay.go
-index 6942078..387c951 100644
+index 6942078..fd62419 100644
 --- a/client/internal/peer/worker_relay.go
 +++ b/client/internal/peer/worker_relay.go
-@@ -3,9 +3,11 @@ package peer
+@@ -3,9 +3,11 @@
  import (
  	"context"
  	"errors"
@@ -970,14 +1041,14 @@ index 6942078..387c951 100644
  
  	log "github.com/sirupsen/logrus"
  
-@@ -30,11 +32,16 @@ type WorkerRelay struct {
+@@ -30,11 +32,16 @@
  	relayLock   sync.Mutex
  
  	relaySupportedOnRemotePeer atomic.Bool
 +	directLost                 chan struct{}
 +	pendingDirect              bool
 +	pendingOffer               *OfferAnswer
-+	fallbackAllowed            atomic.Bool
++	initialWindowDone          bool
  }
  
  func NewWorkerRelay(ctx context.Context, log *log.Entry, ctrl bool, config ConnConfig, conn *Conn, relayManager *relayClient.Manager) *WorkerRelay {
@@ -987,43 +1058,59 @@ index 6942078..387c951 100644
  		log:          log,
  		isController: ctrl,
  		config:       config,
-@@ -45,6 +52,71 @@ func NewWorkerRelay(ctx context.Context, log *log.Entry, ctrl bool, config ConnC
+@@ -45,6 +52,87 @@
  }
  
  func (w *WorkerRelay) OnNewOffer(remoteOfferAnswer *OfferAnswer) {
-+	if underlay.DirectEnabled() && remoteOfferAnswer.hasICECredentials() && !w.fallbackAllowed.Load() {
-+		offer := *remoteOfferAnswer
-+		w.relayLock.Lock()
-+		if w.fallbackAllowed.Load() {
-+			w.relayLock.Unlock()
-+			w.openOffer(remoteOfferAnswer)
-+			return
-+		}
-+		w.pendingOffer = &offer
-+		if w.pendingDirect {
-+			w.relayLock.Unlock()
-+			return
-+		}
-+		w.pendingDirect = true
-+		w.relayLock.Unlock()
-+		go func() {
-+			active := func() bool { w.conn.mu.Lock(); defer w.conn.mu.Unlock(); return w.conn.isICEActive() }
-+			if !waitDirectFallback(w.peerCtx, time.Duration(underlay.DirectICESeconds())*time.Second, w.directLost, active) {
-+				return
-+			}
-+			w.relayLock.Lock()
-+			offer := w.pendingOffer
-+			w.pendingOffer = nil
-+			w.pendingDirect = false
-+			w.fallbackAllowed.Store(true)
-+			w.relayLock.Unlock()
-+			if offer != nil && w.peerCtx.Err() == nil {
-+				w.openOffer(offer)
-+			}
-+		}()
++	if underlay.DirectEnabled() && remoteOfferAnswer.hasICECredentials() {
++		w.deferRelay(remoteOfferAnswer, time.Duration(underlay.DirectICESeconds())*time.Second, w.openOffer)
 +		return
 +	}
 +	w.openOffer(remoteOfferAnswer)
++}
++
++// Only the initial grace period is one-shot. After a relay fallback, every
++// new offer must still wait while this peer has a working direct connection.
++func (w *WorkerRelay) deferRelay(remote *OfferAnswer, grace time.Duration, open func(*OfferAnswer)) {
++	offer := *remote
++	w.relayLock.Lock()
++	w.pendingOffer = &offer
++	if w.pendingDirect {
++		w.relayLock.Unlock()
++		return
++	}
++	w.pendingDirect = true
++	if w.initialWindowDone {
++		grace = 0
++	}
++	w.relayLock.Unlock()
++
++	go func() {
++		var next *OfferAnswer
++		// Take the latest offer under the same lock as ICE transitions.
++		// A stale loss signal after recovery cannot grant another fallback.
++		// Never perform relay I/O while holding either lock.
++		blocked := func() bool {
++			w.conn.mu.Lock()
++			defer w.conn.mu.Unlock()
++			if w.peerCtx.Err() != nil || w.conn.workerRelay != w {
++				return false
++			}
++			if w.conn.isICEActive() {
++				return true
++			}
++			w.relayLock.Lock()
++			next = w.pendingOffer
++			w.pendingOffer = nil
++			w.pendingDirect = false
++			w.initialWindowDone = true
++			w.relayLock.Unlock()
++			return false
++		}
++		if waitDirectFallback(w.peerCtx, grace, w.directLost, blocked) && next != nil && w.peerCtx.Err() == nil {
++			open(next)
++		}
++	}()
 +}
 +
 +// Relay negotiation is held back while ICE gets its initial connection window.

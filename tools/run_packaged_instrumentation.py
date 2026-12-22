@@ -9,12 +9,12 @@ import xml.etree.ElementTree as ET
 
 from build_manifest import APKS, apk_record
 from collect_public_emulator import CLASS, METHOD
-from instrumentation_timing import HostReceiptTiming, collect_instrumentation
+from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_instrumentation
 
 
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 LIFECYCLE_SECONDS = 600
-LIFECYCLE_COUNT = 25
+LIFECYCLE_COUNT = 27
 
 
 def source_inventory(root):
@@ -97,11 +97,20 @@ AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunWithoutLockdownStopsAndRestore
 HANDOVER_IDENTITY = (VPN_LIFECYCLE_CLASS, 'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent')
 AC15_IDENTITY = (VPN_LIFECYCLE_CLASS, 'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
+VIDEO_UI_IDENTITY = ('io.syn443.android.ChatVideoResponsivenessTest',
+                     'composerCancelsVideoWhileEncoderStartupIsBlocked')
+VIDEO_UI_STAGES = frozenset(('setup', 'pick', 'startup', 'threads', 'progress', 'cancel',
+                             'blocked', 'release', 'enabled', 'cleanup'))
+
 VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recovering', 'Degraded',
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
 VPN_REASONS = {'network_unavailable', 'network_changed', 'network_capabilities_changed', 'captive_portal',
                'dns_resolution_failed', 'tls_failed', 'transport_failed', 'transport_eof', 'required_https_ok',
-               'native_start_failed', 'native_release_timeout', 'policy_gate_pending', 'health_check_timeout'}
+               'native_start_failed', 'native_release_timeout', 'policy_gate_pending', 'health_check_timeout',
+               'awaiting_identity_release', 'native_bind_failed', 'native_binding_died', 'native_binding_timeout',
+               'native_died', 'native_disconnected', 'native_handshake_failed', 'native_ipc_failed',
+               'native_late_start', 'native_null_binding', 'native_progress_timeout', 'native_restart_budget',
+               'native_start', 'retry_scheduled', 'user_stop'}
 LARGE_TEXT_CLASS = 'io.syn443.android.LargeTextViewportTest'
 LARGE_TEXT_METHODS = {
     'vpnPrimaryActionAtLargeTextKeepsStopReachable',
@@ -137,6 +146,8 @@ def large_text_checkpoint(stack_head):
 
 
 def vpn_lifecycle_snapshot(stack_head):
+    if len(stack_head) > 512:
+        return None
     match = re.match(
         r'java\.lang\.AssertionError: VPN lifecycle deadline exceeded: phase=([^,\r\n]{0,48}), '
         r'reason=([^,\r\n]{0,64}), wifi=(true|false|unknown), ',
@@ -145,10 +156,29 @@ def vpn_lifecycle_snapshot(stack_head):
     if match is None:
         return None
     phase, reason, wifi = match.groups()
-    fixture = re.search(r', fixtureWifi=(unavailable_before_test|unavailable_after_enable|association_unavailable)$', stack_head)
+    tail = stack_head[match.end():]
+    fixture_field = r', fixtureWifi=(unavailable_before_test|unavailable_after_enable|association_unavailable)'
+    flags = ()
+    if tail.startswith('stage='):
+        # Do not echo arbitrary assertion text, process IDs or counters.
+        flag = r'(true|false|unknown)'
+        details = re.fullmatch(
+            rf'stage=(setup_stop|connect|scenario|wifi|teardown_stop), desiredOn={flag}, engineStateKnown={flag}, '
+            rf'engineActive={flag}, processPresent={flag}, resetReady={flag}, tunnelSeen=(true|false)'
+            rf'(?:{fixture_field})?', tail,
+        )
+        if details is None:
+            return None
+        *flags, fixture = details.groups()
+    elif tail.startswith('desiredOn='):
+        # Older APKs included a raw PID in the suffix. Only retain the closed Wi-Fi marker.
+        legacy = re.search(fixture_field + r'\Z', tail)
+        fixture = legacy[1] if legacy else None
+    else:
+        return None
     return (phase if phase in VPN_PHASES else 'unknown',
             reason if reason in VPN_REASONS else 'other',
-            wifi, fixture[1] if fixture is not None else None)
+            wifi, fixture, *flags)
 
 
 def valid_udp_sockets(sockets, size):
@@ -160,17 +190,19 @@ def valid_udp_sockets(sockets, size):
 def ac21_checkpoint(stack_head):
     # Admit only the synthetic outcome, never the per-probe challenge, shell reply or exception text.
     match = re.fullmatch(
-        r'java\.lang\.AssertionError: SYN443_AC21_V([123]) phase=(baseline|no_reader|restored) '
+        r'java\.lang\.AssertionError: SYN443_AC21_V([1234]) phase=(baseline|no_reader|restored) '
         r'step=(window_before|provider|window_after|receipts) '
         r'result=(none|uid|before|dns_a|dns_aaaa|ipv6|after|unknown|(?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout)) '
         r'receipts=([01]{3})(?: apply=(unchecked|no_reader|incomplete|changed|unavailable|stable) '
         r'a=(missing|pending|sent) aaaa=(missing|pending|sent))?'
-        r'(?: named=([01]{2}) sockets=([nrx]{2}|unknown))?', stack_head,
+        r'(?: named=([01]{2}) sockets=([nrx]{2}|unknown))?'
+        r'(?: sender=(stable|changed|no_vpn|no_dns|no_routes|unknown) bgBefore=([01]{2}) bgAfter=([01]{2}))?',
+        stack_head,
     )
     if not match:
         return None
-    version, phase, step, result, receipts, boundary, a, aaaa, named, sockets = match.groups()
-    if (version == '3') != (named is not None):
+    version, phase, step, result, receipts, boundary, a, aaaa, named, sockets, sender, before, after = match.groups()
+    if (version in ('3', '4')) != (named is not None) or (version == '4') != (sender is not None):
         return None
     if version == '1':
         return (phase, step, result, receipts) if boundary is None else None
@@ -185,7 +217,23 @@ def ac21_checkpoint(stack_head):
         return None
     if sockets != 'unknown' and result.count('_') == 2 and 'x' in sockets:
         return None
-    return basic + (named, sockets)
+    trace = basic + (named, sockets)
+    if version == '3':
+        return trace
+    # A timeout observation may survive a later probe or post-check error.
+    if sender != 'unknown':
+        timeout = result.count('_') == 2 and 'timeout' in result.split('_')[:2]
+        if not timeout and result not in ('dns_aaaa', 'ipv6', 'after'):
+            return None
+        if sockets != 'unknown' and sockets[0] == 'x':
+            return None
+    # No earlier challenge exists before the baseline sample. No dispatch
+    # means the worker could only have observed the pre-sample window.
+    if phase == 'baseline' and (before[1] == '1' or after[1] == '1'):
+        return None
+    if step == 'window_before' and (result != 'none' or after != '00'):
+        return None
+    return trace + (sender, before, after)
 
 
 def handover_receipt(match, size):
@@ -216,15 +264,18 @@ def dns_checkpoint(identity, stack_head):
     # Never emit exception messages, queries, addresses, names or process IDs.
     if identity == AC15_IDENTITY:
         match = re.fullmatch(
-            r'java\.lang\.AssertionError: SYN443_AC15_V([12]) stage='
+            r'java\.lang\.AssertionError: SYN443_AC15_V([123]) stage='
             r'(uid|before|dns_a|dns_a_timeout|overlay_a|inside_http|inside_dns_timeout|inside_http_timeout|'
             r'overlay_aaaa|public_aaaa|public_aaaa_timeout|after|unknown) receipts=([01]{7}) same=([01]{5}|unknown)'
-            r'(?: named=([01]{3}) sent=([01]{3}) sockets=([nrx]{5}|unknown) overlay=([dtx]{2}|unknown))?',
+            r'(?: named=([01]{3}) sent=([01]{3}) sockets=([nrx]{5}|unknown) overlay=([dtx]{2}|unknown))?'
+            r'(?: sender=(stable|changed|no_vpn|no_dns|no_routes|unknown) bgBefore=([01]{2}) bgAfter=([01]{2}))?',
             stack_head,
         )
         if not match:
             return None
-        version, stage, bits, same, named, sent, sockets, overlay = match.groups()
+        version, stage, bits, same, named, sent, sockets, overlay, sender, before, after = match.groups()
+        if (version == '3') != (sender is not None):
+            return None
         if version == '1':
             return (stage, bits, same) if named is None else None
         if named is None or not valid_udp_sockets(sockets, 5):
@@ -245,7 +296,15 @@ def dns_checkpoint(identity, stack_head):
                                             (answer == 'x' and sockets[i+1] != 'x')
                                             for i, answer in zip((1, 3), overlay)):
                 return None
-        return stage, bits, same, named, sent, sockets, overlay
+        trace = stage, bits, same, named, sent, sockets, overlay
+        if version == '2':
+            return trace
+        # No sender-side owner exists until the initial tunnel check succeeds.
+        if stage in ('uid', 'before', 'unknown') and sender != 'unknown':
+            return None
+        if bits[0] == '0' and '1' in named + bits[1:6] + before + after:
+            return None
+        return trace + (sender, before, after)
     elif identity == HANDOVER_IDENTITY:
         match = re.fullmatch(
             r'java\.lang\.AssertionError: SYN443_HANDOVER_CHANGED_V([12]) '
@@ -266,7 +325,53 @@ def resource_ui_checkpoint(stack_line):
     return match.groups() if match else None
 
 
-def parse_run(output, *, timed_out=False, timing=None):
+def _main_receipt_summary(timing, expected, cases, active):
+    """Log only confirmed host intervals. Never add partial cases to public artifacts."""
+    if (not expected or any(owner == LIFECYCLE_CLASS for owner, _ in expected)
+            or timing is None or not timing.valid or not timing.samples
+            or len(timing.samples) != 2 * len(cases) + int(active is not None)):
+        return
+    elapsed = timing.elapsed_ms
+    if type(elapsed) is not int or not 0 <= elapsed <= MAX_RECEIPT_MS:
+        return
+    # parse_run pairs each start with its own terminal code in insertion
+    # order. HostReceiptTiming.confirm has checked the matching code stream.
+    totals = {}
+    previous = 0
+    for index, (owner, method) in enumerate(cases):
+        if len(owner) > 200 or len(method) > 200:
+            return
+        start = timing.samples[2 * index][1]
+        stop = timing.samples[2 * index + 1][1]
+        if not previous <= start <= stop <= elapsed:
+            return
+        previous = stop
+        totals[owner] = totals.get(owner, 0) + stop - start
+    current = duration = 'none'
+    if active is not None:
+        start = timing.samples[-1][1]
+        if max(map(len, active)) > 200 or not previous <= start <= elapsed:
+            return
+        current = '.'.join(active)
+        duration = elapsed - start
+    top = sorted(totals, key=lambda name: (-totals[name], name))[:3]
+    slowest = ','.join(f'{name}={totals[name]}' for name in top) or 'none'
+    print(f'Non-lifecycle host receipts completed={len(cases)}/{len(expected)} elapsed_ms={elapsed} '
+          f'active={current} active_observed_ms={duration} slowest_completed_ms={slowest}')
+
+
+def _report_vpn_snapshot(snapshot):
+    phase, reason, wifi, fixture, *flags = snapshot
+    print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
+    if flags:
+        stage, desired, known, engine, process, reset, seen = flags
+        print(f'VPN lifecycle deadline: stage={stage}, desiredOn={desired}, engineStateKnown={known}, '
+              f'engineActive={engine}, processPresent={process}, resetReady={reset}, tunnelSeen={seen}')
+    if fixture is not None:
+        print(f'VPN fixture Wi-Fi: {fixture}')
+
+
+def parse_run(output, *, timed_out=False, timing=None, expected=None):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
     cases = {}
@@ -279,11 +384,13 @@ def parse_run(output, *, timed_out=False, timing=None):
     dns_checkpoints = {}
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
+    video_ui_checkpoints = {}
     reading_stack = False
     total = None
     finished = False
     for line in output.splitlines():
         if line.startswith(('INSTRUMENTATION_FAILED:', 'INSTRUMENTATION_ABORTED:', 'INSTRUMENTATION_RESULT: shortMsg=')):
+            _main_receipt_summary(timing, expected, cases, active)
             raise interruption(line, len(cases), total, active)
         if line.startswith('INSTRUMENTATION_CODE:'):
             if finished or line != 'INSTRUMENTATION_CODE: -1' or fields or active or len(cases) != total:
@@ -305,6 +412,10 @@ def parse_run(output, *, timed_out=False, timing=None):
                 }.get(exception)
                 if category:
                     failure_categories[active] = category
+                if active == VIDEO_UI_IDENTITY:
+                    stage = value.removeprefix('java.lang.AssertionError: SYN443_VIDEO_STAGE ')
+                    video_ui_checkpoints[active] = (stage if active not in video_ui_checkpoints
+                                                    and stage != value and stage in VIDEO_UI_STAGES else None)
                 if active == AC21_IDENTITY:
                     # Multiple stack headers are ambiguous even if only one of them matches.
                     ac21_checkpoints[active] = ac21_checkpoint(value) if active not in ac21_checkpoints else None
@@ -313,9 +424,7 @@ def parse_run(output, *, timed_out=False, timing=None):
                 if active in (AC15_IDENTITY, HANDOVER_IDENTITY):
                     dns_checkpoints[active] = dns_checkpoint(active, value) if active not in dns_checkpoints else None
                 if active[0] == VPN_LIFECYCLE_CLASS:
-                    snapshot = vpn_lifecycle_snapshot(value)
-                    if snapshot is not None:
-                        vpn_snapshots[active] = snapshot
+                    vpn_snapshots[active] = vpn_lifecycle_snapshot(value) if active not in vpn_snapshots else None
                 if active[0] == LARGE_TEXT_CLASS and active[1] in LARGE_TEXT_METHODS:
                     checkpoint = large_text_checkpoint(value)
                     if checkpoint is not None:
@@ -331,11 +440,16 @@ def parse_run(output, *, timed_out=False, timing=None):
             identity = fields['class'], fields['test']
             if fields['id'] != 'AndroidJUnitRunner' or not CLASS.fullmatch(identity[0]) or not METHOD.fullmatch(identity[1]):
                 raise ValueError('Unknown instrumentation identity')
-            count, position = int(fields['numtests']), int(fields['current'])
+            try:
+                count, position = int(fields['numtests']), int(fields['current'])
+                code = int(line.split(': ', 1)[1])
+            except ValueError:
+                raise ValueError('Invalid numeric instrumentation status') from None
             if not 1 <= count <= 10000 or (total is not None and total != count) or position != len(cases) + 1 or position > count:
                 raise ValueError('Invalid instrumentation test sequence')
+            if expected is not None and (identity not in expected or count != len(expected)):
+                raise ValueError('Instrumentation phase identity inventory mismatch')
             total = count
-            code = int(line.split(': ', 1)[1])
             if code == 1 and active is None and identity not in cases:
                 active = identity
             elif code in (0, -1, -2, -3, -4) and active == identity:
@@ -365,9 +479,20 @@ def parse_run(output, *, timed_out=False, timing=None):
                 if frame:
                     source_lines[active] = int(frame[1])
     if timed_out:
+        _main_receipt_summary(timing, expected, cases, active)
+        # A stalled owner can consume every subsequent setup deadline. Keep
+        # only the earliest complete, sanitized failure from this exact phase.
+        if expected and all(owner == VPN_LIFECYCLE_CLASS for owner, _ in expected):
+            for position, (identity, code) in enumerate(cases.items(), 1):
+                if code in (-1, -2) and vpn_snapshots.get(identity) is not None:
+                    print(f'Completed VPN deadline before phase timeout: case={position}')
+                    _report_vpn_snapshot(vpn_snapshots[identity])
+                    break
         raise interruption(None, len(cases), total, active)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
+    if any(cases.values()):
+        _main_receipt_summary(timing, expected, cases, None)
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(cases)))
     for (classname, method), code in cases.items():
         case = ET.SubElement(suite, 'testcase', classname=classname, name=method)
@@ -379,6 +504,8 @@ def parse_run(output, *, timed_out=False, timing=None):
                 print(f'Test failure category: {failure_categories[classname, method]}')
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if video_ui_checkpoints.get((classname, method)) is not None:
+                print(f'Video cancellation stage: {video_ui_checkpoints[classname, method]}')
             if resource_ui_checkpoints.get((classname, method)) is not None:
                 button, result, error, lifecycle = resource_ui_checkpoints[classname, method]
                 print(f'Resource UI checkpoint: button={button}, result={result}, error={error}, lifecycle={lifecycle}')
@@ -389,7 +516,11 @@ def parse_run(output, *, timed_out=False, timing=None):
                     boundary, a, aaaa, *trace = observations
                     line += f', apply={boundary}, a={a}, aaaa={aaaa}'
                     if trace:
-                        line += f', named={trace[0]}, sockets={trace[1]}'
+                        named, sockets, *link = trace
+                        line += f', named={named}, sockets={sockets}'
+                        if link:
+                            sender, before, after = link
+                            line += f', sender={sender}, bgBefore={before}, bgAfter={after}'
                 print(line)
             if code in (-1, -2) and handover_checkpoints.get((classname, method)) is not None:
                 result, udp, same, *trace = handover_checkpoints[classname, method]
@@ -401,31 +532,31 @@ def parse_run(output, *, timed_out=False, timing=None):
                 if (classname, method) == AC15_IDENTITY:
                     extra = ''
                     if trace:
-                        named, sent, sockets, overlay = trace
+                        named, sent, sockets, overlay, *link = trace
                         extra = f', named={named}, sent={sent}, sockets={sockets}, overlay={overlay}'
+                        if link:
+                            sender, before, after = link
+                            extra += f', sender={sender}, bgBefore={before}, bgAfter={after}'
                     print(f'AC15 DNS checkpoint: stage={outcome}, receipts={bits}, same={same}{extra}')
                 else:
                     extra = f', named={trace[0]}, sockets={trace[1]}' if trace else ''
                     print(f'Handover changed: result={outcome}, received/matched/sent={bits}, '
                           f'same-owner/generation/epoch/tunnel/online={same}{extra}')
-            if (classname, method) in vpn_snapshots:
-                phase, reason, wifi, fixture = vpn_snapshots[classname, method]
-                print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
-                if fixture is not None:
-                    print(f'VPN fixture Wi-Fi: {fixture}')
+            if code in (-1, -2) and vpn_snapshots.get((classname, method)) is not None:
+                _report_vpn_snapshot(vpn_snapshots[classname, method])
             if (classname, method) in large_text_checkpoints:
                 stage, checkpoint = large_text_checkpoints[classname, method]
                 print(f'Large-text checkpoint: stage={stage}, code={checkpoint}')
     return suite
 
 
-def deadline_failure(raw, *, timing=None):
+def deadline_failure(raw, *, timing=None, expected=None):
     # adb can stop halfway through a status line. Only parse complete reporter
     # events; neither malformed data nor a final status can make a timeout pass.
     if raw and len(raw) <= 8 * 1024 * 1024:
         prefix = raw.rpartition(b'\n')[0].decode('utf-8', errors='replace')
         try:
-            parse_run(prefix, timed_out=True, timing=timing)
+            parse_run(prefix, timed_out=True, timing=timing, expected=expected)
         except InstrumentationInterrupted as ended:
             return ended
         except (ValueError, OverflowError):
@@ -438,7 +569,7 @@ def run_phase(root, command, seconds, expected):
     try:
         result = collect_instrumentation(command, timeout=seconds, timing=timing)
     except subprocess.TimeoutExpired as exc:
-        error = deadline_failure(exc.stdout, timing=timing)
+        error = deadline_failure(exc.stdout, timing=timing, expected=expected)
         timing.write_failure(root, 'deadline')
         raise error from None
     except subprocess.CalledProcessError:
@@ -447,7 +578,7 @@ def run_phase(root, command, seconds, expected):
     if len(result.stdout) > 8 * 1024 * 1024:
         raise ValueError('Instrumentation result exceeded its output limit')
     try:
-        suite = parse_run(result.stdout.decode('utf-8', errors='replace'), timing=timing)
+        suite = parse_run(result.stdout.decode('utf-8', errors='replace'), timing=timing, expected=expected)
         verify_phase(suite, expected)
     except InstrumentationInterrupted:
         timing.write_failure(root, 'runner_stopped')

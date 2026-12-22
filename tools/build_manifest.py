@@ -14,7 +14,8 @@ APKS = (
 )
 AAR = Path("native/build/engine.aar")
 INPUTS = (
-    Path("native/engine-lock.json"), Path("native/bridge/go.mod"),
+    Path("native/engine-compatibility.json"),
+    Path("native/engine-lock.json"), Path("native/patches/sing.patch"), Path("native/bridge/go.mod"),
     Path("native/bridge/go.sum"), Path("native/routegraph/go.mod"), Path("gradle/wrapper/gradle-wrapper.properties"),
     Path("contracts/lock.json"),
 )
@@ -74,17 +75,25 @@ def build_record(root, source, run, attempt):
 
     aars = {AAR.as_posix(): describe(root / AAR)}
     apks = {path.as_posix(): apk_record(root, path, application) for path, application in APKS}
+    engine = native_members(root / AAR, "jni")
+    packaged = native_members(root / APKS[0][0], "lib")
+    if packaged != engine:
+        raise ValueError("Debug APK differs from the verified native engine artifact")
     dependencies = Path("dependency-inventory.txt")
+    inputs = {path.as_posix(): describe(root / path) for path in INPUTS}
+    lock = json.loads((root / "native/engine-lock.json").read_bytes())
+    if inputs["native/patches/sing.patch"]["sha256"] != lock["sources"]["sing"]["patchSha256"]:
+        raise ValueError("Manifest contains an unreviewed sing patch")
     return {
         "schemaVersion": 1,
         "sourceCommit": source,
         "actionsRun": run,
         "actionsAttempt": attempt,
         "artifacts": {**apks, **aars, dependencies.as_posix(): describe(root / dependencies)},
-        "sourceInputs": {path.as_posix(): describe(root / path) for path in INPUTS},
+        "sourceInputs": inputs,
         "nativeLibraries": {
-            "engineAar": native_members(root / AAR, "jni"),
-            "debugApk": native_members(root / APKS[0][0], "lib"),
+            "engineAar": engine,
+            "debugApk": packaged,
         },
     }
 
@@ -97,6 +106,8 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
+    from check_engine_compatibility import verify
+    verify(root)
     record = build_record(root, args.source, args.run, args.attempt)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")

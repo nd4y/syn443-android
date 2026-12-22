@@ -170,8 +170,11 @@ class OperatorReadConsentTest {
         value.put("samples", 5)
         assertEquals(4, projected.getInt("samples"))
         assertFalse(DiagnosticProjection.operatorRoutes(current).toString().contains("stability"))
+        val steady = DiagnosticProjection.operatorRoutes(snapshot(assessment("STEADY", 5)), includeStability = true)
+        assertEquals("STEADY", steady.getJSONArray("routes").getJSONObject(0).getJSONObject("stability").getString("quality"))
         val invalid = listOf(snapshot(assessment(), age = 120_001), snapshot(assessment(), state = "failed"),
             snapshot(assessment(), search = "SEARCHING"), snapshot(assessment("STEADY", 2)),
+            snapshot(assessment("STEADY", 3)), snapshot(assessment("STEADY", 4)),
             snapshot(assessment(samples = 1)), snapshot(assessment(samples = 6)), snapshot(assessment(samples = "4")),
             snapshot(assessment(samples = true)), snapshot(assessment(samples = 4.0)), snapshot(assessment("unknown")),
             snapshot(assessment().put("target", "private-test-target")))

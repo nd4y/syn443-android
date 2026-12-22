@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import io.syn443.health.Batch
+import io.syn443.health.HandshakeFailure
 import io.syn443.health.TlsFailureDetail
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,7 +16,8 @@ internal class PolicyCheckSnapshot(
 
     private var sample: String? = null
     // Kept outside the serialized sample used by passive support exports.
-    private class CurrentTls(val failure: TlsFailureDetail?, val retried: Boolean, val repeatedTlsEof: Boolean)
+    private class CurrentTls(val failure: TlsFailureDetail?, val retried: Boolean, val repeatedTlsEof: Boolean,
+        val firstHandshakeFailure: HandshakeFailure?)
     private var tlsDetails: List<CurrentTls> = emptyList()
     // The native network epoch can differ from the Android capabilities epoch.
     // Keep the correlation key out of all JSON, including debug replies.
@@ -38,7 +40,7 @@ internal class PolicyCheckSnapshot(
         tlsDetails = batch.observations.map {
             // A timeout on the first address family also spends the handshake retry.
             CurrentTls(it.tlsDetail, includeHandshakeRetry && it.handshakeRetried,
-                includeHandshakeRetry && it.repeatedTlsEof)
+                includeHandshakeRetry && it.repeatedTlsEof, it.firstHandshakeFailure.takeIf { includeHandshakeRetry })
         }
         request = reserve?.takeIf {
             it.owner.generation == intent && batch.complete && tlsDetails.singleOrNull()?.repeatedTlsEof == true
@@ -76,7 +78,10 @@ internal class PolicyCheckSnapshot(
             tlsDetails.forEachIndexed { index, detail ->
                 val row = checks.getJSONObject(index)
                 detail.failure?.let { row.put("tlsDetail", it.name) }
-                if (detail.retried) row.put("handshakeRetried", true)
+                if (detail.retried) {
+                    row.put("handshakeRetried", true)
+                    detail.firstHandshakeFailure?.let { row.put("firstHandshakeFailure", it.name) }
+                }
                 if (detail.repeatedTlsEof) row.put("repeatedTlsEof", true)
                 if (request != null) row.put("reserveAdmission", when (admission) {
                     true -> "accepted"

@@ -22,9 +22,19 @@ class NativeDispatchOwner {
     }
 
     private var active: DispatchReceipt? = null
+    // A replacement reservation invalidates this witness permanently, even if
+    // it aborts before bind. Only one previously ready exit can be observed.
+    private var lastReadyExit: DispatchReceipt? = null
+
+    @Synchronized fun running(receipt: DispatchReceipt, host: HostFence.Token): Boolean =
+        owns(receipt) && receipt.host === host && receipt.ready && !receipt.revoked
+
+    @Synchronized fun releasedAfterReady(receipt: DispatchReceipt, host: HostFence.Token): Boolean =
+        active == null && lastReadyExit === receipt && receipt.host === host
 
     @Synchronized fun reserve(generation: Long, epoch: Long): DispatchReceipt? {
         if (generation < 0 || epoch < 0 || active != null) return null
+        lastReadyExit = null
         return DispatchReceipt(this, generation, epoch).also { active = it }
     }
 
@@ -84,6 +94,7 @@ class NativeDispatchOwner {
         if (receipt.owner !== this) return false
         if (receipt.closed) return true
         if (!owns(receipt) || !receipt.aborted || receipt.host != null && !receipt.exited) return false
+        lastReadyExit = receipt.takeIf { it.ready && it.exited }
         receipt.closed = true
         active = null
         return true

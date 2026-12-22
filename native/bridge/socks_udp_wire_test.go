@@ -53,6 +53,13 @@ func udpEchoAtWire(t *testing.T, network string, ip net.IP) (*net.UDPConn, *atom
 }
 func socksUDPWire(t *testing.T, destination *net.UDPAddr) (*wireFixture, *atomic.Int32) {
 	t.Helper()
+	return socksUDPWireObserved(t, destination, nil)
+}
+
+// observe receives only the application datagram, synchronously before the
+// relay reuses its buffer. Different SOCKS associations can forward in parallel.
+func socksUDPWireObserved(t *testing.T, destination *net.UDPAddr, observe func([]byte)) (*wireFixture, *atomic.Int32) {
+	t.Helper()
 	forwarded := &atomic.Int32{}
 	proxy := listenWire(t, func(c net.Conn) {
 		var greeting [2]byte
@@ -119,10 +126,14 @@ func socksUDPWire(t *testing.T, destination *net.UDPAddr) (*wireFixture, *atomic
 				}
 				_ = upstream.SetDeadline(time.Now().Add(time.Second))
 				forwarded.Add(1)
-				_, e = upstream.Write(buffer[10:n])
-				if e != nil {
+				payload := buffer[10:n]
+				written, e := upstream.Write(payload)
+				if e != nil || written != len(payload) {
 					upstream.Close()
 					continue
+				}
+				if observe != nil {
+					observe(payload)
 				}
 				answer := make([]byte, 2048)
 				count, e := upstream.Read(answer)

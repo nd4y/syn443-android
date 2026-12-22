@@ -39,6 +39,21 @@ class ApkAssetsTest(unittest.TestCase):
     def test_runtime_assets_and_license_bytes_are_preserved(self):
         check(self.apk(list(expected_assets(self.root).items())), self.root)
 
+    def test_sing_notice_is_independent_of_sing_box_and_required_in_the_apk(self):
+        project = Path(__file__).resolve().parents[1]
+        entries = expected_assets(project)
+        name = "assets/licenses/sing-notice.txt"
+        upstream = entries[name]
+        self.assertEqual(hashlib.sha256(upstream).hexdigest(),
+                         "2f02b7486bcfa90d115c71a20437f3906b6fd5bef81c5dc0efd341399e89d0fd")
+        check(self.apk(entries.items()), project)
+        del entries[name]
+        with self.assertRaisesRegex(AssertionError, "allowlist"):
+            check(self.apk(entries.items()), project)
+        entries[name] = entries["assets/licenses/sing-box-notice.txt"]
+        with self.assertRaisesRegex(AssertionError, "asset differs"):
+            check(self.apk(entries.items()), project)
+
     def test_engine_build_metadata_cannot_be_substituted(self):
         name = 'assets/engine-builds.json'
         values = expected_assets(self.root)

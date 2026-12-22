@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import io.syn443.decision.Decision
 import io.syn443.decision.PathStabilityHistory
 import io.syn443.decision.PathStabilityHistory.Quality
 import io.syn443.recovery.RouteEvidence
@@ -28,7 +29,7 @@ internal object RouteStabilityProjection {
         val minimum = when (quality) {
             Quality.INSUFFICIENT -> 0L
             Quality.DEGRADED -> 2L
-            Quality.STEADY -> 3L
+            Quality.STEADY -> Decision.MIN_STABLE_SAMPLES.toLong()
         }
         if (samples !in minimum..5L) return null
         return PathStabilityHistory.Assessment(quality, samples.toInt())
@@ -38,7 +39,7 @@ internal object RouteStabilityProjection {
         val description = when (value.quality) {
             Quality.INSUFFICIENT -> "Недостаточно данных для оценки стабильности"
             Quality.DEGRADED -> "Маршрут работает нестабильно"
-            Quality.STEADY -> "Три последние проверки успешны"
+            Quality.STEADY -> "Пять последних проверок успешны"
         }
         if (value.samples == 0) return@let description
         val count = when (value.samples) {

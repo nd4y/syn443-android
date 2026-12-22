@@ -86,7 +86,7 @@ object RouteSnapshot {
     private var adaptiveManual:AdaptiveManual?=null
     private fun Row.individuallyCheckable() = configured()
     private var mixedStarts = emptyMap<String, Long>()
-    internal data class MixedCandidate(val id: String, val routine: Boolean)
+    internal data class MixedCandidate(val id: String, val routine: Boolean, val required: Boolean)
 
     @Synchronized internal fun isMixedRoute(scope: RouteScope, id: String) =
         live == scope && scope.config == revision && mixedRows.any { it.id == id }
@@ -107,8 +107,9 @@ object RouteSnapshot {
             it.scope == scope && it.complete && now - it.elapsedMs in 0..RouteEvidence.DEFAULT_TTL_MS
         } != true
         val row = due.minWithOrNull(compareBy<Row> { !urgent(it) }.thenBy { mixedStarts[it.id] ?: -1L })
-        if (row != null && urgent(row)) return MixedCandidate(row.id, false)
-        return MixedCandidate(manual ?: row?.id ?: return null, true)
+        if (row != null && urgent(row)) return MixedCandidate(row.id, routine = false, required = true)
+        val selected = if (manual != null) candidates.first { it.id == manual } else row ?: return null
+        return MixedCandidate(selected.id, routine = true, required = selected.required)
     }
 
     @Synchronized internal fun startMixedCheck(scope: RouteScope, candidate: MixedCandidate, now: Long): String? {
@@ -322,9 +323,15 @@ object RouteSnapshot {
             if (leaf.get("outcome") != "FALSE" || leaf.get("code") != code) return null
             profile.methods().single()
         }
+        val exitCheck = method == "https_exit_ip" || method == "https_exit_country"
+        val httpCheck = method == "https_204" || method == "https_status" || method == "https_body"
         val compatible = when (code) {
             "tls_failed" -> method in tlsMethods
-            "response_failed", "http_response_mismatch" -> method in setOf("https_204", "https_status", "https_body")
+            "response_failed" -> httpCheck || exitCheck
+            "http_response_mismatch" -> httpCheck
+            // Invalid exit evidence can implicate the service. A valid but
+            // different IP or country is a separate native exit_mismatch.
+            "exit_evidence_invalid" -> exitCheck
             else -> false
         }
         return target.takeIf { compatible }

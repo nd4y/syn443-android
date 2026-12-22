@@ -1,8 +1,13 @@
 package io.syn443.android.vpn
 
 import io.syn443.decision.AdaptiveRuntime
+import io.syn443.decision.PathFeature
+import io.syn443.policy.RestrictedNetBirdPolicy
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 
 /** Static transport constraints only. Never grant a route or infer actual reachability. */
 internal object TransportPaths {
@@ -15,6 +20,10 @@ internal object TransportPaths {
         val levels: Int = 0,
         val netBirdExit: Boolean = false,
         val ipv6Probe: Boolean = ipv6,
+        val usesAdaptive: Boolean = false,
+        // Mixed groups cannot promise IPv6 on every branch, but some
+        // members can still carry it. Only a known IPv4-only exit needs a drop.
+        val onlyIPv4: Boolean = !ipv6,
     )
 
     private fun JSONObject.text(key: String): String =
@@ -192,7 +201,10 @@ internal object TransportPaths {
         return result
     }
 
-    class Capabilities(val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>)
+    class Capabilities(
+        val overlayTags: Set<String>, val ipv6Tags: Set<String>, val tcpTags: Set<String>,
+        val onlyIPv4Tags: Set<String> = emptySet(),
+    )
 
     fun validate(
         config: JSONObject,
@@ -206,6 +218,7 @@ internal object TransportPaths {
         }
         val nodes = config.getJSONArray("outbounds")
         val byTag = (0 until nodes.length()).map(nodes::getJSONObject).associateBy { it.text("tag") }
+        require(byTag.size == nodes.length()) { "duplicate_transport" }
         val visiting = mutableSetOf<String>()
         val cache = mutableMapOf<String, Path>()
         fun visit(tag: String, depth: Int): Path {
@@ -213,10 +226,18 @@ internal object TransportPaths {
             cache[tag]?.let { require(depth + it.levels <= 16) { "transport_graph_depth" }; return it }
             require(visiting.add(tag)) { "transport_cycle" }
             val node = requireNotNull(byTag[tag]) { "missing_transport" }
-            node.canonical("tag", "detour", "outbounds", "default", "connection_mode", "network",
+            node.canonical("type", "tag", "detour", "restricted_detour", "outbounds", "default", "connection_mode", "network",
                 "server", "version", "transport", "tls", "direct_ice_timeout_seconds", "private_key_path")
             val type = node.text("type")
-            val detour = node.text("detour")
+            // The optional branch is exclusive with an ordinary detour. Count
+            // its full span even when a caller is inspecting a direct network.
+            val restricted = node.has("restricted_detour")
+            val detour = if (restricted) {
+                require(byTag.values.count { it.opt("type") == "netbird" } == 1) {
+                    "one NetBird identity per native process"
+                }
+                RestrictedNetBirdPolicy.parseOutbound(Json.parseToJsonElement(node.toString()).jsonObject).restrictedDetour
+            } else node.text("detour")
             val path = if (type == "selector" || type == "urltest") {
                 require(detour.isEmpty())
                 // Native probeOutbound.Members is a string array even for a single member.
@@ -227,9 +248,12 @@ internal object TransportPaths {
                 val branches = members.map { visit(it, depth + 1) }
                 Path(branches.all { it.tcp }, branches.all { it.udp }, branches.all { it.ipv6 },
                     branches.all { it.vlessExit }, branches.maxOf { it.hops }, 1 + branches.maxOf { it.levels },
-                    netBirdExit = branches.any { it.netBirdExit }, ipv6Probe = branches.all { it.ipv6Probe })
+                    netBirdExit = branches.any { it.netBirdExit }, ipv6Probe = branches.all { it.ipv6Probe },
+                    usesAdaptive = branches.any { it.usesAdaptive },
+                    onlyIPv4 = branches.all { it.onlyIPv4 })
             } else {
                 val prefix = if (detour.isEmpty()) Path() else visit(detour, depth + 1)
+                var usesAdaptive = type == "syn443-adaptive" || prefix.usesAdaptive
                 var hops = prefix.hops + if (type in setOf("http", "socks", "ssh", "vless", "netbird")) 1 else 0
                 require(hops <= 4) { "transport_hop_limit" }
                 var levels = if (detour.isEmpty()) 0 else prefix.levels + 1
@@ -239,19 +263,25 @@ internal object TransportPaths {
                 val networks = node.list("network")
                 val result = when (type) {
                     "direct" -> prefix.copy(vlessExit = false)
-                    "syn443-adaptive" -> Path(
-                        tcp = !runtime.hasNonTcpExit(node.text("group"), tag),
-                        udp = false,
-                        // Routes, detours and probes must all fit every reachable exit.
-                        ipv6 = !runtime.hasIPv4OnlyExit(node.text("group"), tag),
-                    )
+                    "syn443-adaptive" -> {
+                        val group = node.text("group")
+                        val ipv6 = !runtime.hasIPv4OnlyExit(group, tag)
+                        // A hostname probe can succeed over IPv4 even when the
+                        // group requires every reachable exit to support IPv6.
+                        require(ipv6 || PathFeature.IPV6 !in requireNotNull(runtime.graph.groupInfo(group)).features) {
+                            "route_ipv6_unavailable"
+                        }
+                        Path(tcp = !runtime.hasNonTcpExit(group, tag), udp = false, ipv6 = ipv6,
+                            onlyIPv4 = !ipv6 && runtime.onlyIPv4Exits(group, tag))
+                    }
                     "netbird" -> {
                         val direct = node.optString("connection_mode", "direct") == "direct"
                         if (node.has("direct_ice_timeout_seconds")) {
                             val seconds = node.get("direct_ice_timeout_seconds")
                             require(direct && seconds is Int && seconds in 2..30) { "invalid_direct_ice_timeout" }
                         }
-                        require(if (direct) detour.isEmpty() else prefix.vlessExit && prefix.tcp) { "unsafe_overlay_path" }
+                        require(if (direct && !restricted) detour.isEmpty()
+                            else prefix.vlessExit && prefix.tcp && !prefix.usesAdaptive) { "unsafe_overlay_path" }
                         Path(ipv6 = false, netBirdExit = true)
                     }
                     "vless", "socks", "http", "ssh" -> {
@@ -272,6 +302,7 @@ internal object TransportPaths {
                             val alternate = download.text("detour")
                             val down = if (alternate.isEmpty()) prefix else visit(alternate, depth + 1)
                             if (alternate.isNotEmpty()) {
+                                usesAdaptive = usesAdaptive || down.usesAdaptive
                                 hops = maxOf(hops, 1 + down.hops)
                                 levels = maxOf(levels, 1 + down.levels)
                                 require(hops <= 4) { "transport_hop_limit" }
@@ -283,7 +314,7 @@ internal object TransportPaths {
                     }
                     else -> error("invalid_transport")
                 }
-                result.copy(hops = hops, levels = levels)
+                result.copy(hops = hops, levels = levels, usesAdaptive = usesAdaptive)
             }
             require(depth + path.levels <= 16) { "transport_graph_depth" }
             visiting.remove(tag)
@@ -291,6 +322,22 @@ internal object TransportPaths {
             return path
         }
         byTag.keys.forEach { visit(it, 0) }
+        // URLTest runs its own TCP probes, even when route_checks is absent.
+        // A direct alias inside a group may resolve to an incompatible prefix.
+        for ((tag, node) in byTag) {
+            if (node.text("type") != "urltest") continue
+            node.canonical("url")
+            val path = cache.getValue(tag)
+            require(path.tcp) { "urltest_tcp_unavailable" }
+            val target = node.text("url")
+            if (target.isNotEmpty()) {
+                val uri = requireNotNull(runCatching { URI(target) }.getOrNull()) { "invalid_urltest_target" }
+                val host = requireNotNull(uri.host) { "invalid_urltest_target" }
+                require(uri.scheme in setOf("http", "https") && uri.userInfo == null && uri.fragment == null &&
+                    !uri.rawAuthority.endsWith(":") && (uri.port == -1 || uri.port in 1..65535)) { "invalid_urltest_target" }
+                if (':' in host) require(path.ipv6Probe) { "urltest_ipv6_unavailable" }
+            }
+        }
         val dns = config.optJSONObject("dns")
         dns?.canonical("servers")
         dns?.optJSONArray("servers")?.let { servers ->
@@ -310,7 +357,7 @@ internal object TransportPaths {
         // Only constrain explicit transport-specific routes. A general TCP-only
         // exit can still be used with UDP blocked by the engine.
         val route = config.optJSONObject("route")
-        route?.canonical("rules")
+        route?.canonical("rules", "final")
         route?.optJSONArray("rules")?.let { rules ->
             for (index in 0 until rules.length()) {
                 val rule = rules.getJSONObject(index)
@@ -357,6 +404,7 @@ internal object TransportPaths {
             cache.filterValues { it.netBirdExit }.keys.toSet(),
             cache.filterValues { it.ipv6Probe }.keys.toSet(),
             cache.filterValues { it.tcp }.keys.toSet(),
+            cache.filterValues { it.onlyIPv4 }.keys.toSet(),
         )
     }
 }

@@ -1,14 +1,17 @@
 from contextlib import redirect_stdout
+import base64
+import hashlib
 import io
 import json
+from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from run_release_operator_consent import (
-    InstallerOperator, content_reply_class, denied, open_unconsented_release, package_provider_class,
-    operator_screen_class, operator_ui_class, operator_ui_failure, press,
+    InstallerOperator, assert_shell_writes_denied, content_reply_class, denied, open_unconsented_release, package_provider_class,
+    operator_screen_class, operator_ui_class, operator_ui_failure, press, verify_static_operator_transport,
 )
 
 
@@ -25,8 +28,65 @@ Packages:
     fixture=opaque-capture-marker
 """
 
+PRIVATE_DENIAL = (
+    b"Error while accessing provider:io.syn443.control\n"
+    b"java.lang.SecurityException: Permission Denial: opening provider io.syn443.android.vpn.ControlProvider "
+    b"from (null) (pid=1234, uid=2000) that is not exported from UID 10234\n"
+    b"\tat android.os.Parcel.createExceptionOrNull(Parcel.java:41)\n"
+    b"Caused by: android.os.RemoteException: Remote stack trace:\n"
+    b"\tat com.android.server.am.ContentProviderHelper.getContentProviderImpl(ContentProviderHelper.java:42)\n"
+)
+READ_REJECTION = b"Result: Bundle[{ok=false, error=command_rejected}]\n"
+STOPPED = {"schemaVersion": 1, "desiredOn": False, "generation": 0, "phase": "unknown", "engineActive": False}
+
+
+NO_TIMING = {"schemaVersion": 1, "availability": "unavailable", "generation": None, "networkEpoch": None,
+             "sentElapsedMs": None, "appliedElapsedMs": None}
+
+
+def successful_read(data):
+    return reply(b"Result: Bundle[{json=" + json.dumps(data, separators=(",", ":")).encode() + b", ok=true}]\n")
+
 
 class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
+    def test_operator_sources_use_binder_and_the_engine_only_registers_tun(self):
+        verify_static_operator_transport(Path(__file__).resolve().parents[1])
+
+    def test_static_operator_check_rejects_listener_apis_and_missing_entry_points(self):
+        original = Path.read_text
+        root = Path(__file__).resolve().parents[1]
+        for provider in ("ControlProvider.kt", "OperatorReadProvider.kt"):
+            for edit in (
+                lambda _: "",
+                lambda s: s.replace("Binder.getCallingUid()", "2000"),
+                lambda s: "import java.net.ServerSocket as Endpoint\n" + s,
+                lambda s: s + "\nval accepted = java.nio.channels.ServerSocketChannel.open()",
+                lambda s: s + "\nfun bind() = android.system.Os.listen(fd, 1)",
+                lambda s: s + "\nval endpoint = factory.createServerSocket(0)",
+            ):
+                def read(path, **kwargs):
+                    text = original(path, **kwargs)
+                    return edit(text) if path.name == provider else text
+                with self.subTest(provider=provider), patch.object(Path, "read_text", read):
+                    with self.assertRaisesRegex(AssertionError, "provider transport"):
+                        verify_static_operator_transport(root)
+
+    def test_static_operator_check_rejects_extra_or_substituted_native_inbounds(self):
+        original = Path.read_text
+        for edit in (
+            lambda _: "",
+            lambda s: s.replace("protocol/tun", "protocol/http"),
+            lambda s: s.replace("tunin.RegisterInbound(ir)", "http.RegisterInbound(ir)"),
+            lambda s: s.replace("tunin.RegisterInbound(ir)", "tunin.RegisterInbound(ir)\nregisterExtra(ir)"),
+            lambda s: s.replace("box.Context(ctx, ir,", "box.Context(ctx, other,"),
+        ):
+            def read(path, **kwargs):
+                text = original(path, **kwargs)
+                return edit(text) if path.name == "engine.go" else text
+            with patch.object(Path, "read_text", read):
+                with self.assertRaisesRegex(AssertionError, "inbound registry"):
+                    verify_static_operator_transport(Path(__file__).resolve().parents[1])
+
     def test_ui_observation_is_closed_bounded_and_ignores_foreign_targets(self):
         def hierarchy(package="io.syn443.android", bounds="[1,2][100,30]"):
             return ET.fromstring('<hierarchy><node package="' + package + '" text="Диагностический архив" '
@@ -172,11 +232,12 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
                    return_value=reply(b"Result: Bundle[{ok=false, error=local_consent_required}]\n")) as run:
             with redirect_stdout(output):
                 denied(client)
-        self.assertEqual(run.call_count, 10)
+        self.assertEqual(run.call_count, 11)
         methods = [c.args[0][c.args[0].index("--method")+1] for c in run.call_args_list]
         self.assertCountEqual(methods, ["status", "capabilities", "logs", "overlay-status", "overlay-health", "routes-status",
-                                        "auth-status", "config-render", "routes-cooldown-status", "routes-stability-status"])
-        self.assertEqual(run.call_args_list[-1].args[0][-1], "routes-stability-status")
+                                        "auth-status", "config-render", "routes-cooldown-status", "routes-stability-status",
+                                        "network-apply-status"])
+        self.assertEqual(run.call_args_list[-1].args[0][-1], "network-apply-status")
         self.assertTrue(all(call.args[0][3:6] == ["shell", "content", "call"] for call in run.call_args_list))
         self.assertEqual(output.getvalue(), "")
 
@@ -191,7 +252,7 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
             ("shell", "wm", "dismiss-keyguard"),
             ("shell", "am", "start", "-W", "-n", "io.syn443.android/.MainActivity"),
         ])
-        self.assertEqual(content.call_count, 10)
+        self.assertEqual(content.call_count, 11)
         attempts = [c.args[0][c.args[0].index("--method")+1] for c in content.call_args_list]
         self.assertEqual(attempts.count("overlay-health"), 1)
         with patch("run_release_operator_consent.adb", side_effect=[b"", b"", b"Status: timeout\n"]), \
@@ -199,6 +260,74 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 open_unconsented_release(client)
         content.assert_not_called()
+
+    def test_release_shell_probes_reach_both_providers_and_preserve_stopped_generation(self):
+        client = InstallerOperator("emulator-5554", 12, local_read=True)
+        unavailable = successful_read({"schemaVersion": 1, "availability": "unavailable"})
+        responses = [successful_read(NO_TIMING)]
+        for index in range(4):
+            responses.extend([reply(READ_REJECTION if index % 2 else b"Result: Bundle[{error=command_rejected, ok=false}]"),
+                              reply(stderr=PRIVATE_DENIAL, returncode=index % 2), successful_read(STOPPED)])
+        responses.append(unavailable)
+        with patch("run_release_operator_consent.subprocess.run", side_effect=responses) as run:
+            assert_shell_writes_denied(client, STOPPED)
+        calls = [c.args[0] for c in run.call_args_list]
+        self.assertEqual(len(calls), len(responses))
+        self.assertTrue(all(c[:7] == ["adb", "-s", "emulator-5554", "shell", "content", "call", "--uri"] for c in calls))
+        read, private = "content://io.syn443.operator.read", "content://io.syn443.control"
+        self.assertEqual(calls[0][7:], [read, "--method", "network-apply-status"])
+        self.assertEqual(calls[-1][7:], [read, "--method", "config-render"])
+        for index, method in enumerate(("connect", "import", "import-file", "config-apply-file")):
+            public_call, private_call, check = calls[1+index*3:4+index*3]
+            self.assertEqual(public_call[7:10], [read, "--method", method])
+            self.assertEqual(private_call[7:], [private, *public_call[8:]])
+            self.assertEqual(check[7:], [read, "--method", "status"])
+        profile = base64.b64decode(calls[4][-1], validate=True)
+        self.assertEqual(json.loads(profile), {"outbounds": [{"type": "direct", "tag": "fixture"}],
+                                               "route": {"final": "fixture"}})
+        self.assertRegex(calls[10][-1], "^none:" + hashlib.sha256(profile).hexdigest() + ":[0-9a-f]{32}$")
+
+    def test_release_write_refusal_requires_exact_receipts_without_retries_or_raw_output(self):
+        client = InstallerOperator("emulator-5554", 12, local_read=True)
+        timing = successful_read(NO_TIMING)
+        prefix = [timing, reply(READ_REJECTION), reply(stderr=PRIVATE_DENIAL), successful_read(STOPPED)]
+        for before, cases in (
+            ([], [successful_read({"schemaVersion": 1, "availability": "current"}),
+                  successful_read({"schemaVersion": 1, "availability": "unavailable"}),
+                  successful_read(dict(NO_TIMING, generation=1)), reply(READ_REJECTION)]),
+            (prefix, [reply(READ_REJECTION, returncode=1), reply(READ_REJECTION, b"device offline"),
+                      reply(READ_REJECTION * 2), reply(b"Result: Bundle[{ok=false, error=local_consent_required}]"),
+                      reply(b"Result: Bundle[{ok=true, json=opaque-capture-marker, ok=false}]"),
+                      reply(b"Result: Bundle[{ok=false, error=command_rejected, json=opaque-capture-marker}]"),
+                      subprocess.TimeoutExpired("opaque-capture-marker", 12)]),
+            (prefix + [reply(READ_REJECTION)], [
+                reply(), reply(READ_REJECTION), reply(stderr=b"Could not find provider: io.syn443.control"),
+                reply(stderr=PRIVATE_DENIAL.replace(b"uid=2000", b"uid=20001")),
+                reply(stderr=PRIVATE_DENIAL.replace(b".ControlProvider", b".WrongProvider")),
+                reply(stderr=PRIVATE_DENIAL + b"opaque-capture-marker"),
+                reply(stderr=PRIVATE_DENIAL * 2), reply(READ_REJECTION, PRIVATE_DENIAL),
+                reply(stderr=PRIVATE_DENIAL, returncode=255),
+            ]),
+        ):
+            for result in cases:
+                with self.subTest(step=len(before)), patch("run_release_operator_consent.subprocess.run",
+                                                           side_effect=before + [result]) as run, redirect_stdout(io.StringIO()) as out:
+                    with self.assertRaises(AssertionError) as err:
+                        assert_shell_writes_denied(client, STOPPED)
+                    self.assertNotIn("opaque-capture-marker", str(err.exception) + out.getvalue())
+                    self.assertEqual(run.call_count, len(before) + 1)
+
+    def test_release_write_refusal_rejects_changes_to_vpn_state_and_invalid_generations(self):
+        client = InstallerOperator("emulator-5554", 12, local_read=True)
+        for change in ({"generation": 1}, {"generation": False}, {"desiredOn": True}, {"phase": "Off"},
+                       {"engineActive": True}, {"engineActive": None}):
+            with self.subTest(change=change), patch("run_release_operator_consent.subprocess.run", side_effect=[
+                successful_read(NO_TIMING),
+                reply(READ_REJECTION), reply(stderr=PRIVATE_DENIAL), successful_read(dict(STOPPED, **change)),
+            ]) as run:
+                with self.assertRaisesRegex(AssertionError, "release (VPN state|state not confirmed)"):
+                    assert_shell_writes_denied(client, STOPPED)
+                self.assertEqual(run.call_count, 4)
 
 
 if __name__ == "__main__":

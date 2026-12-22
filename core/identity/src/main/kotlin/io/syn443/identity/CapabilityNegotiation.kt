@@ -26,8 +26,9 @@ object CapabilityNegotiation {
     private fun opaque(raw:String) {require(raw.matches(Regex("[A-Za-z0-9_-]{43}")) && Policy.decode64(raw).size==32)}
     private fun text(value:JsonElement):String=value.jsonPrimitive.let {require(it.isString);it.content}
     private fun integer(value:JsonElement):Long=value.jsonPrimitive.let {require(!it.isString);requireNotNull(it.longOrNull)}
-    fun canonical(input:List<String>):List<String> {
-        require(input.size in baseCapabilityCount..maxCapabilityCount && input.distinct().size==input.size &&
+    fun canonical(input:List<String>):List<String> = canonical(input, maxCapabilityCount)
+    private fun canonical(input:List<String>, limit:Int):List<String> {
+        require(input.size in baseCapabilityCount..limit && input.distinct().size==input.size &&
             input.all {name.matches(it)} && input.containsAll(IdentityOperation.requiredCapabilities))
         return input.sorted()
     }
@@ -54,13 +55,24 @@ object CapabilityNegotiation {
         approved!=null && CELLULAR_DETECTION in approved && approved==approved.sorted() &&
             completeDeclaration(approved-CELLULAR_DETECTION)
 
-    fun snapshot(raw:String):CapabilitySnapshot {
+    fun snapshot(raw:String):CapabilitySnapshot = decodeSnapshot(raw,maxCapabilityCount,maxVersion)
+
+    // Only a device GET which explicitly requested an extended inventory may
+    // decode it. A snapshot by itself cannot grant access to any transport.
+    internal fun inventory(raw:String, schema:String):CapabilitySnapshot = when (schema) {
+        "18/15" -> decodeSnapshot(raw,18,15L)
+        "19/16" -> snapshot(raw)
+        "22/19" -> decodeSnapshot(raw,22,19L)
+        else -> throw IllegalArgumentException("inventory_schema")
+    }
+
+    private fun decodeSnapshot(raw:String, limit:Int, latest:Long):CapabilitySnapshot {
         require(raw.toByteArray(Charsets.UTF_8).size<=8192)
         val o=Identity.objectJSON(raw);require(o.keys==setOf("version","hash","capabilities","authorityHash"))
-        val version=integer(o.getValue("version"));require(version in 0L..maxVersion)
-        val caps=canonical(o.getValue("capabilities").jsonArray.map(::text));require(caps.size>=baseCapabilityCount+version)
+        val version=integer(o.getValue("version"));require(version in 0L..latest)
+        val caps=canonical(o.getValue("capabilities").jsonArray.map(::text),limit);require(caps.size>=baseCapabilityCount+version)
         val digest=text(o.getValue("hash"));val authority=text(o.getValue("authorityHash"));opaque(digest);opaque(authority)
-        require(hash(caps)==digest)
+        require(Identity.hash(Canonical.encode(JsonArray(caps.map(::JsonPrimitive))).toByteArray(Charsets.UTF_8))==digest)
         return CapabilitySnapshot(version,digest,caps,authority)
     }
     fun operation(scope:String,before:CapabilitySnapshot,implemented:List<String>):CapabilityOperation? {

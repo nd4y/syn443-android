@@ -175,6 +175,153 @@ func (p *stuckPeer) Start(context.Context) error {
 	return context.Canceled
 }
 func (p *stuckPeer) Stop(context.Context) error { return embed.ErrClientNotStarted }
+
+type cleanupPeer struct {
+	peerClient
+	startErr, stopErr error
+	stopping, release chan struct{}
+	starts, stops     atomic.Int32
+}
+
+func (p *cleanupPeer) Start(context.Context) error {
+	p.starts.Add(1)
+	return p.startErr
+}
+
+func (p *cleanupPeer) Stop(context.Context) error {
+	if p.stops.Add(1) == 1 {
+		close(p.stopping)
+	}
+	if p.release != nil {
+		<-p.release
+	}
+	return p.stopErr
+}
+
+func waitDeferredStarted(t *testing.T, d *Deferred) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if d.state.Load().(moduleState).Phase == "Started" {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("fixture did not reach successful start")
+}
+
+func TestDeferredCloseReportsUnconfirmedCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		startErr, stopErr error
+	}{
+		{"started-stop-error", nil, errors.New("private-stop-detail")},
+		{"failed-start-stop-error", errors.New("private-start-detail"), errors.New("private-stop-detail")},
+		{"started-stop-timeout", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := deferredFixture(t)
+			owner := d.current
+			p := &cleanupPeer{startErr: tc.startErr, stopErr: tc.stopErr, stopping: make(chan struct{}), release: make(chan struct{})}
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(p.release) }) }
+			defer unblock()
+			defer d.cancel()
+			if tc.stopErr == nil {
+				d.cleanupTimeout = 80 * time.Millisecond
+			}
+			owner.newClient = func(embed.Options) (peerClient, error) { return p, nil }
+			var replacements atomic.Int32
+			d.makePeer = func() (*Outbound, error) {
+				replacements.Add(1)
+				return nil, net.ErrClosed
+			}
+			if err := d.Start(adapter.StartStateStarted); err != nil {
+				t.Fatal("fixture startup failed")
+			}
+			if tc.startErr == nil {
+				waitDeferredStarted(t, d)
+			} else {
+				// Do not let cancellation win the race against the startup error.
+				select {
+				case <-p.stopping:
+				case <-time.After(time.Second):
+					t.Fatal("failed startup did not enter cleanup")
+				}
+			}
+			results := make(chan error, 4)
+			for i := 0; i < cap(results); i++ {
+				go func() { results <- d.Close() }()
+			}
+			select {
+			case <-p.stopping:
+			case <-time.After(time.Second):
+				t.Fatal("Close did not call Stop")
+			}
+			if tc.stopErr != nil {
+				unblock()
+			}
+			for i := 0; i < cap(results); i++ {
+				select {
+				case err := <-results:
+					if err != errCleanupUnconfirmed {
+						t.Fatal("Close did not return the bounded cleanup error")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("Close did not finish within the fixture budget")
+				}
+			}
+			if tc.stopErr != nil {
+				// Production retains the locks on error. Release only this fake
+				// owner's locks after checking them so later tests stay isolated.
+				t.Cleanup(owner.releaseIdentity)
+				t.Cleanup(owner.releaseProcess)
+			}
+			if unlock, err := acquireIdentity(d.options.StateDirectory); err == nil {
+				unlock()
+				t.Fatal("unconfirmed Stop freed the SDK identity")
+			}
+			if unlock, err := acquirePeerProcess(); err == nil {
+				unlock()
+				t.Fatal("unconfirmed Stop freed the process")
+			}
+			// A late completion of the stability sampler cannot mask the error.
+			d.set("Started", "control_session_stable", retryState{})
+			raw := DeferredStatus()
+			if !strings.Contains(raw, `"phase":"NeedsAction"`) || !strings.Contains(raw, `"reason":"cleanup_unconfirmed"`) ||
+				strings.Contains(raw, "private-start-detail") || strings.Contains(raw, "private-stop-detail") {
+				t.Fatal("unconfirmed cleanup lost its bounded status")
+			}
+			if tc.stopErr == nil {
+				unblock()
+				waitDeferredCleanup(t, d)
+			}
+			if d.Start(adapter.StartStateStarted) != nil || d.Close() != errCleanupUnconfirmed ||
+				p.starts.Load() != 1 || p.stops.Load() != 1 || replacements.Load() != 0 {
+				t.Fatal("late completion or repeated Close admitted a replacement or lost the error")
+			}
+		})
+	}
+}
+
+func TestDeferredCloseRetiresOnlyCurrentOwner(t *testing.T) {
+	d := deferredFixture(t)
+	p := &cleanupPeer{stopping: make(chan struct{})}
+	d.current.newClient = func(embed.Options) (peerClient, error) { return p, nil }
+	if err := d.Start(adapter.StartStateStarted); err != nil {
+		t.Fatal("fixture startup failed")
+	}
+	waitDeferredStarted(t, d)
+	if d.Close() != nil || p.stops.Load() != 1 || DeferredStatus() != `{"active":false,"phase":"Off"}` {
+		t.Fatal("confirmed Stop left a stale connection")
+	}
+	next := deferredFixture(t)
+	defer next.Close()
+	if d.Close() != nil || p.stops.Load() != 1 || !strings.Contains(DeferredStatus(), `"phase":"Configured"`) {
+		t.Fatal("late Close erased a new owner or repeated Stop")
+	}
+}
+
 func TestUnconfirmedCleanupCannotCreateASecondIdentityOwner(t *testing.T) {
 	d := deferredFixture(t)
 	d.cleanupTimeout = 40 * time.Millisecond
@@ -215,6 +362,14 @@ func TestUnconfirmedCleanupCannotCreateASecondIdentityOwner(t *testing.T) {
 		t.Fatal("uncertain teardown released process ownership")
 	}
 	release()
+	waitDeferredCleanup(t, d)
+	if d.Close() != errCleanupUnconfirmed {
+		t.Fatal("late cleanup hid the startup cleanup timeout")
+	}
+}
+
+func waitDeferredCleanup(t *testing.T, d *Deferred) {
+	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		release, err := acquireIdentity(d.options.StateDirectory)
@@ -223,7 +378,6 @@ func TestUnconfirmedCleanupCannotCreateASecondIdentityOwner(t *testing.T) {
 			releaseProcess, err := acquirePeerProcess()
 			if err == nil {
 				releaseProcess()
-				d.Close()
 				return
 			}
 		}

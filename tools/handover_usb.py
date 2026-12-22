@@ -234,18 +234,27 @@ class UsbReader:
         except RuntimeError:
             raise ValueError("adb") from None
 
-    def physical(self, transport):
+    def _radio_matches(self, transport):
         if transport not in ("WIFI", "CELLULAR"):
             raise ValueError("transport")
         if transport == "CELLULAR":
             # A device-wide RAT list cannot identify a data SIM if active RATs disagree.
             radios = {rat.strip() for rat in self._read("getprop", "gsm.network.type").split(",")}
             radios -= {"", "Unknown", "UNKNOWN"}
-            if not radios or not radios <= {"LTE", "LTE+"}:
-                return False
-        return _physical(self._read("dumpsys", "connectivity"), transport)
+            return bool(radios) and radios <= {"LTE", "LTE+"}
+        return True
+
+    def physical(self, transport):
+        return self._radio_matches(transport) and _physical(self._read("dumpsys", "connectivity"), transport)
 
     def owned(self) -> OwnedTun | None:
+        return self._owner_snapshot(None)
+
+    def owned_for(self, transport: str) -> OwnedTun | None:
+        """Check shell ownership and underlay readiness in one connectivity dump."""
+        return self._owner_snapshot(transport) if self._radio_matches(transport) else None
+
+    def _owner_snapshot(self, transport: str | None) -> OwnedTun | None:
         # Always collect fresh evidence, independently before and after each probe.
         reply = _run(self._transport, _OWNER_COMMAND, framed=True)
         packages, management, connectivity = _owner_sections(reply)
@@ -255,7 +264,11 @@ class UsbReader:
         uids = [row.partition(" uid:")[2] for row in rows if row.startswith(f"package:{PACKAGE} ")]
         if len(uids) != 1 or not re.fullmatch(r"1[0-9]{4}", uids[0]):
             return None
-        return _owned(uids[0], management, connectivity)
+        owner = _owned(uids[0], management, connectivity)
+        if transport is not None and (owner is None or owner.transport != transport
+                                      or not _physical(connectivity, transport)):
+            return None
+        return owner
 
     def probe(self):
         # Check the caller in the same device shell before sending any traffic.

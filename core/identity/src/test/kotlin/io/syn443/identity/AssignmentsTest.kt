@@ -337,7 +337,13 @@ class AssignmentsTest {
         assertEquals(2,Assignments.authorized(changed,acknowledged(changed),payload,1,1000,true).payload.revision)
         val applying=Assignments.begin(state,current,payload,listOf(false),1,1000)
         invalid {receive(applying,policy(2),current)}
-        invalid {Assignments.begin(state,current,payload,emptyList(),1,1000)}
+        assertTrue(applying.journal.baseline.isEmpty())
+        // An absent measurement is allowed, but it cannot bypass acknowledgment.
+        invalid { Assignments.begin(changed, current, payload, emptyList(), 1, 1000) }
+        val resumed = Assignments.begin(changed, acknowledged(changed), payload, emptyList(), 1, 1000)
+        assertEquals("applying", resumed.journal.phase)
+        assertEquals(changed.journal.candidate, resumed.journal.candidate)
+        assertTrue(resumed.journal.baseline.isEmpty())
     }
     @Test fun failedCandidateCannotReplayAndLastKnownGoodMustRemainAuthorized() {
         val first=receive();val current=acknowledged(first)
@@ -376,6 +382,36 @@ class AssignmentsTest {
         val committed=Assignments.finish(applying,current,payload,listOf(true),true,1,1000)
         invalid {permit.authorized(current,committed,1,1000)}
         assertEquals(engine,Assignments.permit(committed,current,payload,1,1000).authorized(current,committed,1,1000).engineConfig)
+    }
+    @Test fun missingAndRevokedBaselinesCannotAuthorizeDegradedAssignmentOrRetry() {
+        val permissive = policy().activation.copy(allowDegraded = true)
+        val first = receive(p = policy().copy(activation = permissive))
+        val login1 = acknowledged(first)
+        val applying = Assignments.begin(first, login1, payload, emptyList(), 1, 1000)
+        assertTrue(applying.journal.baseline.isEmpty())
+        val restored = Policy.json.decodeFromString<AssignmentState>(Policy.json.encodeToString(applying))
+        val failed = Assignments.finish(restored, login1, payload, listOf(false), true, 1, 1001)
+        assertEquals("rolled_back", failed.journal.phase)
+        assertNull(failed.journal.active)
+        assertEquals(0L, checkNotNull(failed.activationReport).activePolicyRevision)
+        val poll = Assignments.receive(failed, login1, payload, PolicyReply(checkNotNull(failed.journal.desired), time), 1, 1001)
+        assertEquals(failed.journal, poll.journal)
+        assertEquals(listOf(1L), poll.journal.failedRevisions)
+        val good = Assignments.finish(restored, login1, payload, listOf(true), true, 1, 1001)
+        assertEquals("committed", good.journal.phase)
+        val replacement = receive(good, policy(2).copy(revocationFloor = 2, activation = permissive), login1)
+        val login2 = acknowledged(replacement)
+        invalid { Assignments.authorized(replacement, login2, payload, 1, 1000) }
+        invalid { Assignments.begin(replacement, login2, payload, listOf(false, false), 1, 1000) }
+        for (values in listOf(emptyList<Boolean>(), listOf(false))) {
+            val next = Assignments.begin(replacement, login2, payload, values, 1, 1000)
+            assertTrue(next.journal.baseline.isEmpty())
+            val rolledBack = Assignments.finish(next, login2, payload, listOf(false), true, 1, 1001)
+            assertEquals("rolled_back", rolledBack.journal.phase)
+            assertEquals(listOf(2L), rolledBack.journal.failedRevisions)
+            invalid { Assignments.authorized(rolledBack, login2, payload, 1, 1001) }
+            assertEquals("committed", Assignments.finish(next, login2, payload, listOf(true), true, 1, 1001).journal.phase)
+        }
     }
     @Test fun lastWorkingPairRemainsHistoricalAcrossDegradedActivationAndRespectsRevocation() {
         val first = receive()

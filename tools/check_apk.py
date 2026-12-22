@@ -1,11 +1,12 @@
-"""Validate the native library inventory and primary ABI ELF alignment."""
+"""Validate the engine ABI inventory and every packaged native library's ELF alignment."""
 from pathlib import Path
 import struct,sys,zipfile
 
 PRIMARY_ABIS = ("arm64-v8a", "x86_64")
-GRAPHICS_ABIS = (*PRIMARY_ABIS, "armeabi-v7a", "x86")
 
 def check_elf(data: bytes, abi: str) -> None:
+    if abi not in PRIMARY_ABIS:
+        raise ValueError("Unsupported engine ABI")
     if len(data)<64 or data[:6]!=b"\x7fELF\x02\x01":
         raise ValueError("Expected little-endian ELF64")
     machine=struct.unpack_from("<H",data,18)[0]
@@ -32,7 +33,7 @@ def native_inventory(archive: zipfile.ZipFile, *, aar: bool) -> dict[str, zipfil
     required = {f"{prefix}/{abi}/libgojni.so" for abi in PRIMARY_ABIS}
     allowed = set(required)
     if not aar:
-        allowed.update(f"lib/{abi}/libandroidx.graphics.path.so" for abi in GRAPHICS_ABIS)
+        allowed.update(f"lib/{abi}/libandroidx.graphics.path.so" for abi in PRIMARY_ABIS)
     members = {}
     for entry in archive.infolist():
         name = entry.filename
@@ -55,11 +56,10 @@ def check_apk(path: Path) -> int:
     with zipfile.ZipFile(path) as archive:
         for name, info in native_inventory(archive, aar=False).items():
             abi = name.split("/")[1]
-            if abi in PRIMARY_ABIS:
-                check_elf(archive.read(info), abi)
-                count += 1
+            check_elf(archive.read(info), abi)
+            count += 1
     return count
 
 if __name__=="__main__":
-    print(f"APK ELF16KiB: {check_apk(Path(sys.argv[1]))} primary native libraries passed")
+    print(f"APK ELF16KiB: {check_apk(Path(sys.argv[1]))} native libraries passed")
 

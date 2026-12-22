@@ -8,15 +8,18 @@ import unittest
 from unittest import mock
 import json
 import re
+import subprocess
 
 from build_manifest import APKS, apk_record
+from instrumentation_timing import HostReceiptTiming
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
-    RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
+    RESOURCE_UI_IDENTITY, resource_ui_checkpoint, VIDEO_UI_IDENTITY, VIDEO_UI_STAGES,
+    VPN_LIFECYCLE_CLASS, VPN_PHASES, VPN_REASONS, vpn_lifecycle_snapshot,
     AC21_IDENTITY, ac21_checkpoint,
     HANDOVER_IDENTITY, handover_checkpoint,
     AC15_IDENTITY, dns_checkpoint,
-    deadline_failure, parse_run, verify_apks,
+    deadline_failure, parse_run, verify_apks, run_phase, InstrumentationInterrupted,
     main,
 )
 
@@ -33,7 +36,156 @@ SECOND = event('secondCase', 2, 1)
 END = 'INSTRUMENTATION_CODE: -1\n'
 
 
+class NonLifecycleReceiptTest(unittest.TestCase):
+    expected = frozenset(('io.syn443.android.ExampleTest', name) for name in ('firstCase', 'secondCase'))
+
+    def test_main_deadline_reports_active_and_top_three_completed_class_totals_only(self):
+        plan = [('io.syn443.android.' + name + 'Test', 'case' + str(index))
+                for index, name in enumerate(('A', 'B', 'A', 'C', 'D', 'E'), 1)]
+
+        def collect(command, *, timeout, timing):
+            self.assertEqual(timeout, 1500)
+            timing.begin(0)
+            raw = b''
+            for index, ms in enumerate((1, 3, 4, 11, 12, 18, 20, 27, 28, 33, 40)):
+                owner, method = plan[index // 2]
+                row = event(method, index // 2 + 1, 1 - index % 2)
+                chunk = row.replace('io.syn443.android.ExampleTest', owner).replace('numtests=2', 'numtests=6').encode()
+                raw += chunk
+                timing.feed(chunk, ms * 1_000_000)
+            # The unfinished fragment must neither close the active test nor be printed.
+            tail = b'INSTRUMENTATION_STATUS: stack=private-fragment'
+            timing.feed(tail, 50_000_000)
+            timing.stopped(1_500_000_000_000)
+            raise subprocess.TimeoutExpired(command, timeout, output=raw + tail)
+
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()) as log, \
+                mock.patch.object(HostReceiptTiming, 'from_source', return_value=HostReceiptTiming([], 1500)), \
+                mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=collect) as run:
+            with self.assertRaises(InstrumentationInterrupted) as caught:
+                run_phase(Path(temp), ['synthetic'], 1500, frozenset(plan))
+            run.assert_called_once()
+            self.assertIn('deadline; completed=5/6', str(caught.exception))
+            self.assertNotIn('private', str(caught.exception))
+            self.assertEqual(log.getvalue().splitlines(), [
+                'Non-lifecycle host receipts completed=5/6 elapsed_ms=1500000 '
+                'active=io.syn443.android.ETest.case6 active_observed_ms=1499960 '
+                'slowest_completed_ms=io.syn443.android.ATest=8,io.syn443.android.BTest=7,io.syn443.android.CTest=7',
+                'Instrumentation host receipt timing: state=unavailable; lifecycle_cases=0; active_observed_ms=unavailable',
+            ])
+            files = list(Path(temp).rglob('*.*'))
+            self.assertEqual([file.name for file in files], ['instrumentation-timing.json'])
+            self.assertEqual(json.loads(files[0].read_text()), {
+                'schemaVersion': 1, 'clock': 'host_monotonic_receipt', 'reason': 'deadline',
+                'budgetMs': 1_500_000, 'state': 'unavailable', 'observedElapsedMs': 1_500_000,
+                'class': 'io.syn443.android.VpnLifecycleTest', 'cases': [],
+            })
+
+    def test_failed_or_interrupted_main_does_not_turn_zero_length_receipts_into_success(self):
+        for ending in ('INSTRUMENTATION_FAILED: private-input\n', event('secondCase', 2, -2) + END,
+                       event('secondCase', 2, 0) + END):
+            raw = START + PASS + SECOND + ending
+            timing = HostReceiptTiming([], 1200)
+            timing.begin(0)
+            timing.feed(raw.encode(), 5_000_000)
+            timing.stopped(5_000_000)
+            with self.subTest(ending=ending[:30]), redirect_stdout(io.StringIO()) as log:
+                if ending.startswith('INSTRUMENTATION_FAILED'):
+                    with self.assertRaises(InstrumentationInterrupted) as caught:
+                        parse_run(raw, timing=timing, expected=self.expected)
+                    self.assertNotIn('private', str(caught.exception))
+                    self.assertIn('active=io.syn443.android.ExampleTest.secondCase active_observed_ms=0', log.getvalue())
+                else:
+                    suite = parse_run(raw, timing=timing, expected=self.expected)
+                    if '-2' in ending:
+                        self.assertIsNotNone(suite.find('.//failure'))
+                        self.assertIn('active=none active_observed_ms=none slowest_completed_ms=io.syn443.android.ExampleTest=0',
+                                      log.getvalue())
+                    else:
+                        self.assertIsNone(suite.find('.//failure'))
+                        self.assertEqual(log.getvalue(), '')
+                self.assertNotIn('private', log.getvalue())
+
+    def test_unplanned_or_malformed_main_identity_is_never_printed_or_accepted(self):
+        raw = START + PASS + SECOND + event('secondCase', 2, -2) + END
+        for bad in (raw.replace('ExampleTest', 'PrivateTest'), raw.replace('secondCase', 'privateMethod'),
+                    raw.replace('numtests=2', 'numtests=3'), raw.replace('current=2', 'current=private'),
+                    raw.replace('CODE: -2', 'CODE: private')):
+            for timeout in (False, True):
+                timing = HostReceiptTiming([], 1200)
+                timing.begin(0)
+                timing.feed(bad.encode(), 1_000_000)
+                timing.stopped(9_000_000)
+                with self.subTest(timeout=timeout), redirect_stdout(io.StringIO()) as log:
+                    if timeout:
+                        error = deadline_failure(bad.encode(), timing=timing, expected=self.expected)
+                        self.assertIsInstance(error, InstrumentationInterrupted)
+                    else:
+                        with self.assertRaises(ValueError) as caught:
+                            parse_run(bad, timing=timing, expected=self.expected)
+                        error = caught.exception
+                    self.assertEqual('', log.getvalue())
+                    self.assertNotIn('private', str(error).lower())
+
+    def test_deadline_with_inconsistent_clocks_or_receipts_never_invents_main_durations(self):
+        raw = (START + PASS + SECOND).encode()
+        for received, stop in ((raw, 0), (raw, 3_600_001), (b'', 1), (raw + PASS.encode(), 1),
+                               (raw.replace(b'CODE: 0', b'CODE: -2'), 1)):
+            timing = HostReceiptTiming([], 1500)
+            timing.begin(0)
+            timing.feed(received, 1_000_000)
+            timing.stopped(stop * 1_000_000)
+            with self.subTest(stop=stop), redirect_stdout(io.StringIO()) as log:
+                error = deadline_failure(raw, timing=timing, expected=self.expected)
+                self.assertIn('deadline; completed=1/2', str(error))
+                self.assertEqual('', log.getvalue())
+
+    def test_first_active_is_bounded_and_lifecycle_or_absent_plan_never_logs_main_receipts(self):
+        for owner, size, planned, report in (
+            ('ExampleTest', 200, True, True),
+            ('ExampleTest', 201, True, False),
+            ('ExampleTest', 10, False, False),
+            ('VpnLifecycleTest', 10, True, False),
+        ):
+            method = 'a' * size
+            expected = frozenset(('io.syn443.android.' + owner, test) for test in (method, 'secondCase'))
+            raw = event(method, 1, 1).replace('ExampleTest', owner).encode()
+            timing = HostReceiptTiming([method], 1500)
+            timing.begin(0)
+            timing.feed(raw, 1_000_000)
+            timing.stopped(3_600_000_000_000)
+            with self.subTest(owner=owner, size=size, planned=planned), redirect_stdout(io.StringIO()) as log:
+                error = deadline_failure(raw, timing=timing, expected=expected if planned else None)
+                self.assertIn('deadline; completed=0/2', str(error))
+                self.assertEqual(log.getvalue(), (
+                    'Non-lifecycle host receipts completed=0/2 elapsed_ms=3600000 '
+                    f'active=io.syn443.android.ExampleTest.{method} active_observed_ms=3599999 '
+                    'slowest_completed_ms=none\n'
+                ) if report else '')
+
+
 class PackagedInstrumentationTest(unittest.TestCase):
+    def test_only_exact_video_cancel_checkpoint_is_printed(self):
+        owner, name = VIDEO_UI_IDENTITY
+        tag = "java.lang.AssertionError: SYN443_VIDEO_STAGE "
+        for who, message, expected in (
+            *((owner, tag + stage, stage) for stage in VIDEO_UI_STAGES),
+            (owner, tag + "private-data", None), (owner, tag + "blocked private-data", None),
+            (owner, "blocked", None), ("io.syn443.android.OtherTest", tag + "blocked", None),
+            (owner, tag + "blocked\nINSTRUMENTATION_STATUS: stack=" + tag + "setup", None),
+        ):
+            prefix = SECOND.replace("io.syn443.android.ExampleTest", who).replace("secondCase", name)
+            failure = event("secondCase", 2, -2).replace("io.syn443.android.ExampleTest", who).replace("secondCase", name)
+            log = io.StringIO()
+            with redirect_stdout(log):
+                suite = parse_run(START + PASS + prefix + "INSTRUMENTATION_STATUS: stack=" +
+                                  message + "\n" + failure + END)
+            self.assertEqual("failure", suite[1][0].tag)
+            printed = log.getvalue()
+            self.assertNotIn("private-data", printed)
+            self.assertEqual([line for line in printed.splitlines() if line.startswith("Video cancellation stage:")],
+                             ["Video cancellation stage: " + expected] if expected else [])
+
     def _ac21_report(self, stack, identity=AC21_IDENTITY, code=-2):
         owner, method = identity
         def record(status):
@@ -82,10 +234,18 @@ class PackagedInstrumentationTest(unittest.TestCase):
              'named=000 sent=000 sockets=nxxxx overlay=xx',
              'AC15 DNS checkpoint: stage=dns_a_timeout, receipts=0000000, same=11111, '
              'named=000, sent=000, sockets=nxxxx, overlay=xx'),
+            (AC15_IDENTITY, 'SYN443_AC15_V3 stage=dns_a_timeout receipts=1000000 same=11111 '
+             'named=000 sent=000 sockets=nxxxx overlay=xx sender=no_dns bgBefore=10 bgAfter=01',
+             'AC15 DNS checkpoint: stage=dns_a_timeout, receipts=1000000, same=11111, '
+             'named=000, sent=000, sockets=nxxxx, overlay=xx, sender=no_dns, bgBefore=10, bgAfter=01'),
             (AC21_IDENTITY, 'SYN443_AC21_V3 phase=restored step=provider result=ok_timeout_ok receipts=111 '
              'apply=stable a=sent aaaa=pending named=11 sockets=nn',
              'AC21 checkpoint: phase=restored, step=provider, result=ok_timeout_ok, receipts=111, '
              'apply=stable, a=sent, aaaa=pending, named=11, sockets=nn'),
+            (AC21_IDENTITY, 'SYN443_AC21_V4 phase=restored step=provider result=timeout_ok_ok receipts=011 '
+             'apply=unavailable a=missing aaaa=sent named=01 sockets=nn sender=stable bgBefore=01 bgAfter=10',
+             'AC21 checkpoint: phase=restored, step=provider, result=timeout_ok_ok, receipts=011, '
+             'apply=unavailable, a=missing, aaaa=sent, named=01, sockets=nn, sender=stable, bgBefore=01, bgAfter=10'),
             (HANDOVER_IDENTITY, 'SYN443_HANDOVER_V2 phase=baseline result=repeat_timeout udp=211 same=11111 '
              'named=1 sockets=nr',
              'Handover baseline: result=repeat_timeout, received/matched/sent=211, '
@@ -109,6 +269,35 @@ class PackagedInstrumentationTest(unittest.TestCase):
             ):
                 report = self._ac21_report(invalid, case, status)
                 self.assertFalse(any('sockets=' in line or 'private-value' in line for line in report))
+
+    def test_split_dns_sender_and_background_are_closed_and_only_extend_version_three(self):
+        head = ('java.lang.AssertionError: SYN443_AC15_V3 stage=dns_a_timeout receipts=1000000 same=11111 '
+                'named=000 sent=000 sockets=nxxxx overlay=xx')
+        for sender in ('stable', 'changed', 'no_vpn', 'no_dns', 'no_routes', 'unknown'):
+            with self.subTest(sender=sender):
+                row = head + f' sender={sender} bgBefore=01 bgAfter=11'
+                self.assertEqual(dns_checkpoint(AC15_IDENTITY, row),
+                                 ('dns_a_timeout', '1000000', '11111', '000', '000', 'nxxxx', 'xx',
+                                  sender, '01', '11'))
+        row = head + ' sender=stable bgBefore=10 bgAfter=00'
+        early = row.replace('dns_a_timeout', 'before').replace('nxxxx', 'xxxxx')
+        self.assertIsNotNone(dns_checkpoint(AC15_IDENTITY, early.replace('stable', 'unknown')))
+        none = row.replace('1000000', '0000000').replace('bgBefore=10', 'bgBefore=00')
+        self.assertIsNotNone(dns_checkpoint(AC15_IDENTITY, none))
+        for bad in (
+            head, early, early.replace('stage=before', 'stage=uid'), row.replace('V3', 'V2'),
+            row.replace('V3', 'V1'), row.replace('V3', 'V4'), row.replace('stable', 'private-value'),
+            row.replace('bgBefore=10', 'bgBefore=2'), row.replace('bgAfter=00', 'bgAfter=000'),
+            row.replace('bgBefore=10', 'bgBefore=private-value'), row.partition(' bgAfter=')[0],
+            row.replace(' sender=stable', ''), row.replace(' bgBefore=10', ''),
+            row.replace(' named=000 sent=000 sockets=nxxxx overlay=xx', ''),
+            row + ' sender=changed', row + ' bgAfter=00', row.replace('nxxxx', 'nnxxx'),
+            none.replace('bgBefore=00', 'bgBefore=01'), none.replace('bgAfter=00', 'bgAfter=10'),
+            none.replace('named=000', 'named=100'), none.replace('0000000', '0000010'),
+        ):
+            self.assertIsNone(dns_checkpoint(AC15_IDENTITY, bad))
+            self.assertFalse(any('sender=' in line or 'private-value' in line
+                                 for line in self._ac21_report(bad, AC15_IDENTITY)))
 
     def test_udp_checkpoints_reject_mixed_versions_and_impossible_receipts(self):
         head = 'java.lang.AssertionError: '
@@ -138,6 +327,26 @@ class PackagedInstrumentationTest(unittest.TestCase):
                     changed.replace('sockets=n', 'sockets=nn'), changed.replace('sockets=n', 'sockets=r')):
             self.assertIsNone(dns_checkpoint(HANDOVER_IDENTITY, bad))
 
+    def test_ac21_timeout_sender_and_earlier_questions_are_closed_and_only_extend_version_four(self):
+        head = ('java.lang.AssertionError: SYN443_AC21_V4 phase=restored step=provider result=timeout_ok_ok '
+                'receipts=011 apply=unavailable a=missing aaaa=sent named=01 sockets=nn')
+        for sender in ('stable', 'changed', 'no_vpn', 'no_dns', 'no_routes', 'unknown'):
+            for outcome in ('timeout_ok_ok', 'ok_timeout_ok', 'timeout_timeout_timeout', 'dns_aaaa', 'ipv6', 'after'):
+                row = head.replace('timeout_ok_ok', outcome) + f' sender={sender} bgBefore=01 bgAfter=11'
+                self.assertEqual(ac21_checkpoint(row)[-3:], (sender, '01', '11'))
+        row = head + ' sender=stable bgBefore=01 bgAfter=10'
+        self.assertIsNotNone(ac21_checkpoint(row.replace('restored', 'baseline').replace('bgBefore=01', 'bgBefore=00')))
+        self.assertIsNotNone(ac21_checkpoint(row.replace('stable', 'unknown').replace('timeout_ok_ok', 'ok_ok_timeout')))
+        for bad in (head, row.replace('V4', 'V3'), row.replace('V4', 'V5'), row.replace('stable', 'private-value'),
+                    row.replace('restored', 'baseline'), row.replace('provider', 'window_before'),
+                    row.replace('timeout_ok_ok', 'ok_ok_timeout'), row.replace('timeout_ok_ok', 'dns_a'),
+                    row.replace('timeout_ok_ok', 'dns_aaaa').replace('sockets=nn', 'sockets=xx'),
+                    row.replace(' sender=stable', ''), row.replace('bgBefore=01', 'bgBefore=2'),
+                    row.replace('bgAfter=10', 'bgAfter=100'), row.replace(' named=01 sockets=nn', ''),
+                    row + ' sender=changed', row + ' bgAfter=00', row.partition(' bgAfter=')[0]):
+            self.assertIsNone(ac21_checkpoint(bad))
+            self.assertFalse(any('AC21 checkpoint' in line or 'private-value' in line for line in self._ac21_report(bad)))
+
     def test_udp_checkpoints_keep_the_original_single_send_and_timeout(self):
         root = Path(__file__).resolve().parent.parent / 'app/src/androidTest'
         traffic = (root / 'java/io/syn443/android/acceptance/TunnelTrafficProvider.java').read_text(encoding='utf-8')
@@ -153,10 +362,39 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertEqual(['udpSockets', 'udpOverlay'], re.findall(r'reply\.putString\("(\w+)"', trace))
         self.assertNotRegex(trace, r'\bstatic\s+(?:final\s+)?int\[\]|\.putInt|\.putLong|\.toString\(')
         tests = (root / 'kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
-        for marker in ('SYN443_AC21_V3', 'SYN443_AC15_V2', 'SYN443_HANDOVER_V2', 'SYN443_HANDOVER_CHANGED_V2'):
+        for marker in ('SYN443_AC21_V4', 'SYN443_AC15_V3', 'SYN443_HANDOVER_V2', 'SYN443_HANDOVER_CHANGED_V2'):
             self.assertEqual(1, tests.count(marker))
         self.assertEqual(1, tests.count('shell("$command splitDns --arg $token")'))
         self.assertIn('assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())', tests)
+
+    def test_dns_owner_is_observed_only_after_failure_without_a_probe(self):
+        root = Path(__file__).resolve().parent.parent / 'app/src/androidTest'
+        source = (root / 'java/io/syn443/android/acceptance/TunnelTrafficProvider.java').read_text(encoding='utf-8')
+        self.assertEqual(3, source.count('failureLink(connectivity, vpn)'))
+        sample = source.split('String a = dns(arg, 1, Sample.NORMAL, trace);', 1)[1].split('stage = "ipv6";', 1)[0]
+        self.assertIn('if ("timeout".equals(a)) result.putString("udpOwner", failureLink(connectivity, vpn));', sample)
+        self.assertLess(sample.index('failureLink('), sample.index('String aaaa = dns('))
+        self.assertIn('if ("timeout".equals(aaaa) && !result.containsKey("udpOwner"))', sample)
+        self.assertEqual(1, sample.count('dns('))
+        refusal = source.split('result.putString("result", "invalid_" + stage);', 1)[1].split('} finally {', 1)[0]
+        self.assertIn('if (split && vpn != null) result.putString("udpOwner", failureLink(connectivity, vpn));',
+                      refusal)
+        observation = source.split('private static String failureLink(', 1)[1].split('\n    }', 1)[0]
+        for read in ('getActiveNetwork()', 'getNetworkCapabilities(active)', 'getLinkProperties(active)'):
+            self.assertEqual(1, observation.count('connectivity.' + read))
+        self.assertIn('catch (RuntimeException unavailable)', observation)
+        self.assertEqual({'stable', 'changed', 'no_vpn', 'no_dns', 'no_routes', 'unknown'},
+                         set(re.findall(r'"([a-z_]+)"', observation)))
+        self.assertNotRegex(observation, r'\b(?:dns|send|connect|receive|sleep|while|for)\s*\(|new .*Socket')
+        fixture = (root / 'kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
+        self.assertEqual(1, fixture.count('shell("$command sample --arg $token")'))
+        self.assertLess(fixture.index('window.set(during)'), fixture.index('shell("$command sample --arg $token")'))
+        self.assertLess(fixture.index('shell("$command sample --arg $token")'), fixture.index('window.set(DnsWindow('))
+        self.assertIn('current.earlier.any { TunnelTrafficProvider.fixtureQuestion(packet, it) != 0 }', fixture)
+        self.assertEqual(1, fixture.count('splitStarted.set(true)'))
+        self.assertLess(fixture.index('splitStarted.set(true)'), fixture.index('shell("$command splitDns --arg $token")'))
+        self.assertIn('val afterDispatch = splitStarted.get()', fixture)
+        self.assertIn('background.add("$zone-$afterDispatch")', fixture)
 
     def test_handover_baseline_reports_only_bounded_outcomes_and_original_line(self):
         owner, method = HANDOVER_IDENTITY
@@ -418,6 +656,66 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 snapshots = [l for l in log.getvalue().splitlines() if 'VPN lifecycle snapshot:' in l]
                 self.assertEqual([] if expected is None else [f'VPN lifecycle snapshot: {expected}, wifi=false'], snapshots)
 
+    def test_vpn_deadline_distinguishes_stop_and_start_with_no_process_identifier(self):
+        identity = VPN_LIFECYCLE_CLASS, 'closingActivityDoesNotStopVpn'
+        for stage, phase, reason, flags in (
+            ('setup_stop', 'Off', 'user_stop', 'false true false false false false'),
+            ('connect', 'Recovering', 'awaiting_identity_release', 'true false unknown true false false'),
+            ('scenario', 'Recovering', 'native_binding_timeout', 'true unknown unknown unknown unknown false'),
+            ('teardown_stop', 'Off', 'native_disconnected', 'false false unknown true false true'),
+            ('wifi', 'NoNetwork', 'network_unavailable', 'true true false false false true'),
+        ):
+            with self.subTest(stage=stage):
+                fields = ['desiredOn', 'engineStateKnown', 'engineActive', 'processPresent', 'resetReady', 'tunnelSeen']
+                tail = f'stage={stage}, ' + ', '.join(f'{k}={v}' for k, v in zip(fields, flags.split(), strict=True))
+                header = f'phase={phase}, reason={reason}, wifi=unknown'
+                marker = ', fixtureWifi=unavailable_after_enable' if stage == 'wifi' else ''
+                stack = f'java.lang.AssertionError: VPN lifecycle deadline exceeded: {header}, {tail}{marker}'
+                for code in (-1, -2):
+                    lines = self._ac21_report(stack + '\nCaused by: private-identifier', identity, code)
+                    self.assertIn('VPN lifecycle snapshot: ' + header, lines)
+                    self.assertIn('VPN lifecycle deadline: ' + tail, lines)
+                    self.assertEqual(stage == 'wifi', 'VPN fixture Wi-Fi: unavailable_after_enable' in lines)
+                    self.assertNotIn('private-', str(lines))
+        legacy = ('java.lang.AssertionError: VPN lifecycle deadline exceeded: phase=Off, reason=user_stop, '
+                  'wifi=true, desiredOn=false, native=459123, tunnels=0')
+        self.assertNotIn('459123', str(self._ac21_report(legacy, identity)))
+
+    def test_vpn_deadline_rejects_ambiguous_malformed_and_unowned_state(self):
+        identity = VPN_LIFECYCLE_CLASS, 'closingActivityDoesNotStopVpn'
+        head = ('java.lang.AssertionError: VPN lifecycle deadline exceeded: phase=Recovering, reason=native_died, '
+                'wifi=true, stage=connect, desiredOn=true, engineStateKnown=false, engineActive=unknown, '
+                'processPresent=true, resetReady=false, tunnelSeen=false')
+        for bad in (head + ', private-marker', head + ', fixtureWifi=private-marker',
+                    head.replace('stage=connect', 'stage=private-marker'), head.replace('processPresent=true', 'processPresent=459123'),
+                    head.replace('resetReady=false', 'resetReady=private-marker'), head.replace('engineActive=unknown', 'engineActive=1'),
+                    head.replace('engineStateKnown=false, ', ''), head[:-1], head + '\n'):
+            self.assertIsNone(vpn_lifecycle_snapshot(bad))
+        for first, second in ((head, head), (head, 'private-marker'), ('private-marker', head)):
+            lines = self._ac21_report(first + '\nINSTRUMENTATION_STATUS: stack=' + second, identity)
+            self.assertFalse(any(line.startswith('VPN ') for line in lines))
+        for other, code in ((identity, 0), (identity, -3), (identity, -4), (('io.syn443.android.ExampleTest', 'secondCase'), -2)):
+            self.assertFalse(any(line.startswith('VPN ') for line in self._ac21_report(head, other, code)))
+        lines = self._ac21_report(head.replace('native_died', 'private-marker'), identity)
+        self.assertIn('VPN lifecycle snapshot: phase=Recovering, reason=other, wifi=true', lines)
+        self.assertNotIn('private-', str(lines))
+
+    def test_lifecycle_deadline_vocabulary_and_cleanup_barrier_match_instrumentation(self):
+        path = Path(__file__).resolve().parents[1] / 'app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt'
+        source = path.read_text(encoding='utf-8')
+        deadline = source.split('private fun failDeadline(', 1)[1].split('@Before fun setup()', 1)[0]
+        for name, allowed in (('phase', VPN_PHASES), ('reason', VPN_REASONS)):
+            fields = deadline.split(f'val {name} = ', 1)[1].split('setOf(', 1)[1].split(')', 1)[0]
+            self.assertEqual(allowed, set(re.findall(r'"([a-zA-Z_]+)"', fields)))
+        self.assertNotIn('pid()', deadline)
+        self.assertIn('await(stage = "setup_stop") { stoppedForFixture() }', source)
+        self.assertIn('await(stage = "connect")', source)
+        cleanup = source.split('@After fun cleanup()', 1)[1].split('@Test fun ', 1)[0]
+        order = [cleanup.index(token) for token in ('if (fixtureReady)', 'call("disconnect")',
+                 'await(stage = "teardown_stop") { stoppedForFixture() }', 'serving = false',
+                 'server.close()', 'workers.shutdownNow()', 'call("test-health", "production-https")', 'scenario.close()')]
+        self.assertEqual(sorted(order), order)
+
     def test_vpn_fixture_stage_is_closed_and_owned_by_lifecycle_deadline(self):
         for classname, prefix, stage, expected in (
             ('VpnLifecycleTest', 'VPN lifecycle deadline exceeded', 'unavailable_before_test', 'unavailable_before_test'),
@@ -549,6 +847,33 @@ class PackagedInstrumentationTest(unittest.TestCase):
             parse_run(active + 'INSTRUMENTATION_RESULT: shortMsg=private synthetic detail')
         self.assertIn('runner_stopped; completed=0/2; active=io.syn443.android.AdminOperationRouteTest.', str(error.exception))
         self.assertNotIn('private synthetic detail', str(error.exception))
+
+    def test_phase_timeout_keeps_only_finished_sanitized_vpn_faults_from_the_expected_phase(self):
+        names = ('realTunTrafficAndExplicitStop', 'closingActivityDoesNotStopVpn')
+        expected = {(VPN_LIFECYCLE_CLASS, name) for name in names}
+
+        def status(i, code):
+            return event(names[i], i + 1, code).replace('io.syn443.android.ExampleTest', VPN_LIFECYCLE_CLASS)
+
+        header = ('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: VPN lifecycle deadline exceeded: '
+                  'phase=Off, reason=user_stop, wifi=true, stage=setup_stop, desiredOn=false, '
+                  'engineStateKnown=true, engineActive=false, processPresent=true, resetReady=false, '
+                  'tunnelSeen=false\nCaused by: private-marker\n')
+        start = status(0, 1) + header
+        complete = start + status(0, -2)
+        for raw, inventory, visible in (
+                (complete + status(1, 1) + header, expected, True),
+                (complete + status(1, 1) + header + status(1, -2), expected, True),
+                (start, expected, False), (complete, None, False),
+                (start + status(0, 0), expected, False),
+                (start + header + status(0, -2), expected, False),
+                (complete, {(VPN_LIFECYCLE_CLASS, 'other')}, False)):
+            with self.subTest(visible=visible), redirect_stdout(io.StringIO()) as log:
+                err = deadline_failure(raw.encode(), expected=inventory)
+                self.assertIsInstance(err, InstrumentationInterrupted)
+                self.assertNotIn('private-marker', log.getvalue() + str(err))
+                self.assertEqual(int(visible), log.getvalue().count('VPN lifecycle deadline: stage=setup_stop'))
+                self.assertEqual(int(visible), log.getvalue().count('phase timeout: case=1'))
 
     def test_deadline_reports_completed_tests_and_last_checked_in_method_without_raw_output(self):
         name = 'explicitNativeSearchKeepsPrefixAcrossPagesAndForgetsItOnForegroundLoss'

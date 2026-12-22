@@ -2,11 +2,19 @@
   "go": "1.26.12",
   "gomobile": "v0.1.12",
   "sources": {
+    "sing": {
+      "url": "https://github.com/SagerNet/sing.git",
+      "base": "9404d4d2a252db5bb5dae1bbacaa55bb2bf08ed4",
+      "revision": "9404d4d2a252db5bb5dae1bbacaa55bb2bf08ed4",
+      "patchSha256": "9b75cbffc6193c3fe450150c6bb83a3ff8e7395f15f694d7b9e6869dede1ad84",
+      "localWorkingPatch": true,
+      "license": "GPL-3.0-or-later"
+    },
     "sing-box": {
       "url": "https://github.com/AlwaysBusyStack/sing-box.git",
       "base": "476d2436e84995f97fb3af605934cf07d3f95907",
       "revision": "f4cd71253d9ce90126dcd78d58dd7428a6e622a0",
-      "patchSha256": "fb231c64e184bf625b08f85fcb9cadd5eadb1824aa6288152476d07ac0966784",
+      "patchSha256": "e5fb10da930c7ae430f7dd3e9ccf9d8f9cec52f753955006ab38cd4635eedc2d",
       "license": "GPL-3.0-or-later",
       "localWorkingPatch": true
     },
@@ -35,7 +43,7 @@
       "url": "https://github.com/netbirdio/netbird.git",
       "base": "cf017119711184a0661062a0c8ac2043e4e8d411",
       "revision": "cf017119711184a0661062a0c8ac2043e4e8d411",
-      "patchSha256": "021242b7222de7163ef1a183838d575e1607f86ae768e845ea72f9b16a10fee3",
+      "patchSha256": "f0b6a7e7d85454361016f2401ccc0bdac6ebb8e89dbfff41086347d177220655",
       "localWorkingPatch": true,
       "license": "BSD-3-Clause with upstream AGPL directory exceptions; original licenses retained"
     }

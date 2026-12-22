@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import io.syn443.identity.NetBirdPeerPath
 import io.syn443.recovery.RouteEvidence
 import java.time.Instant
 import org.json.JSONArray
@@ -10,12 +11,12 @@ internal object NetBirdPresentation {
     private val diagnosticId = Regex("[0-9a-f]{32}")
     internal fun validDiagnosticId(value: String) = value.length == 32 && diagnosticId.matches(value)
     data class Row(val fqdn: String?, val ip: String?, val state: String,
-        val relayed: Boolean?, val rttMs: Long?, val truncated: Boolean,
+        val path: NetBirdPeerPath, val rttMs: Long?, val truncated: Boolean,
         val localIce: String?, val remoteIce: String?, val handshake: Instant?, val sent: Long?, val received: Long?) {
-        val peerPath: String get() = when {
-            state != "connected" || relayed == null -> "путь н/д"
-            relayed -> "relay"
-            else -> "P2P · ICE ${localIce ?: "н/д"} → ${remoteIce ?: "н/д"}"
+        val peerPath: String get() = when (path) {
+            NetBirdPeerPath.RELAY -> "relay"
+            NetBirdPeerPath.P2P -> if (localIce != null && remoteIce != null) "P2P · ICE $localIce → $remoteIce" else "путь н/д"
+            else -> "путь н/д"
         }
         val probeLabel: String get() = when (state) {
             "reply" -> "есть ответ" + (rttMs?.let { " · $it мс" } ?: "")
@@ -168,7 +169,30 @@ internal object NetBirdPresentation {
             shown != minOf(16, maxOf(0, retained - page * 16)) || shown != length || shown > 16) return null
         return View(page, total, retained, shown, omitted, pages, request, start)
     }
-    private fun section(owner: JSONObject?, name: String, diagnostics: Boolean, nowWallMs: Long): Section {
+    internal fun peerPath(row: JSONObject, mode: String?, legacy: Boolean = false): NetBirdPeerPath {
+        // Old reports could omit both ICE fields for an explicit relay. A missing
+        // relay bit, a partial pair or a mistyped field is never affirmative evidence.
+        val noFields = legacy && !row.has("local_ice") && !row.has("remote_ice")
+        fun ice(field: String) = if (noFields) "" else row.opt(field) as? String
+        return NetBirdPeerPath.classify(mode, row.opt("state") as? String, bool(row, "relayed"),
+            ice("local_ice"), ice("remote_ice"))
+    }
+
+    private fun legacyPaths(state: JSONObject, mode: String): List<NetBirdPeerPath>? {
+        if (state.has("metadata_unknown") && state.opt("metadata_unknown") != false ||
+            state.has("view") && peerView(state) == null ||
+            mode == "direct" && listOf("selected_proxy", "proxy_group").any { state.has(it) && state.opt(it) != "" })
+            return null
+        val rows = state.optJSONArray("peers") ?: return null
+        return List(minOf(16, rows.length())) { index ->
+            val row = rows.optJSONObject(index)
+            if (row == null || row.has("ip_valid") && row.opt("ip_valid") != true) NetBirdPeerPath.UNKNOWN
+            else peerPath(row, mode, legacy = true)
+        }
+    }
+
+    private fun section(owner: JSONObject?, name: String, diagnostics: Boolean, nowWallMs: Long,
+                        paths: List<NetBirdPeerPath>? = null): Section {
         val values = owner?.opt(name) as? JSONArray
         val rows = ArrayList<Row>(16)
         if (values != null) for (index in 0 until minOf(16, values.length())) {
@@ -178,10 +202,8 @@ internal object NetBirdPresentation {
             val state = (row?.opt("state") as? String)?.takeIf { it in known } ?: "неизвестно"
             val rtt = if (state == "reply") count(row, "rtt_ms")?.takeIf { it <= 12_000 }?.toLong() else null
             val ip = if (row?.has("ip_valid") == true && bool(row, "ip_valid") != true) null else text(row?.opt("ip"), 64)?.takeIf { it.isNotEmpty() }
-            val relayed = if (!diagnostics && state == "connected") bool(row, "relayed") else null
-            fun ice(field: String) = if (relayed == false) text(row?.opt(field), 5)?.takeIf {
-                it in setOf("host", "srflx", "prflx", "relay")
-            } else null
+            val path = paths?.getOrNull(index) ?: NetBirdPeerPath.UNKNOWN
+            fun ice(field: String) = if (path == NetBirdPeerPath.P2P) text(row?.opt(field), 5) else null
             val statsAvailable = !diagnostics &&
                 (owner?.has("stats_unavailable") != true || bool(owner, "stats_unavailable") == false) &&
                 (row?.has("stats_valid") != true || bool(row, "stats_valid") == true)
@@ -192,7 +214,7 @@ internal object NetBirdPresentation {
                 }
             }
             rows += Row(text(row?.opt("fqdn"), 96)?.takeIf { it.isNotEmpty() }, ip, state,
-                relayed, rtt, bool(row, "fqdn_truncated") == true, ice("local_ice"), ice("remote_ice"),
+                path, rtt, bool(row, "fqdn_truncated") == true, ice("local_ice"), ice("remote_ice"),
                 handshake, boundedLong(stats, "bytes_tx"), boundedLong(stats, "bytes_rx"))
         }
         val validRows = values != null && values.length() <= 16 && (0 until values.length()).all { values.opt(it) is JSONObject }
@@ -229,7 +251,6 @@ internal object NetBirdPresentation {
         val state = overlay.opt("peer_state") as? JSONObject
         val connectionUnknown = state?.has("connection_unknown") == true && bool(state, "connection_unknown") != false
         val diagnostics = overlay.opt("diagnostics") as? JSONObject
-        val peers = section(state, "peers", false, nowWallMs)
         val results = section(diagnostics, "results", true, nowWallMs)
         val modeRaw = if (overlay.has("mode")) overlay.opt("mode") else state?.opt("mode")
         val mode = (modeRaw as? String)?.takeIf { it in setOf("direct", "vless") }?.takeUnless {
@@ -240,6 +261,15 @@ internal object NetBirdPresentation {
         val recent = age != null && age in 0..25_000
         val stale = !recent || sampled == null || sampled > nowWallMs || nowWallMs - sampled !in 0..25_000
         val phase = text(overlay.opt("phase"), 48)?.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]{0,47}")) } ?: "неизвестно"
+        val paths = when {
+            state == null || mode == null || stale || connectionUnknown ||
+                bool(overlay, "active") != true || bool(state, "active") != true -> null
+            overlay.has("configuredInRunningProfile") || overlay.has("connectionState") ->
+                OverlayProviderHealth.currentPeerPaths(overlay, nowWallMs)
+            phase == "Started" || phase == "Connected" -> legacyPaths(state, mode)
+            else -> null
+        }
+        val peers = section(state, "peers", false, nowWallMs, paths)
         val reason = text(overlay.opt("reason"), 64)?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) }
         val failure = text(overlay.opt("last_failure"), 512)?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }
         val servers = count(state, "relay_servers")

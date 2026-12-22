@@ -65,6 +65,7 @@ class AuthProtocolTest {
         val nonce = json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to "fixture-new-nonce"))
         val denied = listOf(
             json(401, """{"code":"identity_invalid"}""") to AuthFailure.REAUTHENTICATE,
+            json(401, """{"code":"session_reuse"}""") to AuthFailure.REAUTHENTICATE,
             json(403) to AuthFailure.ACCESS_DENIED,
             json(409, """{"code":"reauthentication_required"}""") to AuthFailure.REAUTHENTICATE,
         )
@@ -468,6 +469,74 @@ class AuthProtocolTest {
         }
         assertEquals(supported.sorted(),f.client.negotiateCapabilities(f.current(),supported,IdentityScope()))
         assertEquals(5,f.requests.size)
+    }
+
+    private fun fullDeviceInventory(): List<String> = (IdentityOperation.supportedCapabilities + listOf(
+        CapabilityNegotiation.CELLULAR_DETECTION, "netbird.direct", "netbird.vless", "netbird.restricted.v1"
+    )).sorted()
+
+    private fun inventoryWire(names: List<String>, revision: Long): String {
+        val sorted = names.sorted()
+        val digest = Identity.hash(Canonical.encode(JsonArray(sorted.map(::JsonPrimitive))).toByteArray(Charsets.UTF_8))
+        return Canonical.encode(buildJsonObject {
+            put("version", revision)
+            put("hash", digest)
+            put("capabilities", JsonArray(sorted.map(::JsonPrimitive)))
+            put("authorityHash", Identity.hash("inventory-fixture".toByteArray()))
+        })
+    }
+
+    @Test fun extendedInventoryIsAnExplicitBoundReadWithoutFeatureOptIns() {
+        val full = fullDeviceInventory()
+        val original = IdentityOperation.supportedCapabilities.sorted()
+        assertEquals(22, full.size)
+        for ((schema, inventory) in listOf("18/15" to original,
+            "19/16" to (original + CapabilityNegotiation.CELLULAR_DETECTION).sorted(), "22/19" to full)) {
+            val f = Fixture()
+            var calls = 0
+            f.handler = { method, url, headers, body, _, _ ->
+                calls++
+                assertEquals("GET", method)
+                assertEquals(b.apiOrigin + "/v1/device/capabilities", url)
+                assertNull(body)
+                assertEquals("1", headers["X-SYN443-Accept-HTTPS-Body"])
+                assertEquals("1", headers["X-SYN443-Accept-Extended-Capabilities"])
+                assertFalse(headers.containsKey("X-SYN443-Accept-Cellular-Detection"))
+                assertFalse(headers.containsKey("X-SYN443-Accept-NetBird-Restricted"))
+                json(text = inventoryWire(inventory, inventory.size - 3L),
+                    extra = mapOf("x-syn443-device-capability-schema" to schema))
+            }
+            val observed = f.client.approvedInventory(f.current(), IdentityScope())
+            assertEquals(inventory, observed.capabilities)
+            assertEquals(inventory.size - 3L, observed.version)
+            assertEquals(1, calls)
+            assertFalse(observed.toString().contains(observed.authorityHash))
+            assertEquals(original, IdentityOperation.supportedCapabilities.sorted())
+        }
+        assertThrows(IllegalArgumentException::class.java) { CapabilityNegotiation.snapshot(inventoryWire(full, 19)) }
+        assertThrows(IllegalArgumentException::class.java) { CapabilityNegotiation.declaration(full) }
+    }
+
+    @Test fun extendedInventoryRejectsAmbiguousUnsupportedOrInconsistentReplies() {
+        val full = fullDeviceInventory()
+        val ok = inventoryWire(full, 19)
+        for ((hints, wire) in listOf(
+            emptyList<String>() to ok, listOf("22/19", "22/19") to ok, listOf("22/19, 22/19") to ok,
+            listOf("23/20") to ok, listOf("19/16") to ok, listOf("18/15") to ok,
+            listOf("22/19") to inventoryWire(full + "extra", 19),
+            listOf("22/19") to inventoryWire(full, 20),
+            listOf("22/19") to inventoryWire(full.dropLast(1), 19),
+            listOf("22/19") to inventoryWire(full.dropLast(1) + full.first(), 19),
+            listOf("22/19") to ok.replace("netbird.direct", "netbird.changed")
+        )) {
+            val f = Fixture()
+            f.handler = { method, _, _, _, _, _ ->
+                assertEquals("GET", method)
+                val response = json(text = wire)
+                response.copy(headers = response.headers + ("x-syn443-device-capability-schema" to hints))
+            }
+            assertThrows(AuthException::class.java) { f.client.approvedInventory(f.current(), IdentityScope()) }
+        }
     }
 
     @Test fun httpsBodyOptInAndProposalsRespectServerSchemaAndDetectorApproval() {
@@ -1091,18 +1160,47 @@ class AuthProtocolTest {
         invalid {TrustedTime(2,0,now,now+51_000).proofSecond(2,0)}
     }
     @Test fun pinnedDiscoveryAndCodeExchangeVerifyActualRsaTokens() {
-        val f=Fixture();val credential=f.login()
-        assertEquals("fixture-subject",credential.subject);assertEquals(f.pending.thumbprint,credential.keyThumbprint)
-        assertEquals(3,f.requests.size);assertFalse(credential.toString().contains(credential.accessToken))
+        val f=Fixture()
+        val base=b.issuer+"/protocol/openid-connect"
+        val endpoints=listOf(b.issuer+"/.well-known/openid-configuration","$base/certs","$base/token")
         val original=f.handler
         f.handler={m,u,h,body,s,max->
-            if(u.endsWith("/token")) {
+            if(u=="$base/token") {
+                assertEquals("POST",m)
+                assertEquals(setOf("Content-Type","DPoP"),h.keys)
                 assertEquals("application/x-www-form-urlencoded",h["Content-Type"])
-                assertTrue(body!!.toString(Charsets.UTF_8).contains("code_verifier="+f.pending.verifier))
-                val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(h.getValue("DPoP").split('.')[1])))
-                assertFalse(proof.containsKey("ath"));assertFalse(proof.containsKey("req_hash"))
-            };original(m,u,h,body,s,max)
-        };f.login()
+                val form=Policy.utf8(checkNotNull(body))
+                assertFalse(form.contains("client_secret"))
+                val expected=listOf("grant_type=authorization_code","client_id=${b.clientId}",
+                    "redirect_uri=syn443%3A%2F%2Foauth%2Fcallback","code_verifier=${f.pending.verifier}","code=fixture-code")
+                assertTrue("Unexpected or duplicate code exchange fields",expected.sorted()==form.split('&').sorted())
+                val parts=h.getValue("DPoP").split('.')
+                val header=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[0])))
+                val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[1])))
+                assertEquals(setOf("alg","jwk","typ"),header.keys)
+                assertEquals("ES256",header.getValue("alg").jsonPrimitive.content)
+                assertEquals("dpop+jwt",header.getValue("typ").jsonPrimitive.content)
+                assertEquals(Identity.jwk(pub),header["jwk"])
+                assertEquals(setOf("htm","htu","iat","jti"),proof.keys)
+                assertEquals(m,proof.getValue("htm").jsonPrimitive.content)
+                assertEquals(u,proof.getValue("htu").jsonPrimitive.content)
+                for(value in listOf(f.pending.verifier,"fixture-code",f.pending.state,f.pending.nonce)) {
+                    assertFalse(header.toString().contains(value))
+                    assertFalse(proof.toString().contains(value))
+                }
+            } else {
+                assertEquals("GET",m)
+                assertEquals(mapOf("Cache-Control" to "no-store"),h)
+                assertNull(body)
+            }
+            original(m,u,h,body,s,max)
+        }
+        val credential=f.login()
+        assertEquals("fixture-subject",credential.subject);assertEquals(f.pending.thumbprint,credential.keyThumbprint)
+        assertFalse(credential.toString().contains(credential.accessToken))
+        assertEquals(endpoints,f.requests)
+        f.login()
+        assertEquals(endpoints+endpoints,f.requests)
     }
     @Test fun discoveryRejectsEndpointSubstitutionMissingAlgorithmsAndMalformedReplies() {
         val f=Fixture();val original=f.handler
@@ -1194,6 +1292,73 @@ class AuthProtocolTest {
         error(AuthFailure.SESSION_EXPIRED) {f.client.refresh(refresh,previous,IdentityScope())}
         assertEquals(requests,f.requests.size)
     }
+    @Test fun deviceSessionRejectsCollisionsBetweenAccessRefreshAndNonce() {
+        val f = Fixture()
+        val enrollment = IdentityOperation.enroll(pub)
+        val previous = f.current()
+        fun collisions(s: DeviceSession) = listOf(
+            s.copy(refreshToken = s.accessToken),
+            s.copy(nonce = s.accessToken),
+            s.copy(nonce = s.refreshToken),
+        )
+        for (bad in collisions(session())) {
+            f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(bad)) }
+            error(AuthFailure.INVALID_REPLY) { f.client.enroll(enrollment, f.user(), IdentityScope()) }
+            invalid { f.current(bad) }
+        }
+        for (bad in collisions(session(1))) {
+            f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(bad)) }
+            error(AuthFailure.INVALID_REPLY) { f.client.refresh(IdentityOperation.refresh(), previous, IdentityScope()) }
+        }
+        assertEquals(6, f.requests.size)
+    }
+
+    @Test fun refreshRejectsAnyPreviousCredentialInEveryNewSessionRole() {
+        val f = Fixture()
+        val previous = f.current()
+        val old = previous.session
+        val next = session(1)
+        for (value in listOf(old.accessToken, old.refreshToken, old.nonce)) {
+            for (bad in listOf(next.copy(accessToken = value), next.copy(refreshToken = value), next.copy(nonce = value))) {
+                f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(bad)) }
+                error(AuthFailure.INVALID_REPLY) { f.client.refresh(IdentityOperation.refresh(), previous, IdentityScope()) }
+            }
+        }
+        assertEquals(9, f.requests.size)
+        f.handler = { _, _, _, _, _, _ -> json(text = sessionWire(next)) }
+        assertEquals(next, f.client.refresh(IdentityOperation.refresh(), previous, IdentityScope()).session)
+    }
+
+    @Test fun refreshReplayAcceptsChallengeNonceMatchingTheAlreadyRotatedSession() {
+        val f = Fixture()
+        val previous = f.current()
+        val next = session(1)
+        val operation = IdentityOperation.refresh()
+        var calls = 0
+        f.handler = { _, _, headers, body, _, _ ->
+            assertArrayEquals(operation.body.toByteArray(), body)
+            assertEquals("DPoP " + previous.session.refreshToken, headers["Authorization"])
+            val nonce = proofClaims(headers).getValue("nonce").jsonPrimitive.content
+            when (++calls) {
+                1 -> {
+                    assertEquals(previous.session.nonce, nonce)
+                    throw DeliveryException(DeliveryFailure.TRANSPORT)
+                }
+                2 -> {
+                    assertEquals(previous.session.nonce, nonce)
+                    json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to next.nonce))
+                }
+                else -> {
+                    assertEquals(next.nonce, nonce)
+                    json(text = sessionWire(next))
+                }
+            }
+        }
+        error(AuthFailure.TRANSPORT) { f.client.refresh(operation, previous, IdentityScope()) }
+        assertEquals(next, f.client.refresh(operation, previous, IdentityScope()).session)
+        assertEquals(3, calls)
+    }
+
     @Test fun refreshAtTheConservativeDeadlineRequiresLoginWithoutSendingTheToken() {
         val f=Fixture()
         val deadline=f.time().upperMs

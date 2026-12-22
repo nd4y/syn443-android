@@ -5,9 +5,17 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.ExifInterface
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.core.content.FileProvider
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.syn443.android.chat.*
@@ -20,10 +28,24 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
+
+internal fun chatVideoFixture(context: Context, asset: String): File {
+    val dir = File(context.cacheDir, "chat-test").apply { mkdirs() }
+    return File(dir, "source-${ChatLimits.id()}.mp4").also { file ->
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets.open(asset).use { input ->
+            file.outputStream().use { input.copyTo(it) }
+        }
+    }
+}
+
+internal fun chatMediaScratch(context: Context) = context.cacheDir.listFiles().orEmpty()
+    .filter { it.name.startsWith("chat-") && (it.name.endsWith(".input") || it.name.endsWith(".output")) }
+    .map { it.name }.toSet()
 
 @RunWith(AndroidJUnit4::class)
 class ChatStorageTest {
@@ -275,9 +297,7 @@ class ChatStorageTest {
         }
     }
 
-    private fun mediaScratch() = context.cacheDir.listFiles().orEmpty()
-        .filter { it.name.startsWith("chat-") && (it.name.endsWith(".input") || it.name.endsWith(".output")) }
-        .map { it.name }.toSet()
+    private fun mediaScratch() = chatMediaScratch(context)
 
     @Test fun chatTextAndDocumentBoundariesDoNotAcceptInvalidMedia()=runBlocking {
         assertTrue(ChatLimits.text("😀".repeat(4096)));assertFalse(ChatLimits.text("😀".repeat(4097)));assertFalse(ChatLimits.text("bad\u0000text"))
@@ -315,12 +335,124 @@ class ChatStorageTest {
             assertEquals(file.length(),info.getLong("size"));assertEquals(37,store.chunk(info.getString("localId"),2)[0].toInt())
         }} finally {file.delete()}
     }
-    private fun videoFixture(asset: String = "chat-fixture.mp4"):File {
-        val dir=File(context.cacheDir,"chat-test").apply {mkdirs()}
-        return File(dir,"source-${ChatLimits.id()}.mp4").also {file->
-            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets.open(asset).use {input->file.outputStream().use {input.copyTo(it)}}
+    private fun videoFixture(asset: String = "chat-fixture.mp4") = chatVideoFixture(context, asset)
+    @Test fun chatVideoBitrateRejectsUnsupportedDurationsAtTheActualBudgetBoundary() {
+        assertEquals(2_000_000, ChatMedia.videoBitrate(1))
+        assertEquals(160_000, ChatMedia.videoBitrate(737_280))
+        for (ms in listOf(-1L, 0L, 737_281L, 900_000L, 900_001L, Long.MAX_VALUE)) {
+            val failure = assertThrows(ChatFailure::class.java) { ChatMedia.videoBitrate(ms) }
+            assertEquals("MEDIA_UNSUPPORTED", failure.code)
         }
     }
+
+    @Test fun chatMalformedVideoCannotFallBackToOriginal() = runBlocking {
+        val dir = File(context.cacheDir, "chat-test").apply { mkdirs() }
+        val input = File(dir, "source-${ChatLimits.id()}.mp4")
+        val before = mediaScratch()
+        try {
+            val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
+            for (bytes in listOf(byteArrayOf(), "invalid MP4 container".toByteArray())) {
+                input.writeBytes(bytes)
+                val error = runCatching { ChatMedia.prepare(context, uri, true) {}.use {} }.exceptionOrNull()
+                assertEquals("MEDIA_UNSUPPORTED", (error as? ChatFailure)?.code)
+                assertEquals(AttachmentProblem.UNSUPPORTED_MEDIA, AttachmentProblem.from(requireNotNull(error)))
+                assertEquals(before, mediaScratch())
+                assertArrayEquals(bytes, input.readBytes())
+            }
+            // Only a separate, explicit file selection may return the unchanged original.
+            ChatMedia.prepare(context, uri, false) {}.use {
+                assertEquals("file", it.kind)
+                assertArrayEquals(input.readBytes(), it.file.readBytes())
+            }
+            assertEquals(before, mediaScratch())
+        } finally { input.delete() }
+    }
+
+    @Test fun chatVideoEncoderStartFailureAndNoSpaceCleanUpBeforeRetry() = runBlocking {
+        val input = videoFixture("chat-rotated.mp4")
+        val before = mediaScratch()
+        try {
+            val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
+            val original = input.readBytes()
+            val noSpace = IOException("synthetic write", ErrnoException("write", OsConstants.ENOSPC))
+            for ((failure, expected) in listOf(
+                IllegalStateException("synthetic encoder refusal") to "MEDIA_UNSUPPORTED",
+                noSpace to "MEDIA_STORAGE_FULL",
+                CancellationException("synthetic cancellation").apply { initCause(noSpace) } to null,
+            )) {
+                var attempted = false
+                val error = runCatching {
+                    ChatMedia.prepare(context, uri, true, {}) { _, _, output ->
+                        output.writeBytes(byteArrayOf(1, 2, 3))
+                        attempted = true
+                        throw failure
+                    }.use {}
+                }.exceptionOrNull()
+                assertTrue(attempted)
+                if (expected == null) assertTrue(error is CancellationException)
+                else assertEquals(expected, (error as? ChatFailure)?.code)
+                assertEquals(before, mediaScratch())
+                assertArrayEquals(original, input.readBytes())
+            }
+            ChatMedia.prepare(context, uri, true) {}.use {
+                assertEquals("video", it.kind)
+                assertEquals("video/mp4", it.mime)
+                assertTrue(it.file.length() in 1..ChatLimits.file.toLong())
+                assertFalse(original.contentEquals(it.file.readBytes()))
+            }
+            assertArrayEquals(original, input.readBytes())
+            assertEquals(before, mediaScratch())
+        } finally { input.delete() }
+    }
+
+    @Test fun chatVideoLateExportFailureDiscardsLargeOriginalBeforeRetry() = runBlocking {
+        val input = videoFixture("chat-rotated.mp4")
+        val before = mediaScratch()
+        try {
+            val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
+            val original = input.readBytes()
+            // A legal trailing MP4 free-space box keeps a real, readable movie above the file limit.
+            val size = ChatLimits.file.toLong() + 1
+            RandomAccessFile(input, "rw").use { movie ->
+                movie.seek(movie.length())
+                movie.writeInt((size - movie.length()).toInt())
+                movie.writeBytes("free")
+                movie.setLength(size)
+            }
+            val callback = CompletableDeferred<Unit>()
+            val progress = mutableListOf<String>()
+            var prepared = false
+            val error = runCatching {
+                ChatMedia.prepare(context, uri, true, { progress.add(it) }) { transformer, item, output ->
+                    transformer.addListener(object : Transformer.Listener {
+                        override fun onError(composition: Composition, result: ExportResult, error: ExportException) {
+                            callback.complete(Unit)
+                        }
+                    })
+                    // A regular file cannot contain a child. Force the real asynchronous muxer
+                    // to fail opening its destination and leave a partial file for cleanup.
+                    output.writeBytes(byteArrayOf(1, 2, 3))
+                    transformer.start(item, File(output, "partial.mp4").path)
+                }.use { prepared = true }
+            }.exceptionOrNull()
+            assertTrue("Expected a Media3 error callback after start returned", callback.isCompleted)
+            assertTrue(progress.contains("Сжатие видео: 0%"))
+            assertFalse(progress.contains("Сжатие видео: 100%"))
+            assertEquals("MEDIA_UNSUPPORTED", (error as? ChatFailure)?.code)
+            assertFalse(prepared)
+            assertEquals(before, mediaScratch())
+            assertTrue(runCatching { ChatMedia.prepare(context, uri, false) {}.use {} }.isFailure)
+            assertEquals(before, mediaScratch())
+            ChatMedia.prepare(context, uri, true) {}.use { output ->
+                assertEquals("video", output.kind)
+                assertTrue(output.file.length() in 1..ChatLimits.file.toLong())
+            }
+            assertEquals(size, input.length())
+            assertArrayEquals(original, RandomAccessFile(input, "r").use { file -> ByteArray(original.size).also { file.readFully(it) } })
+            assertEquals(before, mediaScratch())
+        } finally { input.delete() }
+    }
+
     @Test fun chatDecoderSelectionPreservesPhysicalCodecsAndExcludesBrokenVirtualDecoder() {
         val defaults=androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
         for(mime in listOf("video/avc","audio/mp4a-latm")) {
@@ -357,6 +489,51 @@ class ChatStorageTest {
 
     @Test fun chatRotatedSmallVideoRetainsDisplayOrientationAndSize() = runBlocking {
         verifyVideoGeometry("chat-rotated.mp4", 240, 320)
+    }
+
+    @Test fun chatRotatedVideoExportsAudioWithBoundedProgress() = runBlocking {
+        val input = videoFixture("chat-rotated.mp4")
+        val before = mediaScratch()
+        val updates = mutableListOf<Int>()
+        val caller = Thread.currentThread()
+        try {
+            val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
+            ChatMedia.prepare(context, uri, true) { status ->
+                assertSame(caller, Thread.currentThread())
+                if (status.endsWith("%")) {
+                    updates += status.removePrefix("Сжатие видео: ").removeSuffix("%").toInt()
+                }
+            }.use { output ->
+                assertEquals("video/mp4", output.mime)
+                assertTrue(output.file.length() in 1..ChatLimits.file.toLong())
+                assertEquals(0, updates.first())
+                assertEquals(100, updates.last())
+                assertTrue(updates.zipWithNext().all { (a, b) -> a < b })
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(output.file.path)
+                    val types = (0 until extractor.trackCount).map {
+                        extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
+                    }
+                    assertEquals(2, types.size)
+                    val video = types.indexOf("video/avc")
+                    val audio = types.indexOf("audio/mp4a-latm")
+                    assertTrue(video >= 0 && audio >= 0)
+                    extractor.selectTrack(video)
+                    extractor.selectTrack(audio)
+                    val counts = IntArray(2)
+                    while (extractor.sampleTrackIndex >= 0) {
+                        assertTrue(extractor.sampleSize > 0)
+                        counts[extractor.sampleTrackIndex]++
+                        if (!extractor.advance()) break
+                    }
+                    // One second of video. Check samples, not just track declarations.
+                    assertTrue(counts[video] in 2..30)
+                    assertTrue(counts[audio] > 1)
+                } finally { extractor.release() }
+            }
+            assertEquals(before, mediaScratch())
+        } finally { input.delete() }
     }
 
     private suspend fun verifyVideoGeometry(asset: String, width: Int, height: Int) {

@@ -11,10 +11,14 @@ import android.os.SystemClock
 import bridge.Bridge
 import bridge.Runtime
 import bridge.Protector
+import io.syn443.host.NativeLaunchGuard
 import io.syn443.host.RouteReportWindow
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** No TUN creation or durable user intent here. All Go code lives in this process. */
 class EngineHostService : Service() {
@@ -46,7 +50,11 @@ class EngineHostService : Service() {
     private val assignedEpoch = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var assignedReady = false
     @Volatile private var assignedNetworkPending = false
-    private var assignedOwner: AssignedRouteHostOwner? = null // controlLock only
+    private var assignedOwner: AutoCloseable? = null // controlLock only
+    // One worker, with room for the consume request while the probe returns.
+    // A blocked lookup cannot occupy the engine worker or queue more probes.
+    private val managementWorker = ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(1),
+        { task -> Thread(task, "netbird-control-check").apply { isDaemon = true } }, ThreadPoolExecutor.AbortPolicy())
 
     private fun invalidateAssignedOwner(session: String? = null, notReady: Boolean = false, update: NetworkUpdate? = null) {
         val previous = synchronized(controlLock) {
@@ -57,7 +65,8 @@ class EngineHostService : Service() {
                 assignedNetworkPending = true
             }
             assignedEpoch.incrementAndGet()
-            assignedOwner.also { assignedOwner = null }
+            // Only the exact owner's retirement callback releases the slot.
+            assignedOwner
         }
         // Native cancellation is outside the lifecycle lock and never waits
         // for the possibly blocked SDK worker or invokes a platform callback.
@@ -78,6 +87,11 @@ class EngineHostService : Service() {
     private var tun: ParcelFileDescriptor? = null
     private var lockFile: RandomAccessFile? = null
     private var lock: FileLock? = null
+    // Debug emulator only. Neither service teardown nor a Binder return releases
+    // the first delivery. Process exit must release both the channel and TUN.
+    private object FrozenTunFixture {
+        @Volatile var owner: Pair<FileLock, ParcelFileDescriptor>? = null
+    }
     private data class NetworkUpdate(
         val session: String, val name: String, val index: Int, val generation: Long, val epoch: Long, val measure: Boolean,
     )
@@ -172,7 +186,25 @@ class EngineHostService : Service() {
         if (observer != null) runCatching { observer.networkApplied(update.session, update.generation, update.epoch, appliedAt) }
     }
 
-    override fun onCreate() { super.onCreate(); workerThread.start(); worker = Handler(workerThread.looper) }
+    private lateinit var launch: NativeLaunchGuard
+    private var attachedToLaunch = false
+    private var retirementRequested = false
+    private fun retireUnstarted() {
+        if (launch.expireBeforeStart(this)) Process.killProcess(Process.myPid())
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        launch = checkNotNull((application as TelemetryWorkApplication).engineLaunch)
+        attachedToLaunch = launch.attach(this)
+        if (attachedToLaunch) {
+            // The controller allows a 15 s startup and a 3 s stop window.
+            // Never rely solely on its callback to reap an abandoned bind.
+            Handler(mainLooper).postDelayed({ retireUnstarted() }, 18_000L)
+        }
+        workerThread.start()
+        worker = Handler(workerThread.looper)
+    }
     private val binder = object : IEngineHost.Stub() {
         override fun pid() = Process.myPid()
         override fun invalidateAdaptiveContext(session:String):Long {
@@ -196,11 +228,51 @@ class EngineHostService : Service() {
         }
         override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform) {
             synchronized(controlLock) {
-                if (token != null) { fd.close(); platform.event(session, FAILED); return }
+                if (token != null || !launch.acceptStart(this@EngineHostService)) {
+                    fd.close()
+                    platform.event(session, FAILED)
+                    return
+                }
                 token = session; callback = platform; desiredLease = leaseDeadline
+            }
+            if (io.syn443.android.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == Process.myUid() &&
+                android.os.Build.HARDWARE in setOf("ranchu", "goldfish")) {
+                // Emulator only. The stopped process holds this independent lock while it
+                // has the Binder TUN duplicate but has not attempted engine-owner.lock.
+                val probe = File(cacheDir, "test-prelock-tun-$initialGeneration")
+                if (probe.isFile) {
+                    val marker = java.nio.channels.FileChannel.open(probe.toPath(),
+                        java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)
+                    try {
+                        val guard = marker.tryLock()
+                        val stage = when {
+                            guard == null || !fd.fileDescriptor.valid() -> 3 // overlap or invalid FD
+                            marker.size() == 0L -> 1 // first delivery
+                            marker.size() == 1L -> 2 // replacement after release
+                            else -> 3
+                        }
+                        // Extend only. No retry can erase the failed third state.
+                        check(marker.write(java.nio.ByteBuffer.wrap(byteArrayOf(1)), stage - 1L) == 1)
+                        if (stage == 1) {
+                            // SIGSTOP is process-directed. This Binder thread can return before
+                            // all threads stop, so pin both resources before sending the signal.
+                            check(FrozenTunFixture.owner == null)
+                            FrozenTunFixture.owner = checkNotNull(guard) to fd
+                            Process.sendSignal(Process.myPid(), 19)
+                            return
+                        }
+                    } finally {
+                        if (FrozenTunFixture.owner?.first?.channel() !== marker) marker.close()
+                    }
+                }
             }
             worker.post {
                 try {
+                    if (!EngineCompatibility.verify { Bridge.engineCompatibility() }) {
+                        fd.close()
+                        platform.event(session, INVALID)
+                        return@post
+                    }
                     val outbounds=org.json.JSONObject(config).getJSONArray("outbounds")
                     managedProofEnabled=(0 until outbounds.length()).any {
                         val outbound=outbounds.getJSONObject(it)
@@ -245,7 +317,7 @@ class EngineHostService : Service() {
                 if (session != token) return
                 val previous = if (desiredLease != deadline) {
                     assignedEpoch.incrementAndGet()
-                    assignedOwner.also { assignedOwner = null }
+                    assignedOwner
                 } else null
                 desiredLease = deadline
                 // Buffer even before Go exists. This setter never enters the SDK worker.
@@ -369,6 +441,36 @@ class EngineHostService : Service() {
                 !NetBirdPresentation.validDiagnosticId(jobId)) return
             // Cancellation only signals a local context and never waits for the SDK.
             engine?.cancelNetBirdDiagnostic(jobId)
+        }
+        override fun beginRestrictedManagement(session: String?, owner: IBinder?, tag: String?, namespace: String?,
+                                               detour: String?, nativeEpoch: Long, scope: String?, deadline: Long,
+                                               latestStartMs: Long): IRestrictedManagementCheck? {
+            if (android.os.Binder.getCallingUid() != Process.myUid() || session.isNullOrBlank() || owner == null ||
+                tag == null || namespace == null || detour == null || scope == null ||
+                !RestrictedManagementHost.validRequest(tag, namespace, detour, nativeEpoch, scope) ||
+                !RestrictedManagementHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) return null
+            val (runtime, owned) = synchronized(controlLock) {
+                val runtime = engine ?: return null
+                if (session != token || !assignedReady || assignedNetworkPending || desiredLease < deadline ||
+                    assignedOwner != null) return null
+                val epoch = assignedEpoch.get()
+                val owned = RestrictedManagementHost(owner, deadline, latestStartMs, managementWorker,
+                    current = { engine === runtime && token == session && assignedReady && !assignedNetworkPending &&
+                        assignedEpoch.get() == epoch && desiredLease >= deadline },
+                    retired = { previous -> synchronized(controlLock) { if (assignedOwner === previous) assignedOwner = null } })
+                assignedOwner = owned
+                runtime to owned
+            }
+            val started = owned.begin {
+                val handle = runtime.newRestrictedManagementCheck(tag, namespace, detour, nativeEpoch, scope, deadline)
+                    ?: return@begin null
+                object : RestrictedManagementNative {
+                    override fun probe() = handle.probe()
+                    override fun consume() = handle.consume()
+                    override fun cancel() = handle.cancel()
+                }
+            }
+            return owned.takeIf { started }
         }
         override fun prepareAssignedRouteCheck(session: String?, owner: IBinder?, outbound: String?, profileId: String?,
                                                profileRevision: Long, deadline: Long): IAssignedRouteCheck? {
@@ -520,6 +622,10 @@ class EngineHostService : Service() {
         override fun diagnoseNetBird(token: String, latestStartMs: Long) = binder.diagnoseNetBird(token, latestStartMs)
         override fun netBirdView(token: String, request: String) = binder.netBirdView(token, request)
         override fun cancelNetBirdDiagnostic(token: String, jobId: String) = binder.cancelNetBirdDiagnostic(token, jobId)
+        override fun beginRestrictedManagement(token: String?, owner: IBinder?, tag: String?, namespace: String?,
+                                               detour: String?, nativeEpoch: Long, scope: String?, deadline: Long,
+                                               latestStartMs: Long) =
+            binder.beginRestrictedManagement(token, owner, tag, namespace, detour, nativeEpoch, scope, deadline, latestStartMs)
         override fun prepareAssignedRouteCheck(token: String?, owner: IBinder?, outbound: String?, profileId: String?,
                                                profileRevision: Long, deadline: Long) =
             binder.prepareAssignedRouteCheck(token, owner, outbound, profileId, profileRevision, deadline)
@@ -538,11 +644,22 @@ class EngineHostService : Service() {
         runCatching { tun?.close() }; runCatching { lock?.release() }; runCatching { lockFile?.close() }
         Process.killProcess(Process.myPid())
     }
-    override fun onUnbind(intent: Intent): Boolean {
-        // An orphan never keeps ownership indefinitely if its supervisor dies.
-        Handler(mainLooper).postDelayed({ finishHost() }, 3_000)
+    private fun retireDetachedHost() {
+        if (!attachedToLaunch || retirementRequested) return
+        retirementRequested = true
+        retireUnstarted()
+        // A Binder start can win its claim immediately before it publishes
+        // the session token. Bound teardown even in that narrow interval.
+        Handler(mainLooper).postDelayed({ finishHost() }, 3_000L)
         token?.let { binder.stop(it) }
+    }
+    override fun onUnbind(intent: Intent): Boolean {
+        retireDetachedHost()
         return false
+    }
+    override fun onDestroy() {
+        retireDetachedHost()
+        super.onDestroy()
     }
     companion object { const val READY = 1; const val FAILED = 2; const val PULSE = 3; const val INVALID = 4; const val LEASE_RESTART = 5 }
 }

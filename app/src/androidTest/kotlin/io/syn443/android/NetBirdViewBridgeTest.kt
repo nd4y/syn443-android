@@ -57,6 +57,10 @@ class NetBirdViewBridgeTest {
                 // Call the packaged JNI method in an idle process before querying
                 // the view. No other runtime should be closing on this fixture.
                 assertEquals(0, runtime.retirementStack())
+                assertNull(runtime.newRestrictedManagementCheck(
+                    "Mesh", "managed-netbird/" + "A".repeat(43), "Exit", 1L, "a".repeat(64),
+                    android.os.SystemClock.elapsedRealtime() + 1_000L,
+                ))
                 val method = runtime.javaClass.getMethod("netBirdView", String::class.java)
                 assertEquals(Boolean::class.javaPrimitiveType, method.returnType)
                 for ((phase, raw) in listOf(

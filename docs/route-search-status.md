@@ -63,11 +63,14 @@ The assessment uses up to five attributable checks from the last ten minutes.
 | Quality | Evidence |
 | --- | --- |
 | `DEGRADED` | Three failures in the retained window triggered degradation. The path has since passed a check, but recovery is incomplete. |
-| `STEADY` | The last three attributable checks succeeded. |
+| `STEADY` | All five attributable checks in the current window succeeded. |
 | `INSUFFICIENT` | Neither conclusion is supported, including when no history is available. |
 
 Three consecutive successes or expiry of the degradation mark clear the
-warning. The sample count ages on read using the original measurement times.
+warning. Clearing the warning does not make an incomplete window steady.
+The sample count ages on read using the original measurement times.
+The read-only CLI also accepts older schema v1 reports with three or four
+steady samples. It displays the reported count and makes no routing decision.
 An authorized reset for this path clears only its advisory history. Its fresh
 successful check remains usable, with zero samples for stability. Replacing
 the owner or losing fresh route evidence removes the assessment from view.

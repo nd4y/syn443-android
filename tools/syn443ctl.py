@@ -216,6 +216,8 @@ def local_route_health(data, *, include_stability=False):
             raise ControlError("invalid_reply", 5)
         if "stability" in row:
             value = row["stability"]
+            # Earlier schema v1 clients reported STEADY after three successes.
+            # Preserve the original count for display. The device decides when to switch.
             minimum = {"INSUFFICIENT": 0, "DEGRADED": 2, "STEADY": 3}
             if (not include_stability or row.get("search") != "VERIFIED"
                     or not isinstance(value, dict) or set(value) != {"quality", "samples"}
@@ -387,7 +389,7 @@ class Device:
         if len(result.stdout) > 262_144 or len(result.stderr) > 32_768:
             raise ControlError("reply_too_large", 5)
         strict = (self.receipt or self.local_read or operation.startswith("support-bundle-")
-                  or operation in CONFIG or operation in ROUTE_JOBS or operation == "logs")
+                  or operation in CONFIG or operation in ROUTE_JOBS or operation in ("logs", "netbird-view"))
         try:
             output = result.stdout.decode("utf-8", errors="strict" if strict else "replace")
         except UnicodeDecodeError as err:
@@ -403,6 +405,11 @@ class Device:
         rejected = re.fullmatch(r"ok=false, error=([a-z_]+)|error=([a-z_]+), ok=false", content)
         if rejected:
             code = (rejected[1] or rejected[2])
+            # Only a submitted debug apply can attest a live managed lock.
+            # Preserve the generic refusal for v1 and all other commands.
+            if (code == "managed_policy_locked" and self.receipt and not self.local_read
+                    and operation == "config-apply" and argument is not None):
+                raise ControlError(code, 4)
             if code == POLICY_REFRESH_REJECTION and operation != "vpn-start":
                 code = "command_rejected"
             code = code if code in REJECTED else "command_rejected"
@@ -1200,6 +1207,12 @@ def main(argv=None):
             # netbird-status and match its section view.request before using it.
             request = secrets.token_hex(16)
             data = device.call("netbird-view", view_argument(args.section, args.page, request))
+            # Do not return another caller's selection or a stale request ID.
+            # Python equality alone accepts True and 1.0 in place of page 1.
+            expected = {"pending": True, "section": args.section, "page": args.page, "request": request}
+            if (not isinstance(data, dict) or data.get("pending") is not True
+                    or type(data.get("page")) is not int or data != expected):
+                raise ControlError("invalid_reply", 5)
         elif args.operation in CONFIG:
             payload, candidate = config_input(args.file)
             if args.operation == "config-apply":

@@ -14,7 +14,7 @@ from run_packaged_instrumentation import (
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
-LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(25)}
+LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(27)}
 EXPECTED = frozenset({OTHER} | LIFECYCLE)
 
 
@@ -47,7 +47,9 @@ def source(root, name, methods):
 class InstrumentationSplitTest(unittest.TestCase):
     def test_current_source_inventory_covers_every_identity_and_exact_lifecycle_class(self):
         observed = source_inventory(Path(__file__).resolve().parents[1])
-        self.assertEqual(25, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertEqual(27, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertIn((LIFECYCLE_CLASS, "repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart"), observed)
+        self.assertIn((LIFECYCLE_CLASS, "controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"), observed)
         self.assertIn((LIFECYCLE_CLASS, "retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
         self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
@@ -192,7 +194,7 @@ class InstrumentationSplitTest(unittest.TestCase):
         shell = (root / 'tools/run_emulator_tests.sh').read_text()
         self.assertIn('instrumentation_seconds + 600 + 120', shell)
         workflow = (root / '.github/workflows/ci.yml').read_text()
-        self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 110 || 80 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ matrix.api == '37.0' && 110 || matrix.api == 35 && 100 || 80 }}", workflow)
         self.assertIn("api: [29, 35, '37.0']", workflow)
 
     def test_actual_case_failure_stops_before_second_phase_without_an_aggregate(self):

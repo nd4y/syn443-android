@@ -187,6 +187,81 @@ class AdaptiveEngineConfigTest {
         EngineConfig.validateAssigned(config.toString())
     }
 
+    @Test fun adaptiveGroupsEnforceIPv6WithoutLiteralTargets() {
+        fun verify(shape: String, version: String, reject: Boolean) {
+            val config = setting(3)
+            val catalogue = payload(config, "catalogueB64")
+            catalogue.getJSONObject("hop-000").put("type", "socks").put("version", version)
+            catalogue.getJSONObject("hop-001").put("server", "192.0.2.2")
+            payload(config, "catalogueB64", catalogue)
+
+            val graph = payload(config, "graphB64")
+            val groups = graph.getJSONArray("groups")
+            val templates = graph.getJSONArray("templates")
+            val first = templates.getJSONObject(0)
+            val hops = graph.getJSONArray("hops")
+            val tcp = JSONArray().put("TCP")
+            val features = if (shape == "tcp-only") tcp else JSONArray().put("TCP").put("IPV6")
+            groups.getJSONObject(0).put("features", features)
+            for (i in 0 until hops.length()) hops.getJSONObject(i).put("features", features)
+            val checks = config.getJSONArray("route_checks")
+            checks.getJSONObject(0).getJSONArray("checks").getJSONObject(0)
+                .put("method", "ssh_banner").put("target", "probe.example.invalid:22")
+            fun single(id: String) = JSONArray().put(JSONArray().put(id))
+            when (shape) {
+                "single" -> first.put("slots", single("hop-000"))
+                "ineligible" -> hops.getJSONObject(0).put("features", tcp)
+                "prefix", "last-hop", "disconnected" -> {
+                    val entry = when (shape) {
+                        "last-hop" -> "hop-001"
+                        "disconnected" -> "hop-002"
+                        else -> "hop-000"
+                    }
+                    val exit = if (shape == "last-hop") "hop-000" else "hop-001"
+                    val ends = JSONArray().put(exit)
+                    if (shape == "disconnected") ends.put("hop-000") // Listed, but no incoming edge.
+                    first.put("slots", single(entry).put(ends))
+                    graph.getJSONArray("edges").put(JSONObject().put("from", entry).put("to", exit).put("features", features))
+                }
+                "separate", "separate-v6" -> {
+                    first.put("slots", single("hop-001"))
+                    templates.put(JSONObject().put("id", "second").put("slots", single("hop-000")))
+                    groups.put(JSONObject().put("id", "extra").put("intent", "INTERNAL")
+                        .put("features", if (shape == "separate") tcp else features)
+                        .put("templates", JSONArray().put("second")))
+                    config.getJSONObject("adaptive_routes").getJSONObject("groups").put("extra", "managed-extra")
+                    config.getJSONArray("outbounds").put(JSONObject().put("type", "syn443-adaptive")
+                        .put("group", "extra").put("tag", "managed-extra"))
+                    checks.put(JSONObject(checks.getJSONObject(0).toString()).put("outbound", "managed-extra"))
+                }
+                "mixed", "tcp-only" -> Unit
+                else -> error("unknown fixture")
+            }
+            payload(config, "graphB64", graph)
+            if (reject) {
+                deniedChain(config, "route_ipv6_unavailable")
+                // The exact same path and domain must pass without the IPv6 requirement.
+                groups.getJSONObject(groups.length() - 1).put("features", tcp)
+                payload(config, "graphB64", graph)
+            }
+            EngineConfig.validate(config.toString())
+            EngineConfig.validateAssigned(config.toString())
+            RouteSnapshot.validate(config)
+        }
+        for (version in listOf("4", "4a")) {
+            verify("single", version, reject = true)
+            verify("mixed", version, reject = true)
+        }
+        verify("mixed", "5", reject = false)
+        verify("last-hop", "4a", reject = true)
+        verify("prefix", "4a", reject = false)
+        verify("disconnected", "4", reject = false)
+        verify("ineligible", "4a", reject = false)
+        verify("tcp-only", "4", reject = false)
+        verify("separate", "4a", reject = false)
+        verify("separate-v6", "4a", reject = true)
+    }
+
     @Test fun adaptiveIpv6RoutesAndDetoursRequireEveryReachableExit() {
         fun verify(config: JSONObject, tag: String, supportsIpv6: Boolean) {
             fun expect(reason: String) {

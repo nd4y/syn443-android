@@ -10,8 +10,12 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import androidx.core.os.BundleCompat
+import io.syn443.android.chat.ChatIpc
+import io.syn443.android.chat.ChatLimits
 import io.syn443.recovery.Recovery
 import org.json.JSONObject
 
@@ -82,6 +86,43 @@ class ControlProvider : ContentProvider() {
                     requireExplicitResume = true)
             })
         }
+    private fun readLegacyImport(context: android.content.Context): String {
+        val source = java.io.File(context.noBackupFilesDir, "operator-import.json")
+        fun ownedFile(file: java.io.File) = Os.lstat(file.path).also {
+            require(OsConstants.S_ISREG(it.st_mode) && it.st_uid == Process.myUid())
+        }
+        ownedFile(source)
+        // Claim the input before checking VPN state. Later requests reuse only the fixed name.
+        val file = java.io.File(context.noBackupFilesDir, "operator-import-${java.util.UUID.randomUUID()}.json")
+        Os.rename(source.path, file.path)
+        val staged = ownedFile(file)
+        fun removeStaged() {
+            val current = ownedFile(file)
+            check(current.st_dev == staged.st_dev && current.st_ino == staged.st_ino)
+            check(file.delete())
+        }
+        var removed = false
+        try {
+            file.inputStream().use { input ->
+                val opened = Os.fstat(input.fd)
+                check(opened.st_dev == staged.st_dev && opened.st_ino == staged.st_ino)
+                // Keep only the open descriptor during initialization, validation and reading.
+                removeStaged()
+                removed = true
+                require(opened.st_size in 1L..262_144L)
+                initializeUnlocked()
+                require(!StateStore.get(context).checkpoint().desiredOn) { "stop before importing" }
+                val bytes = ByteArray(opened.st_size.toInt())
+                try {
+                    java.io.DataInputStream(input).readFully(bytes)
+                    require(input.read() == -1)
+                    return io.syn443.policy.Policy.utf8(bytes)
+                } finally { bytes.fill(0) }
+            }
+        } finally {
+            if (!removed) removeStaged()
+        }
+    }
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
@@ -94,6 +135,32 @@ class ControlProvider : ContentProvider() {
             if(method=="status")putString("json",LifecycleAccess.lockedStatus().toString()) else putString("error","needs_unlock")
         }
         return try {
+            if (io.syn443.android.BuildConfig.DEBUG && method == "pilot-refresh-login") {
+                // Re-read the removed fixture without killing a live provider client.
+                require(caller == Process.myUid() && arg == null && (extras == null || extras.isEmpty))
+                require(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+                val login = LoginController.get(context)
+                val signedOut = login.status()
+                require(signedOut.getString("phase") == "SIGNED_OUT" && !signedOut.getBoolean("busy"))
+                require(!java.io.File(context.noBackupFilesDir, "identity-bootstrap.json").exists())
+                login.recover()
+                return Bundle().apply { putBoolean("ok", true) }
+            }
+            if (io.syn443.android.BuildConfig.DEBUG && method == "test-chat-attachment") {
+                // Emulator-only private round trip. No session, controller or network.
+                require(caller == Process.myUid() && arg == null &&
+                    android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+                val input = ChatIpc.readStart(requireNotNull(extras))
+                require(input.action == "uploads/part" && input.generation == 7L)
+                val part = JSONObject(input.body)
+                val expected = ByteArray(ChatLimits.chunk) { -1 }
+                val data = Base64.encodeToString(expected, Base64.NO_WRAP)
+                val hash = ChatLimits.hash(expected)
+                require(part.getString("data") == data && part.getString("sha256") == hash)
+                val body = """{"data":"$data","sha256":"$hash"}"""
+                return ChatIpc.result(JSONObject().put("state", "done").put("body", body))
+                    .apply { putInt("fixturePid", Process.myPid()) }
+            }
             if (method == "operator-read-access") {
                 require(caller == Process.myUid() && extras == null)
                 val remaining = OperatorReadGrant.applyOwnerAction(requireNotNull(arg))
@@ -161,7 +228,14 @@ class ControlProvider : ContentProvider() {
                     putString("revision", revision)
                 }
             }
-            initializeUnlocked()
+            val stagedImport = if (method == "import-file") {
+                require(io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&
+                    arg == null && (extras == null || extras.isEmpty))
+                readLegacyImport(context)
+            } else {
+                initializeUnlocked()
+                null
+            }
             val store = StateStore.get(context)
             when (method) {
                 "release-context" -> {
@@ -337,12 +411,16 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 "chat-start" -> {
-                    require(caller==Process.myUid());val input=requireNotNull(extras)
-                    return Bundle().apply {putBoolean("ok",LoginController.get(context).chatStart(requireNotNull(arg),input.getLong("generation",-1),requireNotNull(input.getString("action")),requireNotNull(input.getString("body"))))}
+                    require(caller == Process.myUid())
+                    val input = ChatIpc.readStart(requireNotNull(extras))
+                    val accepted = LoginController.get(context).chatStart(
+                        requireNotNull(arg), input.generation, input.action, input.body)
+                    return Bundle().apply { putBoolean("ok", accepted) }
                 }
                 "chat-result" -> {
                     require(caller==Process.myUid())
-                    return Bundle().apply {putString("json",LoginController.get(context).chatResult(requireNotNull(arg),requireNotNull(extras).getLong("generation",-1)).toString())}
+                    return ChatIpc.result(LoginController.get(context).chatResult(
+                        requireNotNull(arg), requireNotNull(extras).getLong("generation",-1)))
                 }
                 "chat-cancel" -> {require(caller==Process.myUid());LoginController.get(context).chatCancel(requireNotNull(arg))}
                 "support-status-start", "support-status-status", "support-status-preview",
@@ -576,17 +654,11 @@ class ControlProvider : ContentProvider() {
                     return Bundle().apply {putBoolean("ok",true);putString("json",plan.toString())}
                 }
                 "import", "import-file" -> {
-                    require(!store.checkpoint().desiredOn) { "stop before importing" }
-                    val raw = if (method == "import-file") {
-                        require(io.syn443.android.BuildConfig.DEBUG && caller == 2000)
-                        // Fixed private staging path. Credentials travel over ADB stdin,
-                        // never shell arguments, shared storage or an arbitrary path.
-                        val file = java.io.File(context.noBackupFilesDir, "operator-import.json")
-                        try {
-                            require(file.length() in 1..262_144)
-                            file.readText(Charsets.UTF_8)
-                        } finally { file.delete() }
-                    } else Base64.decode(requireNotNull(arg), Base64.NO_WRAP).toString(Charsets.UTF_8)
+                    val raw = stagedImport ?: run {
+                        require(!store.checkpoint().desiredOn) { "stop before importing" }
+                        val bytes = Base64.decode(requireNotNull(arg), Base64.NO_WRAP)
+                        try { io.syn443.policy.Policy.utf8(bytes) } finally { bytes.fill(0) }
+                    }
                     store.importConfig(raw, debugShell = debugLocalWrite &&
                         arg == Base64.encodeToString(raw.toByteArray(), Base64.NO_WRAP))
                     RouteSnapshot.configure(raw,store.read().optString("configRevision"))
@@ -617,6 +689,17 @@ class ControlProvider : ContentProvider() {
                                     LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false
                                 login.cancelPolicyConnect()
                                 writeIntent()
+                                // Inject process death after the durable Off intent, before any
+                                // reconciliation. Only the emulator test can arm these private files.
+                                if (io.syn443.android.BuildConfig.DEBUG && caller == 2000 && current.desiredOn &&
+                                    android.os.Build.HARDWARE in setOf("ranchu", "goldfish")) {
+                                    val marker = java.io.File(context.cacheDir, "test-stop-death-${current.generation}")
+                                    val frozen = java.io.File(context.cacheDir, "test-prelock-tun-${current.generation}")
+                                    if (marker.isFile && marker.length() == 0L && frozen.length() == 1L) {
+                                        marker.writeBytes(byteArrayOf(1))
+                                        Process.killProcess(Process.myPid())
+                                    }
+                                }
                             }
                             method == "connect-renewed" -> {
                                 require(caller == Process.myUid() && extras == null && !current.desiredOn && arg?.length == 43)
@@ -811,7 +894,8 @@ class ControlProvider : ContentProvider() {
                     // and no budget-reset command is replayed while Stop is settling.
                     val ready=store.serialized {
                         val value=store.read()
-                        !store.checkpoint(value).desiredOn && !value.optBoolean("engineActive")
+                        !store.checkpoint(value).desiredOn && !value.optBoolean("engineActive") &&
+                            LifecycleAccess.controllerDetached()
                     }
                     return Bundle().apply {putBoolean("ok",true);putBoolean("ready",ready)}
                 }

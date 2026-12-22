@@ -8,6 +8,91 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 )
 
+func TestAdaptiveGroupsEnforceIPv6WithoutLiteralTargets(t *testing.T) {
+	for _, tc := range []struct {
+		shape, version string
+		reject         bool
+	}{
+		{"single", "4", true}, {"single", "4a", true},
+		{"mixed", "4", true}, {"mixed", "4a", true}, {"mixed", "5", false},
+		{"last-hop", "4a", true}, {"prefix", "4a", false},
+		{"disconnected", "4", false}, {"ineligible", "4a", false}, {"tcp-only", "4", false},
+		{"separate", "4a", false}, {"separate-v6", "4a", true},
+	} {
+		t.Run(tc.shape+"/"+tc.version, func(t *testing.T) {
+			raw, _, control := adaptiveRuntimeTestConfig(t, 3)
+			root := privateAdaptiveObject(t, raw)
+			graph, catalogue, tags := privateAdaptiveWireFixture(t, 3)
+			doc := privateAdaptiveObject(t, graph)
+			profiles := privateAdaptiveObject(t, catalogue)
+			socks := profiles["hop-000"].(map[string]any)
+			socks["type"], socks["version"] = "socks", tc.version
+			profiles["hop-001"].(map[string]any)["server"] = "192.0.2.2"
+			render := func() []byte {
+				root["adaptive_routes"] = json.RawMessage(privateAdaptiveEncode(t,
+					privateAdaptiveMarshal(t, doc), privateAdaptiveMarshal(t, profiles), tags))
+				return privateAdaptiveMarshal(t, root)
+			}
+			checks := []routeCheck{{Method: "ssh_banner", Target: "probe.example.invalid:22"}}
+			rows := root["route_checks"].([]any)
+			rows[0].(map[string]any)["checks"] = checks
+			tcp := []string{"TCP"}
+			features := []string{"TCP", "IPV6"}
+			if tc.shape == "tcp-only" {
+				features = tcp
+			}
+			groups := doc["groups"].([]any)
+			group := groups[0].(map[string]any)
+			group["features"] = features
+			hops := doc["hops"].([]any)
+			for _, hop := range hops {
+				hop.(map[string]any)["features"] = features
+			}
+			templates := doc["templates"].([]any)
+			first := templates[0].(map[string]any)
+			switch tc.shape {
+			case "single":
+				first["slots"] = [][]string{{"hop-000"}}
+			case "ineligible":
+				hops[0].(map[string]any)["features"] = tcp
+			case "prefix", "last-hop", "disconnected":
+				entry, exit := "hop-000", "hop-001"
+				if tc.shape == "last-hop" {
+					entry, exit = exit, entry
+				}
+				ends := []string{exit}
+				if tc.shape == "disconnected" {
+					entry = "hop-002"
+					ends = append(ends, "hop-000") // Listed, but no incoming edge.
+				}
+				first["slots"] = [][]string{{entry}, ends}
+				doc["edges"] = []any{map[string]any{"from": entry, "to": exit, "features": features}}
+			case "separate", "separate-v6":
+				first["slots"] = [][]string{{"hop-001"}}
+				doc["templates"] = append(templates, map[string]any{"id": "second", "slots": [][]string{{"hop-000"}}})
+				if tc.shape == "separate" {
+					features = tcp
+				}
+				group = map[string]any{"id": "extra", "intent": "INTERNAL", "features": features, "templates": []string{"second"}}
+				doc["groups"] = append(groups, group)
+				tags["extra"] = "managed-extra"
+				root["outbounds"] = append(root["outbounds"].([]any), map[string]any{
+					"type": privateAdaptiveOutboundType, "group": "extra", "tag": "managed-extra",
+				})
+				root["route_checks"] = append(rows, map[string]any{"outbound": "managed-extra", "required": true, "checks": checks})
+			}
+			if tc.reject {
+				rejectAdaptiveRuntimeConfig(t, render(), control)
+				// The same TCP path must pass without the IPv6 requirement.
+				group["features"] = tcp
+			}
+			if _, input, err := adaptiveRuntimeConfig(string(render()), control); err != nil || input == nil {
+				t.Fatal("compatible adaptive group rejected")
+			}
+		})
+	}
+}
+
 func TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals(t *testing.T) {
 	raw, _, control := adaptiveRuntimeTestConfig(t, 2)
 	root := privateAdaptiveObject(t, raw)
@@ -149,6 +234,54 @@ func TestProbeTCPPayloadNetworks(t *testing.T) {
 	}
 }
 
+func TestImplicitURLTestRequiresEveryExit(t *testing.T) {
+	for _, tc := range []struct {
+		name, member, target string
+		ok                   bool
+	}{
+		{"unusable-default", "packets", "", false},
+		{"dual", "last", "https://[2001:db8::1]/", true},
+		{"invalid", "last", "https:///no-host", false},
+		{"scheme", "last", "ftp://probe.example.invalid/", false},
+		{"credentials", "last", "https://name@probe.example.invalid/", false},
+		{"fragment", "last", "https://probe.example.invalid/#", false},
+		{"empty-port", "last", "https://probe.example.invalid:/", false},
+		{"zero-port", "last", "https://[2001:db8::1]:0/", false},
+		{"overflow-port", "last", "https://probe.example.invalid:65536/", false},
+		{"first-port", "last", "http://probe.example.invalid:1/", true},
+		{"last-port", "last", "https://probe.example.invalid:65535/", true},
+		{"alias", "alias", "https://[2001:db8::1]/", false},
+		{"mapped", "legacy", "https://[::ffff:192.0.2.5]:8443/", false},
+		{"query", "alias", "https://probe.example.invalid/log/::1?ip=::2", true},
+		{"nested", "mixed", "https://[2001:db8::1]/", false},
+		{"v4", "mixed", "https://192.0.2.7/", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := routeProbeConfig{Outbounds: []probeOutbound{
+				{Tag: "packets", Kind: "vless", Network: json.RawMessage(`"udp"`)},
+				{Tag: "legacy", Kind: "socks", Version: "4a"},
+				{Tag: "alias", Kind: "direct", Detour: "legacy"},
+				{Tag: "last", Kind: "http", Detour: "legacy"},
+				{Tag: "local", Kind: "direct"},
+				{Tag: "mixed", Kind: "selector", Members: []string{"alias", "last"}},
+				{Tag: "auto", Kind: "urltest", Members: []string{"local", tc.member}, URL: tc.target},
+			}}
+			if cfg.admit(nil) != tc.ok {
+				t.Fatal("unexpected implicit URL test admission")
+			}
+			if tc.ok {
+				return
+			}
+			p := &checkPlanNoPlatform{}
+			encoded := privateAdaptiveMarshal(t, map[string]any{"outbounds": cfg.Outbounds})
+			if instance, err := NewRuntime(string(encoded), "", 0, p, "fixture", 1, bootMillis()+60_000); instance != nil || err == nil ||
+				err.Error() != "invalid route probe configuration" || p.calls.Load() != 0 {
+				t.Fatal("implicit URL test reached SDK construction")
+			}
+		})
+	}
+}
+
 func TestProbeTCPPreflightAndLateDispatch(t *testing.T) {
 	raw := []byte(`{"outbounds":[
 		{"tag":"datagrams","type":"socks","version":"5","network":["udp"]},
@@ -156,7 +289,7 @@ func TestProbeTCPPreflightAndLateDispatch(t *testing.T) {
 		 "transport":{"type":"xhttp"},"tls":{"enabled":true,"alpn":["h3"]}},
 		{"tag":"wrap","type":"direct","detour":"datagrams"},
 		{"tag":"mixed","type":"selector","outbounds":["stream","datagrams"]},
-		{"tag":"outer","type":"urltest","outbounds":["mixed","stream"]},
+		{"tag":"outer","type":"selector","outbounds":["mixed","stream"]},
 		{"tag":"v4","type":"socks","version":"4a"},
 		{"tag":"mesh","type":"netbird"},
 		{"tag":"compatible","type":"selector","outbounds":["v4","stream"]}

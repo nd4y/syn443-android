@@ -93,7 +93,7 @@ func newPrivateAdaptiveHubWithPrograms(c *privatePathCatalogue, metadata []byte,
 			return nil, errPrivatePath
 		}
 		program, err := newRouteCheckProgram(input.checks, input.profile)
-		if err != nil {
+		if err != nil || program.statusAloneCanPass() {
 			return nil, errPrivatePath
 		}
 		checks := program.allChecks()

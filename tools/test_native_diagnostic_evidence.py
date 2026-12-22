@@ -13,7 +13,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(82, verify(rows, names, package))
+        self.assertEqual(124, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -21,6 +21,44 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
         for stream in ('native-tests', 'native-race-tests'):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
+
+    def test_ssh_requires_password_pin_udp_and_resolver_authority_outcomes(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        password = 'TestRegisteredSSHPasswordHostKeyAndActualChannelPayload'
+        dns = 'TestRegisteredDNSAAAAThroughSSH'
+        udp = 'TestRegisteredSSHRejectsUDPWithoutDirectFallback'
+        required = {password, dns, udp}
+        required.update(f'{password}/{case}' for case in ('none', 'password', 'host-key', 'refused'))
+        required.update(f'{dns}/{transport}/{case}' for transport in ('tcp', 'tls', 'https')
+                        for case in ('valid', 'wrong-host'))
+        required.update(f'{dns}/{transport}/wrong-trust-root' for transport in ('tls', 'https'))
+        self.assertEqual(required, {name for name in names if name.startswith((password, dns, udp))})
+        for name in required:
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
+
+    def test_xhttp_aaaa_requires_every_protocol_and_applicable_auth_failures(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        h2, h3 = 'TestRegisteredDNSAAAAThroughXHTTP', 'TestRegisteredDNSAAAAThroughH3XHTTP'
+        transports = ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
+        required = {h2, h3}
+        required.update(f'{group}/{transport}/{case}' for group in (h2, h3)
+                        for transport in transports for case in ('valid', 'wrong-uuid'))
+        required.update(f'{h2}/{transport}/wrong-entry-auth' for transport in transports)
+        self.assertEqual(required, {name for name in names if name.startswith((h2, h3))})
+        for name in required:
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
 
     def test_requires_all_real_start_and_pass_records(self):
         self.assertEqual(24, verify(self.rows()))

@@ -5,6 +5,8 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -51,6 +53,115 @@ class AdaptivePolicyTest {
 
     private val cellularGrant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
     private fun cellularEngine(grant: String = cellularGrant) = engine().dropLast(1) + ",\"cellular_detection\":" + grant + "}"
+
+    private fun managedEngine(mode: String, extra: String): String {
+        val reference = enc(ByteArray(32) { 3 })
+        val managed = """{"overlayId":"mesh","networkId":"inside","resourceId":"fixture","identityEpoch":1,"setupReference":"$reference","setupVersion":1}"""
+        val entry = """{"type":"vless","tag":"Exit_1","server":"192.0.2.7","server_port":443,"uuid":"00000000-0000-4000-8000-000000000001"}"""
+        val node = """{"type":"netbird","tag":"Mesh","connection_mode":"$mode","management_url":"https://mesh.example.invalid","managed":$managed$extra}"""
+        return engine(outer = "$entry,$node").dropLast(1) + ",\"cellular_detection\":" + cellularGrant + "}"
+    }
+
+    private val prerequisites = listOf("netbird.direct", "netbird.vless",
+        "overlay.credentials.v1", Policy.CELLULAR_DETECTION)
+
+    @Test fun signedRestrictedNetBirdRequiresExactCapabilitiesWithoutEnablingAdmission() {
+        val ordinary = managedEngine("direct", "")
+        val fixed = managedEngine("vless", ",\"detour\":\"Exit_1\"")
+        val marked = managedEngine("direct", ",\"restricted_detour\":\"Exit_1\"")
+        val base = payload(ordinary)
+        val existing = base.requiredCapabilities + prerequisites
+        val previous = base.copy(requiredCapabilities = existing)
+        for (raw in listOf(ordinary, fixed)) {
+            val verified = verify(withEngine(previous, raw))
+            assertEquals(raw, verified.engineConfig)
+            assertNull(verified.restrictedNetBird)
+        }
+        val capability = Policy.NETBIRD_RESTRICTED
+        val candidate = withEngine(previous, marked).copy(requiredCapabilities = existing + capability)
+        val plan = requireNotNull(Policy.restrictedNetBirdPlan(candidate, marked))
+        assertEquals("Mesh", plan.overlayTag)
+        assertEquals("Exit_1", plan.restrictedDetour)
+        for (missing in prerequisites + capability) {
+            rejected { Policy.restrictedNetBirdPlan(candidate.copy(requiredCapabilities = candidate.requiredCapabilities - missing), marked) }
+        }
+        for (wrong in listOf(candidate.copy(operation = "release"), candidate.copy(schemaVersion = 1),
+            candidate.copy(algorithmRevision = Policy.BASELINE_ALGORITHM))) {
+            rejected { Policy.restrictedNetBirdPlan(wrong, marked) }
+        }
+        rejected { Policy.restrictedNetBirdPlan(withEngine(candidate, ordinary), ordinary) }
+        // Parsing valid metadata must not negotiate a feature before native enforcement.
+        assertFalse(capability in Policy.capabilities)
+        rejected { verify(candidate) }
+        rejected { verify(withEngine(previous, marked)) }
+        rejected { verify(previous.copy(requiredCapabilities = existing + capability)) }
+        rejected { verify(previous.copy(requiredCapabilities = existing + "netbird.restricted.v2")) }
+        rejected { verify(withEngine(previous, marked.replace("restricted_detour", "Restricted_Detour"))) }
+        rejected { verify(withEngine(previous, marked).copy(contentHash = previous.contentHash)) }
+    }
+
+    private val drop = """{"network":["udp"],"action":"reject","method":"drop"}"""
+    private fun rules(count: Int) = List(count) {
+        """{"network":["tcp"],"port":[${4000 + it}],"action":"route","outbound":"Exit_1"}"""
+    }.joinToString(",")
+
+    private fun withRules(raw: String, rows: String) =
+        raw.replace("\"route\":{", "\"route\":{\"rules\":[$rows],")
+
+    @Test fun signedManagedAdaptiveCellularEnginePreservesFullRuleBudgetAndTerminalDrop() {
+        for (count in listOf(127, 128)) {
+            val rows = rules(count) + "," + drop
+            val ordinary = withRules(managedEngine("direct", ""), rows)
+            val base = payload(ordinary)
+            val assigned = base.copy(requiredCapabilities = base.requiredCapabilities + prerequisites)
+            val verified = verify(assigned)
+            assertEquals(ordinary, verified.engineConfig)
+            assertEquals(2, requireNotNull(verified.cellularDetection).comparisons.size)
+            val marked = withRules(managedEngine("direct", ",\"restricted_detour\":\"Exit_1\""), rows)
+            val candidate = withEngine(assigned, marked).copy(requiredCapabilities =
+                assigned.requiredCapabilities + Policy.NETBIRD_RESTRICTED)
+            val parsed = Canonical.parseEngine(marked).getValue("route").jsonObject.getValue("rules").jsonArray
+            assertEquals(count + 1, parsed.size)
+            assertEquals(Canonical.parse(drop), parsed.last())
+            assertEquals("Exit_1", Policy.restrictedNetBirdPlan(candidate, marked)?.restrictedDetour)
+            assertNotNull(CellularDetectionPolicy.fromEngine(marked))
+            // Contract parsing alone is not runtime admission for the new capability.
+            rejected { verify(candidate) }
+            if (count == 128) rejected { Canonical.parse(marked) }
+        }
+    }
+
+    @Test fun engineRuleBudgetRejectsExtraRoutesAndMalformedOrMisplacedGuards() {
+        val marked = managedEngine("direct", ",\"restricted_detour\":\"Exit_1\"")
+        val portable = rules(128)
+        fun deny(raw: String) {
+            rejected { Canonical.parseEngine(raw) }
+            rejected { RestrictedNetBirdPolicy.fromEngine(raw) }
+        }
+        deny(withRules(marked, rules(129)))
+        deny(withRules(marked, "$portable,$drop,$drop"))
+        deny(withRules(marked, "$drop,$portable"))
+        for (bad in listOf(
+            drop.replace("reject", "route"), drop.replace("drop", "default"),
+            drop.replace("udp", "UDP"), drop.replace("[\"udp\"]", "\"udp\""),
+            drop.replace("[\"udp\"]", "[\"tcp\",\"udp\"]"), drop.replace("[\"udp\"]", "[true]"),
+            drop.replace("\"network\"", "\"Network\""), drop.replace("\"drop\"", "false"),
+            drop.dropLast(1) + ",\"outbound\":\"Exit_1\"}",
+            drop.dropLast(1) + ",\"action\":\"reject\"}", "null",
+        )) deny(withRules(marked, "$portable,$bad"))
+        val valid = withRules(marked, "$portable,$drop")
+        assertNotNull(Canonical.parseEngine(withRules(marked, "$portable," + drop.replace("udp", "tcp"))))
+        deny(valid.replace("\"route\":{", "\"dns\":{"))
+        deny(valid.replace("\"rules\":", "\"Rules\":"))
+        deny(valid.replace("\"route\":{", "\"Route\":{"))
+        deny(marked.dropLast(1) + ",\"other\":{\"route\":{\"rules\":[$portable,$drop]}}}")
+        deny(marked.dropLast(1) + ",\"route\":{\"rules\":[$portable,$drop]}}")
+        deny(withRules(marked, """{"rules":[$portable,$drop]}"""))
+        deny(withRules(marked, "[$portable,$drop]"))
+        rejected { Canonical.parse(valid) }
+        rejected { Canonical.parseEngine("[$valid]") }
+        rejected { Canonical.parseEngine(valid + " ".repeat(262145 - valid.length)) }
+    }
 
     @Test fun signedCellularGrantRequiresExactCapabilityAndAdaptiveConfigure() {
         val marker = Policy.CELLULAR_DETECTION

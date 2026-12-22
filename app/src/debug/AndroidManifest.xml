@@ -12,5 +12,9 @@
             android:name=".HostProbeService"
             android:exported="false"
             android:process=":host_probe" />
+        <service
+            android:name=".EarlyEngineProbeService"
+            android:exported="false"
+            android:process=":engine" />
     </application>
 </manifest>

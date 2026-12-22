@@ -1,6 +1,10 @@
 package io.syn443.android
 
 import android.app.ActivityManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.NetworkCapabilities
@@ -9,6 +13,8 @@ import android.net.wifi.WifiManager
 import androidx.core.net.toUri
 import android.net.VpnService
 import android.os.Build
+import android.os.IBinder
+import android.os.Process as AndroidProcess
 import android.util.Base64
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -49,6 +55,10 @@ internal fun udpTrace(reply: String, size: Int, overlay: Boolean = false): Strin
     return Regex("""(?:^|[\[{, ])$key=([$alphabet]{$size})(?=[,\]} ]|$)""")
         .findAll(reply).singleOrNull()?.groupValues?.get(1) ?: "unknown"
 }
+
+private fun udpOwner(reply: String): String =
+    Regex("""(?:^|[\[{, ])udpOwner=(stable|changed|no_vpn|no_dns|no_routes|unknown)(?=[,\]} ]|$)""")
+        .findAll(reply).singleOrNull()?.groupValues?.get(1) ?: "unknown"
 
 /** Hermetic real TUN -> Go TCP/IP stack -> HTTP CONNECT proxy -> synthetic HTTP response. */
 class VpnLifecycleTest {
@@ -127,6 +137,8 @@ class VpnLifecycleTest {
     @Volatile private var serving = true
     private val peerSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val fixtureFailure = AtomicReference<Throwable?>()
+    private var fixtureReady = false
+    private var firstDeadline: AssertionError? = null
     @Volatile private var idleTimeoutMs = 10_000
     private fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).use { fd ->
         FileInputStream(fd.fileDescriptor).use { it.readBytes() }
@@ -140,13 +152,12 @@ class VpnLifecycleTest {
         assertTrue("Read-only fixture readiness command rejected",reply?.getBoolean("ok")==true)
         return reply!!.getBoolean("ready")
     }
-    private fun stoppedForFixture():Boolean {
-        val observed=status()
+    private fun stoppedForFixture(observed: JSONObject = status()):Boolean {
         return !observed.optBoolean("desiredOn") && observed.optString("phase")=="Off" &&
             observed.optBoolean("engineStateKnown") && observed.opt("engineActive")==false && pid()==null && resetReady()
     }
     private fun pid() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
-        ?.firstOrNull { it.processName == "${context.packageName}:engine" }?.pid
+        ?.firstOrNull { it.uid == AndroidProcess.myUid() && it.processName == "${context.packageName}:engine" }?.pid
     private fun wifiPresent(requireValidated: Boolean = false): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         return connectivity.allNetworks.any {
@@ -224,26 +235,46 @@ class VpnLifecycleTest {
         }
     }
 
-    private fun await(timeout: Long = 35_000, predicate: () -> Boolean) {
-        if (!waitUntil(android.os.SystemClock.elapsedRealtime() + timeout, predicate)) failDeadline()
+    private fun await(timeout: Long = 35_000, stage: String = "scenario", predicate: () -> Boolean) {
+        val end = android.os.SystemClock.elapsedRealtime() + timeout
+        // A failed responder must not prevent Stop from draining its owner.
+        if (!waitUntil(end, checkResponder = stage != "teardown_stop", predicate = predicate)) failDeadline(stage = stage)
     }
 
-    private fun waitUntil(deadline: Long, predicate: () -> Boolean): Boolean {
+    private fun waitUntil(deadline: Long, checkResponder: Boolean = true, predicate: () -> Boolean): Boolean {
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure",it) }
+            if (checkResponder) fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure",it) }
             if (predicate()) return true
             Thread.sleep(200)
         }
         return false
     }
 
-    private fun failDeadline(fixtureWifiStage: String? = null) {
-        val s = status()
+    private fun failDeadline(fixtureWifiStage: String? = null, stage: String = "wifi"): Nothing {
+        val s = runCatching { status() }.getOrNull()
+        fun flag(key: String) = (s?.opt(key) as? Boolean)?.toString() ?: "unknown"
+        val phase = s?.optString("phase")?.takeIf { it in setOf("Off", "NoNetwork", "Online", "Starting",
+            "Connecting", "Recovering", "Degraded", "NeedsAction", "NeedsPermission", "NeedsLogin", "NeedsUnlock",
+            "BlockedByPolicy") } ?: "unknown"
+        val reason = s?.optString("reason")?.takeIf { it in setOf("network_unavailable", "network_changed",
+            "network_capabilities_changed", "captive_portal", "dns_resolution_failed", "tls_failed",
+            "transport_failed", "transport_eof", "required_https_ok", "native_start_failed", "native_release_timeout",
+            "policy_gate_pending", "health_check_timeout", "awaiting_identity_release", "native_bind_failed",
+            "native_binding_died", "native_binding_timeout", "native_died", "native_disconnected",
+            "native_handshake_failed", "native_ipc_failed", "native_late_start", "native_null_binding",
+            "native_progress_timeout", "native_restart_budget", "native_start", "retry_scheduled", "user_stop") } ?: "other"
         val wifi = runCatching { wifiPresent() }.getOrNull()?.toString() ?: "unknown"
+        val engine = runCatching {
+            context.getSystemService(ActivityManager::class.java).runningAppProcesses
+                ?.any { it.uid == AndroidProcess.myUid() && it.processName == "${context.packageName}:engine" }
+        }.getOrNull()?.toString() ?: "unknown"
+        val reset = runCatching { resetReady() }.getOrNull()?.toString() ?: "unknown"
         val fixture = fixtureWifiStage?.let { ", fixtureWifi=$it" }.orEmpty()
-        fail("VPN lifecycle deadline exceeded: phase=${s.optString("phase")}, reason=${s.optString("reason")}, " +
-            "wifi=$wifi, desiredOn=${s.optBoolean("desiredOn")}, resumeRequired=${s.optBoolean("resumeRequired")}, " +
-            "attempt=${s.optInt("attempt")}, heavyCount=${s.optJSONArray("heavyWallMs")?.length()}, native=${pid()}, tunnels=${tunnels.get()}$fixture")
+        val failure = AssertionError("VPN lifecycle deadline exceeded: phase=$phase, reason=$reason, wifi=$wifi, " +
+            "stage=$stage, desiredOn=${flag("desiredOn")}, engineStateKnown=${flag("engineStateKnown")}, " +
+            "engineActive=${flag("engineActive")}, processPresent=$engine, resetReady=$reset, tunnelSeen=${tunnels.get() > 0}$fixture")
+        if (firstDeadline == null) firstDeadline = failure
+        throw failure
     }
     @Before fun setup() {
         val emulator = Build.HARDWARE in setOf("ranchu", "goldfish")
@@ -251,7 +282,7 @@ class VpnLifecycleTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         assertNull("Emulator harness must grant VPN permission before instrumentation starts", VpnService.prepare(context))
         call("disconnect")
-        await { stoppedForFixture() }
+        await(stage = "setup_stop") { stoppedForFixture() }
         if (testName.methodName !in setOf(
                 "externalConnectExtraCannotTurnVpnOn",
                 "duplicateEngineFieldsCannotReplaceConfiguration",
@@ -287,6 +318,7 @@ class VpnLifecycleTest {
         }
         importProxyPolicy(blockIpv6 = false)
         call("test-health", "synthetic-http")
+        fixtureReady = true
     }
     private fun importProxyPolicy(blockIpv6: Boolean, dnsPort: Int? = null) {
         val route = JSONObject().put("final", "test-proxy")
@@ -340,26 +372,74 @@ class VpnLifecycleTest {
             socket.getOutputStream().flush()
         }
     }
-    private fun connect() { call("connect"); await { status().optString("phase") == "Online" }; assertTrue(tunnels.get() > 0) }
-    @After fun cleanup() {
-        runCatching { call("disconnect") }
-        serving = false
-        var terminated = false
-        try {
-            if (::server.isInitialized)try {server.close()}catch(e:IOException) {fixtureFailure.compareAndSet(null,e)}
-            workers.shutdownNow()
-            peerSockets.toList().forEach(::closeFixtureSocket)
-            terminated = workers.awaitTermination(2,TimeUnit.SECONDS)
-        } finally {
-            runCatching { call("test-health", "production-https") }
-            if (::scenario.isInitialized) scenario.close()
-        }
-        assertTrue("Loopback fixture workers did not retire",terminated)
-        assertTrue("Loopback fixture left owned sockets",peerSockets.isEmpty())
-        fixtureFailure.get()?.let {throw AssertionError("Unexpected loopback fixture failure",it)}
+    private fun connect() {
+        call("connect")
+        await(stage = "connect") { status().optString("phase") == "Online" }
+        assertTrue(tunnels.get() > 0)
     }
+    @After fun cleanup() {
+        // Keep the first deadline visible to the runner even if teardown also fails.
+        val previous = firstDeadline
+        var failure: Throwable? = previous
+        fun step(action: () -> Unit) {
+            try { action() } catch (error: Throwable) {
+                val primary = failure
+                if (primary == null) failure = error else if (primary !== error) primary.addSuppressed(error)
+            }
+        }
+        // A setup failure cannot have started a scenario. Do not spend another
+        // Stop deadline for an owner that the setup barrier could not retire.
+        if (fixtureReady) {
+            step { call("disconnect") }
+            step { await(stage = "teardown_stop") { stoppedForFixture() } }
+        }
+        serving = false
+        if (::server.isInitialized) step { server.close() }
+        step { workers.shutdownNow() }
+        step { peerSockets.toList().forEach(::closeFixtureSocket) }
+        step { assertTrue("Loopback fixture workers did not retire", workers.awaitTermination(2, TimeUnit.SECONDS)) }
+        if (::server.isInitialized) step { call("test-health", "production-https") }
+        if (::scenario.isInitialized) step { scenario.close() }
+        step { assertTrue("Loopback fixture left owned sockets", peerSockets.isEmpty()) }
+        step { fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure", it) } }
+        if (previous == null) failure?.let { throw it }
+    }
+    private fun verifyEarlyEngineRetiresWithoutHost() {
+        assertNull(pid())
+        val component = ComponentName(context, "io.syn443.android.EarlyEngineProbeService")
+        val connected = AtomicReference<IBinder?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                if (name == component) connected.compareAndSet(null, service)
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        val died = AtomicBoolean(false)
+        val death = IBinder.DeathRecipient { died.set(true) }
+        assertTrue(context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE))
+        val remote = try {
+            await(10_000) { connected.get()?.isBinderAlive == true && pid() != null }
+            val enginePid = checkNotNull(pid())
+            assertTrue(enginePid > 0 && enginePid != AndroidProcess.myPid())
+            checkNotNull(connected.get()).also {
+                it.linkToDeath(death, 0)
+                assertTrue(it.isBinderAlive)
+            }
+        } finally {
+            // Keeping BIND_AUTO_CREATE would let Android restart the process after death.
+            context.unbindService(connection)
+        }
+        try {
+            await(10_000) { died.get() && !remote.isBinderAlive && stoppedForFixture() }
+        } finally {
+            if (remote.isBinderAlive) remote.unlinkToDeath(death, 0)
+        }
+    }
+
     @Test fun resetReadinessIsReadOnlyAndCannotAuthorizeAnActiveOwner() {
         val off=status();assertTrue(resetReady());assertEquals(off.getLong("generation"),status().getLong("generation"))
+        verifyEarlyEngineRetiresWithoutHost()
+        assertEquals(off.getLong("generation"), status().getLong("generation"))
         connect();val active=status();assertFalse(resetReady())
         assertFalse(context.contentResolver.call(uri,"test-reset",null,null)!!.getBoolean("ok"))
         val unchanged=status();assertEquals(active.getLong("generation"),unchanged.getLong("generation"))
@@ -405,13 +485,15 @@ class VpnLifecycleTest {
             assertFalse(status().getBoolean("desiredOn"))
         } finally { call("operator-read-access", "revoke") }
     }
-    private fun awaitOwnedDefaultRoutes() = await {
+    private fun awaitOwnedDefaultRoutes() = await { ownsDefaultRoutes() }
+
+    private fun ownsDefaultRoutes(): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val tunnelAddress = InetAddresses.parseNumericAddress("fd00:443::1")
-        val active = connectivity.activeNetwork ?: return@await false
-        val caps = connectivity.getNetworkCapabilities(active) ?: return@await false
-        val link = connectivity.getLinkProperties(active) ?: return@await false
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+        val active = connectivity.activeNetwork ?: return false
+        val caps = connectivity.getNetworkCapabilities(active) ?: return false
+        val link = connectivity.getLinkProperties(active) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
             link.linkAddresses.any { it.address == tunnelAddress } &&
             link.routes.any { it.isDefaultRoute && it.destination.address is Inet4Address } &&
             link.routes.any { it.isDefaultRoute && it.destination.address is Inet6Address }
@@ -427,7 +509,14 @@ class VpnLifecycleTest {
     @Test fun retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid() {
         await { wifiPresent(requireValidated = true) }
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
-        val challenge = AtomicReference<String>()
+        // Only presence bits leave the fixture: unrelated datagram, earlier
+        // challenge. The boundary is the sample IPC, not a TUN timestamp.
+        class DnsWindow(val token: String?, val earlier: List<String>, val sampling: Boolean) {
+            val unrelated = AtomicBoolean()
+            val late = AtomicBoolean()
+            fun bits() = (if (unrelated.get()) "1" else "0") + (if (late.get()) "1" else "0")
+        }
+        val window = AtomicReference(DnsWindow(null, emptyList(), false))
         // Absent means no matching question. False records a match before send()
         // returns, so even an unfinished reply fails the stopped-phase check.
         val dnsReceipts = ConcurrentHashMap<String, Boolean>()
@@ -439,8 +528,16 @@ class VpnLifecycleTest {
                 while (!resolver.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     resolver.receive(packet)
-                    val token = challenge.get() ?: continue
-                    val observed = TunnelTrafficProvider.fixtureQuestion(packet, token)
+                    val current = window.get()
+                    val token = current.token
+                    val observed = if (token == null) 0 else TunnelTrafficProvider.fixtureQuestion(packet, token)
+                    if (!current.sampling || observed == 0) {
+                        if (observed != 0 || current.earlier.any { TunnelTrafficProvider.fixtureQuestion(packet, it) != 0 }) {
+                            current.late.set(true)
+                        } else current.unrelated.set(true)
+                    }
+                    // Keep the previous challenge answerable until the next dispatch.
+                    if (token == null) continue
                     if (observed != 0) arrivals.add("$token-$observed")
                     val type = TunnelTrafficProvider.prepareReply(packet, token)
                     if (type != 0) {
@@ -506,6 +603,8 @@ class VpnLifecycleTest {
             fun sample(phase: String, expectedPid: Int?) {
                 val expected = expectedPid != null
                 val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+                val before = window.get()
+                val during = DnsWindow(token, before.earlier + listOfNotNull(before.token), true)
                 val command = "content call --uri content://io.syn443.android.test.traffic --method"
                 var readyEpoch = -1L
                 var readyApply = unavailable
@@ -560,6 +659,7 @@ class VpnLifecycleTest {
                 var step = "window_before"
                 var result = "none"
                 var sockets = "unknown"
+                var sender = "unknown"
                 var boundary = if (expected) "unchecked" else "no_reader"
                 try {
                     val epoch = assertWindow(expectedPid)
@@ -578,12 +678,14 @@ class VpnLifecycleTest {
                         assertTrue(boundary == "stable" || boundary == "unavailable")
                     }
                     step = "provider"
-                    challenge.set(token)
+                    window.set(during)
                     val reply = shell("$command sample --arg $token").toString(Charsets.UTF_8)
+                    window.set(DnsWindow(token, during.earlier, false))
                     // One provider invocation contains all three probes. Observe the
                     // boundary immediately on return, even when the first probe timed out.
                     if (expected) boundary = inspectBoundary()
                     sockets = udpTrace(reply, 2)
+                    sender = udpOwner(reply)
                     val invalid = Regex("""result=invalid_(uid|before|dns_aaaa|dns_a|ipv6|after)\b""")
                     val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
                     result = invalid.find(reply)?.groupValues?.get(1)
@@ -609,8 +711,9 @@ class VpnLifecycleTest {
                     val receipts = listOf(a != null, aaaa != null, token in ipv6Receipts)
                         .joinToString("") { if (it) "1" else "0" }
                     val named = listOf("$token-1", "$token-28").joinToString("") { if (it in arrivals) "1" else "0" }
-                    throw AssertionError("SYN443_AC21_V3 phase=$phase step=$step result=$result receipts=$receipts " +
-                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)} named=$named sockets=$sockets")
+                    throw AssertionError("SYN443_AC21_V4 phase=$phase step=$step result=$result receipts=$receipts " +
+                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)} named=$named sockets=$sockets " +
+                        "sender=$sender bgBefore=${before.bits()} bgAfter=${during.bits()}")
                 }
             }
             sample("baseline", original)
@@ -670,12 +773,15 @@ class VpnLifecycleTest {
         val arrivals = ConcurrentHashMap.newKeySet<String>()
         val replies = ConcurrentHashMap.newKeySet<String>()
         val received = AtomicBoolean()
+        val splitStarted = AtomicBoolean()
+        val background = ConcurrentHashMap.newKeySet<String>()
         val fixtures = Executors.newFixedThreadPool(3)
         fun listen(socket: DatagramSocket, zone: String) = fixtures.submit {
             try {
                 while (!socket.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     socket.receive(packet)
+                    val afterDispatch = splitStarted.get()
                     received.set(true)
                     val observed = TunnelTrafficProvider.fixtureQuestion(packet, "$token.$zone")
                     if (observed != 0) arrivals.add("$zone-$observed")
@@ -689,6 +795,9 @@ class VpnLifecycleTest {
                         receipts.add("misrouted-$zone")
                         // A leaked overlay question would also receive a usable answer.
                         if (TunnelTrafficProvider.prepareReply(packet, "$token.overlay") != 0) socket.send(packet)
+                    } else if (observed == 0) {
+                        // Only note unrelated traffic, never the question or the sender.
+                        background.add("$zone-$afterDispatch")
                     }
                 }
             } catch (failure: SocketException) {
@@ -738,6 +847,7 @@ class VpnLifecycleTest {
             val tunnel = checkNotNull(connectivity.activeNetwork)
             val epoch = awaitHandoverBaseline(native, generation, token)
             val command = "content call --uri content://io.syn443.android.test.traffic --method"
+            splitStarted.set(true)
             val result = try {
                 shell("$command splitDns --arg $token").toString(Charsets.UTF_8)
             } catch (_: Exception) {
@@ -752,20 +862,29 @@ class VpnLifecycleTest {
                 // manufacture a sent-without-match diagnostic across these reads.
                 val questions = listOf("outside-1", "inside-1", "outside-28")
                 val sent = questions.joinToString("") { if (it in replies) "1" else "0" }
-                val bits = listOf(received.get(), "outside-1" in receipts, "inside-1" in receipts,
-                    "assigned-http" in receipts, "outside-28" in receipts, receipts.any { it.startsWith("misrouted-") },
-                    publicWorker.isDone || insideWorker.isDone).joinToString("") { if (it) "1" else "0" }
+                val matched = listOf("outside-1" in receipts, "inside-1" in receipts,
+                    "assigned-http" in receipts, "outside-28" in receipts, receipts.any { it.startsWith("misrouted-") })
                 val named = questions.joinToString("") { if (it in arrivals) "1" else "0" }
+                // Public, private. The boundary is dispatch of the provider call, not arrival at the TUN.
+                fun unrelated(after: Boolean) = listOf("outside", "inside").joinToString("") {
+                    if ("$it-$after" in background) "1" else "0"
+                }
+                val bgBefore = unrelated(false)
+                val bgAfter = unrelated(true)
+                val bits = (listOf(received.get()) + matched + (publicWorker.isDone || insideWorker.isDone))
+                    .joinToString("") { if (it) "1" else "0" }
                 val sockets = udpTrace(result, 5)
                 val overlay = udpTrace(result, 2, overlay = true)
+                val sender = udpOwner(result)
                 val same = runCatching {
                     val current = status()
                     listOf(native == pid(), generation == current.getLong("generation"),
                         epoch == current.getLong("networkEpoch"), tunnel == connectivity.activeNetwork,
                         current.optString("phase") == "Online").joinToString("") { if (it) "1" else "0" }
                 }.getOrDefault("unknown")
-                fail("SYN443_AC15_V2 stage=$stage receipts=$bits same=$same " +
-                    "named=$named sent=$sent sockets=$sockets overlay=$overlay")
+                fail("SYN443_AC15_V3 stage=$stage receipts=$bits same=$same " +
+                    "named=$named sent=$sent sockets=$sockets overlay=$overlay " +
+                    "sender=$sender bgBefore=$bgBefore bgAfter=$bgAfter")
             }
             httpWorker.get(2, TimeUnit.SECONDS)
             val after = status()
@@ -844,11 +963,204 @@ class VpnLifecycleTest {
     }
     @Test fun fullyFrozenNativeProcessIsKilledOutsideItsControlLoop() {
         connect()
-        val old = pid()
-        shell("content call --uri content://io.syn443.control --method fault-hang")
+        val old = checkNotNull(pid())
+        val supervisor = checkNotNull(controller())
+        val generation = status().getLong("generation")
+        val attached = java.util.concurrent.ArrayBlockingQueue<android.os.IBinder>(1)
+        val connection = object : android.content.ServiceConnection {
+            override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+                attached.offer(service)
+            }
+            override fun onServiceDisconnected(name: android.content.ComponentName) = Unit
+        }
+        fun frozen() = pid() == old && runCatching {
+            java.io.File("/proc/$old/stat").readText().substringAfterLast(") ").startsWith("T ")
+        }.getOrDefault(false)
+        val intent = android.content.Intent(context, io.syn443.android.vpn.EngineHostService::class.java)
+        // Observe the existing service only. A test binding must not create a new owner.
+        assertTrue("Live engine bind rejected", context.bindService(intent, connection, 0))
+        val died = java.util.concurrent.CountDownLatch(1)
+        val returned = AtomicBoolean()
+        // Capacity for a second task makes accidental concurrency observable.
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val binder = checkNotNull(attached.poll(5, TimeUnit.SECONDS))
+            assertTrue("Expected a live remote engine", binder !is android.os.Binder && binder.isBinderAlive)
+            val service = checkNotNull(io.syn443.android.vpn.IEngineHost.Stub.asInterface(binder))
+            assertEquals(old, pool.submit<Int> { service.pid() }.get(5, TimeUnit.SECONDS).toInt())
+            binder.linkToDeath({ died.countDown() }, 0)
+            val submissions = AtomicInteger()
+            val executor = java.util.concurrent.Executor { work ->
+                submissions.incrementAndGet()
+                pool.execute(work)
+            }
+            val fence = io.syn443.host.NativeRevocationFence(executor, android.os.SystemClock::elapsedRealtime)
+            shell("content call --uri content://io.syn443.control --method fault-hang")
+            await { frozen() }
+            val entered = AtomicBoolean()
+            val started = android.os.SystemClock.elapsedRealtime()
+            val result = fence.revoke(peerFence = {
+                entered.set(true)
+                try { service.fencePeerStarts("invalid-test-session") } finally { returned.set(true) }
+            }, invalidate = null)
+            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+            assertEquals(-1L, result)
+            assertTrue("Frozen Binder did not observe the revocation deadline", elapsed in 500L..5_000L)
+            assertTrue("Missing blocked remote call", entered.get() && !returned.get() && frozen())
+            assertEquals(-1L, fence.revoke(peerFence = { true }, invalidate = null))
+            assertEquals("Timed-out Binder released its worker slot", 1, submissions.get())
+            val observed = pool.submit<JSONObject> { status() }.get(5, TimeUnit.SECONDS)
+            assertEquals(generation, observed.getLong("generation"))
+            assertTrue(observed.getBoolean("desiredOn"))
+            assertTrue("Controller changed or engine thawed", controller() == supervisor && frozen() && !returned.get())
+        } finally {
+            // Leave actual retirement to the VPN supervisor. A timeout alone
+            // cannot release the blocked call or prove the original host died.
+            pool.shutdown()
+            context.unbindService(connection)
+        }
         await(90_000) { pid() != null && pid() != old && status().optString("phase") == "Online" }
+        assertTrue("Original engine Binder survived replacement", died.await(5, TimeUnit.SECONDS))
+        assertFalse("Original engine process survived replacement", java.io.File("/proc/$old").exists())
+        assertTrue("Old Binder worker did not exit", pool.awaitTermination(5, TimeUnit.SECONDS) && returned.get())
+        assertTrue("Controller restarted during host recovery", controller() == supervisor)
         assertTrue(status().getBoolean("desiredOn"))
         assertTrue(tunnels.get() >= 2)
+    }
+    private fun controller() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
+        ?.firstOrNull { it.uid == android.os.Process.myUid() && it.processName == "${context.packageName}:controller" }?.pid
+
+    private class FrozenTunOwner(
+        val generation: Long, val original: Int, val frozen: Int, val marker: java.io.File, val pending: JSONObject,
+    )
+
+    private fun withFrozenTunOwner(exercise: FrozenTunOwner.() -> Unit) {
+        fun stopped(id: Int) = runCatching {
+            java.io.File("/proc/$id/stat").readText().substringAfterLast(") ").startsWith("T ")
+        }.getOrDefault(false)
+        val generation = status().getLong("generation") + 1
+        val original = checkNotNull(controller())
+        val marker = java.io.File(context.cacheDir, "test-prelock-tun-$generation")
+        check(marker.createNewFile())
+        try {
+            call("connect")
+            // Observe the original frozen owner and both routes under one deadline.
+            // An automatic replacement while waiting must never become the test subject.
+            var originalEngine: Int? = null
+            await {
+                val stage = marker.length()
+                assertTrue("Engine already replaced before controller fault", stage <= 1L)
+                if (stage != 1L) return@await false
+                val observed = pid() ?: return@await false
+                if (originalEngine != null) {
+                    assertTrue("Frozen owner changed during setup", observed == originalEngine)
+                }
+                if (!stopped(observed)) return@await false
+                originalEngine = observed
+                ownsDefaultRoutes()
+            }
+            val frozen = checkNotNull(originalEngine)
+            java.io.RandomAccessFile(marker, "r").use {
+                assertNull("Frozen owner must hold the independent TUN receipt lock",
+                    it.channel.tryLock(0L, Long.MAX_VALUE, true))
+            }
+            java.io.RandomAccessFile(java.io.File(context.noBackupFilesDir, "engine-owner.lock"), "rw").use {
+                checkNotNull(it.channel.tryLock()).release()
+            }
+            val pending = status()
+            assertEquals(generation, pending.getLong("generation"))
+            assertTrue(pending.getBoolean("desiredOn"))
+            assertEquals(1L, marker.length())
+            assertTrue("Controller changed before fault", controller() == original)
+            assertTrue("Expected the original frozen owner", pid() == frozen && stopped(frozen))
+            assertTrue("Original TUN routes disappeared before fault", ownsDefaultRoutes())
+            assertEquals(0, tunnels.get())
+            FrozenTunOwner(generation, original, frozen, marker, pending).exercise()
+        } finally {
+            check(marker.delete() || !marker.exists())
+        }
+    }
+
+    @Test fun controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart() {
+        withFrozenTunOwner {
+            shell("content call --uri content://io.syn443.control --method fault-controller")
+            await {
+                controller()?.let { it != original } == true && pid()?.let { it != frozen } == true &&
+                    status().optString("phase") == "Online"
+            }
+            // The replacement must have acquired the old process's independent lock
+            // at TUN receipt. PID changes or a later successful request alone cannot prove this.
+            assertEquals(2L, marker.length())
+            val recovered = status()
+            assertTrue(recovered.getBoolean("desiredOn"))
+            assertEquals(generation, recovered.getLong("generation"))
+            assertEquals(pending.getJSONArray("heavyWallMs").length() + 1, recovered.getJSONArray("heavyWallMs").length())
+            awaitOwnedDefaultRoutes()
+            assertEquals("HTTP/1.1 204 No Content", requestFixture("203.0.113.43"))
+            assertEquals(1, ipv4ApplicationRequests.get())
+        }
+    }
+
+    @Test fun repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart() {
+        withFrozenTunOwner {
+            val fault = java.io.File(context.cacheDir, "test-stop-death-$generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            fun noReplacement() {
+                assertEquals("Another TUN delivery after Stop", 1L, marker.length())
+                assertTrue("Another engine after Stop", pid()?.let { it == frozen } != false)
+                assertEquals(0, tunnels.get())
+            }
+            fun persistedOff(expected: Long): JSONObject = status().also {
+                assertEquals(expected, it.getLong("generation"))
+                assertFalse(it.getBoolean("desiredOn"))
+                assertEquals("Off", it.getString("phase"))
+                assertEquals(pending.getJSONArray("heavyWallMs").length(), it.getJSONArray("heavyWallMs").length())
+            }
+            check(fault.createNewFile())
+            try {
+                // The provider dies after committing Stop. Its reply is deliberately
+                // disposable. Check the receipt and process exit before reopening it.
+                shell("content call --uri content://io.syn443.control --method disconnect")
+                await {
+                    noReplacement()
+                    fault.length() == 1L && controller() != original && !java.io.File("/proc/$original").exists()
+                }
+                // Read before repeating Stop so a second command cannot hide a lost write.
+                persistedOff(generation + 1)
+                val replacement = checkNotNull(controller())
+                assertTrue("The original controller survived the fault", replacement != original)
+                noReplacement()
+                // Explicitly exercise a repeated Stop on the cold controller.
+                // The first generation proves persistence, not autonomous cleanup.
+                call("disconnect")
+                await {
+                    noReplacement()
+                    val observed = persistedOff(generation + 2)
+                    val active = connectivity.activeNetwork ?: return@await false
+                    val caps = connectivity.getNetworkCapabilities(active) ?: return@await false
+                    stoppedForFixture(observed) && !java.io.File("/proc/$frozen").exists() &&
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        connectivity.allNetworks.none {
+                            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                        }
+                }
+                java.io.RandomAccessFile(marker, "rw").use { file ->
+                    val guard = checkNotNull(file.channel.tryLock()) { "Old TUN receipt still held after Stop" }
+                    guard.use { assertEquals(1L, file.length()) }
+                }
+                java.io.RandomAccessFile(java.io.File(context.noBackupFilesDir, "engine-owner.lock"), "rw").use {
+                    checkNotNull(it.channel.tryLock()).release()
+                }
+                assertEquals(1L, fault.length())
+                assertTrue("Stop replaced the new controller", controller() == replacement)
+                assertTrue(stoppedForFixture(persistedOff(generation + 2)))
+                assertFalse(ownsDefaultRoutes())
+                noReplacement()
+            } finally {
+                check(fault.delete() || !fault.exists())
+            }
+        }
     }
     @Test fun closingActivityDoesNotStopVpn() {
         connect()

@@ -201,6 +201,20 @@ Publication requires the device capability `route.https-status.v1` together with
 
 HTTPS status, strict 204, exit IP and exit country checks evaluate the final HTTP response. Each permits up to four informational responses on its assigned connection within the existing time and byte budgets. An HTTP 101 protocol switch ends the exchange.
 
+## Checking the end of an exit proof
+
+The IP and country checks request connection close. The original deadline
+covers the last read after a fixed-length or chunked response. A valid
+prefix followed by extra bytes cannot confirm an exit or prove the wrong
+exit. If the server keeps the connection open beyond the deadline, the
+measurement is incomplete. The country check also accepts bounded bodies
+whose end is delimited by the peer closing the connection.
+
+Matching invalid evidence or response failures on independent routes to
+the same single required target can identify a shared service failure.
+These results do not verify an exit. A complete valid response showing a
+different exit still withdraws the affected path.
+
 ## Confirming an empty response
 
 For `https_204` the client asks the peer to close the connection. A successful
@@ -236,3 +250,20 @@ using an independently passing path before penalizing a route. The result
 contains neither response bytes nor their digest. A monitored site that
 changes its response requires a new policy. Physical captive-portal acceptance
 remains open.
+
+## Status checks and automatic selection
+
+For **automatic route selection**, a status match alone cannot distinguish
+the expected service from a sign-in page or CAPTCHA. A selector or adaptive
+group that uses `https_status` must also require application evidence on
+the same path. Use `https_body` for fixed content or `https_204` for an
+empty response. A validated exit address, exit country or SSH banner can
+also supply independent evidence where supported. TCP and TLS alone cannot.
+
+In a named profile, every successful combination must include such a check.
+For example, `any(status, body)` is insufficient. Both `all(status, body)`
+and a two-of-three quorum over status, strict 204 and a banner qualify.
+A required gate also counts. A check on another outbound never counts.
+Standalone status diagnostics retain the requested method and status code.
+Existing automated plans relying on a status code alone must add the
+independent check before publication. No target or method is substituted.

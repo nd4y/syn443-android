@@ -1,5 +1,39 @@
 # Testing and release gates
 
+## NetBird management checks on a restricted cellular network
+
+Engine API 2 adds a private, same-UID check. The controller binds the
+current automatic cellular decision, policy, peer namespace, direct owner
+and VLESS detour to a single request. A delayed worker must still meet
+the original probe budget. Native code verifies the actual route and
+consumes the result once. The check cannot start or stop a peer.
+
+The emulator gate requires ten host cases and three controller cases on
+every supported API. They use the actual Binder classes and a synthetic
+native exchange. The inactive JNI test also calls the packaged method
+and requires no network activity. Neither test qualifies a working VPN.
+
+For a handoff the last cellular result must corroborate the chosen mode.
+Ordinary routing can retain a prior observation during a disagreement.
+Switching NetBird requires a new pair of matching observations in that case.
+Before stopping, the detector freezes only the current proof for the original
+deadline. A new path, a new dispatch, a changed login or a different material
+instance invalidates the attempt. A matching configuration hash alone cannot
+authorize the replacement. Rendering uses the original signed bytes and
+collects observations locally. Callers discard them on any error.
+
+Four JVM cases check the dispatch and supervisor exit evidence. Twelve more
+emulator cases cover ownership, detection, route projections, retirement and
+revocation. The tests drive the handoff directly with simulated observations.
+The ordinary service passes the exact launch stamp from render through bind.
+
+The client still declines policies with the restricted detour marker.
+Before enabling them, the controller must bind automatic detection to
+the live native owner, retain the exact handoff across a confirmed stop,
+and prove a safe return to Direct. A failed check, a cancelled transition
+or an uncertain stop cannot authorize another path. Verify the complete
+transition with a managed peer and independent network observations.
+
 ## Saving a reviewed DNS draft from the mobile editor
 
 Saving creates an independent destination draft. The original source and
@@ -19,6 +53,22 @@ The emulator matrix checks the coordinator, private result codec and
 confirmation dialog. These cases use synthetic identities. A real
 administrative session and a server advertising guarded creation are
 required for live acceptance.
+
+## First steady HTTPS requests after a network change
+
+The final VLESS pool has one nonrenewable 45-second observation window.
+Two separate eligible streams must close without a reply within eight
+seconds. The last four seconds are reserved for checking the alternate
+path with the signed URL. A reply vetoes a queued comparison. No client
+request is replayed. Observer expiry cannot consume the explicit check.
+The native job requires both the steady and steady-replied cases in its
+ordinary and race runs.
+
+A successful current internet check that retried TLS can report the first
+failure as EOF, TIMEOUT or TRANSPORT. The field expires with that observation
+and is omitted from passive exports. A successful retry cannot identify
+which proxy handled an independent failed connection. Keep both results
+when evaluating physical handover. Do not count the retry as user recovery.
 
 ## USB handover observation
 
@@ -55,6 +105,27 @@ Native diagnostics require twelve results in both normal and race runs.
 Five cover admission while the owner is busy, a new physical network or
 owner before dispatch, and lease loss before or during the SDK roster read.
 A queued request cannot transfer to the replacement owner.
+
+On API 29, 35 and 37.0 three mixed-route cases check contention for one
+probe slot. Adaptive recovery takes precedence over an optional check,
+required static confirmation precedes reserve exploration, and a turn
+that only advances an empty frontier page leaves the slot available.
+These tests cover two producers in the VPN controller. Whole-device
+socket, byte and CPU budgets require additional evidence under ARC-06.
+
+The first UDP datagram has a deterministic regression test in
+`native/udp-guard`. Two disposable Go overlays install the real handler
+between the nil snapshot and packet copy, or after enqueue as a control.
+The upstream version must strand exactly the first query in the former
+ordering. The patched version must deliver each query exactly once in
+both orderings. Both cache modes run normally and under the race detector.
+The hook is absent from the module used for Android builds.
+
+`TestRuntimeFirstDNSAfterNetworkUpdate` separately holds a platform
+response across a network change, then repeats with the same interface
+index. It checks the first new answer, stale cancellation and remote cache
+invalidation without a warm-up. These tests do not establish how often
+packets are lost on a real TUN. AC15 and AC21 still require device evidence.
 
 The [direct administrative home entry](mobile-admin-browser.md) requires three
 `AdminPanelEntryTest` Compose outcomes and one explicit cached-grant expiry case
@@ -282,12 +353,17 @@ events share an offset. Only start/finish records accepted by the unchanged
 instrumentation parser can confirm timings, and only checked-in
 `VpnLifecycleTest` methods are retained. This distinguishes an observed late
 case start from a long observed active interval without inventing old timestamps.
-The main invocation keeps its1200/1500-second budget and8MiB raw bound. All22
-`VpnLifecycleTest` methods run in a separate600-second invocation; the whole
-workflow job allows 80 minutes for API 29 and 35 and 110 minutes for API 37. All three APIs remain required. This is an
-explicit measured allocation: one791-case API37 run entered the lifecycle class
-at1249seconds and hit1500seconds after18 completions, with only6seconds observed
-for its active method. These are receipt offsets, not successful case runtimes.
+The main invocation keeps its 1200/1500-second budget and 8 MiB raw bound.
+All 22 `VpnLifecycleTest` methods run in a separate 600-second invocation.
+The complete job allows 80 minutes for API 29, 100 for API 35 and 110 for
+API 37. All three APIs remain required. On API 35 the former 80-minute job
+ended after the support status receipt and before the remaining checks.
+The added time covers the full suite and report processing. Individual VPN
+deadlines and the recovery targets are unchanged.
+
+In a 791-case API 37 run, the lifecycle class began at 1249 seconds. The
+runner reached 1500 seconds after 18 completions and only six observed
+seconds in the active method. These offsets measure receipt times.
 The main uses `notClass` and the lifecycle phase uses the exact `class` filter.
 Only two complete, passing, disjoint results matching every current source
 identity can produce the aggregate XML. Missing, duplicate, foreign, interrupted
@@ -805,6 +881,18 @@ provisioning, and a denied refresh each prevent the held request from starting V
 
 ## NetBird direct recovery and emergency relay integration
 
+The peer tests use a Go test overlay on the pinned SDK. They run its connection
+classifier and reconnection guard under a virtual clock. With a usable relay,
+an ICE-capable peer and no network changes, the guard gets three initial
+attempts and then one callback per hour. Recovery of the physical network or
+a new loss of the direct connection reopens the budget. Tests also cover an
+offline interval, cancellation, an active ICE negotiation, established ICE,
+forced relay and a remote peer with no ICE support. Only the two peer test
+commands use the overlay. The APK embeds the original scheduler.
+
+These checks count opportunities to retry. The isolated bridge below verifies
+the actual paths and payloads with an accelerated address-change monitor.
+
 The native Actions job runs a separate Linux fixture against the same pinned
 NetBird source and patch used by the AAR. The fixture starts the upstream
 combined management, signal and authenticated WebSocket relay services on
@@ -851,6 +939,14 @@ check as a peer-reflexive candidate. The local candidate must be a host and
 the selected transport must report direct.
 
 The return phase restores only B's original bridge membership and IPv4 address.
+The direct fixture isolates host ICE on that bridge. The pinned combined
+server defaults an empty STUN port list to port 3478. An explicit loopback
+STUN target in each peer namespace prevents the management bridge from
+supplying a reflected candidate. Neither peer runs a STUN server. The
+test rejects control addresses and server-reflexive local candidates even
+if the SDK reports P2P. This exercise covers bridge loss and return.
+NAT traversal with a reachable STUN service needs separate coverage.
+
 The fixture sets B's SDK candidate poll interval to two seconds and keeps the
 link detached for at least 14 seconds so the monitor can observe loss before
 restoration. Both peers verify their owned direct UDP path and still-isolated
@@ -968,17 +1064,45 @@ test provides no physical handover timing.
 
 ## Transport matrix and NetBird views
 
-The native job requires 82 additional Go run/pass pairs in each of the ordinary
-and race streams. They cover the client/server XHTTP mode combinations on h2
-and h3, blocked UDP, a four-hop SSH key route, invalid SSH configuration,
-IPv6 TCP and UDP payloads over VLESS, AAAA answers over six DNS transports
-and authenticated DNS over SSH. IPv6 destinations use loopback. The outer
-links are IPv4. These fixtures cannot establish physical carrier support.
+AC21 reports the sender's view of its VPN on the first DNS timeout. The
+two bits in each of `bgBefore` and `bgAfter` indicate unrelated datagrams and
+questions from an earlier phase, respectively, before and during the sample
+call. No names, addresses or challenge values are exported. The fixture
+keeps its original deadline and sends each question only once.
+
+The native transport matrix requires 124 Go run/pass pairs in each of the
+ordinary and race streams. It covers XHTTP client/server modes on h2 and h3,
+blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
+The DNS transports are UDP, TCP, TLS, HTTPS, QUIC and HTTP/3. Each runs inside
+VLESS/XHTTP stream-one over h2 through an authenticated HTTP CONNECT entry
+and separately over h3 through an observed UDP socket with a stable port.
+Both paths reject a wrong VLESS UUID. The h2 chain also rejects bad entry
+credentials. The h3 test requires bidirectional outer UDP traffic before a
+DNS question reaches the resolver. Question counts are checked again after
+shutdown to catch late retries.
+
+SSH cases cover password authentication, a four-hop key route, server pins,
+invalid settings, TCP forwarding and explicit UDP refusal. DNS over SSH
+uses TCP, TLS and HTTPS. An invalid SSH pin prevents the resolver handshake.
+An untrusted resolver certificate permits a ClientHello but no DNS question.
+The outer links use IPv4 loopback. Provider and physical carrier acceptance
+require separate evidence.
 The patched race suite must also observe a cancelled split download releasing
 the server while it is still waiting for its first upload. A rejected upload
 must never keep a peer handler alive after the download is cancelled.
 
 `TransportPathsTest` checks preflight before Android opens an engine.
+An autonomous URLTest requires a TCP-capable path through every member,
+including direct aliases. An IPv6 literal in the URL host requires dual-stack
+support on every exit, even without a separate route check. IPv6 text in
+the query string does not change the dial target. Native admission repeats
+this check before starting the SDK.
+
+`IPv4OnlyFinalTest` checks the runtime IPv6 drop after higher-priority rules.
+The guard applies only when every reachable default exit is IPv4-only. It
+does not change signed policy bytes, remove working IPv6 paths from mixed
+groups or establish reachability on a physical network.
+
 Every selectable branch is visited. Route depth counts proxy hops separately
 from selector nesting. A TCP entry can carry a VLESS datagram inside h2.
 HTTP/3 requires a UDP entry. The SSH adapter accepts only pinned servers and
@@ -997,6 +1121,27 @@ relay counts and bounded diagnostic continuations distinguish partial
 observations from complete checks. No peer address enters hosted fixtures
 from a device. Real Cloud, private routes and mobile handover require
 separate operator acceptance.
+
+### Local management boundary
+
+The ordinary release test on API 35 checks both command providers for
+Binder caller validation and checks that the engine registers only TUN.
+This source check cannot observe listeners at runtime. The installed release
+must deny a foreign UID and reject shell writes during a local read grant.
+Each emulator must also run the transport configuration test that rejects
+inbound listeners and external controller settings on both address families.
+Only a TUN inbound may appear in the rendered configuration. The enrolled
+VPN scenario separately verifies locked policy writes and unchanged state.
+
+### Instrumentation timeouts
+
+An interruption of the main instrumentation phase can include host receipt
+intervals for the active method and up to three classes with the largest
+total time in completed methods. Values include transport and scheduling
+delay. A method active at the deadline need not have caused the timeout.
+The driver requires consistent timestamps and the expected test identities
+before it prints these intervals. Incomplete phases still fail and do not
+contribute successful test results.
 
 ### DNS baseline for the network acknowledgement test
 
@@ -1026,7 +1171,7 @@ wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.
 
 A passive stream hint must leave all four seconds for the native check
-inside its 25-second window. A late hint cannot consume the attempt, even
+inside its 45-second window. A late hint cannot consume the attempt, even
 when a background scan owns the pending result. An explicit request is
 independent of that passive deadline. The current internet sample exposes
 reserveAdmission only for an explicit paired-EOF comparison. Accepted or

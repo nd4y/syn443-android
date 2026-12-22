@@ -60,6 +60,7 @@ class CameraPermissionTest(unittest.TestCase):
                                        'resource-id': owner + ':id/' + name, 'text': text, 'bounds': '[10,10][50,50]'})
         message = node('permission_message', 'Allow SYN443 to take pictures and record video?')
         button = node('permission_deny_button')
+        button.set('bounds', '[10,60][50,100]')
         self.assertIs(button, camera.camera_deny_target([message, button]))
         for nodes in ([button], [message, button, button], [node('permission_message', 'Allow SYN443 to send notifications?'), button],
                       [node('permission_message', 'Allow a different app to use your camera?'), button]):
@@ -77,6 +78,7 @@ class CameraPermissionTest(unittest.TestCase):
                             **{'resource-id': 'android:id/aerr_close'}),
                  ET.Element('node', package='private.example', text='private-other-content')]
         with patch.object(camera, 'tree', return_value=ET.Element('hierarchy')) as tree, \
+                patch.object(camera, 'display_size', return_value=(100, 200)), \
                 patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
                 patch.object(camera, 'anr_owner_diagnostic',
                              return_value={'category': 'syn443_app', 'correlated': True}) as owner, \
@@ -225,10 +227,14 @@ class CameraPermissionTest(unittest.TestCase):
     @staticmethod
     def prompt(owner='com.android.permissioncontroller'):
         root = ET.Element('hierarchy', rotation='0')
-        for name, text in (('permission_message', 'Allow SYN443 to take pictures and record video?'),
-                           ('permission_deny_button', 'Deny')):
-            ET.SubElement(root, 'node', package=owner, text=text, enabled='true', clickable='true',
-                          bounds='[10,20][80,60]', **{'resource-id': owner + ':id/' + name})
+        for name, text, bounds in (
+            ('permission_message', 'Allow SYN443 to take pictures and record video?', '[10,20][80,60]'),
+            ('permission_deny_button', 'Deny', '[10,120][80,160]'),
+            ('permission_allow_foreground_only_button', 'While using the app', '[10,70][80,110]'),
+        ):
+            ET.SubElement(root, 'node', package=owner, text=text, enabled='true',
+                          clickable='false' if name == 'permission_message' else 'true',
+                          bounds=bounds, **{'resource-id': owner + ':id/' + name})
         return root
 
     def test_camera_must_be_visible_unambiguous_and_in_bounds(self):
@@ -288,26 +294,44 @@ class CameraPermissionTest(unittest.TestCase):
         with patch.object(camera, 'tree', side_effect=hierarchy), \
                 patch.object(camera, 'installed_camera_state', side_effect=permission), \
                 patch.object(camera, 'focused_window', side_effect=focus), \
-                patch.object(camera, 'adb', return_value=b'Physical size: 1080x1920\n'), \
+                patch.object(camera, 'display_size', side_effect=lambda: (trace.append('size'), (100, 200))[1]), \
                 patch.object(camera, 'tap', side_effect=lambda _: trace.append('tap')) as tap:
             camera.deny_camera()
             tap.assert_called_once_with(root[1])
-        self.assertEqual(['pm', 'tree', 'focus'] * 5 + ['tap', 'pm'], trace)
+        self.assertEqual(['pm', 'size', 'tree', 'focus'] * 5 + ['tap', 'pm'], trace)
+
+    def test_each_layout_change_requires_a_new_matching_pair(self):
+        roots = [self.prompt() for _ in range(6)]
+        # First change the display size, then move one control per observation.
+        for start, index, bounds in ((2, 0, '[10,20][81,60]'), (3, 1, '[10,120][81,160]'),
+                                     (4, 2, '[10,70][81,110]')):
+            for root in roots[start:]:
+                root[index].set('bounds', bounds)
+        window = ('permission', (roots[0][0].get('package'), 'grant', b'1'))
+        with patch.object(camera, 'tree', side_effect=roots), \
+                patch.object(camera, 'display_size', side_effect=[(100, 200)] + [(101, 200)] * 5), \
+                patch.object(camera, 'focused_window', return_value=window), \
+                patch.object(camera, 'tap') as tap, \
+                patch.object(camera, 'installed_camera_state', side_effect=lambda: (False, tap.called)):
+            camera.deny_camera()
+            tap.assert_called_once_with(roots[-1][1])
 
     def test_changed_or_foreign_display_cannot_receive_a_denial_tap(self):
         root = self.prompt()
-        root[0].set('bounds', '[0,0][10,2]')
+        valid = root[1].get('bounds')
         owner = root[0].get('package')
         focused = 'permission', (owner, 'grant', b'1')
         for focus, bounds, rotation in (
-            (('permission', ('com.google.android.permissioncontroller', 'grant', b'2')), '[0,0][1,1]', '0'),
-            (('foreign', None), '[0,0][1,1]', '0'), (('keyguard', None), '[0,0][1,1]', '0'),
-            (focused, '[0,0][11,10]', '0'), (focused, '[0,0][10,10]', '1'),
+            (('permission', ('com.google.android.permissioncontroller', 'grant', b'2')), valid, '0'),
+            (('foreign', None), valid, '0'), (('keyguard', None), valid, '0'),
+            (focused, '[10,120][101,160]', '0'), (focused, valid, '1'),
+            (focused, '[10,55][80,68]', '0'),  # message overlaps the edge
+            (focused, '[10,75][80,135]', '0'),  # allow button covers the center
         ):
             root[1].set('bounds', bounds)
             root.set('rotation', rotation)
             with patch.object(camera, 'tree', return_value=root), \
-                    patch.object(camera, 'display_size', return_value=(10, 10)), \
+                    patch.object(camera, 'display_size', return_value=(100, 200)), \
                     patch.object(camera, 'installed_camera_state', return_value=(False, False)), \
                     patch.object(camera, 'focused_window', return_value=focus), \
                     self.assertRaisesRegex(AssertionError, 'taps=0') as error:
@@ -315,20 +339,64 @@ class CameraPermissionTest(unittest.TestCase):
             self.assertNotIn(owner, str(error.exception))
         camera.tap.assert_not_called()
 
+    def test_pending_denial_polls_only_package_manager_and_never_retries_a_decision(self):
+        root = self.prompt()
+        window = ('permission', (root[0].get('package'), 'grant', b'1'))
+        for granted in (False, True):
+            states = [(False, False)] * 4 + [(granted, True)]
+            with self.subTest(granted=granted), patch.object(camera, 'tree', side_effect=[root, root]), \
+                    patch.object(camera, 'display_size', side_effect=[(100, 200)] * 2), \
+                    patch.object(camera, 'focused_window', side_effect=[window, window]), \
+                    patch.object(camera, 'installed_camera_state', side_effect=states), \
+                    patch.object(camera, 'tap') as tap:
+                if granted:
+                    with self.assertRaisesRegex(AssertionError, 'Camera was granted'):
+                        camera.deny_camera()
+                else:
+                    camera.deny_camera()
+                tap.assert_called_once_with(root[1])
+
+    def test_retry_uses_two_new_snapshots_after_pause_and_presses_current_deny_center(self):
+        roots = [self.prompt() for _ in range(4)]
+        for root in roots[2:]:
+            root[1].set('bounds', '[21,130][86,171]')
+        window = ('permission', (roots[0][0].get('package'), 'grant', b'1'))
+        observed = []
+
+        def hierarchy():
+            observed.append(self.now)
+            return roots[len(observed) - 1]
+
+        with patch.object(camera, 'tree', side_effect=hierarchy), \
+                patch.object(camera, 'display_size', return_value=(100, 200)), \
+                patch.object(camera, 'focused_window', return_value=window), \
+                patch.object(camera, 'adb') as adb, patch.object(camera, 'tap') as tap, \
+                patch.object(camera, 'installed_camera_state', side_effect=lambda: (False, adb.called)):
+            camera.deny_camera()
+            tap.assert_called_once_with(roots[1][1])
+            self.assertEqual(4, len(observed))
+            self.assertGreaterEqual(observed[2] - observed[1], 2)
+            adb.assert_called_once_with('shell', 'input', 'touchscreen', 'swipe',
+                                        '53', '150', '53', '150', '100', timeout=3)
+
     def test_tap_limit_interval_user_decision_and_deadline_are_enforced(self):
         root = self.prompt()
         window = ('permission', (root[0].get('package'), 'grant', b'1'))
         taps = []
-        with patch.object(camera, 'tree', return_value=root), \
+        with patch.object(camera, 'tree', return_value=root) as tree, \
                 patch.object(camera, 'focused_window', return_value=window) as focus, \
-                patch.object(camera, 'display_size', return_value=(1080, 1920)), \
+                patch.object(camera, 'display_size', return_value=(1080, 1920)) as sizes, \
                 patch.object(camera, 'installed_camera_state', return_value=(False, False)) as state, \
-                patch.object(camera, 'tap', side_effect=lambda _: taps.append(self.now)):
+                patch.object(camera, 'tap', side_effect=lambda _: taps.append(('tap', self.now))), \
+                patch.object(camera, 'short_press', side_effect=lambda _: taps.append(('press', self.now))):
             with self.assertRaisesRegex(AssertionError, 'taps=3'):
                 camera.deny_camera()
-            self.assertEqual(3, len(taps))
-            self.assertTrue(all(2 <= later - earlier for earlier, later in zip(taps, taps[1:])))
-            self.assertTrue(all(t < 45 for t in taps))
+            self.assertEqual(['tap', 'press', 'tap'], [kind for kind, _ in taps])
+            self.assertEqual((6, 6, 6), (sizes.call_count, tree.call_count, focus.call_count))
+            times = [t for _, t in taps]
+            self.assertTrue(all(2 <= later - earlier for earlier, later in zip(times, times[1:])))
+            self.assertTrue(all(t < 45 for t in times))
+            self.assertGreaterEqual(self.now, 45)
             taps.clear()
             focus.side_effect = lambda: (self.advance(23), window)[1]
             with self.assertRaisesRegex(AssertionError, 'taps=0'):

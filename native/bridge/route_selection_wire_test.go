@@ -42,6 +42,34 @@ func TestNativeSelectionPlanRejectsWrongMemberIdentityAndMutablePath(t *testing.
 	}
 }
 
+func TestNativeSelectorRequiresIndependentProofOnEveryMember(t *testing.T) {
+	status := routeCheck{Method: "https_status", HTTPMethod: "GET", ExpectedStatus: 200, Target: "https://service.example.invalid/"}
+	proof := routeCheck{Method: "https_204", Target: "https://service.example.invalid/empty"}
+	runner := newRouteRunner(context.Background(), nil)
+	runner.nodes = map[string]routeNode{
+		"primary": {ID: "route-1", Kind: "http"},
+		"reserve": {ID: "route-2", Kind: "socks"},
+	}
+	runner.selectors = map[string]map[string]bool{"group": {"primary": true, "reserve": true}}
+	selection := routeSelectionPlan{Selector: "group", Paths: []routePlan{
+		{ID: "route-1", Outbound: "primary", Checks: []routeCheck{status, proof}},
+		{ID: "route-2", Outbound: "reserve", Checks: []routeCheck{status, proof}},
+	}}
+	for i := range selection.Paths {
+		selection.Paths[i].Checks = []routeCheck{status}
+		if !validRouteRequest(routeRequest{Request: "diagnostic", Routes: selection.Paths}) {
+			t.Fatal("diagnostic status probe unavailable")
+		}
+		if runner.configureSelection(string(privateAdaptiveMarshal(t, selection))) || runner.selectionGroup != "" {
+			t.Fatal("member borrowed evidence from another route")
+		}
+		selection.Paths[i].Checks = []routeCheck{status, proof}
+	}
+	if !runner.configureSelection(string(privateAdaptiveMarshal(t, selection))) {
+		t.Fatal("selector lost independent evidence")
+	}
+}
+
 type selectorWithStaleStatus struct {
 	adapter.Outbound
 	sampled string

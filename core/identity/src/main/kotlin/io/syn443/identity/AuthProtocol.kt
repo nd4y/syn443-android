@@ -53,6 +53,11 @@ class IssuerState internal constructor(internal val keys:Map<String,RSAPublicKey
     override fun toString()="DeviceSession([redacted])"
 }
 @Serializable data class SessionReply(val session:DeviceSession,val time:TrustedTime,val authority:String,val keyThumbprint:String) {
+    init {
+        // Both OIDC and invitation completion wrap the wire session here.
+        require(session.accessToken != session.refreshToken && session.nonce != session.accessToken &&
+            session.nonce != session.refreshToken)
+    }
     override fun toString()="SessionReply([redacted])"
 }
 data class OverlayDeliveryReply(val envelope:String?,val consumed:Boolean,val time:TrustedTime) {
@@ -321,7 +326,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
         foregroundSupportDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null,
         acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null,
-        deferCapabilityRead: Boolean = false, onFirstWrite: (() -> Unit)? = null):Delivered {
+        deferCapabilityRead: Boolean = false, extendedInventory: Boolean = false, onFirstWrite: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         if (onFirstWrite != null) check(enrollmentRefreshUntilMs != null && body != null)
@@ -373,6 +378,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             if (body == null && (path == "/v1/device/policy" || path == "/v1/device/capabilities" ||
                     path == "/v1/devices/capabilities"))
                 headers["X-SYN443-Accept-HTTPS-Body"] = "1"
+            if (extendedInventory) {
+                check(path == "/v1/device/capabilities" && body == null)
+                headers["X-SYN443-Accept-Extended-Capabilities"] = "1"
+            }
             if(acceptMeasurementScope) {
                 check(path=="/v1/device/policy" && body==null)
                 headers["X-SYN443-Accept-Measurement-Scope"]="1"
@@ -493,6 +502,18 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             else -> IdentityOperation.legacyEnrollmentCapabilities
         }
     }
+    /** Inspect the independent approval head without changing the durable
+     * enrollment declaration, issuing a proposal or enabling a policy mode. */
+    fun approvedInventory(current: SessionReply, scope: IdentityScope): CapabilitySnapshot = checked {
+        bound(current)
+        if (current.time.window(boot(), elapsed()).upperMs >= current.session.accessUntilMs)
+            throw AuthException(AuthFailure.REAUTHENTICATE)
+        val observed = apiBytes("/v1/device/capabilities", null, current.session.accessToken,
+            current.session.nonce, current.time, scope, 8192, extendedInventory = true)
+        val schema = requireNotNull(observed.reply.single("x-syn443-device-capability-schema"))
+        CapabilityNegotiation.inventory(Policy.utf8(observed.reply.body), schema)
+    }
+
     fun negotiateCapabilities(current:SessionReply,implemented:List<String>,scope:IdentityScope,
         awaitingAssignment: Boolean = false):List<String>? = checked {
         bound(current)
@@ -551,9 +572,13 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         val result=api(op.path,op.body,previous.session.refreshToken,previous.session.nonce,previous.time,scope,
             enrollmentRefreshUntilMs=previous.session.refreshUntilMs,beforeDispatch=beforeDispatch,onFirstWrite=onFirstWrite)
         val next=session(result)
-        require(next.deviceId==previous.session.deviceId && next.generation==Math.addExact(previous.session.generation,1) &&
-            next.accessToken!=previous.session.accessToken && next.refreshToken!=previous.session.refreshToken && next.nonce!=previous.session.nonce &&
-            next.refreshUntilMs==previous.session.refreshUntilMs)
+        // Compare against the persisted generation. On a lost-reply retry the
+        // challenge may already carry the nonce of the accepted rotation.
+        val old = previous.session
+        fun reused(value: String) = value == old.accessToken || value == old.refreshToken || value == old.nonce
+        require(next.deviceId == old.deviceId && next.generation == Math.addExact(old.generation, 1) &&
+            !reused(next.accessToken) && !reused(next.refreshToken) && !reused(next.nonce) &&
+            next.refreshUntilMs == old.refreshUntilMs)
         SessionReply(next,result.time,authority,thumbprint)
     }
     fun revoke(op:IdentityOperation,current:SessionReply,scope:IdentityScope):TrustedTime=checked {

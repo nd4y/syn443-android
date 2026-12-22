@@ -75,9 +75,7 @@ internal suspend fun loadChatMessagePage(
     move: HistoryMove,
     fetch: suspend (JSONObject) -> JSONObject,
     current: () -> Boolean,
-    visible: () -> Boolean,
     publish: (ChatMessageWindow, Long) -> Unit,
-    acknowledge: suspend (JSONObject) -> Unit,
 ) {
     val (before, after) = previous.request(move) ?: return
     val page = fetch(JSONObject().put("conversation", conversation).put("before", before).put("after", after))
@@ -87,8 +85,6 @@ internal suspend fun loadChatMessagePage(
     val rows = List(messages.length()) { index -> messages.getJSONObject(index) }
     require(rows.all { it.getString("conversation") == conversation })
     val next = previous.accept(move, rows)
+    // Page admission is not a read. Only a laid-out row can advance our cursor.
     publish(next, page.getLong("peerRead"))
-    if (visible() && !next.historical && move != HistoryMove.OLDER && next.rows.isNotEmpty()) {
-        acknowledge(JSONObject().put("conversation", conversation).put("sequence", next.rows.last().getLong("sequence")))
-    }
 }

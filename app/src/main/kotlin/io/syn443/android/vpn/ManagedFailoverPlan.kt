@@ -89,7 +89,9 @@ internal data class ManagedFailoverPlan(val selector:String,val intent:ExitClass
                 io.syn443.policy.Canonical.encode(io.syn443.policy.Canonical.parse(it.toString()))
             }
             val expected=checks(groupProbe)
-            require(rows(groupProbe.getJSONArray("checks")).none { it.getString("method") in setOf("https_exit_ip","https_exit_country") })
+            val methods = rows(groupProbe.getJSONArray("checks")).map { it.getString("method") }
+            require(methods.none { it in setOf("https_exit_ip","https_exit_country") })
+            io.syn443.policy.RouteCheckProfile.requireSelectionProof(methods)
             for(member in members) {
                 val check=probes.getValue(member)
                 require(!check.optBoolean("required") && checks(check)==expected)

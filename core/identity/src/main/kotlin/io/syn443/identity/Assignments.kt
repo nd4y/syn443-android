@@ -143,8 +143,11 @@ object Assignments {
     }
     fun begin(state:AssignmentState,login:LoginIntent,payload:LoginPayload,baseline:List<Boolean>,boot:Int,elapsed:Long):AssignmentState {
         val candidate=authorized(state,login,payload,boot,elapsed,true)
-        require(baseline.size==candidate.payload.activation.checks.size)
-        return state.copy(journal=Policy.begin(state.journal,baseline),applyBoot=boot,
+        require(baseline.isEmpty() || baseline.size==candidate.payload.activation.checks.size)
+        // The previous lease can expire between the probe and this durable transition.
+        val measured=if(baseline.isNotEmpty() && state.journal.active!=null &&
+            runCatching { authorized(state,login,payload,boot,elapsed) }.isSuccess) baseline else emptyList()
+        return state.copy(journal=Policy.begin(state.journal,measured),applyBoot=boot,
             applyDeadlineElapsed=Math.addExact(elapsed,candidate.payload.activation.timeoutSeconds*1000L))
     }
     fun finish(state:AssignmentState,login:LoginIntent,payload:LoginPayload,actual:List<Boolean>,

@@ -68,6 +68,13 @@ It checks replacement records as well as ordinary dependencies for known
 Tailscale and ZeroTier engine modules. A shared library such as WireGuard
 does not identify an overlay provider.
 
+Before compiling the adapter, CI checks the NetBird checkout against the
+pinned revision. It compares the upstream license files in the Git tree,
+the patched source tree and the Android assets for the root and the four
+exception directories. The APK asset check then verifies the packaged
+bytes. A change to this inventory requires review before updating the pin.
+The comparison checks file contents and does not determine license compatibility.
+
 The APK check separately restricts packaged native libraries to the two
 Go JNI targets and the AndroidX graphics library. These checks cover module
 identities and archive members. They do not identify code copied under an

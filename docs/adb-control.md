@@ -59,10 +59,11 @@ projection of VPN health, overlay connectivity and technical events. The CLI lis
 operations available through this grant.
 
 The Android 15 installer workflow starts a separate ordinary app UID while the
-owner's grant is active. It requires access denials for all ten read methods
-(including network timing) and four private calls on that UID. Before consent
-and after revocation the shell must receive a consent error for all nine CLI
-reads. During the grant the shell can read and VPN intent stays unchanged.
+owner's grant is active. It requires access denials for all eleven read methods
+(including network timing) and five private calls on that UID. Before consent
+and after revocation the shell must receive a consent error for all ten CLI
+reads and the separate network timing query. During the grant the shell can
+read and VPN intent stays unchanged.
 The app used to run this check is present only in the Android test APK.
 
 See the [installer result](https://github.com/nd4y/syn443-android/actions/runs/45187983487).
@@ -168,8 +169,21 @@ does not imply that the operation failed; read the current revision before
 retrying.
 
 Debug shell supports unmanaged local configuration planning and application.
+If the managed policy locks a debug `config-apply` request, `--receipt` reports
+`managed_policy_locked`, state `rejected`, revision `null` and exit code 4.
+Keep the assigned policy in place. Use the control panel for a managed change.
+Version 1 preserves the generic `command_rejected` response.
 The ordinary release supports the passive reads listed above after local
 consent. Keep device output private.
+
+The [legacy debug import](m1-vpn.md) takes a single private file. The unlocked
+debug provider claims it only for a no-argument `import-file` call from shell.
+The provider verifies the opened file and unlinks it before reading its
+contents. Operators should still remove their input in a cleanup step if the
+provider could not be reached. An active VPN or a
+managed assignment rejects the import with `command_rejected`. The enrolled
+emulator scenario checks both refusals, removal of the staged and claimed
+files, and unchanged VPN intent, signed assignment and encrypted local config.
 
 If the managed VPN is Off and its committed policy needs a foreground refresh,
 `vpn-start` returns `policy_refresh_requires_foreground` with exit status 4.
@@ -190,10 +204,13 @@ The existing DEBUG shell UID restriction is unchanged; release opt-in remains
 a separate requirement. No archive is uploaded automatically.
 
 NetBird view selection returns `pending`, section, requested page and a fresh
-request ID. This is only command submission. A subsequent `netbird-status`
+request ID. The CLI compares all four fields with the submitted request.
+A wrong page, section or request ID, a missing field or an extra field gives
+exit code 5. The CLI suppresses the untrusted reply and sends no retry.
+An acknowledgement confirms submission. A subsequent `netbird-status`
 must contain that ID in the corresponding section's `view.request` before its
 page can be treated as the response. The actual page may be clamped when the
 roster shrinks. The CLI does not start diagnostics or poll automatically.
-Reports show at most16 rows per section and retain at most1024; explicit
+Reports show at most 16 rows per section and retain at most 1024. Explicit
 omitted/unknown/partial coverage prevents a truncated roster from looking like
 a completed check of every peer. See [report bounds](netbird-report-views.md).

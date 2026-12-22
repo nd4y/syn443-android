@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.InetAddresses
 import io.syn443.android.support.ReadyConfig
 import io.syn443.android.support.SupportBundleSources
+import io.syn443.identity.NetBirdPeerPath
 import io.syn443.identity.OverlayProviderType
 import io.syn443.recovery.RouteState
 import java.net.Inet4Address
@@ -73,6 +74,43 @@ internal object OverlayProviderHealth {
         else -> null
     }?.takeIf { it >= 0 }
 
+    private val sampledStates = setOf(NetBirdConnectionState.DIRECT, NetBirdConnectionState.VLESS,
+        NetBirdConnectionState.NO_MANAGEMENT, NetBirdConnectionState.NO_SIGNAL, NetBirdConnectionState.NO_CONTROL)
+
+    private fun checkedState(overlay: JSONObject, now: Long): NetBirdConnectionState {
+        val declared = netBirdState(overlay)
+        val observed = NetBirdConnectionState.from(overlay, counter(overlay.opt("snapshotAgeMs")) ?: -1,
+            now, 0, Long.MAX_VALUE)
+        val peers = overlay.optJSONObject("peer_state")
+        val conflictingTransport = peers != null && (peers.opt("mode") != overlay.opt("mode") ||
+            peers.opt("mode") == "direct" && listOf("selected_proxy", "proxy_group").any {
+                peers.has(it) && peers.opt(it) != ""
+            })
+        return if (observed == declared && declared != NetBirdConnectionState.CONTROL &&
+            !conflictingTransport) declared else NetBirdConnectionState.UNKNOWN
+    }
+
+    /** A duplicate or unassigned address makes the page ambiguous. A peer with
+     * incomplete ICE evidence only loses its own path and the aggregate claim. */
+    private fun pagePaths(peers: JSONObject, view: NetBirdPresentation.View): List<NetBirdPeerPath>? {
+        val rows = peers.optJSONArray("peers") ?: return null
+        if (peers.opt("metadata_unknown") != false || view.total > 0 && view.shown == 0) return null
+        val addresses = mutableSetOf<String>()
+        return List(view.shown) { index ->
+            val row = rows.optJSONObject(index) ?: return null
+            val ip = row.opt("ip") as? String ?: return null
+            if (!assigned(row) || ip == peers.opt("ip") || !addresses.add(ip)) return null
+            NetBirdPresentation.peerPath(row, peers.opt("mode") as? String)
+        }
+    }
+
+    internal fun currentPeerPaths(overlay: JSONObject, now: Long): List<NetBirdPeerPath>? {
+        if (checkedState(overlay, now) !in sampledStates) return null
+        val peers = overlay.optJSONObject("peer_state") ?: return null
+        if (!assigned(peers)) return null
+        return pagePaths(peers, NetBirdPresentation.peerView(peers) ?: return null)
+    }
+
     // Only a fresh sample belonging to the running profile may describe the current network.
     // Do not turn a control connection or an old diagnostic echo into a peer or route result.
     fun details(provider: String, now: Long? = null, sample: () -> Sample?): JSONObject {
@@ -80,56 +118,23 @@ internal object OverlayProviderHealth {
             return read(provider) { error("unimplemented provider") }
         val current = sample()
         val overlay = current?.overlay ?: JSONObject()
-        val declared = netBirdState(overlay)
-        val observed = NetBirdConnectionState.from(overlay, counter(overlay.opt("snapshotAgeMs")) ?: -1,
-            now ?: System.currentTimeMillis(), 0, Long.MAX_VALUE)
         val peers = overlay.optJSONObject("peer_state")
-        val conflictingTransport = peers != null && (peers.opt("mode") != overlay.opt("mode") ||
-            peers.opt("mode") == "direct" && listOf("selected_proxy", "proxy_group").any {
-                peers.has(it) && peers.opt(it) != ""
-            })
-        val state = if (observed == declared && declared != NetBirdConnectionState.CONTROL &&
-            !conflictingTransport) declared else NetBirdConnectionState.UNKNOWN
+        val state = checkedState(overlay, now ?: System.currentTimeMillis())
         val result = read(provider) {
             JSONObject().put("configuredInRunningProfile", overlay.opt("configuredInRunningProfile") as? Boolean)
                 .put("connectionState", state.name)
         }.put("network", "unknown").put("dataPlane", "unknown").put("peerScope", "unknown")
             .put("peerPath", "unknown").put("routes", "unknown")
-        if (state !in setOf(NetBirdConnectionState.DIRECT, NetBirdConnectionState.VLESS,
-                NetBirdConnectionState.NO_MANAGEMENT, NetBirdConnectionState.NO_SIGNAL, NetBirdConnectionState.NO_CONTROL))
-            return result
+        if (state !in sampledStates) return result
         if (peers == null || peers.opt("mode") !in setOf("direct", "vless")) return result
         result.put("routes", current?.target?.wire ?: "unknown")
         if (!assigned(peers)) return result
         result.put("network", "assigned")
         val view = NetBirdPresentation.peerView(peers) ?: return result
-        val rows = peers.optJSONArray("peers") ?: return result
-        if (peers.opt("metadata_unknown") != false || view.total > 0 && view.shown == 0) return result
-        var direct = false
-        var relay = false
-        val addresses = mutableSetOf<String>()
-        for (index in 0 until view.shown) {
-            val row = rows.optJSONObject(index) ?: return result
-            val ip = row.opt("ip") as? String ?: return result
-            if (!assigned(row) || ip == peers.opt("ip") || !addresses.add(ip)) return result
-            val path = row.opt("relayed") as? Boolean ?: return result
-            when (row.opt("state")) {
-                "connected" -> {
-                    if (path) {
-                        if (row.opt("local_ice") != "" || row.opt("remote_ice") != "") return result
-                        relay = true
-                    } else {
-                        // The current VLESS underlay enforces relay-only traffic.
-                        if (peers.opt("mode") != "direct" || !listOf("local_ice", "remote_ice").all {
-                                row.opt(it) in setOf("host", "srflx", "prflx")
-                            }) return result
-                        direct = true
-                    }
-                }
-                "connecting", "disconnected" -> if (path || row.opt("local_ice") != "" || row.opt("remote_ice") != "") return result
-                else -> return result
-            }
-        }
+        val paths = pagePaths(peers, view) ?: return result
+        if (NetBirdPeerPath.UNKNOWN in paths) return result
+        val direct = NetBirdPeerPath.P2P in paths
+        val relay = NetBirdPeerPath.RELAY in paths
         return result.put("peerScope", if (view.total == view.shown) "all" else "page")
             .put("dataPlane", when {
                 direct || relay -> "connected_peers"

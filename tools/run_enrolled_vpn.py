@@ -1,19 +1,22 @@
 """Actual TLS/PKCE/DPoP -> controller -> signed policy -> isolated Go/TUN on a disposable emulator."""
 import base64
 import copy
+from contextlib import contextmanager
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import selectors
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, Fixture, decode
+from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, ISSUER_DISCOVERY, Fixture, decode
 from emulator_policy_ui import classified_focus_snapshot, tap, tree
 from run_vpn_process_faults import ROOT, PACKAGE, URI, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
@@ -180,7 +183,8 @@ def known_start_response(proxy, *, package=PACKAGE, stage='startup'):
 
 def _expect_write_refusal(method, argument, code):
     try:
-        reply = adb('shell', 'content', 'call', '--uri', URI, '--method', method, '--arg', argument)
+        args = () if argument is None else ('--arg', argument)
+        reply = adb('shell', 'content', 'call', '--uri', URI, '--method', method, *args)
     except (OSError, subprocess.SubprocessError):
         raise AssertionError('Managed write transport failed') from None
     # content call serializes a Bundle in either key order. Never accept a
@@ -191,30 +195,98 @@ def _expect_write_refusal(method, argument, code):
         raise AssertionError('Unexpected managed write receipt for ' + method)
 
 
-def _stopped_assignment_stamp(revision):
+def _assignment_stamp(revision, active):
     state = call('status')
     policy = state.get('policy')
-    if (state.get('desiredOn') is not False or state.get('phase') != 'Off'
-            or state.get('engineStateKnown') is not True or state.get('engineActive') is not False
+    if (state.get('desiredOn') is not active or state.get('phase') != ('Online' if active else 'Off')
+            or state.get('engineStateKnown') is not True or state.get('engineActive') is not active
             or state.get('configRevision') != revision or type(state.get('generation')) is not int
             or not isinstance(policy, dict) or policy.get('managed') is not True or policy.get('source') != 'account'
             or policy.get('phase') != 'committed' or type(policy.get('activeRevision')) is not int
             or policy['activeRevision'] != 1 or type(policy.get('activationGeneration')) is not int):
-        raise AssertionError('Stopped signed assignment not confirmed')
+        raise AssertionError('Active signed assignment not confirmed' if active else 'Stopped signed assignment not confirmed')
+    return state['generation'], policy['activationGeneration'], _local_config_digest()
+
+
+def _check_staging():
+    entries = adb('shell', 'run-as', PACKAGE, 'ls', '-1', 'no_backup').splitlines()
+    if (b'operator-import.json' in entries
+            or any(name.startswith((b'operator-import-', b'operator-local-config-')) for name in entries)):
+        raise AssertionError('Local configuration staging cleanup not confirmed')
+    return entries
+
+
+def _local_config_digest():
     # A managed status alone can mask a write to the dormant local fallback.
     digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', 'no_backup/vpn-config.enc').split()
     if len(digest) != 2 or not re.fullmatch(rb'[0-9a-f]{64}', digest[0]) or digest[1] != b'no_backup/vpn-config.enc':
         raise AssertionError('Local configuration not confirmed')
-    entries = adb('shell', 'run-as', PACKAGE, 'ls', '-1', 'no_backup').splitlines()
-    if b'vpn-config.enc' not in entries or any(name.startswith(b'operator-local-config-') for name in entries):
-        raise AssertionError('Local configuration staging cleanup not confirmed')
-    return state['generation'], policy['activationGeneration'], digest[0]
+    if b'vpn-config.enc' not in _check_staging():
+        raise AssertionError('Local configuration not confirmed')
+    return digest[0]
 
 
-def verify_enrolled_write_lock(config):
+@contextmanager
+def _staged_legacy_import(raw):
+    path = 'no_backup/operator-import.json'
+    try:
+        subprocess.run(['adb', '-e', 'shell', '-T', 'run-as', PACKAGE, 'dd', 'of=' + path],
+                       input=raw, capture_output=True, check=True, timeout=15)
+        call('status')  # An unrelated method must leave the staged file alone.
+        digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', path).split()
+        if digest != [hashlib.sha256(raw).hexdigest().encode('ascii'), path.encode('ascii')]:
+            raise AssertionError('Legacy import staging not confirmed')
+        yield
+    finally:
+        adb('shell', 'run-as', PACKAGE, 'rm', '-f', path)
+
+
+def verify_unmanaged_imports(config):
+    # Run before enrollment so policy or VPN state cannot mask a decoder failure.
+    def stopped():
+        state = call('status')
+        policy = state.get('policy')
+        if (state.get('phase') != 'Off' or state.get('desiredOn') is not False
+                or state.get('engineStateKnown') is not True or state.get('engineActive') is not False
+                or type(state.get('generation')) is not int
+                or not isinstance(policy, dict) or policy.get('managed') is not False):
+            raise AssertionError('Stopped unmanaged configuration not confirmed')
+        return state
+
+    generation = stopped()['generation']
+    _check_staging()
+
+    def confirmed(raw, receipt=None):
+        revision = hashlib.sha256(raw).hexdigest()
+        state = stopped()
+        if (state['generation'] != generation or state.get('configRevision') != revision
+                or receipt is not None and receipt.get('configRevision') != revision):
+            raise AssertionError('Unexpected local import revision or generation')
+        return _local_config_digest()
+
+    # A literal U+FFFD is legal. A lossy decoder would turn the malformed byte
+    # into this same accepted JSON value, instead of refusing the import.
+    valid = b'{"outbounds":[{"type":"direct","tag":"fixture-\xef\xbf\xbd"}]}'
+    malformed = valid.replace(b'\xef\xbf\xbd', b'\xff')
+    with _staged_legacy_import(valid):
+        confirmed(valid, call('import-file'))
+
+    # Restore the exact synthetic fallback expected by the signed assignment.
+    base = json.dumps(config, separators=(',', ':')).encode()
+    before = confirmed(base, call('import', base64.b64encode(base).decode('ascii')))
+    with _staged_legacy_import(malformed):
+        _expect_write_refusal('import-file', None, b'command_rejected')
+        if confirmed(base) != before:
+            raise AssertionError('Malformed file import changed the encrypted configuration')
+    _expect_write_refusal('import', base64.b64encode(malformed).decode('ascii'), b'command_rejected')
+    if confirmed(base) != before:
+        raise AssertionError('Malformed inline import changed the encrypted configuration')
+
+
+def verify_enrolled_write_lock(config, *, active=False):
     # setup imports these exact bytes before the first signed assignment.
     base = hashlib.sha256(json.dumps(config, separators=(',', ':')).encode()).hexdigest()
-    before = _stopped_assignment_stamp(base)
+    before = _assignment_stamp(base, active)
     local = copy.deepcopy(config)
     local['outbounds'][0]['tag'] = local['route']['final'] = 'local-only'
     raw = json.dumps(local, separators=(',', ':')).encode()
@@ -223,8 +295,16 @@ def verify_enrolled_write_lock(config):
         raise AssertionError('Expected a different local configuration')
 
     def unchanged():
-        if _stopped_assignment_stamp(base) != before:
+        if _assignment_stamp(base, active) != before:
             raise AssertionError('Managed refusal changed the assignment or local configuration')
+
+    # The legacy file method rejects before reading while Online and after reading
+    # while Off under a signed assignment. Both paths own the same private file.
+    with _staged_legacy_import(raw):
+        _expect_write_refusal('import-file', None, b'command_rejected')
+        unchanged()  # Detect a provider leak before the driver's own cleanup.
+    if active:
+        return
 
     # Invalid config and invalid digest must not produce the policy-specific receipt.
     _expect_write_refusal('import', base64.b64encode(b'{}').decode(), b'command_rejected')
@@ -611,6 +691,80 @@ def verify_outage_queue(fixture):
         raise AssertionError('Missing bounded outage queue evidence')
 
 
+def _issuer_discovery(fixture, expected):
+    # Independent host-side witness. Only the loopback issuer is contacted,
+    # without redirects, environment proxies or changes to Android trust.
+    port = fixture.server.server_port
+    assert fixture.issuer == 'https://127.0.0.1:' + str(port) + '/realms/test'
+    connection = http.client.HTTPSConnection('127.0.0.1', port, timeout=5,
+                                              context=ssl.create_default_context(cafile=str(fixture.cert)))
+    try:
+        connection.request('GET', ISSUER_DISCOVERY)
+        response = connection.getresponse()
+        assert response.status == expected
+        body = json.loads(response.read(16384))
+        if expected == 503:
+            assert body == {'code': 'temporarily_unavailable'}
+        else:
+            assert expected == 200 and body['issuer'] == fixture.issuer
+    finally:
+        connection.close()
+
+
+def _issuer_tunnel(revision):
+    # A reused tun name or surviving engine PID alone cannot prove continuity.
+    state = call('status')
+    assert committed_online(state, revision) and state['desiredOn'] is True
+    assert all(type(state[key]) is int and state[key] > 0 for key in ('generation', 'networkEpoch'))
+    # Android allows the default read-only listing even on builds where
+    # the explicit 'show' operation is denied to the shell.
+    links = adb('shell', 'ip', 'link', timeout=8)
+    rows = re.findall(rb'(?m)^([1-9][0-9]*): (tun[0-9]+)(?:@[^:\s]+)?: <([^>\r\n]+)>', links)
+    assert len(rows) == 1 and b'UP' in rows[0][2].split(b',')
+    return state['generation'], state['networkEpoch'], rows[0][:2]
+
+
+def _refresh_until_revision(revision, served, timeout):
+    last_refresh = None
+
+    def renewed():
+        nonlocal last_refresh
+        if served() and committed_online(call('status'), revision):
+            return True
+        now = time.monotonic()
+        if last_refresh is None or now - last_refresh >= 7:
+            call('policy-refresh')
+            last_refresh = now
+        return False
+
+    await_condition(renewed, timeout)
+
+
+def enrolled_issuer_outage(fixture, proxy):
+    # Device sessions rotate at the API. Do not open a browser or restart
+    # instrumentation while the real TUN and its native owner are running.
+    assert fixture.telemetry_outage and not fixture.telemetry_receipts
+    before = _issuer_tunnel(1)
+    fixture.issuer_outage = True
+    try:
+        _issuer_discovery(fixture, 503)
+        expected = fixture.arm_issuer_refresh()
+        thumb, generation = expected
+        exchange_through_proxy(proxy)
+
+        def served():
+            return (fixture.issuer_policy_receipt == expected and fixture.revision == 2
+                    and fixture.sessions[thumb]['generation'] == generation and (thumb, 2) in fixture.envelopes)
+
+        _refresh_until_revision(2, served, 60)
+        exchange_through_proxy(proxy)
+        assert _issuer_tunnel(2) == before and served()
+        _issuer_discovery(fixture, 503)
+    finally:
+        fixture.issuer_outage = False
+    _issuer_discovery(fixture, 200)
+
+
 def enrolled_management_outage(fixture, proxy, generation):
     from process_failure_evidence import reverse_snapshot
 
@@ -643,6 +797,9 @@ def enrolled_management_outage(fixture, proxy, generation):
     exchange_through_proxy(proxy)
     original_controller, original_engine = pid(':controller'), pid(':engine')
     assert original_controller and original_engine and committed_online(call('status'), 1)
+    enrolled_issuer_outage(fixture, proxy)
+    assert bound() and pid(':controller') == original_controller and pid(':engine') == original_engine
+    assert committed_online(call('status'), 2)
     adb('reverse', '--remove', endpoint)
     try:
         offline()
@@ -651,7 +808,7 @@ def enrolled_management_outage(fixture, proxy, generation):
         call('fault-controller')
 
         def replaced():
-            if not committed_online(call('status'), 1):
+            if not committed_online(call('status'), 2):
                 return False
             controller, engine = pid(':controller'), pid(':engine')
             return controller not in ('', original_controller) and engine not in ('', original_engine)
@@ -665,20 +822,8 @@ def enrolled_management_outage(fixture, proxy, generation):
 
     confirm_mapping(True)
     requests = fixture.policy_requests
-    fixture.revision = 2
-    last_refresh = None
-
-    def renewed():
-        nonlocal last_refresh
-        if fixture.policy_requests > requests and committed_online(call('status'), 2):
-            return True
-        now = time.monotonic()
-        if last_refresh is None or now - last_refresh >= 7:
-            call('policy-refresh')
-            last_refresh = now
-        return False
-
-    await_condition(renewed, 90)
+    fixture.revision = 3
+    _refresh_until_revision(3, lambda: fixture.policy_requests > requests, 90)
     assert bound()
     exchange_through_proxy(proxy)
 
@@ -1474,7 +1619,7 @@ def main():
         if fixture:
             adb('reverse','--remove','tcp:'+str(fixture.server.server_port));fixture.close();fixture=None
     def setup(pending=False, telemetry=None, installer=False, wifi_required=False, diagnostic=False, support_status=False,
-              support_reconnect=False, single_tap=False):
+              support_reconnect=False, single_tap=False, check_imports=False):
         nonlocal fixture
         device=None
         if installer:
@@ -1489,13 +1634,17 @@ def main():
         close_fixture();call('policy-test-reset');call('test-reset')
         if telemetry or wifi_required:
             prepare_emulator_wifi()
-        call('import',base64.b64encode(json.dumps(config,separators=(',',':')).encode()).decode())
+        if check_imports:
+            verify_unmanaged_imports(config)
+        else:
+            call('import',base64.b64encode(json.dumps(config,separators=(',',':')).encode()).decode())
         call('test-health','synthetic-http');proxy.allowed=True
         # Keep the assignment valid for the first periodic job while the access token rotates.
         fixture=Fixture(config,assigned_device=device,policy_ttl_seconds=3600 if telemetry=='stopped' else 600)
         fixture_port=fixture.server.server_port
         fixture.telemetry_enabled=telemetry is not None
         fixture.telemetry_outage = telemetry == 'pressure'
+        fixture.exercise_issuer_renewal = telemetry == 'pressure'
         fixture.diagnostic_enabled=diagnostic
         if support_status:
             fixture.support_status=SupportStatusScenario(fixture.publisher)
@@ -1565,6 +1714,7 @@ def main():
                                  'enrolledStoppedTelemetryUsesScheduledWorkWithoutRevivingVpn':'stopped'}
                 driver_result=setup(name=='enrolledPendingAssignmentRetriesWhileVisible',
                                     telemetry=telemetry_modes.get(name), installer=installer_only,
+                                    check_imports=name=='enrolledSignedAssignmentStartsRealTun',
                                     single_tap=name=='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun',
                                     wifi_required=name in ('enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath',
                                         'enrolledSignedAssignmentStartsRealTun','enrolledDiagnosticWindowSendsFrozenCountersOnce',
@@ -1581,6 +1731,7 @@ def main():
                     assert call('status')['policy']['activeRevision']==1 and fixture.policy_requests>=1
                     await_condition(lambda:observed_report(1,'committed',1),45)
                     exchange_through_proxy(proxy)
+                    verify_enrolled_write_lock(config, active=True)
                     call('disconnect');await_condition(vpn_stopped)
                     verify_enrolled_write_lock(config)
                     measure_known_starts(proxy,fixture,generation)

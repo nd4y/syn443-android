@@ -105,6 +105,39 @@ func TestRouteFailureCauseUsesTypesAndDropsPrivateText(t *testing.T) {
 	}
 }
 
+func TestExitIPRejectsEmptyAndRepeatedCacheOrEncodingFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, second string
+	}{
+		{"empty_age", "Age", ""},
+		{"masked_age", "Age", "120"},
+		{"empty_encoding", "Content-Encoding", ""},
+		{"masked_encoding", "Content-Encoding", "gzip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const expected = "192.0.2.9"
+			var requests atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Add(tc.header, "")
+				if tc.second != "" {
+					w.Header().Add(tc.header, tc.second)
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, expected)
+			}))
+			defer server.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(server.Certificate())
+			check := routeCheck{Method: "https_exit_ip", Target: server.URL, ExpectedIP: expected}
+			code, complete := probeRouteWithRoots(t.Context(), routeTestDial, check, roots)
+			if code != "exit_evidence_invalid" || !complete || requests.Load() != 1 {
+				t.Fatalf("ambiguous exit proof: code=%s complete=%t requests=%d", code, complete, requests.Load())
+			}
+		})
+	}
+}
+
 func TestRouteExitProofRequiresExactIPFromFreshVerifiedHTTPSResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name, expected, body, header, want string

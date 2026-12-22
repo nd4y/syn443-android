@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.syn443.android.chat.*
 import io.syn443.android.vpn.DeviceKey
 import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.android.vpn.LoginController
@@ -23,14 +24,21 @@ import io.syn443.android.vpn.LoginJournal
 import io.syn443.android.vpn.LoginStorageException
 import io.syn443.android.vpn.ManagedOverlayStorage
 import io.syn443.android.vpn.OverlayVault
+import io.syn443.health.CheckJob
+import io.syn443.health.Probe
+import io.syn443.health.ProbePool
+import io.syn443.health.Stage
 import io.syn443.identity.*
 import io.syn443.policy.Canonical
+import io.syn443.policy.MeasuredBaseline
 import io.syn443.policy.Policy
 import io.syn443.policy.Payload
 import io.syn443.policy.Gate
 import io.syn443.policy.Check
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -148,6 +156,7 @@ class LoginControllerTest {
             return reply(text=Canonical.encode(buildJsonObject{put("consumed",false);put("envelope",envelope)}),timeMs=issued)
         }
         @Volatile var policyRevision=1L
+        @Volatile var activationGate = Gate(30, false, listOf(Check("internet", "https_204", "https://health.example.org/generate_204")))
         @Volatile var policyLifetimeMs=3_600_000L
         @Volatile var policyRefreshAfterMs=30_000L
         @Volatile var activationStatus=204
@@ -167,6 +176,7 @@ class LoginControllerTest {
         @Volatile var subject="synthetic-owner"
         @Volatile var replaceRegisteredDevice=false
         @Volatile var chatStatus=200
+        @Volatile var chatResponder: ((String, JSONObject) -> Pair<Int, JSONObject>)? = null
         val enrollmentEntered=CountDownLatch(1);val release=CountDownLatch(1)
         val revokeEntered=CountDownLatch(1);val releaseRevoke=CountDownLatch(1)
         val receipts=linkedMapOf<String,String>();val enrollBodies=mutableListOf<String>();val paths=mutableListOf<String>()
@@ -261,6 +271,11 @@ class LoginControllerTest {
             }
             if(java.net.URI(url).path.startsWith("/v1/chat/")) {
                 check(headers.getValue("Authorization")=="DPoP "+sessions.getValue(thumb).accessToken)
+                chatResponder?.let { respond ->
+                    val (status, result) = respond(java.net.URI(url).path.removePrefix("/v1/chat/"),
+                        JSONObject(Policy.utf8(checkNotNull(body))))
+                    return reply(status, result.toString())
+                }
                 return reply(chatStatus,"""{"admin":false}""")
             }
             if(url.endsWith("/token")) {
@@ -349,7 +364,7 @@ class LoginControllerTest {
                     val issued=now()
                     val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(policyRefreshAfterMs,policyLifetimeMs),issued+policyLifetimeMs,
                         IdentityOperation.requiredCapabilities+extra,algorithm,Identity.encode(engine.toByteArray()),Policy.hash(engine),
-                        Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),
+                        activationGate,
                         keyThumbprint=if(foreignPolicyKey)Identity.random() else thumb)
                     val input=Identity.encode("""{"alg":"ES256","kid":"root","typ":"syn443-policy+jws"}""".toByteArray())+"."+
                         Identity.encode(Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload))).toByteArray())
@@ -2690,7 +2705,87 @@ class LoginControllerTest {
     @Test fun replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart() =
         verifyRegisteredKeyLoss(replace=true)
 
-    private fun verifyRegisteredKeyLoss(replace:Boolean)=fixture {f->
+    @Test fun missingRegisteredKeyRequiresExplicitLogoutAndFreshOwnerEnrollmentBeforePolicy() =
+        verifyRegisteredKeyLoss(replace=false) { f, old ->
+            val oldAuthorization = f.server.authorization.toUri()
+            val oldSession = f.server.sessions.getValue(old.thumbprint)
+            val oldPolicy = checkNotNull(f.journal.readAssignment(old)?.journal?.active)
+            val start = f.server.paths.size
+            f.controller.cancel(); f.idle()
+            val signedOut = f.journal.snapshot()
+            assertEquals(LoginPhase.SIGNED_OUT, signedOut.phase)
+            assertTrue(signedOut.deviceId.isEmpty() && signedOut.keyAlias.isEmpty() && signedOut.policyHash.isEmpty())
+            assertTrue(signedOut.tombstones == listOf(RegistrationTombstone(old.ownerTag, old.thumbprint)))
+            assertTrue(f.server.activeKeys == setOf(old.thumbprint))
+            assertEquals(start, f.server.paths.size)
+            val directory = File(context.noBackupFilesDir, "login/${f.namespace}")
+            assertFalse(File(directory, "protected.bin").exists())
+            assertFalse(File(directory, "assignment.bin").exists())
+
+            f.restart()
+            f.server.policyReady = false
+            val callback = f.begin()
+            val browser = f.journal.snapshot()
+            assertEquals(LoginPhase.BROWSER, browser.phase)
+            assertTrue(browser.generation > old.generation && browser.deviceId.isEmpty())
+            assertTrue(browser.keyAlias != old.keyAlias && browser.thumbprint != old.thumbprint)
+            assertTrue(browser.thumbprint == Identity.thumbprint(DeviceKey.open(browser.keyAlias).publicKey))
+            assertTrue(browser.tombstones == signedOut.tombstones)
+            assertFalse(f.controller.allowsConnect())
+            val authorization = f.server.authorization.toUri()
+            for (name in listOf("state", "nonce", "code_challenge")) {
+                assertTrue(checkNotNull(authorization.getQueryParameter(name)) != checkNotNull(oldAuthorization.getQueryParameter(name)))
+            }
+            assertTrue(f.server.activeKeys == setOf(old.thumbprint))
+            assertEquals(1, f.server.enrollBodies.size)
+            f.controller.callback(callback); f.idle()
+            val pending = f.journal.snapshot()
+            assertEquals(LoginPhase.PROVISIONING, pending.phase)
+            assertTrue(pending.ownerTag == old.ownerTag && pending.tombstones.isEmpty())
+            assertTrue(pending.thumbprint == browser.thumbprint && pending.keyAlias == browser.keyAlias)
+            assertTrue(pending.deviceId.isNotEmpty() && pending.deviceId != old.deviceId)
+            assertTrue(f.server.activeKeys == setOf(pending.thumbprint))
+            assertEquals(2, f.server.enrollBodies.size)
+            val calls = f.server.paths.drop(start)
+            val exchange = calls.indexOfFirst { it.endsWith("/protocol/openid-connect/token") }
+            val cleanup = calls.indexOf("/v1/identity/devices/revoke")
+            val enroll = calls.indexOf("/v1/devices/enroll")
+            assertTrue(exchange >= 0 && exchange < cleanup && cleanup < enroll && enroll < calls.indexOf("/v1/device/policy"))
+            assertEquals(1, calls.count { it == "/v1/identity/devices/revoke" })
+            val fresh = checkNotNull(LoginPayload.decode(f.journal.readProtected(pending), pending).session).session
+            assertTrue(fresh.deviceId == pending.deviceId && fresh == f.server.sessions.getValue(pending.thumbprint))
+            val previousValues = setOf(oldSession.accessToken, oldSession.refreshToken, oldSession.nonce)
+            val newValues = setOf(fresh.accessToken, fresh.refreshToken, fresh.nonce)
+            assertTrue(newValues.size == 3 && newValues.none { it in previousValues })
+            assertTrue(pending.policyHash.isEmpty())
+            assertNull(f.journal.readAssignment(pending))
+            assertFalse(f.controller.allowsConnect())
+
+            f.server.policyReady = true
+            f.controller.retry(pending.generation); f.idle()
+            assertEquals(LoginPhase.POLICY_CACHED, f.journal.snapshot().phase)
+            val ticket = f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket, listOf(false))); f.idle()
+            assertTrue(f.controller.finishAssignment(ticket, listOf(true), true)); f.idle()
+            f.restart()
+            val restored = f.journal.snapshot()
+            assertTrue(restored.thumbprint == pending.thumbprint && restored.deviceId == pending.deviceId)
+            assertTrue(restored.tombstones.isEmpty() && f.server.activeKeys == setOf(pending.thumbprint))
+            assertThrows(IllegalStateException::class.java) { DeviceKey.open(old.keyAlias) }
+            assertEquals(2, f.server.enrollBodies.size)
+            val state = checkNotNull(f.journal.readAssignment(restored))
+            assertEquals("committed", state.journal.phase)
+            val clock = checkNotNull(state.time)
+            val at = clock.window(clock.boot, SystemClock.elapsedRealtime()).upperMs
+            val active = checkNotNull(state.journal.active)
+            val roots = f.server.bootstrap.roots
+            Policy.verifyBound(active, roots, restored.deviceId, restored.thumbprint, at)
+            assertThrows(IllegalArgumentException::class.java) { Policy.verifyBound(oldPolicy, roots, restored.deviceId, restored.thumbprint, at) }
+            assertThrows(IllegalArgumentException::class.java) { Policy.verifyBound(active, roots, restored.deviceId, old.thumbprint, at) }
+            assertTrue(f.controller.allowsConnect())
+        }
+
+    private fun verifyRegisteredKeyLoss(replace:Boolean, afterLoss:((Fixture, LoginIntent)->Unit)?=null)=fixture {f->
         // Own a newly allocated AndroidKeyStore entry. Never select a deletion target from disk.
         val initial=f.journal.snapshot()
         check(f.namespace.startsWith("test-") && initial.phase==LoginPhase.SIGNED_OUT && initial.keyAlias.isEmpty())
@@ -2744,6 +2839,7 @@ class LoginControllerTest {
             assertTrue(f.controller.startReauthentication(before.generation,before.revision));f.idle()
         }
         assertFenced()
+        afterLoss?.invoke(f,before)
     }
     @Test fun repeatKeycloakLoginKeepsDevicePolicyAndFencesPreviousResults()=fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
@@ -2863,6 +2959,200 @@ class LoginControllerTest {
         f.controller.cancel();f.idle()
         assertEquals("gone",f.controller.chatResult(id,before.generation).getString("state"))
     }
+    @Test fun fullBinaryChatPartSurvivesControllerAndSignedRequestBudget() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin())
+        f.idle()
+        val before = f.journal.snapshot()
+        val bytes = ByteArray(ChatLimits.chunk) { -1 }
+        val upload = ChatLimits.id()
+        val part = JSONObject().put("upload", upload).put("part", 99)
+            .put("data", Base64.getEncoder().encodeToString(bytes)).put("sha256", ChatLimits.hash(bytes))
+        val request = ChatIpc.readStart(ChatIpc.start(before.generation, "uploads/part", part))
+        val ticket = ChatLimits.id()
+        val received = AtomicBoolean(false)
+        f.server.chatResponder = { action, body ->
+            check(action == "uploads/part" && body.getString("upload") == upload && body.getInt("part") == 99)
+            check(Base64.getDecoder().decode(body.getString("data")).contentEquals(bytes))
+            check(body.getString("sha256") == ChatLimits.hash(bytes))
+            received.set(true)
+            200 to JSONObject().put("ok", true)
+        }
+        try {
+            assertThrows(IllegalArgumentException::class.java) {
+                f.controller.chatStart(ticket, before.generation, "uploads/part", "a".repeat(360_449))
+            }
+            assertTrue(f.controller.chatStart(ticket, request.generation, request.action, request.body))
+            f.idle()
+            val result = ChatIpc.result(f.controller.chatResult(ticket, request.generation))
+            assertTrue((ChatIpc.readResult(result) as JSONObject).getBoolean("ok"))
+            assertTrue(received.get())
+            assertEquals(before.generation, f.journal.snapshot().generation)
+            assertEquals(before.policyHash, f.journal.snapshot().policyHash)
+        } finally {
+            f.controller.chatCancel(ticket)
+            f.server.chatResponder = null
+        }
+    }
+
+    @Test fun logoutDuringUploadDropsLateSuccessAndIsolatesTheNextAccount() = fixture { f ->
+        f.interruptChatUpload(switchAccount = true)
+    }
+
+    @Test fun losingAdminDuringUploadRequiresReviewWithoutPublishingOrLoggingOut() = fixture { f ->
+        f.interruptChatUpload(switchAccount = false)
+    }
+
+    private fun Fixture.interruptChatUpload(switchAccount: Boolean) {
+        server.policyReady = true
+        controller.callback(begin())
+        idle()
+        val first = journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED, first.phase)
+        val dialog = ChatLimits.id()
+        val id = ChatLimits.id()
+        val remote = ChatLimits.id()
+        val bytes = "synthetic attachment".toByteArray()
+        val entered = CountDownLatch(1)
+        val releasePart = CountDownLatch(1)
+        val admin = AtomicBoolean(true)
+        val partReply = AtomicInteger()
+        val start = server.paths.size
+        server.chatResponder = { action, body ->
+            when (action) {
+                "self" -> 200 to JSONObject().put("admin", admin.get())
+                "uploads/begin" -> {
+                    check(admin.get() && body.getString("conversation") == dialog && !body.has("localId"))
+                    body.remove("conversation")
+                    body.remove("clientId")
+                    200 to JSONObject().put("attachment", body.put("id", remote))
+                        .put("complete", false).put("parts", JSONArray())
+                }
+                "uploads/part" -> {
+                    check(body.getString("upload") == remote && body.getInt("part") == 0)
+                    check(Base64.getDecoder().decode(body.getString("data")).contentEquals(bytes))
+                    check(body.getString("sha256") == ChatLimits.hash(bytes))
+                    entered.countDown()
+                    check(releasePart.await(10, TimeUnit.SECONDS))
+                    // The wire can deliver a successful response after local cancellation.
+                    val status = if (admin.get()) 200 else 403
+                    partReply.set(status)
+                    status to JSONObject().put("ok", status == 200)
+                }
+                else -> error("unexpected chat operation")
+            }
+        }
+        fun self(generation: Long): Boolean {
+            val ticket = ChatLimits.id()
+            assertTrue(controller.chatStart(ticket, generation, "self", "{}"))
+            idle()
+            val result = controller.chatResult(ticket, generation)
+            assertEquals("done", result.getString("state"))
+            controller.chatCancel(ticket)
+            return JSONObject(result.getString("body")).getBoolean("admin")
+        }
+        assertTrue(self(first.generation))
+        val queue = "test-" + ChatLimits.id()
+        val source = File.createTempFile("chat-session-", ".txt", context.cacheDir)
+        try {
+            source.writeBytes(bytes)
+            ChatOutbox(context, first.generation, queue).use { old ->
+                val file = old.importFile(source, "synthetic.txt", "text/plain", "file")
+                val fileId = file.getString("localId")
+                old.saveDraft(id, JSONObject().put("conversation", dialog).put("text", "old")
+                    .put("files", JSONArray().put(file)))
+                val key = DraftSelection(first.generation, dialog, id, checkNotNull(old.draft(id)))
+                val calls = mutableListOf<String>()
+                val sender = ChatSend(key, old) { action, body ->
+                    calls += action
+                    val ticket = ChatLimits.id()
+                    assertTrue(controller.chatStart(ticket, key.generation, action, body.toString()))
+                    try {
+                        if (action == "uploads/part") {
+                            try {
+                                assertTrue(entered.await(10, TimeUnit.SECONDS))
+                                assertEquals("pending", controller.chatResult(ticket, key.generation).getString("state"))
+                                if (switchAccount) controller.cancel() else admin.set(false)
+                            } finally { releasePart.countDown() }
+                        }
+                        idle()
+                        val result = controller.chatResult(ticket, key.generation)
+                        when (result.getString("state")) {
+                            "done" -> JSONObject(result.getString("body"))
+                            "failed" -> throw ChatFailure(result.getString("reason"))
+                            "gone" -> {
+                                assertFalse(result.has("body"))
+                                throw ChatFailure("ACCOUNT_CHANGED")
+                            }
+                            else -> error("chat request did not finish")
+                        }
+                    } finally { controller.chatCancel(ticket) }
+                }
+                val failure = assertThrows(ChatFailure::class.java) {
+                    kotlinx.coroutines.runBlocking { sender.send(false) {} }
+                }
+                assertEquals(ChatSend.Stage.FINISHED, sender.stage)
+                assertEquals(listOf("uploads/begin", "uploads/part"), calls)
+                val saved = checkNotNull(old.draft(id))
+                val local = saved.getJSONObject(LOCAL)
+                if (switchAccount) {
+                    assertEquals(200, partReply.get())
+                    assertEquals("ACCOUNT_CHANGED", failure.code)
+                    assertEquals(LoginPhase.SIGNED_OUT, journal.snapshot().phase)
+                    assertEquals(Delivery.QUEUED, delivery(saved))
+                    assertEquals(remote, local.getJSONArray("uploads").getString(0))
+                    val stale = ChatAttempt(key, local.getString("nonce"), saved)
+                    // The isolated controller leaves the test outbox intact. A new
+                    // login must isolate it even if logout cleanup was interrupted.
+                    server.subject = "another-synthetic-owner"
+                    admin.set(false)
+                    controller.callback(begin())
+                    idle()
+                    val second = journal.snapshot()
+                    assertEquals(LoginPhase.POLICY_CACHED, second.phase)
+                    assertNotEquals(first.ownerTag, second.ownerTag)
+                    assertTrue(second.generation > first.generation)
+                    assertFalse(controller.chatStart(ChatLimits.id(), key.generation, "uploads/complete",
+                        JSONObject().put("upload", remote).toString()))
+                    ChatOutbox(context, second.generation, queue).use { fresh ->
+                        assertTrue(fresh.drafts().isEmpty())
+                        assertThrows(IllegalStateException::class.java) { fresh.chunk(fileId, 0) }
+                        val replacement = JSONObject().put("conversation", dialog).put("text", "new").put("files", JSONArray())
+                        fresh.saveDraft(id, replacement)
+                        // Even a perfect match on draft ID, dialog and body cannot replace generation ownership.
+                        val staleClick = DraftSelection(key.generation, dialog, id, replacement)
+                        val rejected = assertThrows(ChatFailure::class.java) { fresh.acquire(staleClick, true) }
+                        assertEquals("ACCOUNT_CHANGED", rejected.code)
+                        assertThrows(ChatFailure::class.java) { old.seal(stale) }
+                        assertThrows(ChatFailure::class.java) { old.requireReview(stale, 0) }
+                        assertEquals(replacement.toString(), checkNotNull(fresh.draft(id)).toString())
+                    }
+                } else {
+                    assertEquals(403, partReply.get())
+                    assertEquals("ACCESS_DENIED", failure.code)
+                    assertEquals(Delivery.RETRY, delivery(saved))
+                    assertEquals("", local.getJSONArray("uploads").getString(0))
+                    ChatOutbox(context, first.generation, queue).use { reopened ->
+                        assertNull(nextAutomatic(reopened.drafts(), dialog, dialog))
+                        assertArrayEquals(bytes, reopened.chunk(fileId, 0))
+                    }
+                    assertEquals(first.generation, journal.snapshot().generation)
+                    assertEquals(first.policyHash, journal.snapshot().policyHash)
+                    assertEquals(LoginPhase.POLICY_CACHED, journal.snapshot().phase)
+                }
+                assertFalse(self(journal.snapshot().generation))
+                assertEquals(listOf("/v1/chat/self", "/v1/chat/uploads/begin", "/v1/chat/uploads/part", "/v1/chat/self"),
+                    server.paths.drop(start).filter { it.startsWith("/v1/chat/") })
+            }
+        } finally {
+            releasePart.countDown()
+            server.chatResponder = null
+            source.delete()
+            ChatOutbox.erase(context, queue)
+            context.deleteDatabase(File(context.noBackupFilesDir, "$queue.db").path)
+        }
+    }
+
     @Test fun chatResumesPersistedRefreshAfterTransportLossWithoutManualLogin()=fixture {f->
         f.server.policyReady=true;f.server.shortAccess=true
         f.server.capabilitySchemaHints=emptyList()
@@ -3086,9 +3376,10 @@ class LoginControllerTest {
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
         val ticket=f.controller.assignmentTicket();val s=f.journal.snapshot()
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            assertTrue(f.controller.beginAssignment(ticket,listOf(false)))
+            assertTrue(f.controller.beginAssignment(ticket,emptyList()))
         }
         f.idle();assertEquals("applying",f.journal.readAssignment(s)!!.journal.phase)
+        assertTrue(f.journal.readAssignment(s)!!.journal.baseline.isEmpty())
         val config=f.controller.assignedRuntime.config(s)
         assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
         val committed=f.journal.readAssignment(s)!!;assertEquals("committed",committed.journal.phase)
@@ -3154,6 +3445,121 @@ class LoginControllerTest {
         assertEquals(after.deviceId,restored.deviceId);assertEquals(after.thumbprint,restored.thumbprint)
         assertEquals(renewed.journal,f.journal.readAssignment(restored)!!.journal)
         assertEquals(config,f.controller.assignedRuntime.config(restored));assertTrue(f.controller.allowsConnect())
+    }
+    @Test fun signedOfflineNasRecoversNonRuAndNewRegressionRollsBackOnlyOnce() = fixture(reportVpnOn = { true }) { f ->
+        val gate = Gate(30, true, listOf(
+            Check("non_ru", "https_204", "https://outside.example.invalid/generate_204"),
+            Check("nas", "tcp_banner", "nas.example.invalid", 22, "SSH-"),
+        ))
+        f.server.activationGate = gate
+        f.server.policyRefreshAfterMs = 300_000L
+        f.server.policyReady = true
+        f.controller.callback(f.begin())
+        f.idle()
+        val policies = RuntimePolicies(context) { f.controller }
+        fun state() = checkNotNull(f.journal.readAssignment(f.journal.snapshot()))
+        fun poll(revision: Long, tag: String) {
+            val reads = f.server.paths.count { it == "/v1/device/policy" }
+            f.server.engineTag = tag
+            f.server.policyRevision = revision
+            f.controller.retry(f.journal.snapshot().generation)
+            f.idle()
+            assertEquals(reads + 1, f.server.paths.count { it == "/v1/device/policy" })
+        }
+        // Simulate endpoint outcomes in the signed check order. The worker,
+        // assignment journal, baseline comparison and delivery use real code.
+        fun measure(plan: Gate, nonRu: Boolean, nas: Boolean) = ProbePool().use { pool ->
+            assertEquals(gate, plan)
+            val batch = CheckJob(pool, Probe { check, scope ->
+                scope.enter(Stage.RESPONSE)
+                when (check.id) {
+                    "non_ru" -> nonRu
+                    "nas" -> nas
+                    else -> error("unexpected activation check")
+                }
+            }).run(plan.checks)
+            assertTrue(batch.complete && batch.observations.all { it.stage == Stage.RESPONSE && it.failure == null })
+            batch.values().also { assertEquals(listOf(nonRu, nas), it) }
+        }
+        val first = policies.read()
+        val original = checkNotNull(policies.allowed(first.journal.candidate, first))
+        assertTrue(policies.begin(emptyList()))
+        f.idle()
+        assertTrue(policies.finish(measure(original.payload.activation, true, true), true))
+        f.idle()
+        assertEquals("committed", state().journal.phase)
+        val good = checkNotNull(state().journal.lastGood)
+        assertEquals(original.envelope, good)
+
+        fun replace(revision: Long, tag: String, nonRuBefore: Boolean, nonRuAfter: Boolean): AssignmentState {
+            poll(revision, tag)
+            val prepared = policies.read()
+            val previous = checkNotNull(policies.allowed(prepared.journal.active, prepared))
+            val next = checkNotNull(policies.allowed(prepared.journal.candidate, prepared))
+            assertEquals(revision, next.payload.revision)
+            assertEquals(revision - 1, previous.payload.revision)
+            val engineHash = Policy.hash(checkNotNull(policies.config { null }))
+            val baseline = checkNotNull(MeasuredBaseline.capture(prepared.journal, previous, engineHash, next,
+                7, 11, measure(next.payload.activation, nonRuBefore, false)))
+            assertTrue(policies.begin(baseline.values))
+            f.idle()
+            val applying = state().journal
+            assertTrue(baseline.matches(applying, 7, 11))
+            assertEquals(next.payload.contentHash, Policy.hash(checkNotNull(policies.config { null })))
+            val actual = measure(next.payload.activation, nonRuAfter, false)
+            assertEquals(!nonRuBefore || nonRuAfter, Policy.allowsDegraded(applying, next, actual))
+            // Hold the final observations constant. Only the measured baseline
+            // distinguishes an existing double outage from a new regression.
+            val bothDown = listOf(false, false)
+            assertEquals(!nonRuBefore, Policy.allowsDegraded(applying, next, bothDown))
+            assertEquals(if (nonRuBefore) "rolled_back" else "degraded",
+                Policy.finish(applying, next, bothDown, true).phase)
+            assertTrue(policies.finish(actual, true))
+            f.idle()
+            return state().also {
+                assertNull(it.journal.candidate)
+                assertEquals(good, it.journal.lastGood)
+                assertEquals(next.envelope, it.journal.desired)
+            }
+        }
+        val degraded = replace(2, "recovered", nonRuBefore = false, nonRuAfter = true)
+        assertEquals("degraded", degraded.journal.phase)
+        assertEquals("baseline_also_unavailable", degraded.journal.reason)
+        assertEquals(degraded.journal.desired, degraded.journal.active)
+        assertTrue(degraded.journal.failedRevisions.isEmpty())
+        val recovered = checkNotNull(degraded.activationReport)
+        assertEquals("degraded", recovered.outcome)
+        assertEquals(2L, recovered.activePolicyRevision)
+        assertTrue(f.controller.refreshAssignment(false))
+        f.idle()
+        assertEquals(listOf(recovered), f.server.activationReports.toList())
+        f.restart()
+        poll(2, "recovered")
+        assertEquals(degraded.journal, state().journal)
+
+        // The same NAS is still down. Only the now-working NON_RU check regresses.
+        val failed = replace(3, "regression", nonRuBefore = true, nonRuAfter = false)
+        assertEquals("rolled_back", failed.journal.phase)
+        assertEquals("activation_failed", failed.journal.reason)
+        assertEquals(listOf(3L), failed.journal.failedRevisions)
+        assertEquals(good, failed.journal.active)
+        assertEquals(original.engineConfig, policies.config { null })
+        val rollback = checkNotNull(failed.activationReport)
+        assertEquals("rolled_back", rollback.outcome)
+        assertEquals(3L, rollback.policyRevision)
+        assertEquals(1L, rollback.activePolicyRevision)
+        assertTrue(f.controller.refreshAssignment(false))
+        f.idle()
+        assertFalse(policies.rollback("activation_deadline"))
+        // A late success can enter the queue, but cannot publish another outcome.
+        assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(), listOf(true, true), true))
+        f.idle()
+        assertEquals(failed, state())
+        poll(3, "regression")
+        assertEquals(failed.journal, state().journal)
+        assertEquals(rollback, state().activationReport)
+        assertFalse(f.controller.refreshAssignment(false))
+        assertEquals(listOf(recovered, rollback), f.server.activationReports.toList())
     }
     @Test fun assignedFailedReplacementRollsBackAndRejectsStaleActivationResults() = fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()
@@ -3595,7 +4001,7 @@ class LoginControllerTest {
         assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
         val applying=f.controller.assignmentTicket();val login=f.journal.snapshot()
         val raw=f.controller.assignedRuntime.config(login);val hash=Policy.hash(raw);val owned=login.overlayNamespaces.single()
-        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash)
+        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
         val evidence=Identity.random();val proof=org.json.JSONObject().put("namespace",owned).put("identityEvidence",evidence).toString()
         assertFalse(f.controller.overlayIdentity(UUID.randomUUID().toString(),hash,proof){true})
         assertFalse(f.controller.overlayIdentity(session,hash,proof){false})
@@ -3616,6 +4022,117 @@ class LoginControllerTest {
         assertEquals(raw,f.controller.assignedRuntime.config(f.journal.snapshot()))
         assertFalse(org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0).has("setup_key"))
         assertEquals(1,f.server.overlayFetchBodies.size)
+    }
+    private fun Fixture.startKeylessOverlay(): Pair<String,String> {
+        server.policyReady=true
+        server.managedOverlayPolicy=true
+        controller.callback(begin());idle()
+        assertTrue(controller.beginAssignment(controller.assignmentTicket(),listOf(false)));idle()
+        val applying=controller.assignmentTicket()
+        val login=journal.snapshot()
+        val hash=Policy.hash(controller.assignedRuntime.config(login))
+        val session=UUID.randomUUID().toString()
+        controller.overlayStarting(session,hash,controller.overlayStamp(hash))
+        assertEquals("enrolling",controller.overlayLaunchMode(hash))
+        assertNull(controller.captureOverlayLease(session,hash))
+        val proof=org.json.JSONObject().put("namespace",login.overlayNamespaces.single())
+            .put("identityEvidence",Identity.random()).toString()
+        // The old registration callback must also fail when a launch with
+        // the same session and hash replaces it during the admission check.
+        var replaced=false
+        assertFalse(controller.overlayIdentity(session,hash,proof){
+            if(!replaced){replaced=true;controller.overlayStarting(session,hash,controller.overlayStamp(hash))}
+            true
+        })
+        assertTrue(replaced)
+        assertTrue(controller.overlayIdentity(session,hash,proof){true});idle()
+        assertTrue(controller.finishAssignment(applying,listOf(true),true));idle()
+        assertEquals("keyless",controller.overlayLaunchMode(hash))
+        // Registration replaced the material, but the host still launched with a setup key.
+        assertNull(controller.captureOverlayLease(session,hash))
+        controller.overlayStopped(session)
+        assertNull(controller.captureOverlayLease(session,hash))
+        controller.overlayStarting(session,hash,controller.overlayStamp(hash))
+        return session to hash
+    }
+    @Test fun keylessOverlayLeaseRequiresCurrentOwnerAndMatchingExit()=fixture{f->
+        val (session,hash)=f.startKeylessOverlay()
+        val other=UUID.randomUUID().toString()
+        val lease=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        assertTrue(lease.current());assertFalse(lease.released())
+        assertTrue(lease.matches(session));assertFalse(lease.matches(other));assertFalse(lease.matches(""))
+        assertEquals("OverlayOwnerLease([redacted])",lease.toString())
+        assertEquals("OverlayRuntimeMaterial([redacted])",lease.material.toString())
+        assertEquals("keyless",lease.material.launchMode)
+        assertEquals(f.journal.snapshot().generation,lease.material.loginGeneration)
+        assertNull(f.controller.captureOverlayLease(other,hash))
+        assertNull(f.controller.captureOverlayLease(session,"0".repeat(64)))
+        f.controller.overlayStopped(other)
+        assertTrue(lease.current());assertFalse(lease.released())
+        f.controller.overlayStopped(session)
+        assertFalse(lease.current());assertTrue(lease.released())
+        assertTrue(lease.matches(session));assertFalse(lease.matches(other))
+        assertNull(f.controller.captureOverlayLease(session,hash))
+        // Even a non-overlay launch ends this narrow handoff window.
+        f.controller.overlayStarting(other,"0".repeat(64),f.controller.overlayStamp("0".repeat(64)))
+        f.controller.overlayStopped(other)
+        assertFalse(lease.current());assertFalse(lease.released())
+        val blank=" ".repeat(16)
+        f.controller.overlayStarting(blank,hash,f.controller.overlayStamp(hash))
+        assertNull(f.controller.captureOverlayLease(blank,hash))
+        f.controller.overlayStopped(blank)
+        assertEquals(1,f.server.overlayFetchBodies.size)
+    }
+    @Test fun keylessOverlayLeaseRejectsRepeatedSessionAndLogout()=fixture{f->
+        val (session,hash)=f.startKeylessOverlay()
+        val first=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        val second=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        assertSame(first.material,second.material)
+        assertFalse(first.current());assertFalse(first.released())
+        f.controller.overlayStopped(session)
+        assertFalse(first.released());assertTrue(second.released())
+        f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        assertFalse(second.released())
+        val third=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        f.controller.overlayStopped(session)
+        assertFalse(first.released());assertFalse(second.released());assertTrue(third.released())
+        f.controller.cancel()
+        assertFalse(third.current());assertFalse(third.released());assertFalse(third.material.available())
+        f.idle()
+        assertNull(f.controller.captureOverlayLease(session,hash))
+    }
+    @Test fun keylessOverlayLeaseRejectsMaterialRenewalWithUnchangedConfig()=fixture{f->
+        val (session,hash)=f.startKeylessOverlay()
+        val old=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        val raw=f.controller.assignedRuntime.config(f.journal.snapshot())
+        var renderedStamp:io.syn443.android.vpn.OverlayRuntimeMaterial.Stamp?=null
+        f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace),launched={renderedStamp=it})
+        val original=checkNotNull(renderedStamp)
+        assertSame(old.material.stamp,original)
+        assertTrue(f.controller.overlayLaunchCurrent(session,hash,original))
+        f.server.policyLifetimeMs+=120_000L
+        f.server.policyRevision=2
+        f.controller.retry(f.journal.snapshot().generation);f.idle()
+        assertEquals(hash,Policy.hash(f.controller.assignedRuntime.config(f.journal.snapshot())))
+        assertEquals("keyless",f.controller.overlayLaunchMode(hash))
+        assertFalse(old.material.available());assertFalse(old.current())
+        assertNull(f.controller.captureOverlayLease(session,hash))
+        assertFalse(f.controller.overlayLaunchCurrent(session,hash,original))
+        f.controller.overlayStopped(session)
+        assertThrows(io.syn443.android.vpn.OverlayLaunchPending::class.java) {
+            f.controller.overlayStarting(session,hash,original)
+        }
+        assertNull(f.controller.captureOverlayLease(session,hash))
+        assertFalse(old.released())
+        f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        val renewed=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        assertNotSame(old.material,renewed.material)
+        assertTrue(renewed.material.binding.offlineUntilMs>old.material.binding.offlineUntilMs)
+        assertEquals(1,f.server.overlayFetchBodies.size)
+        f.restart()
+        assertFalse(renewed.current());assertFalse(renewed.released())
+        assertNull(f.controller.captureOverlayLease(session,hash))
     }
     @Test fun managedControllerLogoutFencesALateCredentialAndKeepsNoRuntimeMaterial()=fixture{f->
         f.server.policyReady=true;f.server.managedOverlayPolicy=true;f.server.holdOverlayFetch=true
@@ -3655,6 +4172,10 @@ class LoginControllerTest {
         assertEquals(OverlayPhase.RESERVED,record.phase)
         val raw=f.controller.assignedRuntime.read(login).candidate!!.engineConfig;val hash=Policy.hash(raw)
         assertEquals("waiting",f.controller.overlayLaunchMode(hash));assertFalse(f.controller.overlayHasSetup(hash))
+        val waitingSession=UUID.randomUUID().toString()
+        f.controller.overlayStarting(waitingSession,hash,f.controller.overlayStamp(hash))
+        assertNull(f.controller.captureOverlayLease(waitingSession,hash))
+        f.controller.overlayStopped(waitingSession)
         val waiting=org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0)
         assertTrue(waiting.getBoolean("credential_pending"));assertFalse(waiting.has("setup_key"))
         assertFalse(File(waiting.getString("state_directory")).exists())
@@ -3729,7 +4250,8 @@ class LoginControllerTest {
         assertEquals("reconciling",f.controller.overlayLaunchMode(hash));assertFalse(f.controller.overlayHasSetup(hash))
         val probe=org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0)
         assertTrue(probe.getBoolean("recover_existing"));assertFalse(probe.has("setup_key"));assertEquals(1,f.server.overlayFetchBodies.size)
-        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash)
+        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        assertNull(f.controller.captureOverlayLease(session,hash))
         val proof=org.json.JSONObject().put("namespace",owned).put("identityEvidence",Identity.random()).toString()
         assertFalse(f.controller.overlayIdentity(session,hash,proof){false})
         assertTrue(f.controller.overlayIdentity(session,hash,proof){true});f.idle()
@@ -3746,7 +4268,7 @@ class LoginControllerTest {
         assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
         assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(),listOf(true),true));f.idle()
         val login=f.journal.snapshot();val old=f.controller.assignedRuntime.config(login);val oldHash=Policy.hash(old)
-        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,oldHash)
+        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,oldHash,f.controller.overlayStamp(oldHash))
         f.server.overlayReference=Identity.random();f.server.policyRevision=2;f.server.managedTag="renamed-home"
         f.controller.retry(login.generation);f.idle()
         assertEquals(1,f.server.overlayFetchBodies.size);assertTrue(f.server.overlayConsumeBodies.isEmpty())

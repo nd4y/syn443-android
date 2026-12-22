@@ -49,7 +49,8 @@ def inspect_manifest(xml, metadata):
     vpn, = [item for item in app.findall("service") if name(item) == PACKAGE + ".vpn.TunnelService"]
     if vpn.get(ANDROID + "permission") != "android.permission.BIND_VPN_SERVICE":
         raise ValueError("VPN service missing the system permission")
-    if (any(name(item) == PACKAGE + ".HostProbeService" for item in app.findall("service")) or
+    probes = {PACKAGE + ".HostProbeService", PACKAGE + ".EarlyEngineProbeService"}
+    if (any(name(item) in probes for item in app.findall("service")) or
             any("io.syn443.chat.fixture" in item.get(ANDROID + "authorities", "").split(";")
                 for item in app.findall("provider"))):
         raise ValueError("debug fixture in release package")

@@ -36,16 +36,23 @@ print("Closed route graph: shared positive/negative contract fixtures locked")
 enrollment_api = json.loads((root / "contracts/v1/enrollment-openapi.json").read_text())
 inventory_schemas = enrollment_api["components"]["schemas"]
 for name in ("Enroll", "CapabilityInput", "CapabilitySnapshot"):
-    assert inventory_schemas[name]["properties"]["capabilities"]["maxItems"] == 19
+    assert inventory_schemas[name]["properties"]["capabilities"]["maxItems"] == 22
 for name in ("CapabilitySnapshot", "CapabilityRequest"):
-    assert inventory_schemas[name]["properties"]["version"]["maximum"] == 16
+    assert inventory_schemas[name]["properties"]["version"]["maximum"] == 19
 hint = "X-SYN443-Device-Capability-Schema"
 for path, methods in enrollment_api["paths"].items():
     for method, action in methods.items():
         if not isinstance(action, dict):
             continue
         proof_marker = [p for p in action.get("parameters", []) if p.get("name") == "X-SYN443-Accept-HTTPS-Body"]
-        negotiated = method == "get" and path in {"/v1/device/policy", "/v1/device/capabilities", "/v1/devices/capabilities"}
+        inventory = method in ("get", "post") and path in {"/v1/device/capabilities", "/v1/devices/capabilities"}
+        extension = [p for p in action.get("parameters", []) if p.get("name") == "X-SYN443-Accept-Extended-Capabilities"]
+        assert len(extension) == int(inventory)
+        if inventory:
+            item, = extension
+            assert item["in"] == "header" and item["required"] is False
+            assert item["schema"] == {"type": "string", "const": "1"}
+        negotiated = inventory or (method == "get" and path == "/v1/device/policy")
         assert len(proof_marker) == int(negotiated)
         if negotiated:
             marker, = proof_marker
@@ -59,7 +66,8 @@ for path, methods in enrollment_api["paths"].items():
             )
             assert (header is not None) == expected
             if expected:
-                assert header["schema"] == {"type": "string", "enum": ["18/15", "19/16"]}
+                versions = ["18/15", "19/16"] + (["22/19"] if inventory else [])
+                assert header["schema"] == {"type": "string", "enum": versions}
 
 profile_name="route-check-profile-v2"
 assert {profile_name+".schema.json",profile_name+"-vectors.json"} <= lock["files"].keys()
@@ -122,6 +130,13 @@ assert {"if":{"properties":{"method":{"const":"https_body"}}},
         "else":{"not":{"required":["expected_body_sha256"]}}} in legacy_check["allOf"]
 body_payload = json.loads((root/"contracts/v1/policy-payload.schema.json").read_bytes())
 assert "route.https-body.v1" in body_payload["properties"]["requiredCapabilities"]["items"]["enum"]
+restricted = "netbird.restricted.v1"
+assert body_payload["properties"]["requiredCapabilities"]["items"]["enum"].count(restricted) == 1
+restricted_rule, = (item["then"]["properties"] for item in body_payload["allOf"]
+                    if item.get("if") == {"properties": {"requiredCapabilities": {"contains": {"const": restricted}}}})
+assert restricted_rule["schemaVersion"] == {"const": 2} and restricted_rule["operation"] == {"const": "configure"}
+assert restricted_rule["requiredCapabilities"] == {"allOf": [{"contains": {"const": item}} for item in (
+    "netbird.direct", "netbird.vless", "overlay.credentials.v1", "network.cellular-detection.v1", "route.adaptive-tcp.v1")]}
 print("HTTP control Action uses the same closed check profile and exact XOR row")
 
 

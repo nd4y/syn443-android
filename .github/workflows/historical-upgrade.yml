@@ -22,6 +22,7 @@ on:
       - tools/protected_upgrade_inputs.py
       - tools/test_protected_upgrade_inputs.py
       - tools/run_installer_acceptance.sh
+      - tools/installer_emulator.sh
       - tools/run_enrolled_vpn.py
       - tools/enrollment_fixture.py
       - tools/test_fixture_capabilities.py

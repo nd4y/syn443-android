@@ -49,6 +49,32 @@ class AdaptiveRuntimeTest {
         assertNull(failure.cause)
     }
 
+    @Test fun terminalIPv4GuardRequiresOnlyReachableIPv4Exits() {
+        val input = fixture(2)
+        val chain = Decision.json.parseToJsonElement(input.graph).jsonObject.toMutableMap()
+        chain["templates"] = Decision.json.parseToJsonElement(
+            """[{"id":"single","slots":[["hop-000"],["hop-001"]]}]""")
+        val disconnected = canonical(JsonObject(chain))
+        chain["edges"] = Decision.json.parseToJsonElement(
+            """[{"from":"hop-000","to":"hop-001","features":["TCP","IPV4"]}]""")
+        val connected = canonical(JsonObject(chain))
+        fun runtime(first: String, last: String, graph: String = input.graph): AdaptiveRuntime {
+            val entry = profile("hop-000", 2000, "socks", ",\"version\":\"$first\"")
+            val exit = profile("hop-001", 2001, "socks", ",\"version\":\"$last\"")
+            return AdaptiveRuntime.decode(wire(input.copy(graph = graph,
+                catalogue = """{"hop-000":$entry,"hop-001":$exit}""")))
+        }
+        val mixed = runtime("4a", "5")
+        assertTrue(mixed.hasIPv4OnlyExit("inside", "managed-inside"))
+        assertFalse(mixed.onlyIPv4Exits("inside", "managed-inside"))
+        assertTrue(runtime("4", "4a").onlyIPv4Exits("inside", "managed-inside"))
+        assertFalse(runtime("5", "5").onlyIPv4Exits("inside", "managed-inside"))
+        assertFalse(runtime("4", "5", connected).onlyIPv4Exits("inside", "managed-inside"))
+        assertTrue(runtime("5", "4", connected).onlyIPv4Exits("inside", "managed-inside"))
+        assertFalse(runtime("4", "4a", disconnected).onlyIPv4Exits("inside", "managed-inside"))
+        assertThrows(IllegalArgumentException::class.java) { mixed.onlyIPv4Exits("inside", "other") }
+    }
+
     @Test fun independentSetupEstimateRequiresHomogeneousKnownTransports() {
         val input = fixture(3)
         val single = listOf("hop-000")

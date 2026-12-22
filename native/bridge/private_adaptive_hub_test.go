@@ -312,7 +312,7 @@ func TestPrivateAdaptiveHubStrictPlansModesReceiptsAndFreshness(t *testing.T) {
 			t.Fatal("rejected declaration started a private constructor")
 		}
 	})
-	for _, scenario := range []string{"missing plan", "extra plan", "wrong group", "empty checks", "too many checks", "invalid check", "unknown catalogue", "duplicate metadata", "UDP requested", "ICMP requested", "TCP absent", "internal country", "public without country", "wrong country class", "country query", "country path", "country fragment"} {
+	for _, scenario := range []string{"missing plan", "extra plan", "wrong group", "empty checks", "too many checks", "invalid check", "unknown catalogue", "duplicate metadata", "UDP requested", "ICMP requested", "TCP absent", "internal country", "unqualified status", "public without country", "wrong country class", "country query", "country path", "country fragment"} {
 		t.Run(scenario, func(t *testing.T) {
 			raw := append([]byte(nil), metadata...)
 			checks := map[string][]routeCheck{"inside": append([]routeCheck(nil), plans["inside"]...)}
@@ -340,6 +340,8 @@ func TestPrivateAdaptiveHubStrictPlansModesReceiptsAndFreshness(t *testing.T) {
 				raw = privateAdaptiveMetadata(t, paths, "INTERNAL", []string{"TCP", "ICMP", "IPV4"})
 			case "TCP absent":
 				raw = privateAdaptiveMetadata(t, paths, "INTERNAL", []string{"IPV4"})
+			case "unqualified status":
+				checks["inside"] = []routeCheck{{Method: "https_status", HTTPMethod: "GET", ExpectedStatus: 200, Target: "https://status.example.invalid/"}}
 			case "internal country":
 				checks["inside"] = []routeCheck{{Method: "https_exit_country", Target: "https://geo.example.invalid/", ExpectedExitClass: "RU"}}
 			default:

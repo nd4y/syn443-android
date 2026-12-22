@@ -40,20 +40,67 @@ import java.util.Base64
     @EncodeDefault(EncodeDefault.Mode.NEVER) val keyThumbprint: String = "",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val decisionBundle: String = "")
 data class Verified(val envelope: String, val payload: Payload, val engineConfig: String, val homeProof:HomeWiFiProof?=null, val modeSelection:NetworkModePolicy?=null, val decisionProgram: VerifiedFailoverProgram? = null,
-    val cellularDetection: CellularDetectionPolicy? = null)
+    val cellularDetection: CellularDetectionPolicy? = null, val restrictedNetBird: RestrictedNetBirdPolicy? = null)
 enum class Preparation { WAIT, REVOKE_OWNER, BEGIN_WITHOUT_BASELINE, CHECK_BASELINE }
 @Serializable data class Journal(val phase: String = "idle", val desired: String? = null,
     val active: String? = null, val lastGood: String? = null, val candidate: String? = null,
     val maxRevision: Long = 0, val epoch: Long = 0, val floor: Long = 0,
     val activationGeneration: Long = 0, val failedRevisions: List<Long> = emptyList(),
     val failedSnapshots: List<String> = emptyList(),
+    // Empty means unmeasured. A non-empty vector contains only completed checks,
+    // in the exact order of the signed candidate, run on the previous engine.
     val baseline: List<Boolean> = emptyList(), val reason: String = "")
+
+/** A comparison cannot cross a user restart, network change or different check plan.
+ * This witness stays in memory only. The candidate's engine/session may legitimately
+ * replace the baseline engine between the two batches. */
+class MeasuredBaseline private constructor(
+    private val intent: Long, private val network: Long, private val activation: Long,
+    private val previous: String, private val candidate: String, val values: List<Boolean>,
+) {
+    fun matches(j: Journal, currentIntent: Long, currentNetwork: Long): Boolean =
+        currentIntent == intent && currentNetwork == network && j.phase == "applying" &&
+            j.activationGeneration == activation && j.active == previous && j.candidate == candidate &&
+            j.baseline == values
+
+    override fun toString() = "MeasuredBaseline([redacted])"
+
+    companion object {
+        /** The caller supplies a currently authorized previous version and only a
+         * complete batch measured against the candidate's own signed targets. */
+        fun capture(j: Journal, previous: Verified?, runningHash: String, candidate: Verified,
+                    intent: Long, network: Long, results: List<Boolean>): MeasuredBaseline? {
+            if (j.phase != "prepared" || previous == null || previous.envelope != j.active ||
+                previous.payload.contentHash != runningHash || candidate.envelope != j.candidate ||
+                results.isEmpty() || results.size != candidate.payload.activation.checks.size) return null
+            return MeasuredBaseline(intent, network, j.activationGeneration, previous.envelope,
+                candidate.envelope, results.toList())
+        }
+    }
+}
 
 /** JCS subset: safe integers only; engine JSON is an opaque, hashed UTF-8 string. */
 object Canonical {
     val json = Json { encodeDefaults = true; explicitNulls = true }
-    fun parse(text: String): JsonElement {
-        require(text.toByteArray(Charsets.UTF_8).size <= 524_288)
+    private enum class Scope { OTHER, ENGINE, ROUTE, RULES }
+
+    fun parse(text: String): JsonElement = parseDocument(text, Scope.OTHER, 524_288)
+
+    /** Read the hashed engine, never the signed envelope. The compiler may append
+     * one transport guard after all 128 portable rules in root.route.rules. */
+    fun parseEngine(text: String): JsonObject =
+        parseDocument(text, Scope.ENGINE, 262_144) as? JsonObject
+            ?: throw IllegalArgumentException("invalid_engine")
+
+    private fun transportDrop(value: JsonElement): Boolean {
+        if (value !is JsonObject || value.size != 3 ||
+            value["action"] != JsonPrimitive("reject") || value["method"] != JsonPrimitive("drop")) return false
+        val network = (value["network"] as? JsonArray)?.singleOrNull()
+        return network == JsonPrimitive("tcp") || network == JsonPrimitive("udp")
+    }
+
+    private fun parseDocument(text: String, root: Scope, limit: Int): JsonElement {
+        require(text.length <= limit && text.toByteArray(Charsets.UTF_8).size <= limit)
         class Parser {
             var i = 0
             fun ws() { while (i < text.length && text[i] in " \t\r\n") i++ }
@@ -77,16 +124,30 @@ object Canonical {
                 }
                 error("json_string")
             }
-            fun value(depth: Int): JsonElement {
+            fun value(depth: Int, scope: Scope = Scope.OTHER): JsonElement {
                 require(depth <= 24)
                 return when (peek()) {
                     '{' -> { take('{'); val map = linkedMapOf<String, JsonElement>()
                         if (peek() != '}') while (true) {
                             require(map.size < 64); val key = string(); require(!map.containsKey(key)); take(':')
-                            map[key] = value(depth + 1); if (peek() == '}') break; take(',')
+                            val child = when {
+                                scope == Scope.ENGINE && key == "route" -> Scope.ROUTE
+                                scope == Scope.ROUTE && key == "rules" -> Scope.RULES
+                                else -> Scope.OTHER
+                            }
+                            map[key] = value(depth + 1, child); if (peek() == '}') break; take(',')
                         }; take('}'); JsonObject(map) }
                     '[' -> { take('['); val list = arrayListOf<JsonElement>()
-                        if (peek() != ']') while (true) { require(list.size < 128); list.add(value(depth + 1)); if (peek() == ']') break; take(',') }
+                        if (peek() != ']') while (true) {
+                            if (list.size == 128) {
+                                require(scope == Scope.RULES && list.all { it is JsonObject })
+                                val guard = value(depth + 1)
+                                require(transportDrop(guard) && peek() == ']')
+                                list.add(guard)
+                                break
+                            }
+                            list.add(value(depth + 1)); if (peek() == ']') break; take(',')
+                        }
                         take(']'); JsonArray(list) }
                     '"' -> JsonPrimitive(string())
                     't', 'f', 'n' -> { val word = when (peek()) { 't' -> "true"; 'f' -> "false"; else -> "null" }
@@ -100,7 +161,7 @@ object Canonical {
                 }
             }
         }
-        val parser = Parser(); val value = parser.value(0); parser.ws(); require(parser.i == text.length); return value
+        val parser = Parser(); val value = parser.value(0, root); parser.ws(); require(parser.i == text.length); return value
     }
     fun encode(value: JsonElement): String = when (value) {
         is JsonObject -> value.keys.sorted().joinToString(",", "{", "}") { json.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(it)) + ":" + encode(value.getValue(it)) }
@@ -142,6 +203,9 @@ object Policy {
     const val ROUTE_EXIT_COUNTRY = "route.exit-country.v1"
     const val NETWORK_MODE_SELECTION = "network.mode-selection.v1"
     const val CELLULAR_DETECTION = CellularDetectionPolicy.CAPABILITY
+    // Parsed for contract tests only until the runtime can enforce both paths.
+    // Deliberately excluded from capabilities and therefore from admission.
+    const val NETBIRD_RESTRICTED = RestrictedNetBirdPolicy.CAPABILITY
     const val HOME_WIFI_PROOF = "network.home-proof.v1"
     const val ROUTE_HTTPS_STATUS = "route.https-status.v1"
     const val ROUTE_HTTPS_BODY = "route.https-body.v1"
@@ -202,6 +266,19 @@ object Policy {
         val text = utf8(decode64(parts[1])); val element = Canonical.parse(text); require(Canonical.encode(element) == text)
         return element.jsonObject
     }
+    internal fun restrictedNetBirdPlan(payload: Payload, engine: String): RestrictedNetBirdPolicy? {
+        val plan = RestrictedNetBirdPolicy.fromEngine(engine)
+        val required = payload.requiredCapabilities
+        require((plan != null) == (NETBIRD_RESTRICTED in required))
+        if (plan != null) {
+            require(payload.schemaVersion == 2 && payload.operation == "configure" &&
+                payload.algorithmRevision == ADAPTIVE_ALGORITHM &&
+                required.containsAll(setOf("netbird.direct", "netbird.vless", "overlay.credentials.v1",
+                    CELLULAR_DETECTION, ROUTE_ADAPTIVE_TCP, ROUTE_DECISION, "route.health.v1", "policy.keybound.v2")))
+        }
+        return plan
+    }
+
     fun verify(raw: String, keys: Map<String, String>, device: String, now: Long): Verified {
         val element = signedDocument(raw, keys, "syn443-policy+jws", 524_288)
         val objectValue=element.jsonObject
@@ -246,6 +323,7 @@ object Policy {
             requireNotNull(CellularDetectionPolicy.fromEngine(engine)) else null
         require((cellularDetection != null) == (CELLULAR_DETECTION in p.requiredCapabilities))
         if (cellularDetection != null) require(adaptiveVariant && p.schemaVersion == 2 && p.operation == "configure")
+        val restrictedNetBird = restrictedNetBirdPlan(p, engine)
         if (adaptiveVariant) {
             require(p.schemaVersion == 2 && p.operation == "configure" &&
                 "route.health.v1" in p.requiredCapabilities &&
@@ -295,7 +373,7 @@ object Policy {
                 ROUTE_DECISION in p.requiredCapabilities)
             VerifiedFailoverProgram.verify(p, keys, now)
         } else null
-        return Verified(raw, p, engine, homeProof, modeSelection, program, cellularDetection)
+        return Verified(raw, p, engine, homeProof, modeSelection, program, cellularDetection, restrictedNetBird)
     }
     fun verifyBound(raw:String,keys:Map<String,String>,device:String,ownThumbprint:String,now:Long):Verified =
         verify(raw,keys,device,now).also {require(it.payload.schemaVersion==2 && it.payload.keyThumbprint==ownThumbprint)}
@@ -309,14 +387,28 @@ object Policy {
             baseline = emptyList(), reason = "candidate_prepared")
     }
     fun begin(j: Journal, baseline: List<Boolean>): Journal {
-        require(j.phase == "prepared" && j.candidate != null); return j.copy(phase = "applying", baseline = baseline, reason = "candidate_applying")
+        require(j.phase == "prepared" && j.candidate != null)
+        return j.copy(phase = "applying", baseline = if (j.active == null) emptyList() else baseline.toList(),
+            reason = "candidate_applying")
+    }
+    fun allowsDegraded(j: Journal, v: Verified, actual: List<Boolean>): Boolean =
+        v.payload.operation == "configure" && toleratesPriorOutages(j, v, actual)
+
+    private fun toleratesPriorOutages(j: Journal, v: Verified, actual: List<Boolean>): Boolean {
+        val gate = v.payload.activation
+        if (!gate.allowDegraded || j.active == null ||
+            j.phase != "applying" || j.candidate != v.envelope || j.baseline.size != gate.checks.size ||
+            actual.size != gate.checks.size) return false
+        val failed = gate.checks.indices.filter { gate.checks[it].required && !actual[it] }
+        return failed.isNotEmpty() && failed.all { !j.baseline[it] }
     }
     fun finish(j: Journal, v: Verified, actual: List<Boolean>, engineStarted: Boolean): Journal {
-        require(j.phase == "applying" && j.candidate == v.envelope && j.baseline.size == v.payload.activation.checks.size && actual.size == j.baseline.size)
         val checks = v.payload.activation.checks
+        require(j.phase == "applying" && j.candidate == v.envelope && actual.size == checks.size &&
+            (j.baseline.isEmpty() || j.baseline.size == checks.size))
         val failed = checks.indices.filter { checks[it].required && !actual[it] }
-        val regression = failed.any { j.baseline[it] }
-        if (!engineStarted || regression || (failed.isNotEmpty() && !v.payload.activation.allowDegraded)) return rollback(j, v.payload.revision, "activation_failed")
+        if (!engineStarted || (failed.isNotEmpty() && !toleratesPriorOutages(j, v, actual)))
+            return rollback(j, v.payload.revision, "activation_failed")
         if (v.payload.operation == "release" && failed.isNotEmpty()) return rollback(j, v.payload.revision, "release_checks_failed")
         return j.copy(phase = if (v.payload.operation == "release") "released" else if (failed.isEmpty()) "committed" else "degraded", active = v.envelope,
             lastGood = if (failed.isEmpty()) v.envelope else j.lastGood, candidate = null, baseline = emptyList(), reason = if (failed.isEmpty()) "checks_passed" else "baseline_also_unavailable")

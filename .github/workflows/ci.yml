@@ -47,6 +47,8 @@ jobs:
           bash -n tools/run_emulator_tests.sh
           bash -n tools/prepare_android_tools.sh
           bash -n tools/run_installer_acceptance.sh
+          bash -n tools/installer_emulator.sh
+          bash -n tools/run_root_rotation_acceptance.sh
       - run: python3 -m unittest discover -s tools -p test_emulator_policy_ui.py
       - run: python3 -m unittest discover -s tools -p test_emulator_heap.py
   native:
@@ -90,7 +92,17 @@ jobs:
           path: public-evidence/netbird-emergency/emergency-slo.json
           if-no-files-found: error
           retention-days: 14
-      - run: python3 tools/check_native.py native/build/engine.aar
+      - name: Verify both linked module inventories and generate the native SBOMs
+        run: |
+          python3 tools/check_native.py native/build/engine.aar public-evidence/native-sbom
+          python3 tools/check_public_data.py public-evidence/native-sbom
+          bash tools/scan_secrets.sh public-evidence/native-sbom
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-engine-sbom
+          path: public-evidence/native-sbom/*.cdx.json
+          if-no-files-found: error
+          retention-days: 14
       - run: python3 tools/check_public_data.py native/build/engine.aar
       - run: bash tools/scan_secrets.sh native/build/engine.aar
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -331,11 +343,14 @@ jobs:
           python3 tools/check_apk_assets.py "$RUNNER_TEMP/syn443-root-rotation-private/base-debug.apk"
           python3 tools/check_apk_assets.py "$RUNNER_TEMP/syn443-root-rotation-private/new-debug.apk"
       - name: Cancel verified update in the Android system installer
+        timeout-minutes: 20
         uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
         env:
           SYN443_CI_AVD: syn443-ci
+          SYN443_RUNNER: ${{ runner.environment }}
         with:
           avd-name: syn443-ci
+          emulator-port: 5554
           api-level: 35
           arch: x86_64
           target: google_apis
@@ -348,6 +363,7 @@ jobs:
           script: |
             bash tools/run_installer_acceptance.sh
             bash tools/run_root_rotation_acceptance.sh
+            python3 tools/finish_installer_emulator.py
       - name: Scan only the allowlisted root migration outcome
         run: |
           python3 tools/check_public_data.py "$RUNNER_TEMP/syn443-root-rotation-private/public-tests.xml"
@@ -379,7 +395,8 @@ jobs:
     # Runtime activation/probe/restart deadlines remain unchanged.
     # Includes the unshortened first 15-minute WorkManager interval.
     # API 37 uploaded 1,042 results before a 90-minute cancellation. Allow runner cleanup after upload.
-    timeout-minutes: ${{ matrix.api == '37.0' && 110 || 80 }}
+    # API 35 reached 80 minutes after support status but before the final enrolled checks.
+    timeout-minutes: ${{ matrix.api == '37.0' && 110 || matrix.api == 35 && 100 || 80 }}
     strategy:
       fail-fast: false
       matrix:

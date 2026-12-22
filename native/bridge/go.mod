@@ -39,7 +39,7 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-//replace github.com/sagernet/sing => ../sing
+replace github.com/sagernet/sing => ../sing
 
 replace github.com/sagernet/sing-vmess => github.com/starifly/sing-vmess v0.2.8-mod.1
 

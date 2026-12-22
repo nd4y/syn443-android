@@ -14,7 +14,8 @@ class PolicyDeliveryTest(unittest.TestCase):
     def setUp(self):
         # Exercise the authenticated policy branch and HTTP writer without network or keys.
         fixture = self.fixture = SimpleNamespace(
-            oidc_only=False, support_status_requests={}, support_reconnect_requests={},
+            oidc_only=False, issuer_outage=False, exercise_issuer_renewal=False,
+            support_status_requests={}, support_reconnect_requests={},
             telemetry_enabled=False, diagnostic_enabled=False,
             proof=lambda *args: ('owner', {'nonce': 'n'}),
             sessions={'owner': {'nonce': 'n', 'accessToken': 'synthetic'}},

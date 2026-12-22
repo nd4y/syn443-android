@@ -25,6 +25,7 @@ class HostFence(
     )
 
     private var generation = initialGeneration
+    private var lastReleased: Token? = null
     private var lastTimeMs = 0L
     private var state = Snapshot(Phase.IDLE, null, null)
 
@@ -35,6 +36,11 @@ class HostFence(
     }
 
     @Synchronized fun snapshot(): Snapshot = state
+
+    /** Observing IDLE alone cannot distinguish a stopped owner from an
+     * unrelated start and stop. The original generation must still be last. */
+    @Synchronized fun idleAfter(token: Token): Boolean =
+        state.phase == Phase.IDLE && lastReleased === token
 
     private fun time(nowMs: Long) {
         require(nowMs >= 0 && nowMs >= lastTimeMs) { "monotonic processing time required" }
@@ -59,6 +65,7 @@ class HostFence(
         if (state.phase != Phase.IDLE) return reject(Rejection.BUSY)
         if (generation == Int.MAX_VALUE) return reject(Rejection.GENERATION_EXHAUSTED)
         val until = deadline(nowMs, startTimeoutMs) ?: return reject(Rejection.CLOCK_EXHAUSTED)
+        lastReleased = null
         val token = Token(supervisorId, ++generation)
         state = Snapshot(Phase.STARTING, token, until)
         return Transition(state, listOf(Effect.Launch(token)))
@@ -109,6 +116,7 @@ class HostFence(
     @Synchronized fun confirmedExit(token: Token, identityReleased: Boolean, nowMs: Long): Transition {
         time(nowMs)
         if (token != state.token) return reject(Rejection.STALE_OR_OUT_OF_ORDER)
+        lastReleased = state.token.takeIf { identityReleased && state.phase != Phase.AWAITING_RELEASE }
         state = if (identityReleased) Snapshot(Phase.IDLE, null, null)
         else Snapshot(Phase.AWAITING_RELEASE, token, null)
         return Transition(state)

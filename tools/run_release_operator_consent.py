@@ -1,4 +1,6 @@
 """Exercise owner consent on the normal release, before creating the CI fixture identity."""
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,7 +12,7 @@ import time
 
 from emulator_policy_ui import classified_focus_snapshot, tap, tree
 from run_vpn_process_faults import adb
-from syn443ctl import ControlError, Device
+from syn443ctl import ControlError, Device, LOCAL_READ_URI, URI
 
 PACKAGE = "io.syn443.android"
 TEST_PACKAGE = PACKAGE + ".test"
@@ -18,6 +20,36 @@ PROVIDER_HEADING = b"ContentProvider Authorities:"
 PROVIDER_ENTRY = b"[io.syn443.operator.read]:"
 PROVIDER_COMPONENT = re.compile(rb"Provider\{[0-9a-f]+ io\.syn443\.android/\.vpn\.OperatorReadProvider\}")
 TRANSPORT_ERRORS = (b"device offline", b"device unauthorized", b"no devices/emulators found", b"protocol fault")
+
+
+def verify_static_operator_transport(root):
+    """Check the owned Binder entry points and the production inbound registry.
+
+    A shell socket listing can omit other UIDs. This is source evidence only,
+    never a runtime claim based on empty or inaccessible TCP tables.
+    """
+    vpn = root / "app/src/main/kotlin/io/syn443/android/vpn"
+    listener = re.compile(
+        r"\b(?:ServerSocket|SSLServerSocket|ServerSocketFactory|SSLServerSocketFactory|"
+        r"ServerSocketChannel|AsynchronousServerSocketChannel|createServerSocket|"
+        r"listen|embeddedServer|HttpServer|HttpsServer|NanoHTTPD|ServerBootstrap)\b"
+    )
+    for name in ("OperatorReadProvider", "ControlProvider"):
+        source = (vpn / (name + ".kt")).read_text(encoding="utf-8")
+        if (not re.search(rf"\bclass\s+{name}\s*:\s*ContentProvider\s*\(", source)
+                or not re.search(r"\boverride\s+fun\s+call\s*\(", source)
+                or not re.search(r"\bBinder\s*\.\s*getCallingUid\s*\(\s*\)", source)
+                or listener.search(source)):
+            raise AssertionError("Operator provider transport requires review")
+
+    # Only the TUN constructor may populate the registry handed to this box.
+    engine = (root / "native/bridge/engine.go").read_text(encoding="utf-8")
+    if (not re.search(r'\btunin\s+"github.com/sagernet/sing-box/protocol/tun"', engine)
+            or not re.search(r"\bir\s*:=\s*inbound\.NewRegistry\(\)", engine)
+            or not re.search(r"\btunin\.RegisterInbound\(ir\)", engine)
+            or not re.search(r"\bbox\.Context\(ctx,\s*ir,", engine)
+            or len(re.findall(r"\bir\b", engine)) != 3):
+        raise AssertionError("Production TUN inbound registry requires review")
 
 
 def content_reply_class(result):
@@ -64,6 +96,8 @@ class InstallerOperator(Device):
         self.reply_class = None
         result = super()._content_call(command)
         self.reply_class = content_reply_class(result)
+        if self.reply_class["bundleMarker"] and result.stderr.strip():
+            raise ControlError("adb_failed", 3)
         return result
 
     def failure_evidence(self):
@@ -182,6 +216,72 @@ def press(label):
     raise AssertionError("Release diagnostics control did not appear")
 
 
+def _shell_call(client, uri, method, arg=None):
+    # Probe the installed provider directly. CLI-side validation would reject
+    # these methods before they reached Binder, even on an unsafe release.
+    command = ["adb", "-s", client.serial, "shell", "content", "call", "--uri", uri, "--method", method]
+    if arg is not None:
+        command.extend(["--arg", arg])
+    try:
+        return client._content_call(command)
+    except (ControlError, OSError, subprocess.SubprocessError):
+        raise AssertionError("Release provider probe failed: " + method) from None
+
+
+def _expect_read_bundle(result, first, second):
+    expected = (b"Result: Bundle[{" + first + b", " + second + b"}]",
+                b"Result: Bundle[{" + second + b", " + first + b"}]")
+    if result.returncode != 0 or result.stderr or result.stdout.rstrip(b"\r\n") not in expected:
+        raise AssertionError("Unexpected release read provider receipt")
+
+
+def _expect_private_denial(result):
+    # API 35 content may print a SecurityException without setting a nonzero
+    # exit status. A hidden/missing provider or a transport failure is no proof.
+    if (result.returncode not in (0, 1) or len(result.stdout) + len(result.stderr) > 32_768
+            or (result.stdout.strip() and result.stderr.strip())):
+        raise AssertionError("Unexpected private provider transport")
+    lines = (result.stderr or result.stdout).strip().splitlines()
+    if lines and re.fullmatch(rb"Error while accessing provider: ?io\.syn443\.control", lines[0]):
+        lines.pop(0)
+    if (not lines or not re.fullmatch(
+            rb"java\.lang\.SecurityException: Permission Denial: opening provider "
+            rb"io\.syn443\.android\.vpn\.ControlProvider from .{1,256} \(pid=\d+, uid=2000\) "
+            rb"that is not exported from UID \d+", lines[0])
+            or any(line.strip() and not line.lstrip().startswith((
+                b"at ", b"Caused by: android.os.RemoteException: Remote stack trace:", b"... "))
+                   for line in lines[1:])):
+        raise AssertionError("Missing Android denial for the private release provider")
+
+
+def _stopped_stamp(status):
+    if (status.get("desiredOn") is not False or type(status.get("generation")) is not int
+            or status["generation"] < 0 or status.get("phase") not in ("Off", "unknown")
+            or ("engineActive" in status and status["engineActive"] is not False)):
+        raise AssertionError("Stopped release state not confirmed")
+    return status["generation"], status["phase"], status.get("engineActive")
+
+
+def assert_shell_writes_denied(client, status):
+    baseline = _stopped_stamp(status)
+    _expect_read_bundle(_shell_call(client, LOCAL_READ_URI, "network-apply-status"),
+                        b"ok=true", b'json={"schemaVersion":1,"availability":"unavailable","generation":null,'
+                        b'"networkEpoch":null,"sentElapsedMs":null,"appliedElapsedMs":null}')
+    # This is a fresh, unenrolled release. Inline import has a valid local
+    # profile. File methods must be denied before any private staging lookup.
+    raw = b'{"outbounds":[{"type":"direct","tag":"fixture"}],"route":{"final":"fixture"}}'
+    ticket = "none:" + hashlib.sha256(raw).hexdigest() + ":" + "0" * 32
+    for method, arg in (("connect", None), ("import", base64.b64encode(raw).decode("ascii")),
+                        ("import-file", None), ("config-apply-file", ticket)):
+        _expect_read_bundle(_shell_call(client, LOCAL_READ_URI, method, arg),
+                            b"ok=false", b"error=command_rejected")
+        _expect_private_denial(_shell_call(client, URI, method, arg))
+        if _stopped_stamp(client.call("status")) != baseline:
+            raise AssertionError("Shell request changed release VPN state")
+    if client.call("config-render") != {"schemaVersion": 1, "availability": "unavailable"}:
+        raise AssertionError("Shell request changed release configuration availability")
+
+
 def denied(client):
     for method, arg in (("status", None), ("capabilities", None), ("logs", None),
                         ("overlay-status", "netbird"), ("overlay-health", "netbird"), ("routes-status", None),
@@ -197,6 +297,8 @@ def denied(client):
             failure = "Unconsented release read succeeded"
         print("Release operator ADB evidence", json.dumps(client.failure_evidence(), sort_keys=True), flush=True)
         raise AssertionError(failure)
+    _expect_read_bundle(_shell_call(client, LOCAL_READ_URI, "network-apply-status"),
+                        b"ok=false", b"error=local_consent_required")
 
 
 def await_grant(client, enabled):
@@ -237,7 +339,7 @@ def assert_foreign_uid_denied(client, status):
         else:
             raise AssertionError("Separate UID fixture did not return a result")
         current = await_grant(client, True)
-        assert current["desiredOn"] is False and current["generation"] == status["generation"]
+        assert _stopped_stamp(current) == _stopped_stamp(status)
         assert isinstance(client.call("logs")["events"], list)
     finally:
         assert b"Success" in adb("uninstall", TEST_PACKAGE, timeout=30)
@@ -252,6 +354,7 @@ def open_unconsented_release(client):
 
 def run():
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("SYN443_CI_AVD") == "syn443-ci"
+    verify_static_operator_transport(Path(__file__).resolve().parents[1])
     assert adb("emu", "avd", "name").splitlines() == [b"syn443-ci", b"OK"]
     assert adb("shell", "getprop", "ro.hardware").strip() in {b"ranchu", b"goldfish"}
     assert adb("shell", "getprop", "ro.build.version.sdk").strip() == b"35"
@@ -316,7 +419,7 @@ def run():
             assert (PACKAGE + ":engine").encode() not in adb("shell", "ps", "-A", "-o", "NAME").splitlines()
             assert status["desiredOn"] is False and type(status["generation"]) is int
             assert isinstance(client.call("logs")["events"], list)
-            assert b"ok=false" in adb("shell", "content", "call", "--uri", "content://io.syn443.operator.read", "--method", "connect")
+            assert_shell_writes_denied(client, status)
             assert_foreign_uid_denied(client, status)
             press("Отозвать доступ")
             await_grant(client, False)
@@ -334,6 +437,8 @@ def run():
     print("ordinaryReleasePassiveRouteCooldownWithoutNativeOwner: passed", flush=True)
     print("releaseAdbLoginStatusUsesConsentAndReturnsOnlyCurrentPublicFields: passed", flush=True)
     print("releaseAdbConsentDeniesForeignUidOnBothProviders: passed", flush=True)
+    print("releaseAdbReadConsentDeniesShellWritesOnBothProviders: passed", flush=True)
+    print("releaseOperatorStaticTransportBoundary: passed", flush=True)
     print("releaseConfigRenderRequiresConsentAndReportsUnavailableWithoutEngine: passed", flush=True)
 
 

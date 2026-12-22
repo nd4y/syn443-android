@@ -1,0 +1,83 @@
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from check_engine_compatibility import AIDL, COMPONENTS, HOST, MATRIX, aidl_hash, verify
+
+
+class EngineCompatibilityTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = self.root = Path(tmp.name)
+        self.aidl = root / AIDL / "IEngineHost.aidl"
+        self.lock = root / "native/engine-lock.json"
+        self.host = root / HOST
+        for path in (self.aidl, self.lock, self.host):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        self.aidl.write_bytes(b"interface IEngineHost {}")
+        self.lock.write_bytes(b"{}")
+        pin = hashlib.sha256(self.lock.read_bytes()).hexdigest()
+        self.identity = "syn443/1/2/3/4/" + pin
+        self.host.write_bytes(f'    private const val EXPECTED = "{self.identity}"\n'.encode())
+        row = dict(zip(COMPONENTS, (1, 2, 3, 4)))
+        row.update(aidlSha256=aidl_hash(root), engineLockSha256=pin)
+        self.row = row
+        self.write(row)
+
+    def write(self, *rows):
+        (self.root / MATRIX).write_text(json.dumps({"schemaVersion": 1, "supported": rows}), encoding="utf-8")
+
+    def test_reviewed_pair_and_real_checkout(self):
+        self.assertEqual(self.identity, verify(self.root))
+        self.write(dict(self.row, orchestrator=1), self.row)
+        self.assertEqual(self.identity, verify(self.root))
+        self.assertTrue(verify(Path(__file__).resolve().parents[1]).startswith("syn443/"))
+
+    def test_cross_product_of_individually_known_versions_is_disallowed(self):
+        for key in COMPONENTS:
+            with self.subTest(key=key):
+                other = next(k for k in COMPONENTS if k != key)
+                self.write(dict(self.row, **{key: 5}), dict(self.row, **{other: 6}))
+                with self.assertRaisesRegex(ValueError, "Unsupported"):
+                    verify(self.root)
+
+    def test_stale_binder_renamed_source_and_lock(self):
+        originals = {path: path.read_bytes() for path in (self.aidl, self.lock, self.host)}
+        for path, content in originals.items():
+            path.write_bytes(content + b" ")
+            if path == self.host:
+                path.write_bytes(content.replace(b"/1/", b"/2/"))
+            with self.assertRaises(ValueError):
+                verify(self.root)
+            path.write_bytes(content)
+        self.aidl.rename(self.aidl.with_name("Different.aidl"))
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            verify(self.root)
+
+    def test_malformed_or_ambiguous_rows_are_rejected_even_after_a_valid_row(self):
+        for patch in ({"extra": 1}, {"engineApi": True}, {"orchestrator": 0},
+                      {"proxyAdapter": 65536}, {"netBirdAdapter": "1"},
+                      {"engineLockSha256": "bad"}, {"aidlSha256": "a" * 64}, {}):
+            self.write(self.row, dict(self.row, **patch))
+            with self.assertRaises(ValueError):
+                verify(self.root)
+        row = dict(self.row)
+        del row["netBirdAdapter"]
+        self.write(self.row, row)
+        with self.assertRaises(ValueError):
+            verify(self.root)
+
+    def test_missing_row_duplicate_key_and_missing_input_are_rejected(self):
+        self.write()
+        with self.assertRaises(ValueError):
+            verify(self.root)
+        (self.root / MATRIX).write_bytes(b'{"schemaVersion":1,"schemaVersion":1,"supported":[]}')
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            verify(self.root)
+        self.write(self.row)
+        self.lock.unlink()
+        with self.assertRaisesRegex(ValueError, "regular input"):
+            verify(self.root)

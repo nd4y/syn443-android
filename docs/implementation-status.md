@@ -1,5 +1,69 @@
 # Implementation and acceptance snapshot
 
+## Steady HTTPS after a handover in version 248
+
+The initial passive window now spans 45 seconds from the first confirmed
+check. The observer still needs a pair of early closures on separate
+streams and an independently verified reserve. Freshness, authorization,
+the four-second comparison budget and the single-attempt limit still
+apply. The current internet snapshot distinguishes a recovered TLS close
+from a timeout. Physical verification remains open.
+
+## Verified requirements and acceptance boundaries
+
+The register records the result for each stated condition. Performance
+targets and field combinations have separate acceptance cases.
+
+* [Android main 2a000c2e](https://github.com/nd4y/syn443-android/actions/runs/50870408963)
+  and [Control Plane main d5368621](https://github.com/nd4y/syn443-control-plane/actions/runs/50903187782)
+  exercise the finite graph bounds and small-graph completeness for ARC-05
+  and AC67. The client resumes a 500-path search past the initial batch
+  (AC53). Stability wins over speed (AC43). At equal stability, AC49
+  checks the energy budget before latency. AC59 and AC61 cover rejecting
+  incompatible probes and invalidating observations when their scope
+  changes. Carrier recovery percentiles belong to AC12.
+* The same Android run contains ten synthetic overlay status cases and
+  six photo cases per API level (29, 35, 37.0). OVL-07 covers the available
+  provider and the reserved providers' unavailable states. CHAT-08 and
+  AC94 check JPEG, PNG and WebP input, EXIF orientation and GPS removal,
+  bounded decoding, JPEG output and unchanged originals. The input and
+  output bounds do not measure peak RSS over a day (AC13).
+* [Isolated management outages](https://github.com/nd4y/syn443-android/actions/runs/50886627560)
+  exercise AC17 on all three API levels, including restart under a valid
+  lease. AC70 uses disposable keys to exercise loss and replacement.
+  The [server checks](https://github.com/nd4y/syn443-control-plane/actions/runs/50903187782)
+  bind approvals to the claimed key and reject replay.
+* AC24 combines the real tunnel after an enrolled upgrade in Android main,
+  the [historical upgrade](https://github.com/nd4y/syn443-android/actions/runs/50819794619),
+  [same-version rollback](https://github.com/nd4y/syn443-android/actions/runs/47724127120)
+  and isolated server restore. The physical upgrade from 220 to 227
+  preserved the binding, key, application UID, consent and configuration.
+* [Release operator checks](https://github.com/nd4y/syn443-android/actions/runs/50888823775)
+  cover ADB-03. Shell reads require local consent. Both entry points
+  reject foreign applications. Managed writes remain unavailable.
+* The client implements the device-side conditional fetch and failure
+  markers for SUB-08 and SUB-09. The control plane owns the
+  [import boundaries](https://github.com/nd4y/syn443-control-plane/actions/runs/50865649890)
+  and [quarantine rules](https://github.com/nd4y/syn443-control-plane/actions/runs/50877531638).
+
+## Single overlay network
+
+PROTO-04 was verified on the two main branches. The provider, resource,
+network and device-local identity have separate scopes. Version 1 accepts
+one active NetBird network. The additional provider names remain reserved.
+
+- [Android 2a000c2e](https://github.com/nd4y/syn443-android/actions/runs/50870408963)
+  passed all eight managed identity and assignment unit cases. API 29, 35
+  and 37.0 each rejected both a second network behind a selector and a
+  reserved provider with or without managed metadata.
+- [Control Plane d5368621](https://github.com/nd4y/syn443-control-plane/actions/runs/50903187782)
+  passed eight distinct Go and PostgreSQL cases across shared identity
+  vectors, network preparation, signing, catalogue validation, malformed
+  references and reservation.
+
+Physical enrollment, handover and identity continuity during incompatible
+upgrades remain separate checks. This result covers the one-network model.
+
 ## Reserve confirmation and provider updates in versions 219 and 220
 
 Version 219 reports an empty provider response with a signed v2 marker
@@ -718,6 +782,16 @@ a new event, positive overflow and zero time-based removals. The
 instrumentation returns only a verdict. It does not measure throughput
 or claim an existing TCP stream survived process death.
 
+The issuer-only stage keeps the policy API reachable while telemetry
+continues to reject batches. The driver witnesses a discovery failure on
+the loopback TLS issuer and arms the next device-session rotation. It
+checks that the API accepted the new session for revision 2, the client
+committed that revision, the TUN interface and owner stayed the same,
+and independent traffic still used the assigned proxy. Once the combined
+outage ends, the restarted client must receive revision 3. This covers
+device-session renewal during an issuer outage. A fresh interactive login
+requires the issuer.
+
 Local source gaps count missing sequence positions ahead of a complete
 64-record lifecycle ring. They provide no evidence about the kind of
 records lost. They are separate from encrypted queue overflow and never
@@ -890,6 +964,12 @@ observe neither private request. A separate assigned test resolver returns
 the address used for a challenge-bound HTTP exchange. This positive path
 checks DNS-to-HTTP delivery through the tunnel. A provisioned overlay must
 still demonstrate the same delivery on a real network.
+
+On failure, the traffic UID reports whether the VPN, DNS and routes are
+still observable. The receiver records unrelated datagrams separately for
+each resolver before and after the test call begins. These observations
+cannot change the original verdict or identify the exact instant of loss.
+The fixture sends no additional probe and retains the 1,250 ms timeout.
 
 ## Probe budget and reserved providers
 

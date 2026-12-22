@@ -7,6 +7,96 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_overlay_exit_requires_all_owner_and_detector_boundaries(self):
+        self.assert_named_outcome_gate('OVERLAY_EXIT_REQUIRED', [
+            ('host', 4, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),
+            ('emulator', 12, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing overlay exit outcomes')
+
+    def test_degraded_rollback_requires_signed_assignment_case(self):
+        self.assert_named_outcome_gate('ASSIGNED_DEGRADED_REQUIRED', [
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing signed degraded assignment outcomes')
+
+    def test_restricted_management_requires_each_host_and_controller_result(self):
+        self.assert_named_outcome_gate('RESTRICTED_MANAGEMENT_REQUIRED', [
+            ('emulator', 13, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing restricted management admission outcomes')
+
+    def test_engine_compatibility_requires_both_real_and_unsupported_results(self):
+        self.assert_named_outcome_gate('ENGINE_MATRIX_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing packaged engine compatibility outcomes')
+
+    def test_mixed_probes_share_priority_before_a_reservation_is_spent(self):
+        self.assert_named_outcome_gate('MIXED_PRIORITY_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing mixed route priority outcomes')
+
+    def test_status_alone_cannot_prove_automatic_route_selection(self):
+        self.assert_named_outcome_gate('STATUS_SELECTION_PROOF_REQUIRED', [
+            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing independent status selection outcomes')
+
+    def test_route_stability_window_requires_history_selection_and_projection_outcomes(self):
+        self.assert_named_outcome_gate('STABILITY_WINDOW_REQUIRED', [
+            ('jvm', 2, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing full stability window outcomes')
+
+    def test_inventory_discovery_requires_explicit_bound_reads(self):
+        self.assert_named_outcome_gate('INVENTORY_READ_REQUIRED', [
+            ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing inventory read outcomes')
+
+    def test_mobile_oidc_requires_exact_callback_and_token_outcomes(self):
+        self.assert_named_outcome_gate('MOBILE_OIDC_REQUIRED', [
+            ('identity', 8, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing mobile OIDC outcomes')
+
+    def test_netbird_peer_path_requires_consistent_summary_and_screen_outcomes(self):
+        self.assert_named_outcome_gate('NETBIRD_PATH_REQUIRED', [
+            ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing NetBird peer path outcomes')
+
+    def test_chat_read_requires_exact_visible_history_outcomes(self):
+        self.assert_named_outcome_gate('CHAT_READ_REQUIRED', [
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing visible chat receipt outcomes')
+
+    def test_chat_selection_and_media_failures_require_exact_device_outcomes(self):
+        self.assert_named_outcome_gate('CHAT_PICKER_REQUIRED', [
+            ('emulator', 22, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat selection and export outcomes')
+
+    def test_native_owner_requires_frozen_prelock_and_receipt_outcomes(self):
+        self.assert_named_outcome_gate('NATIVE_OWNER_REQUIRED', [
+            ('host', 18, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing native ownership recovery outcomes')
+
+    def test_measured_baseline_requires_all_policy_and_assignment_outcomes(self):
+        self.assert_named_outcome_gate('MEASURED_BASELINE_REQUIRED', [
+            ('policy', 4, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing measured activation baseline outcomes')
+
+    def test_handoff_requires_every_policy_identity_and_emulator_outcome(self):
+        self.assert_named_outcome_gate('HANDOFF_REQUIRED', [
+            ('policy', 2, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 8, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing managed NetBird handoff outcomes')
+
+    def test_restricted_netbird_requires_signed_plan_and_graph_tests(self):
+        self.assert_named_outcome_gate('RESTRICTED_NETBIRD_REQUIRED', [
+            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing negotiated NetBird detour outcomes')
+
     def test_overlay_binding_types_and_each_identity_outcome_are_required(self):
         root = Path(__file__).resolve().parent.parent
         gradle = (root / "core/identity/build.gradle.kts").read_text(encoding="utf-8")
@@ -58,9 +148,10 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing split DNS and assigned HTTP device evidence')
 
-    def test_adaptive_ipv6_requires_both_exact_device_cases(self):
+    def test_adaptive_ipv6_requires_exact_runtime_and_device_cases(self):
         self.assert_named_outcome_gate('ADAPTIVE_ADDRESS_FAMILY_REQUIRED', [
-            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('jvm', 1, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing adaptive address family outcomes')
 
     def test_https_proofs_require_every_named_health_policy_identity_and_device_case(self):
@@ -641,7 +732,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         })
         for mode, count, floor, folder in [
             ('identity', 62, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 83, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 83, 562, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))
@@ -691,7 +782,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'AdminOperationReconcileTest': 18, 'AdminOperationProtocolTest': 7, 'AdminOperationHttpTest': 3,
                 'AdminOperationVersionTest': 9, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
                 'BoundedHttpCancellationRaceTest': 3}),
-            ('emulator', 34, 536, 'app/src/androidTest/kotlin/io/syn443/android', {
+            ('emulator', 34, 562, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminPublishDispatchDeadlineTest': 3, 'AdminOperationCoordinatorTest': 10, 'AdminOperationUiTest': 5,
                 'AdminOperationWireTest': 3, 'AdminOperationRouteTest': 8, 'AdminEditorOwnerMigrationTest': 5}),
         ]:
@@ -719,7 +810,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual(1, len(declarations))
         required = ast.literal_eval(declarations[0].value)
         expected = set()
-        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 12),
+        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 15),
                             ('IngressDependencyProjectionTest', 2)]:
             path = root / 'app/src/androidTest/kotlin/io/syn443/android' / (name + '.kt')
             methods = re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8'))
@@ -747,7 +838,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 expected.add(('io.syn443.android.' + classname, method))
         self.assertEqual(len(expected), len(required))
         self.assertEqual(expected, set(required))
-        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=536\n')
+        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=562\n')
         self.assertRegex(source, r'elif mode=="identity":\n(?:    [^\n]*\n)*?    minimum=249\n')
 
     def test_adaptive_incumbent_priority_gate_rejects_missing_or_foreign_named_outcome(self):
@@ -807,9 +898,15 @@ class CoverageEvidenceTest(unittest.TestCase):
             (root / 'app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt').read_text(encoding='utf-8'))
         self.assertEqual(1, methods.count(case[1]))
         exec(code, {'identities': required})
-        for identities in (required - {case}, required - {case} | {('io.syn443.android.ForeignTest', case[1])}):
-            with self.assertRaisesRegex(AssertionError, 'Missing ordinary operator read'):
-                exec(code, {'identities': identities})
+        boundary = ('io.syn443.android.TransportPathsTest', 'engineRejectsManagementListenersAndRendersOnlyTun')
+        self.assertIn(boundary, required)
+        methods = re.findall(r'@Test\s+fun\s+(\w+)',
+            (root / 'app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt').read_text(encoding='utf-8'))
+        self.assertEqual(1, methods.count(boundary[1]))
+        for target in (case, boundary):
+            for identities in (required - {target}, required - {target} | {('io.syn443.android.ForeignTest', target[1])}):
+                with self.assertRaisesRegex(AssertionError, 'Missing ordinary operator read'):
+                    exec(code, {'identities': identities})
 
     def test_check_plan_roots_are_source_bound_and_every_missing_or_foreign_outcome_fails(self):
         root = Path(__file__).resolve().parent.parent
@@ -826,7 +923,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         admission = compile(ast.fix_missing_locations(ast.Module(body=guard.body[:3], type_ignores=[])), '<check-plan-admission>', 'exec')
         for mode, floor, folder, classes in [
             ('policy', 31, 'core/policy/src/test/kotlin/io/syn443/policy', {'RouteCheckProfileTest': 12, 'RouteCheckPlanPolicyTest': 5}),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 18}),
+            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 18}),
         ]:
             expected = set()
             for classname, count in classes.items():
@@ -900,7 +997,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         complete = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<durable-source>', 'exec')
         for mode, floor, folder, classes in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', {'io.syn443.decision.AdaptiveProbeCheckpointTest': 7}),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', {
+            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'io.syn443.android.AdaptiveProbeStoreTest': 10, 'io.syn443.android.AdaptiveAdmissionCoordinatorTest': 13}),
         ]:
             originals = {}
@@ -1011,7 +1108,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         complete = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<owner-source>', 'exec')
         for mode, floor, folder, owner, count in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', 'io.syn443.decision.RouteHealthOwnerChangeTest', 3),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptiveOwnerTransitionTest', 6),
+            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptiveOwnerTransitionTest', 6),
         ]:
             path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
             original = path.read_text(encoding='utf-8')
@@ -1101,7 +1198,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         complete = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<continuity-source>', 'exec')
         for mode, floor, folder, owner, count in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', 'io.syn443.decision.RouteHealthContinuityTest', 5),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptivePathContinuityTest', 10),
+            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptivePathContinuityTest', 10),
         ]:
             path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
             original = path.read_text(encoding='utf-8')
@@ -1178,7 +1275,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         for missing in all_cases:
             with self.assertRaises(AssertionError):
                 exec(complete, {**scope, 'identities':list(all_cases-{missing})})
-        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=536\n')
+        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=562\n')
 
     def test_large_text_gate_preserves_existing_floor_and_requires_every_scoped_outcome(self):
         root = Path(__file__).resolve().parent.parent
@@ -1191,12 +1288,12 @@ class CoverageEvidenceTest(unittest.TestCase):
         methods = re.findall(r'@Test\s+fun\s+(\w+)', source.read_text(encoding='utf-8'))
         self.assertEqual(7, len(set(methods)))
         required = {(owner, name) for name in methods}
-        baseline = {('io.syn443.android.Existing', f'case{i}') for i in range(536)}
+        baseline = {('io.syn443.android.Existing', f'case{i}') for i in range(562)}
 
         def check(identities):
-            scope = {'root': root, 'mode': 'emulator', 're': re, 'minimum': 536, 'identities': identities}
+            scope = {'root': root, 'mode': 'emulator', 're': re, 'minimum': 562, 'identities': identities}
             exec(gate, scope)
-            self.assertEqual(543, scope['minimum'])
+            self.assertEqual(len(baseline) + len(required), scope['minimum'])
 
         check(baseline | required)
         for missing in required:
@@ -1273,7 +1370,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         exec(compiled, scope.copy())
                 path.write_text(original, encoding='utf-8')
-        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=536\n')
+        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=562\n')
 
     def test_assigned_route_permit_gate_requires_exact_source_and_each_actual_outcome(self):
         root = Path(__file__).resolve().parent.parent
