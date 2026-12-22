@@ -17,7 +17,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_confirmed_route_requires_selector_and_native_acknowledgement(self):
         self.assert_named_outcome_gate('MEASURED_CHAIN_REQUIRED', [
-            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 8, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing selected route and actual exit cases')
 
     def test_archive_delivery_requires_transport_http_and_foreground_outcomes(self):

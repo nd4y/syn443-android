@@ -1525,7 +1525,11 @@ card and manual lookup must show the same entry-to-exit order for a fresh
 successful check. A selector identifies a choice and is never a proxy hop.
 An adaptive commit by itself cannot prove which socket another check used.
 For a selector reaching an adaptive group, require the dialled connection
-to match that exact selection and the current owner. Only the ordered
+to match that exact selection and the current owner. Require every adjacent
+pair to be a declared selector edge. Exercise a sibling with the same terminal,
+a skipped selector and duplicate or decreasing native selection tokens on
+a recheck of the identical path. Only a newer selection can confirm a new
+dial for that group under the same owner. Only the ordered
 profile IDs may reach the UI. An older selection, changed group, additional
 proxy wrapper, unverified measurement or ambiguous dial must withhold this
 attribution. The check outcome and routing decisions remain independent.

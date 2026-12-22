@@ -48,6 +48,18 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         var activationStarted:Long=0,
         var diagnosticIngress:IngressKey?=null,
         var search:AdaptiveSearchState=AdaptiveSearchState.WAITING_CONTEXT) {
+        // Native selection advances even when committing the same path. A
+        // stale acknowledgement cannot renew a selector's measured dial.
+        private var highestSelection = 0L
+        fun recordSelection(token: Long) {
+            selectionToken = if (token > highestSelection) token else 0L
+            highestSelection = maxOf(highestSelection, selectionToken)
+            hintSequence = 0L
+        }
+        fun resetSelection() {
+            highestSelection = 0L
+            recordSelection(0L)
+        }
         private var nextHint: WarmPath? = null
         private var improvingConfidence = false
         var frontierHints: List<List<String>> = emptyList()
@@ -267,7 +279,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         finishManual(manualCheck)
         groupCursor=0;cpuYields.clear()
         groups.values.forEach { it.prepareRecheck(lastNow, preserveFailures) }
-        groups.values.forEach {it.frontier=null;it.current=null;it.measuredAt=0;it.nextAt=0;it.clearImprovement();it.recheckFailed=false;it.failure=null;it.selectionToken=0;it.hintSequence=0;it.urgentRecheck=false;it.forceCheck=false}
+        groups.values.forEach {it.frontier=null;it.current=null;it.measuredAt=0;it.nextAt=0;it.clearImprovement();it.recheckFailed=false;it.failure=null;it.resetSelection();it.urgentRecheck=false;it.forceCheck=false}
         groups.values.forEach {it.search=AdaptiveSearchState.WAITING_CONTEXT;it.diagnosticIngress=null}
         RouteSnapshot.adaptiveOwnerChanged(scope,wire.groupTags().values.toSet())
         publishSearch()
@@ -424,7 +436,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             it.prepareRecheck(now, mayRecheck)
             it.frontier=null;it.current=null;it.measuredAt=0;it.latency=0;it.nextAt=now;it.exploreAt=0
             it.clearImprovement();it.recheckFailed=false;it.failure=null
-            it.selectionToken=0;it.hintSequence=0;it.urgentRecheck=false;it.forceCheck=false
+            it.resetSelection();it.urgentRecheck=false;it.forceCheck=false
             it.search=AdaptiveSearchState.WAITING_CONTEXT
             it.diagnosticIngress=null
         }
@@ -742,8 +754,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 // can rotate its token but cannot refresh the old measurement.
                 pending=null
                 acknowledgeRestrictedOwner(raw,now,work)
-                group.selectionToken=safeInteger(raw,"selectionToken") ?: 0
-                group.hintSequence=0
+                group.recordSelection(safeInteger(raw,"selectionToken") ?: 0)
                 return
             }
             // Only an independently verified replacement with a successful
@@ -758,7 +769,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             group.measuredAt=work.measuredAt
             group.latency=work.latency
             group.nextAt=work.measuredAt+maintenanceCadence
-            group.selectionToken=safeInteger(raw,"selectionToken") ?: 0;group.hintSequence=0;group.urgentRecheck=false;group.forceCheck=false
+            group.recordSelection(safeInteger(raw,"selectionToken") ?: 0)
+            group.urgentRecheck=false;group.forceCheck=false
             if(changed)group.selectedAt=now
             if(changed || group.exploreAt==0L)group.exploreAt=now+300_000
             group.clearImprovement();group.recheckFailed=false;group.failure=null

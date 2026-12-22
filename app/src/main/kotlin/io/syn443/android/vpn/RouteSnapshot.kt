@@ -39,7 +39,8 @@ object RouteSnapshot {
     // copying targets, expected bodies or signed profiles into route memory.
     internal class AdaptiveTarget
     private data class Row(val id: String,val tag: String,val type: String,val required: Boolean,val checks: JSONArray,val profile: RouteCheckProfile?,
-                           val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean) {
+                           val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean,
+                           val selectorMembers: Set<String>) {
         val adaptiveTarget = if (required && type == "syn443-adaptive") AdaptiveTarget() else null
     }
     // The native runner stops at the first unsuccessful check. A route-level
@@ -294,9 +295,13 @@ object RouteSnapshot {
                 }
                 val next=cursor.optString("detour");cursor=(0 until outbounds.length()).map {outbounds.getJSONObject(it)}.firstOrNull {it.optString("tag")==next}
             }
+            val selectorMembers = if (config.has("adaptive_routes") && o.opt("type") == "selector") {
+                val members = o.getJSONArray("outbounds")
+                (0 until members.length()).map { checkNotNull(tags[members.getString(it)]) }.toSet()
+            } else emptySet()
             Row(checkNotNull(tags[tag]),tag,o.getString("type"),p?.optBoolean("required")==true,checks,profile,chain,
                 (0 until rules.length()).count {rules.optJSONObject(it)?.optString("outbound")==tag} + if(route?.optString("final")==tag) 1 else 0,
-                assignedCheckEligible)
+                assignedCheckEligible, selectorMembers)
         }
         mixedRows = if (config.has("adaptive_routes")) rows.filter { it.type != "syn443-adaptive" && it.configured() } else emptyList()
         revision=hash;invalidate()
@@ -566,8 +571,9 @@ object RouteSnapshot {
         if (scope != live || scope.config != revision || searchScope != scope || path.length() !in 2..64 ||
             path.opt(0) != id || mixedRows.none { it.id == id }) return null
         val ids = (0 until path.length()).map { path.opt(it) as? String ?: return null }
-        if (ids.distinct().size != ids.size || ids.dropLast(1).any { parent ->
-            rows.none { it.id == parent && it.type == "selector" }
+        // A valid terminal receipt cannot prove an edge missing from its parent selector.
+        if (ids.distinct().size != ids.size || ids.zipWithNext().any { (parent, child) ->
+            rows.none { it.id == parent && it.type == "selector" && child in it.selectorMembers }
         }) return null
         val terminal = ids.last()
         val commit = selectedDials[terminal] ?: return null

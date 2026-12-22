@@ -94,7 +94,9 @@ run or CI result leaves that physical acceptance open.
 ## Optional transport timings
 
 Pass `--timings` to record extra numeric diagnostics on the same HTTPS request.
-The switch plan declares this before the campaign. The baseline remains excluded.
+The switch plan declares this before the campaign. The initial probe checks that
+curl can supply these timings before the first switch. The baseline is excluded
+from both transition timings and percentiles.
 Every transition that reached a usable physical network has one bounded row.
 The timestamps firstReadyMs, firstOwnedMs, startMs, responseMs and validatedMs
 are relative to observing that usable network. They record the host's first
@@ -102,6 +104,8 @@ observation, including USB latency. validatedMs is present only after a matching
 post-response check. It does not replace the original responseMs for p95.
 
 Each row retains the attempt count, the first request and the last request.
+An invalid or interrupted final attempt leaves the last request null, even if
+an earlier attempt returned a valid timing frame.
 Within each request, dnsMs, tcpMs, tlsMs, ttfbMs and totalMs are cumulative
 curl milestones from the start of that request, rounded up to milliseconds.
 Null marks an unreached stage. Do not add the milestones together or infer a

@@ -1054,6 +1054,8 @@ MEASURED_CHAIN_REQUIRED = {'emulator': [('io.syn443.android.VerifiedRoutePathTes
               ('io.syn443.android.VerifiedRoutePathTest', 'mixedRouteNeverBorrowsAnIndependentAdaptiveCommit'),
               ('io.syn443.android.VerifiedRoutePathTest', 'sameDialAdaptiveGroupRequiresOnlySelectorsAndOneTerminalAdaptiveNode'),
               ('io.syn443.android.ManagedAdaptiveRoutesTest', 'onlySameDialCommitCanIdentifyTheSelectedGroupExit'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'selectorDialWitnessRequiresEveryDeclaredMemberOfThePath'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'aRepeatedOrOlderSelectionCannotConfirmTheSamePathAgain'),
               ('io.syn443.android.ManagedAdaptiveRoutesTest', 'adaptiveDialIdentityRequiresBoundedDistinctHopsAndExactSelection')]}
 if mode in MEASURED_CHAIN_REQUIRED:
     assert set(MEASURED_CHAIN_REQUIRED[mode]) <= set(identities), 'Missing selected route and actual exit cases'

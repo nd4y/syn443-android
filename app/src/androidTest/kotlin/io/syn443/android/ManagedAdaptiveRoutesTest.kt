@@ -567,6 +567,80 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun selectorDialWitnessRequiresEveryDeclaredMemberOfThePath() {
+        val root = JSONObject(config(groupCount = 2, choices = 1))
+        val outbounds = root.getJSONArray("outbounds")
+        val checks = root.getJSONArray("route_checks")
+        outbounds.put(JSONObject().put("tag", "direct").put("type", "direct"))
+        fun selector(tag: String, child: String) {
+            outbounds.put(JSONObject().put("tag", tag).put("type", "selector").put("default", child)
+                .put("outbounds", JSONArray().put(child).put("direct")))
+            checks.put(JSONObject().put("outbound", tag).put("required", false)
+                .put("checks", checks.getJSONObject(0).getJSONArray("checks")))
+        }
+        selector("leaf", "managed-01")       // route-4 -> route-2
+        selector("sibling", "managed-01")    // route-5 -> route-2
+        selector("outer", "leaf")            // route-6 -> route-4
+        selector("unrelated", "managed-00")  // route-7 -> route-1
+        val raw = root.toString()
+        EngineConfig.validateAssigned(raw)
+        Harness(raw).use { h ->
+            val at = android.os.SystemClock.elapsedRealtime()
+            h.ready(at)
+            val probe = checkNotNull(h.tick(at))
+            assertEquals("group-01", probe.getString("group"))
+            assertEquals("commit", h.measured(probe, at, 10).getString("command"))
+            h.report(h.result(probe, "selected", 10, selected = true).put("selectionToken", 57L), at)
+            val hops = JSONArray(hopsOf(probe))
+            val receipt = JSONObject().put("schemaVersion", 1).put("scope", h.nativeScope)
+                .put("group", probe.getString("group")).put("selectionToken", 57L).put("hops", hops)
+            fun sample(vararg ids: Int): JSONObject {
+                val path = ids.map { "route-$it" }
+                val request = JSONObject(checkNotNull(RouteSnapshot.request(h.scope, only = path.first(), force = true)))
+                val result = JSONObject().put("id", path.first()).put("complete", true).put("ok", true)
+                    .put("code", "ok").put("elapsedMs", 1).put("sampledElapsedMs", android.os.SystemClock.elapsedRealtime())
+                    .put("path", JSONArray(path)).put("adaptiveDial", receipt)
+                val report = JSONObject().put("request", request.getString("request")).put("running", false)
+                    .put("results", JSONArray().put(result))
+                assertTrue(RouteSnapshot.update(h.scope, report.toString()))
+                return RouteSnapshot.readAt(true, true, h.scope, android.os.SystemClock.elapsedRealtime())
+                    .getJSONArray("routes").getJSONObject(ids.first() - 1).also {
+                        assertEquals("working", it.getString("state"))
+                        assertFalse(it.has("adaptiveDial") || it.has("selectionToken"))
+                    }
+            }
+            assertEquals(hops.toString(), sample(4, 2).getJSONArray("measuredAdaptiveHops").toString())
+            assertFalse(sample(7, 2).has("measuredAdaptiveHops")) // different adaptive group
+            assertEquals(hops.toString(), sample(6, 4, 2).getJSONArray("measuredAdaptiveHops").toString())
+            assertFalse(sample(6, 2).has("measuredAdaptiveHops")) // skipped selector
+            assertFalse(sample(6, 5, 2).has("measuredAdaptiveHops")) // valid sibling with the same terminal
+            assertFalse(sample(6, 4, 5, 2).has("measuredAdaptiveHops")) // only the middle edge is invalid
+            assertEquals(hops.toString(), sample(6, 4, 2).getJSONArray("measuredAdaptiveHops").toString())
+        }
+    }
+
+    @Test fun aRepeatedOrOlderSelectionCannotConfirmTheSamePathAgain() {
+        Harness(config(choices = 1)).use { h ->
+            val policy = AdaptivePolicyBinding(4, h.scope.config, Policy.hash("synthetic-policy-authority"), 150_000, 1)
+            h.controller.bind(h.scope, NetworkMode.WIFI, policy, 1_000)
+            h.ready(1_000)
+            fun commit(at: Long, token: Long, expected: Long?) {
+                if (at > 1_000) assertTrue(h.controller.requestGroupCheck(h.scope, "managed-00"))
+                val probe = checkNotNull(h.tick(at))
+                assertEquals("commit", h.measured(probe, at, 10).getString("command"))
+                h.report(h.result(probe, "selected", 10, selected = true).put("selectionToken", token), at)
+                assertEquals(listOfNotNull(expected), h.controller.advisoryCandidates(h.scope, 4, at).map { it.selection })
+                // Losing correlation does not reject the newly verified route.
+                assertTrue(h.view().getBoolean("requiredReady"))
+            }
+            commit(1_000, 57, 57)
+            commit(11_000, 57, null)
+            commit(21_000, 56, null)
+            commit(31_000, 57, null)
+            commit(41_000, 58, 58)
+        }
+    }
+
     @Test fun adaptiveDialIdentityRequiresBoundedDistinctHopsAndExactSelection() {
         val scope = Policy.hash("owner")
         fun dial(hops: List<String>, token: Long = 19L) =

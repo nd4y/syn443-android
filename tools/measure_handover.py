@@ -55,6 +55,7 @@ def _transport_trace(outcome, milestones, start_ms, response_ms):
             missing = True
         else:
             require(type(value) is int and prev <= value <= 10_000)
+            require(value > 0 or key == "totalMs" and code != 0)
             require(not missing or key == "totalMs")
             prev = value
         trace[key] = value
@@ -137,12 +138,19 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                 if start_ms >= RECOVERY_MS:
                     return None
                 timeline["attempts"] += 1
+                timeline["last"] = None
                 outcome, milestones = reader.probe_timed()
                 response_ms = elapsed(clock, start)
                 trace = _transport_trace(outcome, milestones, start_ms, response_ms)
                 if timeline["first"] is None:
                     timeline["first"] = trace
                 timeline["last"] = trace
+            elif timings:
+                # Validate curl support before asking for the first switch.
+                start_ms = elapsed(clock, start)
+                outcome, milestones = reader.probe_timed()
+                response_ms = elapsed(clock, start)
+                _transport_trace(outcome, milestones, start_ms, response_ms)
             else:
                 outcome = reader.probe()
                 response_ms = elapsed(clock, start)
