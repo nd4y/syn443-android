@@ -714,6 +714,7 @@ class ControlProvider : ContentProvider() {
                                 if (method == "connect-renewed") it.put("permitOnlyConnect", true) else it.remove("permitOnlyConnect")
                                 it.put("phase", if (on) "Connecting" else "Off")
                             }
+                            store.wifiStarts.command(current, accepted, android.os.SystemClock.elapsedRealtime())
                             acceptedGeneration = accepted.generation
                             explicitConnectGeneration = if (on) acceptedGeneration else -1L
                         }

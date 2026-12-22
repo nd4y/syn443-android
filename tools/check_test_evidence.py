@@ -231,6 +231,8 @@ if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
+        "initialWifiSharesTheExistingTransportCooldown",
+        "initialWifiDoesNotStealPendingOrSuccessfulHandover",
         "firstCellularResponsePreflightRequiresAnUnusedCurrentPath",
         "wifiFollowUpAlignsExistingTickWithoutAddingAnAttempt",
         "wifiTickUsesOnlyAnUnspentCurrentWindow",
@@ -705,6 +707,10 @@ if mode=="emulator":
         "rejectsClockAndOwnerBoundaries",
     )} <= set(identities), "Missing late Wi-Fi validation fences"
     assert {("io.syn443.android.FinalTcpRecheckTest", name) for name in (
+        "firstWifiOnlyBindsOneExplicitFreshStart",
+        "firstWifiRetryRequiresOneVerifiedHttpsTimeout",
+        "firstWifiRetryRequiresCurrentOwnerAndUnexpiredBudget",
+        "firstWifiRetryCannotAccelerateNativeReserve",
         "startupProofCannotOvertakeANewerPathOrAuthorizeStaleWork",
         "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
         "onlyAFreshSuccessfulRequiredResponseCanArmEarlyStreams",

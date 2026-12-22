@@ -74,6 +74,16 @@ class HandoverRecoveryProbe {
         return nowMs >= last && nowMs - last >= MIN_INTERVAL_MS
     }
 
+    // A cold start may spend the same Wi-Fi allowance, never arm a handover
+    // or create the follow-up window reserved for a successful new path.
+    fun claimInitialWifi(scope: Scope, nowMs: Long): Boolean {
+        if (scope.transport != PhysicalTransport.WIFI || scope.generation <= 0 || scope.epoch <= 0 ||
+            nowMs < 0 || armed != null || pending != null || firstSuccessMs != null ||
+            !intervalReady(scope, nowMs)) return false
+        lastDispatchedAt[scope.transport] = nowMs
+        return true
+    }
+
     /** A read-only preflight. The ordinary tick must still claim and spend the same allowance. */
     fun canConfirmFirstCellularResponse(scope: Scope, nowMs: Long): Boolean =
         scope.transport == PhysicalTransport.CELLULAR && armed == scope && firstSuccessMs == null &&
@@ -131,6 +141,6 @@ class HandoverRecoveryProbe {
     companion object {
         const val PERIODIC_MS = 10_000L
         private const val FOLLOW_UP_MS = 15_000L
-        private const val MIN_INTERVAL_MS = 30_000L
+        const val MIN_INTERVAL_MS = 30_000L
     }
 }
