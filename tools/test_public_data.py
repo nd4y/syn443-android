@@ -24,6 +24,58 @@ class PublicDataTest(unittest.TestCase):
         self.assertFalse(findings(b"https://example.invalid/path"))
         self.assertFalse(findings(b"kotlinx.coroutines.internal.MainDispatcherFactory"))
 
+    @staticmethod
+    def native_image(code, *, flags=6, cpu=62, segment=5, name=b".text", extra=b""):
+        import struct
+        strings = b"\0" + name + b"\0.shstrtab\0"
+        start = 120
+        offset = start + len(code)
+        table = (offset + len(strings) + 7) & ~7
+        data = bytearray(table + 3 * 64)
+        struct.pack_into("<16sHHIQQQIHHHHHH", data, 0, b"\x7fELF\x02\x01\x01",
+                         3, cpu, 1, 0, 64, table, 0, 64, 56, 1, 64, 3, 2)
+        struct.pack_into("<IIQQQQQQ", data, 64, 1, segment, 0, 0, 0, offset, offset, 4096)
+        data[start:offset] = code
+        data[offset:offset + len(strings)] = strings
+        struct.pack_into("<IIQQQQIIQQ", data, table + 64, 1, 1, flags, start, start, len(code), 0, 0, 1, 0)
+        struct.pack_into("<IIQQQQIIQQ", data, table + 128, len(name) + 2, 3, 0, 0, offset, len(strings), 0, 0, 1, 0)
+        return bytes(data) + extra
+
+    def test_native_instruction_boundary_requires_text_in_an_executable_segment(self):
+        from check_public_data import scan_payload
+        code = b"\x48\xbfhttps://" + b"\x48\x39\x3a" + b"\x75\x01\0\x48\x40"
+        payload = self.native_image(code)
+        self.assertIn("credential-url", findings(payload))
+        self.assertEqual(scan_payload(payload, "engine"), [])
+        for bad in (payload[:140], payload[:-1], self.native_image(code, cpu=183),
+                    self.native_image(code, flags=2), self.native_image(code, flags=7),
+                    self.native_image(code, name=b".data"), self.native_image(code, segment=4),
+                    self.native_image(code.replace(b"\xbf", b"\xbe")),
+                    self.native_image(code.replace(b"\x39", b"\x38")),
+                    self.native_image(code.replace(b"\0", b"%00")),
+                    self.native_image(code.replace(b"\0", b"@\0")),
+                    self.native_image(code[:13], extra=code), self.native_image(code[:-1], extra=b"@")):
+            self.assertIn(("engine", "credential-url"), scan_payload(bad, "engine"))
+
+    def test_native_instruction_never_conceals_a_second_match(self):
+        from check_public_data import scan_payload
+        op = b"\x48\xbfhttps://" + b"\x48\x39\x3a"
+        code = op + b"\x75\x01\0\x48\x40"
+        secret = b"https://" + b"fixture:synthetic@" + b"example.invalid"
+        for candidate in (secret, secret + b"\0@", secret.replace(b"fixture", "тест".encode()),
+                          secret.replace(b"synthetic", b"a\0b"), op + b"synthetic@example.invalid"):
+            for blob in (self.native_image(code + candidate), self.native_image(candidate + code),
+                         self.native_image(code, extra=candidate)):
+                result = scan_payload(blob, "module")
+                self.assertIn(("module", "credential-url"), result)
+                self.assertNotIn("synthetic", repr(result))
+        data = self.native_image(code, extra=b" server." + b"local ")
+        self.assertEqual(scan_payload(data, "module"), [("module", "private-domain")])
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("lib/x86_64/test.so", self.native_image(code, extra=secret))
+        self.assertIn(("native.aar:lib/x86_64/test.so", "credential-url"), scan_payload(archive.getvalue(), "native.aar"))
+
     def test_credential_url(self):
         self.assertIn("credential-url", findings(("https://" + "synthetic:placeholder@" + "example.invalid").encode()))
         self.assertFalse(findings(b"https://example.invalid:443/path"))

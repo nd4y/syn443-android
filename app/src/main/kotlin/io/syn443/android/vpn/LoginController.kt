@@ -86,7 +86,10 @@ class LoginController private constructor(private val context:android.app.Applic
     } ?: LoginJournal(context,namespace)
     private val routeFailureHistory = RouteFailureHistory.open(context, namespace)
     private val bootstrapTrust=BootstrapTrustStore(context,if(namespace=="device-login-v1")"installation-trust-v1" else "$namespace-trust",testTrustAnchor)
-    private data class InvitePreview(val id:String,val raw:String,val until:Long,var result:JSONObject?=null)
+    private class InvitePreview(val id:String,val raw:String,val until:Long,var result:JSONObject?=null) {
+        // A preview temporarily holds the full URI, including the invitation code.
+        override fun toString() = "InvitePreview([redacted])"
+    }
     private var invitePreview:InvitePreview?=null
     @Volatile private var invitePair=""
     @Volatile private var inviteState=""

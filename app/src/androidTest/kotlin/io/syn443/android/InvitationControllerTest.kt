@@ -58,17 +58,33 @@ class InvitationControllerTest {
             val der=Signature.getInstance("SHA256withECDSA").run{initSign(root.private);update(text.toByteArray());sign()}
             text+"."+Identity.encode(Identity.derToRaw(der))
         }
-        val link="syn443://enroll/v1?service=synthetic&origin="+URLEncoder.encode(descriptor.apiOrigin,"UTF-8")+"&code="+Identity.random()+"&bootstrap="+URLEncoder.encode(manifest,"UTF-8")
-        val state=InvitationState(Identity.random(),2,"pending_approval","123456",Identity.random(),"",now+600,Identity.random())
-        val device=Identity.random();val access=Identity.random();val refresh=Identity.random()
+        private inner class Recipient(pairCode:String) {
+            val link="syn443://enroll/v1?service=synthetic&origin="+URLEncoder.encode(descriptor.apiOrigin,"UTF-8")+"&code="+Identity.random()+"&bootstrap="+URLEncoder.encode(manifest,"UTF-8")
+            val state=InvitationState(Identity.random(),2,"pending_approval",pairCode,Identity.random(),"",now+600,Identity.random())
+            val device=Identity.random();val access=Identity.random();val refresh=Identity.random()
+        }
+        @Volatile private var recipient=Recipient("123456")
+        val link get()=recipient.link
+        val state get()=recipient.state
+        val device get()=recipient.device
+        val access get()=recipient.access
+        val refresh get()=recipient.refresh
+        fun replaceInvitation(){recipient=Recipient("654321");approved=false}
         val paths=CopyOnWriteArrayList<String>()
         val claimRequests=CopyOnWriteArrayList<Pair<String,String>>()
+        val claimCodeHashes=CopyOnWriteArrayList<String>()
+        val completionHashes=CopyOnWriteArrayList<String>()
+        val mutations=CopyOnWriteArrayList<Triple<String,String,String>>()
+        val policyKeys=CopyOnWriteArrayList<String>()
         @Volatile var timeUnavailable=false
         @Volatile var loseClaimReply=false
         @Volatile var claimUnavailable=false
         @Volatile var approved=false
         @Volatile var publicationError=""
         @Volatile var holdClaim=false
+        @Volatile var holdStatus=false
+        @Volatile var statusOverride:InvitationState?=null
+        @Volatile var completionOverride:InvitationState?=null
         @Volatile var completed=false
         val entered=CountDownLatch(1);val release=CountDownLatch(1)
         private fun reply(status:Int=200,text:String="{}")=Reply(status,mapOf("content-type" to listOf("application/json"),"date" to listOf(
@@ -83,6 +99,9 @@ class InvitationControllerTest {
             val der=byteArrayOf(0x30,(r.size+s.size+4).toByte(),2,r.size.toByte())+r+byteArrayOf(2,s.size.toByte())+s
             check(Signature.getInstance("SHA256withECDSA").run {initVerify(key);update((parts[0]+"."+parts[1]).toByteArray());verify(der)})
             val claims=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[1])))
+            if(java.net.URI(url).path in setOf("/v1/invitations/status","/v1/invitations/complete","/v1/invitations/abandon")) {
+                check(claims.getValue("nonce").jsonPrimitive.content==state.nonce)
+            }
             check(claims.getValue("htu").jsonPrimitive.content==url && claims.getValue("htm").jsonPrimitive.content==method)
             if(body!=null)check(claims.getValue("req_hash").jsonPrimitive.content==Identity.hash(body))
             headers["Authorization"]?.let {
@@ -98,6 +117,13 @@ class InvitationControllerTest {
             if(path=="/v1/invitations/time" && timeUnavailable)throw DeliveryException(DeliveryFailure.DNS)
             if(path=="/v1/invitations/time"){check(method=="GET" && body==null && "DPoP" !in headers && "Authorization" !in headers);return reply(text="""{"serviceId":"synthetic"}""")}
             val thumbprint=checkedProof(method,url,headers,body)
+            if(path.startsWith("/v1/invitations/")) {
+                val fields=Identity.objectJSON(Policy.utf8(checkNotNull(body)))
+                if(path=="/v1/invitations/claim") {
+                    check(Identity.hash(Canonical.encode(fields.getValue("key")).toByteArray())==thumbprint)
+                    claimCodeHashes.add(Identity.hash(fields.getValue("code").jsonPrimitive.content.toByteArray()))
+                } else mutations.add(Triple(path.substringAfterLast('/'),thumbprint,fields.getValue("id").jsonPrimitive.content))
+            }
             return when(path){
                 "/v1/invitations/claim"->{
                     claimRequests.add(thumbprint to Identity.hash(checkNotNull(body)))
@@ -109,14 +135,20 @@ class InvitationControllerTest {
                     if(holdClaim){holdClaim=false;entered.countDown();check(release.await(10,TimeUnit.SECONDS))}
                     reply(text=Canonical.json.encodeToString(state.copy(error=publicationError)))
                 }
-                "/v1/invitations/status"->reply(text=Canonical.json.encodeToString(if(approved)state.copy(version=4,state="ready",deviceId=device)else state))
+                "/v1/invitations/status"->{
+                    val snapshot=statusOverride ?: if(approved)state.copy(version=4,state="ready",deviceId=device)else state
+                    if(holdStatus){holdStatus=false;entered.countDown();check(release.await(10,TimeUnit.SECONDS))}
+                    reply(text=Canonical.json.encodeToString(snapshot))
+                }
                 "/v1/invitations/complete"->{
                     check(approved);completed=true
+                    completionHashes.add(Identity.hash(checkNotNull(body)))
+                    val recipientReply=completionOverride
                     val time=System.currentTimeMillis()/1000*1000
-                    val session=DeviceSession(device,access,refresh,time+590000,time+86000000,0,Identity.random())
-                    reply(text=Canonical.encode(buildJsonObject{put("session",Canonical.json.encodeToJsonElement(session));put("ownerTag",state.ownerTag)}))
+                    val session=DeviceSession(recipientReply?.deviceId?:device,access,refresh,time+590000,time+86000000,0,Identity.random())
+                    reply(text=Canonical.encode(buildJsonObject{put("session",Canonical.json.encodeToJsonElement(session));put("ownerTag",recipientReply?.ownerTag?:state.ownerTag)}))
                 }
-                "/v1/device/policy"->{check(headers["Authorization"]=="DPoP $access");reply(202,"""{"code":"provisioning_pending"}""")}
+                "/v1/device/policy"->{check(headers["Authorization"]=="DPoP $access");policyKeys.add(thumbprint);reply(202,"""{"code":"provisioning_pending"}""")}
                 "/v1/device/revoke"->reply(204)
                 "/v1/invitations/abandon"->reply(text="""{"revoked":true}""")
                 else->error("unexpected identity endpoint")
@@ -288,6 +320,101 @@ class InvitationControllerTest {
         val pending=journal.snapshot();controller.cancel();server.release.countDown();until{!controller.status().getBoolean("busy")}
         assertEquals(LoginPhase.SIGNED_OUT,journal.snapshot().phase);assertFalse(server.completed)
         assertTrue("/v1/invitations/abandon" in server.paths);assertThrows(IllegalStateException::class.java){DeviceKey.open(pending.keyAlias)}
+    }
+    @Test fun abandonedInvitationCannotBindOrCompleteWithItsReplacementKey()=fixture {server,controller,journal,_->
+        fun idle()=until{!controller.status().getBoolean("busy")}
+        fun claim():LoginIntent {
+            val id=UUID.randomUUID().toString().replace("-","")
+            val link=server.link
+            val codeHash=Identity.hash(checkNotNull(link.toUri().getQueryParameter("code")).toByteArray())
+            assertTrue(controller.previewInvitation(id,link));idle()
+            assertEquals("verified",controller.invitationPreview(id).getString("state"))
+            controller.startInvitation(id);idle()
+            val pending=journal.snapshot()
+            assertEquals(LoginPhase.INVITING,pending.phase)
+            assertEquals(server.state.pairCode,controller.status().getString("pairCode"))
+            assertEquals(server.state.ownerTag,pending.ownerTag)
+            assertEquals(Identity.thumbprint(DeviceKey.open(pending.keyAlias).publicKey),pending.thumbprint)
+            assertEquals(pending.thumbprint,server.claimRequests.last().first)
+            assertTrue(server.claimCodeHashes.last()==codeHash)
+            assertFalse(controller.allowsConnect())
+            return pending
+        }
+
+        val first=claim()
+        val stale=server.state.copy(version=4,state="ready",deviceId=server.device)
+        server.approved=true;server.holdStatus=true
+        controller.retry(first.generation)
+        try {
+            assertTrue(server.entered.await(10,TimeUnit.SECONDS))
+            assertEquals(LoginPhase.RETIRING,controller.cancel().phase)
+        } finally {server.release.countDown()}
+        idle()
+        assertEquals(LoginPhase.SIGNED_OUT,journal.snapshot().phase)
+        assertEquals(listOf(Triple("status",first.thumbprint,stale.id),Triple("abandon",first.thumbprint,stale.id)),server.mutations.toList())
+        assertFalse(server.completed)
+        assertFalse("/v1/device/policy" in server.paths)
+        assertThrows(IllegalStateException::class.java){DeviceKey.open(first.keyAlias)}
+
+        // Keep the signed service and journal, but bind a new code to another recipient.
+        server.replaceInvitation()
+        val second=claim()
+        assertTrue(second.generation>first.generation)
+        assertNotEquals(first.keyAlias,second.keyAlias)
+        assertNotEquals(first.thumbprint,second.thumbprint)
+        assertNotEquals(first.ownerTag,second.ownerTag)
+        assertNotEquals(stale.id,server.state.id)
+        assertEquals(2,server.claimCodeHashes.distinct().size)
+        assertFalse(controller.cancelReviewed(first.generation,first.revision){fail("stale account review stopped VPN")})
+
+        // Replay the delayed response, then change just one binding at a time.
+        server.approved=true
+        val ready=server.state.copy(version=4,state="ready",deviceId=server.device)
+        val substitutions=listOf(stale,ready.copy(ownerTag=stale.ownerTag),
+            ready.copy(id=stale.id),ready.copy(nonce=stale.nonce),ready.copy(pairCode=stale.pairCode))
+        for(reply in substitutions) {
+            server.statusOverride=reply
+            controller.retry(second.generation);idle()
+            assertEquals("INVALID_REPLY",controller.status().getString("reason"))
+            assertEquals(server.state.pairCode,controller.status().getString("pairCode"))
+            assertEquals(second,journal.snapshot())
+            assertFalse("/v1/invitations/complete" in server.paths)
+            assertFalse("/v1/device/policy" in server.paths)
+            assertFalse(controller.allowsConnect())
+        }
+        server.statusOverride=null
+        // The server accepted the second claim. Neither a foreign owner nor a foreign
+        // device in the final session may cross the persisted completion boundary.
+        for(reply in listOf(ready.copy(ownerTag=stale.ownerTag),ready.copy(deviceId=stale.deviceId))) {
+            server.completionOverride=reply
+            controller.retry(second.generation);idle()
+            assertEquals("INVALID_REPLY",controller.status().getString("reason"))
+            val completing=journal.snapshot()
+            assertEquals(LoginPhase.INVITING,completing.phase)
+            assertTrue(completing.maybeRegistered)
+            assertEquals(second.ownerTag,completing.ownerTag)
+            assertEquals(second.thumbprint,completing.thumbprint)
+            assertTrue(completing.deviceId.isEmpty())
+            assertFalse("/v1/device/policy" in server.paths)
+            assertFalse(controller.allowsConnect())
+        }
+        server.completionOverride=null
+        controller.retry(second.generation);idle()
+        val registered=journal.snapshot()
+        assertEquals(LoginPhase.PROVISIONING,registered.phase)
+        assertEquals(second.generation,registered.generation)
+        assertEquals(second.keyAlias,registered.keyAlias)
+        assertEquals(second.thumbprint,registered.thumbprint)
+        assertEquals(ready.ownerTag,registered.ownerTag)
+        assertEquals(ready.deviceId,registered.deviceId)
+        assertNotEquals(stale.deviceId,registered.deviceId)
+        assertEquals(listOf(first.thumbprint,second.thumbprint),server.claimRequests.map{it.first})
+        assertEquals(List(substitutions.size+1){Triple("status",second.thumbprint,ready.id)}+List(3){Triple("complete",second.thumbprint,ready.id)},
+            server.mutations.drop(2))
+        assertEquals(1,server.completionHashes.distinct().size)
+        assertEquals(listOf(second.thumbprint),server.policyKeys.toList())
+        assertThrows(IllegalStateException::class.java){DeviceKey.open(first.keyAlias)}
+        assertFalse(controller.allowsConnect())
     }
     @Test fun signedServiceCanPrepareKeycloakWithoutClaimingTheInvitation()=fixture {server,controller,journal,_->
         val id=UUID.randomUUID().toString().replace("-","");assertTrue(controller.previewInvitation(id,server.link));until{!controller.status().getBoolean("busy")}

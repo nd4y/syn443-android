@@ -1288,6 +1288,7 @@ MESH_AND_ENROLLMENT_REQUIRED = {
         ('io.syn443.android.NetBirdWifiRoutesTest', 'mixedAddressGuardsKeepOnlyProvenIpv4Destinations'),
         ('io.syn443.android.NetBirdWifiRoutesTest', 'nestedUnsupportedOrOverBudgetGroupsNeverClaimAPrefix'),
         ('io.syn443.android.InvitationControllerTest', 'manualEnrollmentScreenRetriesTransportAndServiceFailureWithTheOriginalKey'),
+        ('io.syn443.android.InvitationControllerTest', 'abandonedInvitationCannotBindOrCompleteWithItsReplacementKey'),
     ],
 }
 if mode in MESH_AND_ENROLLMENT_REQUIRED:

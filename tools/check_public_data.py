@@ -7,6 +7,7 @@ import argparse
 import ipaddress
 from pathlib import Path
 import re
+import struct
 import subprocess
 import zipfile
 import io
@@ -112,6 +113,77 @@ def scan_history():
     return problems
 
 
+def executable_text(data):
+    """Locate a unique file-backed x86-64 .text section in a shared library."""
+    if len(data) < 64 or not data.startswith(b"\x7fELF\x02\x01\x01"):
+        return None
+    kind, cpu, version, _, po, so, _, hs, ps, pn, ss, sn, names = struct.unpack_from(
+        "<HHIQQQIHHHHHH", data, 16)
+    if ((kind, cpu, version, hs, ps, ss) != (3, 62, 1, 64, 56, 64)
+            or not 0 < pn < 65535 or not 0 < names < sn < 65280
+            or po < hs or so < hs or po + pn * ps > len(data) or so + sn * ss > len(data)):
+        return None
+
+    def section(i):
+        return struct.unpack_from("<IIQQQQ", data, so + i * ss)
+
+    _, typ, _, _, strings, size = section(names)
+    if typ != 3 or strings + size > len(data) or size < 7:
+        return None
+    found = []
+    for i in range(1, sn):
+        name, typ, flags, addr, start, count = section(i)
+        if name >= size:
+            return None
+        if data.startswith(b".text\0", strings + name, strings + size):
+            if typ != 1 or flags != 6 or not count or start + count > len(data):
+                return None
+            found.append((start, count, addr))
+    if len(found) != 1:
+        return None
+    start, count, addr = found[0]
+    for table, length in ((0, hs), (po, ps * pn), (so, ss * sn), (strings, size)):
+        if start < table + length and start + count > table:
+            return None
+    for i in range(pn):
+        typ, flags, off, va, _, length, mem = struct.unpack_from("<IIQQQQQ", data, po + i * ps)
+        if (typ == 1 and flags == 5 and off <= start and start + count <= off + length <= len(data)
+                and length <= mem and addr - va == start - off):
+            return start, start + count
+    return None
+
+
+def only_instruction_urls(data):
+    """Distinguish the Go HTTPS scheme comparison from credentials in native payloads."""
+    bounds = executable_text(data)
+    if bounds is None:
+        return False
+    first, last = bounds
+    pattern = PATTERNS["credential-url"]
+    # A greedy cross-field match must never conceal a second, complete URL.
+    if pattern.search(data.decode("utf-8", errors="replace").replace("\0", " ")):
+        return False
+    # movabs $<eight-byte scheme>, %rdi followed by cmp %rdi, (%rdx).
+    # The ModR/M byte 0x3a happens to be an ASCII colon. Only split these
+    # instructions when a binary zero precedes any @ in that same field.
+    op = b"\x48\xbfhttps://" + b"\x48\x39\x3a"
+    split = bytearray(data)
+    changed = False
+    cursor = first
+    while (pos := data.find(op, cursor, last)) != -1:
+        cursor = pos + len(op)
+        stop = data.find(b"\0", cursor, min(last, cursor + 64))
+        if stop < 0 or b"@" in data[cursor:stop]:
+            continue
+        end = data.find(b"@", stop, min(last, cursor + 96))
+        if end < 0 or not pattern.fullmatch(data[pos + 2:end + 1].decode("utf-8", errors="replace")):
+            continue
+        split[cursor - 3] = 32
+        changed = True
+    # Re-run the unmodified rule over the entire payload, including .text.
+    return changed and not pattern.search(split.decode("utf-8", errors="replace"))
+
+
 def elf_credential_shape(data):
     """Explain a blocked native library without emitting matched bytes or identifiers."""
     shapes = set()
@@ -142,8 +214,11 @@ def scan_payload(data, location, depth=0):
         return problems
     rules = findings(data)
     if data.startswith(b"\x7fELF") and "credential-url" in rules:
-        # A shape is diagnostic only. Every original rule still fails the job.
-        rules.update("elf-url-" + shape for shape in elf_credential_shape(data))
+        shapes = elf_credential_shape(data)
+        if shapes == ["nul-boundary"] and only_instruction_urls(data):
+            rules.remove("credential-url")
+        else:
+            rules.update("elf-url-" + shape for shape in shapes)
     return [(location, rule) for rule in sorted(rules)]
 
 
