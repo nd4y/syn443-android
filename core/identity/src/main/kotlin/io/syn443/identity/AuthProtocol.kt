@@ -326,7 +326,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
         foregroundSupportDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null,
         acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null,
-        deferCapabilityRead: Boolean = false, extendedInventory: Boolean = false, onFirstWrite: (() -> Unit)? = null):Delivered {
+        deferCapabilityRead: Boolean = false, extendedInventory: Boolean = false,
+        inventoryDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         if (onFirstWrite != null) check(enrollmentRefreshUntilMs != null && body != null)
@@ -336,6 +337,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             !acceptDiagnosticWindow && cellularPolicyDispatch == null)
         if (recoveryDispatch != null) check(path in setOf("/v1/device/policy", "/v1/device/capabilities") && body == null)
         if (deferCapabilityRead) check(body == null && path in setOf("/v1/devices/capabilities", "/v1/device/capabilities"))
+        if (inventoryDispatch != null) check(extendedInventory && path == "/v1/device/capabilities")
         val url=bootstrap.apiOrigin+path;val method=if(body==null)"GET" else "POST"
         var currentNonce=nonce
         for(attempt in 0..1) {
@@ -363,7 +365,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                         throw AuthException(AuthFailure.SESSION_EXPIRED)
                     beforeDispatch?.invoke(dispatchBoot, now)
                 }
-            } ?: foregroundSupportDispatch
+            } ?: foregroundSupportDispatch ?: inventoryDispatch
             val dispatch: (() -> Unit)? = if(cellularPolicyDispatch==null && recoveryDispatch==null)checkDispatch else {
                 {
                     checkDispatch?.invoke()
@@ -379,7 +381,8 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
                     path == "/v1/devices/capabilities"))
                 headers["X-SYN443-Accept-HTTPS-Body"] = "1"
             if (extendedInventory) {
-                check(path == "/v1/device/capabilities" && body == null)
+                check(path == "/v1/device/capabilities" && (body == null || inventoryDispatch != null))
+                if (body != null) headers["X-SYN443-Accept-HTTPS-Body"] = "1"
                 headers["X-SYN443-Accept-Extended-Capabilities"] = "1"
             }
             if(acceptMeasurementScope) {
@@ -512,6 +515,55 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             current.session.nonce, current.time, scope, 8192, extendedInventory = true)
         val schema = requireNotNull(observed.reply.single("x-syn443-device-capability-schema"))
         CapabilityNegotiation.inventory(Policy.utf8(observed.reply.body), schema)
+    }
+
+    /** Explicit device-only negotiation. Neither a proposal receipt nor a
+     * compatible historical view is evidence of the new approved head. */
+    fun negotiateRestrictedInventory(current: SessionReply, scope: IdentityScope): CapabilitySnapshot = checked {
+        val session = current.session
+        require(listOf(session.deviceId, session.accessToken, session.refreshToken, session.nonce).all(::opaque) &&
+            session.generation in 0L..9_007_199_254_740_991L && session.refreshUntilMs >= session.accessUntilMs)
+        fun live(time: TrustedTime) {
+            bound(current)
+            if (time.window(boot(), elapsed()).upperMs >= session.accessUntilMs)
+                throw AuthException(AuthFailure.REAUTHENTICATE)
+        }
+        fun exchangeHead(nonce: String, time: TrustedTime, body: String? = null): Delivered {
+            live(time)
+            val result = apiBytes("/v1/device/capabilities", body?.toByteArray(Charsets.UTF_8),
+                session.accessToken, nonce, time, scope, 8192, extendedInventory = true,
+                inventoryDispatch = { live(time) })
+            live(result.time)
+            require(result.reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
+            return result
+        }
+        fun head(result: Delivered): CapabilitySnapshot {
+            require(capabilitySchema(result.reply) == "22/19")
+            return CapabilityNegotiation.inventory(Policy.utf8(result.reply.body), "22/19")
+        }
+        val first = exchangeHead(session.nonce, current.time)
+        val before = head(first)
+        val device = "device/$authority/$thumbprint/${session.deviceId}/${session.generation}"
+        val operation = CapabilityNegotiation.restrictedOperation(device, before) ?: run {
+            require(before.capabilities == CapabilityNegotiation.restrictedInventory)
+            live(first.time)
+            return@checked before
+        }
+        val receipt = exchangeHead(first.nonce, first.time, operation.body)
+        if ("x-syn443-device-capability-schema" in receipt.reply.headers)
+            require(capabilitySchema(receipt.reply) == "22/19")
+        when (CapabilityNegotiation.response(Policy.utf8(receipt.reply.body), operation)) {
+            CapabilityRequestState.QUEUED -> throw AuthException(AuthFailure.PENDING)
+            CapabilityRequestState.REJECTED -> throw AuthException(AuthFailure.CONFLICT)
+            CapabilityRequestState.APPROVED -> Unit
+        }
+        val confirmed = exchangeHead(receipt.nonce, receipt.time)
+        val after = head(confirmed)
+        require(after.authorityHash == before.authorityHash && after.version == operation.expectedVersion &&
+            after.hash == operation.proposedHash && after.capabilities == CapabilityNegotiation.restrictedInventory &&
+            CapabilityNegotiation.restrictedOperation(device, after) == null)
+        live(confirmed.time)
+        after
     }
 
     fun negotiateCapabilities(current:SessionReply,implemented:List<String>,scope:IdentityScope,

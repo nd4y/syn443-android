@@ -12,6 +12,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing confirmed owner and probe scheduling outcomes')
 
+    def test_restricted_inventory_requires_complete_verified_head(self):
+        self.assert_named_outcome_gate('RESTRICTED_INVENTORY_REQUIRED', [
+            ('jvm', 7, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing approved extended inventory outcomes')
+
     def test_held_peer_needs_an_authorized_first_path(self):
         self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
             ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),

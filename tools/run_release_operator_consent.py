@@ -186,7 +186,7 @@ def operator_screen_class(windows, power):
     return result
 
 
-def operator_ui_failure(root, label, width, height):
+def _operator_screen():
     def probe(service):
         try:
             value = subprocess.run(["adb", "-e", "shell", "dumpsys", service],
@@ -194,11 +194,15 @@ def operator_ui_failure(root, label, width, height):
             return value.stdout if value.returncode == 0 else None
         except (OSError, subprocess.TimeoutExpired):
             return None
+    return operator_screen_class(probe("window"), probe("power"))
+
+
+def operator_ui_failure(root, label, width, height):
     return {
         "control": {"Диагностический архив": "diagnostics", "Разрешить на 15 минут": "grant",
                     "Отозвать доступ": "revoke"}.get(label, "unknown"),
         "lastHierarchy": operator_ui_class(root, label, width, height),
-        "currentScreen": operator_screen_class(probe("window"), probe("power")),
+        "currentScreen": _operator_screen(),
     }
 
 
@@ -219,6 +223,44 @@ def _operator_window(label):
     return None
 
 
+def _consent_control(root):
+    """Classify the toggle without exporting text, coordinates or package names."""
+    if root is None or root.tag != "hierarchy" or len(root.findall("node")) != 1:
+        return "unavailable"
+    nodes = list(root.iter("node"))
+    if len(nodes) > 2048 or any(n.get("package") != PACKAGE for n in nodes):
+        return "untrusted"
+    labels = {"Разрешить на 15 минут": "grant", "Отозвать доступ": "revoke", "Проверить доступ": "inspect"}
+    actions = [(kind, node) for node in nodes for label, kind in labels.items()
+               if label in (node.get("text"), node.get("content-desc"))]
+    if len(actions) > 1:
+        return "ambiguous"
+    if any(n.get("text") == "Не удалось проверить доступ." for n in nodes):
+        return "inspect_failed"
+    if any(n.get("text") == "Доступ разрешён на ограниченное время." for n in nodes):
+        if not actions:
+            return "granted_message"
+        if actions[0][0] != "revoke":
+            return "ambiguous"
+    if not actions:
+        return "absent"
+    action, node = actions[0]
+    parents = {child: parent for parent in nodes for child in parent}
+    while node is not None:
+        if node.get("enabled") == "false" or node.get("visible-to-user", "true") != "true":
+            return "disabled_or_hidden"
+        node = parents.get(node)
+    return action
+
+
+def _scroll_step(area, forward):
+    left, top, right, bottom = area
+    start, end = top + (bottom - top) * 7 // 10, top + (bottom - top) * 4 // 10
+    if not forward:
+        start, end = end, start
+    return (left + right) // 2, start, end
+
+
 def _operator_action(root, label, width, height):
     """Active-window dumps only. A missing target alone never authorizes a scroll."""
     state = operator_ui_class(root, label, width, height)
@@ -227,24 +269,66 @@ def _operator_action(root, label, width, height):
     nodes = list(root.iter("node"))
     if any(node.get("package") != PACKAGE for node in nodes):
         return None, None
+    if label != "Диагностический архив":
+        expected = "grant" if label == "Разрешить на 15 минут" else "revoke"
+        control = _consent_control(root)
+        # Grant inserts a new line above the button and can push revoke below
+        # the viewport. That line authorizes finding revoke, never another grant.
+        find_revoke = expected == "revoke" and control == "granted_message" and state["target"] == "absent"
+        if control not in ("absent", expected) and not find_revoke:
+            return None, None
+    scrolls = [n for n in nodes if n.get("scrollable") == "true"]
     if state["target"] == "visible":
         parents = {child: parent for parent in nodes for child in parent}
-        node = next(n for n in nodes if label in (n.get("text"), n.get("content-desc")))
+        target = node = next(n for n in nodes if label in (n.get("text"), n.get("content-desc")))
         button = None
+        column = None
         while node is not None:
             if node.get("enabled") == "false" or node.get("visible-to-user", "true") != "true":
                 return None, None
-            if button is None and node.get("clickable") == "true":
+            if node.get("scrollable") == "true":
+                column = node
+            if node.get("clickable") == "true":
+                if button is not None or column is not None:
+                    return None, None
                 button = node
             node = parents.get(node)
-        if button is not None and button.get("enabled") == "true" and _visible_bounds(button, width, height):
-            return button, None
-        return None, None
+        if button is None or button.get("enabled") != "true" or (scrolls and scrolls != [column]):
+            return None, None
+        area = _visible_bounds(column, width, height) if column is not None else (0, 0, width, height)
+        bounds = _visible_bounds(button, width, height)
+        text = _visible_bounds(target, width, height)
+        if not area or not bounds or not text:
+            return None, None
+        left, top, right, bottom = area
+        if not (left <= bounds[0] <= text[0] < text[2] <= bounds[2] <= right and
+                top <= bounds[1] <= text[1] < text[3] <= bounds[3] <= bottom):
+            return None, None
+        # A clipped Compose button can still appear enabled in the dump.
+        # Reveal it inside the same owned column before collecting two fresh
+        # observations. Never recover a missed tap by toggling a second time.
+        margin = max(8, (bottom - top) // 64)
+        near_top, near_bottom = bounds[1] - top < margin, bottom - bounds[3] < margin
+        if near_top or near_bottom:
+            if (near_top != near_bottom and column is not None and column.get("enabled") == "true"
+                    and right - left >= width // 2 and bottom - top >= height // 2):
+                return None, _scroll_step(area, near_bottom)
+            return None, None
+        # A label can be offset within its clickable ancestor. Use the label
+        # centre only if no other clickable control covers the same point.
+        x, y = (text[0] + text[2]) // 2, (text[1] + text[3]) // 2
+        for other in nodes:
+            if other is button or other.get("clickable") != "true":
+                continue
+            box = _visible_bounds(other, width, height)
+            if box and box[0] <= x < box[2] and box[1] <= y < box[3]:
+                return None, None
+        hit = button if text == bounds else target
+        return (hit, bounds, text, area), None
     if state["target"] != "absent":
         return None, None
     # Both activities use one scrolling Compose column. Wait for a busy or
     # changing consent button in place instead of scrolling past it.
-    scrolls = [n for n in nodes if n.get("scrollable") == "true"]
     if len(scrolls) != 1 or scrolls[0].get("enabled") != "true" or scrolls[0].get("visible-to-user") == "false":
         return None, None
     area = _visible_bounds(scrolls[0], width, height)
@@ -259,15 +343,12 @@ def _operator_action(root, label, width, height):
     else:
         if visible & {"Проверить доступ", "Разрешить на 15 минут", "Отозвать доступ"}:
             return None, None
-        before = {"Диагностика", "Собрать архив", "В SYN443 не отправлен", "Чтение через ADB"}
+        before = {"Диагностика", "Собрать архив", "В SYN443 не отправлен", "Чтение через ADB",
+                  "Доступ разрешён на ограниченное время."}
         after = {"Статус для поддержки", "Предложения поддержки"}
     if bool(visible & before) == bool(visible & after):
         return None, None
-    left, top, right, bottom = area
-    start, end = top + (bottom - top) * 7 // 10, top + (bottom - top) * 4 // 10
-    if visible & after:
-        start, end = end, start
-    return None, ((left + right) // 2, start, end)
+    return None, _scroll_step(area, bool(visible & before))
 
 
 def press(label):
@@ -278,9 +359,9 @@ def press(label):
         last_tree = tree()
         button, swipe = _operator_action(last_tree, label, width, height)
         window = _operator_window(label) if button is not None or swipe is not None else None
-        target = (window, button.get("bounds")) if window is not None and button is not None else None
+        target = (window, button[1:]) if window is not None and button is not None else None
         if target is not None and target == previous:
-            tap(button)
+            tap(button[0])
             return
         previous = target
         if attempt < 8:
@@ -378,19 +459,39 @@ def denied(client):
                         b"ok=false", b"error=local_consent_required")
 
 
-def await_grant(client, enabled):
+def _consent_timeout(client, enabled, observed, after_foreign_uid):
+    """Read-only diagnostics after the assertion has already failed."""
+    screen = _operator_screen()
+    provider = client.failure_evidence()
+    control = "unavailable"
+    if (provider["adbOnlineAtReadback"] is True and screen["focus"] == "app_diagnostics"
+            and screen["keyguard"] is not True and screen["wakefulness"] not in ("asleep", "dozing")):
+        try:
+            control = _consent_control(tree())
+        except (AssertionError, OSError, subprocess.SubprocessError):
+            pass
+    evidence = {"check": "retained" if after_foreign_uid else "grant" if enabled else "revoke",
+                "lastStatus": observed, "consentControl": control, "currentScreen": screen, "provider": provider}
+    print("Release operator consent evidence", json.dumps(evidence, sort_keys=True), flush=True)
+
+
+def await_grant(client, enabled, *, after_foreign_uid=False):
     deadline = time.monotonic() + 12
+    observed = "unavailable"
     while time.monotonic() < deadline:
         try:
             result = client.call("status")
             if enabled:
                 return result
+            observed = "read_allowed"
         except ControlError as err:
             if err.code != "local_consent_required":
                 raise
             if not enabled:
                 return
+            observed = "local_consent_required"
         time.sleep(.15)
+    _consent_timeout(client, enabled, observed, after_foreign_uid)
     raise AssertionError("Release did not acknowledge the local consent change")
 
 
@@ -415,7 +516,7 @@ def assert_foreign_uid_denied(client, status):
             time.sleep(.15)
         else:
             raise AssertionError("Separate UID fixture did not return a result")
-        current = await_grant(client, True)
+        current = await_grant(client, True, after_foreign_uid=True)
         assert _stopped_stamp(current) == _stopped_stamp(status)
         assert isinstance(client.call("logs")["events"], list)
     finally:
