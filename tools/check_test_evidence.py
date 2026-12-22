@@ -989,6 +989,25 @@ STABILITY_WINDOW_REQUIRED = {
 if mode in STABILITY_WINDOW_REQUIRED:
     assert set(STABILITY_WINDOW_REQUIRED[mode]) <= set(identities), 'Missing full stability window outcomes'
 
+MOBILE_OIDC_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.IdentityTest', 'pkceBrowserRequestBindsExactIssuerCallbackStateNonceAndKey'),
+        ('io.syn443.identity.IdentityTest', 'callbackRejectsWrongStateIssuerAndMixedCodeError'),
+        ('io.syn443.identity.IdentityTest', 'callbackRejectsDuplicateEncodedMembersAndWrongSurface'),
+        ('io.syn443.identity.IdentityTest', 'callbackRequiresExactRegisteredBytesForSuccessAndErrors'),
+        ('io.syn443.identity.IdentityTest', 'oidcRequiresSignedIdentityAndSenderConstrainedAccess'),
+        ('io.syn443.identity.IdentityTest', 'oidcRejectsIssuerAudienceAuthorizedPartyAndTimeErrors'),
+        ('io.syn443.identity.IdentityTest', 'jwtRejectsUntrustedHeadersSignaturesAndDuplicateClaims'),
+        ('io.syn443.identity.AuthProtocolTest', 'pinnedDiscoveryAndCodeExchangeVerifyActualRsaTokens'),
+    ],
+    'emulator': [
+        ('io.syn443.android.LoginPilotTest', 'controllerRestartResumesSameBrowserGenerationWithoutANewKey'),
+        ('io.syn443.android.LoginPilotTest', 'exactErrorCallbackIsSingleUseAndNeverConnectsVpn'),
+    ],
+}
+if mode in MOBILE_OIDC_REQUIRED:
+    assert set(MOBILE_OIDC_REQUIRED[mode]) <= set(identities), 'Missing mobile OIDC outcomes'
+
 NETBIRD_PATH_REQUIRED = {
     'identity': [
         ('io.syn443.identity.NetBirdPeerPathTest', 'directAndRelayRequireConsistentPeerEvidence'),

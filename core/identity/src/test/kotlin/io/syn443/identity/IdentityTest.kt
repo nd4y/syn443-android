@@ -68,6 +68,24 @@ class IdentityTest {
         val p=pending();val query=Identity.form(mapOf("code" to "code","state" to p.state,"iss" to bootstrap.issuer))
         for(uri in listOf(Identity.callback+"?"+query+"&%73tate="+p.state,"syn443://user@oauth/callback?"+query,"syn443://oauth:443/callback?"+query,"syn443://oauth/%63allback?"+query,"syn443://other/callback?"+query,Identity.callback+"?"+query+"#fragment",Identity.callback+"?"+query+"&error_description=%ff")) fail {Identity.callback(uri,bootstrap,p,7,2,2000)}
     }
+    @Test fun callbackRequiresExactRegisteredBytesForSuccessAndErrors() {
+        val p = pending()
+        for (result in listOf("code" to "synthetic-code", "error" to "access_denied")) {
+            val query = Identity.form(mapOf("state" to p.state, "iss" to bootstrap.issuer, result))
+            val suffix = "?" + query
+            val accepted = Identity.callback(Identity.callback + suffix, bootstrap, p, 7, 2, 2000)
+            assertEquals(result.second, accepted.code ?: accepted.error)
+            for (address in listOf(
+                "syn443://oauth:/callback", "syn443://oauth:0/callback",
+                "syn443://oauth./callback", "syn443://OAUTH/callback",
+                "SYN443://oauth/callback", "syn443://oauth/callback/",
+                "syn443://oauth//callback", "syn443://oauth/./callback",
+                "syn443://oauth/%63allback", "syn443://oauth/callback#"
+            )) {
+                fail { Identity.callback(address + suffix, bootstrap, p, 7, 2, 2000) }
+            }
+        }
+    }
     @Test fun bootstrapRequiresPinnedRootsAndUnambiguousHttpsOrigins() {
         bootstrap.validate()
         for(url in listOf("http://id.example.invalid","https://user@id.example.invalid","https://id.example.invalid?x=1","https://id.example.invalid#x","https://id.example.invalid/a/../b","https://id.example.invalid/%61","https://id.example.invalid:65536")) fail {Identity.https(url)}
