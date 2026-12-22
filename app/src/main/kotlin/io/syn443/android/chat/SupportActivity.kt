@@ -523,8 +523,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
             for(file in attachments)TextButton(onClick={run {
                 if (!current(displayed) || file !in files) return@run
                 val db = requireNotNull(store)
-                withContext(Dispatchers.IO) { db.removeFile(file.getString("localId")) }
-                if (dialog === displayed) files = files - file
+                displayed.removePickedFile(file, { dialog }, db::removeFile) {
+                    if (db === store) files = files - file
+                }
             }},enabled=!busy) {Text("${file.getString("name")} - убрать")}
             attachmentProblem?.let { ChatAttachmentNotice(it) }
             ChatComposer(text, { if (dialog === displayed) text = it }, busy, attachments.size, owner = displayed,

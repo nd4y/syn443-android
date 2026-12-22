@@ -86,6 +86,7 @@ class TunnelService : VpnService() {
     @Volatile private var epoch = 0L
     @Volatile private var host: IEngineHost? = null
     private var binding = false
+    private var awaitingBindIdentity = false
     @Volatile private var token: String? = null
     private var hostPid = 0
     private var pidIdentity: Long? = null
@@ -694,7 +695,8 @@ class TunnelService : VpnService() {
     private var foreground = false
     private var notificationText = ""
     private var bindingAt = 0L
-    private val fence = HostFence(UUID.randomUUID().toString().replace("-", ""), startTimeoutMs = 15_000, stopTimeoutMs = 3_000)
+    private val fence = HostFence(UUID.randomUUID().toString().replace("-", ""), startTimeoutMs = 15_000,
+        stopTimeoutMs = NativeBindGuard.STOP_GRACE_MS)
     private val dispatchOwner = io.syn443.host.NativeDispatchOwner()
     private var dispatchReceipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt? = null
     private var hostToken: HostFence.Token? = null
@@ -1435,6 +1437,7 @@ class TunnelService : VpnService() {
             retirementUnbound = false
             if (!store.updateCurrent(cp.generation) { it.put("engineActive", true) }) { retire(false); return }
             binding = bindService(Intent(this, EngineHostService::class.java), newConnection, Context.BIND_AUTO_CREATE)
+            awaitingBindIdentity = binding
             bindingAt = SystemClock.uptimeMillis()
             if (!binding) failed("native_bind_failed") else phase("Connecting", "native_start", cp.generation)
         } catch (_: OverlayLaunchPending) {
@@ -1674,37 +1677,60 @@ class TunnelService : VpnService() {
             }
         } }
     }
-    // Repeated Connect advances the intent even if the first bind is still
-    // pending. A stale timeout cannot write a failure against the new intent.
-    // Use the normal revocation and exit proof even before we have a Binder.
-    private fun retireSupersededBind(currentGeneration: Long, source: ServiceConnection? = connection,
-                                     receipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt? = dispatchReceipt): Boolean {
+    // Handler only. A second Connect can supersede a reservation during route
+    // preparation, before a ServiceConnection exists. Retire that reservation
+    // even if a stale failure cannot update the new intent.
+    private fun retireSupersededBind(currentGeneration: Long): Boolean {
         if (destroyed || retiring || host != null ||
-            !NativeBindGuard.superseded(connection, dispatchReceipt, source, receipt, currentGeneration)) return false
+            !NativeBindGuard.superseded(dispatchReceipt, currentGeneration)) return false
         retire(false)
+        return true
+    }
+    private fun observeBoundProcess(binder: IBinder, generation: Long): Boolean {
+        val process = getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
+            ?.singleOrNull { it.uid == Process.myUid() && it.processName == "$packageName:engine" } ?: return false
+        if (nativeUnderlayFixture() == "identity-unavailable") {
+            store.updateCurrent(generation) { it.put("testNativeIdentityUnavailable", true) }
+            return false
+        }
+        // isBinderAlive is a local observation. Never ask a frozen process
+        // for its PID on the same looper responsible for the stop deadline.
+        val ticks = NativeBindGuard.confirmedStartTicks(
+            process.pid, Process.myPid(), { binder.isBinderAlive }, ::processIdentity,
+        ) ?: return false
+        hostPid = process.pid
+        pidIdentity = ticks
         return true
     }
     private fun connectionFor(session: String, generation: Long,
                               dispatch: io.syn443.host.NativeDispatchOwner.DispatchReceipt) = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            val cp = store.checkpoint()
-            if (session == token && retireSupersededBind(cp.generation, this, dispatch)) return
-            if (destroyed || this !== connection || session != token || !Recovery.current(cp, generation) || retiring ||
-                !dispatchOwner.current(dispatch, generation)) {
-                runCatching { unbindService(this) }; return
+            if (destroyed || session != token || !NativeBindGuard.acceptsCallback(
+                    connection, dispatchReceipt, this, dispatch, awaitingBindIdentity,
+                )) {
+                if (this !== connection) runCatching { unbindService(this) }
+                return
+            }
+            awaitingBindIdentity = false
+            // This exact registration may identify a frozen process after a
+            // newer intent has already revoked permission to deliver the TUN.
+            val identified = try { observeBoundProcess(binder, generation) } catch (_: Exception) { false }
+            if (retiring) {
+                completeRetirement()
+                return
+            }
+            if (!Recovery.current(store.checkpoint(), generation) || !dispatchOwner.current(dispatch, generation)) {
+                retire(false)
+                return
+            }
+            if (!identified) {
+                failed("native_handshake_failed", generation)
+                return
             }
             host = IEngineHost.Stub.asInterface(binder)
             try {
-                // Do not make a synchronous IPC on the watchdog's looper: a host
-                // frozen before the handshake must not freeze the supervisor.
-                hostPid = checkNotNull(getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
-                    ?.firstOrNull { it.uid == Process.myUid() && it.processName == "$packageName:engine" }).pid
-                pidIdentity = if (nativeUnderlayFixture() == "identity-unavailable") {
-                    store.updateCurrent(generation) { it.put("testNativeIdentityUnavailable", true) }
-                    null
-                } else processIdentity(hostPid)
                 check(verifiedPid())
-                binder.linkToDeath({ handler.post { if (session == token && !retiring) failed("native_died") } }, 0)
+                binder.linkToDeath({ handler.post { bindingLost("native_died") } }, 0)
                 if (nativeUnderlayFixture() == "hold") {
                     // A PID can appear before this callback. Only this verified binding
                     // can acknowledge the emulator fixture and consume its release.
@@ -1742,9 +1768,17 @@ class TunnelService : VpnService() {
                 }
             } catch (_: Exception) { failed("native_handshake_failed") }
         }
-        override fun onServiceDisconnected(name: ComponentName) { if (session == token && !retiring) failed("native_disconnected") }
-        override fun onBindingDied(name: ComponentName) { if (session == token && !retiring) failed("native_binding_died") }
-        override fun onNullBinding(name: ComponentName) { if (session == token) failed("native_null_binding") }
+        private fun bindingLost(code: String) {
+            if (destroyed || session != token || this !== connection || dispatch !== dispatchReceipt) return
+            // A reconnect delivered by Android after a broken binding cannot
+            // supply a replacement PID for this registration's stop deadline.
+            awaitingBindIdentity = false
+            if (retiring) return
+            if (!Recovery.current(store.checkpoint(), generation)) retire(false) else failed(code, generation)
+        }
+        override fun onServiceDisconnected(name: ComponentName) = bindingLost("native_disconnected")
+        override fun onBindingDied(name: ComponentName) = bindingLost("native_binding_died")
+        override fun onNullBinding(name: ComponentName) = bindingLost("native_null_binding")
     }
     private fun startConnectedEngine(session: String, generation: Long,
                                      dispatch: io.syn443.host.NativeDispatchOwner.DispatchReceipt) {
@@ -1832,17 +1866,21 @@ class TunnelService : VpnService() {
     private val drain = object : Runnable {
         override fun run() {
             if (!retiring) return
-            if (SystemClock.uptimeMillis() - retirementAt >= 3_000) terminateOwned()
+            if (SystemClock.uptimeMillis() - retirementAt >= NativeBindGuard.STOP_GRACE_MS) terminateOwned()
             completeRetirement()
             if (retiring) handler.postDelayed(this, 250)
         }
     }
     private fun completeRetirement() {
-        // Revoke/fence first, then cancel the binding before awaiting death.
-        // A host whose PID identity could not be read has no start token yet:
-        // its onUnbind fallback is what terminates that owned service process.
+        // Dispatch is already revoked. Keep only a pending registration until
+        // its first callback can identify the owner or the stop window ends.
+        val elapsed = SystemClock.uptimeMillis() - retirementAt
+        if (NativeBindGuard.awaitingIdentity(awaitingBindIdentity, elapsed)) return
+        awaitingBindIdentity = false
+        // If identity was unavailable the host must exit via onUnbind. Never
+        // signal a PID obtained only by looking up the engine process name.
         if (!unbindRetiringConnection()) return
-        if (binding && hostPid == 0 && SystemClock.uptimeMillis() - retirementAt < 3_000) return
+        if (binding && hostPid == 0 && elapsed < NativeBindGuard.STOP_GRACE_MS) return
         if (verifiedPid()) return
         if (dispatchReceipt == null) {
             // A restarted controller may receive only Stop. The former engine

@@ -10,7 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class ChatVideoResponsivenessTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
 
     @Test fun composerCancelsVideoWhileEncoderStartupIsBlocked() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -42,14 +42,21 @@ class ChatVideoResponsivenessTest {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val attempt = AtomicReference<Job>()
+        val current = AtomicReference<ChatOperationOwner>()
+        val progressLooper = AtomicReference<Looper>()
+        val encoderLooper = AtomicReference<Looper>()
         var sent = false
+        var stage = "setup"
         var prepared by mutableIntStateOf(0)
         try {
             val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input)
             compose.setContent {
                 val scope = rememberCoroutineScope()
                 val owner = remember(scope) { ChatOperationOwner(scope) }
-                DisposableEffect(owner) { onDispose { owner.close() } }
+                DisposableEffect(owner) {
+                    current.set(owner)
+                    onDispose { owner.close() }
+                }
                 var status by remember { mutableStateOf("") }
                 MaterialTheme {
                     Column {
@@ -59,9 +66,10 @@ class ChatVideoResponsivenessTest {
                                 owner.launch {
                                     attempt.set(currentCoroutineContext().job)
                                     ChatMedia.prepare(context, uri, true, {
-                                        assertSame(Looper.getMainLooper(), Looper.myLooper())
+                                        progressLooper.set(Looper.myLooper())
                                         status = it
                                     }) { transformer, item, output ->
+                                        encoderLooper.set(Looper.myLooper())
                                         assertNotSame(Looper.getMainLooper(), Looper.myLooper())
                                         transformer.start(item, output.path)
                                         // Keep startup pending until the UI actually cancels. No sleep
@@ -75,17 +83,29 @@ class ChatVideoResponsivenessTest {
                     }
                 }
             }
+            stage = "pick"
             compose.onNodeWithText("Фото / видео").performClick()
+            stage = "startup"
             compose.waitUntil(30_000) { started.count == 0L }
+            stage = "threads"
+            assertSame(Looper.getMainLooper(), progressLooper.get())
+            assertNotNull(encoderLooper.get())
+            assertNotSame(Looper.getMainLooper(), encoderLooper.get())
+            stage = "progress"
             compose.onNodeWithText("Сжатие видео на устройстве").assertIsDisplayed()
             compose.onNodeWithTag("chat-send").assertIsNotEnabled()
+            stage = "cancel"
             compose.onNodeWithText("Отменить операцию").performClick()
             val job = requireNotNull(attempt.get())
+            compose.waitUntil(2_000) { job.isCancelled }
             assertTrue(job.isCancelled)
+            stage = "blocked"
             assertFalse(job.isCompleted)
             compose.onNodeWithText("Фото / видео").assertIsNotEnabled()
             release.countDown()
-            compose.waitUntil(30_000) { job.isCompleted }
+            stage = "release"
+            compose.waitUntil(30_000) { job.isCompleted && current.get()?.busy == false }
+            stage = "enabled"
             compose.onNodeWithText("Отменить операцию").assertDoesNotExist()
             compose.onNodeWithText("Фото / видео").assertIsEnabled()
             compose.onNodeWithTag("chat-send").assertIsEnabled()
@@ -93,8 +113,11 @@ class ChatVideoResponsivenessTest {
                 assertEquals(0, prepared)
                 assertFalse(sent)
             }
+            stage = "cleanup"
             assertEquals(before, chatMediaScratch(context))
             assertArrayEquals(original, input.readBytes())
+        } catch (problem: AssertionError) {
+            throw AssertionError("SYN443_VIDEO_STAGE $stage", problem)
         } finally {
             release.countDown()
             input.delete()

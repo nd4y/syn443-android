@@ -979,7 +979,7 @@ class VpnLifecycleTest {
         }
     }
 
-    @Test fun controllerDeathAfterPersistedStopRetiresFrozenTunOwnerWithoutRestart() {
+    @Test fun repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart() {
         withFrozenTunOwner {
             val fault = java.io.File(context.cacheDir, "test-stop-death-$generation")
             val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -1008,6 +1008,8 @@ class VpnLifecycleTest {
                 val replacement = checkNotNull(controller())
                 assertTrue("The original controller survived the fault", replacement != original)
                 noReplacement()
+                // Explicitly exercise a repeated Stop on the cold controller.
+                // The first generation proves persistence, not autonomous cleanup.
                 call("disconnect")
                 await {
                     noReplacement()

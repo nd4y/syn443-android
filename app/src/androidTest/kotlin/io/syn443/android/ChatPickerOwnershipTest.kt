@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.syn443.android.chat.ChatDialogOwner
 import io.syn443.android.chat.ChatLimits
+import io.syn443.android.chat.ChatMedia
 import io.syn443.android.chat.ChatOutbox
 import io.syn443.android.chat.attachmentDisplayName
 import io.syn443.android.chat.stagePickedChatFile
@@ -18,6 +19,54 @@ import org.junit.Test
 
 class ChatPickerOwnershipTest {
     private val owner = ChatDialogOwner(7L, "a".repeat(32))
+
+    @Test fun pickedNamesKeepWholeScalarsAndRoundTripTheDraftSnapshot() {
+        val prefix = "a".repeat(59)
+        val fits = "a".repeat(58) + "😀"
+        assertEquals(fits, ChatMedia.safeName("$fits.mp4"))
+        assertEquals(prefix, ChatMedia.safeName(prefix + "😀.mp4"))
+        assertEquals("ok", ChatMedia.safeName("\uD800/o\uDB40\uDC01k\\\uDC00"))
+        assertEquals("attachment", ChatMedia.safeName("\uD800\u202E/.."))
+        val original = JSONObject().put("name", ChatMedia.safeName(prefix + "😀.mp4"))
+            .put("conversation", owner.conversation)
+        val saved = JSONObject(original.toString().toByteArray().toString(Charsets.UTF_8))
+        assertEquals(original.toString(), saved.toString())
+    }
+
+    @Test fun committedChipRemovalSurvivesCancellationWithoutTouchingAnotherDialog() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val namespace = "test-" + ChatLimits.id()
+        val input = File.createTempFile("fixture-", ".txt", context.cacheDir)
+        try {
+            input.writeText("synthetic")
+            ChatOutbox(context, owner.generation, namespace).use { db ->
+                val file = db.importFile(input, "fixture.txt", "text/plain", "file")
+                var displayed = owner
+                var removed = 0
+                val attempt = launch {
+                    val job = currentCoroutineContext().job
+                    owner.removePickedFile(file, { displayed }, { id ->
+                        db.removeFile(id)
+                        job.cancel()
+                    }) { removed++ }
+                }
+                attempt.join()
+                assertTrue(attempt.isCancelled)
+                assertEquals(1, removed)
+                assertThrows(IllegalStateException::class.java) { db.chunk(file.getString("localId"), 0) }
+                val other = db.importFile(input, "fixture.txt", "text/plain", "file")
+                owner.removePickedFile(other, { displayed }, { id ->
+                    db.removeFile(id)
+                    displayed = ChatDialogOwner(owner.generation, owner.conversation)
+                }) { fail("cleared a replacement composer") }
+                owner.removePickedFile(other, { displayed }, { fail("stale delete") }) { fail("stale removal") }
+            }
+        } finally {
+            input.delete()
+            ChatOutbox.erase(context, namespace)
+            context.deleteDatabase(File(context.noBackupFilesDir, "$namespace.db").path)
+        }
+    }
 
     @Test fun downloadNeverSuggestsRemotePathsOrControlCharacters() {
         for (invalid in listOf<Any>("", ".", "..", "  ", "a/b", "a\\b", "x\u0000", "a\u202Eb", 12,

@@ -2953,6 +2953,42 @@ class LoginControllerTest {
         f.controller.cancel();f.idle()
         assertEquals("gone",f.controller.chatResult(id,before.generation).getString("state"))
     }
+    @Test fun fullBinaryChatPartSurvivesControllerAndSignedRequestBudget() = fixture { f ->
+        f.server.policyReady = true
+        f.controller.callback(f.begin())
+        f.idle()
+        val before = f.journal.snapshot()
+        val bytes = ByteArray(ChatLimits.chunk) { -1 }
+        val upload = ChatLimits.id()
+        val part = JSONObject().put("upload", upload).put("part", 99)
+            .put("data", Base64.getEncoder().encodeToString(bytes)).put("sha256", ChatLimits.hash(bytes))
+        val request = ChatIpc.readStart(ChatIpc.start(before.generation, "uploads/part", part))
+        val ticket = ChatLimits.id()
+        val received = AtomicBoolean(false)
+        f.server.chatResponder = { action, body ->
+            check(action == "uploads/part" && body.getString("upload") == upload && body.getInt("part") == 99)
+            check(Base64.getDecoder().decode(body.getString("data")).contentEquals(bytes))
+            check(body.getString("sha256") == ChatLimits.hash(bytes))
+            received.set(true)
+            200 to JSONObject().put("ok", true)
+        }
+        try {
+            assertThrows(IllegalArgumentException::class.java) {
+                f.controller.chatStart(ticket, before.generation, "uploads/part", "a".repeat(360_449))
+            }
+            assertTrue(f.controller.chatStart(ticket, request.generation, request.action, request.body))
+            f.idle()
+            val result = ChatIpc.result(f.controller.chatResult(ticket, request.generation))
+            assertTrue((ChatIpc.readResult(result) as JSONObject).getBoolean("ok"))
+            assertTrue(received.get())
+            assertEquals(before.generation, f.journal.snapshot().generation)
+            assertEquals(before.policyHash, f.journal.snapshot().policyHash)
+        } finally {
+            f.controller.chatCancel(ticket)
+            f.server.chatResponder = null
+        }
+    }
+
     @Test fun logoutDuringUploadDropsLateSuccessAndIsolatesTheNextAccount() = fixture { f ->
         f.interruptChatUpload(switchAccount = true)
     }

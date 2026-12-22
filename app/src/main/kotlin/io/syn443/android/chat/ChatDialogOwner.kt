@@ -51,6 +51,17 @@ internal class ChatDialogOwner(val generation: Long, val conversation: String, r
     suspend fun current(selected: () -> ChatDialogOwner?, session: suspend () -> Long): Boolean =
         selected() === this && session() == generation && selected() === this
 
+    /** A committed delete must retire its own chip even if ON_STOP cancels
+     * the return from SQLite. Never touch a replacement composer. */
+    suspend fun removePickedFile(
+        file: JSONObject, selected: () -> ChatDialogOwner?, discard: (String) -> Unit, forget: () -> Unit,
+    ) {
+        if (selected() !== this) return
+        persistChatDraft(save = { discard(file.getString("localId")) }) {
+            if (selected() === this) forget()
+        }
+    }
+
     /** A commit only consumes its own composer. Dispatch needs fresh authority
      * even if the old generation's non-cancellable SQLite write succeeded. */
     suspend fun queue(

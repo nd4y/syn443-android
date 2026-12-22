@@ -12,6 +12,8 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Base64
 import androidx.core.os.BundleCompat
+import io.syn443.android.chat.ChatIpc
+import io.syn443.android.chat.ChatLimits
 import io.syn443.recovery.Recovery
 import org.json.JSONObject
 
@@ -94,6 +96,21 @@ class ControlProvider : ContentProvider() {
             if(method=="status")putString("json",LifecycleAccess.lockedStatus().toString()) else putString("error","needs_unlock")
         }
         return try {
+            if (io.syn443.android.BuildConfig.DEBUG && method == "test-chat-attachment") {
+                // Emulator-only private round trip. No session, controller or network.
+                require(caller == Process.myUid() && arg == null &&
+                    android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+                val input = ChatIpc.readStart(requireNotNull(extras))
+                require(input.action == "uploads/part" && input.generation == 7L)
+                val part = JSONObject(input.body)
+                val expected = ByteArray(ChatLimits.chunk) { -1 }
+                val data = Base64.encodeToString(expected, Base64.NO_WRAP)
+                val hash = ChatLimits.hash(expected)
+                require(part.getString("data") == data && part.getString("sha256") == hash)
+                val body = """{"data":"$data","sha256":"$hash"}"""
+                return ChatIpc.result(JSONObject().put("state", "done").put("body", body))
+                    .apply { putInt("fixturePid", Process.myPid()) }
+            }
             if (method == "operator-read-access") {
                 require(caller == Process.myUid() && extras == null)
                 val remaining = OperatorReadGrant.applyOwnerAction(requireNotNull(arg))
@@ -337,12 +354,16 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 "chat-start" -> {
-                    require(caller==Process.myUid());val input=requireNotNull(extras)
-                    return Bundle().apply {putBoolean("ok",LoginController.get(context).chatStart(requireNotNull(arg),input.getLong("generation",-1),requireNotNull(input.getString("action")),requireNotNull(input.getString("body"))))}
+                    require(caller == Process.myUid())
+                    val input = ChatIpc.readStart(requireNotNull(extras))
+                    val accepted = LoginController.get(context).chatStart(
+                        requireNotNull(arg), input.generation, input.action, input.body)
+                    return Bundle().apply { putBoolean("ok", accepted) }
                 }
                 "chat-result" -> {
                     require(caller==Process.myUid())
-                    return Bundle().apply {putString("json",LoginController.get(context).chatResult(requireNotNull(arg),requireNotNull(extras).getLong("generation",-1)).toString())}
+                    return ChatIpc.result(LoginController.get(context).chatResult(
+                        requireNotNull(arg), requireNotNull(extras).getLong("generation",-1)))
                 }
                 "chat-cancel" -> {require(caller==Process.myUid());LoginController.get(context).chatCancel(requireNotNull(arg))}
                 "support-status-start", "support-status-status", "support-status-preview",

@@ -97,6 +97,11 @@ AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunWithoutLockdownStopsAndRestore
 HANDOVER_IDENTITY = (VPN_LIFECYCLE_CLASS, 'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent')
 AC15_IDENTITY = (VPN_LIFECYCLE_CLASS, 'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
+VIDEO_UI_IDENTITY = ('io.syn443.android.ChatVideoResponsivenessTest',
+                     'composerCancelsVideoWhileEncoderStartupIsBlocked')
+VIDEO_UI_STAGES = frozenset(('setup', 'pick', 'startup', 'threads', 'progress', 'cancel',
+                             'blocked', 'release', 'enabled', 'cleanup'))
+
 VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recovering', 'Degraded',
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
 VPN_REASONS = {'network_unavailable', 'network_changed', 'network_capabilities_changed', 'captive_portal',
@@ -361,6 +366,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
     dns_checkpoints = {}
     large_text_checkpoints = {}
     resource_ui_checkpoints = {}
+    video_ui_checkpoints = {}
     reading_stack = False
     total = None
     finished = False
@@ -388,6 +394,10 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 }.get(exception)
                 if category:
                     failure_categories[active] = category
+                if active == VIDEO_UI_IDENTITY:
+                    stage = value.removeprefix('java.lang.AssertionError: SYN443_VIDEO_STAGE ')
+                    video_ui_checkpoints[active] = (stage if active not in video_ui_checkpoints
+                                                    and stage != value and stage in VIDEO_UI_STAGES else None)
                 if active == AC21_IDENTITY:
                     # Multiple stack headers are ambiguous even if only one of them matches.
                     ac21_checkpoints[active] = ac21_checkpoint(value) if active not in ac21_checkpoints else None
@@ -476,6 +486,8 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 print(f'Test failure category: {failure_categories[classname, method]}')
             if (classname, method) in source_lines:
                 print(f'Test source line: {source_lines[classname, method]}')
+            if video_ui_checkpoints.get((classname, method)) is not None:
+                print(f'Video cancellation stage: {video_ui_checkpoints[classname, method]}')
             if resource_ui_checkpoints.get((classname, method)) is not None:
                 button, result, error, lifecycle = resource_ui_checkpoints[classname, method]
                 print(f'Resource UI checkpoint: button={button}, result={result}, error={error}, lifecycle={lifecycle}')

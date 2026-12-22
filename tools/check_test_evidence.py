@@ -1077,6 +1077,13 @@ CHAT_PICKER_REQUIRED = {
         ('io.syn443.android.ChatStorageTest', 'chatRotatedVideoExportsAudioWithBoundedProgress'),
         ('io.syn443.android.ChatStorageTest', 'chatVideoLateExportFailureDiscardsLargeOriginalBeforeRetry'),
         ('io.syn443.android.ChatVideoResponsivenessTest', 'composerCancelsVideoWhileEncoderStartupIsBlocked'),
+        ('io.syn443.android.ChatIpcTest', 'fullSlashHeavyPartCrossesRealControllerBinderBothWays'),
+        ('io.syn443.android.ChatIpcTest', 'mailboxEnforcesBothUtf8BudgetsAndRejectsOversizePart'),
+        ('io.syn443.android.ChatIpcTest', 'mailboxPollSendsOnlyGenerationAndNeverPublishesFailedBody'),
+        ('io.syn443.android.ChatIpcTest', 'mailboxOwnDeadlineRemainsRetryableAndCallerCancellationDropsLateSuccess'),
+        ('io.syn443.android.LoginControllerTest', 'fullBinaryChatPartSurvivesControllerAndSignedRequestBudget'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'pickedNamesKeepWholeScalarsAndRoundTripTheDraftSnapshot'),
+        ('io.syn443.android.ChatPickerOwnershipTest', 'committedChipRemovalSurvivesCancellationWithoutTouchingAnotherDialog'),
     ],
 }
 if mode in CHAT_PICKER_REQUIRED:
@@ -1089,10 +1096,13 @@ NATIVE_OWNER_REQUIRED = {
         ('io.syn443.host.NativeBindGuardTest', 'repeatedConnectRetiresOnlyAfterExitProof'),
         ('io.syn443.host.NativeBindGuardTest', 'unchangedGenerationAllowsOriginalDispatch'),
         ('io.syn443.host.NativeBindGuardTest', 'lateCallbackCannotRetireReplacement'),
+        ('io.syn443.host.NativeBindGuardTest', 'supersededReservationReleasesBeforeRegistration'),
+        ('io.syn443.host.NativeBindGuardTest', 'pendingIdentityUsesOnlyTheOriginalStopWindow'),
+        ('io.syn443.host.NativeBindGuardTest', 'deadBinderOrChangedProcessCannotAuthorizeTermination'),
     ],
     'emulator': [
         ('io.syn443.android.VpnLifecycleTest', 'controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart'),
-        ('io.syn443.android.VpnLifecycleTest', 'controllerDeathAfterPersistedStopRetiresFrozenTunOwnerWithoutRestart'),
+        ('io.syn443.android.VpnLifecycleTest', 'repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart'),
     ],
 }
 if mode in NATIVE_OWNER_REQUIRED:

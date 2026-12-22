@@ -14,7 +14,7 @@ from build_manifest import APKS, apk_record
 from instrumentation_timing import HostReceiptTiming
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
-    RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
+    RESOURCE_UI_IDENTITY, resource_ui_checkpoint, VIDEO_UI_IDENTITY, VIDEO_UI_STAGES,
     VPN_LIFECYCLE_CLASS, VPN_PHASES, VPN_REASONS, vpn_lifecycle_snapshot,
     AC21_IDENTITY, ac21_checkpoint,
     HANDOVER_IDENTITY, handover_checkpoint,
@@ -165,6 +165,27 @@ class NonLifecycleReceiptTest(unittest.TestCase):
 
 
 class PackagedInstrumentationTest(unittest.TestCase):
+    def test_only_exact_video_cancel_checkpoint_is_printed(self):
+        owner, name = VIDEO_UI_IDENTITY
+        tag = "java.lang.AssertionError: SYN443_VIDEO_STAGE "
+        for who, message, expected in (
+            *((owner, tag + stage, stage) for stage in VIDEO_UI_STAGES),
+            (owner, tag + "private-data", None), (owner, tag + "blocked private-data", None),
+            (owner, "blocked", None), ("io.syn443.android.OtherTest", tag + "blocked", None),
+            (owner, tag + "blocked\nINSTRUMENTATION_STATUS: stack=" + tag + "setup", None),
+        ):
+            prefix = SECOND.replace("io.syn443.android.ExampleTest", who).replace("secondCase", name)
+            failure = event("secondCase", 2, -2).replace("io.syn443.android.ExampleTest", who).replace("secondCase", name)
+            log = io.StringIO()
+            with redirect_stdout(log):
+                suite = parse_run(START + PASS + prefix + "INSTRUMENTATION_STATUS: stack=" +
+                                  message + "\n" + failure + END)
+            self.assertEqual("failure", suite[1][0].tag)
+            printed = log.getvalue()
+            self.assertNotIn("private-data", printed)
+            self.assertEqual([line for line in printed.splitlines() if line.startswith("Video cancellation stage:")],
+                             ["Video cancellation stage: " + expected] if expected else [])
+
     def _ac21_report(self, stack, identity=AC21_IDENTITY, code=-2):
         owner, method = identity
         def record(status):

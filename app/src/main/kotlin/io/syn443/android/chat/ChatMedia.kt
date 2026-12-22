@@ -51,8 +51,19 @@ object ChatMedia {
             defaults.filterNot {it.name=="c2.goldfish.h264.decoder"}
         else defaults
     }
-    private fun safeName(value:String)=value.filter { !it.isISOControl() && it!='/' && it!='\\' && Character.getType(it)!=Character.FORMAT.toInt() }
-        .take(60).trim().takeUnless {it.isEmpty() || it=="." || it==".."}?:"attachment"
+    internal fun safeName(value: String): String = buildString {
+        var index = 0
+        while (index < value.length && length < 60) {
+            val point = value.codePointAt(index)
+            val units = Character.charCount(point)
+            index += units
+            if (Character.isISOControl(point) || point == '/'.code || point == '\\'.code ||
+                Character.getType(point) == Character.FORMAT.toInt() ||
+                Character.getType(point) == Character.SURROGATE.toInt()) continue
+            if (length + units > 60) break
+            appendCodePoint(point)
+        }
+    }.trim().takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "attachment"
     internal fun videoBitrate(durationMs: Long): Int {
         if (durationMs !in 1..900_000L) throw ChatFailure("MEDIA_UNSUPPORTED")
         // Reserve ten percent for the container and 96 kbit/s for AAC.

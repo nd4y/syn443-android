@@ -183,7 +183,21 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --retirement-stack
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl" --transport-matrix
 fi
-go test github.com/netbirdio/netbird/client/internal/peer -run 'Test(DirectFirstDefersRelayUntilUnreachable|SuccessfulP2PDoesNotOpenRelayUntilLost|DirectFirstWaitCancelsWithEngine)$' -count=1
+peer_tests=(TestDirectFirstDefersRelayUntilUnreachable TestSuccessfulP2PDoesNotOpenRelayUntilLost TestDirectFirstWaitCancelsWithEngine TestDirectFirstRearmsAfterRestoration TestDirectFirstDiscardsReplacedWorker)
+peer_package=github.com/netbirdio/netbird/client/internal/peer
+peer_filter=$(IFS='|'; echo "${peer_tests[*]}")
+run_direct_first_tests() {
+    local report=$1
+    shift
+    go test "$@" -json "$peer_package" -run "^($peer_filter)$" -count=1 | tee "$report"
+    for test in "${peer_tests[@]}"; do
+        jq -es --arg pkg "$peer_package" --arg test "$test" '[.[] | select(.Package == $pkg and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
+    done
+}
+run_direct_first_tests "$work/direct-first-peer.jsonl"
+if [[ "${SYN443_RACE:-0}" == 1 ]]; then
+    run_direct_first_tests "$work/direct-first-peer-race.jsonl" -race
+fi
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1
 require_bridge_lock
