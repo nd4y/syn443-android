@@ -1207,14 +1207,16 @@ private destinations stay unchanged.
 An explicit prefix can point at NetBird directly or through a selector.
 Earlier unconditional CIDR routes can cover all or part of a later prefix.
 A conditional route through another outbound cannot exclude every app and
-port. The warning indicates possible overlap, not the actual selected exit.
-The projected input is bounded to 4096 explicit prefixes. Absence of a
-warning cannot certify disjoint routes. Nested AND and OR rules
-can combine explicit address ranges. Overlap within one child counts
-once in an AND. An IPv6 range contributes no IPv4 addresses. Every
-nested prefix shares the same budget with ordinary rules. Unsupported
-groups are skipped as a whole so partial matches cannot mask later mesh
-destinations. Dynamic SDK routes, domain and port conditions, inverted
+port. The warning indicates possible overlap. Absence of a warning cannot
+certify disjoint routes. Nested AND and OR rules can combine explicit
+address ranges. Overlap within one child counts once in an AND. An IPv6
+range contributes no IPv4 addresses. A mesh AND can limit traffic to a
+port, domain or domain suffix in a separate child. The warning uses the
+intersection of its explicit CIDRs. Each OR branch still needs explicit
+ranges. The comparison never resolves names. Each condition accepts up
+to 32 distinct ports and 64 distinct names per domain field. The limit
+of 4096 values covers these conditions and all projected prefixes.
+Unsupported groups are skipped as a whole. Dynamic SDK routes, inverted
 predicates and local IPv6 conflicts remain outside this comparison.
 
 The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning case

@@ -2229,6 +2229,18 @@ class ManagedAdaptiveRoutesTest {
         return raw.toString()
     }
 
+    private fun sshTargetConfig(named: Boolean = false): String {
+        val raw = JSONObject(config(choices = 3))
+        val row = raw.getJSONArray("route_checks").getJSONObject(0)
+        val check = row.getJSONArray("checks").getJSONObject(0)
+            .put("method", "ssh_banner").put("target", "common-target.example.invalid:22")
+        if (named) {
+            row.remove("checks")
+            row.put("profile", targetProfile(check))
+        }
+        return raw.toString().also { EngineConfig.validate(it) }
+    }
+
     private fun exitTargetConfig(country: Boolean, named: Boolean = false, choices: Int = 3): String {
         val raw = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = choices, publicExit = country))
         val row = raw.getJSONArray("route_checks").getJSONObject(0)
@@ -2343,6 +2355,27 @@ class ManagedAdaptiveRoutesTest {
         compareTargetFailures(body.toString(), "http_response_mismatch", "http_response_mismatch", shared = true)
         compareTargetFailures(targetConfig(mixed = true), "http_response_mismatch", "http_response_mismatch",
             shared = true, mixed = true)
+    }
+
+    @Test fun sharedSshBannerFailureKeepsVerifiedRecoveryWithoutPathPenalty() {
+        val code = "ssh_banner_mismatch"
+        for (named in listOf(false, true)) {
+            compareTargetFailures(sshTargetConfig(named), code, code, shared = true, named = named)
+        }
+    }
+
+    @Test fun sharedSshBannerFailureRequiresOneMatchingTargetAndCause() {
+        val code = "ssh_banner_mismatch"
+        compareTargetFailures(targetConfig(), code, code, shared = false)
+        compareTargetFailures(sshTargetConfig(), code, "check_timeout", shared = false)
+        val multiple = JSONObject(sshTargetConfig())
+        multiple.getJSONArray("route_checks").getJSONObject(0).getJSONArray("checks")
+            .put(JSONObject().put("method", "ssh_banner").put("target", "other.example.invalid:22"))
+        compareTargetFailures(multiple.toString(), code, code, shared = false)
+        val named = sshTargetConfig(named = true)
+        for (plan in listOf(null, targetReport(code).put("revision", 4), targetReport("dial_failed"))) {
+            compareTargetFailures(named, code, code, shared = false, named = true, secondPlan = plan)
+        }
     }
 
     @Test fun sharedExitServiceFailureKeepsVerifiedRecoveryWithoutPathPenalty() {

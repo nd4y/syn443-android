@@ -127,9 +127,10 @@ class PackagedSharedIngressTest {
             }
         }
 
-        fun deliver(entry: Int, exit: Int, checkRoute: () -> Unit) {
+        fun deliver(entry: Int, exit: Int, valid: Boolean = true, checkRoute: () -> Unit) {
+            val banner = if (valid) "SSH-2.0-SYN443-Fixture" else "service unavailable"
             val tasks = listOf(
-                serve(5) { it.getOutputStream().write("SSH-2.0-SYN443-Fixture\r\n".toByteArray()) },
+                serve(5) { it.getOutputStream().write("$banner\r\n".toByteArray()) },
                 serve(exit) { forward(it, 5) },
                 serve(entry) { forward(it, exit) }
             )
@@ -155,7 +156,11 @@ class PackagedSharedIngressTest {
         }
     }
 
-    @Test fun packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty() {
+    @Test fun packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty() = runScenario(false)
+
+    @Test fun packagedSharedSshResponseRecoversWithoutExitPenalty() = runScenario(true)
+
+    private fun runScenario(sharedResponse: Boolean) {
         Wire().use { wire ->
             val raw = config(wire.bind())
             EngineConfig.validateAssigned(raw)
@@ -179,7 +184,7 @@ class PackagedSharedIngressTest {
                     val core = Bridge.newRuntime(local.toString(), routes.controlFrame(), fd.fd, protector, "lo", 1, now() + 90_000)
                     try {
                         core.start()
-                        exercise(wire, scope, routes, core)
+                        exercise(wire, scope, routes, core, sharedResponse)
                     } finally {
                         core.close()
                     }
@@ -193,7 +198,7 @@ class PackagedSharedIngressTest {
         }
     }
 
-    private fun exercise(wire: Wire, scope: RouteScope, routes: ManagedAdaptiveRoutes, core: bridge.Runtime) {
+    private fun exercise(wire: Wire, scope: RouteScope, routes: ManagedAdaptiveRoutes, core: bridge.Runtime, sharedResponse: Boolean) {
         val deadline = now() + 55_000
         val commands = ArrayDeque<String>()
         val failures = mutableListOf<Long>()
@@ -274,6 +279,42 @@ class PackagedSharedIngressTest {
         assertTrue(view().getBoolean("requiredReady"))
         wire.assertQuiet()
         assertTrue(routes.requestGroupCheck(scope, "managed-00"))
+        if (sharedResponse) {
+            // Preserve both CONNECT hops. Only the final server changes
+            // its answer during the incumbent and first alternative checks.
+            val failedAt = now()
+            for (exit in listOf(1, 2)) {
+                start("group-00", 0, exit)
+                wire.deliver(0, exit, valid = false) {
+                    val failed = completed(issue("start"))
+                    assertEquals("check_failed", failed.getString("code"))
+                    assertEquals("ssh_banner_mismatch", failed.getString("checkCode"))
+                    assertTrue(failed.getBoolean("groupSelected"))
+                    assertEquals("", failed.getString("receipt"))
+                    assertFalse(failed.has("ingressFailure"))
+                    assertFalse(failed.toString().contains("service unavailable"))
+                    consume(failed)
+                    assertTrue(commands.isEmpty())
+                }
+                assertFalse(view().getBoolean("requiredReady"))
+                assertFalse(view(true).toString().contains("ingressDependency"))
+                assertTrue(failures.isEmpty())
+            }
+            select("group-00", 3, 4)
+            assertTrue(now() - failedAt in 0L until 30_000L)
+            assertTrue(failures.isEmpty())
+            assertTrue(view().getBoolean("requiredReady"))
+            val rows = view().getJSONArray("routes")
+            assertEquals(2, rows.length())
+            val measured = (0..1).associate {
+                val row = rows.getJSONObject(it)
+                assertEquals("working", row.getString("state"))
+                row.getString("label") to row.getJSONArray("measuredPath").toString()
+            }
+            assertEquals(JSONArray(listOf("hop-03", "hop-04")).toString(), measured["managed-00"])
+            assertEquals(JSONArray(listOf("hop-00", "hop-02")).toString(), measured["managed-01"])
+            return
+        }
         start("group-00", 0, 1)
         // Let the five-second start budget elapse before releasing this port.
         // Nothing creates a new listener between the close and the JNI dial.

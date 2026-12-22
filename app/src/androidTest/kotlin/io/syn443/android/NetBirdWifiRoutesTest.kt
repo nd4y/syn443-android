@@ -139,6 +139,73 @@ class NetBirdWifiRoutesTest {
         assertTrue(checkNotNull(render(direct, rule("192.0.2.128/25"))).overlaps(lan()))
     }
 
+    @Test fun meshAndUsesExplicitCidrsWithPortAndDomainConditions() {
+        val port = JSONObject().put("port", JSONArray().put(1).put(443).put(65535))
+        val domain = JSONObject().put("type", "default").put("invert", false)
+            .put("domain", JSONArray().put("files.example.invalid").put("sync.example.invalid"))
+        val suffix = JSONObject().put("domain_suffix", ".example.invalid")
+        val candidates = nested("or", cidr("192.0.2.0/24"), cidr("198.51.100.7"))
+        val limit = cidr("192.0.2.128/26")
+        for (guard in listOf(port, domain, suffix, JSONObject().put("port", 443))) {
+            val group = logical("and", guard, candidates, limit).put("outbound", "pool")
+            val routes = checkNotNull(render(group))
+            assertFalse(routes.overlaps(lan("192.0.2.127", 32)))
+            assertTrue(routes.overlaps(lan("192.0.2.128", 32)))
+            assertTrue(routes.overlaps(lan("192.0.2.191", 32)))
+            assertFalse(routes.overlaps(lan("192.0.2.192", 32)))
+            assertFalse(routes.overlaps(lan("198.51.100.7", 32)))
+            assertFalse(checkNotNull(render(rule("192.0.2.128/26", "local"), group)).overlaps(lan()))
+        }
+        val bounded = logical("or", nested("and", limit, port, domain), cidr("198.51.100.7"))
+        assertTrue(checkNotNull(render(bounded)).overlaps(lan()))
+        assertTrue(checkNotNull(render(bounded)).overlaps(lan("198.51.100.7", 32)))
+        assertNull(render(logical("and", limit, port, cidr("192.0.2.0/25"))))
+    }
+
+    @Test fun conditionalRulesNeverInventRangesOrHideLaterMesh() {
+        val prefix = cidr("192.0.2.0/24")
+        val port = JSONObject().put("port", 443)
+        val domain = JSONObject().put("domain", "files.example.invalid")
+        val mesh = rule("192.0.2.0/24")
+        for (condition in listOf(port, domain)) {
+            assertNull(render(logical("or", prefix, condition)))
+            assertNull(render(logical("and", prefix, nested("or", prefix, condition))))
+            assertNull(render(logical("or", prefix, nested("and", port, domain))))
+            assertNull(render(logical("and", condition)))
+            val direct = logical("and", prefix, condition).put("outbound", "local")
+            val reject = logical("and", condition, prefix).put("action", "reject").apply { remove("outbound") }
+            assertTrue(checkNotNull(render(direct, mesh)).overlaps(lan()))
+            assertTrue(checkNotNull(render(reject, mesh)).overlaps(lan()))
+        }
+    }
+
+    @Test fun conditionalMeshRejectsMalformedValuesAndSharesBudget() {
+        fun project(vararg rows: JSONObject) = NetBirdWifiRoutes.configured(config(*rows), setOf("mesh"))
+        val prefix = cidr("192.0.2.0/24")
+        fun port(value: Any) = JSONObject().put("port", value)
+        fun domain(value: Any) = JSONObject().put("domain", value)
+        val ports = JSONArray((1..32).toList())
+        val domains = JSONArray((1..64).map { "node$it.example.invalid" })
+        assertTrue(checkNotNull(project(logical("and", prefix, port(ports), domain(domains)))).overlaps(lan()))
+        for (bad in listOf(
+            port(0), port(65536), port("443"), port(443.0), port(JSONArray()), port(JSONArray().put(443).put(443)),
+            port(ports.put(33)), domain(domains.put("other.example.invalid")), domain(""), domain("192.0.2.1"),
+            domain("-files.example.invalid"), domain("files..invalid"), domain("a".repeat(64) + ".invalid"),
+            domain(JSONArray().put("files.example.invalid").put(JSONObject.NULL)),
+            JSONObject().put("domain_suffix", "."), port(443).put("invert", true),
+            port(443).put("action", "reject"), domain("files.example.invalid").put("outbound", "local"),
+            port(443).put("type", "logical"), port(443).put("other", true), port(443).put("ip_cidr", "192.0.2.1")
+        )) assertNull(project(logical("and", prefix, bad)))
+        val many = JSONArray()
+        repeat(4093) { many.put("192.0.2.1") }
+        val group = logical("and", cidr(many), port(443), domain("files.example.invalid"))
+        val other = rule("198.51.100.1", "local")
+        assertTrue(checkNotNull(project(other, group)).overlaps(lan()))
+        many.put("192.0.2.2")
+        assertNull(project(other, group))
+        assertNull(project(group, other))
+    }
+
     @Test fun nestedUnsupportedOrOverBudgetGroupsNeverClaimAPrefix() {
         fun project(vararg rows: JSONObject) = NetBirdWifiRoutes.configured(config(*rows), setOf("mesh"))
         val first = cidr("192.0.2.1")

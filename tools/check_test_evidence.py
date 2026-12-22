@@ -1288,6 +1288,9 @@ if mode in INVITATION_ACCOUNT_REQUIRED:
 PACKAGED_SHARED_ENTRY_REQUIRED = {
     'emulator': [
         ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty'),
+        ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedSshResponseRecoversWithoutExitPenalty'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedSshBannerFailureKeepsVerifiedRecoveryWithoutPathPenalty'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedSshBannerFailureRequiresOneMatchingTargetAndCause'),
     ],
 }
 if mode in PACKAGED_SHARED_ENTRY_REQUIRED:
@@ -1301,6 +1304,9 @@ MESH_AND_ENROLLMENT_REQUIRED = {
         ('io.syn443.android.NetBirdWifiRoutesTest', 'nestedLogicalDestinationsIntersectBeforeApplyingRoutePriority'),
         ('io.syn443.android.NetBirdWifiRoutesTest', 'mixedAddressGuardsKeepOnlyProvenIpv4Destinations'),
         ('io.syn443.android.NetBirdWifiRoutesTest', 'nestedUnsupportedOrOverBudgetGroupsNeverClaimAPrefix'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'meshAndUsesExplicitCidrsWithPortAndDomainConditions'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'conditionalRulesNeverInventRangesOrHideLaterMesh'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'conditionalMeshRejectsMalformedValuesAndSharesBudget'),
         ('io.syn443.android.InvitationControllerTest', 'manualEnrollmentScreenRetriesTransportAndServiceFailureWithTheOriginalKey'),
         ('io.syn443.android.InvitationControllerTest', 'abandonedInvitationCannotBindOrCompleteWithItsReplacementKey'),
     ],

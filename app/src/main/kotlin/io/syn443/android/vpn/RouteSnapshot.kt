@@ -387,6 +387,7 @@ object RouteSnapshot {
         val httpCheck = method == "https_204" || method == "https_status" || method == "https_body"
         val compatible = when (code) {
             "tls_failed" -> method in tlsMethods
+            "ssh_banner_mismatch" -> method == "ssh_banner"
             "response_failed" -> httpCheck || exitCheck
             "http_response_mismatch" -> httpCheck
             // Invalid exit evidence can implicate the service. A valid but
