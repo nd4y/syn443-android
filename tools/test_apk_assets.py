@@ -7,6 +7,7 @@ from unittest.mock import patch
 import warnings
 import zipfile
 from check_apk_assets import CHAT_VIDEO_FIXTURES, TEST_SUFFIX_LIST, check, expected_assets
+from engine_notices import NOTICES
 
 
 class ApkAssetsTest(unittest.TestCase):
@@ -20,7 +21,7 @@ class ApkAssetsTest(unittest.TestCase):
         lock = {'sources': {'sing-box': {'revision': self.sing_box}, 'netbird': {'revision': self.netbird}}}
         (self.root / 'native').mkdir()
         (self.root / 'native/engine-lock.json').write_text(json.dumps(lock), encoding='utf-8')
-        for name, value in [('app/src/main/assets/licenses/fixture.txt', b'synthetic license'),
+        for name, value in [('app/src/main/' + name, name.encode()) for name in NOTICES] + [
                             ('contracts/v1/decision-vectors.json', b'{"cases":[]}')] + [
                                 ('app/src/androidTest/' + name, data) for name, data in self.clips]:
             path = self.root / name
@@ -38,6 +39,19 @@ class ApkAssetsTest(unittest.TestCase):
 
     def test_runtime_assets_and_license_bytes_are_preserved(self):
         check(self.apk(list(expected_assets(self.root).items())), self.root)
+
+    def test_matching_apk_and_source_cannot_omit_or_extend_the_notice_inventory(self):
+        entries = expected_assets(self.root)
+        main = self.root / 'app/src/main'
+        extra = 'assets/licenses/unreviewed.txt'
+        (main / extra).write_bytes(b'additional notice')
+        with self.assertRaises(ValueError):
+            check(self.apk({**entries, extra: b'additional notice'}.items()), self.root)
+        (main / extra).unlink()
+        (main / NOTICES[0]).unlink()
+        del entries[NOTICES[0]]
+        with self.assertRaises(ValueError):
+            check(self.apk(entries.items()), self.root)
 
     def test_sing_notice_is_independent_of_sing_box_and_required_in_the_apk(self):
         project = Path(__file__).resolve().parents[1]

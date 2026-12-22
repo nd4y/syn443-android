@@ -79,6 +79,7 @@ require_bridge_lock() {
 }
 require_bridge_lock
 gofmt -w ./*.go
+python3 "$root/tools/check_local_engine_sources.py"
 test -z "$(gofmt -l "$root/native/udp-guard/handoff_test.go")"
 python3 "$root/native/udp-guard/overlay.py" "$work"
 run_udp_handoff() {
@@ -267,7 +268,9 @@ fi
 go test github.com/netbirdio/netbird/client/underlay -count=1
 go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRelayUseOnlyUnderlay$' -count=1
 require_bridge_lock
+python3 "$root/tools/check_local_engine_sources.py"
 gomobile bind -target=android/arm64,android/amd64 -androidapi=29 -trimpath -tags=with_gvisor,with_utls,with_quic -ldflags='-checklinkname=0 -s -w -linkmode=external -extldflags=-Wl,-z,max-page-size=16384' -o "$work/engine.aar" .
 require_bridge_lock
+python3 "$root/tools/check_local_engine_sources.py"
 require_clean_source
 echo 'Embedded engine AAR built from pinned source'

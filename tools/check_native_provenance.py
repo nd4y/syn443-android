@@ -7,6 +7,8 @@ import re
 
 from build_manifest import AAR, ABIS, describe
 from check_native import BRIDGE, LOCAL_MODULES
+from check_local_engine_sources import tracked_digest
+from engine_notices import notice_attributes
 
 
 def unique(pairs):
@@ -33,6 +35,10 @@ def verify(native, directory, manifest, source, run, attempt, release=None):
             or inputs["native/engine-lock.json"] != describe(lock_path)):
         raise ValueError("Build manifest does not match this checkout and attempt")
     lock = load(lock_path)
+    notices = {"syn443:" + key: value for key, value in notice_attributes(native.parent).items()}
+    local_digests = {module: tracked_digest(native, module) for module in ("bridge", "engine-netbird", "routegraph")}
+    if local_digests.keys() & lock["sources"].keys():
+        raise ValueError("Local module cannot be a pinned upstream")
     aar = manifest["artifacts"][AAR.as_posix()]
     libraries = manifest["nativeLibraries"]["engineAar"]
     if (aar != describe(native / "build/engine.aar") or set(libraries) != set(ABIS)
@@ -51,7 +57,7 @@ def verify(native, directory, manifest, source, run, attempt, release=None):
         bridge = metadata["component"]
         if (doc["bomFormat"] != "CycloneDX" or doc["specVersion"] != "1.6" or doc["version"] != 1
                 or properties(metadata) != {"syn443:source": source, "syn443:abi": abi,
-                                            "syn443:aarSha256": aar["sha256"], "syn443:go": lock["go"]}
+                                            "syn443:aarSha256": aar["sha256"], "syn443:go": lock["go"], **notices}
                 or bridge["bom-ref"] != BRIDGE
                 or bridge["hashes"] != [{"alg": "SHA-256", "content": libraries[abi]}]):
             raise ValueError("SBOM does not identify the packaged JNI library")
@@ -66,7 +72,10 @@ def verify(native, directory, manifest, source, run, attempt, release=None):
                     or not re.fullmatch("src-[0-9a-f]{64}", version)
                     or versions.setdefault(name, version) != version):
                 raise ValueError("Inconsistent native module identity")
-            if module in lock["sources"]:
+            if module in local_digests:
+                if attrs.get("syn443:trackedSourceSha256") != local_digests[module]:
+                    raise ValueError("Local module does not match reviewed source")
+            elif module in lock["sources"]:
                 pin = lock["sources"][module]
                 for key, field in (("base", "base"), ("declaredRevision", "revision"),
                                    ("patch", "patchSha256"), ("licenseNotice", "license")):
@@ -74,6 +83,8 @@ def verify(native, directory, manifest, source, run, attempt, release=None):
                         raise ValueError("SBOM differs from the engine lock")
                 if module == "sing-box" and attrs["syn443:http2-compat"] != lock["compatibilityPatchSha256"]:
                     raise ValueError("Unexpected compatibility patch")
+            else:
+                raise ValueError("Missing module lock")
         bridge_inputs = properties(bridge)
         for file in ("go.mod", "go.sum"):
             for prefix in ("tracked-", "working-"):

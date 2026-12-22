@@ -7,6 +7,8 @@ import unittest
 
 from check_native import BRIDGE, LOCAL_MODULES, check_go_modules
 from native_sbom import documents, source_versions
+from engine_notices import NOTICES, notice_attributes
+from check_local_engine_sources import tracked_digest
 from test_native_workspace import BRIDGE_MOD, SING_PIN
 from test_overlay_engine_inventory import GO, INFO
 
@@ -15,7 +17,13 @@ class NativeSbomTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.native = Path(temp.name)
+        self.root = Path(temp.name)
+        self.native = self.root / "native"
+        self.native.mkdir()
+        for name in NOTICES:
+            path = self.root / "app/src/main" / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text("fixture " + name, encoding="utf-8")
         self.patches = self.native / "patches"
         self.patches.mkdir()
         self.lock = {"sources": {}}
@@ -32,7 +40,8 @@ class NativeSbomTest(unittest.TestCase):
                 tracked.mkdir()
                 (tracked / "go.mod").write_bytes(module)
                 (tracked / "go.sum").write_bytes(b"sums")
-                (work / "engine.go").write_bytes(directory.encode())
+                for path in (tracked, work):
+                    (path / "engine.go").write_bytes(directory.encode())
             else:
                 (self.patches / (directory + ".patch")).write_bytes(b"change")
                 self.lock["sources"][directory] = {
@@ -46,7 +55,7 @@ class NativeSbomTest(unittest.TestCase):
 
     def docs(self):
         sources = source_versions(self.native, self.lock)
-        return dict(documents(self.inventory, sources, "d" * 40, "e" * 64, GO))
+        return dict(documents(self.inventory, sources, "d" * 40, "e" * 64, GO, notice_attributes(self.root)))
 
     def test_actual_replacements_and_library_digests_are_bound_per_abi(self):
         self.inventory["x86_64"]["modules"]["example.org/one"] = {
@@ -102,7 +111,7 @@ class NativeSbomTest(unittest.TestCase):
         directory.mkdir()
         args = self.native, directory, manifest, source, 23, 2
         sources = source_versions(self.native, self.lock)
-        docs = dict(documents(self.inventory, sources, source, describe(aar)["sha256"], self.lock["go"]))
+        docs = dict(documents(self.inventory, sources, source, describe(aar)["sha256"], self.lock["go"], notice_attributes(self.root)))
         with self.assertRaises(ValueError):
             verify(*args)
         for abi, doc in docs.items():
@@ -122,13 +131,25 @@ class NativeSbomTest(unittest.TestCase):
             bridge = meta["component"]
             for row in [*meta["properties"], *bridge["properties"]]:
                 if row["name"] not in ("syn443:source", "syn443:abi", "syn443:aarSha256", "syn443:go",
-                                       "syn443:working-go.mod", "syn443:tracked-go.sum"):
+                                       "syn443:working-go.mod", "syn443:tracked-go.sum",
+                                       "syn443:trackedSourceSha256") and not row["name"].startswith("syn443:notice:"):
                     continue
                 old, row["value"] = row["value"], "wrong"
                 path.write_text(json.dumps(doc))
                 with self.subTest(abi=abi, field=row["name"]), self.assertRaises(ValueError):
                     verify(*args, release)
                 row["value"] = old
+            for entry in [bridge, *doc["components"]]:
+                for field in entry.get("properties", []):
+                    if field["name"] != "syn443:trackedSourceSha256":
+                        continue
+                    bad = copy.deepcopy(doc)
+                    victim = next(row for row in [bad["metadata"]["component"], *bad["components"]]
+                                  if row["bom-ref"] == entry["bom-ref"])
+                    victim["properties"] = [p for p in victim["properties"] if p["name"] != field["name"]]
+                    path.write_text(json.dumps(bad))
+                    with self.subTest(abi=abi, missing=entry["bom-ref"]), self.assertRaises(ValueError):
+                        verify(*args)
             for changed in (original.replace(libs[abi].encode(), b"0" * 64),
                             original.replace(bridge["version"].encode(), b"src-" + b"0" * 64),
                             original.replace(b'"version": 1', b'"version": 1, "version": 1', 1),
@@ -138,9 +159,39 @@ class NativeSbomTest(unittest.TestCase):
                 with self.subTest(abi=abi), self.assertRaises(ValueError):
                     verify(*args, release)
             path.write_bytes(original)
+        # Matching ABIs alone are insufficient if the actual checkout diverges.
+        paths = [self.native / module / "engine.go" for module in ("bridge", "routegraph", "engine-netbird")]
+        paths.extend(self.root / "app/src/main" / n for n in NOTICES)
+        for path in paths:
+            before = path.read_bytes()
+            path.write_bytes(before + b"drift")
+            with self.subTest(changed=path.name), self.assertRaises(ValueError):
+                verify(*args, release)
+            path.write_bytes(before)
+        verify(*args, release)
         manifest["nativeLibraries"]["debugApk"]["x86_64"] = libs["arm64-v8a"]
         with self.assertRaises(ValueError):
             verify(*args)
+
+    def test_local_modules_and_notice_set_match_both_inventories(self):
+        for doc in self.docs().values():
+            meta = doc["metadata"]
+            notices = {p["name"]: p["value"] for p in meta["properties"] if p["name"].startswith("syn443:notice:")}
+            self.assertEqual(notices, {"syn443:" + key: value for key, value in notice_attributes(self.root).items()})
+            self.assertEqual(8, len(notices))
+            actual = {}
+            for component in [meta["component"], *doc["components"]]:
+                values = {p["name"]: p["value"] for p in component.get("properties", [])}
+                if "syn443:trackedSourceSha256" in values:
+                    actual[values["syn443:moduleId"]] = values["syn443:trackedSourceSha256"]
+            self.assertEqual(actual, {m: tracked_digest(self.native, m) for m in ("bridge", "engine-netbird", "routegraph")})
+
+    def test_engine_lock_cannot_replace_a_local_module(self):
+        for name in ("bridge", "engine-netbird", "routegraph"):
+            self.lock["sources"][name] = self.lock["sources"]["sing"]
+            with self.subTest(module=name), self.assertRaisesRegex(ValueError, "Local engine module"):
+                self.docs()
+            del self.lock["sources"][name]
 
     def test_bridge_lock_drift_after_binding_blocks_inventory(self):
         for directory in ("build/bridge", "bridge"):
@@ -182,7 +233,8 @@ class NativeSbomTest(unittest.TestCase):
             return {entry["name"]: entry["version"] for entry in self.docs()["arm64-v8a"]["components"]}
 
         before = versions()
-        (self.native / "build/engine-netbird/engine.go").write_bytes(b"updated")
+        for name in ("engine-netbird", "build/engine-netbird"):
+            (self.native / name / "engine.go").write_bytes(b"updated")
         after = versions()
         self.assertEqual([key for key in after if before[key] != after[key]], ["io.syn443/engine-netbird"])
         (self.patches / "http2-compat.patch").write_bytes(b"new")
