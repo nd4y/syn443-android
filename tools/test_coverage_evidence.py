@@ -19,17 +19,17 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_restricted_read_requires_every_authorization_check(self):
         self.assert_named_outcome_gate('RESTRICTED_AUTH_REQUIRED', [
-            ('jvm', 10, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('identity', 10, 'core/identity/src/test/kotlin/io/syn443/identity'),
         ], 'Missing bound restricted assignment outcomes')
 
     def test_restricted_signature_requires_independent_opt_in(self):
         self.assert_named_outcome_gate('RESTRICTED_POLICY_REQUIRED', [
-            ('jvm', 4, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('policy', 4, 'core/policy/src/test/kotlin/io/syn443/policy'),
         ], 'Missing restricted signed plan outcomes')
 
     def test_restricted_inventory_requires_complete_verified_head(self):
         self.assert_named_outcome_gate('RESTRICTED_INVENTORY_REQUIRED', [
-            ('jvm', 7, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('identity', 7, 'core/identity/src/test/kotlin/io/syn443/identity'),
         ], 'Missing approved extended inventory outcomes')
 
     def test_held_peer_needs_an_authorized_first_path(self):
@@ -183,6 +183,21 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({mode for mode, _, _ in groups}, set(required))
         gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
         for mode, count, folder in groups:
+            # The mode selects one module, even when all tasks ran on the JVM.
+            # Check its actual XML input against the required source directory.
+            if folder.startswith('core/'):
+                module = folder.split('/src/', 1)[0]
+                branch, = [n for n in ast.walk(tree) if isinstance(n, ast.If)
+                           and isinstance(n.test, ast.Compare) and len(n.test.ops) == 1
+                           and isinstance(n.test.ops[0], ast.Eq)
+                           and isinstance(n.test.left, ast.Name) and n.test.left.id == 'mode'
+                           and isinstance(n.test.comparators[0], ast.Constant)
+                           and n.test.comparators[0].value == mode
+                           and any(isinstance(a, ast.Assign) and any(isinstance(t, ast.Name)
+                                   and t.id == 'paths' for t in a.targets) for a in n.body)]
+                self.assertIn(module + '/build/test-results/test',
+                              [node.value for stmt in branch.body for node in ast.walk(stmt)
+                               if isinstance(node, ast.Constant) and isinstance(node.value, str)])
             cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
