@@ -15,6 +15,7 @@ from instrumentation_timing import HostReceiptTiming
 from run_packaged_instrumentation import (
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint,
+    VPN_LIFECYCLE_CLASS, VPN_PHASES, VPN_REASONS, vpn_lifecycle_snapshot,
     AC21_IDENTITY, ac21_checkpoint,
     HANDOVER_IDENTITY, handover_checkpoint,
     AC15_IDENTITY, dns_checkpoint,
@@ -600,6 +601,66 @@ class PackagedInstrumentationTest(unittest.TestCase):
                 self.assertNotIn('private-', log.getvalue())
                 snapshots = [l for l in log.getvalue().splitlines() if 'VPN lifecycle snapshot:' in l]
                 self.assertEqual([] if expected is None else [f'VPN lifecycle snapshot: {expected}, wifi=false'], snapshots)
+
+    def test_vpn_deadline_distinguishes_stop_and_start_with_no_process_identifier(self):
+        identity = VPN_LIFECYCLE_CLASS, 'closingActivityDoesNotStopVpn'
+        for stage, phase, reason, flags in (
+            ('setup_stop', 'Off', 'user_stop', 'false true false false false false'),
+            ('connect', 'Recovering', 'awaiting_identity_release', 'true false unknown true false false'),
+            ('scenario', 'Recovering', 'native_binding_timeout', 'true unknown unknown unknown unknown false'),
+            ('teardown_stop', 'Off', 'native_disconnected', 'false false unknown true false true'),
+            ('wifi', 'NoNetwork', 'network_unavailable', 'true true false false false true'),
+        ):
+            with self.subTest(stage=stage):
+                fields = ['desiredOn', 'engineStateKnown', 'engineActive', 'processPresent', 'resetReady', 'tunnelSeen']
+                tail = f'stage={stage}, ' + ', '.join(f'{k}={v}' for k, v in zip(fields, flags.split(), strict=True))
+                header = f'phase={phase}, reason={reason}, wifi=unknown'
+                marker = ', fixtureWifi=unavailable_after_enable' if stage == 'wifi' else ''
+                stack = f'java.lang.AssertionError: VPN lifecycle deadline exceeded: {header}, {tail}{marker}'
+                for code in (-1, -2):
+                    lines = self._ac21_report(stack + '\nCaused by: private-identifier', identity, code)
+                    self.assertIn('VPN lifecycle snapshot: ' + header, lines)
+                    self.assertIn('VPN lifecycle deadline: ' + tail, lines)
+                    self.assertEqual(stage == 'wifi', 'VPN fixture Wi-Fi: unavailable_after_enable' in lines)
+                    self.assertNotIn('private-', str(lines))
+        legacy = ('java.lang.AssertionError: VPN lifecycle deadline exceeded: phase=Off, reason=user_stop, '
+                  'wifi=true, desiredOn=false, native=459123, tunnels=0')
+        self.assertNotIn('459123', str(self._ac21_report(legacy, identity)))
+
+    def test_vpn_deadline_rejects_ambiguous_malformed_and_unowned_state(self):
+        identity = VPN_LIFECYCLE_CLASS, 'closingActivityDoesNotStopVpn'
+        head = ('java.lang.AssertionError: VPN lifecycle deadline exceeded: phase=Recovering, reason=native_died, '
+                'wifi=true, stage=connect, desiredOn=true, engineStateKnown=false, engineActive=unknown, '
+                'processPresent=true, resetReady=false, tunnelSeen=false')
+        for bad in (head + ', private-marker', head + ', fixtureWifi=private-marker',
+                    head.replace('stage=connect', 'stage=private-marker'), head.replace('processPresent=true', 'processPresent=459123'),
+                    head.replace('resetReady=false', 'resetReady=private-marker'), head.replace('engineActive=unknown', 'engineActive=1'),
+                    head.replace('engineStateKnown=false, ', ''), head[:-1], head + '\n'):
+            self.assertIsNone(vpn_lifecycle_snapshot(bad))
+        for first, second in ((head, head), (head, 'private-marker'), ('private-marker', head)):
+            lines = self._ac21_report(first + '\nINSTRUMENTATION_STATUS: stack=' + second, identity)
+            self.assertFalse(any(line.startswith('VPN ') for line in lines))
+        for other, code in ((identity, 0), (identity, -3), (identity, -4), (('io.syn443.android.ExampleTest', 'secondCase'), -2)):
+            self.assertFalse(any(line.startswith('VPN ') for line in self._ac21_report(head, other, code)))
+        lines = self._ac21_report(head.replace('native_died', 'private-marker'), identity)
+        self.assertIn('VPN lifecycle snapshot: phase=Recovering, reason=other, wifi=true', lines)
+        self.assertNotIn('private-', str(lines))
+
+    def test_lifecycle_deadline_vocabulary_and_cleanup_barrier_match_instrumentation(self):
+        path = Path(__file__).resolve().parents[1] / 'app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt'
+        source = path.read_text(encoding='utf-8')
+        deadline = source.split('private fun failDeadline(', 1)[1].split('@Before fun setup()', 1)[0]
+        for name, allowed in (('phase', VPN_PHASES), ('reason', VPN_REASONS)):
+            fields = deadline.split(f'val {name} = ', 1)[1].split('setOf(', 1)[1].split(')', 1)[0]
+            self.assertEqual(allowed, set(re.findall(r'"([a-zA-Z_]+)"', fields)))
+        self.assertNotIn('pid()', deadline)
+        self.assertIn('await(stage = "setup_stop") { stoppedForFixture() }', source)
+        self.assertIn('await(stage = "connect")', source)
+        cleanup = source.split('@After fun cleanup()', 1)[1].split('@Test fun ', 1)[0]
+        order = [cleanup.index(token) for token in ('if (fixtureReady)', 'call("disconnect")',
+                 'await(stage = "teardown_stop") { stoppedForFixture() }', 'serving = false',
+                 'server.close()', 'workers.shutdownNow()', 'call("test-health", "production-https")', 'scenario.close()')]
+        self.assertEqual(sorted(order), order)
 
     def test_vpn_fixture_stage_is_closed_and_owned_by_lifecycle_deadline(self):
         for classname, prefix, stage, expected in (

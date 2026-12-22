@@ -78,6 +78,11 @@ class EngineHostService : Service() {
     private var tun: ParcelFileDescriptor? = null
     private var lockFile: RandomAccessFile? = null
     private var lock: FileLock? = null
+    // Debug emulator only. Neither service teardown nor a Binder return releases
+    // the first delivery. Process exit must release both the channel and TUN.
+    private object FrozenTunFixture {
+        @Volatile var owner: Pair<FileLock, ParcelFileDescriptor>? = null
+    }
     private data class NetworkUpdate(
         val session: String, val name: String, val index: Int, val generation: Long, val epoch: Long, val measure: Boolean,
     )
@@ -204,18 +209,30 @@ class EngineHostService : Service() {
                 // Emulator only. The stopped process holds this independent lock while it
                 // has the Binder TUN duplicate but has not attempted engine-owner.lock.
                 val probe = File(cacheDir, "test-prelock-tun-$initialGeneration")
-                if (probe.isFile) java.nio.channels.FileChannel.open(probe.toPath(),
-                    java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE).use { marker ->
-                    val guard = marker.tryLock()
-                    val stage = when {
-                        guard == null || !fd.fileDescriptor.valid() -> 3 // overlap or invalid FD
-                        marker.size() == 0L -> 1 // first delivery
-                        marker.size() == 1L -> 2 // replacement after release
-                        else -> 3
+                if (probe.isFile) {
+                    val marker = java.nio.channels.FileChannel.open(probe.toPath(),
+                        java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)
+                    try {
+                        val guard = marker.tryLock()
+                        val stage = when {
+                            guard == null || !fd.fileDescriptor.valid() -> 3 // overlap or invalid FD
+                            marker.size() == 0L -> 1 // first delivery
+                            marker.size() == 1L -> 2 // replacement after release
+                            else -> 3
+                        }
+                        // Extend only. No retry can erase the failed third state.
+                        check(marker.write(java.nio.ByteBuffer.wrap(byteArrayOf(1)), stage - 1L) == 1)
+                        if (stage == 1) {
+                            // SIGSTOP is process-directed. This Binder thread can return before
+                            // all threads stop, so pin both resources before sending the signal.
+                            check(FrozenTunFixture.owner == null)
+                            FrozenTunFixture.owner = checkNotNull(guard) to fd
+                            Process.sendSignal(Process.myPid(), 19)
+                            return
+                        }
+                    } finally {
+                        if (FrozenTunFixture.owner?.first?.channel() !== marker) marker.close()
                     }
-                    // Extend only. No retry can erase the failed third state.
-                    check(marker.write(java.nio.ByteBuffer.wrap(byteArrayOf(1)), stage - 1L) == 1)
-                    if (stage == 1) Process.sendSignal(Process.myPid(), 19)
                 }
             }
             worker.post {

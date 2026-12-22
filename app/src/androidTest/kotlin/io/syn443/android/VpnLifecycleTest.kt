@@ -127,6 +127,8 @@ class VpnLifecycleTest {
     @Volatile private var serving = true
     private val peerSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val fixtureFailure = AtomicReference<Throwable?>()
+    private var fixtureReady = false
+    private var firstDeadline: AssertionError? = null
     @Volatile private var idleTimeoutMs = 10_000
     private fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).use { fd ->
         FileInputStream(fd.fileDescriptor).use { it.readBytes() }
@@ -224,26 +226,46 @@ class VpnLifecycleTest {
         }
     }
 
-    private fun await(timeout: Long = 35_000, predicate: () -> Boolean) {
-        if (!waitUntil(android.os.SystemClock.elapsedRealtime() + timeout, predicate)) failDeadline()
+    private fun await(timeout: Long = 35_000, stage: String = "scenario", predicate: () -> Boolean) {
+        val end = android.os.SystemClock.elapsedRealtime() + timeout
+        // A failed responder must not prevent Stop from draining its owner.
+        if (!waitUntil(end, checkResponder = stage != "teardown_stop", predicate = predicate)) failDeadline(stage = stage)
     }
 
-    private fun waitUntil(deadline: Long, predicate: () -> Boolean): Boolean {
+    private fun waitUntil(deadline: Long, checkResponder: Boolean = true, predicate: () -> Boolean): Boolean {
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure",it) }
+            if (checkResponder) fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure",it) }
             if (predicate()) return true
             Thread.sleep(200)
         }
         return false
     }
 
-    private fun failDeadline(fixtureWifiStage: String? = null) {
-        val s = status()
+    private fun failDeadline(fixtureWifiStage: String? = null, stage: String = "wifi"): Nothing {
+        val s = runCatching { status() }.getOrNull()
+        fun flag(key: String) = (s?.opt(key) as? Boolean)?.toString() ?: "unknown"
+        val phase = s?.optString("phase")?.takeIf { it in setOf("Off", "NoNetwork", "Online", "Starting",
+            "Connecting", "Recovering", "Degraded", "NeedsAction", "NeedsPermission", "NeedsLogin", "NeedsUnlock",
+            "BlockedByPolicy") } ?: "unknown"
+        val reason = s?.optString("reason")?.takeIf { it in setOf("network_unavailable", "network_changed",
+            "network_capabilities_changed", "captive_portal", "dns_resolution_failed", "tls_failed",
+            "transport_failed", "transport_eof", "required_https_ok", "native_start_failed", "native_release_timeout",
+            "policy_gate_pending", "health_check_timeout", "awaiting_identity_release", "native_bind_failed",
+            "native_binding_died", "native_binding_timeout", "native_died", "native_disconnected",
+            "native_handshake_failed", "native_ipc_failed", "native_late_start", "native_null_binding",
+            "native_progress_timeout", "native_restart_budget", "native_start", "retry_scheduled", "user_stop") } ?: "other"
         val wifi = runCatching { wifiPresent() }.getOrNull()?.toString() ?: "unknown"
+        val engine = runCatching {
+            context.getSystemService(ActivityManager::class.java).runningAppProcesses
+                ?.any { it.processName == "${context.packageName}:engine" }
+        }.getOrNull()?.toString() ?: "unknown"
+        val reset = runCatching { resetReady() }.getOrNull()?.toString() ?: "unknown"
         val fixture = fixtureWifiStage?.let { ", fixtureWifi=$it" }.orEmpty()
-        fail("VPN lifecycle deadline exceeded: phase=${s.optString("phase")}, reason=${s.optString("reason")}, " +
-            "wifi=$wifi, desiredOn=${s.optBoolean("desiredOn")}, resumeRequired=${s.optBoolean("resumeRequired")}, " +
-            "attempt=${s.optInt("attempt")}, heavyCount=${s.optJSONArray("heavyWallMs")?.length()}, native=${pid()}, tunnels=${tunnels.get()}$fixture")
+        val failure = AssertionError("VPN lifecycle deadline exceeded: phase=$phase, reason=$reason, wifi=$wifi, " +
+            "stage=$stage, desiredOn=${flag("desiredOn")}, engineStateKnown=${flag("engineStateKnown")}, " +
+            "engineActive=${flag("engineActive")}, processPresent=$engine, resetReady=$reset, tunnelSeen=${tunnels.get() > 0}$fixture")
+        if (firstDeadline == null) firstDeadline = failure
+        throw failure
     }
     @Before fun setup() {
         val emulator = Build.HARDWARE in setOf("ranchu", "goldfish")
@@ -251,7 +273,7 @@ class VpnLifecycleTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         assertNull("Emulator harness must grant VPN permission before instrumentation starts", VpnService.prepare(context))
         call("disconnect")
-        await { stoppedForFixture() }
+        await(stage = "setup_stop") { stoppedForFixture() }
         if (testName.methodName !in setOf(
                 "externalConnectExtraCannotTurnVpnOn",
                 "duplicateEngineFieldsCannotReplaceConfiguration",
@@ -287,6 +309,7 @@ class VpnLifecycleTest {
         }
         importProxyPolicy(blockIpv6 = false)
         call("test-health", "synthetic-http")
+        fixtureReady = true
     }
     private fun importProxyPolicy(blockIpv6: Boolean, dnsPort: Int? = null) {
         val route = JSONObject().put("final", "test-proxy")
@@ -340,23 +363,37 @@ class VpnLifecycleTest {
             socket.getOutputStream().flush()
         }
     }
-    private fun connect() { call("connect"); await { status().optString("phase") == "Online" }; assertTrue(tunnels.get() > 0) }
+    private fun connect() {
+        call("connect")
+        await(stage = "connect") { status().optString("phase") == "Online" }
+        assertTrue(tunnels.get() > 0)
+    }
     @After fun cleanup() {
-        runCatching { call("disconnect") }
-        serving = false
-        var terminated = false
-        try {
-            if (::server.isInitialized)try {server.close()}catch(e:IOException) {fixtureFailure.compareAndSet(null,e)}
-            workers.shutdownNow()
-            peerSockets.toList().forEach(::closeFixtureSocket)
-            terminated = workers.awaitTermination(2,TimeUnit.SECONDS)
-        } finally {
-            runCatching { call("test-health", "production-https") }
-            if (::scenario.isInitialized) scenario.close()
+        // Keep the first deadline visible to the runner even if teardown also fails.
+        val previous = firstDeadline
+        var failure: Throwable? = previous
+        fun step(action: () -> Unit) {
+            try { action() } catch (error: Throwable) {
+                val primary = failure
+                if (primary == null) failure = error else if (primary !== error) primary.addSuppressed(error)
+            }
         }
-        assertTrue("Loopback fixture workers did not retire",terminated)
-        assertTrue("Loopback fixture left owned sockets",peerSockets.isEmpty())
-        fixtureFailure.get()?.let {throw AssertionError("Unexpected loopback fixture failure",it)}
+        // A setup failure cannot have started a scenario. Do not spend another
+        // Stop deadline for an owner that the setup barrier could not retire.
+        if (fixtureReady) {
+            step { call("disconnect") }
+            step { await(stage = "teardown_stop") { stoppedForFixture() } }
+        }
+        serving = false
+        if (::server.isInitialized) step { server.close() }
+        step { workers.shutdownNow() }
+        step { peerSockets.toList().forEach(::closeFixtureSocket) }
+        step { assertTrue("Loopback fixture workers did not retire", workers.awaitTermination(2, TimeUnit.SECONDS)) }
+        if (::server.isInitialized) step { call("test-health", "production-https") }
+        if (::scenario.isInitialized) step { scenario.close() }
+        step { assertTrue("Loopback fixture left owned sockets", peerSockets.isEmpty()) }
+        step { fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure", it) } }
+        if (previous == null) failure?.let { throw it }
     }
     @Test fun resetReadinessIsReadOnlyAndCannotAuthorizeAnActiveOwner() {
         val off=status();assertTrue(resetReady());assertEquals(off.getLong("generation"),status().getLong("generation"))
@@ -405,13 +442,15 @@ class VpnLifecycleTest {
             assertFalse(status().getBoolean("desiredOn"))
         } finally { call("operator-read-access", "revoke") }
     }
-    private fun awaitOwnedDefaultRoutes() = await {
+    private fun awaitOwnedDefaultRoutes() = await { ownsDefaultRoutes() }
+
+    private fun ownsDefaultRoutes(): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val tunnelAddress = InetAddresses.parseNumericAddress("fd00:443::1")
-        val active = connectivity.activeNetwork ?: return@await false
-        val caps = connectivity.getNetworkCapabilities(active) ?: return@await false
-        val link = connectivity.getLinkProperties(active) ?: return@await false
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+        val active = connectivity.activeNetwork ?: return false
+        val caps = connectivity.getNetworkCapabilities(active) ?: return false
+        val link = connectivity.getLinkProperties(active) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
             link.linkAddresses.any { it.address == tunnelAddress } &&
             link.routes.any { it.isDefaultRoute && it.destination.address is Inet4Address } &&
             link.routes.any { it.isDefaultRoute && it.destination.address is Inet6Address }
@@ -879,17 +918,36 @@ class VpnLifecycleTest {
         check(marker.createNewFile())
         try {
             call("connect")
-            await { marker.length() == 1L && pid()?.let { stopped(it) } == true }
-            val frozen = checkNotNull(pid())
-            awaitOwnedDefaultRoutes()
-            java.io.RandomAccessFile(marker, "r").use { assertNull(it.channel.tryLock(0L, Long.MAX_VALUE, true)) }
+            // Observe the original frozen owner and both routes under one deadline.
+            // An automatic replacement while waiting must never become the test subject.
+            var originalEngine: Int? = null
+            await {
+                val stage = marker.length()
+                assertTrue("Engine already replaced before controller fault", stage <= 1L)
+                if (stage != 1L) return@await false
+                val observed = pid() ?: return@await false
+                if (originalEngine != null) {
+                    assertTrue("Frozen owner changed during setup", observed == originalEngine)
+                }
+                if (!stopped(observed)) return@await false
+                originalEngine = observed
+                ownsDefaultRoutes()
+            }
+            val frozen = checkNotNull(originalEngine)
+            java.io.RandomAccessFile(marker, "r").use {
+                assertNull("Frozen owner must hold the independent TUN receipt lock",
+                    it.channel.tryLock(0L, Long.MAX_VALUE, true))
+            }
             java.io.RandomAccessFile(java.io.File(context.noBackupFilesDir, "engine-owner.lock"), "rw").use {
                 checkNotNull(it.channel.tryLock()).release()
             }
             val pending = status()
             assertEquals(generation, pending.getLong("generation"))
             assertTrue(pending.getBoolean("desiredOn"))
-            assertTrue(stopped(frozen))
+            assertEquals(1L, marker.length())
+            assertTrue("Controller changed before fault", controller() == original)
+            assertTrue("Expected the original frozen owner", pid() == frozen && stopped(frozen))
+            assertTrue("Original TUN routes disappeared before fault", ownsDefaultRoutes())
             assertEquals(0, tunnels.get())
             shell("content call --uri content://io.syn443.control --method fault-controller")
             await {

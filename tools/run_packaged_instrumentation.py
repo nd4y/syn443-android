@@ -101,7 +101,11 @@ VPN_PHASES = {'Off', 'NoNetwork', 'Online', 'Starting', 'Connecting', 'Recoverin
               'NeedsAction', 'NeedsPermission', 'NeedsLogin', 'NeedsUnlock', 'BlockedByPolicy'}
 VPN_REASONS = {'network_unavailable', 'network_changed', 'network_capabilities_changed', 'captive_portal',
                'dns_resolution_failed', 'tls_failed', 'transport_failed', 'transport_eof', 'required_https_ok',
-               'native_start_failed', 'native_release_timeout', 'policy_gate_pending', 'health_check_timeout'}
+               'native_start_failed', 'native_release_timeout', 'policy_gate_pending', 'health_check_timeout',
+               'awaiting_identity_release', 'native_bind_failed', 'native_binding_died', 'native_binding_timeout',
+               'native_died', 'native_disconnected', 'native_handshake_failed', 'native_ipc_failed',
+               'native_late_start', 'native_null_binding', 'native_progress_timeout', 'native_restart_budget',
+               'native_start', 'retry_scheduled', 'user_stop'}
 LARGE_TEXT_CLASS = 'io.syn443.android.LargeTextViewportTest'
 LARGE_TEXT_METHODS = {
     'vpnPrimaryActionAtLargeTextKeepsStopReachable',
@@ -137,6 +141,8 @@ def large_text_checkpoint(stack_head):
 
 
 def vpn_lifecycle_snapshot(stack_head):
+    if len(stack_head) > 512:
+        return None
     match = re.match(
         r'java\.lang\.AssertionError: VPN lifecycle deadline exceeded: phase=([^,\r\n]{0,48}), '
         r'reason=([^,\r\n]{0,64}), wifi=(true|false|unknown), ',
@@ -145,10 +151,29 @@ def vpn_lifecycle_snapshot(stack_head):
     if match is None:
         return None
     phase, reason, wifi = match.groups()
-    fixture = re.search(r', fixtureWifi=(unavailable_before_test|unavailable_after_enable|association_unavailable)$', stack_head)
+    tail = stack_head[match.end():]
+    fixture_field = r', fixtureWifi=(unavailable_before_test|unavailable_after_enable|association_unavailable)'
+    flags = ()
+    if tail.startswith('stage='):
+        # Do not echo arbitrary assertion text, process IDs or counters.
+        flag = r'(true|false|unknown)'
+        details = re.fullmatch(
+            rf'stage=(setup_stop|connect|scenario|wifi|teardown_stop), desiredOn={flag}, engineStateKnown={flag}, '
+            rf'engineActive={flag}, processPresent={flag}, resetReady={flag}, tunnelSeen=(true|false)'
+            rf'(?:{fixture_field})?', tail,
+        )
+        if details is None:
+            return None
+        *flags, fixture = details.groups()
+    elif tail.startswith('desiredOn='):
+        # Older APKs included a raw PID in the suffix. Only retain the closed Wi-Fi marker.
+        legacy = re.search(fixture_field + r'\Z', tail)
+        fixture = legacy[1] if legacy else None
+    else:
+        return None
     return (phase if phase in VPN_PHASES else 'unknown',
             reason if reason in VPN_REASONS else 'other',
-            wifi, fixture[1] if fixture is not None else None)
+            wifi, fixture, *flags)
 
 
 def valid_udp_sockets(sockets, size):
@@ -360,9 +385,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                 if active in (AC15_IDENTITY, HANDOVER_IDENTITY):
                     dns_checkpoints[active] = dns_checkpoint(active, value) if active not in dns_checkpoints else None
                 if active[0] == VPN_LIFECYCLE_CLASS:
-                    snapshot = vpn_lifecycle_snapshot(value)
-                    if snapshot is not None:
-                        vpn_snapshots[active] = snapshot
+                    vpn_snapshots[active] = vpn_lifecycle_snapshot(value) if active not in vpn_snapshots else None
                 if active[0] == LARGE_TEXT_CLASS and active[1] in LARGE_TEXT_METHODS:
                     checkpoint = large_text_checkpoint(value)
                     if checkpoint is not None:
@@ -466,9 +489,13 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     extra = f', named={trace[0]}, sockets={trace[1]}' if trace else ''
                     print(f'Handover changed: result={outcome}, received/matched/sent={bits}, '
                           f'same-owner/generation/epoch/tunnel/online={same}{extra}')
-            if (classname, method) in vpn_snapshots:
-                phase, reason, wifi, fixture = vpn_snapshots[classname, method]
+            if code in (-1, -2) and vpn_snapshots.get((classname, method)) is not None:
+                phase, reason, wifi, fixture, *flags = vpn_snapshots[classname, method]
                 print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
+                if flags:
+                    stage, desired, known, engine, process, reset, seen = flags
+                    print(f'VPN lifecycle deadline: stage={stage}, desiredOn={desired}, engineStateKnown={known}, '
+                          f'engineActive={engine}, processPresent={process}, resetReady={reset}, tunnelSeen={seen}')
                 if fixture is not None:
                     print(f'VPN fixture Wi-Fi: {fixture}')
             if (classname, method) in large_text_checkpoints:
