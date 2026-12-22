@@ -61,6 +61,62 @@ class DecisionTest {
         )) assertEquals("low", Decision.select(r.copy(candidates = listOf(high, low))).selectedPathId)
     }
 
+    @Test fun explicitPathMetricsRankByHistoryEnergyLatencyConfidenceThenId() {
+        // The reference comparator receives opaque, already authorised path IDs.
+        // It cannot discover a direct route or infer cost from the name of a path.
+        val request = first()
+        val direct = request.candidates.first().copy(id = "direct", samples = 10, failures = 0,
+            trailingSuccesses = 10, bytesPerMinute = 0, handshakesPerMinute = 0, activeBackups = 0, latencyMs = 0)
+        val proxy = direct.copy(id = "proxy", handshakesPerMinute = 1)
+        val chain = direct.copy(id = "chain", handshakesPerMinute = 2)
+        fun ordered(first: Candidate, second: Candidate, third: Candidate) {
+            val expected = Result(first.id, listOf(first.id, second.id, third.id), emptyList())
+            val paths = listOf(first, second, third)
+            for (head in paths) {
+                val rest = paths - head
+                for (tail in listOf(rest, rest.reversed())) {
+                    assertEquals(expected, Decision.select(request.copy(candidates = listOf(head) + tail)))
+                }
+            }
+        }
+        ordered(chain.copy(latencyMs = 500), proxy.copy(samples = 2, trailingSuccesses = 2),
+            direct.copy(failures = 1, trailingSuccesses = 9))
+        ordered(direct.copy(latencyMs = 500), proxy.copy(bytesPerMinute = 2049, latencyMs = 100),
+            chain.copy(activeBackups = 3))
+        ordered(proxy.copy(samples = 5, trailingSuccesses = 5, latencyMs = 24), direct.copy(latencyMs = 25),
+            chain.copy(handshakesPerMinute = 1, metricGroup = "different-target"))
+        ordered(direct.copy(latencyMs = 24), chain.copy(handshakesPerMinute = 1, samples = 9, trailingSuccesses = 9),
+            proxy.copy(samples = 5, trailingSuccesses = 5))
+    }
+
+    @Test fun cheapDirectMetricsCannotOverridePolicyEvidenceOrExit() {
+        val request = first().copy(nowMs = 60_000, evidenceTtlMs = 60_000)
+        val direct = request.candidates.first().copy(id = "direct", observedAtMs = request.nowMs,
+            bytesPerMinute = 0, handshakesPerMinute = 0, activeBackups = 0, latencyMs = 0)
+        val chain = direct.copy(id = "chain", bytesPerMinute = 9_000, handshakesPerMinute = 5, latencyMs = 500)
+        val proxy = direct.copy(id = "proxy", requiredHealthy = false)
+        for ((candidate, reason) in listOf(
+            direct.copy(allowed = false) to "disallowed",
+            direct.copy(exitClass = "RU") to "wrong_exit",
+            direct.copy(hardFailure = true) to "hard_failure",
+            direct.copy(observedAtMs = 0) to "stale_evidence",
+            direct.copy(context = direct.context.copy(networkEpoch = request.context.networkEpoch + 1)) to "context_mismatch",
+        )) {
+            val blocked = listOf(proxy, candidate)
+            val rejected = listOf(Rejection("direct", reason), Rejection("proxy", "required_check_failed"))
+            assertEquals(Result("chain", listOf("chain"), rejected),
+                Decision.select(request.copy(candidates = blocked + chain)))
+            assertEquals(Result(null, emptyList(), rejected), Decision.select(request.copy(candidates = blocked)))
+        }
+        for (field in listOf("cost", "quota")) {
+            val encoded = Decision.json.encodeToJsonElement(request.copy(candidates = listOf(direct.copy(allowed = false)))).jsonObject
+            val candidate = encoded.getValue("candidates").jsonArray.single().jsonObject
+            val forged = JsonObject(candidate + (field to JsonPrimitive(0)))
+            val wire = JsonObject(encoded + ("candidates" to JsonArray(listOf(forged))))
+            fails { Decision.decode(wire.toString()) }
+        }
+    }
+
     @Test fun latencyPromotionRequiresLowerBandAndBothMargins() {
         // In-band improvements remain ties for the confidence comparison.
         for ((active, candidate) in listOf(24L to 0L, 49L to 30L, 74L to 50L,

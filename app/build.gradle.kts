@@ -122,8 +122,8 @@ android {
         targetSdk = 37
         // A dependency's native helpers must never advertise an ABI without the VPN engine.
         ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
-        versionCode = 263
-        versionName = "0.9.235-registration-status"
+        versionCode = 264
+        versionName = "0.9.236-archive-projection"
         testInstrumentationRunner = "io.syn443.android.EnrollmentDriver"
         manifestPlaceholders["enrollmentLinkHost"] = enrollmentLinkHost
         buildConfigField("String", "ENROLLMENT_LINK_HOST", "\"$enrollmentLinkHost\"")

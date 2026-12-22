@@ -1469,3 +1469,31 @@ peer. Neither result confirms that a provider disabled a proxy or that the
 broker removed a NetBird peer. Keep these observations in app memory for the
 current generation. Do not infer prior registration from an empty session
 after restart, or expose the result via the debugging interface.
+
+## Diagnostic archive and explicit route selection
+
+The Android JVM suite checks the signed archive offer against current authority,
+the exact reviewed ZIP, the binary header and the original acceptance window.
+The shared Android vector contains one synthetic health component. Its exact ZIP
+and manifest must also pass the server verifier. The empty framing vector alone
+cannot pass the content check. An unknown nested field must be rejected even
+when the sender recomputes all hashes. Tests model the data formats only.
+No automatic collection or remote archive request is enabled by these checks.
+The ordinary offline bundle remains a different format. An actual upload still
+requires a current independently established authority, foreground review,
+authenticated transport and a matching receipt.
+
+The decision comparator may receive an explicitly eligible direct path.
+The managed adaptive proxy catalogue only admits one to four proxy hops.
+Test both boundaries independently. A fast static direct probe must never
+replace the required evidence for an unavailable chain.
+
+## Instrumentation time budgets
+
+Run the login controller, admin editor and operation route tests in one
+separate instrumentation process with a shared 600 second limit. The original
+main and VPN lifecycle deadlines remain independent. Require the exact union
+of the three disjoint result sets, including every source method in its
+expected class. An incomplete phase fails the run. The host job has room
+for the extra process on all three API levels. Actual device deadlines do
+not change.

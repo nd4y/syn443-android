@@ -7,6 +7,14 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_remote_projection_and_explicit_path_gates_require_the_correct_modules(self):
+        self.assert_named_outcome_gate('ARCHIVE_AND_EXIT_REQUIRED', [
+            ('identity', 8, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('jvm', 2, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing approved archive or explicit path cases')
+
     def test_device_unlink_must_not_claim_external_revocation(self):
         self.assert_named_outcome_gate('DEVICE_UNLINK_REQUIRED', [
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),

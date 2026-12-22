@@ -403,7 +403,8 @@ jobs:
     # Includes the unshortened first 15-minute WorkManager interval.
     # API 37 uploaded 1,042 results before a 90-minute cancellation. Allow runner cleanup after upload.
     # API 35 reached 80 minutes after support status but before the final enrolled checks.
-    timeout-minutes: ${{ matrix.api == '37.0' && 110 || matrix.api == 35 && 100 || 80 }}
+    # Reserve a dedicated 600 seconds for the three slower login and admin classes.
+    timeout-minutes: ${{ matrix.api == '37.0' && 120 || matrix.api == 35 && 110 || 90 }}
     strategy:
       fail-fast: false
       matrix:

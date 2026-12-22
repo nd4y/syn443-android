@@ -1029,6 +1029,26 @@ MIXED_PRIORITY_REQUIRED = {
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
 
+ARCHIVE_AND_EXIT_REQUIRED = {'emulator': [('io.syn443.android.ManagedAdaptiveRoutesTest', 'healthyStaticDirectCannotReplaceAnUnavailableManagedProxyOrChain'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'adaptiveCatalogueCannotExpressAZeroHopOrDisguisedDirectRoute')],
+ 'jvm': [('io.syn443.decision.DecisionTest', 'explicitPathMetricsRankByHistoryEnergyLatencyConfidenceThenId'),
+         ('io.syn443.decision.DecisionTest', 'cheapDirectMetricsCannotOverridePolicyEvidenceOrExit')],
+ 'policy': [('io.syn443.policy.SupportArchivePermitTest', 'archivePolicyVerifiesSharedVectorsAndRedactsAuthority'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archiveOfferRequiresExactPostRouteAndCanonicalEnvelope'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archivePermitRejectsWrongRootsSignaturesAndCrossPurpose'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archivePermitRequiresFreshExactDeviceAuthority'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archivePermitEnforcesOriginalCommandAndConservativeDeadline')],
+ 'identity': [('io.syn443.identity.RemoteSupportArchiveTest', 'allFiveProjectionsRoundTripWithExactManifestAndOwnedBytes'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'hiddenNestedFieldFailsWithFreshCrcManifestAndArchiveHashes'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'unsupportedMembersAndAlteredZipStructureFailClosed'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'closedProjectionRejectsUnexpectedTypesAndContradictoryCounts'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'boundedInputsRejectAmbiguousJsonAndPreserveNoFailureDetails'),
+              ('io.syn443.identity.RemoteArchiveUploadTest', 'sharedFrameIsExactButEmptyWireExampleIsNotAnApprovedArchive'),
+              ('io.syn443.identity.RemoteArchiveUploadTest', 'androidArchiveIsByteExactAndReusesOnlyTheReviewedDeclaration'),
+              ('io.syn443.identity.RemoteArchiveUploadTest', 'receiptIsBoundToBodyAndOriginalTrustedWindowOnEveryRetry')]}
+if mode in ARCHIVE_AND_EXIT_REQUIRED:
+    assert set(ARCHIVE_AND_EXIT_REQUIRED[mode]) <= set(identities), 'Missing approved archive or explicit path cases'
+
 DEVICE_UNLINK_REQUIRED = {
     'emulator': [
         ('io.syn443.android.LoginControllerTest', 'lostUnlinkReplyIsNotConfirmationAndAnotherOwnerSeesNoCleanup'),

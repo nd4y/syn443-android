@@ -9,14 +9,14 @@ import unittest
 from unittest import mock
 
 from instrumentation_timing import HostReceiptTiming, LIFECYCLE_CLASS, MAX_OUTPUT, collect_instrumentation
-from run_packaged_instrumentation import InstrumentationInterrupted, deadline_failure, main, parse_run
+from run_packaged_instrumentation import ADMIN_LOGIN_CLASSES, InstrumentationInterrupted, deadline_failure, main, parse_run
 
 
 METHOD = 'staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind'
 
 
-def event(code, *, method=METHOD, classname=LIFECYCLE_CLASS):
-    fields = {'class': classname, 'test': method, 'current': 1, 'numtests': 1, 'id': 'AndroidJUnitRunner'}
+def event(code, *, method=METHOD, classname=LIFECYCLE_CLASS, current=1, total=1):
+    fields = {'class': classname, 'test': method, 'current': current, 'numtests': total, 'id': 'AndroidJUnitRunner'}
     return ''.join(f'INSTRUMENTATION_STATUS: {key}={value}\n' for key, value in fields.items()) + f'INSTRUMENTATION_STATUS_CODE: {code}\n'
 
 
@@ -199,12 +199,20 @@ class InstrumentationTimingTest(unittest.TestCase):
                 source.write_text('@Test fun ' + METHOD + '() {}')
                 (root / 'build-manifest.json').write_text('{}')
                 raw = (event(1) + ('' if fails else event(0) + 'INSTRUMENTATION_CODE: -1\n')).encode()
+                isolated = ''.join(event(code, method='adminCase', classname=owner, current=position,
+                                         total=len(ADMIN_LOGIN_CLASSES))
+                                   for position, owner in enumerate(ADMIN_LOGIN_CLASSES, 1) for code in (1, 0))
                 def collect(command, *, timeout, timing):
-                    lifecycle = 'class' in command
-                    self.assertEqual(600 if lifecycle else 1200, timeout)
+                    lifecycle = command[-2] == LIFECYCLE_CLASS
+                    self.assertEqual(600 if 'class' in command else 1200, timeout)
                     self.assertIn('api29-open', command)
-                    observed = raw if lifecycle else (event(1) + event(0) + 'INSTRUMENTATION_CODE: -1\n').replace(
-                        LIFECYCLE_CLASS, 'io.syn443.android.ExampleTest').replace(METHOD, 'firstCase').encode()
+                    if lifecycle:
+                        observed = raw
+                    elif 'class' in command:
+                        observed = (isolated + 'INSTRUMENTATION_CODE: -1\n').encode()
+                    else:
+                        observed = (event(1) + event(0) + 'INSTRUMENTATION_CODE: -1\n').replace(
+                            LIFECYCLE_CLASS, 'io.syn443.android.ExampleTest').replace(METHOD, 'firstCase').encode()
                     timing.begin(0)
                     timing.feed(observed, 1000000)
                     timing.stopped(5000000)
@@ -217,7 +225,8 @@ class InstrumentationTimingTest(unittest.TestCase):
                         mock.patch('run_packaged_instrumentation.__file__', str(root / 'tools/run_packaged_instrumentation.py')), \
                         mock.patch('run_packaged_instrumentation.verify_apks'), \
                         mock.patch('run_packaged_instrumentation.source_inventory', return_value=frozenset({
-                            (LIFECYCLE_CLASS, METHOD), ('io.syn443.android.ExampleTest', 'firstCase')})), \
+                            (LIFECYCLE_CLASS, METHOD), ('io.syn443.android.ExampleTest', 'firstCase'),
+                            *((owner, 'adminCase') for owner in ADMIN_LOGIN_CLASSES)})), \
                         mock.patch('run_packaged_instrumentation.subprocess.check_output', side_effect=['a' * 40, b'emulator-5554\n', b'syn443-ci\nOK\n']), \
                         mock.patch('run_packaged_instrumentation.collect_instrumentation', side_effect=collect), \
                         redirect_stdout(io.StringIO()) as output:

@@ -15,6 +15,10 @@ from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_in
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 LIFECYCLE_SECONDS = 600
 LIFECYCLE_COUNT = 27
+ADMIN_LOGIN_CLASSES = ('io.syn443.android.LoginControllerTest',
+                       'io.syn443.android.AdminEditorUiTest',
+                       'io.syn443.android.AdminOperationRouteTest')
+ADMIN_LOGIN_SECONDS = 600
 
 
 def source_inventory(root):
@@ -42,21 +46,35 @@ def source_inventory(root):
     return frozenset(identities)
 
 
+def phase_inventory(expected):
+    """Partition by exact class, keeping all present and future methods in that class."""
+    lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
+    admin_login = {identity for identity in expected if identity[0] in ADMIN_LOGIN_CLASSES}
+    ordinary = expected - lifecycle - admin_login
+    if (not ordinary or not lifecycle or lifecycle & admin_login
+            or {owner for owner, _ in admin_login} != set(ADMIN_LOGIN_CLASSES)):
+        raise ValueError('Incomplete instrumentation phase inventory')
+    return ordinary, admin_login, lifecycle
+
+
 def verify_phase(suite, expected):
+    if (suite.tag != 'testsuite' or suite.get('tests') != str(len(expected))
+            or any(case.tag != 'testcase' for case in suite)):
+        raise ValueError('Invalid instrumentation phase XML')
     identities = [(case.get('classname'), case.get('name')) for case in suite]
     if len(identities) != len(set(identities)) or set(identities) != set(expected):
         raise ValueError('Instrumentation phase identity inventory mismatch')
 
 
-def merge_phases(main_suite, lifecycle_suite, expected):
-    lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
-    verify_phase(main_suite, set(expected) - lifecycle)
-    verify_phase(lifecycle_suite, lifecycle)
+def merge_phases(main_suite, admin_login_suite, lifecycle_suite, expected):
     suite = ET.Element('testsuite', name='Packaged Android instrumentation', tests=str(len(expected)))
-    for phase in (main_suite, lifecycle_suite):
-        if any(phase.find('.//' + tag) is not None for tag in ('failure', 'error', 'skipped')):
+    phases = (main_suite, admin_login_suite, lifecycle_suite)
+    for phase, identities in zip(phases, phase_inventory(expected), strict=True):
+        verify_phase(phase, identities)
+        if any(len(case) for case in phase):
             raise ValueError('Unsuccessful instrumentation phase cannot be merged')
         suite.extend(phase)
+    verify_phase(suite, expected)
     return suite
 
 
@@ -640,12 +658,15 @@ def main():
     path.unlink(missing_ok=True)
     (root / 'public-evidence/emulator/instrumentation-phase-failure.xml').unlink(missing_ok=True)
     expected = source_inventory(root)
-    lifecycle = {identity for identity in expected if identity[0] == LIFECYCLE_CLASS}
-    main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', LIFECYCLE_CLASS] + command[-1:],
-                           args.timeout_seconds, expected - lifecycle)
+    ordinary, admin_login, lifecycle = phase_inventory(expected)
+    excluded = ','.join((LIFECYCLE_CLASS, *ADMIN_LOGIN_CLASSES))
+    main_suite = run_phase(root, command[:-1] + ['-e', 'notClass', excluded] + command[-1:],
+                           args.timeout_seconds, ordinary)
+    admin_login_suite = run_phase(root, command[:-1] + ['-e', 'class', ','.join(ADMIN_LOGIN_CLASSES)] + command[-1:],
+                                  ADMIN_LOGIN_SECONDS, admin_login)
     lifecycle_suite = run_phase(root, command[:-1] + ['-e', 'class', LIFECYCLE_CLASS] + command[-1:],
                                 LIFECYCLE_SECONDS, lifecycle)
-    suite = merge_phases(main_suite, lifecycle_suite, expected)
+    suite = merge_phases(main_suite, admin_login_suite, lifecycle_suite, expected)
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
 

@@ -504,6 +504,66 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun healthyStaticDirectCannotReplaceAnUnavailableManagedProxyOrChain() {
+        val root = JSONObject(competingExitConfig(shared = false))
+        root.getJSONArray("outbounds").put(JSONObject().put("type", "direct").put("tag", "static"))
+        val checks = root.getJSONArray("route_checks")
+        checks.put(JSONObject().put("outbound", "static").put("required", true)
+            .put("checks", checks.getJSONObject(0).getJSONArray("checks")))
+        val raw = root.toString()
+        EngineConfig.validateAssigned(raw)
+        for (chainWorks in listOf(false, true)) Harness(raw).use { h ->
+            // A separate static check reached the same destination in 1 ms.
+            val started = android.os.SystemClock.elapsedRealtime()
+            val direct = checkNotNull(RouteSnapshot.nextMixedCheck(h.scope, null, started))
+            val check = JSONObject(checkNotNull(RouteSnapshot.startMixedCheck(h.scope, direct, started)))
+            assertEquals("static", check.getJSONArray("routes").getJSONObject(0).getString("outbound"))
+            val at = android.os.SystemClock.elapsedRealtime()
+            val sample = JSONObject().put("id", direct.id).put("complete", true).put("ok", true)
+                .put("code", "ok").put("elapsedMs", 1).put("sampledElapsedMs", at)
+                .put("path", JSONArray().put(direct.id))
+            assertTrue(RouteSnapshot.update(h.scope, JSONObject().put("request", check.getString("request"))
+                .put("running", false).put("results", JSONArray().put(sample)).toString()))
+            h.ready(at)
+            assertEquals("working", h.view().getJSONArray("routes").getJSONObject(1).getString("state"))
+            assertFalse(h.view().getBoolean("requiredReady"))
+            val single = checkNotNull(h.tick(at))
+            assertEquals(listOf("hop-02"), hopsOf(single))
+            h.report(h.result(single, "probe_unavailable"), at)
+            val chain = checkNotNull(h.tick(at + 5_000))
+            assertEquals(listOf("hop-00", "hop-01"), hopsOf(chain))
+            val count = h.commands.size
+            for (forged in listOf(JSONArray(), JSONArray().put("static"), JSONArray().put(direct.id))) {
+                h.report(h.result(chain, "verified", 1).put("hops", forged), at + 5_000)
+                h.report(h.result(chain, "selected", 1, selected = true).put("hops", forged), at + 5_000)
+                assertEquals(count, h.commands.size)
+                assertFalse(h.view().getBoolean("requiredReady"))
+            }
+            if (chainWorks) h.selected(chain, at + 5_000, 500)
+            else h.report(h.result(chain, "probe_unavailable"), at + 5_000)
+            val view = h.view()
+            assertEquals(chainWorks, view.getBoolean("requiredReady"))
+            assertEquals(if (chainWorks) 1 else 0, h.commands.count { it.getString("command") == "commit" })
+            val measured = view.getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath")
+            assertEquals(if (chainWorks) hopsOf(chain) else emptyList<String>(), List(measured.length()) { measured.getString(it) })
+        }
+    }
+
+    @Test fun adaptiveCatalogueCannotExpressAZeroHopOrDisguisedDirectRoute() {
+        val base = competingExitConfig(shared = false)
+        EngineConfig.validateAssigned(base)
+        for (field in listOf("graphB64", "catalogueB64")) {
+            val root = JSONObject(base)
+            val wire = root.getJSONObject("adaptive_routes")
+            val data = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString(field)), Charsets.UTF_8))
+            if (field == "graphB64") data.getJSONArray("templates").getJSONObject(0).put("slots", JSONArray())
+            else data.getJSONObject("hop-02").put("type", "direct")
+            wire.put(field, b64(canonical(data)))
+            assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(root.toString()) }
+            assertThrows(IllegalArgumentException::class.java) { ManagedAdaptiveRoutes.read(root.toString()) }
+        }
+    }
+
     @Test fun lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit() {
         Harness(competingExitConfig(shared = true)).use { h ->
             val primary = prepareHealthy(h, 200)
