@@ -529,8 +529,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
     }
     /** Inspect the independent approval head without changing the durable
      * enrollment declaration, issuing a proposal or enabling a policy mode. */
-    fun approvedInventory(current: SessionReply, scope: IdentityScope): CapabilitySnapshot = checked {
+    fun approvedInventory(current: SessionReply, scope: IdentityScope,
+                          confirmOwner: () -> Unit = {}): CapabilitySnapshot = checked {
         fun live(time: TrustedTime) {
+            confirmOwner()
             bound(current)
             if (time.window(boot(), elapsed()).upperMs >= current.session.accessUntilMs)
                 throw AuthException(AuthFailure.REAUTHENTICATE)
@@ -546,11 +548,13 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
 
     /** Explicit device-only negotiation. Neither a proposal receipt nor a
      * compatible historical view is evidence of the new approved head. */
-    fun negotiateRestrictedInventory(current: SessionReply, scope: IdentityScope): CapabilitySnapshot = checked {
+    fun negotiateRestrictedInventory(current: SessionReply, scope: IdentityScope,
+                                     confirmOwner: () -> Unit = {}): CapabilitySnapshot = checked {
         val session = current.session
         require(listOf(session.deviceId, session.accessToken, session.refreshToken, session.nonce).all(::opaque) &&
             session.generation in 0L..9_007_199_254_740_991L && session.refreshUntilMs >= session.accessUntilMs)
         fun live(time: TrustedTime) {
+            confirmOwner()
             bound(current)
             if (time.window(boot(), elapsed()).upperMs >= session.accessUntilMs)
                 throw AuthException(AuthFailure.REAUTHENTICATE)

@@ -1122,6 +1122,24 @@ CHAT_RESUME_DIGEST_REQUIRED = {
 if mode in CHAT_RESUME_DIGEST_REQUIRED:
     assert set(CHAT_RESUME_DIGEST_REQUIRED[mode]) <= set(identities), 'Missing resumed attachment digest outcomes'
 
+OWNER_REVIEW_REQUIRED = {
+    'identity': [('io.syn443.identity.AuthProtocolTest', 'restrictedInventoryRechecksTheForegroundOwnerBeforeEveryWriteAndAfterReplies')],
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'restrictedInventoryRequiresCurrentRegisteredOverlayAndFreshTicket'),
+        ('io.syn443.android.LoginControllerTest', 'restrictedInventoryExplicitApprovalKeepsDeviceAndEnrollment'),
+        ('io.syn443.android.LoginControllerTest', 'restrictedInventoryPendingAndLostReplyRecoverWithReadOnlyConfirmation'),
+        ('io.syn443.android.LoginControllerTest', 'restrictedInventoryLogoutRejectsOldSessionTicket'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'proposalRequiresFreshConfirmationAndPendingOnlyChecks'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'staleOrExpiredReviewCannotSubmitAfterOwnerOrVisibilityChanges'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'hiddenMalformedAndBusyStatesNeverStartRemoteWork'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'declinedAndRetryNeedExplicitConsentAfterEachAttempt'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'transientWorkerRetriesLocalReadOnceWithoutSubmitting'),
+        ('io.syn443.android.RestrictedInventoryControlsTest', 'transientWorkerRetryIsCancelledOnOwnerOrEligibilityChange'),
+    ],
+}
+if mode in OWNER_REVIEW_REQUIRED:
+    assert set(OWNER_REVIEW_REQUIRED[mode]) <= set(identities), 'Missing restricted device review outcomes'
+
 CHAT_HISTORY_MATCH_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ChatReadReceiptsTest', 'lostSendRetryAndHistoryOnlyMarkReadAfterPeerCursorAdvances'),

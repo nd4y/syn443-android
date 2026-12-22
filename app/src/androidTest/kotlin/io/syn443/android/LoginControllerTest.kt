@@ -87,6 +87,8 @@ class LoginControllerTest {
         @Volatile var denyRegisteredEnrollment=false
         var capabilitySchemaHints=listOf("19/16")
         var extendedOverlayHead: List<String>?=null
+        var extendedOverlayVersion=2L
+        val extendedOverlayMethods=mutableListOf<String>()
         var extendedOverlayReads=0
         val restrictedReads=mutableListOf<Pair<Boolean,Boolean>>()
         var maximumCapabilityCount=18
@@ -221,6 +223,43 @@ class LoginControllerTest {
             }
             return Identity.thumbprint(key)
         }
+        private fun extendedReply(method:String,body:ByteArray?,head:List<String>):Reply {
+            fun names(values:List<String>)=JsonArray(values.map(::JsonPrimitive))
+            fun digest(values:List<String>)=Identity.hash(Canonical.encode(names(values)).toByteArray())
+            extendedOverlayMethods+=method
+            val result=if(method=="GET") {
+                check(body==null)
+                extendedOverlayReads++
+                buildJsonObject {
+                    put("version",extendedOverlayVersion);put("hash",digest(head))
+                    put("capabilities",names(head));put("authorityHash",Identity.hash("fixture capability scope".toByteArray()))
+                }
+            } else {
+                check(method=="POST")
+                val raw=checkNotNull(body).toString(Charsets.UTF_8)
+                capabilityBodies+=raw
+                val input=Identity.objectJSON(raw)
+                val full=CapabilityNegotiation.restrictedInventory
+                check(input.keys==setOf("requestId","previousHash","capabilities"))
+                check(input.getValue("previousHash").jsonPrimitive.content==digest(head))
+                check(input.getValue("capabilities")==names(full) && full.containsAll(head) && head!=full)
+                if(!holdCapabilities) {
+                    extendedOverlayHead=full
+                    extendedOverlayVersion++
+                    if(dropCapabilityAck) {
+                        dropCapabilityAck=false
+                        throw DeliveryException(DeliveryFailure.TRANSPORT)
+                    }
+                }
+                buildJsonObject {
+                    put("requestId",input.getValue("requestId"));put("state",if(holdCapabilities)"queued" else "approved")
+                    put("version",if(holdCapabilities)0L else extendedOverlayVersion)
+                    put("hash",if(holdCapabilities)"" else digest(full))
+                }
+            }
+            val response=reply(text=Canonical.encode(result))
+            return response.copy(headers=response.headers+("x-syn443-device-capability-schema" to listOf("22/19")))
+        }
         override fun request(method:String,url:String,headers:Map<String,String>,body:ByteArray?,scope:BoundedHttp.Scope,maxBody:Int):Reply {
             paths.add(java.net.URI(url).path)
             if(url.endsWith("openid-configuration"))return reply(text=Canonical.encode(buildJsonObject {
@@ -243,17 +282,8 @@ class LoginControllerTest {
                 val before=capabilities.getValue(thumb)
                 val extended=extendedOverlayHead
                 if (extended!=null && headers["X-SYN443-Accept-Extended-Capabilities"]=="1") {
-                    check(method=="GET" && url.endsWith("/device/capabilities") &&
-                        headers["X-SYN443-Accept-HTTPS-Body"]=="1")
-                    extendedOverlayReads++
-                    val names=JsonArray(extended.map(::JsonPrimitive))
-                    val response=reply(text=Canonical.encode(buildJsonObject {
-                        put("version",2);put("hash",Identity.hash(Canonical.encode(names).toByteArray()))
-                        put("capabilities",names);put("authorityHash",Identity.hash("fixture capability scope".toByteArray()))
-                    }))
-                    return response.copy(headers=response.headers+mapOf(
-                        "x-syn443-device-capability-schema" to listOf("22/19"),
-                        "content-type" to listOf("application/json")))
+                    check(url.endsWith("/device/capabilities") && headers["X-SYN443-Accept-HTTPS-Body"]=="1")
+                    return extendedReply(method,body,extended)
                 }
                 if(method=="GET") {
                     val response = reply(text=Canonical.encode(buildJsonObject {
@@ -4042,7 +4072,7 @@ class LoginControllerTest {
         assertFalse(org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0).has("setup_key"))
         assertEquals(1,f.server.overlayFetchBodies.size)
     }
-    private fun Fixture.startKeylessOverlay(): Pair<String,String> {
+    private fun Fixture.startKeylessOverlay(beforeIdentity:(()->Unit)?=null): Pair<String,String> {
         server.policyReady=true
         server.managedOverlayPolicy=true
         controller.callback(begin());idle()
@@ -4054,6 +4084,7 @@ class LoginControllerTest {
         controller.overlayStarting(session,hash,controller.overlayStamp(hash))
         assertEquals("enrolling",controller.overlayLaunchMode(hash))
         assertNull(controller.captureOverlayLease(session,hash))
+        beforeIdentity?.invoke()
         val proof=org.json.JSONObject().put("namespace",login.overlayNamespaces.single())
             .put("identityEvidence",Identity.random()).toString()
         // The old registration callback must also fail when a launch with
@@ -4074,6 +4105,169 @@ class LoginControllerTest {
         controller.overlayStarting(session,hash,controller.overlayStamp(hash))
         return session to hash
     }
+    private fun Fixture.restrictedState(expected:String,login:LoginIntent=journal.snapshot()):String {
+        val result=controller.restrictedAvailability(login.generation,login.revision)
+        assertEquals(expected,result.getString("state"))
+        if(expected=="HIDDEN" || expected=="APPROVED") {
+            assertFalse(result.containsKey("ticket"))
+            return ""
+        }
+        return checkNotNull(result.getString("ticket")).also {assertTrue(it.matches(Regex("[0-9a-f]{32}")))}
+    }
+
+    private fun Fixture.startRestrictedOverlay():LoginIntent {
+        server.extendedOverlayHead=null
+        val (session,hash)=startKeylessOverlay { restrictedState("HIDDEN") }
+        val login=journal.snapshot()
+        val view=controller.assignedRuntime.read(login)
+        assertEquals("committed",view.state.journal.phase)
+        assertFalse(checkNotNull(view.permit).offlineOnly)
+        val material=checkNotNull(controller.captureOverlayLease(session,hash)).material
+        assertEquals("keyless",material.launchMode)
+        assertTrue(material.identityEvidence.isNotEmpty())
+        controller.overlayStopped(session)
+        assertFalse(journal.hasRestrictedNetBird(login))
+        server.extendedOverlayHead=server.capabilities.getValue(login.thumbprint).sorted()
+        server.extendedOverlayVersion=server.capabilityVersions[login.thumbprint]?:0L
+        return login
+    }
+
+    @Test fun restrictedInventoryRequiresCurrentRegisteredOverlayAndFreshTicket() {
+        fixture(reportVpnOn={false}) { f ->
+            f.server.policyReady=true
+            f.controller.callback(f.begin());f.idle()
+            assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
+            assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(),listOf(true),true));f.idle()
+            val ordinary=f.journal.snapshot()
+            assertEquals("committed",f.controller.assignedRuntime.read(ordinary).state.journal.phase)
+            assertTrue(ordinary.overlayNamespaces.isEmpty())
+            f.restrictedState("HIDDEN")
+        }
+        val offset=AtomicLong()
+        fixture(reportVpnOn={false},monotonicMillis={SystemClock.elapsedRealtime()+offset.get()}) { f ->
+            f.restrictedState("HIDDEN")
+            val login=f.startRestrictedOverlay()
+            val requests=f.server.paths.size
+            f.restrictedState("HIDDEN",login.copy(generation=login.generation+1))
+            f.restrictedState("HIDDEN",login.copy(revision=login.revision+1))
+            val ticket=f.restrictedState("AVAILABLE")
+            val foreign=(if(ticket.first()=='0')"1" else "0")+ticket.drop(1)
+            assertFalse(f.controller.submitRestrictedInventory(ticket.dropLast(1),true))
+            assertFalse(f.controller.submitRestrictedInventory(foreign,true))
+            assertFalse(f.controller.submitRestrictedInventory(ticket,false))
+            val expiring=f.restrictedState("AVAILABLE")
+            assertNotEquals(ticket,expiring)
+            assertFalse(f.controller.submitRestrictedInventory(ticket,true))
+            offset.addAndGet(90_000)
+            f.server.clockAdvanceMs+=90_000
+            assertFalse(f.controller.submitRestrictedInventory(expiring,true))
+            val renewed=f.restrictedState("AVAILABLE")
+            assertNotEquals(expiring,renewed)
+            f.idle()
+            assertEquals(requests,f.server.paths.size)
+            val assignment=f.controller.assignmentTicket()
+            f.server.policyRevision++
+            f.server.policyLifetimeMs+=120_000L
+            f.controller.retry(login.generation);f.idle()
+            assertEquals(login.deviceId,f.journal.snapshot().deviceId)
+            assertNotEquals(assignment,f.controller.assignmentTicket())
+            assertFalse(f.controller.submitRestrictedInventory(renewed,true))
+            assertTrue(f.server.extendedOverlayMethods.isEmpty())
+            assertFalse(f.journal.hasRestrictedNetBird(f.journal.snapshot()))
+        }
+    }
+
+    @Test fun restrictedInventoryExplicitApprovalKeepsDeviceAndEnrollment()=fixture(reportVpnOn={false}) { f ->
+        val before=f.startRestrictedOverlay()
+        val assignment=f.controller.assignmentTicket()
+        val key=DeviceKey.open(before.keyAlias).publicKey.encoded
+        val enroll=f.server.enrollBodies.size
+        val grants=f.server.overlayFetchBodies.size
+        val proposals=f.server.capabilityBodies.size
+        val requests=f.server.paths.size
+        val ticket=f.restrictedState("AVAILABLE")
+        assertTrue(f.controller.submitRestrictedInventory(ticket,true))
+        f.idle()
+        val after=f.journal.snapshot()
+        assertFalse(f.controller.submitRestrictedInventory(ticket,true))
+        f.restrictedState("APPROVED")
+        assertEquals(listOf("GET","POST","GET"),f.server.extendedOverlayMethods)
+        assertEquals(List(3){"/v1/device/capabilities"},f.server.paths.drop(requests))
+        assertEquals(proposals+1,f.server.capabilityBodies.size)
+        assertEquals(enroll,f.server.enrollBodies.size)
+        assertEquals(grants,f.server.overlayFetchBodies.size)
+        assertEquals(before.deviceId,after.deviceId)
+        assertEquals(before.generation,after.generation)
+        assertEquals(before.sessionGeneration,after.sessionGeneration)
+        assertEquals(before.keyAlias,after.keyAlias)
+        assertEquals(before.thumbprint,after.thumbprint)
+        assertArrayEquals(key,DeviceKey.open(after.keyAlias).publicKey.encoded)
+        assertEquals(before.overlayNamespaces,after.overlayNamespaces)
+        assertEquals(assignment,f.controller.assignmentTicket())
+        assertTrue(f.journal.hasRestrictedNetBird(after))
+        val stored=LoginPayload.decode(f.journal.readProtected(after),after)
+        assertEquals(IdentityOperation.legacyEnrollmentCapabilities.sorted(),stored.advertisedCapabilities)
+    }
+
+    @Test fun restrictedInventoryPendingAndLostReplyRecoverWithReadOnlyConfirmation() {
+        for(queued in listOf(true,false)) fixture(reportVpnOn={false}) { f ->
+            f.startRestrictedOverlay()
+            f.server.holdCapabilities=queued
+            f.server.dropCapabilityAck=!queued
+            val requests=f.server.paths.size
+            val ticket=f.restrictedState("AVAILABLE")
+            assertTrue(f.controller.submitRestrictedInventory(ticket,true))
+            f.idle()
+            assertEquals(listOf("GET","POST"),f.server.extendedOverlayMethods)
+            assertFalse(f.server.dropCapabilityAck)
+            assertFalse(f.journal.hasRestrictedNetBird(f.journal.snapshot()))
+            assertFalse(f.controller.submitRestrictedInventory(ticket,true))
+            var poll=f.restrictedState("PENDING")
+            assertNotEquals(ticket,poll)
+            assertFalse(f.controller.submitRestrictedInventory(poll,true))
+            if(queued) {
+                assertTrue(f.controller.submitRestrictedInventory(poll,false))
+                f.idle()
+                assertEquals(listOf("GET","POST","GET"),f.server.extendedOverlayMethods)
+                assertFalse(f.journal.hasRestrictedNetBird(f.journal.snapshot()))
+                poll=f.restrictedState("PENDING")
+                // Approval happens on the server between the two explicit reads.
+                f.server.extendedOverlayHead=CapabilityNegotiation.restrictedInventory
+                f.server.extendedOverlayVersion++
+                f.server.holdCapabilities=false
+            }
+            assertTrue(f.controller.submitRestrictedInventory(poll,false))
+            f.idle()
+            f.restrictedState("APPROVED")
+            assertTrue(f.journal.hasRestrictedNetBird(f.journal.snapshot()))
+            assertFalse(f.controller.submitRestrictedInventory(poll,false))
+            val expected=listOf("GET","POST")+List(if(queued)2 else 1){"GET"}
+            assertEquals(expected,f.server.extendedOverlayMethods)
+            assertEquals(List(expected.size){"/v1/device/capabilities"},f.server.paths.drop(requests))
+        }
+    }
+
+    @Test fun restrictedInventoryLogoutRejectsOldSessionTicket()=fixture(reportVpnOn={false}) { f ->
+        val previous=f.startRestrictedOverlay()
+        val ticket=f.restrictedState("AVAILABLE")
+        f.controller.cancel();f.idle()
+        assertEquals(LoginPhase.SIGNED_OUT,f.journal.snapshot().phase)
+        f.restrictedState("HIDDEN")
+        assertFalse(f.controller.submitRestrictedInventory(ticket,true))
+        val next=f.startRestrictedOverlay()
+        assertNotEquals(previous.generation,next.generation)
+        assertNotEquals(previous.thumbprint,next.thumbprint)
+        f.restrictedState("HIDDEN",previous)
+        val current=f.restrictedState("AVAILABLE")
+        assertNotEquals(ticket,current)
+        assertFalse(f.controller.submitRestrictedInventory(ticket,true))
+        assertTrue(f.server.extendedOverlayMethods.isEmpty())
+        assertTrue(f.controller.submitRestrictedInventory(current,true))
+        f.idle()
+        f.restrictedState("APPROVED")
+        assertEquals(listOf("GET","POST","GET"),f.server.extendedOverlayMethods)
+    }
+
     @Test fun visibleOverlayRefreshUsesOnlyApprovedInventoryAndPersistsSeparateReceipts() {
         val offset=java.util.concurrent.atomic.AtomicLong()
         fixture(reportVpnOn={false},monotonicMillis={SystemClock.elapsedRealtime()+offset.get()}) { f ->
