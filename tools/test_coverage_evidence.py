@@ -7,6 +7,11 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_restricted_management_requires_each_host_and_controller_result(self):
+        self.assert_named_outcome_gate('RESTRICTED_MANAGEMENT_REQUIRED', [
+            ('emulator', 13, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing restricted management admission outcomes')
+
     def test_engine_compatibility_requires_both_real_and_unsupported_results(self):
         self.assert_named_outcome_gate('ENGINE_MATRIX_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -716,7 +721,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         })
         for mode, count, floor, folder in [
             ('identity', 62, 249, 'core/identity/src/test/kotlin/io/syn443/identity'),
-            ('emulator', 83, 536, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 83, 549, 'app/src/androidTest/kotlin/io/syn443/android'),
         ]:
             self.assertEqual(count, len(required[mode]))
             self.assertEqual(expected[mode], set(required[mode]))
@@ -766,7 +771,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 'AdminOperationReconcileTest': 18, 'AdminOperationProtocolTest': 7, 'AdminOperationHttpTest': 3,
                 'AdminOperationVersionTest': 9, 'AdminOperationGoConformanceTest': 6, 'AdminEditorAuthorityTest': 6,
                 'BoundedHttpCancellationRaceTest': 3}),
-            ('emulator', 34, 536, 'app/src/androidTest/kotlin/io/syn443/android', {
+            ('emulator', 34, 549, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'AdminPublishDispatchDeadlineTest': 3, 'AdminOperationCoordinatorTest': 10, 'AdminOperationUiTest': 5,
                 'AdminOperationWireTest': 3, 'AdminOperationRouteTest': 8, 'AdminEditorOwnerMigrationTest': 5}),
         ]:
@@ -822,7 +827,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                 expected.add(('io.syn443.android.' + classname, method))
         self.assertEqual(len(expected), len(required))
         self.assertEqual(expected, set(required))
-        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=536\n')
+        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=549\n')
         self.assertRegex(source, r'elif mode=="identity":\n(?:    [^\n]*\n)*?    minimum=249\n')
 
     def test_adaptive_incumbent_priority_gate_rejects_missing_or_foreign_named_outcome(self):
@@ -907,7 +912,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         admission = compile(ast.fix_missing_locations(ast.Module(body=guard.body[:3], type_ignores=[])), '<check-plan-admission>', 'exec')
         for mode, floor, folder, classes in [
             ('policy', 31, 'core/policy/src/test/kotlin/io/syn443/policy', {'RouteCheckProfileTest': 12, 'RouteCheckPlanPolicyTest': 5}),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 18}),
+            ('emulator', 549, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 18}),
         ]:
             expected = set()
             for classname, count in classes.items():
@@ -981,7 +986,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         complete = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<durable-source>', 'exec')
         for mode, floor, folder, classes in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', {'io.syn443.decision.AdaptiveProbeCheckpointTest': 7}),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', {
+            ('emulator', 549, 'app/src/androidTest/kotlin/io/syn443/android', {
                 'io.syn443.android.AdaptiveProbeStoreTest': 10, 'io.syn443.android.AdaptiveAdmissionCoordinatorTest': 13}),
         ]:
             originals = {}
@@ -1092,7 +1097,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         complete = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<owner-source>', 'exec')
         for mode, floor, folder, owner, count in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', 'io.syn443.decision.RouteHealthOwnerChangeTest', 3),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptiveOwnerTransitionTest', 6),
+            ('emulator', 549, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptiveOwnerTransitionTest', 6),
         ]:
             path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
             original = path.read_text(encoding='utf-8')
@@ -1182,7 +1187,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         complete = compile(ast.fix_missing_locations(ast.Module(body=guard.body, type_ignores=[])), '<continuity-source>', 'exec')
         for mode, floor, folder, owner, count in [
             ('jvm', 21, 'core/decision/src/test/kotlin/io/syn443/decision', 'io.syn443.decision.RouteHealthContinuityTest', 5),
-            ('emulator', 536, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptivePathContinuityTest', 10),
+            ('emulator', 549, 'app/src/androidTest/kotlin/io/syn443/android', 'io.syn443.android.AdaptivePathContinuityTest', 10),
         ]:
             path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
             original = path.read_text(encoding='utf-8')
@@ -1259,7 +1264,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         for missing in all_cases:
             with self.assertRaises(AssertionError):
                 exec(complete, {**scope, 'identities':list(all_cases-{missing})})
-        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=536\n')
+        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=549\n')
 
     def test_large_text_gate_preserves_existing_floor_and_requires_every_scoped_outcome(self):
         root = Path(__file__).resolve().parent.parent
@@ -1272,12 +1277,12 @@ class CoverageEvidenceTest(unittest.TestCase):
         methods = re.findall(r'@Test\s+fun\s+(\w+)', source.read_text(encoding='utf-8'))
         self.assertEqual(7, len(set(methods)))
         required = {(owner, name) for name in methods}
-        baseline = {('io.syn443.android.Existing', f'case{i}') for i in range(536)}
+        baseline = {('io.syn443.android.Existing', f'case{i}') for i in range(549)}
 
         def check(identities):
-            scope = {'root': root, 'mode': 'emulator', 're': re, 'minimum': 536, 'identities': identities}
+            scope = {'root': root, 'mode': 'emulator', 're': re, 'minimum': 549, 'identities': identities}
             exec(gate, scope)
-            self.assertEqual(543, scope['minimum'])
+            self.assertEqual(len(baseline) + len(required), scope['minimum'])
 
         check(baseline | required)
         for missing in required:
@@ -1354,7 +1359,7 @@ class CoverageEvidenceTest(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         exec(compiled, scope.copy())
                 path.write_text(original, encoding='utf-8')
-        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=536\n')
+        self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=549\n')
 
     def test_assigned_route_permit_gate_requires_exact_source_and_each_actual_outcome(self):
         root = Path(__file__).resolve().parent.parent

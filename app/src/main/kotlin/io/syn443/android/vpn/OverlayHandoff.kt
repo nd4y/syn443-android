@@ -47,18 +47,18 @@ internal class OverlayHandoff(
         return time
     }
 
-    @Synchronized fun prepare(
+    /** Apply the same checks before issuing IPC and before accepting its reply. */
+    @Synchronized fun eligible(
         policy: AdaptivePolicyBinding, material: OverlayRuntimeMaterial,
-        detector: CellularModeEvidence, viaVless: Boolean, proof: PathProof,
-    ): Permit? {
+        detector: CellularModeEvidence, viaVless: Boolean, fence: Fence,
+    ): CellularModeEvidence.Proof? {
         val time = now()
         if (terminated || rendering || active != null || time < 0 || !material.available() || material.launchMode != "keyless") return null
-        val plan = policy.restrictedNetBird ?: return null
-        val fence = current()?.takeIf { it == proof.fence } ?: return null
+        if (policy.restrictedNetBird == null) return null
+        if (current() != fence) return null
         val (scope, choice) = fence
         val route = scope.route
         val detection = detector.proof(scope, time) ?: return null
-        if (proof.detection !== detection) return null
         val targetVless = when (detection.mode) {
             NetworkMode.CELLULAR_RESTRICTED -> true
             NetworkMode.CELLULAR -> false
@@ -73,6 +73,20 @@ internal class OverlayHandoff(
             scope.policyRevision != policy.revision || scope.policyAuthority != policy.semanticAuthority ||
             scope.boot != policy.boot || scope.lease != policy.leaseDeadlineElapsed ||
             scope.grantHash != policy.cellularDetection?.contentHash) return null
+        return detection
+    }
+
+    @Synchronized fun prepare(
+        policy: AdaptivePolicyBinding, material: OverlayRuntimeMaterial,
+        detector: CellularModeEvidence, viaVless: Boolean, proof: PathProof,
+    ): Permit? {
+        val detection = eligible(policy, material, detector, viaVless, proof.fence) ?: return null
+        if (proof.detection !== detection) return null
+        val plan = policy.restrictedNetBird ?: return null
+        val (scope, choice) = proof.fence
+        val targetVless = detection.mode == NetworkMode.CELLULAR_RESTRICTED
+        val time = now()
+        if (terminated) return null
         if (proof.target != (if (targetVless) plan.restrictedDetour else plan.overlayTag) ||
             proof.sampledAt <= latest || proof.sampledAt !in 0L..time ||
             proof.until <= time || proof.until - proof.sampledAt > MAX_PATH_AGE_MS) return null

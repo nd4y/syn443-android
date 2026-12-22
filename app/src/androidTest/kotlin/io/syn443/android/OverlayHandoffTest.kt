@@ -69,6 +69,124 @@ class OverlayHandoffTest {
             RestrictedOverlayRender.render(raw, File("/synthetic/state"), using, ticket)
     }
 
+    private class ManagedProbe(val fixture: Fixture) {
+        private val stub = IEngineHost.Stub.asInterface(EngineHostService().onBind(android.content.Intent()))
+        val calls = mutableListOf<String>()
+        val queued = java.util.ArrayDeque<Runnable>()
+        var confirmed = true
+        var stillOwned = true
+        var viaVless = false
+        var epoch = 5L
+        var changeOnReply: () -> Unit = {}
+        var afterReceipt: () -> Unit = {}
+        var grant = AdaptiveStartAdmission.Result(true, fixture.clock, fixture.clock + 1_000)
+        val host = object : IEngineHost by stub {
+            override fun beginRestrictedManagement(token: String, owner: android.os.IBinder, tag: String, namespace: String,
+                                                   detour: String, nativeEpoch: Long, scope: String, deadline: Long,
+                                                   latestStartMs: Long): IRestrictedManagementCheck? {
+                calls += "begin"
+                assertEquals("owner", token)
+                assertEquals("Mesh", tag)
+                assertEquals(fixture.material.namespace, namespace)
+                assertEquals("Exit", detour)
+                assertEquals(epoch, nativeEpoch)
+                assertEquals(fixture.hash, scope)
+                assertEquals(fixture.clock + 30_000, deadline)
+                assertEquals(grant.latestStartMs, latestStartMs)
+                val handle = RestrictedManagementHost(owner, deadline, latestStartMs,
+                    java.util.concurrent.Executor { queued.add(it) }, { stillOwned }, { calls += "release" },
+                    { fixture.clock }, { true })
+                val started = handle.begin {
+                    object : RestrictedManagementNative {
+                        override fun probe(): Boolean { calls += "probe"; return confirmed }
+                        override fun consume(): Boolean { calls += "consume"; changeOnReply(); return true }
+                        override fun cancel() { calls += "cancel" }
+                    }
+                }
+                if (!started) return null
+                return IRestrictedManagementCheck.Stub.asInterface(handle.asBinder())
+            }
+        }
+        val request = RestrictedManagementAdmission(fixture.policy, fixture.material, fixture.detector,
+            fixture.owner, { afterReceipt(); fixture.live?.let { RestrictedManagementAdmission.Owner(host, it, epoch, fixture.hash, viaVless) } },
+            { fixture.clock })
+        fun next() = queued.removeFirst().run()
+    }
+
+    @Test fun nativeManagementReceiptNeedsExactOwnerAndConfirmedStopBeforeRender() {
+        val fixture = Fixture()
+        with(ManagedProbe(fixture)) {
+            assertTrue(request.begin(grant))
+            assertFalse(request.begin(grant))
+            assertSame(RestrictedManagementAdmission.Result.Pending, request.poll())
+            next()
+            assertSame(RestrictedManagementAdmission.Result.Pending, request.poll())
+            next()
+            val permit = (request.poll() as RestrictedManagementAdmission.Result.Ready).permit
+            assertSame(RestrictedManagementAdmission.Result.Refused, request.poll())
+            assertTrue(fixture.owner.stopped(permit, true))
+            val rendered = fixture.render(permit)
+            val nodes = JSONObject(rendered).getJSONArray("outbounds")
+            val mesh = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("type") == "netbird" }
+            assertEquals("Exit", mesh.getString("detour"))
+            assertEquals(fixture.material.namespace, mesh.getString("managed_namespace"))
+            assertEquals(listOf("begin", "probe", "consume", "cancel", "release"), calls)
+            assertThrows(IllegalStateException::class.java) { fixture.render(permit) }
+        }
+    }
+
+    @Test fun staleOrManualDetectionAndInvalidAdmissionCannotStartManagement() {
+        for (event in listOf("manual", "expired", "unproven", "ordinary", "already", "late", "future", "denied", "spent", "wide")) {
+            with(ManagedProbe(Fixture(event != "ordinary"))) {
+                when (event) {
+                    "manual" -> fixture.live = fixture.live!!.copy(choice = fixture.choice.copy(source = "manual"))
+                    "expired" -> fixture.clock = fixture.proof.detection.until
+                    "unproven" -> fixture.detector.observe(null)
+                    "already" -> viaVless = true
+                    "late" -> fixture.clock += 1_001
+                    "future" -> grant = grant.copy(observedAtMs = fixture.clock + 1)
+                    "denied" -> grant = grant.copy(allowed = false)
+                    "spent" -> fixture.material.close()
+                    "wide" -> grant = grant.copy(latestStartMs = fixture.clock + 1_001)
+                }
+                if (event == "expired") grant = AdaptiveStartAdmission.Result(true, fixture.clock, fixture.clock + 1_000)
+                assertFalse(event, request.begin(grant))
+                assertTrue(event, calls.isEmpty())
+                request.close()
+            }
+        }
+    }
+
+    @Test fun failedProbeAndRevocationDuringConsumptionCannotProduceAPermit() {
+        for (event in listOf("failed", "cancel", "during_delivery", "native", "epoch", "newVote", "owner", "lease", "deadline")) {
+            with(ManagedProbe(Fixture())) {
+                confirmed = event != "failed"
+                changeOnReply = {
+                    when (event) {
+                        "during_delivery" -> afterReceipt = { request.close() }
+                        "native" -> stillOwned = false
+                        "epoch" -> epoch++
+                        "newVote" -> fixture.detector.complete(fixture.scope, fixture.mode, fixture.clock)
+                        "owner" -> fixture.live = null
+                        "lease" -> fixture.admitted = false
+                        "deadline" -> fixture.clock += 30_000
+                    }
+                    Unit
+                }
+                assertTrue(event, request.begin(grant))
+                next()
+                if (confirmed) {
+                    assertSame(RestrictedManagementAdmission.Result.Pending, request.poll())
+                    if (event == "cancel") request.close()
+                    next()
+                }
+                assertSame(event, RestrictedManagementAdmission.Result.Refused, request.poll())
+                assertEquals(event, 1, calls.count { it == "release" })
+                assertEquals(event, 1, calls.count { it == "cancel" })
+            }
+        }
+    }
+
     @Test fun directAndVlessRenderTheSamePeerOnlyAfterConfirmedStop() {
         val namespaces = mutableSetOf<String>()
         for (restricted in listOf(true, false)) with(Fixture(restricted)) {

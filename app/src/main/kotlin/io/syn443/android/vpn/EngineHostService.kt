@@ -16,6 +16,9 @@ import io.syn443.host.RouteReportWindow
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** No TUN creation or durable user intent here. All Go code lives in this process. */
 class EngineHostService : Service() {
@@ -47,7 +50,11 @@ class EngineHostService : Service() {
     private val assignedEpoch = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var assignedReady = false
     @Volatile private var assignedNetworkPending = false
-    private var assignedOwner: AssignedRouteHostOwner? = null // controlLock only
+    private var assignedOwner: AutoCloseable? = null // controlLock only
+    // One worker, with room for the consume request while the probe returns.
+    // A blocked lookup cannot occupy the engine worker or queue more probes.
+    private val managementWorker = ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(1),
+        { task -> Thread(task, "netbird-control-check").apply { isDaemon = true } }, ThreadPoolExecutor.AbortPolicy())
 
     private fun invalidateAssignedOwner(session: String? = null, notReady: Boolean = false, update: NetworkUpdate? = null) {
         val previous = synchronized(controlLock) {
@@ -58,7 +65,8 @@ class EngineHostService : Service() {
                 assignedNetworkPending = true
             }
             assignedEpoch.incrementAndGet()
-            assignedOwner.also { assignedOwner = null }
+            // Only the exact owner's retirement callback releases the slot.
+            assignedOwner
         }
         // Native cancellation is outside the lifecycle lock and never waits
         // for the possibly blocked SDK worker or invokes a platform callback.
@@ -309,7 +317,7 @@ class EngineHostService : Service() {
                 if (session != token) return
                 val previous = if (desiredLease != deadline) {
                     assignedEpoch.incrementAndGet()
-                    assignedOwner.also { assignedOwner = null }
+                    assignedOwner
                 } else null
                 desiredLease = deadline
                 // Buffer even before Go exists. This setter never enters the SDK worker.
@@ -433,6 +441,36 @@ class EngineHostService : Service() {
                 !NetBirdPresentation.validDiagnosticId(jobId)) return
             // Cancellation only signals a local context and never waits for the SDK.
             engine?.cancelNetBirdDiagnostic(jobId)
+        }
+        override fun beginRestrictedManagement(session: String?, owner: IBinder?, tag: String?, namespace: String?,
+                                               detour: String?, nativeEpoch: Long, scope: String?, deadline: Long,
+                                               latestStartMs: Long): IRestrictedManagementCheck? {
+            if (android.os.Binder.getCallingUid() != Process.myUid() || session.isNullOrBlank() || owner == null ||
+                tag == null || namespace == null || detour == null || scope == null ||
+                !RestrictedManagementHost.validRequest(tag, namespace, detour, nativeEpoch, scope) ||
+                !RestrictedManagementHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) return null
+            val (runtime, owned) = synchronized(controlLock) {
+                val runtime = engine ?: return null
+                if (session != token || !assignedReady || assignedNetworkPending || desiredLease < deadline ||
+                    assignedOwner != null) return null
+                val epoch = assignedEpoch.get()
+                val owned = RestrictedManagementHost(owner, deadline, latestStartMs, managementWorker,
+                    current = { engine === runtime && token == session && assignedReady && !assignedNetworkPending &&
+                        assignedEpoch.get() == epoch && desiredLease >= deadline },
+                    retired = { previous -> synchronized(controlLock) { if (assignedOwner === previous) assignedOwner = null } })
+                assignedOwner = owned
+                runtime to owned
+            }
+            val started = owned.begin {
+                val handle = runtime.newRestrictedManagementCheck(tag, namespace, detour, nativeEpoch, scope, deadline)
+                    ?: return@begin null
+                object : RestrictedManagementNative {
+                    override fun probe() = handle.probe()
+                    override fun consume() = handle.consume()
+                    override fun cancel() = handle.cancel()
+                }
+            }
+            return owned.takeIf { started }
         }
         override fun prepareAssignedRouteCheck(session: String?, owner: IBinder?, outbound: String?, profileId: String?,
                                                profileRevision: Long, deadline: Long): IAssignedRouteCheck? {
@@ -584,6 +622,10 @@ class EngineHostService : Service() {
         override fun diagnoseNetBird(token: String, latestStartMs: Long) = binder.diagnoseNetBird(token, latestStartMs)
         override fun netBirdView(token: String, request: String) = binder.netBirdView(token, request)
         override fun cancelNetBirdDiagnostic(token: String, jobId: String) = binder.cancelNetBirdDiagnostic(token, jobId)
+        override fun beginRestrictedManagement(token: String?, owner: IBinder?, tag: String?, namespace: String?,
+                                               detour: String?, nativeEpoch: Long, scope: String?, deadline: Long,
+                                               latestStartMs: Long) =
+            binder.beginRestrictedManagement(token, owner, tag, namespace, detour, nativeEpoch, scope, deadline, latestStartMs)
         override fun prepareAssignedRouteCheck(token: String?, owner: IBinder?, outbound: String?, profileId: String?,
                                                profileRevision: Long, deadline: Long) =
             binder.prepareAssignedRouteCheck(token, owner, outbound, profileId, profileRevision, deadline)

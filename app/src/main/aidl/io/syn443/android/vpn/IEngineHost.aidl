@@ -2,6 +2,7 @@ package io.syn443.android.vpn;
 import android.os.ParcelFileDescriptor;
 import io.syn443.android.vpn.IPlatform;
 import io.syn443.android.vpn.IAssignedRouteCheck;
+import io.syn443.android.vpn.IRestrictedManagementCheck;
 interface IEngineHost {
     int pid();
     long invalidateAdaptiveContext(String token);
@@ -20,4 +21,5 @@ interface IEngineHost {
     oneway void cancelNetBirdDiagnostic(String token, String jobId);
     IAssignedRouteCheck prepareAssignedRouteCheck(String token, IBinder owner, String outbound, String profileId, long profileRevision, long deadline);
     oneway void recheckFinalTcp(String token, long intentGeneration, long networkEpoch, long issuedAt, String targetHash, boolean armOnly);
+    IRestrictedManagementCheck beginRestrictedManagement(String token, IBinder owner, String tag, String namespace, String detour, long nativeEpoch, String scope, long deadline, long latestStartMs);
 }

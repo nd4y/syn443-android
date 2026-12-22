@@ -1,5 +1,25 @@
 # Testing and release gates
 
+## NetBird management checks on a restricted cellular network
+
+Engine API 2 adds a private, same-UID check. The controller binds the
+current automatic cellular decision, policy, peer namespace, direct owner
+and VLESS detour to a single request. A delayed worker must still meet
+the original probe budget. Native code verifies the actual route and
+consumes the result once. The check cannot start or stop a peer.
+
+The emulator gate requires ten host cases and three controller cases on
+every supported API. They use the actual Binder classes and a synthetic
+native exchange. The inactive JNI test also calls the packaged method
+and requires no network activity. Neither test qualifies a working VPN.
+
+The client still declines policies with the restricted detour marker.
+Before enabling them, the controller must bind automatic detection to
+the live native owner, retain the exact handoff across a confirmed stop,
+and prove a safe return to Direct. A failed check, a cancelled transition
+or an uncertain stop cannot authorize another path. Verify the complete
+transition with a managed peer and independent network observations.
+
 ## Saving a reviewed DNS draft from the mobile editor
 
 Saving creates an independent destination draft. The original source and

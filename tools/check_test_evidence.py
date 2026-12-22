@@ -10,7 +10,7 @@ elif mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=536
+    minimum=549
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
     minimum=23
@@ -1009,6 +1009,26 @@ MIXED_PRIORITY_REQUIRED = {
 }
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
+
+RESTRICTED_MANAGEMENT_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.RestrictedManagementHostTest', 'actualPrivateHostRejectsRequestsWithoutReadySession'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'validatesCanonicalTargetAndBoundedStartWindow'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'probeAndConsumeRunOffBinderAndOnlyOneTakeSucceeds'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'foreignUidCannotStartReadOrCancel'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'queuedOrLateNativeCreationCannotOpenAProbe'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'ownerLossAndLeaseChangesRevokeObservedOrPendingResult'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'expiryRetiresAbandonedCheckWithoutPolling'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'factoryProbeAndConsumeFailuresAreTerminal'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'cancellationRetainsSlotUntilBlockedWorkExits'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'competingTakesCanOnlyDeliverOneSuccess'),
+        ('io.syn443.android.OverlayHandoffTest', 'nativeManagementReceiptNeedsExactOwnerAndConfirmedStopBeforeRender'),
+        ('io.syn443.android.OverlayHandoffTest', 'staleOrManualDetectionAndInvalidAdmissionCannotStartManagement'),
+        ('io.syn443.android.OverlayHandoffTest', 'failedProbeAndRevocationDuringConsumptionCannotProduceAPermit'),
+    ],
+}
+if mode in RESTRICTED_MANAGEMENT_REQUIRED:
+    assert set(RESTRICTED_MANAGEMENT_REQUIRED[mode]) <= set(identities), 'Missing restricted management admission outcomes'
 
 ENGINE_MATRIX_REQUIRED = {
     'emulator': [
