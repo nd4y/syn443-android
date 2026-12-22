@@ -123,6 +123,97 @@ class RequiredHealthBackoffTest {
         assertTrue(health.ready(20_200))
     }
 
+    @Test fun wifiReserveAckShortensOnlyOneMatchingWake() {
+        val health = RequiredHealthBackoff()
+        val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
+        assertNull(health.confirmWifiReserveDelivery(10_000, 11_000, 17_000, 11_400))
+        assertEquals(17_000L, health.protectWifiReserve(10_000, 11_300, 11_000))
+        assertNull(health.confirmWifiReserveDelivery(9_999, 11_000, 17_000, 11_400))
+        assertNull(health.confirmWifiReserveDelivery(10_000, 11_001, 17_000, 11_400))
+        assertNull(health.confirmWifiReserveDelivery(10_000, 11_000, 17_001, 11_400))
+        assertFalse(health.ready(16_999))
+        assertEquals(15_401L, health.confirmWifiReserveDelivery(10_000, 11_000, 17_000, 11_400))
+        assertNull(health.confirmWifiReserveDelivery(10_000, 11_000, 17_000, 11_401))
+        assertNull(health.confirmWifiReserveDelivery(10_000, 11_000, 15_401, 11_401))
+        assertEquals(15_401L, health.capabilityWakeAt(wifi, true, 10_000, 12_000))
+        assertFalse(health.ready(15_400))
+        assertTrue(health.ready(15_401))
+    }
+
+    @Test fun wifiReserveAckPreservesProbeGapAndIndependentBackoff() {
+        val health = RequiredHealthBackoff()
+        assertEquals(16_200L, health.protectWifiReserve(10_000, 10_200, 10_200))
+        assertEquals(15_000L, health.confirmWifiReserveDelivery(10_000, 10_200, 16_200, 10_200))
+        assertFalse(health.ready(14_999))
+        assertTrue(health.ready(15_000))
+
+        health.reset()
+        repeat(3) { health.failed(12_000, 1.0) }
+        assertEquals(18_000L, health.protectWifiReserve(10_000, 12_000, 12_000))
+        assertEquals(16_800L, health.confirmWifiReserveDelivery(10_000, 12_000, 18_000, 12_010))
+        assertFalse(health.ready(16_799))
+        assertTrue(health.ready(16_800))
+        // The fourth failure still carries its full eight-second delay.
+        health.failed(16_800, 0.5)
+        assertEquals(24_800L, health.protectWifiReserve(16_000, 16_800, 16_800))
+        assertNull(health.confirmWifiReserveDelivery(16_000, 16_800, 24_800, 16_810))
+        assertFalse(health.ready(24_799))
+        assertTrue(health.ready(24_800))
+    }
+
+    @Test fun wifiReserveAckRejectsStaleAndOverflowingTimes() {
+        for (now in listOf(Long.MIN_VALUE, 10_999L, 12_999L, 13_000L, 13_001L, 17_000L, Long.MAX_VALUE)) {
+            val health = RequiredHealthBackoff()
+            assertEquals(17_000L, health.protectWifiReserve(10_000, 11_000, 11_000))
+            assertNull(health.confirmWifiReserveDelivery(10_000, 11_000, 17_000, now))
+            assertFalse(health.ready(16_999))
+            assertTrue(health.ready(17_000))
+        }
+        val health = RequiredHealthBackoff()
+        assertEquals(17_000L, health.protectWifiReserve(10_000, 11_000, 11_000))
+        assertEquals(16_999L, health.confirmWifiReserveDelivery(10_000, 11_000, 17_000, 12_998))
+
+        val start = Long.MAX_VALUE - 10_000
+        val sent = Long.MAX_VALUE - 6_001
+        health.reset()
+        assertEquals(Long.MAX_VALUE - 1, health.protectWifiReserve(start, sent, sent))
+        assertNull(health.confirmWifiReserveDelivery(start, sent, Long.MAX_VALUE - 1, sent + 2_000))
+        assertFalse(health.ready(Long.MAX_VALUE - 2))
+        assertTrue(health.ready(Long.MAX_VALUE - 1))
+        health.reset()
+        assertNull(health.protectWifiReserve(start + 1, sent, sent))
+        assertNull(health.confirmWifiReserveDelivery(start + 1, sent, Long.MAX_VALUE - 1, sent))
+    }
+
+    @Test fun wifiReserveAckCannotReviveReplacedProtection() {
+        val health = RequiredHealthBackoff()
+        fun protect() = assertEquals(17_000L, health.protectWifiReserve(10_000, 11_000, 11_000))
+        fun stale() = assertNull(health.confirmWifiReserveDelivery(10_000, 11_000, 17_000, 11_900))
+        protect()
+        health.reset()
+        stale()
+        assertTrue(health.ready(11_900))
+        protect()
+        health.failed(11_100, 0.5)
+        stale()
+        assertFalse(health.ready(12_099))
+        assertTrue(health.ready(12_100))
+        protect()
+        assertEquals(17_500L, health.protectWifiReserve(10_100, 11_500, 11_500))
+        stale()
+        assertEquals(17_000L, health.confirmWifiReserveDelivery(10_100, 11_500, 17_500, 11_901))
+        assertFalse(health.ready(16_999))
+        health.reset()
+        protect()
+        assertNull(health.protectWifiReserve(10_000, 11_400, 11_500))
+        stale()
+        assertFalse(health.ready(16_999))
+        health.reset()
+        assertNull(health.protectWifiReserve(10_000, 14_000, 14_000))
+        assertNull(health.confirmWifiReserveDelivery(10_000, 14_000, 20_000, 14_000))
+        assertFalse(health.ready(19_999))
+    }
+
     @Test fun firstWifiReserveKeepsOneHandoverAttemptUntilComparisonEnds() {
         val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
         val probe = HandoverRecoveryProbe()

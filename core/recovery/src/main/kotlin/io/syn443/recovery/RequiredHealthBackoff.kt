@@ -4,6 +4,10 @@ package io.syn443.recovery
 class RequiredHealthBackoff {
     private var attempt = 0
     private var retryAtMs = 0L
+    private class WifiReserve(
+        val start: Long, val issued: Long, val wake: Long, val independentRetry: Long,
+    )
+    private var wifiReserve: WifiReserve? = null
 
     fun ready(nowMs: Long): Boolean = nowMs >= retryAtMs
 
@@ -58,15 +62,40 @@ class RequiredHealthBackoff {
      * a longer backoff or charge a second delay on replacement. All times are uptime.
      */
     fun protectWifiReserve(previousStart: Long, nowMs: Long, issuedUptimeMs: Long): Long? {
+        wifiReserve = null
         if (previousStart <= 0L || previousStart > Long.MAX_VALUE - HandoverRecoveryProbe.PERIODIC_MS ||
             issuedUptimeMs < previousStart || nowMs < issuedUptimeMs ||
             nowMs - previousStart >= HandoverRecoveryProbe.PERIODIC_MS) return null
         val wake = reserveWakeAt(previousStart, nowMs, issuedUptimeMs)
+        if (wake != null) wifiReserve = WifiReserve(previousStart, issuedUptimeMs, wake, retryAtMs)
         retryAtMs = maxOf(retryAtMs, wake ?: (previousStart + HandoverRecoveryProbe.PERIODIC_MS))
         return wake
     }
 
+    /**
+     * The native deadline was already set before admission was acknowledged.
+     * Replace only the unused delivery allowance of this existing wake. Keep
+     * the full comparison window plus one millisecond for uptime rounding.
+     */
+    fun confirmWifiReserveDelivery(
+        previousStart: Long, issuedUptimeMs: Long, previousWakeMs: Long, nowMs: Long,
+    ): Long? {
+        val pending = wifiReserve ?: return null
+        if (pending.start != previousStart || pending.issued != issuedUptimeMs ||
+            pending.wake != previousWakeMs || retryAtMs != previousWakeMs) return null
+        wifiReserve = null
+        if (nowMs < issuedUptimeMs || nowMs - issuedUptimeMs > RESERVE_DELIVERY_MS ||
+            nowMs >= previousWakeMs || previousWakeMs - nowMs <= RESERVE_WINDOW_MS + 1L) return null
+        // Both additions fit. The wake bounds the first, and protection
+        // required room for a complete periodic interval after the start.
+        val wake = maxOf(nowMs + RESERVE_WINDOW_MS + 1L, previousStart + MIN_PROBE_GAP_MS, pending.independentRetry)
+        if (wake >= previousWakeMs) return null
+        retryAtMs = wake
+        return wake
+    }
+
     fun failed(nowMs: Long, jitter: Double) {
+        wifiReserve = null
         val delayMs = Recovery.delay(attempt, jitter)
         retryAtMs = if (nowMs > Long.MAX_VALUE - delayMs) Long.MAX_VALUE else nowMs + delayMs
         attempt = (attempt + 1).coerceAtMost(30)
@@ -77,6 +106,7 @@ class RequiredHealthBackoff {
     }
 
     fun reset() {
+        wifiReserve = null
         attempt = 0
         retryAtMs = 0
     }

@@ -106,6 +106,7 @@ class TunnelService : VpnService() {
     private val lateWifiValidation = LateWifiValidation()
     private val handoverRecoveryProbe = HandoverRecoveryProbe()
     private val finalTcpRecheck = FinalTcpRecheck()
+    private var wifiReserveWake: FinalTcpRecheck.WifiWake? = null
     private val networkApplyTiming = NetworkApplyTiming()
     private val networkApplyBarrier = NetworkApplyBarrier()
     private var retryHeavy = false
@@ -1230,6 +1231,7 @@ class TunnelService : VpnService() {
             val replacingPendingWake = !updateReadyNetwork && !keepInFlight && handler.hasCallbacks(earlyHandoverProbe)
             handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
+            wifiReserveWake = null
             if (pathChanged || refreshValidated) {
                 finalTcpRecheck.pathChanged()
                 requiredHealthBackoff.reset()
@@ -1866,7 +1868,18 @@ class TunnelService : VpnService() {
             if (Binder.getCallingUid() != Process.myUid()) return
             handler.post {
                 if (!ownsReadyEngine(generation) || token != session || pendingReadyNetwork != null) return@post
-                PolicyChecks.reserveAdmission(NetworkApplyTiming.Owner(session, generation, reportedEpoch), issuedAt, admitted)
+                val accepted = PolicyChecks.reserveAdmission(
+                    NetworkApplyTiming.Owner(session, generation, reportedEpoch), issuedAt, admitted,
+                ) ?: return@post
+                val waiting = wifiReserveWake ?: return@post
+                wifiReserveWake = null
+                if (healthJob != null || internetHealthy || !handler.hasCallbacks(earlyHandoverProbe)) return@post
+                val pending = handoverRecoveryScope()?.takeIf { handoverRecoveryProbe.isPending(it) } ?: return@post
+                val current = runCatching { finalTcpOwner(policies.read(), 1, synthetic = false) }.getOrNull()
+                val earlier = waiting.earlier(accepted, current, pending, lastProbe, SystemClock.elapsedRealtime(),
+                    SystemClock.uptimeMillis(), requiredHealthBackoff) ?: return@post
+                handler.removeCallbacks(earlyHandoverProbe)
+                handler.postAtTime(earlyHandoverProbe, earlier)
             }
         }
         override fun networkApplied(session: String, generation: Long, reportedEpoch: Long, appliedAt: Long) {
@@ -2115,6 +2128,7 @@ class TunnelService : VpnService() {
         healthJob?.cancel(); healthJob = null
         handler.removeCallbacks(earlyProbe)
         handler.removeCallbacks(earlyHandoverProbe)
+        wifiReserveWake = null
         handoverRecoveryProbe.pathChanged(null)
         OverlaySnapshot.clear()
         RouteSnapshot.cancelled();RouteSnapshot.owner(null);internetHealthy=false
@@ -2264,6 +2278,7 @@ class TunnelService : VpnService() {
             return
         }
         handler.removeCallbacks(earlyHandoverProbe)
+        wifiReserveWake = null
         val startedAt = SystemClock.uptimeMillis()
         if (earlyHandover) {
             if (!handoverRecoveryProbe.dispatched(checkNotNull(retryScope), startedAt, SystemClock.elapsedRealtime())) return
@@ -2449,7 +2464,12 @@ class TunnelService : VpnService() {
                             else requiredHealthBackoff.reserveWakeAt(startedAt, now, issuedUptime)
                         if (handoverRequested) {
                             if (wake == null) handoverRecoveryProbe.clearPending()
-                            else handler.postAtTime(earlyHandoverProbe, wake)
+                            else if (handler.postAtTime(earlyHandoverProbe, wake) && wifiReserve &&
+                                request != null && after != null && retryScope != null) {
+                                wifiReserveWake = FinalTcpRecheck.WifiWake(
+                                    request, after, retryScope, startedAt, issuedUptime, wake,
+                                )
+                            }
                         } else if (wake != null && !handler.hasCallbacks(earlyProbe)) {
                             handler.postAtTime(earlyProbe, wake)
                         }

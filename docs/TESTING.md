@@ -1273,8 +1273,13 @@ a matching reserve comparison. Admission is limited to a single signed
 HTTPS target and the acknowledged network owner. The failed batch remains
 visible. IPC freshness includes time asleep. The handler counts time awake
 from dispatch, allowing up to two seconds for delivery and four seconds
-for comparison. The next early check also respects minimum spacing and
-backoff. A Wi-Fi handover cannot schedule a competing early confirmation.
+for comparison. On a Wi-Fi handover the native owner may acknowledge
+admission after setting its comparison deadline. Only the first fresh,
+positive reply for the same batch, policy, network and pending callback can
+move that callback earlier. Four full seconds plus one millisecond for
+rounding remain after receipt. The five-second probe gap and independent
+health backoff still apply. Missing, negative or stale replies preserve the
+original deadline. No additional request or timer is allocated. A Wi-Fi handover cannot schedule a competing early confirmation.
 If the check would run at or after the ordinary tick it creates no extra
 wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.

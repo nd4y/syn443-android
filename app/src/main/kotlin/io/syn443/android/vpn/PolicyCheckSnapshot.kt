@@ -48,11 +48,12 @@ internal class PolicyCheckSnapshot(
         admission = null
         ownerCurrent = true
     }
-    @Synchronized fun reserveAdmission(owner: NetworkApplyTiming.Owner, issuedAt: Long, admitted: Boolean) {
-        val pending = request ?: return
+    @Synchronized fun reserveAdmission(owner: NetworkApplyTiming.Owner, issuedAt: Long, admitted: Boolean): ReserveRequest? {
+        val pending = request ?: return null
         if (!ownerCurrent || admission != null || pending.owner != owner || pending.issuedAt != issuedAt ||
-            !FinalTcpRecheck.freshResponse(issuedAt, clock())) return
+            !FinalTcpRecheck.freshResponse(issuedAt, clock())) return null
         admission = admitted
+        return pending.takeIf { admitted }
     }
     @Synchronized fun invalidate() {
         ownerCurrent = false
