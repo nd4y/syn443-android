@@ -43,7 +43,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_chat_selection_and_media_failures_require_exact_device_outcomes(self):
         self.assert_named_outcome_gate('CHAT_PICKER_REQUIRED', [
-            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 15, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing chat selection and export outcomes')
 
     def test_native_owner_requires_frozen_prelock_and_receipt_outcomes(self):
