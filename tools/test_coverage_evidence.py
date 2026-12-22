@@ -43,6 +43,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing resumed attachment digest outcomes')
 
+    def test_owner_review_guards_request_and_delivery(self):
+        self.assert_named_outcome_gate('OWNER_REVIEW_REQUIRED', [
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing restricted device review outcomes')
+
     def test_chat_history_matches_only_its_own_pending_row(self):
         self.assert_named_outcome_gate('CHAT_HISTORY_MATCH_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),

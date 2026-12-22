@@ -679,6 +679,35 @@ class AuthProtocolTest {
         }
     }
 
+    @Test fun restrictedInventoryRechecksTheForegroundOwnerBeforeEveryWriteAndAfterReplies() {
+        for (propose in listOf(true, false)) {
+            for (step in 1..(if (propose) 3 else 1)) for (atDispatch in listOf(true, false)) {
+                val f = Fixture()
+                var current = true
+                val guard: () -> Unit = { if (!current) throw AuthException(AuthFailure.CANCELLED) }
+                f.handler = { _, _, _, body, child, _ ->
+                    if (f.requests.size == step) {
+                        current = false
+                        if (atDispatch) {
+                            child.checkDispatch()
+                            fail("stale inventory owner reached the dispatch")
+                        }
+                    }
+                    when {
+                        !propose || f.requests.size == 3 -> extendedHead(fullDeviceInventory(), 1)
+                        f.requests.size == 1 -> extendedHead(IdentityOperation.supportedCapabilities, 0)
+                        else -> restrictedReceipt(checkNotNull(body), "approved", 1)
+                    }
+                }
+                error(AuthFailure.CANCELLED) {
+                    if (propose) f.client.negotiateRestrictedInventory(f.current(), IdentityScope(), guard)
+                    else f.client.approvedInventory(f.current(), IdentityScope(), guard)
+                }
+                assertEquals(step, f.requests.size)
+            }
+        }
+    }
+
     @Test fun restrictedInventoryChecksSessionCancellationAndExpiryAtEveryWrite() {
         val f = Fixture()
         val current = f.current()

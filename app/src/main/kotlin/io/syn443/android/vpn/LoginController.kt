@@ -1682,6 +1682,7 @@ class LoginController private constructor(private val context:android.app.Applic
         return accepted
     }
     private fun clearOverlays() {
+        synchronized(commands) { inventoryOffer=null;inventoryObservation=null }
         lastOverlayFetch=0L;overlayRetry=ProvisioningRetry()
         overlayAuthority=null
         overlayOwnership.set(null)
@@ -2617,6 +2618,129 @@ class LoginController private constructor(private val context:android.app.Applic
             if(fetch) fetchAssignment(ready,payload,protocol,scope)
         }
     }
+    // A foreground review can spend one ticket. Neither status polling nor
+    // resuming the VPN can turn a read of the approval head into a proposal.
+    private class InventoryOffer(
+        val login: LoginIntent, val active: AssignedPolicyRuntime.Ticket, val epoch: Long,
+        val material: OverlayRuntimeMaterial.Stamp, val issued: Long, val state: String,
+        val token: String = java.util.UUID.randomUUID().toString().replace("-", ""),
+    )
+    private class InventoryObservation(val owner: InventoryOffer, val state: String, val submitted: Long)
+    private var inventoryOffer: InventoryOffer? = null // guarded by commands
+    private var inventoryObservation: InventoryObservation? = null
+
+    private fun inventoryOwner(s: LoginIntent): OverlayRuntimeMaterial.Stamp {
+        check(s.phase == LoginPhase.POLICY_CACHED && s.overlayNamespaces.isNotEmpty() &&
+            s.generation != cancelledGeneration && s.sessionGeneration >= 0 && journal.isCurrent(s))
+        val view = assignedRuntime.read(s)
+        val assignment = view.state.journal
+        check(assignment.phase == "committed" && assignment.candidate == null && assignment.active == assignment.desired)
+        val verified = checkNotNull(assignedRuntime.allowed(s, assignment.active))
+        check(view.permit?.offlineOnly == false && verified.payload.operation == "configure" &&
+            verified.payload.targetDevice == s.deviceId && verified.payload.keyThumbprint == s.thumbprint)
+        val material = checkNotNull(overlayMaterials[verified.payload.contentHash])
+        check(material.loginGeneration == s.generation && material.namespace in s.overlayNamespaces &&
+            material.launchMode == "keyless" && material.identityEvidence.isNotEmpty() && material.available())
+        val session = checkNotNull(committedPayload(s).session)
+        check(session.session.generation == s.sessionGeneration && session.session.deviceId == s.deviceId &&
+            session.keyThumbprint == s.thumbprint && session.authority == s.authority &&
+            session.time.window(boot(), elapsed()).upperMs < session.session.accessUntilMs)
+        return material.stamp
+    }
+
+    private fun inventoryCurrent(offer: InventoryOffer): Boolean = runCatching {
+        offer.epoch == commandEpoch && elapsed() - offer.issued in 0L until 90_000L &&
+            inventoryOwner(offer.login) === offer.material && assignedRuntime.ticket(offer.login) == offer.active
+    }.getOrDefault(false)
+
+    // Local metadata only. The token never goes into the shell status, storage
+    // or the request to the server. A subsequent review invalidates its predecessor.
+    internal fun restrictedAvailability(generation: Long, revision: Long): android.os.Bundle {
+        fun result(state: String, ticket: String? = null) = android.os.Bundle().apply {
+            putString("state", state)
+            if (ticket != null) putString("ticket", ticket)
+        }
+        return runCatching {
+            noVpn()
+            synchronized(commands) {
+                val s = journal.snapshot()
+                require(s.generation == generation && s.revision == revision)
+                if (pendingCommands.get() != 0) return@synchronized result("HIDDEN").apply { putBoolean("busy", true) }
+                val material = inventoryOwner(s)
+                inventoryOffer = null
+                if (CapabilityNegotiation.hasRestrictedAvailability(committedPayload(s).advertisedCapabilities))
+                    return@synchronized result("APPROVED")
+                val active = assignedRuntime.ticket(s)
+                val previous = inventoryObservation?.takeIf {
+                    it.owner.login == s && it.owner.epoch == commandEpoch &&
+                        it.owner.active == active && it.owner.material === material
+                }
+                val state = previous?.state ?: "AVAILABLE"
+                val offer = InventoryOffer(s, active, commandEpoch, material, elapsed(), state)
+                inventoryOffer = offer
+                result(state, offer.token)
+            }
+        }.getOrElse { result("HIDDEN") }
+    }
+
+    internal fun submitRestrictedInventory(ticket: String, request: Boolean): Boolean {
+        val offer = synchronized(commands) { inventoryOffer } ?: return false
+        if (ticket != offer.token || request != (offer.state != "PENDING") ||
+            runCatching { noVpn() }.isFailure) return false
+        return submitIfIdle(quiet = true, admit = {
+            inventoryOffer === offer && inventoryCurrent(offer)
+        }, onAdmission = { inventoryOffer = null }) {
+            val s = offer.login
+            fun guard() {
+                current(s)
+                noVpn()
+                check(inventoryCurrent(offer))
+            }
+            guard()
+            val payload = committedPayload(s)
+            val policy = checkNotNull(assignedRuntime.allowed(s, assignedRuntime.read(s).state.journal.active))
+            requireRegisteredOverlay(policy, payload, s)
+            val submitted = synchronized(commands) {
+                if (request) elapsed() else checkNotNull(inventoryObservation).submitted
+            }
+            fun observed(state: String) = synchronized(commands) {
+                current(s)
+                inventoryObservation = InventoryObservation(offer, state, submitted)
+            }
+            if (request) observed("PENDING")
+            try {
+                val head = withProtocol(s, payload.bootstrap) { api, scope ->
+                    val session = checkNotNull(payload.session)
+                    if (request) api.negotiateRestrictedInventory(session, scope, ::guard)
+                    else api.approvedInventory(session, scope, ::guard)
+                }
+                guard()
+                if (CapabilityNegotiation.hasRestrictedAvailability(head.capabilities)) {
+                    recordRestrictedHead(s, payload, head, ::guard)
+                } else {
+                    // Even a fresh GET can race the publisher. Only an explicit
+                    // read after the grace period may offer another review.
+                    observed(if (elapsed() - submitted >= 90_000L) "RETRY" else "PENDING")
+                }
+            } catch (e: AuthException) {
+                observed(when (e.reason) {
+                    AuthFailure.ACCESS_DENIED, AuthFailure.CONFLICT -> "DECLINED"
+                    else -> "PENDING"
+                })
+            }
+        }
+    }
+
+    private fun recordRestrictedHead(s: LoginIntent, p: LoginPayload, head: CapabilitySnapshot,
+                                     guard: (() -> Unit)? = null): Pair<LoginIntent, LoginPayload> {
+        require(head.version in 1L..19L && CapabilityNegotiation.hasRestrictedAvailability(head.capabilities))
+        val approved = p.copy(advertisedCapabilities = head.capabilities).requireBound(s)
+        return recordAvailability(s, approved, guard).also { (ready, now) ->
+            check(CapabilityNegotiation.hasRestrictedAvailability(now.advertisedCapabilities) &&
+                journal.hasRestrictedNetBird(ready))
+        }
+    }
+
     private fun observeDeviceCapabilities(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,
                                           observeOverlay:Boolean=false):Pair<LoginIntent,LoginPayload> {
         if (CapabilityNegotiation.hasRestrictedAvailability(p.advertisedCapabilities)) {
@@ -2629,12 +2753,7 @@ class LoginController private constructor(private val context:android.app.Applic
             val snapshot=protocol.approvedInventory(checkNotNull(p.session),scope)
             current(s)
             if(CapabilityNegotiation.hasRestrictedAvailability(snapshot.capabilities)) {
-                require(snapshot.version in 1L..19L)
-                val approved=p.copy(advertisedCapabilities=snapshot.capabilities).requireBound(s)
-                return recordAvailability(s,approved).also { (ready,now) ->
-                    check(CapabilityNegotiation.hasRestrictedAvailability(now.advertisedCapabilities) &&
-                        journal.hasRestrictedNetBird(ready))
-                }
+                return recordRestrictedHead(s,p,snapshot)
             }
         }
         val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}
@@ -2645,8 +2764,9 @@ class LoginController private constructor(private val context:android.app.Applic
         if(declared==p.advertisedCapabilities)return s to p
         return recordAvailability(s,p.copy(advertisedCapabilities=declared))
     }
-    private fun recordAvailability(s:LoginIntent,approved:LoginPayload):Pair<LoginIntent,LoginPayload> {
-        val ready=protect(s,approved) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
+    private fun recordAvailability(s:LoginIntent,approved:LoginPayload,guard:(()->Unit)?=null):Pair<LoginIntent,LoginPayload> {
+        val stopped: ((LoginIntent) -> Unit)? = guard?.let { checkOwner -> { _: LoginIntent -> checkOwner() } }
+        val ready=protect(s,approved,stopped) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
         val payload=committedPayload(ready)
         // A metadata-only write keeps the lease and its activation ticket.
         journal.readAssignment(ready)?.let {assignment->
@@ -2804,7 +2924,7 @@ class LoginController private constructor(private val context:android.app.Applic
         diagnosticRequest?.let(::closeDiagnosticRequest)
         supportStatus?.let(::closeSupportStatus)
         clearRouteFailureHistory()
-        commandEpoch++;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
+        commandEpoch++;inventoryOffer=null;inventoryObservation=null;browser=null;chatTicket=null;invitePreview=null;invitePair="";inviteState="";val previous=cached;cached=null;activationDelivery=null;panelHint=null;panelPoll=null;deviceSourcePollAfter=0;deviceSourceAuthority=null;clearOverlays();assignedRuntime.clear();discardQueued();policyChanged()
         telemetryAuthority=null;nextTelemetryElapsed=0;nextRuntimeElapsed=0;cancelTechnicalTelemetry()
         // Even unreadable storage must not leave an in-memory operation/network request active.
         activeScope?.cancel()

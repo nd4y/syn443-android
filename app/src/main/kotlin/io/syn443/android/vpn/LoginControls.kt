@@ -34,8 +34,10 @@ import org.json.JSONObject
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
     var panelForeground by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    var foregroundVisit by remember {mutableLongStateOf(0L)}
     DisposableEffect(lifecycle) {
-        val observer=LifecycleEventObserver {_,_->
+        val observer=LifecycleEventObserver {_,event->
+            if (event == Lifecycle.Event.ON_PAUSE) foregroundVisit++
             visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             panelForeground=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         }
@@ -155,6 +157,16 @@ import org.json.JSONObject
             if(command("auth-retry",generation.toString())?.getBoolean("ok")!=true)message="Не удалось повторить операцию."
             else message=""
         }},modifier=Modifier.testTag("auth-retry")) {Text(if(awaitingPermit)"Обновить конфигурацию" else "Повторить")}
+        key(foregroundVisit) {
+            val visit = foregroundVisit
+            RestrictedInventoryControls(panelForeground, vpnStopped, phase, loginBusy, generation, revision,
+                current = {
+                    vpnStopped && foregroundVisit == visit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        status.optString("phase") == "POLICY_CACHED" && !status.optBoolean("busy", true) &&
+                        status.optLong("generation", -1) == generation && status.optLong("intentRevision", -1) == revision
+                },
+                command = { method, argument -> command(method, argument) })
+        }
         AccountExitControls(visible, phase, generation, revision, status.optBoolean("registrationMayExist", true)) {
             launchGeneration=null
             launchAfterRevision=null

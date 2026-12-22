@@ -211,16 +211,20 @@ def _operator_window(label):
     try:
         raw = adb("shell", "dumpsys", "window", "displays", timeout=3)
     except (OSError, subprocess.SubprocessError):
-        return None
-    if (classified_focus_snapshot(raw) != {"focusCount": 1, "category": "unrecognized"}
-            or re.search(rb"\bm(?:KeyguardShowing|AodShowing|KeyguardGoingAway)=true\b", raw)):
-        return None
+        return None, "focus_unavailable"
+    snapshot = classified_focus_snapshot(raw)
+    if snapshot["focusCount"] != 1:
+        return None, "focus_not_unique"
+    if snapshot["category"] != "unrecognized":
+        return None, "focus_blocked"
+    if re.search(rb"\bm(?:KeyguardShowing|AodShowing|KeyguardGoingAway)=true\b", raw):
+        return None, "focus_locked"
     focus = re.search(rb"(?m)^\s*mCurrentFocus=([^\r\n]+)", raw)[1].strip()
     activity = b".MainActivity" if label == "Диагностический архив" else b".support.DiagnosticsActivity"
     component = re.fullmatch(rb"Window\{([a-f0-9]+) u0 io\.syn443\.android/([A-Za-z0-9_.]+)\}", focus)
     if component and component[2] in (activity, PACKAGE.encode() + activity):
-        return component[1]
-    return None
+        return component[1], None
+    return None, "focus_mismatch"
 
 
 def _consent_control(root):
@@ -262,21 +266,24 @@ def _scroll_step(area, forward):
 
 
 def _operator_action(root, label, width, height):
-    """Active-window dumps only. A missing target alone never authorizes a scroll."""
+    """Return an owned hit or scroll and a closed observation for this frame."""
     state = operator_ui_class(root, label, width, height)
-    if state["hierarchy"] != "ready" or len(root.findall("node")) != 1:
-        return None, None
+    if state["hierarchy"] != "ready":
+        return None, None, state["hierarchy"]
+    if len(root.findall("node")) != 1:
+        return None, None, "root_not_unique"
     nodes = list(root.iter("node"))
     if any(node.get("package") != PACKAGE for node in nodes):
-        return None, None
-    if label != "Диагностический архив":
+        return None, None, "unowned_hierarchy"
+    consent = label != "Диагностический архив"
+    if consent:
         expected = "grant" if label == "Разрешить на 15 минут" else "revoke"
         control = _consent_control(root)
         # Grant inserts a new line above the button and can push revoke below
         # the viewport. That line authorizes finding revoke, never another grant.
         find_revoke = expected == "revoke" and control == "granted_message" and state["target"] == "absent"
         if control not in ("absent", expected) and not find_revoke:
-            return None, None
+            return None, None, "consent_" + control
     scrolls = [n for n in nodes if n.get("scrollable") == "true"]
     if state["target"] == "visible":
         parents = {child: parent for parent in nodes for child in parent}
@@ -285,35 +292,29 @@ def _operator_action(root, label, width, height):
         column = None
         while node is not None:
             if node.get("enabled") == "false" or node.get("visible-to-user", "true") != "true":
-                return None, None
+                return None, None, "inactive_ancestor"
             if node.get("scrollable") == "true":
                 column = node
             if node.get("clickable") == "true":
                 if button is not None or column is not None:
-                    return None, None
+                    return None, None, "ambiguous_button"
                 button = node
             node = parents.get(node)
-        if button is None or button.get("enabled") != "true" or (scrolls and scrolls != [column]):
-            return None, None
+        if button is None or button.get("enabled") != "true":
+            return None, None, "no_enabled_button"
+        if scrolls and scrolls != [column]:
+            return None, None, "ambiguous_scroll"
         area = _visible_bounds(column, width, height) if column is not None else (0, 0, width, height)
         bounds = _visible_bounds(button, width, height)
         text = _visible_bounds(target, width, height)
         if not area or not bounds or not text:
-            return None, None
+            return None, None, "invalid_bounds"
         left, top, right, bottom = area
         if not (left <= bounds[0] <= text[0] < text[2] <= bounds[2] <= right and
-                top <= bounds[1] <= text[1] < text[3] <= bounds[3] <= bottom):
-            return None, None
-        # A clipped Compose button can still appear enabled in the dump.
-        # Reveal it inside the same owned column before collecting two fresh
-        # observations. Never recover a missed tap by toggling a second time.
-        margin = max(8, (bottom - top) // 64)
-        near_top, near_bottom = bounds[1] - top < margin, bottom - bounds[3] < margin
-        if near_top or near_bottom:
-            if (near_top != near_bottom and column is not None and column.get("enabled") == "true"
-                    and right - left >= width // 2 and bottom - top >= height // 2):
-                return None, _scroll_step(area, near_bottom)
-            return None, None
+                bounds[1] <= text[1] < text[3] <= bounds[3]):
+            return None, None, "unowned_label"
+        if text[3] <= top or text[1] >= bottom:
+            return None, None, "outside_viewport"
         # A label can be offset within its clickable ancestor. Use the label
         # centre only if no other clickable control covers the same point.
         x, y = (text[0] + text[2]) // 2, (text[1] + text[3]) // 2
@@ -322,18 +323,30 @@ def _operator_action(root, label, width, height):
                 continue
             box = _visible_bounds(other, width, height)
             if box and box[0] <= x < box[2] and box[1] <= y < box[3]:
-                return None, None
+                return None, None, "overlapping_button"
+        # The diagnostics Column scrolls inside safeDrawingPadding. An enabled
+        # consent label can be visible while its larger Compose touch target
+        # crosses a viewport edge. Only reveal it, then require two new frames.
+        inside = top <= bounds[1] and bounds[3] <= bottom
+        margin = max(8, (bottom - top) // (8 if consent and column is not None else 64))
+        near_top, near_bottom = bounds[1] - top < margin, bottom - bounds[3] < margin
+        if not inside or near_top or near_bottom:
+            if (near_top != near_bottom and (inside or consent) and column is not None
+                    and column.get("enabled") == "true" and right - left >= width // 2 and bottom - top >= height // 2):
+                reason = ("edge_" if inside else "clipped_") + ("bottom" if near_bottom else "top")
+                return None, _scroll_step(area, near_bottom), reason
+            return None, None, "unsafe_edge"
         hit = button if text == bounds else target
-        return (hit, bounds, text, area), None
+        return (hit, bounds, text, area), None, "candidate"
     if state["target"] != "absent":
-        return None, None
+        return None, None, state["target"]
     # Both activities use one scrolling Compose column. Wait for a busy or
     # changing consent button in place instead of scrolling past it.
     if len(scrolls) != 1 or scrolls[0].get("enabled") != "true" or scrolls[0].get("visible-to-user") == "false":
-        return None, None
+        return None, None, "no_enabled_scroll"
     area = _visible_bounds(scrolls[0], width, height)
     if not area or area[2] - area[0] < width // 2 or area[3] - area[1] < height // 2:
-        return None, None
+        return None, None, "invalid_viewport"
     visible = {n.get("text") for n in scrolls[0].iter("node")
                if n.get("visible-to-user", "true") == "true" and _visible_bounds(n, width, height)}
     if label == "Диагностический архив":
@@ -342,35 +355,45 @@ def _operator_action(root, label, width, height):
                  "Обновление приложения", "Маршруты и диагностика"}
     else:
         if visible & {"Проверить доступ", "Разрешить на 15 минут", "Отозвать доступ"}:
-            return None, None
+            return None, None, "consent_changing"
         before = {"Диагностика", "Собрать архив", "В SYN443 не отправлен", "Чтение через ADB",
                   "Доступ разрешён на ограниченное время."}
         after = {"Статус для поддержки", "Предложения поддержки"}
     if bool(visible & before) == bool(visible & after):
-        return None, None
-    return None, _scroll_step(area, bool(visible & before))
+        return None, None, "no_unique_direction"
+    forward = bool(visible & before)
+    return None, _scroll_step(area, forward), "before_target" if forward else "past_target"
 
 
 def press(label):
     assert label in ("Диагностический архив", "Разрешить на 15 минут", "Отозвать доступ")
     width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size").decode())[-1])
     previous = last_tree = None
+    observations = []
     for attempt in range(9):
         last_tree = tree()
-        button, swipe = _operator_action(last_tree, label, width, height)
-        window = _operator_window(label) if button is not None or swipe is not None else None
+        button, swipe, reason = _operator_action(last_tree, label, width, height)
+        window = None
+        if button is not None or swipe is not None:
+            window, blocked = _operator_window(label)
+            if blocked:
+                reason = blocked
         target = (window, button[1:]) if window is not None and button is not None else None
         if target is not None and target == previous:
             tap(button[0])
             return
+        if previous is not None and target is not None:
+            reason = "window_changed" if previous[0] != window else "geometry_changed"
+        observations.append(reason)
         previous = target
         if attempt < 8:
             if window is not None and swipe is not None:
                 x, start, end = swipe
                 adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "330")
             time.sleep(.25)
-    print("Release operator UI evidence", json.dumps(operator_ui_failure(last_tree, label, width, height),
-                                                   sort_keys=True), flush=True)
+    evidence = operator_ui_failure(last_tree, label, width, height)
+    evidence["attempts"] = observations
+    print("Release operator UI evidence", json.dumps(evidence, sort_keys=True), flush=True)
     raise AssertionError("Release diagnostics control did not appear")
 
 

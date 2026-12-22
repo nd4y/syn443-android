@@ -154,6 +154,7 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue().removeprefix("Release operator UI evidence ")), {
             "control": "diagnostics", "lastHierarchy": {"hierarchy": "ready", "ownedNodes": 0, "target": "absent"},
             "currentScreen": {"focus": "system_ui", "wakefulness": "asleep", "keyguard": None},
+            "attempts": ["unowned_hierarchy"] * 9,
         })
 
     @staticmethod
@@ -297,6 +298,94 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
                 self.assertEqual(gestures[0][2], "swipe")
                 self.assertEqual(int(gestures[0][4]) > int(gestures[0][6]), forward)
                 tapped.assert_called_once_with(stable[0][0][0])
+
+    def test_consent_reveals_inset_touch_target_before_two_fresh_frames(self):
+        focus = self.operator_focus(b".support.DiagnosticsActivity")
+        for label, bounds, text, forward in (
+            ("Разрешить на 15 минут", "[40,1710][650,1830]", "[80,1740][440,1790]", True),
+            ("Отозвать доступ", "[40,20][650,140]", "[80,70][440,120]", False),
+            ("Разрешить на 15 минут", "[40,1620][650,1740]", "[80,1650][440,1700]", True),
+        ):
+            edge = self.operator_tree(label, bounds)
+            edge[0][0][0].set("bounds", text)
+            stable = self.operator_tree(label)
+            with self.subTest(label=label, forward=forward), patch("run_release_operator_consent.adb", side_effect=[
+                    b"Physical size: 1080x1920", focus, focus, b"", focus, focus]) as shell, \
+                    patch("run_release_operator_consent.tree", side_effect=[stable, edge, stable, stable]) as observe, \
+                    patch("run_release_operator_consent.tap") as tapped, patch("run_release_operator_consent.time.sleep"):
+                press(label)
+            self.assertEqual(observe.call_count, 4)
+            gestures = [c.args for c in shell.call_args_list if c.args[:2] == ("shell", "input")]
+            self.assertEqual(len(gestures), 1)
+            self.assertEqual(gestures[0][2], "swipe")
+            self.assertEqual(int(gestures[0][4]) > int(gestures[0][6]), forward)
+            tapped.assert_called_once_with(stable[0][0])
+
+    def test_consent_visible_rejections_report_only_closed_frame_categories(self):
+        label = "Разрешить на 15 минут"
+        frames = [self.operator_tree(label) for _ in range(9)]
+        for frame in frames:
+            frame[0].set("resource-id", "opaque-capture-marker")
+        frames[0][0][0].set("enabled", "false")
+        frames[1][0][0].set("clickable", "false")
+        frames[2][0].set("clickable", "true")
+        frames[3][0][0].set("bounds", "[40,1750][650,1850]")
+        frames[3][0][0][0].set("bounds", "[80,1800][440,1830]")
+        frames[4][0][0].set("bounds", "[40,1750][650,1850]")
+        frames[4][0][0][0].set("bounds", "[10,1760][440,1780]")
+        frames[5][0][0].set("bounds", "[40,1700][650,1840]")
+        frames[5][0][0][0].set("bounds", "[80,1740][440,1790]")
+        ET.SubElement(frames[5][0], "node", package="io.syn443.android", clickable="true", bounds="[40,1720][650,1780]")
+        frames[6][0].append(self.operator_tree(anchor="opaque-capture-marker")[0])
+        ET.SubElement(frames[7][0], "node", package="foreign.opaque")
+        ET.SubElement(frames[8][0], "node", package="io.syn443.android", text="Отозвать доступ")
+        output = io.StringIO()
+        with patch("run_release_operator_consent.adb", return_value=b"Physical size: 1080x1920") as shell, \
+                patch("run_release_operator_consent.tree", side_effect=frames) as observe, \
+                patch("run_release_operator_consent.tap") as tapped, patch("run_release_operator_consent.time.sleep"), \
+                patch("run_release_operator_consent._operator_screen", return_value={}), redirect_stdout(output):
+            with self.assertRaisesRegex(AssertionError, "did not appear"):
+                press(label)
+        tapped.assert_not_called()
+        self.assertEqual(observe.call_count, 9)
+        shell.assert_called_once_with("shell", "wm", "size")
+        self.assertEqual(json.loads(output.getvalue().removeprefix("Release operator UI evidence ")), {
+            "control": "grant", "lastHierarchy": {"hierarchy": "ready", "ownedNodes": 2, "target": "visible"},
+            "currentScreen": {},
+            "attempts": ["consent_disabled_or_hidden", "no_enabled_button", "ambiguous_button",
+                         "outside_viewport", "unowned_label", "overlapping_button", "ambiguous_scroll",
+                         "unowned_hierarchy", "consent_ambiguous"],
+        })
+
+    def test_consent_evidence_distinguishes_focus_rejections_and_unstable_frames(self):
+        label = "Разрешить на 15 минут"
+        frames = [self.operator_tree(label) for _ in range(9)]
+        frames[0][0][0].set("bounds", "[40,1710][650,1830]")
+        frames[0][0][0][0].set("bounds", "[80,1740][440,1790]")
+        frames[7][0][0][0].set("bounds", "[80,410][440,470]")
+        focus = self.operator_focus(b".support.DiagnosticsActivity")
+        changed = self.operator_focus(b".support.DiagnosticsActivity", window=b"def")
+        output = io.StringIO()
+        with patch("run_release_operator_consent.adb", side_effect=[
+                b"Physical size: 1080x1920", self.operator_focus(), focus + focus,
+                b"mCurrentFocus=Window{abc u0 Application Not Responding: foreign.opaque}\n",
+                focus + b"mKeyguardShowing=true", OSError("opaque-capture-marker"), focus, changed, changed,
+                focus.replace(b"u0", b"u1")]) as shell, \
+                patch("run_release_operator_consent.tree", side_effect=frames) as observe, \
+                patch("run_release_operator_consent.tap") as tapped, patch("run_release_operator_consent.time.sleep"), \
+                patch("run_release_operator_consent._operator_screen", return_value={}), redirect_stdout(output):
+            with self.assertRaisesRegex(AssertionError, "did not appear"):
+                press(label)
+        self.assertEqual(observe.call_count, 9)
+        self.assertEqual(shell.call_count, 10)
+        self.assertFalse(any(c.args[:2] == ("shell", "input") for c in shell.call_args_list))
+        tapped.assert_not_called()
+        data = json.loads(output.getvalue().removeprefix("Release operator UI evidence "))
+        self.assertEqual(data["attempts"], [
+            "focus_mismatch", "focus_not_unique", "focus_blocked", "focus_locked", "focus_unavailable",
+            "candidate", "window_changed", "geometry_changed", "focus_mismatch",
+        ])
+        self.assertNotIn("opaque", output.getvalue())
 
     def test_consent_never_touches_conflicting_actions_or_unowned_hit_areas(self):
         label = "Разрешить на 15 минут"
