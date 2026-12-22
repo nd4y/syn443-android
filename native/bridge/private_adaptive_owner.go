@@ -36,6 +36,7 @@ type privateAdaptiveOwner struct {
 	workerDone            chan struct{}
 	workStarted           int64
 	cancelWork            context.CancelFunc
+	cancelManagement      context.CancelFunc
 	admit                 privateAdaptiveAdmission
 	report                privateAdaptiveOwnerReport
 	receipt               *privateAdaptiveReceipt
@@ -181,6 +182,7 @@ func (o *privateAdaptiveOwner) invalidate() bool {
 	if o.closed {
 		return false
 	}
+	o.retireManagementLocked()
 	o.ready = false
 	o.modeUntilBootMS = 0
 	if o.cancelWork != nil {
@@ -221,12 +223,16 @@ func (o *privateAdaptiveOwner) configureModeDeadline(expectedEpoch uint64, polic
 		if !o.hub.setModeDeadline(o.scope, mode, deadline) {
 			return false
 		}
+		if o.modeUntilBootMS != deadline {
+			o.retireManagementLocked()
+		}
 		o.modeUntilBootMS = deadline
 		return o.currentLocked()
 	}
 	if o.cancelWork != nil {
 		o.cancelWork()
 	}
+	o.retireManagementLocked()
 	o.policyScope, o.mode = policyScope, mode
 	scope := o.deriveScope()
 	if scope != o.scope && !o.hub.changeScope(scope, mode) {
@@ -536,6 +542,7 @@ func (o *privateAdaptiveOwner) Close() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if !o.closed {
+		o.retireManagementLocked()
 		o.closed, o.ready = true, false
 		if o.stopParent != nil {
 			o.stopParent()

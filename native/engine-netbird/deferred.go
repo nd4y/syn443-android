@@ -29,9 +29,10 @@ type Deferred struct {
 	adapter.Outbound
 	mu             sync.RWMutex
 	current        *Outbound
-	probeCancel    context.CancelFunc // occupied through actual management probe completion
-	reportEpoch    uint64             // guarded by mu, including final sampler publication
-	reportUpdates  int                // overlapping physical updates keep both caches fenced
+	probeCancel    context.CancelFunc   // occupied through actual management probe completion
+	controlReady   *restrictedReadiness // last unspent management sample, guarded by mu
+	reportEpoch    uint64               // guarded by mu, including final sampler publication
+	reportUpdates  int                  // overlapping physical updates keep both caches fenced
 	makePeer       func() (*Outbound, error)
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -167,6 +168,7 @@ func (d *Deferred) ListenPacket(ctx context.Context, address M.Socksaddr) (net.P
 }
 func (d *Deferred) InterfaceUpdated() {
 	d.mu.Lock()
+	d.controlReady = nil
 	peer := d.current
 	if peer == nil {
 		d.mu.Unlock()
@@ -265,6 +267,7 @@ func (d *Deferred) run() {
 			}
 			d.mu.Lock()
 			d.resetReportViewsLocked()
+			d.controlReady = nil
 			d.current = peer
 			d.mu.Unlock()
 		}
@@ -321,6 +324,7 @@ func (d *Deferred) run() {
 			d.closeErr = errCleanupUnconfirmed
 			d.failure.Store("")
 			d.mu.Lock()
+			d.controlReady = nil
 			d.header.Store(connectionHeader{Mode: reportMode(d.options.ConnectionMode), ConnectionUnknown: true})
 			d.resetReportViewsLocked()
 			d.mu.Unlock()
@@ -336,6 +340,7 @@ func (d *Deferred) run() {
 		if d.probeCancel != nil {
 			d.probeCancel()
 		}
+		d.controlReady = nil
 		d.current = nil
 		d.mu.Unlock()
 		if d.ctx.Err() != nil {
@@ -418,6 +423,9 @@ func writeRetry(path string, state retryState) error {
 }
 func (d *Deferred) Close() error {
 	d.cancel()
+	d.mu.Lock()
+	d.controlReady = nil
+	d.mu.Unlock()
 	d.once.Do(func() { close(d.done) })
 	select {
 	case <-d.done:

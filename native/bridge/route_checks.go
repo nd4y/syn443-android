@@ -79,6 +79,7 @@ type routeRunner struct {
 	busy           bool
 	assigned       *AssignedRouteCheck
 	ownerEpoch     atomic.Uint64
+	management     atomic.Pointer[context.CancelFunc]
 	report         routeReport
 	exits          routeProbeExits
 	nodes          map[string]routeNode       // Immutable once a runtime starts.
@@ -201,6 +202,7 @@ func (r *routeRunner) stop() {
 }
 func (r *routeRunner) stopLocked() {
 	r.ownerEpoch.Add(1)
+	r.retireManagement()
 	if r.assigned != nil {
 		r.assigned.revoked.Store(true)
 		r.assigned.clearLocked("cancelled")

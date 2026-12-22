@@ -25,7 +25,8 @@ func readinessFixture(t *testing.T) (*Deferred, map[string]adapter.Outbound, *re
 	}
 	nodes := map[string]adapter.Outbound{"pool": group, "chosen": leaf, "other": second}
 	settings := OutboundOptions{ConnectionMode: "direct", ManagedNamespace: "synthetic", ManagementURL: "https://" + probeHost}
-	o := &Outbound{options: settings, manager: graphManager{nodes: nodes}, client: &pendingPeer{}, ready: true}
+	o := &Outbound{options: settings, manager: graphManager{nodes: nodes}, client: &pendingPeer{}, ready: true,
+		identityEvidence: strings.Repeat("A", 43)}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	return &Deferred{current: o, options: settings, ctx: ctx, cancel: cancel}, nodes, group

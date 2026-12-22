@@ -8,10 +8,42 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 )
 
+// ControlReadiness is a single-use handle to an observation owned by one
+// Deferred. The non-zero size gives each allocation a distinct address.
+// No SDK, identity or network details travel with the handle.
+type ControlReadiness struct{ _ byte }
+
+func (ControlReadiness) String() string   { return "ControlReadiness([redacted])" }
+func (ControlReadiness) GoString() string { return "ControlReadiness([redacted])" }
+
+type controlIdentity struct {
+	namespace, evidence string
+	client              reflect.Value
+}
+
+// Only inspect the existing client's local state. Never call the SDK here.
+func liveDirectIdentity(owner *Outbound) controlIdentity {
+	if owner == nil || !owner.mu.TryRLock() {
+		return controlIdentity{}
+	}
+	defer owner.mu.RUnlock()
+	opts := owner.options
+	client := reflect.ValueOf(owner.client)
+	if owner.closed || !owner.ready || client.Kind() != reflect.Pointer || client.IsNil() ||
+		opts.ConnectionMode != "direct" || opts.Detour != "" || opts.ManagedNamespace == "" || opts.CredentialPending || opts.RecoverExisting ||
+		opts.SetupKey != "" || !managedDigest(owner.identityEvidence) {
+		return controlIdentity{}
+	}
+	return controlIdentity{opts.ManagedNamespace, owner.identityEvidence, client}
+}
+
 // This is a management-path observation only. Never infer peer reachability,
 // control of the identity or permission to change SDKs from this sample.
 type restrictedReadiness struct {
 	owner            *Outbound
+	identity         controlIdentity
+	ticket           *ControlReadiness
+	consuming        bool // guarded by Deferred.mu
 	epoch            uint64
 	detour, selected string
 	leaf             reflect.Value
@@ -52,21 +84,76 @@ func (p *restrictedReadiness) current(d *Deferred, detour string) bool {
 	return d.reportEpochReady(p.owner, p.epoch)
 }
 
-// Internal only. The controller must independently bind the requested tag
-// to its signed grant and verify the physical path, detection and policy lease.
-func (d *Deferred) probeRestrictedControl(ctx context.Context, detour string) *restrictedReadiness {
-	return d.observeRestrictedControl(ctx, detour, probeManagement)
+// ProbeRestrictedManagement checks the requested VLESS path without starting
+// another client. The controller must bind the tag to its signed grant and
+// independently verify physical continuity, detection and policy lease.
+func (d *Deferred) ProbeRestrictedManagement(ctx context.Context, namespace, detour string) *ControlReadiness {
+	return d.probeRestrictedManagement(ctx, namespace, detour, probeManagement)
+}
+
+func (d *Deferred) probeRestrictedManagement(ctx context.Context, namespace, detour string,
+	probe func(context.Context, string, tcpDialer) bool) *ControlReadiness {
+	if d == nil || namespace == "" || namespace != d.options.ManagedNamespace {
+		return nil
+	}
+	sample := d.observeRestrictedControl(ctx, detour, probe)
+	if sample == nil {
+		return nil
+	}
+	return sample.ticket
+}
+
+// liveLocked fences the unlocked outbound lookup on both publication and
+// consumption. d.mu is held, only a non-blocking local identity read is allowed.
+func (p *restrictedReadiness) liveLocked(d *Deferred) bool {
+	if d.current != p.owner || d.reportEpoch != p.epoch || d.reportUpdates != 0 ||
+		d.options.ManagedNamespace != p.identity.namespace || d.ctx.Err() != nil ||
+		p.identity != liveDirectIdentity(p.owner) {
+		return false
+	}
+	age := time.Since(p.sampled)
+	return age >= 0 && age < 30*time.Second
+}
+
+// ConsumeRestrictedManagement spends the exact ticket even on mismatch. A
+// copied handle cannot spend it. A newer probe may supersede this one while
+// resolving the selected leaf, but the old receipt cannot clear the new one.
+func (d *Deferred) ConsumeRestrictedManagement(ticket *ControlReadiness, namespace, detour string) bool {
+	if d == nil || ticket == nil {
+		return false
+	}
+	d.mu.Lock()
+	p := d.controlReady
+	if p == nil || p.ticket != ticket || p.consuming {
+		d.mu.Unlock()
+		return false
+	}
+	p.consuming = true
+	d.mu.Unlock()
+
+	valid := namespace == p.identity.namespace && p.current(d, detour)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.controlReady != p {
+		return false
+	}
+	d.controlReady = nil
+	return valid && p.liveLocked(d)
 }
 
 func (d *Deferred) observeRestrictedControl(parent context.Context, detour string,
 	probe func(context.Context, string, tcpDialer) bool) *restrictedReadiness {
-	if parent == nil || parent.Err() != nil || !d.mu.TryLock() {
+	if d == nil || parent == nil || parent.Err() != nil || !d.mu.TryLock() {
 		return nil
 	}
 	owner, epoch := d.current, d.reportEpoch
-	if owner == nil || d.ctx.Err() != nil || d.reportUpdates != 0 || d.probeCancel != nil ||
-		owner.options.ConnectionMode != "direct" || owner.options.ManagedNamespace == "" ||
-		owner.options.CredentialPending || owner.options.SetupKey != "" {
+	if owner == nil || d.ctx == nil || d.ctx.Err() != nil || d.reportUpdates != 0 || d.probeCancel != nil {
+		d.mu.Unlock()
+		return nil
+	}
+	d.controlReady = nil
+	identity := liveDirectIdentity(owner)
+	if identity.namespace == "" || identity.namespace != d.options.ManagedNamespace {
 		d.mu.Unlock()
 		return nil
 	}
@@ -81,17 +168,21 @@ func (d *Deferred) observeRestrictedControl(parent context.Context, detour strin
 		d.probeCancel = nil
 		d.mu.Unlock()
 	}()
-	if _, err := owner.getClient(); err != nil {
-		return nil
-	}
 	selected, leaf := managementLeaf(owner.manager, detour)
 	if leaf == nil || !d.reportEpochReady(owner, epoch) || ctx.Err() != nil {
 		return nil
 	}
-	proof := &restrictedReadiness{owner: owner, epoch: epoch, detour: detour, selected: selected,
+	proof := &restrictedReadiness{owner: owner, identity: identity, epoch: epoch, detour: detour, selected: selected,
 		leaf: reflect.ValueOf(leaf), sampled: time.Now()}
 	if !probe(ctx, owner.options.ManagementURL, singDialer{leaf}) || !proof.current(d, detour) || ctx.Err() != nil {
 		return nil
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ctx.Err() != nil || !proof.liveLocked(d) {
+		return nil
+	}
+	proof.ticket = &ControlReadiness{}
+	d.controlReady = proof
 	return proof
 }
