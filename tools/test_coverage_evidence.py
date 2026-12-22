@@ -32,6 +32,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('identity', 7, 'core/identity/src/test/kotlin/io/syn443/identity'),
         ], 'Missing approved extended inventory outcomes')
 
+    def test_chat_history_matches_only_its_own_pending_row(self):
+        self.assert_named_outcome_gate('CHAT_HISTORY_MATCH_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat history and retry outcomes')
+
     def test_held_peer_needs_an_authorized_first_path(self):
         self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
             ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),

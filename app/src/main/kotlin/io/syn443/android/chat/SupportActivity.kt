@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -445,7 +446,7 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Text("Чат с администратором",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.testTag("chat-title"))
-        Text(status,Modifier.testTag("chat-status"))
+        ChatSendStatus(status, savingDraft)
         if (incidentNotice.isNotEmpty()) Text(incidentNotice, Modifier.testTag("incident-queued"))
         for (id in unaddressed) {
             if (!incidentNotice.contains("SYN-" + id.take(12)))
@@ -492,30 +493,23 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 if(inbox.olderAvailable)item {Button(onClick={run {refreshInbox(true)}},enabled=!busy && !refreshRunning) {Text("Следующие диалоги")}}
             } else {
                 if(messages.olderAvailable)item {TextButton(onClick={run {refresh(HistoryMove.OLDER)}},enabled=!busy && !refreshRunning) {Text("Предыдущие сообщения")}}
-                items(messages.rows,key=::chatMessageKey) {msg->
-                    Card(Modifier.fillMaxWidth()) {Column(Modifier.padding(12.dp)) {
-                        Text(if(msg.getString("senderRole")=="admin")"Администратор" else "Пользователь",style=MaterialTheme.typography.labelMedium)
-                        SelectionContainer {Text(msg.getString("text"))}
-                        for(file in msg.getJSONArray("attachments").objects())TextButton(onClick={
-                            if (dialog === displayed && !operations.busy) displayed?.open(download = file)
-                        },enabled=!busy) {Text("Сохранить: ${attachmentDisplayName(file)} (${file.getLong("size")/1024} КБ)")}
-                        ChatMessageStamp(msg, selfOwner, peerRead)
-                    }}
+                chatDeliveryRows(messages, selfOwner, peerRead, pending, downloadEnabled = !busy,
+                    download = { file ->
+                        if (dialog === displayed && !operations.busy) displayed?.open(download = file)
+                    },
+                    navigation = { ChatHistoryNavigation(enabled=!busy && !refreshRunning, onMove={move->run {refresh(move)}}) }
+                ) { id, draft, inHistory ->
+                    if (displayed == null || outgoing?.key?.id == id) return@chatDeliveryRows
+                    val key = DraftSelection(displayed.generation, displayed.conversation, id, draft)
+                    ChatQueuedMessage(draft, !busy && !refreshRunning,
+                        retry = { run { sendPending(key, manual = true) } },
+                        discard = { run {
+                            if (!ownerStillCurrent(key)) return@run
+                            val db = requireNotNull(store)
+                            pending = currentDrafts(withContext(Dispatchers.IO) { db.discard(key); db.drafts() })
+                            status = "Локальная попытка удалена"
+                        } }, inHistory = inHistory)
                 }
-                if(messages.newerAvailable)item {
-                    ChatHistoryNavigation(enabled=!busy && !refreshRunning, onMove={move->run {refresh(move)}})
-                }
-            }
-            items(pending,key={it.first}) {(id,draft)->
-                val key = DraftSelection(generation, conversation, id, draft)
-                if (outgoing?.key?.id != id) ChatQueuedMessage(draft, !busy && !refreshRunning,
-                    retry = { run { sendPending(key, manual = true) } },
-                    discard = { run {
-                        if (!ownerStillCurrent(key)) return@run
-                        val db = requireNotNull(store)
-                        pending = currentDrafts(withContext(Dispatchers.IO) { db.discard(key); db.drafts() })
-                        status = "Локальная попытка удалена"
-                    } })
             }
         }
         if(client!=null && displayed != null) {
@@ -546,6 +540,7 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                             }, save = { db.saveDraft(id, draft) }) {
                                 text = TextFieldValue()
                                 files = emptyList()
+                                status = "Ожидает отправки"
                                 val rows = withContext(Dispatchers.IO) { db.drafts() }
                                 if (dialog === displayed && db === store) pending = currentDrafts(rows)
                             }
@@ -583,7 +578,52 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     }
 }
 
-@Composable internal fun ChatQueuedMessage(draft: JSONObject, enabled: Boolean, retry: () -> Unit, discard: () -> Unit) {
+@Composable internal fun ChatSendStatus(status: String, savingDraft: Boolean) {
+    Text(if (savingDraft) "Подготовка сообщения" else status, Modifier.testTag("chat-status"))
+}
+
+/** History can arrive before the response to send. Attach the local controls to
+ * the exact published row while it is on this page. Keep the outbox untouched. */
+internal fun LazyListScope.chatDeliveryRows(
+    messages: ChatMessageWindow, selfOwner: String, peerRead: Long, pending: List<Pair<String, JSONObject>>,
+    downloadEnabled: Boolean, download: (JSONObject) -> Unit, navigation: @Composable () -> Unit,
+    attempt: @Composable (String, JSONObject, Boolean) -> Unit,
+) {
+    val paired = mutableMapOf<JSONObject, Pair<String, JSONObject>>()
+    for (entry in pending) {
+        val message = messages.rows.singleOrNull { ChatOutbox.matchesHistory(entry.first, entry.second, it, selfOwner) }
+        if (message != null) paired[message] = entry
+    }
+    items(messages.rows, key = ::chatMessageKey) { msg ->
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+            Text(if (msg.getString("senderRole") == "admin") "Администратор" else "Пользователь",
+                style = MaterialTheme.typography.labelMedium)
+            SelectionContainer { Text(msg.getString("text")) }
+            for (file in msg.getJSONArray("attachments").objects()) TextButton(
+                onClick = { download(file) }, enabled = downloadEnabled,
+            ) { Text("Сохранить: ${attachmentDisplayName(file)} (${file.getLong("size") / 1024} КБ)") }
+            ChatMessageStamp(msg, selfOwner, peerRead)
+            paired[msg]?.let { (id, draft) -> attempt(id, draft, true) }
+        } }
+    }
+    if (messages.newerAvailable) item { navigation() }
+    items(pending.filterNot { it in paired.values }, key = { it.first }) { (id, draft) ->
+        attempt(id, draft, false)
+    }
+}
+
+@Composable internal fun ChatQueuedMessage(
+    draft: JSONObject, enabled: Boolean, retry: () -> Unit, discard: () -> Unit, inHistory: Boolean = false,
+) {
+    if (inHistory) {
+        FlowRow {
+            TextButton(onClick = retry, enabled = enabled, modifier = Modifier.testTag("chat-retry-draft")) {
+                Text("Проверить отправку")
+            }
+            TextButton(onClick = discard, enabled = enabled) { Text("Удалить локальную попытку") }
+        }
+        return
+    }
     val state = delivery(draft)
     Card { Column(Modifier.padding(8.dp)) {
         Text(when (state) {

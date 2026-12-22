@@ -307,6 +307,52 @@ class ChatPauseTest {
         }
     }
 
+    @Test fun historyMatchesOnlyTheExactDispatchedAttachmentSetAndOwner() = fixture {
+        val actor = "A".repeat(43)
+        val secondId = "d".repeat(32)
+        open().use { db ->
+            val source = File.createTempFile("chat-history-", ".txt", context.cacheDir)
+            val second = try {
+                source.writeText("another attachment")
+                db.importFile(source, "second.txt", "text/plain", "file")
+            } finally { source.delete() }
+            db.saveDraft(id, body(conversation, JSONArray().put(file).put(second)))
+            val attempt = db.acquire(key(db), false)
+            db.recordUpload(attempt, 0, remote)
+            db.recordUpload(attempt, 1, secondId)
+            // The server lists attachment IDs in ascending order, opposite to the draft.
+            fun history() = receipt(JSONArray().put(attachment(secondId, second)).put(attachment()))
+                .put("sender", actor).put("senderRole", "admin").put("createdAt", 1_800_000_000L)
+            fun matches(message: JSONObject) =
+                ChatOutbox.matchesHistory(id, checkNotNull(db.draft(id)), message, actor)
+            assertFalse(matches(history()))
+            assertEquals(listOf(remote, secondId), db.seal(attempt))
+            assertTrue(matches(history()))
+            assertTrue(matches(history().put("senderRole", "user")))
+            assertFalse(matches(history().put("sender", "B".repeat(43))))
+            assertFalse(matches(history().put("senderRole", "unknown")))
+            assertFalse(matches(history().put("createdAt", -1)))
+            assertFalse(matches(history().put("conversation", other)))
+            assertFalse(matches(history().put("clientId", other)))
+            assertFalse(matches(history().put("text", "changed")))
+            assertFalse(matches(history().put("sequence", "1")))
+            assertFalse(matches(history().put("sequence", 9_007_199_254_740_992L)))
+            assertFalse(matches(history().put("attachments", JSONArray().put(attachment()))))
+            for ((field, value) in listOf("id" to remote, "size" to 1, "sha256" to "0".repeat(64),
+                "name" to "changed.txt", "mime" to "image/png", "kind" to "photo")) {
+                val changed = history()
+                changed.getJSONArray("attachments").getJSONObject(0).put(field, value)
+                assertFalse(matches(changed))
+            }
+            db.requireReview(attempt, null)
+            assertTrue(matches(history()))
+            assertNull(nextAutomatic(db.drafts(), conversation, conversation))
+            assertArrayEquals(bytes.copyOf(ChatLimits.chunk), db.chunk(file.getString("localId"), 0))
+            db.discard(key(db))
+            assertNull(db.draft(id))
+        }
+    }
+
     @Test fun ambiguousSendRepliesNeverReopenSealedUploadsOrChangeTheBody() = fixture {
         var sentBody = ""
         open().use { db ->
