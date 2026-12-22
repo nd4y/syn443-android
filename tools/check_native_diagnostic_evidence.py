@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 
 TRANSPORT_REQUIRED = {
+    'TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH',
+    'TestRegisteredSOCKS5AuthenticatedUDPAssociation',
     'TestRegisteredXHTTPClientServerMatrix',
     'TestRegisteredXHTTPBlockedUDPDoesNotRetryOnTCP',
     'TestRegisteredSSHPasswordHostKeyAndActualChannelPayload',
@@ -16,6 +18,10 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredDNSAAAAThroughXHTTP',
     'TestRegisteredDNSAAAAThroughH3XHTTP',
 }
+TRANSPORT_REQUIRED.update('TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH/' + case for case in (
+    'valid', 'wrong-root', 'wrong-name', 'wrong-connect-password', 'wrong-socks-password'))
+TRANSPORT_REQUIRED.update('TestRegisteredSOCKS5AuthenticatedUDPAssociation/' + case for case in (
+    'valid', 'wrong-user', 'wrong-password'))
 _XHTTP_MODES = ('auto', 'packet-up', 'stream-up', 'stream-one')
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredXHTTPClientServerMatrix/{version}/{client}/{server}'

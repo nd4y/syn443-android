@@ -13,7 +13,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(124, verify(rows, names, package))
+        self.assertEqual(134, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -21,6 +21,24 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         script = (Path(__file__).resolve().parent.parent / 'native/build_engine.sh').read_text()
         for stream in ('native-tests', 'native-race-tests'):
             self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl" --transport-matrix', script)
+
+    def test_authenticated_hops_and_udp_require_distinct_bridge_outcomes(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        chain = 'TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH'
+        udp = 'TestRegisteredSOCKS5AuthenticatedUDPAssociation'
+        required = {chain, udp}
+        required.update(f'{chain}/{case}' for case in (
+            'valid', 'wrong-root', 'wrong-name', 'wrong-connect-password', 'wrong-socks-password'))
+        required.update(f'{udp}/{case}' for case in ('valid', 'wrong-user', 'wrong-password'))
+        self.assertEqual(required, {name for name in names if name.startswith((chain, udp))})
+        for name in required:
+            others = self.rows(names - {name}, package=package)
+            success = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(others + extra, names, package)
 
     def test_ssh_requires_password_pin_udp_and_resolver_authority_outcomes(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names

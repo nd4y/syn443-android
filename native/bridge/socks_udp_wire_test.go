@@ -60,17 +60,14 @@ func socksUDPWire(t *testing.T, destination *net.UDPAddr) (*wireFixture, *atomic
 // relay reuses its buffer. Different SOCKS associations can forward in parallel.
 func socksUDPWireObserved(t *testing.T, destination *net.UDPAddr, observe func([]byte)) (*wireFixture, *atomic.Int32) {
 	t.Helper()
+	return socksUDPWithGreetingWire(t, destination, observe, anonymousSOCKSWire)
+}
+
+func socksUDPWithGreetingWire(t *testing.T, destination *net.UDPAddr, observe func([]byte), greet func(net.Conn) bool) (*wireFixture, *atomic.Int32) {
+	t.Helper()
 	forwarded := &atomic.Int32{}
 	proxy := listenWire(t, func(c net.Conn) {
-		var greeting [2]byte
-		if _, e := io.ReadFull(c, greeting[:]); e != nil || greeting[0] != 5 || greeting[1] < 1 {
-			return
-		}
-		methods := make([]byte, int(greeting[1]))
-		if _, e := io.ReadFull(c, methods); e != nil || !bytes.Contains(methods, []byte{0}) {
-			return
-		}
-		if _, e := c.Write([]byte{5, 0}); e != nil {
+		if !greet(c) {
 			return
 		}
 		var header [4]byte
