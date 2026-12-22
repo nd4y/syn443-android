@@ -133,6 +133,65 @@ class ChatPauseTest {
         }
     }
 
+    @Test fun resumeRejectsChangedStatusDigestAndRequiresExplicitReacquisition() = fixture {
+        open().use { pauseFirstPart(it) }
+        val local = file.getString("localId")
+        val changed = bytes.clone().apply { this[lastIndex] = 'Z'.code.toByte() }
+        val wrongDigest = ChatLimits.hash(changed)
+        assertNotEquals(file.getString("sha256"), wrongDigest)
+        open().use { db ->
+            val calls = mutableListOf<String>()
+            val resume = ChatSend(key(db), db) { action, request ->
+                calls += action
+                assertEquals("uploads/status", action)
+                assertEquals(remote, request.getString("upload"))
+                status(parts = JSONArray().put(0)).apply {
+                    getJSONObject("attachment").put("sha256", wrongDigest)
+                }
+            }
+            try { resume.send(true) {}; fail("changed status digest accepted") }
+            catch (e: ChatFailure) { assertEquals("INVALID_REPLY", e.code) }
+            assertEquals(listOf("uploads/status"), calls)
+        }
+        open().use { db ->
+            val saved = checkNotNull(db.draft(id))
+            assertEquals(Delivery.RETRY, delivery(saved))
+            assertEquals("", saved.getJSONObject(LOCAL).getJSONArray("uploads").getString(0))
+            assertEquals(file.toString(), saved.getJSONArray("files").getJSONObject(0).toString())
+            assertArrayEquals(bytes.copyOfRange(0, ChatLimits.chunk), db.chunk(local, 0))
+            assertArrayEquals(bytes.copyOfRange(ChatLimits.chunk, bytes.size), db.chunk(local, 1))
+            assertNull(nextAutomatic(db.drafts(), conversation, conversation))
+            assertThrows(ChatFailure::class.java) { db.acquire(key(db), false) }
+
+            val calls = mutableListOf<String>()
+            val retry = ChatSend(key(db), db) { action, request ->
+                calls += action
+                when (action) {
+                    "uploads/begin" -> {
+                        assertEquals(begin().toString(), request.toString())
+                        // A live reservation can be recovered by the original file client ID.
+                        status(parts = JSONArray().put(0))
+                    }
+                    "uploads/part" -> acceptPart(request, remote, 1)
+                    "uploads/complete" -> {
+                        assertEquals(remote, request.getString("upload"))
+                        status(true)
+                    }
+                    "send" -> {
+                        assertEquals(id, request.getString("clientId"))
+                        assertEquals(remote, request.getJSONArray("attachments").getString(0))
+                        receipt()
+                    }
+                    else -> error("retry must reacquire before transferring")
+                }
+            }
+            assertNotNull(retry.send(true) {})
+            assertEquals(listOf("uploads/begin", "uploads/part", "uploads/complete", "send"), calls)
+            assertNull(db.draft(id))
+            assertThrows(IllegalStateException::class.java) { db.chunk(local, 0) }
+        }
+    }
+
     @Test fun lifecycleCancellationKeepsAutomaticRetryDistinctFromUserPause() = fixture {
         open().use { db ->
             val sender = ChatSend(key(db), db) { action, _ ->

@@ -1103,6 +1103,25 @@ RESTRICTED_INVENTORY_REQUIRED = {
 if mode in RESTRICTED_INVENTORY_REQUIRED:
     assert set(RESTRICTED_INVENTORY_REQUIRED[mode]) <= set(identities), 'Missing approved extended inventory outcomes'
 
+LIVE_LATENCY_REQUIRED = {
+    'jvm': [('io.syn443.decision.DecisionTest', 'latencyPromotionRequiresLowerBandAndBothMargins')],
+    'emulator': [
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'cheaperSingleHopCannotBypassEntryExitOrCapabilityFilters'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'malformedProbeTimingCannotStartOrSteerASelection'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'latencyBandTieKeepsTheMoreConfidentIncumbent'),
+    ],
+}
+if mode in LIVE_LATENCY_REQUIRED:
+    assert set(LIVE_LATENCY_REQUIRED[mode]) <= set(identities), 'Missing adaptive latency and hard filter outcomes'
+
+CHAT_RESUME_DIGEST_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatPauseTest', 'resumeRejectsChangedStatusDigestAndRequiresExplicitReacquisition'),
+    ],
+}
+if mode in CHAT_RESUME_DIGEST_REQUIRED:
+    assert set(CHAT_RESUME_DIGEST_REQUIRED[mode]) <= set(identities), 'Missing resumed attachment digest outcomes'
+
 CHAT_HISTORY_MATCH_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ChatReadReceiptsTest', 'lostSendRetryAndHistoryOnlyMarkReadAfterPeerCursorAdvances'),

@@ -61,6 +61,19 @@ class DecisionTest {
         )) assertEquals("low", Decision.select(r.copy(candidates = listOf(high, low))).selectedPathId)
     }
 
+    @Test fun latencyPromotionRequiresLowerBandAndBothMargins() {
+        // In-band improvements remain ties for the confidence comparison.
+        for ((active, candidate) in listOf(24L to 0L, 49L to 30L, 74L to 50L,
+                60L to 45L, 100L to 81L, 0L to 0L, 600_000L to 480_001L,
+                50L to -1L, 600_001L to 0L, Long.MAX_VALUE to Long.MIN_VALUE)) {
+            assertFalse("$active -> $candidate", Decision.improvesLatency(candidate, active))
+        }
+        for ((active, candidate) in listOf(25L to 0L, 50L to 34L, 60L to 44L,
+                100L to 80L, 600_000L to 480_000L)) {
+            assertTrue("$active -> $candidate", Decision.improvesLatency(candidate, active))
+        }
+    }
+
     @Test fun scalarBoundariesMatchSchema() {
         val r = first()
         val c = r.candidates.first()
