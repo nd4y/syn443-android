@@ -100,10 +100,16 @@ private class ArchiveReview(
     }
 }
 
+internal val ArchiveSubmitButton: @Composable (Boolean, () -> Unit) -> Unit = { enabled, submit ->
+    Button(onClick = submit, enabled = enabled,
+        modifier = Modifier.testTag("support-archive-submit")) { Text("Отправить") }
+}
+
 @Composable
 internal fun SupportArchivePanel(
     lifecycle: Lifecycle,
     elapsed: () -> Long = SystemClock::elapsedRealtime,
+    submitButton: @Composable (Boolean, () -> Unit) -> Unit = ArchiveSubmitButton,
     invoke: suspend (String, DiagnosticWindowScreenOwner) -> JSONObject,
 ) {
     val scope = rememberCoroutineScope()
@@ -238,8 +244,7 @@ internal fun SupportArchivePanel(
                     modifier = Modifier.testTag("support-archive-preview")) { Text("Подготовить отчёт") }
             } else shown.summary?.let { summary ->
                 ArchiveContents(summary)
-                Button(onClick = { request(shown, StatusView.SENDING) }, enabled = visible && focused && work == null,
-                    modifier = Modifier.testTag("support-archive-submit")) { Text("Отправить") }
+                submitButton(visible && focused && work == null) { request(shown, StatusView.SENDING) }
             }
         }
         else -> {

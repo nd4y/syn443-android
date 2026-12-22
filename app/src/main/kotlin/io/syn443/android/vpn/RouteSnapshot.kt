@@ -842,11 +842,16 @@ object RouteSnapshot {
             val sample = observations[row.id]?.takeIf { sameOwner && it.scope == scope }
             val checking = activeOwner && row.id in queued
             val state=if(scope==null) {if(on) RouteState.UNAVAILABLE else RouteState.OFF} else RouteEvidence.classify(on,ready,scope,sample,checking,now)
+            // Retain the measured hop IDs under this owner. Each reader gets its own mutable array.
+            val path = JSONArray()
+            if (sample != null) measuredPaths[row.id]?.let { retained ->
+                for (i in 0 until retained.length()) path.put(retained.get(i))
+            }
             JSONObject().put("id",row.id).put("label",row.tag.take(80)).put("type",row.type).put("required",row.required).put("state",state.name.lowercase(java.util.Locale.ROOT))
                 .put("configured",row.configured()).put("chain",JSONArray(row.chain)).put("routingRules",row.rules)
                 .put("individualCheck",currentSnapshot && row.individuallyCheckable())
                 .put("checkPending",checking)
-                .put("measuredPath",if(sample!=null)measuredPaths[row.id] ?: JSONArray() else JSONArray())
+                .put("measuredPath",path)
                 .put("reason",if(sample!=null)codes[row.id] ?: "not_checked" else "not_checked")
                 .put("ageMs",if(sample!=null && now>=sample.elapsedMs)now-sample.elapsedMs else JSONObject.NULL)
                 .put("latencyMs",if(sample!=null)timings[row.id] ?: JSONObject.NULL else JSONObject.NULL)

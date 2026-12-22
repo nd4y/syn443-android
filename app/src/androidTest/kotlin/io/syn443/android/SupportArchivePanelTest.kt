@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
+import io.syn443.android.support.ArchiveSubmitButton
 import io.syn443.android.support.DiagnosticWindowScreenOwner
 import io.syn443.android.support.SupportArchivePanel
 import io.syn443.identity.RemoteSupportArchive
@@ -50,11 +53,12 @@ class SupportArchivePanelTest {
     }
 
     private fun content(elapsed: () -> Long = SystemClock::elapsedRealtime,
+                        submitButton: @Composable (Boolean, () -> Unit) -> Unit = ArchiveSubmitButton,
                         rpc: suspend (String, DiagnosticWindowScreenOwner) -> JSONObject) {
         compose.setContent {
             MaterialTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    SupportArchivePanel(compose.activity.lifecycle, elapsed, rpc)
+                    SupportArchivePanel(compose.activity.lifecycle, elapsed, submitButton, rpc)
                 }
             }
         }
@@ -216,12 +220,18 @@ class SupportArchivePanelTest {
 
     @Test fun archiveCancelAndExpiryPreventSubmission() {
         val now = AtomicLong(1_000L)
-        val calls = CopyOnWriteArrayList<String>()
-        content(now::get) { method, _ ->
-            calls += method
+        val calls = CopyOnWriteArrayList<Pair<String, String>>()
+        val prepared = preview(unknownEngine = true).put("remainingMs", 120_000L)
+        val action = AtomicReference<(() -> Unit)?>()
+        content(now::get, submitButton = { enabled, submit ->
+            // Preserve the application callback, not a semantics action on a detached button.
+            SideEffect { action.set(submit) }
+            ArchiveSubmitButton(enabled, submit)
+        }) { method, owner ->
+            calls += method to owner.id
             when (method) {
                 "support-archive-start" -> offer()
-                "support-archive-preview" -> preview(unknownEngine = true).put("remainingMs", 120_000L)
+                "support-archive-preview" -> prepared
                 "support-archive-cancel" -> state("unavailable")
                 else -> error("unexpected operation")
             }
@@ -229,23 +239,35 @@ class SupportArchivePanelTest {
         click("start")
         click("preview")
         compose.onNodeWithText("Движок работает - неизвестно, поле не отправляется", substring = true).assertExists()
-        val stale = checkNotNull(node("submit").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        node("submit").assertIsEnabled()
+        val stale = compose.runOnIdle { checkNotNull(action.get()) }
         click("cancel")
         node("submit").assertDoesNotExist()
+        compose.waitUntil(5_000) { calls.count { it.first == "support-archive-cancel" } == 1 }
+        compose.runOnIdle { action.set(null) }
         click("start")
         click("preview")
-        compose.runOnIdle { stale() }
         node("submit").assertIsEnabled()
-        val send = checkNotNull(node("submit").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-        // A preview may shorten, but cannot extend, the original lookup deadline.
         compose.runOnIdle {
+            assertNotSame(stale, checkNotNull(action.get()))
+            stale()
+        }
+        node("submit").assertIsEnabled()
+        assertFalse(calls.any { it.first == "support-archive-submit" })
+        // Advance the elapsed clock and click in one UI turn, before the next countdown tick.
+        // A preview may shorten, but cannot extend, the original lookup deadline.
+        node("submit").performSemanticsAction(SemanticsActions.OnClick) { send ->
             now.addAndGet(60_000L)
             send()
         }
         node("unavailable").assertExists()
         node("submit").assertDoesNotExist()
-        compose.waitUntil(5_000) { calls.count { it == "support-archive-cancel" } == 2 }
-        assertFalse("support-archive-submit" in calls)
+        compose.waitUntil(5_000) { calls.count { it.first == "support-archive-cancel" } == 2 }
+        assertFalse(calls.any { it.first == "support-archive-submit" })
+        val owners = calls.map { it.second }.distinct()
+        assertEquals(2, owners.size)
+        assertEquals(owners.flatMap { id -> listOf("start", "preview", "cancel").map { "support-archive-$it" to id } },
+            calls.toList())
     }
 
     @Test fun archiveMissingReceiptDoesNotRetry() {
