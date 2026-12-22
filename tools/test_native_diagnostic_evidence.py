@@ -13,7 +13,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(134, verify(rows, names, package))
+        self.assertEqual(185, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -69,7 +69,13 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         required.update(f'{group}/{transport}/{case}' for group in (h2, h3)
                         for transport in transports for case in ('valid', 'wrong-uuid'))
         required.update(f'{h2}/{transport}/wrong-entry-auth' for transport in transports)
-        self.assertEqual(required, {name for name in names if name.startswith((h2, h3))})
+        required.update(f'{group}/{transport}/wrong-trust-root' for group in (h2, h3)
+                        for transport in ('tls', 'https', 'quic', 'h3'))
+        modes = 'TestRegisteredXHTTPModeDatagrams'
+        required.add(modes)
+        required.update(f'{modes}/{version}/{mode}/{kind}' for version in ('h2', 'h3')
+                        for mode in ('auto', 'stream-up', 'packet-up') for kind in ('udp6', *transports))
+        self.assertEqual(required, {name for name in names if name.startswith((h2, h3, modes))})
         for name in required:
             others = self.rows(names - {name}, package=package)
             success = self.rows({name}, package=package)

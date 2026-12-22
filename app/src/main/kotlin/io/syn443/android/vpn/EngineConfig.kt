@@ -338,7 +338,7 @@ object EngineConfig {
                 "xhttp" -> "host path mode headers xmux"
                 else -> error("unsupported_transport")
             })
-            for (key in listOf("path", "host", "mode", "service_name", "early_data_header_name")) text(transport, key, 4096)
+            for (key in listOf("path", "host", "service_name", "early_data_header_name")) text(transport, key, 4096)
             if (transport.has("headers")) {
                 val headers = transport.getJSONObject("headers")
                 require(headers.length() <= 32)
@@ -349,7 +349,11 @@ object EngineConfig {
             }
             if (transport.has("max_early_data")) integer(transport, "max_early_data", 0, 65536)
             if (kind == "xhttp") {
-                require(text(transport, "mode", 4096) in setOf("", "auto", "packet-up", "stream-up", "stream-one"))
+                // TransportPaths checks the normalized mode for both ordinary and private profiles.
+                if (transport.has("mode")) {
+                    val mode = transport.get("mode")
+                    require(mode is String && utf8Bytes(mode) <= 4096)
+                }
                 if (transport.has("xmux")) validateXhttpXmux(transport.getJSONObject("xmux"))
             }
         }

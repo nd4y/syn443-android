@@ -229,10 +229,13 @@ internal object NetBirdPresentation {
             ice("local_ice"), ice("remote_ice"))
     }
 
+    private fun conflictingDirectProxy(state: JSONObject, mode: String) =
+        mode == "direct" && listOf("selected_proxy", "proxy_group").any { state.has(it) && state.opt(it) != "" }
+
     private fun legacyPaths(state: JSONObject, mode: String): List<NetBirdPeerPath>? {
         if (state.has("metadata_unknown") && state.opt("metadata_unknown") != false ||
             state.has("view") && peerView(state) == null ||
-            mode == "direct" && listOf("selected_proxy", "proxy_group").any { state.has(it) && state.opt(it) != "" })
+            conflictingDirectProxy(state, mode))
             return null
         val rows = state.optJSONArray("peers") ?: return null
         return List(minOf(16, rows.length())) { index ->
@@ -312,20 +315,32 @@ internal object NetBirdPresentation {
         val recent = age != null && age in 0..25_000
         val stale = !recent || sampled == null || sampled > nowWallMs || nowWallMs - sampled !in 0..25_000
         val phase = text(overlay.opt("phase"), 48)?.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]{0,47}")) } ?: "неизвестно"
+        val scoped = overlay.has("configuredInRunningProfile") || overlay.has("connectionState")
+        val activeSample = !stale && !connectionUnknown && bool(overlay, "active") == true && bool(state, "active") == true
         val paths = when {
-            state == null || mode == null || stale || connectionUnknown ||
-                bool(overlay, "active") != true || bool(state, "active") != true -> null
-            overlay.has("configuredInRunningProfile") || overlay.has("connectionState") ->
-                OverlayProviderHealth.currentPeerPaths(overlay, nowWallMs)
+            state == null || mode == null || !activeSample -> null
+            scoped -> OverlayProviderHealth.currentPeerPaths(overlay, nowWallMs)
             phase == "Started" || phase == "Connected" -> legacyPaths(state, mode)
             else -> null
         }
         val peers = section(state, "peers", false, nowWallMs, paths)
         val reason = text(overlay.opt("reason"), 64)?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) }
         val failure = text(overlay.opt("last_failure"), 512)?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }
+        // A fresh native sample can still belong to the previous network. The
+        // controller's owner check is independent of ICE evidence on this page.
+        val currentTransport = when {
+            !activeSample || state == null || mode == null || conflictingDirectProxy(state, mode) -> false
+            !scoped -> phase == "Started" || phase == "Connected"
+            phase != "Started" || overlay.opt("mode") != mode || state.opt("mode") != mode -> false
+            else -> {
+                val declared = OverlayProviderHealth.netBirdState(overlay)
+                declared != NetBirdConnectionState.UNKNOWN &&
+                    declared == NetBirdConnectionState.from(overlay, age ?: -1L, nowWallMs, 0, Long.MAX_VALUE)
+            }
+        }
         val servers = count(state, "relay_servers")
         val connected = count(state, "relay_connected")
-        val relay = if (!connectionUnknown && servers != null && servers > 0 && connected != null && connected <= servers)
+        val relay = if (currentTransport && servers != null && servers > 0 && connected != null && connected <= servers)
             "подключено $connected из $servers" else null
         val progress = coverage(diagnostics, results.view)?.takeIf { coverage ->
             val checkedRows = results.rows.count { it.state == "reply" || it.state == "no_reply" }
@@ -336,8 +351,7 @@ internal object NetBirdPresentation {
         }
         // The configured detour can outlive both the selected leaf and its network.
         // Keep the mode visible while waiting for a current, unambiguous selection.
-        val currentProxy = if (mode == "vless" && state != null && state.opt("mode") == mode &&
-            bool(overlay, "active") == true && bool(state, "active") == true && !stale && !connectionUnknown) {
+        val currentProxy = if (currentTransport && mode == "vless" && state != null && state.opt("mode") == mode) {
             text(state.opt("selected_proxy"), 96)?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
         } else null
         return Report(bool(overlay, "active"), phase, mode, currentProxy,

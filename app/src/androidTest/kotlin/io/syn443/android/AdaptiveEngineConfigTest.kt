@@ -65,6 +65,32 @@ class AdaptiveEngineConfigTest {
         getJSONObject("adaptive_routes").put("catalogueB64", b64("""{"hop-000":$profile}"""))
     }
 
+    @Test fun adaptiveXhttpModesMatchTheNativeParserWithoutChangingTheCatalogue() {
+        val config = setting()
+        val catalogue = payload(config, "catalogueB64")
+        val transport = JSONObject().put("type", "xhttp")
+        catalogue.getJSONObject("hop-000").put("type", "vless").put("uuid", uuid).put("transport", transport)
+        for (mode in listOf(null, "", "auto", "packet-up", "stream-up", "stream-one", "\u0085 stream-up\r\n", " ".repeat(4092) + "auto")) {
+            transport.put("mode", mode)
+            payload(config, "catalogueB64", catalogue)
+            val raw = config.toString()
+            EngineConfig.validateAssigned(raw)
+            val rendered = JSONObject(EngineConfig.render(raw, File("/synthetic/state")))
+            assertEquals(config.getJSONObject("adaptive_routes").getString("catalogueB64"),
+                rendered.getJSONObject("adaptive_routes").getString("catalogueB64"))
+        }
+        for (bad in listOf("unknown", "AUTO", "\u001cauto", " ".repeat(4093) + "auto", 1, true, JSONObject.NULL, JSONArray(), JSONObject())) {
+            transport.put("mode", bad)
+            payload(config, "catalogueB64", catalogue)
+            reject(config)
+        }
+        // Private profiles cannot replace their graph prefix with a separate download.
+        transport.put("mode", "packet-up").put("download", JSONObject()
+            .put("server", "192.0.2.2").put("server_port", 443).put("mode", "stream-up"))
+        payload(config, "catalogueB64", catalogue)
+        reject(config)
+    }
+
     @Test fun managedCatalogueValidatesEveryProtocolAndRetainsNativeExtractionMetadata() {
         val config = setting(4)
         val catalogue = payload(config, "catalogueB64")

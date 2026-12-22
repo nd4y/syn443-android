@@ -54,6 +54,16 @@ TRANSPORT_REQUIRED.update(
     for transport in ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
     for case in ('valid', 'wrong-uuid'))
 
+TRANSPORT_REQUIRED.update(
+    f'{group}/{transport}/wrong-trust-root'
+    for group in ('TestRegisteredDNSAAAAThroughXHTTP', 'TestRegisteredDNSAAAAThroughH3XHTTP')
+    for transport in ('tls', 'https', 'quic', 'h3'))
+TRANSPORT_REQUIRED.add('TestRegisteredXHTTPModeDatagrams')
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredXHTTPModeDatagrams/{version}/{mode}/{transport}'
+    for version in ('h2', 'h3') for mode in ('packet-up', 'stream-up', 'auto')
+    for transport in ('udp6', 'udp', 'tcp', 'tls', 'https', 'quic', 'h3'))
+
 REQUIRED = {
     'TestUnderlayCloseCancelsPendingDial',
     'TestUnderlayNetworkChangeCancelsPendingDial',

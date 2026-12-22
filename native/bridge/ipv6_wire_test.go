@@ -139,13 +139,66 @@ func TestRegisteredDNSAAAAThroughSSH(t *testing.T) {
 	}
 }
 
+// Observe the resolver's TLS handshake independently of the outer XHTTP
+// connection. A negative test must fail at the intended authentication layer.
+func xhttpResolverWire(t *testing.T, transport, scenario string) (map[string]any, *atomic.Int32) {
+	t.Helper()
+	var hellos atomic.Int32
+	t.Cleanup(func() {
+		want := transport != "udp" && transport != "tcp" && (scenario == "valid" || scenario == "wrong-trust-root")
+		if (hellos.Load() > 0) != want {
+			t.Error("unexpected resolver handshake behind XHTTP")
+		}
+	})
+	server, calls := routedAAAAWire(t, transport, scenario == "valid", func() { hellos.Add(1) })
+	if scenario == "wrong-trust-root" {
+		other, _, _ := wireTLS(t)
+		server["tls"].(map[string]any)["certificate"] = []string{other}
+	}
+	return server, calls
+}
+
+// Exercise the remaining upload modes with real UDP over VLESS and IPv6
+// destinations. The existing stream-one cases also check rejected credentials.
+func TestRegisteredXHTTPModeDatagrams(t *testing.T) {
+	for _, version := range []string{"h2", "h3"} {
+		for _, mode := range []string{"packet-up", "stream-up", "auto"} {
+			prefix := version + "/" + mode + "/"
+			t.Run(prefix+"udp6", func(t *testing.T) {
+				target, calls := udpEchoAtWire(t, "udp6", net.IPv6loopback)
+				exit, _ := xhttpWire(t, version, mode, mode)
+				client := wireBox(t, exit)
+				proxy, ok := client.Outbound().Outbound("exit")
+				if !ok {
+					t.Fatal("registered VLESS missing")
+				}
+				if err := udpPayloadWire(proxy, target.LocalAddr().(*net.UDPAddr)); err != nil || calls.Load() != 1 {
+					t.Fatal("XHTTP IPv6 datagram did not return exactly once", err)
+				}
+			})
+			for _, transport := range []string{"udp", "tcp", "tls", "https", "quic", "h3"} {
+				t.Run(prefix+transport, func(t *testing.T) {
+					server, calls := xhttpResolverWire(t, transport, "valid")
+					exit, _ := xhttpWire(t, version, mode, mode)
+					server["detour"] = "exit"
+					checkAAAAWire(t, server, calls, true, exit)
+				})
+			}
+		}
+	}
+}
+
 func TestRegisteredDNSAAAAThroughXHTTP(t *testing.T) {
 	// h3 and QUIC here are DNS transports inside VLESS. The outer XHTTP
 	// stream uses TLS/h2 so the first hop only needs TCP CONNECT.
 	for _, transport := range []string{"udp", "tcp", "tls", "https", "quic", "h3"} {
-		for _, scenario := range []string{"valid", "wrong-uuid", "wrong-entry-auth"} {
+		scenarios := []string{"valid", "wrong-uuid", "wrong-entry-auth"}
+		if transport != "udp" && transport != "tcp" {
+			scenarios = append(scenarios, "wrong-trust-root")
+		}
+		for _, scenario := range scenarios {
 			t.Run(transport+"/"+scenario, func(t *testing.T) {
-				server, calls := routedAAAAWire(t, transport, scenario == "valid", nil)
+				server, calls := xhttpResolverWire(t, transport, scenario)
 				exit, _ := vlessWire(t, "xhttp-h2")
 				destination := net.JoinHostPort(exit["server"].(string), strconv.Itoa(exit["server_port"].(int)))
 				// Observe the XHTTP socket separately: a rejected CONNECT must
@@ -245,13 +298,17 @@ func observeH3IngressWire(t *testing.T, exit map[string]any, calls *atomic.Int32
 
 func TestRegisteredDNSAAAAThroughH3XHTTP(t *testing.T) {
 	for _, transport := range []string{"udp", "tcp", "tls", "https", "quic", "h3"} {
-		for _, scenario := range []string{"valid", "wrong-uuid"} {
+		scenarios := []string{"valid", "wrong-uuid"}
+		if transport != "udp" && transport != "tcp" {
+			scenarios = append(scenarios, "wrong-trust-root")
+		}
+		for _, scenario := range scenarios {
 			t.Run(transport+"/"+scenario, func(t *testing.T) {
 				valid := scenario == "valid"
-				server, calls := routedAAAAWire(t, transport, valid, nil)
+				server, calls := xhttpResolverWire(t, transport, scenario)
 				exit, _ := vlessWire(t, "xhttp-h3")
 				exchanged := observeH3IngressWire(t, exit, calls)
-				if !valid {
+				if scenario == "wrong-uuid" {
 					exit["uuid"] = wireUUID(t)
 				}
 				server["detour"] = "exit"

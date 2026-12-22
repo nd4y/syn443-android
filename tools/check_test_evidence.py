@@ -356,7 +356,14 @@ if mode=="emulator":
         "overlayHealthRejectsStaleConflictingAndIncompleteEvidenceAtPageAndTimeLimits",
         "overlayHealthRechecksReadyOwnerGenerationEpochAndRevision",
         "overlayHealthSummaryLimitsClaimsToCurrentPageAndClearsRetiredPeers",
+        "currentUpstreamAndRelayRequireMatchingProfileEvidence",
+        "upstreamAndRelayWithdrawAndRecoverOnScreen",
     )} <= set(identities), "Missing NetBird profile-presence outcomes"
+    assert {
+        ("io.syn443.android.TransportPathsTest", "xhttpModesUseNativeWhitespaceAndKeepOriginalValues"),
+        ("io.syn443.android.TransportPathsTest", "xhttpRejectsInvalidUploadAndDownloadModesBeforeImport"),
+        ("io.syn443.android.AdaptiveEngineConfigTest", "adaptiveXhttpModesMatchTheNativeParserWithoutChangingTheCatalogue"),
+    } <= set(identities), "Missing XHTTP import validation outcomes"
     assert {("io.syn443.android.PhysicalLinkDetailsTest", name) for name in (
         "familyFactsExcludeLinkLocalAndKeepAddressAndDefaultRouteSeparate",
         "lostPhysicalLinkRemovesFamilyFactsFromVisibleDiagnostics",

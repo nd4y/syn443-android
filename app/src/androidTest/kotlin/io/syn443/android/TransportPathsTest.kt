@@ -108,6 +108,58 @@ class TransportPathsTest {
         denied(parallel, "transport_hop_limit")
     }
 
+    private fun xhttpConfig(transport: JSONObject) = config(hop("exit", "vless")
+        .put("server", "192.0.2.1").put("server_port", 443).put("uuid", "00000000-0000-4000-8000-000000000001")
+        .put("transport", transport))
+
+    @Test fun xhttpModesUseNativeWhitespaceAndKeepOriginalValues() {
+        fun checkTransport(transport: JSONObject) {
+            val raw = xhttpConfig(transport).toString()
+            EngineConfig.validate(raw)
+            EngineConfig.validateAssigned(raw)
+            val rendered = JSONObject(EngineConfig.render(raw, java.io.File("/synthetic/state")))
+            assertEquals(transport.toString(), rendered.getJSONArray("outbounds").getJSONObject(0)
+                .getJSONObject("transport").toString())
+        }
+        val upload = JSONObject().put("type", "xhttp")
+        checkTransport(upload)
+        val modes = listOf("", "  ", "auto", "stream-one", "packet-up", "stream-up", "\u0085\tstream-up\r\n")
+        for (mode in modes) checkTransport(upload.put("mode", mode))
+        // A nil download in a serialized native profile is not a separate leg.
+        checkTransport(upload.put("mode", " stream-one ").put("download", JSONObject.NULL))
+        val download = JSONObject().put("server", "192.0.2.2").put("server_port", 443)
+        upload.put("mode", " packet-up ").put("download", download)
+        checkTransport(upload)
+        for (mode in modes) {
+            download.put("mode", mode)
+            checkTransport(upload)
+        }
+    }
+
+    @Test fun xhttpRejectsInvalidUploadAndDownloadModesBeforeImport() {
+        val upload = JSONObject().put("type", "xhttp")
+        val root = xhttpConfig(upload)
+        val download = JSONObject().put("server", "192.0.2.2").put("server_port", 443)
+        for (bad in listOf("unsupported", "AUTO", "stream up", "\u001cauto", 1, false, JSONObject.NULL, JSONArray(), JSONObject())) {
+            upload.remove("download")
+            upload.put("mode", bad)
+            denied(root, "invalid_xhttp_mode")
+            upload.put("mode", "packet-up").put("download", download.put("mode", bad))
+            denied(root, "invalid_xhttp_mode")
+        }
+        download.remove("mode")
+        download.put("Mode", "auto")
+        denied(root, "ambiguous_transport_field")
+        download.remove("Mode")
+        upload.put("mode", "\u0085stream-one\u00a0")
+        denied(root, "xhttp_download_ignored")
+        upload.put("mode", "auto").put("download", false)
+        denied(root, "invalid_xhttp_download")
+        upload.remove("download")
+        upload.put("Mode", "auto")
+        denied(root, "ambiguous_transport_field")
+    }
+
     @Test fun dnsAndPayloadUseCarrierCapabilitiesWithoutDirectFallback() {
         val entry = hop("entry", "http")
         val exit = hop("exit", "vless", "entry").put("transport", JSONObject().put("type", "xhttp"))

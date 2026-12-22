@@ -43,6 +43,18 @@ internal object TransportPaths {
         }
     }
 
+    // Match sing-box NormalizeXHTTPMode (Go strings.TrimSpace). Validate only:
+    // an omitted or empty download mode inherits the upload mode in the SDK.
+    private fun JSONObject.xhttpMode(): String {
+        val raw = opt("mode") ?: return ""
+        require(raw is String) { "invalid_xhttp_mode" }
+        val mode = raw.trim { Character.isSpaceChar(it) || it in '\t'..'\r' || it == '\u0085' }
+        return when (mode) {
+            "", "auto", "packet-up", "stream-up", "stream-one" -> mode
+            else -> throw IllegalArgumentException("invalid_xhttp_mode")
+        }
+    }
+
     // Pinned XHTTP chooses the HTTP version independently for each direction.
     // REALITY always uses h2. Ordinary TLS looks only at the first ALPN token.
     private fun usesHTTP3(endpoint: JSONObject): Boolean {
@@ -92,6 +104,11 @@ internal object TransportPaths {
         val transport = if (type == "vless") node.optJSONObject("transport") else null
         transport?.canonical("type")
         val xhttp = transport?.takeIf { it.text("type") == "xhttp" }
+        if (xhttp != null) {
+            xhttp.canonical("mode", "download")
+            // A stream-one upload would silently discard a separate download.
+            require(xhttp.xhttpMode() != "stream-one" || xhttp.isNull("download")) { "xhttp_download_ignored" }
+        }
         val h3 = type == "vless" && usesHTTP3(node) && xhttp != null
         val payload = when (type) {
             "vless" -> Path(tcp = allows("tcp"), udp = allows("udp"), vlessExit = true)
@@ -394,12 +411,10 @@ internal object TransportPaths {
                         val proxy = proxyHop(node, networks)
                         val payload = proxy.through(prefix)
                         val xhttp = proxy.xhttp
-                        xhttp?.canonical("mode", "download")
                         if (xhttp != null && !xhttp.isNull("download")) {
-                            // The pinned parser discards a download supplied with stream-one.
-                            require(xhttp.text("mode").trim() != "stream-one") { "xhttp_download_ignored" }
                             val download = requireNotNull(xhttp.optJSONObject("download")) { "invalid_xhttp_download" }
                             download.canonical("detour", "server", "server_port", "tls", "mode")
+                            download.xhttpMode()
                             val address = download.text("server")
                             val port = download.opt("server_port")
                             require(address.isNotBlank() && port is Int && port in 1..65535) { "invalid_xhttp_download" }
