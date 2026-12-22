@@ -50,10 +50,21 @@ func dnsWire(t *testing.T, transport string) (map[string]any, *atomic.Int32) {
 
 func dnsQuestionWire(t *testing.T, transport string, qtype uint16) (map[string]any, *atomic.Int32) {
 	t.Helper()
+	return dnsQuestionWireWithTLSObserver(t, transport, qtype, nil)
+}
+
+func dnsQuestionWireWithTLSObserver(t *testing.T, transport string, qtype uint16, hello func()) (map[string]any, *atomic.Int32) {
+	t.Helper()
 	certificate, _, keyPair := wireTLS(t)
 	calls := &atomic.Int32{}
 	options := map[string]any{"type": transport, "tag": "resolver", "server": "127.0.0.1"}
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{keyPair}, MinVersion: tls.VersionTLS13}
+	if hello != nil {
+		tlsConfig.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			hello()
+			return nil, nil // Keep the original certificate and handshake settings.
+		}
+	}
 	if transport != "udp" && transport != "tcp" {
 		options["tls"] = map[string]any{"enabled": true, "server_name": "wire.example.invalid", "certificate": []string{certificate}}
 	}

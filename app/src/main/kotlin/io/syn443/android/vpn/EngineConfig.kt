@@ -14,7 +14,9 @@ import org.json.JSONObject
 
 object EngineConfig {
     private val supported = setOf("direct", "http", "socks", "vless", "ssh", "selector", "urltest", "netbird")
-    private class CheckedGraph(val value: JSONObject, val overlayTags: Set<String>)
+    private class CheckedGraph(
+        val value: JSONObject, val overlayTags: Set<String>, val onlyIPv4Final: Boolean = false,
+    )
 
     fun validate(raw: String) { validated(raw) }
     private fun validated(raw: String): CheckedGraph {
@@ -132,7 +134,8 @@ object EngineConfig {
         RouteSnapshot.validate(value, paths)
         if (adaptive != null) validateAdaptive(value, adaptive)
         ManagedFailoverPlan.read(value)
-        return CheckedGraph(value, paths.overlayTags)
+        val effectiveFinal = final.ifEmpty { outbounds.getJSONObject(0).getString("tag") }
+        return CheckedGraph(value, paths.overlayTags, effectiveFinal in paths.onlyIPv4Tags)
     }
     private fun utf8Bytes(value: String): Int = java.nio.charset.StandardCharsets.UTF_8.newEncoder()
         .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
@@ -438,6 +441,13 @@ object EngineConfig {
             else validated(raw)
         return renderChecked(graph, stateRoot, material, routes, observe)
     }
+    private fun unconditionalIPv6Drop(rule: JSONObject): Boolean {
+        if (rule.length() != 3 || rule.opt("action") != "reject" || rule.opt("method") != "drop") return false
+        if (rule.opt("ip_version") == 6) return true
+        val cidrs = rule.opt("ip_cidr")
+        return cidrs == "::/0" || cidrs is JSONArray && cidrs.length() == 1 && cidrs.opt(0) == "::/0"
+    }
+
     private fun renderChecked(graph:CheckedGraph,stateRoot:java.io.File,material:OverlayRuntimeMaterial?,
         routes: ((NetBirdWifiRoutes?) -> Unit)?, observe: ((EffectiveConfig) -> Unit)?):String {
         val tags = graph.overlayTags
@@ -481,7 +491,16 @@ object EngineConfig {
         val route = value.optJSONObject("route") ?: JSONObject()
         val rules = route.optJSONArray("rules") ?: JSONArray()
         val combined = JSONArray().put(JSONObject().put("port", 53).put("action", "hijack-dns"))
-        for (i in 0 until rules.length()) combined.put(rules.get(i))
+        // Apply the guard only to the native copy. Earlier explicit paths keep
+        // their priority, and the signed rule budget and hash stay unchanged.
+        var guardIPv6 = graph.onlyIPv4Final
+        for (i in 0 until rules.length()) {
+            val rule = rules.getJSONObject(i)
+            combined.put(rule)
+            if (guardIPv6 && unconditionalIPv6Drop(rule)) guardIPv6 = false
+        }
+        if (guardIPv6) combined.put(JSONObject().put("ip_cidr", JSONArray().put("::/0"))
+            .put("action", "reject").put("method", "drop"))
         route.put("rules", combined).put("auto_detect_interface", true)
         value.put("route", route)
         return value.toString().also {

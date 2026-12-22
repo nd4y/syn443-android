@@ -40,6 +40,11 @@ class AdaptiveRuntime private constructor(
         require(tags[groupID] == tag) { "invalid_adaptive_group" }
         return graph.hasReachableExit(groupID, ipv4Only)
     }
+    // Explicit IPv6 requirements must work on every exit. A terminal block
+    // instead needs proof that no reachable exit can handle IPv6.
+    fun onlyIPv4Exits(groupID: String, tag: String): Boolean =
+        hasIPv4OnlyExit(groupID, tag) && !graph.hasReachableExit(groupID, profiles.keys - ipv4Only)
+
     fun hasNonTcpExit(groupID: String, tag: String): Boolean {
         require(tags[groupID] == tag) { "invalid_adaptive_group" }
         return graph.hasReachableExit(groupID, nonTcp)

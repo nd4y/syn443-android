@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/sagernet/sing-box/option"
 )
@@ -62,6 +64,7 @@ type probeOutbound struct {
 	Tag       string          `json:"tag"`
 	Detour    string          `json:"detour"`
 	Kind      string          `json:"type"`
+	URL       string          `json:"url"`
 	Version   string          `json:"version"`
 	Network   json.RawMessage `json:"network,omitempty"`
 	Members   []string        `json:"outbounds"`
@@ -163,8 +166,29 @@ func (cfg *routeProbeConfig) admit(wire *privateAdaptiveWire) bool {
 		exits[tag] = exit
 		return exit
 	}
-	for tag := range nodes {
-		resolve(tag)
+	for tag, node := range nodes {
+		exit := resolve(tag)
+		// The URLTest scheduler always starts a TCP check, even if the
+		// caller did not configure a separate route_checks plan.
+		if node.Kind == "urltest" {
+			if !exit.tcp {
+				return false
+			}
+			if node.URL != "" {
+				target, err := url.Parse(node.URL)
+				if err != nil || target.Hostname() == "" || target.Scheme != "http" && target.Scheme != "https" ||
+					target.User != nil || strings.Contains(node.URL, "#") || strings.HasSuffix(target.Host, ":") ||
+					!exit.ipv6 && checkNeedsIPv6(routeCheck{Target: node.URL}) {
+					return false
+				}
+				if target.Port() != "" {
+					port, err := strconv.ParseUint(target.Port(), 10, 16)
+					if err != nil || port == 0 {
+						return false
+					}
+				}
+			}
+		}
 	}
 	for _, row := range cfg.Checks {
 		if !exits.permits(row.Outbound, row.Checks, row.Profile) {

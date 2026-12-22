@@ -106,7 +106,11 @@ check_selector_sessions() {
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done
-    for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch TestAdaptiveGroupsEnforceIPv6WithoutLiteralTargets; do
+    for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit \
+        TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch \
+        TestAdaptiveGroupsEnforceIPv6WithoutLiteralTargets TestImplicitURLTestRequiresEveryExit \
+        TestImplicitURLTestRequiresEveryExit/{unusable-default,dual,invalid,alias,mapped,query,nested,v4} \
+        TestImplicitURLTestRequiresEveryExit/{scheme,credentials,fragment,empty-port,zero-port,overflow-port,first-port,last-port}; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done

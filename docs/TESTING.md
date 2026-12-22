@@ -993,17 +993,45 @@ test provides no physical handover timing.
 
 ## Transport matrix and NetBird views
 
-The native job requires 82 additional Go run/pass pairs in each of the ordinary
-and race streams. They cover the client/server XHTTP mode combinations on h2
-and h3, blocked UDP, a four-hop SSH key route, invalid SSH configuration,
-IPv6 TCP and UDP payloads over VLESS, AAAA answers over six DNS transports
-and authenticated DNS over SSH. IPv6 destinations use loopback. The outer
-links are IPv4. These fixtures cannot establish physical carrier support.
+AC21 reports the sender's view of its VPN on the first DNS timeout. The
+two bits in each of `bgBefore` and `bgAfter` indicate unrelated datagrams and
+questions from an earlier phase, respectively, before and during the sample
+call. No names, addresses or challenge values are exported. The fixture
+keeps its original deadline and sends each question only once.
+
+The native transport matrix requires 124 Go run/pass pairs in each of the
+ordinary and race streams. It covers XHTTP client/server modes on h2 and h3,
+blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
+The DNS transports are UDP, TCP, TLS, HTTPS, QUIC and HTTP/3. Each runs inside
+VLESS/XHTTP stream-one over h2 through an authenticated HTTP CONNECT entry
+and separately over h3 through an observed UDP socket with a stable port.
+Both paths reject a wrong VLESS UUID. The h2 chain also rejects bad entry
+credentials. The h3 test requires bidirectional outer UDP traffic before a
+DNS question reaches the resolver. Question counts are checked again after
+shutdown to catch late retries.
+
+SSH cases cover password authentication, a four-hop key route, server pins,
+invalid settings, TCP forwarding and explicit UDP refusal. DNS over SSH
+uses TCP, TLS and HTTPS. An invalid SSH pin prevents the resolver handshake.
+An untrusted resolver certificate permits a ClientHello but no DNS question.
+The outer links use IPv4 loopback. Provider and physical carrier acceptance
+require separate evidence.
 The patched race suite must also observe a cancelled split download releasing
 the server while it is still waiting for its first upload. A rejected upload
 must never keep a peer handler alive after the download is cancelled.
 
 `TransportPathsTest` checks preflight before Android opens an engine.
+An autonomous URLTest requires a TCP-capable path through every member,
+including direct aliases. An IPv6 literal in the URL host requires dual-stack
+support on every exit, even without a separate route check. IPv6 text in
+the query string does not change the dial target. Native admission repeats
+this check before starting the SDK.
+
+`IPv4OnlyFinalTest` checks the runtime IPv6 drop after higher-priority rules.
+The guard applies only when every reachable default exit is IPv4-only. It
+does not change signed policy bytes, remove working IPv6 paths from mixed
+groups or establish reachability on a physical network.
+
 Every selectable branch is visited. Route depth counts proxy hops separately
 from selector nesting. A TCP entry can carry a VLESS datagram inside h2.
 HTTP/3 requires a UDP entry. The SSH adapter accepts only pinned servers and

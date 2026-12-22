@@ -56,6 +56,10 @@ internal fun udpTrace(reply: String, size: Int, overlay: Boolean = false): Strin
         .findAll(reply).singleOrNull()?.groupValues?.get(1) ?: "unknown"
 }
 
+private fun udpOwner(reply: String): String =
+    Regex("""(?:^|[\[{, ])udpOwner=(stable|changed|no_vpn|no_dns|no_routes|unknown)(?=[,\]} ]|$)""")
+        .findAll(reply).singleOrNull()?.groupValues?.get(1) ?: "unknown"
+
 /** Hermetic real TUN -> Go TCP/IP stack -> HTTP CONNECT proxy -> synthetic HTTP response. */
 class VpnLifecycleTest {
     @get:Rule val testName = TestName()
@@ -505,7 +509,14 @@ class VpnLifecycleTest {
     @Test fun retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid() {
         await { wifiPresent(requireValidated = true) }
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
-        val challenge = AtomicReference<String>()
+        // Only presence bits leave the fixture: unrelated datagram, earlier
+        // challenge. The boundary is the sample IPC, not a TUN timestamp.
+        class DnsWindow(val token: String?, val earlier: List<String>, val sampling: Boolean) {
+            val unrelated = AtomicBoolean()
+            val late = AtomicBoolean()
+            fun bits() = (if (unrelated.get()) "1" else "0") + (if (late.get()) "1" else "0")
+        }
+        val window = AtomicReference(DnsWindow(null, emptyList(), false))
         // Absent means no matching question. False records a match before send()
         // returns, so even an unfinished reply fails the stopped-phase check.
         val dnsReceipts = ConcurrentHashMap<String, Boolean>()
@@ -517,8 +528,16 @@ class VpnLifecycleTest {
                 while (!resolver.isClosed) {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
                     resolver.receive(packet)
-                    val token = challenge.get() ?: continue
-                    val observed = TunnelTrafficProvider.fixtureQuestion(packet, token)
+                    val current = window.get()
+                    val token = current.token
+                    val observed = if (token == null) 0 else TunnelTrafficProvider.fixtureQuestion(packet, token)
+                    if (!current.sampling || observed == 0) {
+                        if (observed != 0 || current.earlier.any { TunnelTrafficProvider.fixtureQuestion(packet, it) != 0 }) {
+                            current.late.set(true)
+                        } else current.unrelated.set(true)
+                    }
+                    // Keep the previous challenge answerable until the next dispatch.
+                    if (token == null) continue
                     if (observed != 0) arrivals.add("$token-$observed")
                     val type = TunnelTrafficProvider.prepareReply(packet, token)
                     if (type != 0) {
@@ -584,6 +603,8 @@ class VpnLifecycleTest {
             fun sample(phase: String, expectedPid: Int?) {
                 val expected = expectedPid != null
                 val token = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+                val before = window.get()
+                val during = DnsWindow(token, before.earlier + listOfNotNull(before.token), true)
                 val command = "content call --uri content://io.syn443.android.test.traffic --method"
                 var readyEpoch = -1L
                 var readyApply = unavailable
@@ -638,6 +659,7 @@ class VpnLifecycleTest {
                 var step = "window_before"
                 var result = "none"
                 var sockets = "unknown"
+                var sender = "unknown"
                 var boundary = if (expected) "unchecked" else "no_reader"
                 try {
                     val epoch = assertWindow(expectedPid)
@@ -656,12 +678,14 @@ class VpnLifecycleTest {
                         assertTrue(boundary == "stable" || boundary == "unavailable")
                     }
                     step = "provider"
-                    challenge.set(token)
+                    window.set(during)
                     val reply = shell("$command sample --arg $token").toString(Charsets.UTF_8)
+                    window.set(DnsWindow(token, during.earlier, false))
                     // One provider invocation contains all three probes. Observe the
                     // boundary immediately on return, even when the first probe timed out.
                     if (expected) boundary = inspectBoundary()
                     sockets = udpTrace(reply, 2)
+                    sender = udpOwner(reply)
                     val invalid = Regex("""result=invalid_(uid|before|dns_aaaa|dns_a|ipv6|after)\b""")
                     val outcomes = Regex("""result=${token}_((?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout))\b""")
                     result = invalid.find(reply)?.groupValues?.get(1)
@@ -687,8 +711,9 @@ class VpnLifecycleTest {
                     val receipts = listOf(a != null, aaaa != null, token in ipv6Receipts)
                         .joinToString("") { if (it) "1" else "0" }
                     val named = listOf("$token-1", "$token-28").joinToString("") { if (it in arrivals) "1" else "0" }
-                    throw AssertionError("SYN443_AC21_V3 phase=$phase step=$step result=$result receipts=$receipts " +
-                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)} named=$named sockets=$sockets")
+                    throw AssertionError("SYN443_AC21_V4 phase=$phase step=$step result=$result receipts=$receipts " +
+                        "apply=$boundary a=${state(a)} aaaa=${state(aaaa)} named=$named sockets=$sockets " +
+                        "sender=$sender bgBefore=${before.bits()} bgAfter=${during.bits()}")
                 }
             }
             sample("baseline", original)
@@ -850,8 +875,7 @@ class VpnLifecycleTest {
                     .joinToString("") { if (it) "1" else "0" }
                 val sockets = udpTrace(result, 5)
                 val overlay = udpTrace(result, 2, overlay = true)
-                val sender = Regex("""(?:^|[\[{, ])udpOwner=(stable|changed|no_vpn|no_dns|no_routes|unknown)(?=[,\]} ]|$)""")
-                    .findAll(result).singleOrNull()?.groupValues?.get(1) ?: "unknown"
+                val sender = udpOwner(result)
                 val same = runCatching {
                     val current = status()
                     listOf(native == pid(), generation == current.getLong("generation"),

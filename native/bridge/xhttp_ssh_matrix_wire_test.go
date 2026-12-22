@@ -2,12 +2,14 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 	"golang.org/x/crypto/ssh"
 )
@@ -207,6 +210,55 @@ func TestRegisteredSSHKeyThroughXHTTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRegisteredSSHRejectsUDPWithoutDirectFallback(t *testing.T) {
+	target := listenWire(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
+	entry, pin := sshWire(t, target.listener.Addr().String())
+	node := entry.node("ssh", "exit")
+	node["user"], node["password"], node["host_key"] = "fixture", "fixture-pass", []string{pin}
+	var received *atomic.Int32
+	t.Cleanup(func() {
+		if received != nil && received.Load() != 1 {
+			t.Error("unexpected final count at the UDP control socket")
+		}
+	})
+	echo, received := udpEchoWire(t)
+	address := echo.LocalAddr().(*net.UDPAddr)
+	client := wireBox(t, node, map[string]any{"type": "direct", "tag": "control"})
+	proxy, ok := client.Outbound().Outbound("exit")
+	if !ok || !slices.Equal(proxy.Network(), []string{"tcp"}) {
+		t.Fatal("expected the registered TCP-only SSH exit")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	destination := M.ParseSocksaddr(address.String())
+	packets, err := proxy.ListenPacket(ctx, destination)
+	if packets != nil {
+		_ = packets.Close()
+		t.Fatal("SSH returned a UDP packet socket")
+	}
+	if !errors.Is(err, os.ErrInvalid) || ctx.Err() != nil {
+		t.Fatal("SSH did not explicitly reject packet forwarding", err)
+	}
+	conn, err := proxy.DialContext(ctx, "udp", destination)
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("SSH returned a connected UDP socket")
+	}
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatal("SSH did not reject connected UDP before the deadline", err)
+	}
+	// The same SSH exit must work for TCP. Confirm that a direct UDP
+	// escape would also have been visible at the monitored destination.
+	if err := payloadWire(t, proxy, target.listener.Addr().String()); err != nil ||
+		entry.calls.Load() != 1 || target.calls.Load() != 1 || received.Load() != 0 {
+		t.Fatal("unexpected SSH forwarding counts or failed TCP control", err)
+	}
+	control, ok := client.Outbound().Outbound("control")
+	if !ok || udpPayloadWire(control, address) != nil || received.Load() != 1 {
+		t.Fatal("explicit UDP control did not reach the echo socket exactly once")
 	}
 }
 

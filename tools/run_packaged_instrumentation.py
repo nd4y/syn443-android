@@ -190,17 +190,19 @@ def valid_udp_sockets(sockets, size):
 def ac21_checkpoint(stack_head):
     # Admit only the synthetic outcome, never the per-probe challenge, shell reply or exception text.
     match = re.fullmatch(
-        r'java\.lang\.AssertionError: SYN443_AC21_V([123]) phase=(baseline|no_reader|restored) '
+        r'java\.lang\.AssertionError: SYN443_AC21_V([1234]) phase=(baseline|no_reader|restored) '
         r'step=(window_before|provider|window_after|receipts) '
         r'result=(none|uid|before|dns_a|dns_aaaa|ipv6|after|unknown|(?:ok|timeout)_(?:ok|timeout)_(?:ok|timeout)) '
         r'receipts=([01]{3})(?: apply=(unchecked|no_reader|incomplete|changed|unavailable|stable) '
         r'a=(missing|pending|sent) aaaa=(missing|pending|sent))?'
-        r'(?: named=([01]{2}) sockets=([nrx]{2}|unknown))?', stack_head,
+        r'(?: named=([01]{2}) sockets=([nrx]{2}|unknown))?'
+        r'(?: sender=(stable|changed|no_vpn|no_dns|no_routes|unknown) bgBefore=([01]{2}) bgAfter=([01]{2}))?',
+        stack_head,
     )
     if not match:
         return None
-    version, phase, step, result, receipts, boundary, a, aaaa, named, sockets = match.groups()
-    if (version == '3') != (named is not None):
+    version, phase, step, result, receipts, boundary, a, aaaa, named, sockets, sender, before, after = match.groups()
+    if (version in ('3', '4')) != (named is not None) or (version == '4') != (sender is not None):
         return None
     if version == '1':
         return (phase, step, result, receipts) if boundary is None else None
@@ -215,7 +217,23 @@ def ac21_checkpoint(stack_head):
         return None
     if sockets != 'unknown' and result.count('_') == 2 and 'x' in sockets:
         return None
-    return basic + (named, sockets)
+    trace = basic + (named, sockets)
+    if version == '3':
+        return trace
+    # A timeout observation may survive a later probe or post-check error.
+    if sender != 'unknown':
+        timeout = result.count('_') == 2 and 'timeout' in result.split('_')[:2]
+        if not timeout and result not in ('dns_aaaa', 'ipv6', 'after'):
+            return None
+        if sockets != 'unknown' and sockets[0] == 'x':
+            return None
+    # No earlier challenge exists before the baseline sample. No dispatch
+    # means the worker could only have observed the pre-sample window.
+    if phase == 'baseline' and (before[1] == '1' or after[1] == '1'):
+        return None
+    if step == 'window_before' and (result != 'none' or after != '00'):
+        return None
+    return trace + (sender, before, after)
 
 
 def handover_receipt(match, size):
@@ -498,7 +516,11 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     boundary, a, aaaa, *trace = observations
                     line += f', apply={boundary}, a={a}, aaaa={aaaa}'
                     if trace:
-                        line += f', named={trace[0]}, sockets={trace[1]}'
+                        named, sockets, *link = trace
+                        line += f', named={named}, sockets={sockets}'
+                        if link:
+                            sender, before, after = link
+                            line += f', sender={sender}, bgBefore={before}, bgAfter={after}'
                 print(line)
             if code in (-1, -2) and handover_checkpoints.get((classname, method)) is not None:
                 result, udp, same, *trace = handover_checkpoints[classname, method]

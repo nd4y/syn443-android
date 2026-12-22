@@ -234,6 +234,54 @@ func TestProbeTCPPayloadNetworks(t *testing.T) {
 	}
 }
 
+func TestImplicitURLTestRequiresEveryExit(t *testing.T) {
+	for _, tc := range []struct {
+		name, member, target string
+		ok                   bool
+	}{
+		{"unusable-default", "packets", "", false},
+		{"dual", "last", "https://[2001:db8::1]/", true},
+		{"invalid", "last", "https:///no-host", false},
+		{"scheme", "last", "ftp://probe.example.invalid/", false},
+		{"credentials", "last", "https://name@probe.example.invalid/", false},
+		{"fragment", "last", "https://probe.example.invalid/#", false},
+		{"empty-port", "last", "https://probe.example.invalid:/", false},
+		{"zero-port", "last", "https://[2001:db8::1]:0/", false},
+		{"overflow-port", "last", "https://probe.example.invalid:65536/", false},
+		{"first-port", "last", "http://probe.example.invalid:1/", true},
+		{"last-port", "last", "https://probe.example.invalid:65535/", true},
+		{"alias", "alias", "https://[2001:db8::1]/", false},
+		{"mapped", "legacy", "https://[::ffff:192.0.2.5]:8443/", false},
+		{"query", "alias", "https://probe.example.invalid/log/::1?ip=::2", true},
+		{"nested", "mixed", "https://[2001:db8::1]/", false},
+		{"v4", "mixed", "https://192.0.2.7/", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := routeProbeConfig{Outbounds: []probeOutbound{
+				{Tag: "packets", Kind: "vless", Network: json.RawMessage(`"udp"`)},
+				{Tag: "legacy", Kind: "socks", Version: "4a"},
+				{Tag: "alias", Kind: "direct", Detour: "legacy"},
+				{Tag: "last", Kind: "http", Detour: "legacy"},
+				{Tag: "local", Kind: "direct"},
+				{Tag: "mixed", Kind: "selector", Members: []string{"alias", "last"}},
+				{Tag: "auto", Kind: "urltest", Members: []string{"local", tc.member}, URL: tc.target},
+			}}
+			if cfg.admit(nil) != tc.ok {
+				t.Fatal("unexpected implicit URL test admission")
+			}
+			if tc.ok {
+				return
+			}
+			p := &checkPlanNoPlatform{}
+			encoded := privateAdaptiveMarshal(t, map[string]any{"outbounds": cfg.Outbounds})
+			if instance, err := NewRuntime(string(encoded), "", 0, p, "fixture", 1, bootMillis()+60_000); instance != nil || err == nil ||
+				err.Error() != "invalid route probe configuration" || p.calls.Load() != 0 {
+				t.Fatal("implicit URL test reached SDK construction")
+			}
+		})
+	}
+}
+
 func TestProbeTCPPreflightAndLateDispatch(t *testing.T) {
 	raw := []byte(`{"outbounds":[
 		{"tag":"datagrams","type":"socks","version":"5","network":["udp"]},
@@ -241,7 +289,7 @@ func TestProbeTCPPreflightAndLateDispatch(t *testing.T) {
 		 "transport":{"type":"xhttp"},"tls":{"enabled":true,"alpn":["h3"]}},
 		{"tag":"wrap","type":"direct","detour":"datagrams"},
 		{"tag":"mixed","type":"selector","outbounds":["stream","datagrams"]},
-		{"tag":"outer","type":"urltest","outbounds":["mixed","stream"]},
+		{"tag":"outer","type":"selector","outbounds":["mixed","stream"]},
 		{"tag":"v4","type":"socks","version":"4a"},
 		{"tag":"mesh","type":"netbird"},
 		{"tag":"compatible","type":"selector","outbounds":["v4","stream"]}

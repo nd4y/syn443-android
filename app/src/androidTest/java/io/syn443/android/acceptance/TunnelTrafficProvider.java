@@ -171,8 +171,14 @@ public final class TunnelTrafficProvider extends ContentProvider {
                 return result;
             }
             String a = dns(arg, 1, Sample.NORMAL, trace);
+            // Capture the first DNS timeout before the next probe can mask a
+            // transient change in this UID's VPN. Never retry the timed-out send.
+            if ("timeout".equals(a)) result.putString("udpOwner", failureLink(connectivity, vpn));
             stage = "dns_aaaa";
             String aaaa = dns(arg, 28, Sample.NORMAL, trace);
+            if ("timeout".equals(aaaa) && !result.containsKey("udpOwner")) {
+                result.putString("udpOwner", failureLink(connectivity, vpn));
+            }
             stage = "ipv6";
             String outcomes = a + "_" + aaaa + "_" + ipv6(arg);
             stage = "after";
@@ -181,7 +187,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
         } catch (Exception failure) {
             // A setup, route, I/O or parsing failure cannot stand in for a timed-out probe.
             result.putString("result", "invalid_" + stage);
-            if (split && vpn != null) result.putString("udpOwner", splitFailureLink(connectivity, vpn));
+            if (split && vpn != null) result.putString("udpOwner", failureLink(connectivity, vpn));
         } finally {
             Binder.restoreCallingIdentity(caller);
             if (split || handover || "sample".equals(method)) trace.publish(result, split);
@@ -209,7 +215,7 @@ public final class TunnelTrafficProvider extends ContentProvider {
 
     // Failure-only snapshot in the sending UID. No network probe or retry. A
     // failed observation must never replace the original traffic failure.
-    private static String splitFailureLink(ConnectivityManager connectivity, Network expected) {
+    private static String failureLink(ConnectivityManager connectivity, Network expected) {
         try {
             Network active = connectivity.getActiveNetwork();
             if (active == null) return "no_vpn";

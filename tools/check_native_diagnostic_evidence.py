@@ -6,17 +6,22 @@ import sys
 TRANSPORT_REQUIRED = {
     'TestRegisteredXHTTPClientServerMatrix',
     'TestRegisteredXHTTPBlockedUDPDoesNotRetryOnTCP',
+    'TestRegisteredSSHPasswordHostKeyAndActualChannelPayload',
+    'TestRegisteredSSHRejectsUDPWithoutDirectFallback',
     'TestRegisteredSSHKeyThroughXHTTP',
     'TestRegisteredSSHRejectsUnsafeConfiguration',
     'TestRegisteredVLESSIPv6Loopback',
     'TestRegisteredDNSAAAA',
     'TestRegisteredDNSAAAAThroughSSH',
     'TestRegisteredDNSAAAAThroughXHTTP',
+    'TestRegisteredDNSAAAAThroughH3XHTTP',
 }
 _XHTTP_MODES = ('auto', 'packet-up', 'stream-up', 'stream-one')
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredXHTTPClientServerMatrix/{version}/{client}/{server}'
     for version in ('h2', 'h3') for client in _XHTTP_MODES for server in _XHTTP_MODES)
+TRANSPORT_REQUIRED.update('TestRegisteredSSHPasswordHostKeyAndActualChannelPayload/' + case for case in (
+    'none', 'password', 'host-key', 'refused'))
 TRANSPORT_REQUIRED.update('TestRegisteredSSHKeyThroughXHTTP/' + case for case in (
     'plain', 'encrypted', 'rotated-pin', 'wrong-key', 'wrong-host', 'wrong-uuid', 'denied-destination'))
 TRANSPORT_REQUIRED.update('TestRegisteredSSHRejectsUnsafeConfiguration/' + case for case in (
@@ -32,11 +37,16 @@ TRANSPORT_REQUIRED.update(
     for case in (('valid',) if transport in ('udp', 'tcp') else ('valid', 'wrong-trust-root')))
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredDNSAAAAThroughSSH/{transport}/{case}'
-    for transport in ('tls', 'https') for case in ('valid', 'wrong-host'))
+    for transport in ('tcp', 'tls', 'https')
+    for case in (('valid', 'wrong-host') if transport == 'tcp' else ('valid', 'wrong-host', 'wrong-trust-root')))
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredDNSAAAAThroughXHTTP/{transport}/{case}'
     for transport in ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
     for case in ('valid', 'wrong-uuid', 'wrong-entry-auth'))
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredDNSAAAAThroughH3XHTTP/{transport}/{case}'
+    for transport in ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
+    for case in ('valid', 'wrong-uuid'))
 
 REQUIRED = {
     'TestVLESSDetourRechecksTCPBeforeEachDial',

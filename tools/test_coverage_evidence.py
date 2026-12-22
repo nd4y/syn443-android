@@ -122,9 +122,10 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing split DNS and assigned HTTP device evidence')
 
-    def test_adaptive_ipv6_requires_all_three_exact_device_cases(self):
+    def test_adaptive_ipv6_requires_exact_runtime_and_device_cases(self):
         self.assert_named_outcome_gate('ADAPTIVE_ADDRESS_FAMILY_REQUIRED', [
-            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('jvm', 1, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing adaptive address family outcomes')
 
     def test_https_proofs_require_every_named_health_policy_identity_and_device_case(self):

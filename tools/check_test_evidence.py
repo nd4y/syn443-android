@@ -83,15 +83,22 @@ if mode == "emulator":
     assert len(identities) >= minimum, "Missing additive large-text viewport evidence"
 
 ADAPTIVE_ADDRESS_FAMILY_REQUIRED = {
+    "jvm": [
+        ("io.syn443.decision.AdaptiveRuntimeTest", "terminalIPv4GuardRequiresOnlyReachableIPv4Exits"),
+    ],
     "emulator": [
         ("io.syn443.android.AdaptiveEngineConfigTest", "adaptiveIpv6RoutesAndDetoursRequireEveryReachableExit"),
         ("io.syn443.android.AdaptiveEngineConfigTest", "adaptiveGroupsEnforceIPv6WithoutLiteralTargets"),
         ("io.syn443.android.TransportPathsTest", "invertedIpVersionChecksTheOppositeFamilyWithoutGuessingCidrScope"),
+        ("io.syn443.android.TransportPathsTest", "automaticGroupProbesUseAllEffectiveExitsWithoutRouteChecks"),
+        ("io.syn443.android.IPv4OnlyFinalTest", "renderGuardsOnlyUnsupportedDefaultAfterOrderedRules"),
+        ("io.syn443.android.IPv4OnlyFinalTest", "renderKeepsDualStackAndDeclaredGuardsUnchanged"),
+        ("io.syn443.android.IPv4OnlyFinalTest", "renderGuardsAdaptiveExitWithoutChangingSignedWire"),
     ],
 }
 if mode in ADAPTIVE_ADDRESS_FAMILY_REQUIRED:
     family_cases = set(ADAPTIVE_ADDRESS_FAMILY_REQUIRED[mode])
-    assert len(family_cases) == 3 and family_cases <= set(identities), "Missing adaptive address family outcomes"
+    assert len(family_cases) == {"jvm": 1, "emulator": 7}[mode] and family_cases <= set(identities), "Missing adaptive address family outcomes"
     minimum += len(family_cases)
     assert len(identities) >= minimum, "Missing additive adaptive IP family cases"
 

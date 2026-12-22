@@ -2,8 +2,10 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -79,16 +81,51 @@ func TestRegisteredDNSAAAA(t *testing.T) {
 	}
 }
 
+// Install the final check before creating the resolver. Its cleanup runs
+// after the client, all hops and the resolver retire, including late retries.
+func routedAAAAWire(t *testing.T, transport string, valid bool, hello func()) (map[string]any, *atomic.Int32) {
+	t.Helper()
+	var calls *atomic.Int32
+	t.Cleanup(func() {
+		var want int32
+		if valid {
+			want = 1
+		}
+		if calls != nil && calls.Load() != want {
+			t.Error("unexpected final DNS question count")
+		}
+	})
+	server, calls := dnsQuestionWireWithTLSObserver(t, transport, mdns.TypeAAAA, hello)
+	return server, calls
+}
+
 func TestRegisteredDNSAAAAThroughSSH(t *testing.T) {
-	for _, transport := range []string{"tls", "https"} {
-		for _, scenario := range []string{"valid", "wrong-host"} {
+	for _, transport := range []string{"tcp", "tls", "https"} {
+		scenarios := []string{"valid", "wrong-host"}
+		if transport != "tcp" {
+			scenarios = append(scenarios, "wrong-trust-root")
+		}
+		for _, scenario := range scenarios {
 			t.Run(transport+"/"+scenario, func(t *testing.T) {
-				server, calls := dnsQuestionWire(t, transport, mdns.TypeAAAA)
+				var hellos atomic.Int32
+				t.Cleanup(func() {
+					// A rejected SSH pin must stop before the DNS server.
+					// A rejected resolver certificate requires a real ClientHello.
+					wantTLS := transport != "tcp" && scenario != "wrong-host"
+					if (hellos.Load() > 0) != wantTLS {
+						t.Error("unexpected resolver TLS activity over SSH")
+					}
+				})
+				server, calls := routedAAAAWire(t, transport, scenario == "valid", func() { hellos.Add(1) })
 				endpoint := net.JoinHostPort(server["server"].(string), strconv.Itoa(server["server_port"].(int)))
 				entry, pin := sshWire(t, endpoint)
-				if scenario == "wrong-host" {
+				switch scenario {
+				case "wrong-host":
 					other, _ := sshKeyWire(t, "")
 					pin = string(ssh.MarshalAuthorizedKey(other))
+				case "wrong-trust-root":
+					other, _, _ := wireTLS(t)
+					server["tls"].(map[string]any)["certificate"] = []string{other}
 				}
 				node := entry.node("ssh", "entry")
 				node["user"], node["password"], node["host_key"] = "fixture", "fixture-pass", []string{pin}
@@ -108,19 +145,7 @@ func TestRegisteredDNSAAAAThroughXHTTP(t *testing.T) {
 	for _, transport := range []string{"udp", "tcp", "tls", "https", "quic", "h3"} {
 		for _, scenario := range []string{"valid", "wrong-uuid", "wrong-entry-auth"} {
 			t.Run(transport+"/"+scenario, func(t *testing.T) {
-				// Recheck after the client, both hops and the resolver retire.
-				// A late retry must not escape the immediate Exchange assertion.
-				var calls *atomic.Int32
-				t.Cleanup(func() {
-					var want int32
-					if scenario == "valid" {
-						want = 1
-					}
-					if calls != nil && calls.Load() != want {
-						t.Error("unexpected final DNS question count")
-					}
-				})
-				server, calls := dnsQuestionWire(t, transport, mdns.TypeAAAA)
+				server, calls := routedAAAAWire(t, transport, scenario == "valid", nil)
 				exit, _ := vlessWire(t, "xhttp-h2")
 				destination := net.JoinHostPort(exit["server"].(string), strconv.Itoa(exit["server_port"].(int)))
 				// Observe the XHTTP socket separately: a rejected CONNECT must
@@ -144,6 +169,95 @@ func TestRegisteredDNSAAAAThroughXHTTP(t *testing.T) {
 				}
 				if scenario == "valid" && (viaEntry != 1 || viaXHTTP != 1) {
 					t.Fatal("DNS duplicated the configured proxy path")
+				}
+			})
+		}
+	}
+}
+
+// QUIC needs one stable source port in both directions, including when a
+// single client datagram produces several server packets. The sole peer
+// behind the observer is the owned XHTTP h3 endpoint.
+func observeH3IngressWire(t *testing.T, exit map[string]any, calls *atomic.Int32) *atomic.Bool {
+	t.Helper()
+	endpoint := netip.MustParseAddrPort(net.JoinHostPort(exit["server"].(string), strconv.Itoa(exit["server_port"].(int))))
+	if !endpoint.Addr().IsLoopback() {
+		t.Fatal("expected a loopback h3 server")
+	}
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit["server_port"] = socket.LocalAddr().(*net.UDPAddr).Port
+	var exchanged atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var client netip.AddrPort
+		packet := make([]byte, 65535)
+		for {
+			n, source, err := socket.ReadFromUDPAddrPort(packet)
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Error("h3 ingress read failed", err)
+				}
+				return
+			}
+			if n == 0 || source.Addr() != endpoint.Addr() {
+				continue
+			}
+			destination := endpoint
+			if source == endpoint {
+				if !client.IsValid() {
+					t.Error("h3 server responded before the first client packet")
+					return
+				}
+				if !exchanged.Load() && calls.Load() != 0 {
+					t.Error("resolver received a question before the h3 handshake")
+				}
+				exchanged.Store(true)
+				destination = client
+			} else {
+				if client.IsValid() && source != client {
+					t.Error("unexpected second h3 client")
+					return
+				}
+				client = source
+			}
+			if _, err := socket.WriteToUDPAddrPort(packet[:n], destination); err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Error("h3 ingress write failed", err)
+				}
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = socket.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("h3 ingress did not retire")
+		}
+	})
+	return &exchanged
+}
+
+func TestRegisteredDNSAAAAThroughH3XHTTP(t *testing.T) {
+	for _, transport := range []string{"udp", "tcp", "tls", "https", "quic", "h3"} {
+		for _, scenario := range []string{"valid", "wrong-uuid"} {
+			t.Run(transport+"/"+scenario, func(t *testing.T) {
+				valid := scenario == "valid"
+				server, calls := routedAAAAWire(t, transport, valid, nil)
+				exit, _ := vlessWire(t, "xhttp-h3")
+				exchanged := observeH3IngressWire(t, exit, calls)
+				if !valid {
+					exit["uuid"] = wireUUID(t)
+				}
+				server["detour"] = "exit"
+				checkAAAAWire(t, server, calls, valid, exit)
+				if !exchanged.Load() {
+					t.Fatal("missing bidirectional UDP at the outer XHTTP h3 endpoint")
 				}
 			})
 		}

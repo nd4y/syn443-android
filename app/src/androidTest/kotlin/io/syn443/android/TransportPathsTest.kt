@@ -510,15 +510,53 @@ class TransportPathsTest {
         denied(routed("tcp", logical("xor", tcp, v4)), "invalid_logical_route")
     }
 
+    @Test fun automaticGroupProbesUseAllEffectiveExitsWithoutRouteChecks() {
+        val legacy = hop("legacy", "socks").put("version", "4a")
+        val pool = group("pool", "alias", "dual")
+        val auto = group("auto", "dual", "pool").put("type", "urltest")
+        val root = config(legacy, hop("alias", "direct", "legacy"), hop("dual", "http", "legacy"), pool, auto)
+        valid(root)
+        for (target in listOf("https://[2001:db8::1]/", "https://[::ffff:192.0.2.5]:8443/ok")) {
+            auto.put("url", target)
+            denied(root, "urltest_ipv6_unavailable")
+            pool.put("outbounds", JSONArray().put("dual"))
+            valid(root)
+            pool.put("outbounds", JSONArray().put("alias").put("dual"))
+        }
+        for (target in listOf("https://probe.example.invalid/path/::1?q=::2", "https://192.0.2.7/")) {
+            auto.put("url", target)
+            valid(root)
+        }
+        auto.put("URL", "https://[2001:db8::1]/")
+        denied(root, "ambiguous_transport_field")
+        auto.remove("URL")
+        for (target in listOf("https:///no-host", "ftp://probe.example.invalid/", "//probe.example.invalid/",
+            "https://name@probe.example.invalid/", "https://[2001:db8::5]:0/", "https://probe.example.invalid:65536/",
+            "https://probe.example.invalid:/", "https://probe.example.invalid/#")) {
+            auto.put("url", target)
+            denied(root, "invalid_urltest_target")
+        }
+        for (target in listOf("http://192.0.2.5:1/", "https://probe.example.invalid:65535/")) {
+            auto.put("url", target)
+            valid(root)
+        }
+        auto.remove("url")
+        root.put("route", JSONObject().put("Final", "legacy"))
+        graphDenied(root, "ambiguous_transport_field")
+    }
+
     private fun probesNeedTcpPayloadAtEveryExit() {
         val vless = hop("packets", "vless").put("network", "udp")
             .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))
         val socks = hop("socks", "socks").put("version", "5").put("network", JSONArray().put("udp"))
         val probe = JSONObject().put("method", "tcp").put("target", "192.0.2.9:443")
         val row = JSONObject().put("checks", JSONArray().put(probe))
+        val auto = group("auto", "local", "pool").put("type", "urltest")
         val root = config(vless, socks, hop("local", "direct"), hop("wrap", "direct", "socks"),
-            group("pool", "local", "packets").put("default", "local"),
-            group("auto", "local", "pool").put("type", "urltest"))
+            group("pool", "local", "packets").put("default", "local"), auto)
+        denied(root, "urltest_tcp_unavailable")
+        // An ordinary selector has no implicit HTTP check.
+        auto.put("type", "selector")
         valid(root)
         root.put("route_checks", JSONArray().put(row))
         for ((method, target) in listOf("tcp" to "192.0.2.9:443", "ssh_banner" to "host.example.invalid:22",
@@ -539,6 +577,7 @@ class TransportPathsTest {
         valid(root)
         vless.put("network", JSONArray().put("udp").put("tcp"))
         row.put("outbound", "auto")
+        auto.put("type", "urltest")
         valid(root)
         socks.put("network", JSONArray())
         row.put("outbound", "wrap")

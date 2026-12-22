@@ -242,6 +242,10 @@ class PackagedInstrumentationTest(unittest.TestCase):
              'apply=stable a=sent aaaa=pending named=11 sockets=nn',
              'AC21 checkpoint: phase=restored, step=provider, result=ok_timeout_ok, receipts=111, '
              'apply=stable, a=sent, aaaa=pending, named=11, sockets=nn'),
+            (AC21_IDENTITY, 'SYN443_AC21_V4 phase=restored step=provider result=timeout_ok_ok receipts=011 '
+             'apply=unavailable a=missing aaaa=sent named=01 sockets=nn sender=stable bgBefore=01 bgAfter=10',
+             'AC21 checkpoint: phase=restored, step=provider, result=timeout_ok_ok, receipts=011, '
+             'apply=unavailable, a=missing, aaaa=sent, named=01, sockets=nn, sender=stable, bgBefore=01, bgAfter=10'),
             (HANDOVER_IDENTITY, 'SYN443_HANDOVER_V2 phase=baseline result=repeat_timeout udp=211 same=11111 '
              'named=1 sockets=nr',
              'Handover baseline: result=repeat_timeout, received/matched/sent=211, '
@@ -323,6 +327,26 @@ class PackagedInstrumentationTest(unittest.TestCase):
                     changed.replace('sockets=n', 'sockets=nn'), changed.replace('sockets=n', 'sockets=r')):
             self.assertIsNone(dns_checkpoint(HANDOVER_IDENTITY, bad))
 
+    def test_ac21_timeout_sender_and_earlier_questions_are_closed_and_only_extend_version_four(self):
+        head = ('java.lang.AssertionError: SYN443_AC21_V4 phase=restored step=provider result=timeout_ok_ok '
+                'receipts=011 apply=unavailable a=missing aaaa=sent named=01 sockets=nn')
+        for sender in ('stable', 'changed', 'no_vpn', 'no_dns', 'no_routes', 'unknown'):
+            for outcome in ('timeout_ok_ok', 'ok_timeout_ok', 'timeout_timeout_timeout', 'dns_aaaa', 'ipv6', 'after'):
+                row = head.replace('timeout_ok_ok', outcome) + f' sender={sender} bgBefore=01 bgAfter=11'
+                self.assertEqual(ac21_checkpoint(row)[-3:], (sender, '01', '11'))
+        row = head + ' sender=stable bgBefore=01 bgAfter=10'
+        self.assertIsNotNone(ac21_checkpoint(row.replace('restored', 'baseline').replace('bgBefore=01', 'bgBefore=00')))
+        self.assertIsNotNone(ac21_checkpoint(row.replace('stable', 'unknown').replace('timeout_ok_ok', 'ok_ok_timeout')))
+        for bad in (head, row.replace('V4', 'V3'), row.replace('V4', 'V5'), row.replace('stable', 'private-value'),
+                    row.replace('restored', 'baseline'), row.replace('provider', 'window_before'),
+                    row.replace('timeout_ok_ok', 'ok_ok_timeout'), row.replace('timeout_ok_ok', 'dns_a'),
+                    row.replace('timeout_ok_ok', 'dns_aaaa').replace('sockets=nn', 'sockets=xx'),
+                    row.replace(' sender=stable', ''), row.replace('bgBefore=01', 'bgBefore=2'),
+                    row.replace('bgAfter=10', 'bgAfter=100'), row.replace(' named=01 sockets=nn', ''),
+                    row + ' sender=changed', row + ' bgAfter=00', row.partition(' bgAfter=')[0]):
+            self.assertIsNone(ac21_checkpoint(bad))
+            self.assertFalse(any('AC21 checkpoint' in line or 'private-value' in line for line in self._ac21_report(bad)))
+
     def test_udp_checkpoints_keep_the_original_single_send_and_timeout(self):
         root = Path(__file__).resolve().parent.parent / 'app/src/androidTest'
         traffic = (root / 'java/io/syn443/android/acceptance/TunnelTrafficProvider.java').read_text(encoding='utf-8')
@@ -338,19 +362,24 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertEqual(['udpSockets', 'udpOverlay'], re.findall(r'reply\.putString\("(\w+)"', trace))
         self.assertNotRegex(trace, r'\bstatic\s+(?:final\s+)?int\[\]|\.putInt|\.putLong|\.toString\(')
         tests = (root / 'kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
-        for marker in ('SYN443_AC21_V3', 'SYN443_AC15_V3', 'SYN443_HANDOVER_V2', 'SYN443_HANDOVER_CHANGED_V2'):
+        for marker in ('SYN443_AC21_V4', 'SYN443_AC15_V3', 'SYN443_HANDOVER_V2', 'SYN443_HANDOVER_CHANGED_V2'):
             self.assertEqual(1, tests.count(marker))
         self.assertEqual(1, tests.count('shell("$command splitDns --arg $token")'))
         self.assertIn('assertEquals("Only the first lookup may reach the upstream", 1, receipts.get())', tests)
 
-    def test_split_dns_owner_is_observed_only_after_failure_without_a_probe(self):
+    def test_dns_owner_is_observed_only_after_failure_without_a_probe(self):
         root = Path(__file__).resolve().parent.parent / 'app/src/androidTest'
         source = (root / 'java/io/syn443/android/acceptance/TunnelTrafficProvider.java').read_text(encoding='utf-8')
-        self.assertEqual(1, source.count('splitFailureLink(connectivity, vpn)'))
+        self.assertEqual(3, source.count('failureLink(connectivity, vpn)'))
+        sample = source.split('String a = dns(arg, 1, Sample.NORMAL, trace);', 1)[1].split('stage = "ipv6";', 1)[0]
+        self.assertIn('if ("timeout".equals(a)) result.putString("udpOwner", failureLink(connectivity, vpn));', sample)
+        self.assertLess(sample.index('failureLink('), sample.index('String aaaa = dns('))
+        self.assertIn('if ("timeout".equals(aaaa) && !result.containsKey("udpOwner"))', sample)
+        self.assertEqual(1, sample.count('dns('))
         refusal = source.split('result.putString("result", "invalid_" + stage);', 1)[1].split('} finally {', 1)[0]
-        self.assertIn('if (split && vpn != null) result.putString("udpOwner", splitFailureLink(connectivity, vpn));',
+        self.assertIn('if (split && vpn != null) result.putString("udpOwner", failureLink(connectivity, vpn));',
                       refusal)
-        observation = source.split('private static String splitFailureLink(', 1)[1].split('\n    }', 1)[0]
+        observation = source.split('private static String failureLink(', 1)[1].split('\n    }', 1)[0]
         for read in ('getActiveNetwork()', 'getNetworkCapabilities(active)', 'getLinkProperties(active)'):
             self.assertEqual(1, observation.count('connectivity.' + read))
         self.assertIn('catch (RuntimeException unavailable)', observation)
@@ -358,6 +387,10 @@ class PackagedInstrumentationTest(unittest.TestCase):
                          set(re.findall(r'"([a-z_]+)"', observation)))
         self.assertNotRegex(observation, r'\b(?:dns|send|connect|receive|sleep|while|for)\s*\(|new .*Socket')
         fixture = (root / 'kotlin/io/syn443/android/VpnLifecycleTest.kt').read_text(encoding='utf-8')
+        self.assertEqual(1, fixture.count('shell("$command sample --arg $token")'))
+        self.assertLess(fixture.index('window.set(during)'), fixture.index('shell("$command sample --arg $token")'))
+        self.assertLess(fixture.index('shell("$command sample --arg $token")'), fixture.index('window.set(DnsWindow('))
+        self.assertIn('current.earlier.any { TunnelTrafficProvider.fixtureQuestion(packet, it) != 0 }', fixture)
         self.assertEqual(1, fixture.count('splitStarted.set(true)'))
         self.assertLess(fixture.index('splitStarted.set(true)'), fixture.index('shell("$command splitDns --arg $token")'))
         self.assertIn('val afterDispatch = splitStarted.get()', fixture)
