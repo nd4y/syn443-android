@@ -142,8 +142,7 @@ class VpnLifecycleTest {
         assertTrue("Read-only fixture readiness command rejected",reply?.getBoolean("ok")==true)
         return reply!!.getBoolean("ready")
     }
-    private fun stoppedForFixture():Boolean {
-        val observed=status()
+    private fun stoppedForFixture(observed: JSONObject = status()):Boolean {
         return !observed.optBoolean("desiredOn") && observed.optString("phase")=="Off" &&
             observed.optBoolean("engineStateKnown") && observed.opt("engineActive")==false && pid()==null && resetReady()
     }
@@ -906,9 +905,14 @@ class VpnLifecycleTest {
         assertTrue(status().getBoolean("desiredOn"))
         assertTrue(tunnels.get() >= 2)
     }
-    @Test fun controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart() {
-        fun controller() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
-            ?.firstOrNull { it.uid == android.os.Process.myUid() && it.processName == "${context.packageName}:controller" }?.pid
+    private fun controller() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
+        ?.firstOrNull { it.uid == android.os.Process.myUid() && it.processName == "${context.packageName}:controller" }?.pid
+
+    private class FrozenTunOwner(
+        val generation: Long, val original: Int, val frozen: Int, val marker: java.io.File, val pending: JSONObject,
+    )
+
+    private fun withFrozenTunOwner(exercise: FrozenTunOwner.() -> Unit) {
         fun stopped(id: Int) = runCatching {
             java.io.File("/proc/$id/stat").readText().substringAfterLast(") ").startsWith("T ")
         }.getOrDefault(false)
@@ -949,6 +953,14 @@ class VpnLifecycleTest {
             assertTrue("Expected the original frozen owner", pid() == frozen && stopped(frozen))
             assertTrue("Original TUN routes disappeared before fault", ownsDefaultRoutes())
             assertEquals(0, tunnels.get())
+            FrozenTunOwner(generation, original, frozen, marker, pending).exercise()
+        } finally {
+            check(marker.delete() || !marker.exists())
+        }
+    }
+
+    @Test fun controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart() {
+        withFrozenTunOwner {
             shell("content call --uri content://io.syn443.control --method fault-controller")
             await {
                 controller()?.let { it != original } == true && pid()?.let { it != frozen } == true &&
@@ -964,8 +976,66 @@ class VpnLifecycleTest {
             awaitOwnedDefaultRoutes()
             assertEquals("HTTP/1.1 204 No Content", requestFixture("203.0.113.43"))
             assertEquals(1, ipv4ApplicationRequests.get())
-        } finally {
-            check(marker.delete() || !marker.exists())
+        }
+    }
+
+    @Test fun controllerDeathAfterPersistedStopRetiresFrozenTunOwnerWithoutRestart() {
+        withFrozenTunOwner {
+            val fault = java.io.File(context.cacheDir, "test-stop-death-$generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            fun noReplacement() {
+                assertEquals("Another TUN delivery after Stop", 1L, marker.length())
+                assertTrue("Another engine after Stop", pid()?.let { it == frozen } != false)
+                assertEquals(0, tunnels.get())
+            }
+            fun persistedOff(expected: Long): JSONObject = status().also {
+                assertEquals(expected, it.getLong("generation"))
+                assertFalse(it.getBoolean("desiredOn"))
+                assertEquals("Off", it.getString("phase"))
+                assertEquals(pending.getJSONArray("heavyWallMs").length(), it.getJSONArray("heavyWallMs").length())
+            }
+            check(fault.createNewFile())
+            try {
+                // The provider dies after committing Stop. Its reply is deliberately
+                // disposable. Check the receipt and process exit before reopening it.
+                shell("content call --uri content://io.syn443.control --method disconnect")
+                await {
+                    noReplacement()
+                    fault.length() == 1L && controller() != original && !java.io.File("/proc/$original").exists()
+                }
+                // Read before repeating Stop so a second command cannot hide a lost write.
+                persistedOff(generation + 1)
+                val replacement = checkNotNull(controller())
+                assertTrue("The original controller survived the fault", replacement != original)
+                noReplacement()
+                call("disconnect")
+                await {
+                    noReplacement()
+                    val observed = persistedOff(generation + 2)
+                    val active = connectivity.activeNetwork ?: return@await false
+                    val caps = connectivity.getNetworkCapabilities(active) ?: return@await false
+                    stoppedForFixture(observed) && !java.io.File("/proc/$frozen").exists() &&
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        connectivity.allNetworks.none {
+                            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                        }
+                }
+                java.io.RandomAccessFile(marker, "rw").use { file ->
+                    val guard = checkNotNull(file.channel.tryLock()) { "Old TUN receipt still held after Stop" }
+                    guard.use { assertEquals(1L, file.length()) }
+                }
+                java.io.RandomAccessFile(java.io.File(context.noBackupFilesDir, "engine-owner.lock"), "rw").use {
+                    checkNotNull(it.channel.tryLock()).release()
+                }
+                assertEquals(1L, fault.length())
+                assertTrue("Stop replaced the new controller", controller() == replacement)
+                assertTrue(stoppedForFixture(persistedOff(generation + 2)))
+                assertFalse(ownsDefaultRoutes())
+                noReplacement()
+            } finally {
+                check(fault.delete() || !fault.exists())
+            }
         }
     }
     @Test fun closingActivityDoesNotStopVpn() {

@@ -35,6 +35,7 @@ import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.Recovery
 import io.syn443.recovery.RequiredHealthBackoff
 import io.syn443.host.HostFence
+import io.syn443.host.NativeBindGuard
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.NetworkInterface
@@ -807,7 +808,6 @@ class TunnelService : VpnService() {
         connectivity = getSystemService(ConnectivityManager::class.java)
         epoch = store.read().optLong("networkEpoch")
         retryHeavy = store.read().optBoolean("engineActive") || store.checkpoint().attempt > 0
-        terminateOwned() // A previous controller may have died with its host frozen.
         val physicalRequest = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
@@ -1343,6 +1343,7 @@ class TunnelService : VpnService() {
         val now = System.currentTimeMillis()
         val cp = store.adjustCheckpoint { Recovery.normalizeClock(it, now) }
         if (!cp.desiredOn) return
+        if (retireSupersededBind(cp.generation)) return
         if (!OsIntentGate.allowed(this, store)) {
             if (store.requireResumeIfCurrent(cp.generation)) {
                 phase("NeedsAction", "explicit_resume_required", cp.generation)
@@ -1358,7 +1359,7 @@ class TunnelService : VpnService() {
         if (host != null || binding || retiring) return
         if (reportTransportWait(cp.generation)) return
         if (store.read().optString("phase") == "NeedsAction") return
-        if (!nativeOwnerFile.releasedBeforeBind(cp.generation, ::processIdentity)) {
+        if (!nativeOwnerFile.releasePreviousOwner(cp.generation, ::processIdentity)) {
             phase("Recovering", "awaiting_identity_release"); return
         }
         try {
@@ -1673,10 +1674,22 @@ class TunnelService : VpnService() {
             }
         } }
     }
+    // Repeated Connect advances the intent even if the first bind is still
+    // pending. A stale timeout cannot write a failure against the new intent.
+    // Use the normal revocation and exit proof even before we have a Binder.
+    private fun retireSupersededBind(currentGeneration: Long, source: ServiceConnection? = connection,
+                                     receipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt? = dispatchReceipt): Boolean {
+        if (destroyed || retiring || host != null ||
+            !NativeBindGuard.superseded(connection, dispatchReceipt, source, receipt, currentGeneration)) return false
+        retire(false)
+        return true
+    }
     private fun connectionFor(session: String, generation: Long,
                               dispatch: io.syn443.host.NativeDispatchOwner.DispatchReceipt) = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (session != token || !Recovery.current(store.checkpoint(), generation) || retiring ||
+            val cp = store.checkpoint()
+            if (session == token && retireSupersededBind(cp.generation, this, dispatch)) return
+            if (destroyed || this !== connection || session != token || !Recovery.current(cp, generation) || retiring ||
                 !dispatchOwner.current(dispatch, generation)) {
                 runCatching { unbindService(this) }; return
             }
@@ -1830,10 +1843,17 @@ class TunnelService : VpnService() {
         // its onUnbind fallback is what terminates that owned service process.
         if (!unbindRetiringConnection()) return
         if (binding && hostPid == 0 && SystemClock.uptimeMillis() - retirementAt < 3_000) return
-        if (verifiedPid() || !ownerReleased()) return
-        // An unavailable /proc identity is not proof that a bound process died.
-        // Pending callbacks are fenced below independently of this exit proof.
-        if (dispatchReceipt != null && !NativeRetirement.released(this)) return
+        if (verifiedPid()) return
+        if (dispatchReceipt == null) {
+            // A restarted controller may receive only Stop. The former engine
+            // can own a TUN even before taking its SDK lock. Apply the same
+            // persisted ownership proof as on Connect, without needing a network.
+            if (!nativeOwnerFile.releasePreviousOwner(store.checkpoint().generation, ::processIdentity)) return
+        } else {
+            // Never terminate an unverified bind. Require both the established
+            // process-exit proof and identity lock release before dropping it.
+            if (!ownerReleased() || !NativeRetirement.released(this)) return
+        }
         token?.let{LoginController.get(this).overlayStopped(it)}
         dispatchReceipt?.let { dispatch ->
             // All dispatch entry points run on this handler and recheck this
@@ -1877,7 +1897,8 @@ class TunnelService : VpnService() {
         return retirementUnbound
     }
     private fun failed(code: String, expectedGeneration: Long? = null) {
-        if (!store.checkpoint().desiredOn || retiring) return
+        val cp = store.checkpoint()
+        if (!cp.desiredOn || retiring || retireSupersededBind(cp.generation)) return
         if (policies.read().journal.phase == "applying") {
             policies.rollback("native_activation_failed"); phase("Recovering", "policy_rollback"); retire(true); return
         }

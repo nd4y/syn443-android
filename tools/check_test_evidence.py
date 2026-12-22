@@ -1086,9 +1086,13 @@ NATIVE_OWNER_REQUIRED = {
     'host': [
         ('io.syn443.host.NativeOwnerReceiptTest', 'onlyTheOriginalProcessInTheSameBootCanBeRetired'),
         ('io.syn443.host.NativeOwnerReceiptTest', 'invalidOwnershipEvidenceCannotAuthorizeTermination'),
+        ('io.syn443.host.NativeBindGuardTest', 'repeatedConnectRetiresOnlyAfterExitProof'),
+        ('io.syn443.host.NativeBindGuardTest', 'unchangedGenerationAllowsOriginalDispatch'),
+        ('io.syn443.host.NativeBindGuardTest', 'lateCallbackCannotRetireReplacement'),
     ],
     'emulator': [
         ('io.syn443.android.VpnLifecycleTest', 'controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart'),
+        ('io.syn443.android.VpnLifecycleTest', 'controllerDeathAfterPersistedStopRetiresFrozenTunOwnerWithoutRestart'),
     ],
 }
 if mode in NATIVE_OWNER_REQUIRED:

@@ -38,9 +38,10 @@ internal class NativeOwnerFile(private val context: Context) {
         check(read()?.encode()?.contentEquals(expected) == true)
     }
 
-    /** Called before any new bind. Even a successful kill requires another
-     * observation of process absence and acquisition of the identity lock. */
-    fun releasedBeforeBind(generation: Long, startTicks: (Int) -> Long?): Boolean {
+    /** Called before a new bind and while stopping without an in-memory dispatch.
+     * Even a successful kill requires another observation of process absence
+     * and acquisition of the identity lock. */
+    fun releasePreviousOwner(generation: Long, startTicks: (Int) -> Long?): Boolean {
         val previous = read()
         if (previous != null && matchingProcess(previous, generation, startTicks)) {
             if (startTicks(previous.pid) == previous.startTicks) Process.killProcess(previous.pid)

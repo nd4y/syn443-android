@@ -14,7 +14,7 @@ from instrumentation_timing import HostReceiptTiming, MAX_RECEIPT_MS, collect_in
 
 LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
 LIFECYCLE_SECONDS = 600
-LIFECYCLE_COUNT = 26
+LIFECYCLE_COUNT = 27
 
 
 def source_inventory(root):

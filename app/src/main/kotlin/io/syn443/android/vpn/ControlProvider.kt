@@ -617,6 +617,17 @@ class ControlProvider : ContentProvider() {
                                     LifecycleAccess.engineStatus(context, store.read()).opt("engineActive") == false
                                 login.cancelPolicyConnect()
                                 writeIntent()
+                                // Inject process death after the durable Off intent, before any
+                                // reconciliation. Only the emulator test can arm these private files.
+                                if (io.syn443.android.BuildConfig.DEBUG && caller == 2000 && current.desiredOn &&
+                                    android.os.Build.HARDWARE in setOf("ranchu", "goldfish")) {
+                                    val marker = java.io.File(context.cacheDir, "test-stop-death-${current.generation}")
+                                    val frozen = java.io.File(context.cacheDir, "test-prelock-tun-${current.generation}")
+                                    if (marker.isFile && marker.length() == 0L && frozen.length() == 1L) {
+                                        marker.writeBytes(byteArrayOf(1))
+                                        Process.killProcess(Process.myPid())
+                                    }
+                                }
                             }
                             method == "connect-renewed" -> {
                                 require(caller == Process.myUid() && extras == null && !current.desiredOn && arg?.length == 43)
