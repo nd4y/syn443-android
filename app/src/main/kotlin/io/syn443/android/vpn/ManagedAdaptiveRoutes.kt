@@ -650,7 +650,14 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         if(code=="verified" && work.action=="probe") {
             val receipt=raw.optString("receipt")
             if(!receipt.matches(Regex("[a-f0-9]{64}")))return
-            val elapsed=raw.optLong("probeMs",-1);if(elapsed !in 0..11999)return
+            // optLong coerces text and truncates fractions, including negative
+            // values near zero. Only integer timings can enter path history.
+            val elapsed = when (val timing = raw.opt("probeMs")) {
+                is Int -> timing.toLong()
+                is Long -> timing
+                else -> return
+            }
+            if (elapsed !in 0..11_999L) return
             work.latency=elapsed
             work.receipt=receipt
             // Earlier native reports have no completion stamp. Starting the request
@@ -674,16 +681,13 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             val comparing = active != null && !same && !recovering
             val interrupted = comparing && work.optional?.eligible() == false
             val activeFresh=now-group.measuredAt in 0..120_000
-            // Preserve legacy quality observations. Only a current automatic,
-            // typed probe may also count towards a confidence tie-break.
-            val timing = raw.opt("probeMs")
+            // Only a current automatic probe can count towards a confidence tie-break.
             val comparable = work.startedAt >= group.activationStarted && work.manual == null &&
-                (timing is Int || timing is Long) && !interrupted &&
-                (!comparing || activeFresh && !group.recheckFailed && !group.urgentRecheck)
+                !interrupted && (!comparing || activeFresh && !group.recheckFailed && !group.urgentRecheck)
             val sampled = if (comparable) stability.observeVerified(candidateKey, work.attempt, work.measuredAt, now, elapsed)
                 else stability.observe(candidateKey, work.attempt, work.measuredAt, now, ProbeVerdict.VERIFIED)
             val incumbent = active?.let { stability.quality(key(work.group, it), now) }
-            val faster=activeFresh && elapsed+15<group.latency && elapsed*5<=group.latency*4
+            val faster = activeFresh && Decision.improvesLatency(elapsed, group.latency)
             val commit=when {
                 active == null || same || recovering -> true
                 interrupted -> {

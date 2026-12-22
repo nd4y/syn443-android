@@ -473,6 +473,37 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun cheaperSingleHopCannotBypassEntryExitOrCapabilityFilters() {
+        fun plan(change: (JSONObject) -> Unit): String {
+            val root = JSONObject(competingExitConfig(shared = false))
+            val wire = root.getJSONObject("adaptive_routes")
+            val graph = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString("graphB64")), Charsets.UTF_8))
+            change(graph.getJSONArray("hops").getJSONObject(2))
+            wire.put("graphB64", b64(canonical(graph)))
+            return root.toString()
+        }
+        val single = listOf("hop-02")
+        val chain = listOf("hop-00", "hop-01")
+        for ((raw, permitted) in listOf(
+            plan {} to single,
+            plan { it.put("entryModes", JSONArray().put("CELLULAR")) } to chain,
+            plan { it.put("exitClass", "RU") } to chain,
+            plan { it.put("features", JSONArray().put("TCP")) } to chain,
+        )) {
+            Harness(raw).use { h ->
+                val active = prepareHealthy(h)
+                assertEquals(permitted, hopsOf(active))
+                assertTrue(h.starts().all { hopsOf(it) == permitted })
+                h.expectStability("STEADY", 5)
+            }
+        }
+        // The graph has no authority to manufacture a price or quota exception.
+        for (field in listOf("cost", "quota")) {
+            val injected = plan { it.put("exitClass", "RU").put(field, 0) }
+            assertThrows(IllegalArgumentException::class.java) { ManagedAdaptiveRoutes.read(injected) }
+        }
+    }
+
     @Test fun lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit() {
         Harness(competingExitConfig(shared = true)).use { h ->
             val primary = prepareHealthy(h, 200)
@@ -1236,6 +1267,32 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun malformedProbeTimingCannotStartOrSteerASelection() {
+        fun rejectTimings(h: Harness, probe: JSONObject, at: Long) {
+            val before = h.commands.size
+            for (value in listOf("1", 1.0, 0.5, -0.5, false, JSONObject.NULL, -1L, 12_000, Long.MAX_VALUE)) {
+                h.report(h.result(probe, "verified").put("probeMs", value), at)
+                assertEquals(before, h.commands.size)
+            }
+        }
+        Harness(config()).use { h ->
+            h.ready()
+            val first = checkNotNull(h.tick(1_000))
+            rejectTimings(h, first, 1_000)
+            assertFalse(h.view().getBoolean("requiredReady"))
+            h.selected(first, 1_000, 0)
+            h.expectStability("INSUFFICIENT", 1)
+        }
+        Harness(config()).use { h ->
+            val active = prepareHealthy(h)
+            val reserve = checkNotNull(h.tick(301_000))
+            assertNotEquals(hopsOf(active), hopsOf(reserve))
+            rejectTimings(h, reserve, 301_000)
+            discardVerified(h, reserve, 301_000, 11_999)
+            assertEquals(hopsOf(active), hopsOf(checkNotNull(h.tick(306_000))))
+        }
+    }
+
     @Test fun freshBoundReceiptCommitsOnceAndRejectsWrongPaths() {
         Harness(config()).use { h ->
             h.ready(); val probe = checkNotNull(h.tick(1000)); val initial = h.commands.size
@@ -1748,8 +1805,33 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun latencyBandTieKeepsTheMoreConfidentIncumbent() {
+        Harness(config()).use { h ->
+            h.ready()
+            val first = checkNotNull(h.tick(1_000))
+            val incumbent = hopsOf(first)
+            h.selected(first, 1_000, 49)
+            for (at in 51_000L..251_000L step 25_000L) {
+                h.controller.force()
+                val check = checkNotNull(h.tick(at))
+                assertEquals(incumbent, hopsOf(check))
+                h.selected(check, at, 49)
+            }
+            h.expectStability("STEADY", 5)
+            val reserve = checkNotNull(h.tick(311_000))
+            assertNotEquals(incumbent, hopsOf(reserve))
+            // 49 -> 30 ms clears both raw margins but stays in the same band.
+            // Ten verified incumbent samples outrank a single reserve observation.
+            discardVerified(h, reserve, 311_000, 30)
+            val recheck = checkNotNull(h.tick(316_000))
+            assertEquals(incumbent, hopsOf(recheck))
+            h.selected(recheck, 316_000, 49)
+            h.expectStability("STEADY", 5)
+        }
+    }
+
     @Test fun latencySwitchRequiresThreeFreshSignificantComparableSamples() {
-        for ((baseline, candidate) in listOf(100L to 80L, 60L to 44L)) {
+        for ((baseline, candidate) in listOf(100L to 80L, 60L to 44L, 50L to 34L)) {
             Harness(config()).use { h ->
                 val first = prepareHealthy(h, baseline)
                 val reserve = checkNotNull(h.tick(301000))
@@ -1778,7 +1860,7 @@ class ManagedAdaptiveRoutesTest {
                 assertEquals(second.getJSONArray("hops").toString(), view.getJSONArray("measuredPath").toString())
             }
         }
-        for ((baseline, candidate) in listOf(100L to 81L, 60L to 45L)) {
+        for ((baseline, candidate) in listOf(100L to 81L, 60L to 45L, 49L to 30L)) {
             Harness(config()).use { h ->
                 val first = prepareHealthy(h, baseline)
                 val reserve = checkNotNull(h.tick(301000))

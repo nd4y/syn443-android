@@ -32,6 +32,17 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('identity', 7, 'core/identity/src/test/kotlin/io/syn443/identity'),
         ], 'Missing approved extended inventory outcomes')
 
+    def test_latency_needs_both_filters_and_band(self):
+        self.assert_named_outcome_gate('LIVE_LATENCY_REQUIRED', [
+            ('jvm', 1, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing adaptive latency and hard filter outcomes')
+
+    def test_resume_rejects_digest_mismatch(self):
+        self.assert_named_outcome_gate('CHAT_RESUME_DIGEST_REQUIRED', [
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing resumed attachment digest outcomes')
+
     def test_chat_history_matches_only_its_own_pending_row(self):
         self.assert_named_outcome_gate('CHAT_HISTORY_MATCH_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
