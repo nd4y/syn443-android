@@ -61,7 +61,23 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                     verify(others + extra, names, package)
 
     def test_requires_all_real_start_and_pass_records(self):
-        self.assertEqual(24, verify(self.rows()))
+        self.assertEqual(27, verify(self.rows()))
+
+    def test_underlay_exit_and_handover_are_required_in_both_streams(self):
+        root = Path(__file__).resolve().parents[1]
+        script = (root / 'native/build_engine.sh').read_text()
+        source = (root / 'native/engine-netbird/underlay_test.go').read_text()
+        for stream in ('native-tests', 'native-race-tests'):
+            self.assertIn(f'python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/{stream}.jsonl"\n', script)
+        for name in ('TestUnderlayCloseCancelsPendingDial', 'TestUnderlayNetworkChangeCancelsPendingDial',
+                     'TestUnderlayResetClosesConnectionsAndAllowsReconnect'):
+            self.assertIn('func ' + name + '(', source)
+            self.assertIn(name, REQUIRED)
+            success = self.rows({name})
+            for extra in ([], success[1:], success * 2, self.rows({name}, 'skip'), self.rows({name}, 'fail'),
+                          self.rows({name}, package='io.syn443/bridge')):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(self.rows(REQUIRED - {name}) + extra)
 
     def test_every_vless_transport_branch_has_its_own_outcome(self):
         cases = {name for name in REQUIRED if name.startswith('TestVLESSDetour')}

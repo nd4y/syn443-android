@@ -5,7 +5,7 @@ import re
 import sys
 import tempfile
 
-from build_manifest import APKS, APK_ROOT
+from build_manifest import ABIS, APKS, APK_ROOT
 from protected_upgrade_inputs import MANIFEST, PACKAGES, api, read_members
 
 ENGINE = "embedded-native-engine"
@@ -45,6 +45,11 @@ def main(stage):
     temp = Path(os.environ["RUNNER_TEMP"])
     if stage == "native":
         fetch(ENGINE, "ENGINE_ARTIFACT_ID", [("engine.aar", root / "native/build/engine.aar", 128 * MIB)], 128 * MIB)
+        directory = temp / "native-sbom"
+        directory.mkdir()
+        fetch("native-engine-sbom", "SBOM_ARTIFACT_ID", [
+            (abi + ".cdx.json", directory / (abi + ".cdx.json"), 4 * MIB) for abi in ABIS
+        ], 8 * MIB)
     elif stage == "emulator":
         fetch(MANIFEST, "MANIFEST_ARTIFACT_ID", [("build-manifest.json", temp / "build-manifest.json", 65536)], MIB)
         apks = [(p.relative_to(APK_ROOT).as_posix(), root / p, 256 * MIB) for p, _ in APKS]
