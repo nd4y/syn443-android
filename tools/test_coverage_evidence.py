@@ -12,6 +12,21 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing confirmed owner and probe scheduling outcomes')
 
+    def test_restricted_receipts_require_the_current_peer(self):
+        self.assert_named_outcome_gate('RESTRICTED_RECEIPTS_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing restricted peer receipt outcomes')
+
+    def test_restricted_read_requires_every_authorization_check(self):
+        self.assert_named_outcome_gate('RESTRICTED_AUTH_REQUIRED', [
+            ('jvm', 10, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing bound restricted assignment outcomes')
+
+    def test_restricted_signature_requires_independent_opt_in(self):
+        self.assert_named_outcome_gate('RESTRICTED_POLICY_REQUIRED', [
+            ('jvm', 4, 'core/policy/src/test/kotlin/io/syn443/policy'),
+        ], 'Missing restricted signed plan outcomes')
+
     def test_restricted_inventory_requires_complete_verified_head(self):
         self.assert_named_outcome_gate('RESTRICTED_INVENTORY_REQUIRED', [
             ('jvm', 7, 'core/identity/src/test/kotlin/io/syn443/identity'),

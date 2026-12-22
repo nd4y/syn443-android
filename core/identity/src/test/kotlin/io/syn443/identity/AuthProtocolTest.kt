@@ -924,6 +924,187 @@ class AuthProtocolTest {
     private fun detectorSnapshot(caps: List<String> = IdentityOperation.supportedCapabilities + CapabilityNegotiation.CELLULAR_DETECTION) =
         json(text = capabilitySnapshot(caps, caps.size - IdentityOperation.requiredCapabilities.size.toLong()), extra = mapOf("content-type" to "application/json"))
 
+    private fun loginForPolicy(current: SessionReply) = LoginIntent(
+        generation = 1, revision = 5, phase = LoginPhase.PROVISIONING,
+        authority = current.authority, serviceId = b.serviceId, keyAlias = "syn443-dpop-" + Identity.random(),
+        thumbprint = current.keyThumbprint, ownerTag = LoginRecovery.ownerTag(b, "fixture-subject"),
+        protectedHash = Identity.random(), maybeRegistered = true, deviceId = current.session.deviceId,
+        sessionGeneration = current.session.generation,
+    )
+
+    private fun approvedRestrictedRead(current: SessionReply, active: () -> Boolean = { true }) =
+        checkNotNull(CellularPolicyReadApproval.forRestrictedSession(loginForPolicy(current),
+            LoginPayload(b, session = current, advertisedCapabilities = fullDeviceInventory()), active))
+
+    private fun policyForRestrictedRead(current: SessionReply, marked: Boolean = true): String {
+        val config = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""
+        val base = Payload(2, 1, 0, 0, current.session.deviceId, "syn443-device", now - 1_000, now - 1_000,
+            now + 300_000, now + 600_000, IdentityOperation.requiredCapabilities, Policy.BASELINE_ALGORITHM,
+            Identity.encode(config.toByteArray()), Policy.hash(config),
+            Gate(30, false, listOf(Check("internet", "https_204", "https://health.example.invalid/generate_204"))),
+            keyThumbprint = current.keyThumbprint)
+        val payload = if (marked) restrictedAssignmentFixture(base) else base
+        val header = """{"alg":"ES256","kid":"test-root","typ":"syn443-policy+jws"}"""
+        val wire = Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload)))
+        val input = Identity.encode(header.toByteArray()) + "." + Identity.encode(wire.toByteArray())
+        return input + "." + Identity.encode(Signature.getInstance("SHA256withECDSAinP1363Format").run {
+            initSign(root.private)
+            update(input.toByteArray())
+            sign()
+        })
+    }
+
+    @Test fun approvedInventoryCannotBeRetainedAcrossAnExpiredReadOrDispatch() {
+        for (dispatch in listOf(false,true)) {
+            val f=Fixture()
+            val short=f.current(session().copy(accessUntilMs=now+1_500))
+            f.handler={ _,_,_,_,child,_ ->
+                f.elapsed+=500
+                if (dispatch) {
+                    child.checkDispatch()
+                    fail("expired inventory dispatch")
+                }
+                extendedHead(fullDeviceInventory(),1)
+            }
+            error(AuthFailure.REAUTHENTICATE) { f.client.approvedInventory(short,IdentityScope()) }
+            assertEquals(1,f.requests.size)
+        }
+    }
+
+    @Test fun restrictedPolicyUsesBothOptInsOnlyForTheBoundDeviceRead() {
+        val f = Fixture()
+        val current = f.current()
+        val approval = approvedRestrictedRead(current)
+        val marked = policyForRestrictedRead(current)
+        val ordinary = policyForRestrictedRead(current, marked = false)
+        val active = Policy.verifyBound(ordinary, b.roots, current.session.deviceId, current.keyThumbprint, now)
+        var reply = marked
+        var diagnostic = false
+        f.handler = { method, url, headers, body, _, limit ->
+            assertEquals("GET", method)
+            assertEquals(b.apiOrigin + "/v1/device/policy", url)
+            assertNull(body)
+            assertEquals(524_288, limit)
+            assertEquals(if (diagnostic) null else "1", headers["X-SYN443-Accept-NetBird-Restricted"])
+            assertEquals(if (diagnostic) null else "1", headers["X-SYN443-Accept-Cellular-Detection"])
+            assertEquals(if (diagnostic) "1" else null, headers["X-SYN443-Accept-Diagnostic-Window"])
+            assertEquals(if (diagnostic) null else "1", headers["X-SYN443-Accept-Measurement-Scope"])
+            assertFalse("X-SYN443-Accept-Extended-Capabilities" in headers)
+            json(text = reply, extra = mapOf("content-type" to "application/jose"))
+        }
+        fun pull() = f.client.policy(current, IdentityScope(), acceptMeasurementScope = true, cellularApproval = approval)
+        assertEquals(marked, pull().envelope)
+        reply = policyForRestrictedRead(current.copy(keyThumbprint = Identity.random()))
+        error(AuthFailure.INVALID_REPLY) { pull() }
+        reply = policyForRestrictedRead(f.current(session(device = Identity.random())))
+        error(AuthFailure.INVALID_REPLY) { pull() }
+        reply = ordinary
+        assertEquals(ordinary, pull().envelope)
+        diagnostic = true
+        assertNull(f.client.diagnosticWindow(current, active, IdentityScope(), approval))
+        f.handler = { method, url, headers, body, _, _ ->
+            assertFalse("X-SYN443-Accept-NetBird-Restricted" in headers)
+            assertFalse("X-SYN443-Accept-Cellular-Detection" in headers)
+            if (method == "POST") {
+                assertEquals(b.apiOrigin + "/v1/devices/enroll", url)
+                assertFalse(Policy.utf8(checkNotNull(body)).contains(Policy.NETBIRD_RESTRICTED))
+                json(text = sessionWire())
+            } else {
+                assertTrue(url.endsWith("/capabilities"))
+                extendedHead(IdentityOperation.supportedCapabilities, 0)
+            }
+        }
+        f.client.approvedInventory(current, IdentityScope())
+        f.client.existingEnrollmentDeclaration(f.user(), IdentityScope())
+        f.client.enroll(IdentityOperation.enroll(pub), f.user(), IdentityScope())
+    }
+
+    @Test fun restrictedPolicyCannotDowngradeOrBorrowAnOrdinaryApproval() {
+        val f = Fixture()
+        val current = f.current()
+        val login = loginForPolicy(current)
+        val full = LoginPayload(b, session = current, advertisedCapabilities = fullDeviceInventory())
+        val detector = full.copy(advertisedCapabilities =
+            (IdentityOperation.supportedCapabilities + CapabilityNegotiation.CELLULAR_DETECTION).sorted())
+        assertNull(CellularPolicyReadApproval.forCurrentSession(login, full) { true })
+        assertNull(CellularPolicyReadApproval.forRestrictedSession(login, detector) { true })
+        assertNull(CellularPolicyReadApproval.forRestrictedSession(login, full) { false })
+        assertNull(CellularPolicyReadApproval.forRestrictedSession(login.copy(phase = LoginPhase.NEEDS_REAUTH), full) { true })
+        assertNull(CellularPolicyReadApproval.forRestrictedSession(login,
+            full.copy(advertisedCapabilities = fullDeviceInventory() - "netbird.vless")) { true })
+        invalid { CellularPolicyReadApproval.forRestrictedSession(login.copy(deviceId = Identity.random()), full) { true } }
+
+        val available = fullDeviceInventory().toMutableList()
+        val lost = checkNotNull(CellularPolicyReadApproval.forRestrictedSession(login,
+            full.copy(advertisedCapabilities = available)) { true })
+        available.remove(Policy.NETBIRD_RESTRICTED)
+        error(AuthFailure.CANCELLED) { f.client.policy(current, IdentityScope(), cellularApproval = lost) }
+        assertTrue(f.requests.isEmpty())
+
+        val marked = policyForRestrictedRead(current)
+        val ordinary = checkNotNull(CellularPolicyReadApproval.forCurrentSession(login, detector) { true })
+        for (grant in listOf(null, ordinary)) {
+            f.handler = { _, _, headers, _, _, _ ->
+                assertFalse("X-SYN443-Accept-NetBird-Restricted" in headers)
+                assertEquals(if (grant == null) null else "1", headers["X-SYN443-Accept-Cellular-Detection"])
+                json(text = marked, extra = mapOf("content-type" to "application/jose"))
+            }
+            error(AuthFailure.INVALID_REPLY) { f.client.policy(current, IdentityScope(), cellularApproval = grant) }
+        }
+        val recovery = CellularPolicyReadRecovery.forAvailableReader(current, { true }, { fail("unexpected recovery"); false }, { true })
+        val before = f.requests.size
+        f.handler = { _, url, headers, _, _, _ ->
+            assertEquals(b.apiOrigin + "/v1/device/policy", url)
+            assertEquals("1", headers["X-SYN443-Accept-NetBird-Restricted"])
+            detectorPolicyRefusal()
+        }
+        error(AuthFailure.CONFLICT) {
+            f.client.policy(current, IdentityScope(), cellularApproval = approvedRestrictedRead(current), cellularRecovery = recovery)
+        }
+        assertEquals(before + 1, f.requests.size)
+    }
+
+    @Test fun restrictedPolicyRechecksTheOwnerAndDeadlineAtDispatchAndReceipt() {
+        val first = Fixture()
+        val current = first.current()
+        val approval = approvedRestrictedRead(current)
+        error(AuthFailure.CANCELLED) {
+            first.client.policy(first.current(session(generation = 1)), IdentityScope(), cellularApproval = approval)
+        }
+        val expired = first.current(session().copy(accessUntilMs = now + 1_000))
+        error(AuthFailure.SESSION_EXPIRED) {
+            first.client.policy(expired, IdentityScope(), cellularApproval = approvedRestrictedRead(expired))
+        }
+        assertTrue(first.requests.isEmpty())
+
+        val signed = policyForRestrictedRead(current)
+        for (stage in listOf("before", "write", "nonce", "reply")) for (withdraw in listOf(true, false)) {
+            val f = Fixture()
+            val short = f.current(session().copy(accessUntilMs = now + 1_500))
+            var active = true
+            val grant = approvedRestrictedRead(short) { active }
+            fun interrupt() {
+                if (withdraw) active = false else f.elapsed += 500
+            }
+            if (stage == "before") interrupt()
+            f.handler = { _, _, headers, _, child, _ ->
+                assertEquals("1", headers["X-SYN443-Accept-NetBird-Restricted"])
+                assertEquals("1", headers["X-SYN443-Accept-Cellular-Detection"])
+                interrupt()
+                if (stage == "write") {
+                    child.checkDispatch()
+                    fail("revoked write")
+                }
+                if (stage == "nonce") json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to Identity.random()))
+                else json(text = signed, extra = mapOf("content-type" to "application/jose"))
+            }
+            error(if (withdraw) AuthFailure.CANCELLED else AuthFailure.SESSION_EXPIRED) {
+                f.client.policy(short, IdentityScope(), cellularApproval = grant)
+            }
+            assertEquals(if (stage == "before") 0 else 1, f.requests.size)
+        }
+    }
+
     @Test fun markedPolicyRecoversExactApprovedDetectorWithoutPosting() {
         val f = Fixture()
         val current = f.current()

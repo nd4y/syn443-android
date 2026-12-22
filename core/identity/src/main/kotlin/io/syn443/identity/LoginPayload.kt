@@ -24,16 +24,19 @@ import kotlinx.serialization.json.*
     @EncodeDefault(EncodeDefault.Mode.NEVER) val registration:RegisteredLogin?=null) {
     override fun toString()="LoginPayload([redacted])"
     fun encode():String {
-        validate()
+        validate(allowRestricted=false)
         require(CapabilityNegotiation.CELLULAR_DETECTION !in advertisedCapabilities.orEmpty())
         return Canonical.encode(Canonical.parse(Canonical.json.encodeToString(this))).also {Identity.objectJSON(it)}
     }
     private fun opaque(s:String)=s.matches(Regex("[A-Za-z0-9_-]{43}")) && runCatching {Policy.decode64(s).size==32}.getOrDefault(false)
-    private fun validate() {
+    private fun validate(allowRestricted:Boolean) {
         bootstrap.validate();require(listOf(pending,user,session,invitation).count {it!=null}==1)
         advertisedCapabilities?.let {
+            require(session!=null)
+            // The complete approval belongs only to the live, bound session.
+            if(allowRestricted && CapabilityNegotiation.hasRestrictedAvailability(it))return@let
             val base=it.filterNot {name->name==CapabilityNegotiation.CELLULAR_DETECTION}
-            require(session!=null && it==CapabilityNegotiation.canonical(it) && IdentityOperation.supportedCapabilities.containsAll(base))
+            require(it==CapabilityNegotiation.canonical(it) && IdentityOperation.supportedCapabilities.containsAll(base))
             if(base.size!=it.size)require(base.containsAll(IdentityOperation.legacyEnrollmentCapabilities))
         }
         val authority=Identity.bootstrapAuthority(bootstrap)
@@ -53,7 +56,7 @@ import kotlinx.serialization.json.*
     }
     /** Called after authenticated decryption and before any network/key/policy effect. */
     fun requireBound(intent:LoginIntent):LoginPayload {
-        validate();LoginRecovery.validate(intent)
+        validate(allowRestricted=true);LoginRecovery.validate(intent)
         require(intent.authority==Identity.bootstrapAuthority(bootstrap) && intent.serviceId==bootstrap.serviceId)
         require(registration==RegisteredLogin.from(intent))
         invitation?.let {
@@ -82,9 +85,10 @@ import kotlinx.serialization.json.*
             // The previous protected format had no invitation variant. Normalize
             // this one absent null field; every existing credential/binding check remains.
             val parsed=if("invitation" in original)original else JsonObject(original+ ("invitation" to JsonNull))
-            return Canonical.json.decodeFromJsonElement<LoginPayload>(parsed).requireBound(intent).also {
-                require(Canonical.encode(parsed)==it.encode()) // No numeric-string coercion or omitted fields.
-            }
+            val stored=Canonical.json.decodeFromJsonElement<LoginPayload>(parsed)
+            // Check the storage format before admitting any in-memory-only capabilities.
+            require(Canonical.encode(parsed)==stored.encode())
+            return stored.requireBound(intent)
         }
     }
 }

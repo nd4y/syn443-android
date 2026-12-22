@@ -86,6 +86,9 @@ class LoginControllerTest {
         @Volatile var capabilityApprovalPending=false
         @Volatile var denyRegisteredEnrollment=false
         var capabilitySchemaHints=listOf("19/16")
+        var extendedOverlayHead: List<String>?=null
+        var extendedOverlayReads=0
+        val restrictedReads=mutableListOf<Pair<Boolean,Boolean>>()
         var maximumCapabilityCount=18
         val capabilityBodies=mutableListOf<String>()
         val capabilities=mutableMapOf<String,List<String>>()
@@ -238,6 +241,20 @@ class LoginControllerTest {
                 if(capabilityStatus!=200)return reply(capabilityStatus)
                 if(capabilityApprovalPending && method=="GET")return reply(403,"""{"code":"access_denied"}""")
                 val before=capabilities.getValue(thumb)
+                val extended=extendedOverlayHead
+                if (extended!=null && headers["X-SYN443-Accept-Extended-Capabilities"]=="1") {
+                    check(method=="GET" && url.endsWith("/device/capabilities") &&
+                        headers["X-SYN443-Accept-HTTPS-Body"]=="1")
+                    extendedOverlayReads++
+                    val names=JsonArray(extended.map(::JsonPrimitive))
+                    val response=reply(text=Canonical.encode(buildJsonObject {
+                        put("version",2);put("hash",Identity.hash(Canonical.encode(names).toByteArray()))
+                        put("capabilities",names);put("authorityHash",Identity.hash("fixture capability scope".toByteArray()))
+                    }))
+                    return response.copy(headers=response.headers+mapOf(
+                        "x-syn443-device-capability-schema" to listOf("22/19"),
+                        "content-type" to listOf("application/json")))
+                }
                 if(method=="GET") {
                     val response = reply(text=Canonical.encode(buildJsonObject {
                         put("version",capabilityVersions[thumb]?:0);put("hash",CapabilityNegotiation.hash(before))
@@ -335,6 +352,8 @@ class LoginControllerTest {
                 return reply(panelStatus,"""{"schemaVersion":1,"untilMs":${if(panelGrant)now()+60_000 else 0}}""")
             }
             if(url.endsWith("/device/policy")) {
+                restrictedReads.add((headers["X-SYN443-Accept-Cellular-Detection"]=="1") to
+                    (headers["X-SYN443-Accept-NetBird-Restricted"]=="1"))
                 if(dropPolicyResponse)throw DeliveryException(DeliveryFailure.EOF)
                 policyDelay?.let { (entered, release) ->
                     entered.countDown()
@@ -4055,6 +4074,58 @@ class LoginControllerTest {
         controller.overlayStarting(session,hash,controller.overlayStamp(hash))
         return session to hash
     }
+    @Test fun visibleOverlayRefreshUsesOnlyApprovedInventoryAndPersistsSeparateReceipts() {
+        val offset=java.util.concurrent.atomic.AtomicLong()
+        fixture(reportVpnOn={false},monotonicMillis={SystemClock.elapsedRealtime()+offset.get()}) { f ->
+            val (session,hash)=f.startKeylessOverlay()
+            f.controller.overlayStopped(session)
+            val before=f.journal.snapshot()
+            val proposals=f.server.capabilityBodies.toList()
+            val initial=f.server.overlayFetchBodies.toList()
+            val enroll=f.server.enrollBodies.toList()
+            assertFalse(f.journal.hasRestrictedNetBird(before))
+            fun refresh(head:List<String>,revision:Long) {
+                assertFalse(f.controller.refreshAssignment(false,before.generation))
+                offset.addAndGet(35_000)
+                f.server.clockAdvanceMs+=35_000
+                f.server.policyRevision=revision
+                f.server.policyLifetimeMs+=120_000
+                f.server.extendedOverlayHead=head
+                assertTrue(f.controller.refreshAssignment(false,before.generation))
+                f.idle()
+            }
+            val full=CapabilityNegotiation.restrictedInventory
+            refresh(full-Policy.NETBIRD_RESTRICTED,2)
+            assertEquals(1,f.server.extendedOverlayReads)
+            assertFalse(f.journal.hasRestrictedNetBird(f.journal.snapshot()))
+            assertFalse(f.server.restrictedReads.last().second)
+            refresh(full,3)
+            val after=f.journal.snapshot()
+            assertTrue(f.journal.hasRestrictedNetBird(after))
+            assertEquals(true to true,f.server.restrictedReads.last())
+            assertEquals(2,f.server.extendedOverlayReads)
+            val protectedBlob=LoginPayload.decode(f.journal.readProtected(after),after)
+            assertEquals(IdentityOperation.legacyEnrollmentCapabilities.sorted(),protectedBlob.advertisedCapabilities)
+            f.server.policyRevision=4
+            f.server.policyLifetimeMs+=120_000L
+            f.server.restrictedReads.clear()
+            f.restart()
+            val restored=f.journal.snapshot()
+            assertTrue(f.journal.hasRestrictedNetBird(restored))
+            assertEquals(true to true,f.server.restrictedReads.last())
+            assertEquals(2,f.server.extendedOverlayReads)
+            assertEquals(before.deviceId,restored.deviceId)
+            assertEquals(before.keyAlias,restored.keyAlias)
+            assertEquals(before.thumbprint,restored.thumbprint)
+            assertEquals(before.overlayNamespaces,restored.overlayNamespaces)
+            assertEquals(hash,Policy.hash(f.controller.assignedRuntime.config(restored)))
+            assertEquals("keyless",f.controller.overlayLaunchMode(hash))
+            assertEquals(proposals,f.server.capabilityBodies)
+            assertEquals(initial,f.server.overlayFetchBodies)
+            assertEquals(enroll,f.server.enrollBodies)
+        }
+    }
+
     @Test fun keylessOverlayLeaseRequiresCurrentOwnerAndMatchingExit()=fixture{f->
         val (session,hash)=f.startKeylessOverlay()
         val other=UUID.randomUUID().toString()

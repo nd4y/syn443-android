@@ -40,6 +40,26 @@ class LoginPayloadTest {
         assertEquals(16,LoginPayload.decode(legacy.encode(),registered).advertisedCapabilities?.size)
     }
 
+    @Test fun restrictedInventoryIsBoundToALiveSessionAndNeverAcceptedOnDisk() {
+        val names = CapabilityNegotiation.restrictedInventory
+        val saved = LoginPayload(bootstrap, session = session, advertisedCapabilities = IdentityOperation.supportedCapabilities.sorted())
+        val live = saved.copy(advertisedCapabilities = names)
+        assertSame(live, live.requireBound(registered))
+        invalid { live.requireBound(registered.copy(deviceId = Identity.random())) }
+        invalid { live.requireBound(registered.copy(thumbprint = Identity.random())) }
+        invalid { live.requireBound(registered.copy(sessionGeneration = 1)) }
+        invalid { LoginPayload(bootstrap, user = user, advertisedCapabilities = names).requireBound(authenticated) }
+        for (malformed in listOf(names.reversed(), names - "netbird.direct", names + "unknown.v1",
+            names.dropLast(1) + names.first(), (IdentityOperation.requiredCapabilities + "netbird.direct").sorted())) {
+            invalid { saved.copy(advertisedCapabilities = malformed).requireBound(registered) }
+        }
+        invalid { live.encode() }
+        val forged = JsonObject(Identity.objectJSON(saved.encode()) +
+            ("advertisedCapabilities" to JsonArray(names.map(::JsonPrimitive))))
+        invalid { LoginPayload.decode(Canonical.encode(forged), registered) }
+        assertEquals(saved.encode(), LoginPayload.decode(saved.encode(), registered).encode())
+    }
+
     @Test fun detectorPolicyApprovalRequiresReaderSupportAndTheExactBoundInventory() {
         val marker=CapabilityNegotiation.CELLULAR_DETECTION
         val declared=CapabilityNegotiation.canonical(IdentityOperation.supportedCapabilities.filterNot {it==marker})

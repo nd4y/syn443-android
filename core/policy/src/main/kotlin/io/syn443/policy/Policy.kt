@@ -203,8 +203,7 @@ object Policy {
     const val ROUTE_EXIT_COUNTRY = "route.exit-country.v1"
     const val NETWORK_MODE_SELECTION = "network.mode-selection.v1"
     const val CELLULAR_DETECTION = CellularDetectionPolicy.CAPABILITY
-    // Parsed for contract tests only until the runtime can enforce both paths.
-    // Deliberately excluded from capabilities and therefore from admission.
+    // Only verifyRestrictedBound opts in. Do not advertise through the default inventory.
     const val NETBIRD_RESTRICTED = RestrictedNetBirdPolicy.CAPABILITY
     const val HOME_WIFI_PROOF = "network.home-proof.v1"
     const val ROUTE_HTTPS_STATUS = "route.https-status.v1"
@@ -279,7 +278,12 @@ object Policy {
         return plan
     }
 
-    fun verify(raw: String, keys: Map<String, String>, device: String, now: Long): Verified {
+    fun verify(raw: String, keys: Map<String, String>, device: String, now: Long): Verified =
+        verifySigned(raw, keys, device, now, allowRestricted = false)
+
+    private fun verifySigned(
+        raw: String, keys: Map<String, String>, device: String, now: Long, allowRestricted: Boolean,
+    ): Verified {
         val element = signedDocument(raw, keys, "syn443-policy+jws", 524_288)
         val objectValue=element.jsonObject
         fun integer(value:JsonElement?) {require(value is JsonPrimitive && !value.isString && value.longOrNull!=null)}
@@ -305,7 +309,10 @@ object Policy {
         require(p.revision in 1..9_007_199_254_740_991L && p.securityEpoch in 0..9_007_199_254_740_991L && p.revocationFloor in 0..p.revision)
         require(p.issuedAtMs in 1..now + 300_000 && p.notBeforeMs >= p.issuedAtMs && p.notBeforeMs <= now)
         require(p.refreshAfterMs in p.notBeforeMs..p.offlineUntilMs && p.offlineUntilMs > now && p.offlineUntilMs - p.issuedAtMs <= 604_800_000)
-        require(p.algorithmRevision in setOf(BASELINE_ALGORITHM, CONFIRMED_ALGORITHM, ADAPTIVE_ALGORITHM) && p.requiredCapabilities.containsAll(setOf("engine-config.v1", "tun.lease.v1")) && p.requiredCapabilities.size <= 16 && p.requiredCapabilities.toSet().size == p.requiredCapabilities.size && capabilities.containsAll(p.requiredCapabilities))
+        require(p.algorithmRevision in setOf(BASELINE_ALGORITHM, CONFIRMED_ALGORITHM, ADAPTIVE_ALGORITHM) &&
+            p.requiredCapabilities.containsAll(setOf("engine-config.v1", "tun.lease.v1")) &&
+            p.requiredCapabilities.size <= 16 && p.requiredCapabilities.toSet().size == p.requiredCapabilities.size &&
+            p.requiredCapabilities.all { it in capabilities || (allowRestricted && it == NETBIRD_RESTRICTED) })
         val engine = utf8(decode64(p.engineConfigB64)); require(engine.toByteArray().size in 1..262_144 && hash(engine) == p.contentHash)
         val engineConfig = json.parseToJsonElement(engine) as? JsonObject
         val decisionVariant = p.algorithmRevision == CONFIRMED_ALGORITHM
@@ -324,6 +331,13 @@ object Policy {
         require((cellularDetection != null) == (CELLULAR_DETECTION in p.requiredCapabilities))
         if (cellularDetection != null) require(adaptiveVariant && p.schemaVersion == 2 && p.operation == "configure")
         val restrictedNetBird = restrictedNetBirdPlan(p, engine)
+        if (restrictedNetBird != null) {
+            require(allowRestricted && restrictedNetBird.directReturnIPv4 != null && cellularDetection != null)
+            // Validate the original signed graph and catalogue before admitting the plan.
+            // The engine still validates both transport projections before launch.
+            val wire = requireNotNull(RouteCheckProfiles.extract(engine, "adaptive_routes"))
+            AdaptiveRuntime.decode(wire.toByteArray(Charsets.UTF_8))
+        }
         if (adaptiveVariant) {
             require(p.schemaVersion == 2 && p.operation == "configure" &&
                 "route.health.v1" in p.requiredCapabilities &&
@@ -375,8 +389,17 @@ object Policy {
         } else null
         return Verified(raw, p, engine, homeProof, modeSelection, program, cellularDetection, restrictedNetBird)
     }
-    fun verifyBound(raw:String,keys:Map<String,String>,device:String,ownThumbprint:String,now:Long):Verified =
-        verify(raw,keys,device,now).also {require(it.payload.schemaVersion==2 && it.payload.keyThumbprint==ownThumbprint)}
+    private fun Verified.requireBinding(ownThumbprint: String): Verified = also {
+        require(payload.schemaVersion == 2 && payload.keyThumbprint == ownThumbprint)
+    }
+
+    fun verifyBound(raw: String, keys: Map<String, String>, device: String, ownThumbprint: String, now: Long): Verified =
+        verify(raw, keys, device, now).requireBinding(ownThumbprint)
+
+    /** Opt in only for a key-bound reader that can also enforce the restricted overlay plan. */
+    fun verifyRestrictedBound(
+        raw: String, keys: Map<String, String>, device: String, ownThumbprint: String, now: Long,
+    ): Verified = verifySigned(raw, keys, device, now, allowRestricted = true).requireBinding(ownThumbprint)
     fun stage(j: Journal, v: Verified): Journal {
         val p = v.payload
         require(j.phase !in setOf("prepared", "applying"))

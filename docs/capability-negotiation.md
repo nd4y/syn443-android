@@ -111,7 +111,15 @@ write requires a fresh authenticated read confirming the expected version,
 authority, capability names and digest. An old schema cannot authorize a
 smaller replacement.
 
-This operation is isolated from normal startup, recovery and enrollment.
-Its result alone cannot initiate a direct probe, enroll a peer, opt in to
-restricted policy delivery or start a tunnel. Existing enrollment request
-bytes and the original key remain unchanged.
+Routine startup and enrollment do not submit the proposal. An explicit
+foreground refresh for a device with a claimed overlay may read an already
+approved inventory. The exact set of 22 names and four independent encrypted
+receipts bind the extended read to the current session. The old login blob
+still contains the legacy declaration. The extended reader rechecks the
+session before sending both opt-ins on the device policy GET and after
+receiving the response. Diagnostic requests cannot reuse this permission.
+
+A restricted policy must include an approved direct return IPv4 address and
+name an existing registered peer. A different namespace cannot trigger
+credential issuance during a restricted launch. Normal enrollment and
+activation still require their own signed policies and the original key.

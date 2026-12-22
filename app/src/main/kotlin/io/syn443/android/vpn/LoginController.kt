@@ -1343,7 +1343,9 @@ class LoginController private constructor(private val context:android.app.Applic
         val bodyProof=io.syn443.policy.Policy.ROUTE_HTTPS_BODY
         val detector=CapabilityNegotiation.CELLULAR_DETECTION
         val capabilities=payload.advertisedCapabilities
-        val projected=payload.copy(advertisedCapabilities=capabilities?.filterNot {it==xmux || it==detector || it==bodyProof})
+        val extended=CapabilityNegotiation.hasRestrictedAvailability(capabilities)
+        val durable=if(extended)IdentityOperation.supportedCapabilities else capabilities
+        val projected=payload.copy(advertisedCapabilities=durable?.filterNot {it==xmux || it==detector || it==bodyProof}?.sorted())
         return journal.prepare(s,projected.encode()).use {prepared->
             fun commitPrepared() = synchronized(commands) {
                 current(s)
@@ -1353,7 +1355,10 @@ class LoginController private constructor(private val context:android.app.Applic
                     val xmuxConfirmed=xmux in capabilities.orEmpty() && journal.retainAdaptiveXMux(it)
                     val detectorConfirmed=detector in capabilities.orEmpty() && journal.retainCellularDetection(it)
                     val bodyConfirmed=bodyProof in capabilities.orEmpty() && journal.retainHTTPSBody(it)
-                    cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed,bodyConfirmed)
+                    // A session rotation needs a new authenticated observation.
+                    val restricted=extended && it.sessionGeneration==s.sessionGeneration &&
+                        xmuxConfirmed && detectorConfirmed && bodyConfirmed && journal.retainRestrictedNetBird(it)
+                    cached=it to projected.withCapabilityApprovals(xmuxConfirmed,detectorConfirmed,bodyConfirmed,restricted)
                 }
             }
             if(beforeStoppedCommit==null)commitPrepared() else state().serialized {
@@ -1364,7 +1369,8 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun committedPayload(s:LoginIntent):LoginPayload =
         checkNotNull(cached?.takeIf {it.first==s}).second
 
-    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean,bodyProof:Boolean):LoginPayload {
+    private fun LoginPayload.withCapabilityApprovals(xmux:Boolean,detector:Boolean,bodyProof:Boolean,
+                                                     restricted:Boolean):LoginPayload {
         val available=advertisedCapabilities ?: return this
         val confirmed=buildList {
             addAll(available)
@@ -1374,6 +1380,9 @@ class LoginController private constructor(private val context:android.app.Applic
             if(bodyProof && bodyName !in available)add(bodyName)
             if(detector)add(CapabilityNegotiation.CELLULAR_DETECTION)
         }
+        if (restricted && detector && xmux && bodyProof &&
+            confirmed.sorted()==(IdentityOperation.supportedCapabilities+CapabilityNegotiation.CELLULAR_DETECTION).sorted())
+            return copy(advertisedCapabilities=CapabilityNegotiation.restrictedInventory)
         return if(confirmed==available)this
             else copy(advertisedCapabilities=CapabilityNegotiation.canonical(confirmed))
     }
@@ -1382,13 +1391,20 @@ class LoginController private constructor(private val context:android.app.Applic
         val stored=LoginPayload.decode(journal.readProtected(s),s)
         require(Identity.thumbprint(DeviceKey.open(s.keyAlias).publicKey)==s.thumbprint)
         val restored=if(stored.advertisedCapabilities==null)stored else stored.withCapabilityApprovals(
-            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s),journal.hasHTTPSBody(s)).requireBound(s)
+            journal.hasAdaptiveXMux(s),journal.hasCellularDetection(s),journal.hasHTTPSBody(s),
+            journal.hasRestrictedNetBird(s)).requireBound(s)
         synchronized(commands) {current(s);cached=s to restored}
         return restored
     }
 
     private fun cellularPolicyRead(s:LoginIntent,payload:LoginPayload):CellularPolicyReadApproval? =
-        CellularPolicyReadApproval.forCurrentSession(s,payload) { cellularPolicyReadApproved(s) }
+        if (CapabilityNegotiation.hasRestrictedAvailability(payload.advertisedCapabilities))
+            checkNotNull(CellularPolicyReadApproval.forRestrictedSession(s,payload) {
+                synchronized(commands) {
+                    runCatching { current(s); journal.hasRestrictedNetBird(s) }.getOrDefault(false)
+                }
+            })
+        else CellularPolicyReadApproval.forCurrentSession(s,payload) { cellularPolicyReadApproved(s) }
 
     private fun cellularPolicyReadApproved(s: LoginIntent): Boolean = synchronized(commands) {
         runCatching {
@@ -1633,7 +1649,10 @@ class LoginController private constructor(private val context:android.app.Applic
         if(s.phase==LoginPhase.PROVISIONING && s.reauthRevision>0 && previous.journal.phase=="applying")
             previous=Assignments.abort(previous,s,p,"interrupted_activation")
         val next=Assignments.receive(previous,s,p,response,boot(),elapsed())
-        val receipt=Assignments.receipt(next,s,p,boot(),elapsed())
+        val receipt=Assignments.receipt(next,s,p,boot(),elapsed()) { desired ->
+            // Reject before changing the durable head or claiming another namespace.
+            if (desired.restrictedNetBird!=null) requireRegisteredOverlay(desired,p,s)
+        }
         val target=if(s.phase==LoginPhase.POLICY_CACHED && s.policyHash==receipt)s
             else LoginRecovery.policyCached(s,s.generation,receipt,s.protectedHash)
         val accepted=persistAssignment(s,p,next,target,delivery=response)
@@ -1726,6 +1745,15 @@ class LoginController private constructor(private val context:android.app.Applic
             overlayAuthority=checkNotNull(overlayAuthority).copy(time=time)
         }
     }
+    private fun requireRegisteredOverlay(verified:io.syn443.policy.Verified,p:LoginPayload,s:LoginIntent) {
+        val binding=requireNotNull(OverlayAssignments.resolve(verified,p.bootstrap.serviceId,s.ownerTag,s.deviceId,s.thumbprint))
+        require(ManagedOverlay.namespace(binding.address) in s.overlayNamespaces)
+        val record=requireNotNull(overlayVault(binding,verified.payload.contentHash,s.generation).snapshot())
+        OverlayEnrollments.requireAuthorized(record,binding,s.generation)
+        require(record.phase in setOf(OverlayPhase.REGISTERED,OverlayPhase.ERASING,OverlayPhase.ERASED,
+            OverlayPhase.ACKNOWLEDGED) && record.identityEvidence.isNotEmpty())
+    }
+
     /** Persist namespace ownership before any grant/SDK effect. Preparation can
      * recover a cached/keyless identity offline; a missing grant does not invent
      * authority or displace an independently usable active configuration. */
@@ -1735,6 +1763,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val versions=listOfNotNull(
             runCatching{Assignments.authorized(assignment,initial,p,boot(),elapsed(),true)}.getOrNull(),
             runCatching{Assignments.authorized(assignment,initial,p,boot(),elapsed())}.getOrNull()).distinctBy{it.payload.contentHash}
+        for (version in versions) if(version.restrictedNetBird!=null) requireRegisteredOverlay(version,p,initial)
         val bindings=versions.mapNotNull {v->OverlayAssignments.resolve(v,p.bootstrap.serviceId,initial.ownerTag,initial.deviceId,initial.thumbprint)?.let{v.payload.contentHash to it}}.toMap()
         var s=initial
         for(owned in bindings.values.map{ManagedOverlay.namespace(it.address)}.distinct()) {
@@ -1969,7 +1998,7 @@ class LoginController private constructor(private val context:android.app.Applic
         return submitIfIdle(admit={journal.isCurrent(s) && lastAssignmentFetch==previous &&
             (interrupted==null || interruptedRefreshFor(s)===interrupted && !refreshReplayExpired(s))},
             onAdmission={lastAssignmentFetch=elapsed()}) {
-            current(s);resumeWorker(s, nextHint)
+            current(s);resumeWorker(s, nextHint, observeOverlay=visibleGeneration!=null)
         }
     }
     /** Piggyback on the existing supervisor tick and physical account transport. */
@@ -2533,7 +2562,7 @@ class LoginController private constructor(private val context:android.app.Applic
     }
 
     private fun resumeSession(initial:LoginIntent,original:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,
-                              fetch:Boolean=true, retryPath: RefreshPath? = null, ownsRequest:()->Boolean={true}) {
+                              fetch:Boolean=true, retryPath: RefreshPath? = null, observeOverlay:Boolean=false, ownsRequest:()->Boolean={true}) {
         var s=initial;var p=original;var session=checkNotNull(p.session)
         // Hold the exact prior failure only until this attempt can write.
         // Failed preconditions and server refusals consume it as before.
@@ -2582,19 +2611,42 @@ class LoginController private constructor(private val context:android.app.Applic
             observeRegisteredRefresh(previous, Outcome.COMMITTED)
             p=committedPayload(s)
         }
-        if(fetch) {
-            val (ready,payload)=observeDeviceCapabilities(s,p,protocol,scope)
-            fetchAssignment(ready,payload,protocol,scope)
+        val renewOverlay=refresh && CapabilityNegotiation.hasRestrictedAvailability(original.advertisedCapabilities)
+        if(fetch || renewOverlay) {
+            val (ready,payload)=observeDeviceCapabilities(s,p,protocol,scope,observeOverlay || renewOverlay)
+            if(fetch) fetchAssignment(ready,payload,protocol,scope)
         }
     }
-    private fun observeDeviceCapabilities(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope):Pair<LoginIntent,LoginPayload> {
+    private fun observeDeviceCapabilities(s:LoginIntent,p:LoginPayload,protocol:AuthProtocol,scope:IdentityScope,
+                                          observeOverlay:Boolean=false):Pair<LoginIntent,LoginPayload> {
+        if (CapabilityNegotiation.hasRestrictedAvailability(p.advertisedCapabilities)) {
+            check(journal.hasRestrictedNetBird(s))
+            return s to p
+        }
+        // A foreground refresh can recover a previously approved extended
+        // head. Reading it never proposes new capabilities or reserves a key.
+        if (observeOverlay && s.overlayNamespaces.isNotEmpty()) {
+            val snapshot=protocol.approvedInventory(checkNotNull(p.session),scope)
+            current(s)
+            if(CapabilityNegotiation.hasRestrictedAvailability(snapshot.capabilities)) {
+                require(snapshot.version in 1L..19L)
+                val approved=p.copy(advertisedCapabilities=snapshot.capabilities).requireBound(s)
+                return recordAvailability(s,approved).also { (ready,now) ->
+                    check(CapabilityNegotiation.hasRestrictedAvailability(now.advertisedCapabilities) &&
+                        journal.hasRestrictedNetBird(ready))
+                }
+            }
+        }
         val declaredModules=p.advertisedCapabilities?.filterNot {it==CapabilityNegotiation.CELLULAR_DETECTION}
         val supported=IdentityOperation.supportedCapabilities
         if(declaredModules==CapabilityNegotiation.canonical(supported))return s to p
         val declared=protocol.negotiateCapabilities(checkNotNull(p.session),supported,scope,
             awaitingAssignment=s.phase==LoginPhase.PROVISIONING) ?: return s to p
         if(declared==p.advertisedCapabilities)return s to p
-        val ready=protect(s,p.copy(advertisedCapabilities=declared)) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
+        return recordAvailability(s,p.copy(advertisedCapabilities=declared))
+    }
+    private fun recordAvailability(s:LoginIntent,approved:LoginPayload):Pair<LoginIntent,LoginPayload> {
+        val ready=protect(s,approved) {hash->LoginRecovery.capabilitiesRecorded(s,s.generation,hash)}
         val payload=committedPayload(ready)
         // A metadata-only write keeps the lease and its activation ticket.
         journal.readAssignment(ready)?.let {assignment->
@@ -2682,7 +2734,7 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    private fun resumeWorker(initial:LoginIntent, retryPath: RefreshPath? = null) {
+    private fun resumeWorker(initial:LoginIntent, retryPath: RefreshPath? = null, observeOverlay:Boolean=false) {
         var s=initial
         if(s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.ENROLLING))lastAssignmentFetch=elapsed()
         val p=payload(s)
@@ -2717,7 +2769,7 @@ class LoginController private constructor(private val context:android.app.Applic
             LoginResume.BROWSER->synchronized(commands) {current(s);browser=s.generation to Identity.authorization(p.bootstrap,checkNotNull(p.pending),p.registration!=null)}
             LoginResume.AUTHENTICATED,LoginResume.RETRY_CLEANUP,LoginResume.RETRY_ENROLLMENT->withProtocol(s,p.bootstrap) {protocol,scope->provision(s,p,protocol,scope)}
             LoginResume.SESSION,LoginResume.REANCHOR_SESSION,LoginResume.RETRY_REFRESH->withProtocol(s,p.bootstrap) {protocol,scope->
-                resumeSession(s,p,protocol,scope,retryPath=retryPath)
+                resumeSession(s,p,protocol,scope,retryPath=retryPath,observeOverlay=observeOverlay)
             }
             else->{
                 if(s.phase==LoginPhase.BROWSER && expireOfflineBrowser(s,p))return

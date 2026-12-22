@@ -32,16 +32,23 @@ object Assignments {
     private fun bound(state:AssignmentState,login:LoginIntent,payload:LoginPayload) {
         require(state.identity==identity(login,payload) && state.time!=null)
     }
+    private fun verifyEnvelope(raw:String,login:LoginIntent,payload:LoginPayload,now:Long):Verified =
+        if(CapabilityNegotiation.hasRestrictedAvailability(payload.advertisedCapabilities))
+            Policy.verifyRestrictedBound(raw,payload.bootstrap.roots,login.deviceId,login.thumbprint,now)
+        else Policy.verifyBound(raw,payload.bootstrap.roots,login.deviceId,login.thumbprint,now)
+
     private fun verify(raw:String,login:LoginIntent,payload:LoginPayload,time:TrustedTime,boot:Int,elapsed:Long):Verified {
         val window=time.window(boot,elapsed)
-        return Policy.verifyBound(raw,payload.bootstrap.roots,login.deviceId,login.thumbprint,window.upperMs).also {
+        return verifyEnvelope(raw,login,payload,window.upperMs).also {
             require(it.payload.notBeforeMs<=window.lowerMs)
-            // Enrollment currently advertises these implemented capabilities. Extra native
-            // modules must acquire a managed credential namespace before being advertised.
+            val restricted=CapabilityNegotiation.hasRestrictedAvailability(payload.advertisedCapabilities)
             val detector=CapabilityNegotiation.CELLULAR_DETECTION
-            require(IdentityOperation.supportedCapabilities.containsAll(it.payload.requiredCapabilities.filterNot {name->name==detector}))
+            // Only the verified restricted plan may require both native transports.
+            if(it.restrictedNetBird!=null)
+                require(restricted && CapabilityNegotiation.restrictedInventory.containsAll(it.payload.requiredCapabilities))
+            else require(IdentityOperation.supportedCapabilities.containsAll(it.payload.requiredCapabilities.filterNot {name->name==detector}))
             if(detector in it.payload.requiredCapabilities)
-                require(CapabilityNegotiation.hasDetectorAvailability(payload.advertisedCapabilities))
+                require(restricted || CapabilityNegotiation.hasDetectorAvailability(payload.advertisedCapabilities))
             if (Policy.ROUTE_XHTTP_XMUX in it.payload.requiredCapabilities)
                 require(Policy.ROUTE_XHTTP_XMUX in payload.advertisedCapabilities.orEmpty())
             if (Policy.ROUTE_HTTPS_BODY in it.payload.requiredCapabilities)
@@ -93,14 +100,15 @@ object Assignments {
             next.payload.securityEpoch!=j.epoch || next.payload.revocationFloor!=j.floor ||
             j.phase=="rolled_back" && raw!=j.lastGood)return false
         val oldPayload=Policy.json.decodeFromString<io.syn443.policy.Payload>(Policy.utf8(Policy.decode64(raw.split('.')[1])))
-        val old=Policy.verifyBound(raw,payload.bootstrap.roots,login.deviceId,login.thumbprint,oldPayload.notBeforeMs)
+        val old=verifyEnvelope(raw,login,payload,oldPayload.notBeforeMs)
         return PolicyLeaseSemantics.sameContent(old,next)
     }
     /** Repeating this after a crash completes a same-generation journal/intent handoff. */
-    fun receipt(state:AssignmentState,login:LoginIntent,payload:LoginPayload,boot:Int,elapsed:Long):String {
+    fun receipt(state:AssignmentState,login:LoginIntent,payload:LoginPayload,boot:Int,elapsed:Long,
+                validateDesired:(Verified)->Unit={}):String {
         bound(state,login,payload)
         val desired=checkNotNull(state.journal.desired)
-        verify(desired,login,payload,checkNotNull(state.time),boot,elapsed)
+        validateDesired(verify(desired,login,payload,checkNotNull(state.time),boot,elapsed))
         return Identity.hash(desired.toByteArray(Charsets.UTF_8))
     }
     /** No configuration can be consumed until the matching durable receipt was acknowledged. */
