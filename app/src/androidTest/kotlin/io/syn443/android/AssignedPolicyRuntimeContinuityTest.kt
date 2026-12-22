@@ -359,7 +359,8 @@ class AssignedPolicyRuntimeContinuityTest {
             f.renew(301_000); h.bind(f.binding(), 301_000)
             assertEquals(scope, h.policyScope)
             val requests = mutableSetOf<String>()
-            for (at in listOf(302_000L, 307_000L)) {
+            // Three consecutive improvements alone cannot promote B before its window is full.
+            for (at in 302_000L..317_000L step 5_000L) {
                 val probe = checkNotNull(h.tick(at))
                 assertEquals("hop-001", probe.getJSONArray("hops").getString(0))
                 assertTrue(requests.add(probe.getString("request")))
@@ -371,24 +372,25 @@ class AssignedPolicyRuntimeContinuityTest {
                 h.acknowledge(discarded, at)
                 assertEquals("hop-000", h.view().getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath").getString(0))
             }
-            val b=checkNotNull(h.tick(312_000))
+            val b=checkNotNull(h.tick(322_000))
             assertTrue(requests.add(b.getString("request")))
+            assertEquals(5, requests.size)
             assertEquals("hop-001", b.getJSONArray("hops").getString(0))
-            val commit=h.verified(b, 312_000); assertEquals("commit", commit.getString("command"))
+            val commit=h.verified(b, 322_000); assertEquals("commit", commit.getString("command"))
             assertEquals("hop-000", h.view().getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath").getString(0))
-            f.renew(313_000); h.bind(f.binding(), 313_000)
+            f.renew(323_000); h.bind(f.binding(), 323_000)
             assertEquals(scope, h.policyScope)
-            assertNull(h.tick(313_000)) // verified B remains pending its one native ACK.
+            assertNull(h.tick(323_000)) // verified B remains pending its one native ACK.
             val ack=h.status().put("request", b.getString("request")).put("group", b.getString("group"))
                 .put("hops", JSONArray(b.getJSONArray("hops").toString())).put("code", "selected").put("groupSelected", true)
                 .put("receipt", commit.getString("receipt")).put("probeMs", 20)
             assertTrue(h.reselections.isEmpty())
-            h.acknowledge(JSONObject(ack.toString()).put("receipt", Policy.hash("synthetic-other-receipt")), 313_000)
+            h.acknowledge(JSONObject(ack.toString()).put("receipt", Policy.hash("synthetic-other-receipt")), 323_000)
             assertTrue(h.reselections.isEmpty())
-            h.acknowledge(ack, 313_000)
+            h.acknowledge(ack, 323_000)
             assertEquals("hop-001", h.view().getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath").getString(0))
             val count=h.commands.size
-            h.acknowledge(ack, 313_000); assertNull(h.tick(314_000))
+            h.acknowledge(ack, 323_000); assertNull(h.tick(324_000))
             assertEquals(count, h.commands.size); assertTrue(h.view().getBoolean("requiredReady"))
             assertEquals(listOf(f.binding().revision to NetworkMode.WIFI), h.reselections)
             assertFalse(h.controller.requiresRetirement())

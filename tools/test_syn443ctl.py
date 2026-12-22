@@ -158,13 +158,14 @@ class AdbControlTest(unittest.TestCase):
                "optionalOperations": ["routes-status"]}
         current = dict(old, optionalOperations=["routes-status", operation])
         row = {"position": 1, "state": "working", "required": True, "ageMs": 120000, "search": "VERIFIED"}
-        steady = dict(row, stability={"quality": "STEADY", "samples": 3})
+        steady = dict(row, stability={"quality": "STEADY", "samples": 5})
         cases = [(operation, old, steady, 4), ("routes-status", current, steady, 5),
                  (operation, current, steady, 0), (operation, current, row, 0),
                  (operation, current, dict(steady, search="SEARCHING"), 5),
                  (operation, current, dict(steady, state="failed"), 5),
                  (operation, current, dict(steady, ageMs=120001), 5)]
-        for quality, samples in (("INSUFFICIENT", 0), ("INSUFFICIENT", 1), ("DEGRADED", 5)):
+        for quality, samples in (("INSUFFICIENT", 0), ("INSUFFICIENT", 1), ("DEGRADED", 5),
+                                 ("STEADY", 3), ("STEADY", 4)):
             cases.append((operation, current, dict(row, stability={"quality": quality, "samples": samples}), 0))
         for value in [None, [], {}, dict(steady["stability"], id="private-test"),
                       {"quality": "DEGRADED", "samples": 0}, {"quality": "DEGRADED", "samples": 1},

@@ -216,6 +216,8 @@ def local_route_health(data, *, include_stability=False):
             raise ControlError("invalid_reply", 5)
         if "stability" in row:
             value = row["stability"]
+            # Earlier schema v1 clients reported STEADY after three successes.
+            # Preserve the original count for display. The device decides when to switch.
             minimum = {"INSUFFICIENT": 0, "DEGRADED": 2, "STEADY": 3}
             if (not include_stability or row.get("search") != "VERIFIED"
                     or not isinstance(value, dict) or set(value) != {"quality", "samples"}

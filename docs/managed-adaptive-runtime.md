@@ -98,7 +98,8 @@ or out-of-window timestamp is discarded. The hold time for a newly selected path
 still starts when the selection is acknowledged.
 
 A reserve must improve latency by at least 20% and more than 15 ms on three consecutive
-checks against a fresh baseline. A stale baseline schedules a check of the current path.
+checks against a fresh baseline. A voluntary switch also requires a full window of
+five successful checks. A stale baseline schedules a check of the current path.
 An independently confirmed outage can use a freshly verified replacement immediately. Native
 `probeMs` excludes adapter construction time. These are local coordinator bounds,
 not a claim that all SDK/telemetry/diagnostic work already shares one governor.
@@ -228,7 +229,7 @@ signed managed-policy deployment and actual USB/Wi-Fi chain recovery stay separa
 
 Each comparison group retains at most five attributable outcomes per path over ten minutes. Three failures in that window mark the path degraded. Three consecutive fresh successes clear the degradation. The coordinator accepts a failure from an explicit exit mismatch or a failed incumbent check corroborated by a working replacement and its native selection acknowledgement. Common target failures and passive traffic hints alone supply no path-quality sample.
 
-For a voluntary switch, the reserve needs three consecutive fresh successful measurements and the existing hold time. A confirmed stable reserve can replace a degraded incumbent even when that reserve is slower. A sole usable path and corroborated hard failure still use the existing recovery rules. Samples belong to the current physical, policy and native execution context. Up to 64 paths retain history. The ten-minute pilot window uses elapsed time and consumes no extra background probes on its own.
+For a voluntary switch, the reserve needs five successful checks in its current window, three consecutive confirmations of the improvement and the existing hold time. Renewing only the policy lease preserves the measurements. Selection takes effect only once the native engine acknowledges the matching receipt. A confirmed stable reserve can replace a degraded incumbent even when that reserve is slower. A sole usable path and corroborated hard failure still use the existing recovery rules. Samples belong to the current physical, policy and native execution context. Up to 64 paths retain history. The ten-minute pilot window uses elapsed time and consumes no extra background probes on its own.
 
 ## DNS failures during recovery
 
@@ -250,9 +251,10 @@ The adaptive coordinator also compares independent paths within a
 single group when every hop has the same recognized session type.
 This covers HTTP, a matching SOCKS version and comparable VLESS TCP
 or WebSocket sessions. A chain with fewer sessions can replace a
-steady path only after three successful observations and the usual
+steady path only after five successful checks, three consecutive
+confirmations of the advantage and the usual
 switch interval. A degraded path can still yield to a slower reserve.
 Unknown or mixed session types keep the latency thresholds. Session
 counts estimate setup work. They do not measure battery usage.
 
-When a healthy route and a candidate use the same ordered exit profiles, each extra upstream proxy adds a session to establish. The coordinator uses this structural estimate to prefer the shorter path after three independent successful checks, even if its application probe took longer. A lower latency alone cannot promote a longer prefix to that same healthy exit. Comparable paths with unknown relative setup cost keep the existing latency thresholds. Confirmed path degradation and recovery take priority. The device still requires a live native receipt from the authorized path to switch.
+When a healthy route and a candidate use the same ordered exit profiles, each extra upstream proxy adds a session to establish. The coordinator uses this structural estimate to prefer the shorter path after three consecutive confirmations within a full window of five successful checks, even if its application probe took longer. A lower latency alone cannot promote a longer prefix to that same healthy exit. Comparable paths with unknown relative setup cost keep the existing latency thresholds. Confirmed path degradation and recovery take priority. The device still requires a live native receipt from the authorized path to switch.
