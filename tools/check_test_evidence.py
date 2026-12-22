@@ -1160,6 +1160,21 @@ INVENTORY_REPLY_REQUIRED = {
 if mode in INVENTORY_REPLY_REQUIRED:
     assert set(INVENTORY_REPLY_REQUIRED[mode]) <= set(identities), 'Missing time-bound inventory replies outcomes'
 
+WIFI_RESERVE_ACK_REQUIRED = {
+    'recovery': [
+        ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckShortensOnlyOneMatchingWake'),
+        ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckPreservesProbeGapAndIndependentBackoff'),
+        ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckRejectsStaleAndOverflowingTimes'),
+        ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckCannotReviveReplacedProtection'),
+    ],
+    'emulator': [
+        ('io.syn443.android.FinalTcpRecheckTest', 'onlyTheOriginalAdmissionMayAdvanceThePendingWifiCheck'),
+        ('io.syn443.android.FinalTcpRecheckTest', 'reserveAckCannotTransferAcrossOwnersOrCreateANewWake'),
+    ],
+}
+if mode in WIFI_RESERVE_ACK_REQUIRED:
+    assert set(WIFI_RESERVE_ACK_REQUIRED[mode]) <= set(identities), 'Missing Wi-Fi reserve receipt outcomes'
+
 NETBIRD_RESOURCE_PREFIX_REQUIRED = {
     'emulator': [
         ('io.syn443.android.RouteSnapshotTest', 'netBirdResourcePrefixBelongsToOneCurrentCompleteObservation'),

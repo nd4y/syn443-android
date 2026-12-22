@@ -59,6 +59,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing time-bound inventory replies outcomes')
 
+    def test_wifi_reserve_ack_needs_one_owned_confirmation(self):
+        self.assert_named_outcome_gate('WIFI_RESERVE_ACK_REQUIRED', [
+            ('recovery', 4, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing Wi-Fi reserve receipt outcomes')
+
     def test_resource_prefix_needs_the_same_observation(self):
         self.assert_named_outcome_gate('NETBIRD_RESOURCE_PREFIX_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
