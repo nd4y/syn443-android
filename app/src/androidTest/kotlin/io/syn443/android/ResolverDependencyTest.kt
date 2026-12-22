@@ -43,6 +43,74 @@ class ResolverDependencyTest {
 
     private fun cycle(config: JSONObject) = rejected(config, "resolver_cycle")
 
+    private fun meshProfile(): JSONObject {
+        val entry = proxy("entry").put("type", "vless")
+        val mesh = JSONObject().put("type", "netbird").put("tag", "mesh")
+            .put("management_url", "https://overlay.example.invalid")
+            .put("connection_mode", "vless").put("detour", "entry")
+        val overlay = JSONObject().put("type", "netbird").put("tag", "overlay-dns").put("outbound", "mesh")
+        return profile(listOf(overlay, dns("bootstrap")), entry, mesh)
+    }
+
+    @Test fun netBirdResolverRejectsExplicitAndInheritedBootstrapCycles() {
+        for (reference in listOf("overlay-dns", resolver("overlay-dns"))) {
+            val config = meshProfile()
+            val entry = config.getJSONArray("outbounds").getJSONObject(0)
+            entry.put("domain_resolver", reference)
+            cycle(config)
+            entry.remove("domain_resolver")
+            config.getJSONObject("route").put("default_domain_resolver", reference)
+            cycle(config)
+        }
+        val indirect = meshProfile()
+        indirect.getJSONArray("outbounds").getJSONObject(0).put("domain_resolver", "bootstrap")
+        indirect.getJSONObject("dns").getJSONArray("servers").getJSONObject(1)
+            .put("server", "resolver.example.invalid").put("domain_resolver", "overlay-dns")
+        cycle(indirect)
+    }
+
+    @Test fun netBirdResolverRequiresTheExactPeer() {
+        val config = meshProfile()
+        config.getJSONArray("outbounds").put(JSONObject().put("type", "selector").put("tag", "pool")
+            .put("outbounds", JSONArray().put("mesh")))
+        val server = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        server.remove("outbound")
+        rejected(config, "invalid_netbird_dns_outbound")
+        for (target in listOf("", "absent", "entry", "pool", JSONObject.NULL, 1)) {
+            server.put("outbound", target)
+            rejected(config, "invalid_netbird_dns_outbound")
+        }
+        server.put("outbound", "mesh").put("Outbound", "entry")
+        rejected(config, "ambiguous_transport_field")
+        server.remove("Outbound")
+        server.remove("tag")
+        config.getJSONObject("dns").put("final", "bootstrap")
+        server.put("outbound", "entry")
+        rejected(config, "invalid_netbird_dns_outbound")
+    }
+
+    @Test fun netBirdResolverKeepsNumericIndependentAndApplicationDnsValid() {
+        val config = meshProfile()
+        fun validLocalMesh() {
+            val raw = config.toString()
+            EngineConfig.validate(raw)
+            val rendered = JSONObject(EngineConfig.render(raw, File("/synthetic/state")))
+            assertEquals("mesh", rendered.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("outbound"))
+            // A local peer still lacks the managed identity required by assigned policies.
+            assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(raw) }
+        }
+        validLocalMesh() // dns.final alone does not bind the first hop.
+        val entry = config.getJSONArray("outbounds").getJSONObject(0)
+        config.getJSONObject("route").put("default_domain_resolver", "overlay-dns")
+        entry.put("domain_resolver", resolver("bootstrap"))
+        validLocalMesh()
+        entry.remove("domain_resolver")
+        entry.put("server", "192.0.2.12")
+        validLocalMesh()
+        entry.put("domain_resolver", "overlay-dns")
+        validLocalMesh()
+    }
+
     @Test fun missingAndAmbiguousResolverBindingsDoNotFallBackToPhysicalDns() {
         val server = dns("active")
         val local = JSONObject().put("type", "local").put("tag", "physical")

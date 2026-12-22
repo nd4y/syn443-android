@@ -261,6 +261,16 @@ internal object TransportPaths {
             val server = servers.getJSONObject(i)
             server.canonical("tag", "domain_resolver")
             val tag = server.text("tag")
+            if (server.opt("type") == "netbird") {
+                // Native DNS obtains the peer client by exact outbound tag, even
+                // when a selector would always route to that same peer.
+                server.canonical("outbound")
+                val peer = (server.opt("outbound") as? String).orEmpty()
+                require(peer.isNotEmpty() && outbounds[peer]?.opt("type") == "netbird") {
+                    "invalid_netbird_dns_outbound"
+                }
+                if (tag.isNotEmpty()) link(dns(tag), path(peer))
+            }
             if (tag.isEmpty()) continue
             require(declared.add(tag)) { "duplicate_dns_server" }
             val from = dns(tag)

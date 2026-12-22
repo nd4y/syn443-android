@@ -24,6 +24,9 @@ class NetBirdWifiRoutesTest {
         JSONObject().put("type", "logical").put("mode", mode)
             .put("rules", JSONArray(children.toList())).put("outbound", "mesh")
 
+    private fun nested(mode: String, vararg children: JSONObject) =
+        logical(mode, *children).apply { remove("outbound") }
+
     private fun cidr(value: Any) = JSONObject().put("ip_cidr", value)
 
     private fun config(vararg rows: JSONObject): JSONObject = JSONObject()
@@ -98,6 +101,75 @@ class NetBirdWifiRoutesTest {
         assertNull(render(logical("and", cidr("192.0.2.0/25"), last)))
     }
 
+    @Test fun nestedLogicalDestinationsIntersectBeforeApplyingRoutePriority() {
+        val candidates = nested("or", cidr("192.0.2.0/24"), cidr("192.0.2.0/25"), cidr("198.51.100.0/24"))
+        val limit = nested("or", cidr("192.0.2.128/26"),
+            nested("and", cidr("198.51.100.0/25"), cidr("198.51.100.37")))
+        val group = logical("and", candidates, limit).put("outbound", "pool")
+        val routes = checkNotNull(render(group))
+        assertFalse(routes.overlaps(lan("192.0.2.127", 32)))
+        assertTrue(routes.overlaps(lan("192.0.2.128", 32)))
+        assertTrue(routes.overlaps(lan("192.0.2.191", 32)))
+        assertFalse(routes.overlaps(lan("192.0.2.192", 32)))
+        assertTrue(routes.overlaps(lan("198.51.100.37", 32)))
+        assertFalse(routes.overlaps(lan("198.51.100.38", 32)))
+        group.put("outbound", "local")
+        val mesh = rule("192.0.2.0/24")
+        val shielded = checkNotNull(render(group, mesh))
+        assertFalse(shielded.overlaps(lan("192.0.2.128", 26)))
+        assertTrue(shielded.overlaps(lan("192.0.2.192", 26)))
+        assertTrue(checkNotNull(render(mesh, group)).overlaps(lan("192.0.2.128", 26)))
+        assertNull(render(logical("and", candidates, nested("or", cidr("203.0.113.1")))))
+    }
+
+    @Test fun mixedAddressGuardsKeepOnlyProvenIpv4Destinations() {
+        val v4 = cidr("192.0.2.128/25")
+        val v6 = cidr("2001:db8::/32")
+        val mixed = cidr(JSONArray().put("2001:db8::1").put("192.0.2.128/25"))
+        for (guard in listOf(logical("or", v4, v6), logical("or", mixed))) {
+            val routes = checkNotNull(render(guard))
+            assertTrue(routes.overlaps(lan("192.0.2.129", 32)))
+            assertFalse(routes.overlaps(lan("192.0.2.1", 25)))
+            assertFalse(routes.overlaps(lan("198.51.100.1", 24)))
+        }
+        // Empty IPv4 projections still participate in AND. Ignoring the
+        // IPv6-only child would both invent a warning and hide a later one.
+        assertNull(render(logical("and", v4, v6)))
+        val direct = logical("and", v4, v6).put("outbound", "local")
+        assertTrue(checkNotNull(render(direct, rule("192.0.2.128/25"))).overlaps(lan()))
+    }
+
+    @Test fun nestedUnsupportedOrOverBudgetGroupsNeverClaimAPrefix() {
+        fun project(vararg rows: JSONObject) = NetBirdWifiRoutes.configured(config(*rows), setOf("mesh"))
+        val first = cidr("192.0.2.1")
+        val mesh = rule("192.0.2.1")
+        for (bad in listOf(
+            nested("or", first).put("action", "reject"),
+            nested("and", first).put("invert", true),
+            nested("or", first, cidr("192.0.2.1").put("port", 443)),
+            nested("or", first, JSONObject().put("domain", "example.invalid")),
+            nested("or", first, cidr("198.51.100.1/-0")),
+            nested("or", first, cidr("2001:db8::/+0")),
+            nested("and", first, cidr("2001:db8::/129"))
+        )) {
+            val group = logical("or", first, bad)
+            assertNull(project(group))
+            assertTrue(checkNotNull(project(group.put("outbound", "local"), mesh)).overlaps(lan()))
+        }
+        var deep = first
+        repeat(15) { deep = nested("or", deep) }
+        assertTrue(checkNotNull(project(logical("or", deep))).overlaps(lan()))
+        assertNull(project(logical("or", nested("or", deep))))
+        val repeated = JSONArray()
+        repeat(4093) { repeated.put("192.0.2.1") }
+        val group = logical("and", nested("or", cidr(repeated), cidr("2001:db8::1")), first)
+        val other = rule("198.51.100.42", "local")
+        assertTrue(checkNotNull(project(other, group)).overlaps(lan()))
+        repeated.put("192.0.2.2")
+        assertNull(project(other, group))
+        assertNull(project(group, other))
+    }
+
     @Test fun incompleteLogicalRulesCannotHideOverlapOrExceedTheSharedBudget() {
         fun project(vararg rows: JSONObject) = NetBirdWifiRoutes.configured(config(*rows), setOf("mesh"))
         val mesh = rule("192.0.2.0/24")
@@ -105,7 +177,7 @@ class NetBirdWifiRoutesTest {
         for (unsupported in listOf(
             cidr("192.0.2.0/24").put("invert", true), cidr("192.0.2.0/24").put("port", 443),
             cidr("192.0.2.0/24").put("ip_version", 6), logical("or", first),
-            cidr("2001:db8::/32"), cidr("unresolved.example.invalid"), cidr(JSONArray())
+            cidr("2001:db8:::1"), cidr("unresolved.example.invalid"), cidr(JSONArray())
         )) {
             val mixed = logical("or", first, unsupported)
             assertNull(project(mixed))

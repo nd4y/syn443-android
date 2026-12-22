@@ -1,5 +1,19 @@
 # Testing and release gates
 
+## Mesh bootstrap and manual enrollment
+
+A NetBird DNS server refers to one peer by its outbound tag. The resolver
+graph follows that dependency through the upstream transport and rejects
+a circular bootstrap before rendering. Tests cover explicit, inherited and
+transitive resolvers, a wrong peer, a numeric first hop and independent DNS.
+An application DNS default alone does not bootstrap a proxy hostname.
+
+The manual enrollment screen runs with a test provider and the normal
+invitation controller. A lost reply and HTTP 503 preserve the original
+claim and device key. Two explicit retries reach pending approval without
+opening a browser. The fixture holds automatic polling to isolate each tap.
+These checks run on disposable emulators.
+
 ## Interrupted chat delivery
 
 On a disposable Android emulator the test APK seeds a two-part synthetic
@@ -1175,13 +1189,13 @@ Earlier unconditional CIDR routes can cover all or part of a later prefix.
 A conditional route through another outbound cannot exclude every app and
 port. The warning indicates possible overlap, not the actual selected exit.
 The projected input is bounded to 4096 explicit prefixes. Absence of a
-warning cannot certify disjoint routes. A single layer of AND or OR may
-combine plain IPv4 destination predicates. Overlap within one child
-counts once in an AND. All children share the same prefix limit with
-ordinary rules. Unsupported groups are skipped as a whole so partial
-matches cannot mask later mesh destinations. Dynamic SDK routes,
-domain-only, inverted, nested and mixed predicates and IPv6 remain outside
-this comparison.
+warning cannot certify disjoint routes. Nested AND and OR rules
+can combine explicit address ranges. Overlap within one child counts
+once in an AND. An IPv6 range contributes no IPv4 addresses. Every
+nested prefix shares the same budget with ordinary rules. Unsupported
+groups are skipped as a whole so partial matches cannot mask later mesh
+destinations. Dynamic SDK routes, domain and port conditions, inverted
+predicates and local IPv6 conflicts remain outside this comparison.
 
 The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning case
 in PhysicalLinkDetailsTest. They cover priority, adjacent subnets, the

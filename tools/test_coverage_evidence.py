@@ -82,6 +82,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing active invitation boundary outcomes')
 
+    def test_mesh_resolvers_wifi_and_manual_enrollment(self):
+        self.assert_named_outcome_gate('MESH_AND_ENROLLMENT_REQUIRED', [
+            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing mesh and manual enrollment outcomes')
+
     def test_resolver_paths_reject_cyclic_dependencies(self):
         self.assert_named_outcome_gate('RESOLVER_DEPENDENCY_REQUIRED', [
             ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),

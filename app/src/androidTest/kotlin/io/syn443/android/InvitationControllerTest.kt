@@ -1,7 +1,20 @@
 package io.syn443.android
 
+import android.content.ContentProvider
+import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ProviderInfo
+import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.*
+import androidx.lifecycle.LifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import androidx.core.net.toUri
 import io.syn443.android.vpn.*
@@ -52,6 +65,7 @@ class InvitationControllerTest {
         val claimRequests=CopyOnWriteArrayList<Pair<String,String>>()
         @Volatile var timeUnavailable=false
         @Volatile var loseClaimReply=false
+        @Volatile var claimUnavailable=false
         @Volatile var approved=false
         @Volatile var publicationError=""
         @Volatile var holdClaim=false
@@ -91,6 +105,7 @@ class InvitationControllerTest {
                         loseClaimReply=false
                         throw DeliveryException(DeliveryFailure.EOF)
                     }
+                    if(claimUnavailable)return reply(503)
                     if(holdClaim){holdClaim=false;entered.countDown();check(release.await(10,TimeUnit.SECONDS))}
                     reply(text=Canonical.json.encodeToString(state.copy(error=publicationError)))
                 }
@@ -180,6 +195,90 @@ class InvitationControllerTest {
         assertEquals(1,server.paths.count{it=="/v1/invitations/complete"})
         assertTrue("/v1/device/policy" in server.paths)
         assertTrue(server.paths.none{it.contains("openid")})
+        assertFalse(controller.allowsConnect())
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun manualEnrollmentScreenRetriesTransportAndServiceFailureWithTheOriginalKey()=fixture {server,controller,journal,_->
+        val id=UUID.randomUUID().toString().replace("-","")
+        server.loseClaimReply=true
+        assertTrue(controller.previewInvitation(id,server.link))
+        until{!controller.status().getBoolean("busy")}
+        controller.startInvitation(id)
+        until{!controller.status().getBoolean("busy")}
+        val first=journal.snapshot()
+        assertEquals(LoginPhase.INVITING,first.phase)
+        assertEquals("TRANSPORT",controller.status().getString("reason"))
+        val claim=server.claimRequests.single()
+        assertEquals(Identity.thumbprint(DeviceKey.open(first.keyAlias).publicKey),claim.first)
+
+        // Keep the real screen, journal and invitation protocol. Route only this
+        // composition to the isolated controller, never the device's account.
+        val retries=CopyOnWriteArrayList<Long>()
+        val unexpected=CopyOnWriteArrayList<String>()
+        val provider=object:ContentProvider() {
+            override fun onCreate()=true
+            override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):android.database.Cursor?=error("unused")
+            override fun insert(uri:Uri,values:ContentValues?):Uri?=error("unused")
+            override fun getType(uri:Uri):String?=error("unused")
+            override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?):Int=error("unused")
+            override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int=error("unused")
+            override fun call(method:String,arg:String?,extras:Bundle?)=Bundle().apply {
+                when(method) {
+                    "auth-status"->putString("json",controller.status().toString())
+                    // Keep automatic retries in backoff so only each tap can advance the claim.
+                    "auth-poll"->putBoolean("admitted",false)
+                    "auth-retry"->{
+                        val generation=requireNotNull(arg).toLong()
+                        retries.add(generation)
+                        controller.retry(generation)
+                    }
+                    else->{unexpected.add(method);return@apply}
+                }
+                putBoolean("ok",true)
+            }
+        }
+        provider.attachInfo(context,ProviderInfo().apply {authority="io.syn443.control"})
+        val isolated=ContentResolver.wrap(provider)
+        runComposeUiTest {
+            setContent {
+                val host=LocalContext.current
+                val local=remember(host) {
+                    object:ContextWrapper(host),LifecycleOwner by (host as LifecycleOwner) {
+                        override fun getContentResolver()=isolated
+                    }
+                }
+                CompositionLocalProvider(LocalContext provides local) {MaterialTheme {LoginControls(vpnStopped=true)}}
+            }
+            fun screen(text:String) {
+                waitUntil(timeoutMillis=15_000) {
+                    onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() &&
+                        onAllNodes(hasTestTag("auth-retry") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                onNodeWithText(text).assertIsDisplayed()
+                onNodeWithText("Keycloak",substring=true).assertDoesNotExist()
+                for(tag in listOf("auth-start","auth-reauth","auth-open"))onNodeWithTag(tag).assertDoesNotExist()
+                val current=journal.snapshot()
+                assertEquals(LoginPhase.INVITING,current.phase)
+                assertEquals(first.generation,current.generation)
+                assertEquals(first.keyAlias,current.keyAlias)
+                assertEquals(claim.first,Identity.thumbprint(DeviceKey.open(current.keyAlias).publicKey))
+            }
+            screen("Сервер привязки недоступен. Подключитесь к сети с доступом к SYN443 и нажмите «Повторить». Приглашение сохранено.")
+            server.claimUnavailable=true
+            onNodeWithTag("auth-retry").assertTextEquals("Повторить").assertIsDisplayed().performClick()
+            screen("Сервер привязки временно недоступен. Приглашение сохранено. Нажмите «Повторить» чуть позже.")
+            assertEquals("UNAVAILABLE",controller.status().getString("reason"))
+            server.claimUnavailable=false
+            onNodeWithTag("auth-retry").assertTextEquals("Повторить").assertIsDisplayed().performClick()
+            screen("Ожидается подтверждение администратора")
+            onNodeWithTag("invite-pair-code").assertTextContains(server.state.pairCode,substring=true)
+        }
+        assertEquals(listOf(first.generation,first.generation),retries.toList())
+        assertEquals(listOf(claim,claim,claim),server.claimRequests.toList())
+        assertTrue(unexpected.isEmpty())
+        assertFalse(server.paths.any{it.contains("openid")})
+        assertFalse(server.completed)
         assertFalse(controller.allowsConnect())
     }
 

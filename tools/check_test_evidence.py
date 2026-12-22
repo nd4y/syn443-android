@@ -1205,6 +1205,20 @@ INVITATION_ACCOUNT_REQUIRED = {
 if mode in INVITATION_ACCOUNT_REQUIRED:
     assert set(INVITATION_ACCOUNT_REQUIRED[mode]) <= set(identities), 'Missing active invitation boundary outcomes'
 
+MESH_AND_ENROLLMENT_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ResolverDependencyTest', 'netBirdResolverRejectsExplicitAndInheritedBootstrapCycles'),
+        ('io.syn443.android.ResolverDependencyTest', 'netBirdResolverRequiresTheExactPeer'),
+        ('io.syn443.android.ResolverDependencyTest', 'netBirdResolverKeepsNumericIndependentAndApplicationDnsValid'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'nestedLogicalDestinationsIntersectBeforeApplyingRoutePriority'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'mixedAddressGuardsKeepOnlyProvenIpv4Destinations'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'nestedUnsupportedOrOverBudgetGroupsNeverClaimAPrefix'),
+        ('io.syn443.android.InvitationControllerTest', 'manualEnrollmentScreenRetriesTransportAndServiceFailureWithTheOriginalKey'),
+    ],
+}
+if mode in MESH_AND_ENROLLMENT_REQUIRED:
+    assert set(MESH_AND_ENROLLMENT_REQUIRED[mode]) <= set(identities), 'Missing mesh and manual enrollment outcomes'
+
 RESOLVER_DEPENDENCY_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ResolverDependencyTest', 'explicitResolversRejectSelfAndMutualDnsCycles'),
