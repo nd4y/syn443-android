@@ -1,6 +1,8 @@
 package io.syn443.android
 
+import android.content.Context
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,17 +16,18 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
-import io.syn443.android.chat.ChatDialogOwner
-import io.syn443.android.chat.ChatFailure
-import io.syn443.android.chat.ChatMessageStamp
-import io.syn443.android.chat.ChatMessageWindow
-import io.syn443.android.chat.ChatReadObserver
-import io.syn443.android.chat.chatMessageKey
+import androidx.test.core.app.ApplicationProvider
+import io.syn443.android.chat.*
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
@@ -32,6 +35,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -77,6 +81,116 @@ class ChatReadReceiptsTest {
         compose.runOnIdle { message.value = row(5).apply { remove("sender") } }
         sent.assertDoesNotExist()
         read.assertDoesNotExist()
+    }
+
+    @Test fun lostSendRetryAndHistoryOnlyMarkReadAfterPeerCursorAdvances() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val namespace = "test-" + ChatLimits.id()
+        val id = ChatLimits.id()
+        val self = "A".repeat(43)
+        val text = "synthetic message"
+        val receipt = row(5, self, "user").put("clientId", id).put("text", text).put("attachments", JSONArray())
+        val drafts = mutableStateOf(emptyList<Pair<String, JSONObject>>())
+        val history = mutableStateOf(ChatMessageWindow())
+        val peer = mutableLongStateOf(0L)
+        val saving = mutableStateOf(true)
+        val status = mutableStateOf("Отправлено")
+        var retry: DraftSelection? = null
+        compose.setContent { MaterialTheme { Column {
+            ChatSendStatus(status.value, saving.value)
+            LazyColumn {
+                chatDeliveryRows(history.value, self, peer.longValue, drafts.value, false, {}, {}) { key, draft, paired ->
+                    ChatQueuedMessage(draft, true, retry = {
+                        retry = DraftSelection(owner.generation, owner.conversation, key, draft)
+                    }, discard = { error("unexpected discard") }, inHistory = paired)
+                }
+            }
+        } } }
+        val label = compose.onNodeWithTag("chat-status")
+        val sent = compose.onNodeWithText(" - отправлено", substring = true)
+        val read = compose.onNodeWithText(" - прочитано", substring = true)
+        val unconfirmed = compose.onNodeWithText("Отправка не подтверждена", substring = true)
+        label.assertTextEquals("Подготовка сообщения")
+        fun open() = ChatOutbox(context, owner.generation, namespace)
+        fun display(db: ChatOutbox) {
+            val rows = db.drafts()
+            compose.runOnIdle { saving.value = false; status.value = "На связи"; drafts.value = rows }
+        }
+        suspend fun poll(after: Long, cursor: Long, current: Boolean = true) {
+            loadChatMessagePage(owner.conversation, history.value, HistoryMove.POLL, fetch = { query ->
+                assertEquals(after, query.getLong("after"))
+                val rows = if (after == 0L) JSONArray().put(receipt) else JSONArray()
+                JSONObject().put("messages", rows).put("peerRead", cursor)
+            }, current = { current }, publish = { page, seen ->
+                compose.runOnIdle { history.value = page; peer.longValue = seen }
+            })
+        }
+        try {
+            runBlocking {
+                var sentBody = ""
+                open().use { db ->
+                    val draft = JSONObject().put("conversation", owner.conversation).put("text", text).put("files", JSONArray())
+                    db.saveDraft(id, draft)
+                    display(db)
+                    compose.onNodeWithText("Ожидает отправки").assertExists()
+                    val selection = DraftSelection(owner.generation, owner.conversation, id, draft)
+                    val sender = ChatSend(selection, db) { action, body ->
+                        assertEquals("send", action)
+                        label.assertTextEquals("Отправка сообщения")
+                        assertEquals(id, body.getString("clientId"))
+                        sentBody = body.toString()
+                        throw ChatFailure("TRANSPORT")
+                    }
+                    try {
+                        sender.send(false) { progress -> compose.runOnIdle { status.value = progress } }
+                        fail("lost response treated as confirmed")
+                    } catch (failure: ChatFailure) { assertEquals("TRANSPORT", failure.code) }
+                }
+                open().use { db ->
+                    display(db)
+                    unconfirmed.assertExists()
+                    val pending = checkNotNull(nextAutomatic(db.drafts(), owner.conversation, owner.conversation))
+                    val selection = DraftSelection(owner.generation, owner.conversation, pending.first, pending.second)
+                    poll(0, 4)
+                    compose.onAllNodesWithText(text).assertCountEquals(1)
+                    unconfirmed.assertDoesNotExist()
+                    sent.assertExists()
+                    read.assertDoesNotExist()
+                    assertEquals(Delivery.DISPATCHED, delivery(checkNotNull(db.draft(id))))
+                    val wrong = ChatSend(selection, db) { action, body ->
+                        assertEquals("send", action)
+                        assertEquals(sentBody, body.toString())
+                        JSONObject(receipt.toString()).put("text", "other")
+                    }
+                    try { wrong.send(false) {}; fail("mismatched receipt accepted") }
+                    catch (failure: ChatFailure) { assertEquals("INVALID_REPLY", failure.code) }
+                    assertNull(nextAutomatic(db.drafts(), owner.conversation, owner.conversation))
+                    display(db)
+                    compose.onNodeWithText("Удалить локальную попытку").assertExists()
+                    compose.onNodeWithText("Проверить отправку").performClick()
+                    val manual = ChatSend(checkNotNull(retry), db) { action, body ->
+                        assertEquals("send", action)
+                        assertEquals(sentBody, body.toString())
+                        receipt
+                    }
+                    assertNotNull(manual.send(true) {})
+                    assertTrue(db.drafts().isEmpty())
+                    display(db)
+                    compose.onNodeWithTag("chat-retry-draft").assertDoesNotExist()
+                    owner.reads.observe(5)
+                    poll(5, 5, current = false)
+                    sent.assertExists()
+                    read.assertDoesNotExist()
+                    poll(5, 5)
+                    sent.assertDoesNotExist()
+                    read.assertExists()
+                    compose.onAllNodesWithText(text).assertCountEquals(1)
+                }
+            }
+        } finally {
+            ChatOutbox.erase(context, namespace)
+            context.deleteDatabase(File(context.noBackupFilesDir, "$namespace.db").path)
+        }
     }
 
     @Test fun lazyListSkipsClippedTailAndNavigationAndCoalescesRepeatedRefreshes() {

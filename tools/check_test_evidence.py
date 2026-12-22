@@ -1103,6 +1103,15 @@ RESTRICTED_INVENTORY_REQUIRED = {
 if mode in RESTRICTED_INVENTORY_REQUIRED:
     assert set(RESTRICTED_INVENTORY_REQUIRED[mode]) <= set(identities), 'Missing approved extended inventory outcomes'
 
+CHAT_HISTORY_MATCH_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatReadReceiptsTest', 'lostSendRetryAndHistoryOnlyMarkReadAfterPeerCursorAdvances'),
+        ('io.syn443.android.ChatPauseTest', 'historyMatchesOnlyTheExactDispatchedAttachmentSetAndOwner'),
+    ],
+}
+if mode in CHAT_HISTORY_MATCH_REQUIRED:
+    assert set(CHAT_HISTORY_MATCH_REQUIRED[mode]) <= set(identities), 'Missing chat history and retry outcomes'
+
 HELD_PEER_REQUIRED = {
     'emulator': [
         ('io.syn443.android.HeldOverlayRenderTest', 'heldLaunchLocalizesOnlyTheExactKeylessVlessPeer'),
