@@ -1,5 +1,19 @@
 # Testing and release gates
 
+## Engine class boundary
+
+Both Android build variants collect the production classes from the app
+project before D8. The check also reads the compiled main classes from
+every declared core module. A clean, variant-specific staging directory
+prevents debug-only classes from satisfying the release check. Missing
+inputs, duplicate files and incomplete module coverage fail the job.
+
+Only the Android engine host service and its nested classes may refer to
+the gomobile packages. Typed class references, method signatures, generic
+signatures and annotations count. Text literals do not. This static check
+cannot detect dynamically constructed reflective lookups and does not
+prove runtime connectivity or feature availability.
+
 ## Mesh bootstrap and manual enrollment
 
 A NetBird DNS server refers to one peer by its outbound tag. The resolver

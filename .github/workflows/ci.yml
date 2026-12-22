@@ -156,7 +156,8 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - run: bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:decision:test :core:decision:jacocoTestReport :core:host-lifecycle:check :core:host-lifecycle:jacocoTestReport :core:recovery:test :core:policy:test :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest :core:policy:localTrialInteropTest :core:observability:check :core:health:check :core:identity:check :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+      - run: bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:decision:test :core:decision:jacocoTestReport :core:host-lifecycle:check :core:host-lifecycle:jacocoTestReport :core:recovery:test :core:policy:test :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest :core:policy:localTrialInteropTest :core:observability:check :core:health:check :core:identity:check :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:collectDebugEngineBoundary --stacktrace
+      - run: python3 tools/check_engine_class_boundary.py debug
       - run: python3 tools/check_test_evidence.py jvm
       - run: python3 tools/check_test_evidence.py host
       - run: python3 tools/check_test_evidence.py recovery
@@ -252,7 +253,8 @@ jobs:
           SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleRelease --stacktrace
+          ./gradlew :app:assembleRelease :app:collectReleaseEngineBoundary --stacktrace
+          python3 tools/check_engine_class_boundary.py release
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           stage="$RUNNER_TEMP/syn443-release-input"
           mkdir "$stage"

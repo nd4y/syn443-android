@@ -1,3 +1,12 @@
+import com.android.build.api.artifact.ScopedArtifact
+import com.android.build.api.variant.ScopedArtifacts
+import javax.inject.Inject
+import org.gradle.api.file.ArchiveOperations
+import org.gradle.api.file.Directory
+import org.gradle.api.file.DuplicatesStrategy
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RegularFile
+import org.gradle.api.provider.ListProperty
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.gradle.api.file.DirectoryProperty
@@ -8,6 +17,44 @@ plugins {
     kotlin("plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// Collect only the application's production classes. The engine AAR itself
+// and instrumentation tests are deliberately outside this dependency check.
+abstract class EngineBoundaryInputs : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val jars: ListProperty<RegularFile>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val directories: ListProperty<Directory>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject abstract val fileOps: FileSystemOperations
+    @get:Inject abstract val archiveOps: ArchiveOperations
+
+    @TaskAction fun collect() {
+        fileOps.sync {
+            from(directories)
+            jars.get().forEach { jar -> from(archiveOps.zipTree(jar.asFile)) }
+            include("**/*.class")
+            includeEmptyDirs = false
+            duplicatesStrategy = DuplicatesStrategy.FAIL
+            into(outputDirectory)
+        }
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val output = layout.buildDirectory.dir("engine-boundary/${variant.name}")
+    val name = "collect${variant.name.replaceFirstChar { it.uppercaseChar() }}EngineBoundary"
+    val task = tasks.register<EngineBoundaryInputs>(name) { outputDirectory.set(output) }
+    variant.artifacts.forScope(ScopedArtifacts.Scope.PROJECT).use(task).toGet(
+        ScopedArtifact.CLASSES, EngineBoundaryInputs::jars, EngineBoundaryInputs::directories
+    )
+}
+
 abstract class PrototypeAssets : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -75,8 +122,8 @@ android {
         targetSdk = 37
         // A dependency's native helpers must never advertise an ABI without the VPN engine.
         ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
-        versionCode = 261
-        versionName = "0.9.233-socks-family"
+        versionCode = 262
+        versionName = "0.9.234-engine-isolation"
         testInstrumentationRunner = "io.syn443.android.EnrollmentDriver"
         manifestPlaceholders["enrollmentLinkHost"] = enrollmentLinkHost
         buildConfigField("String", "ENROLLMENT_LINK_HOST", "\"$enrollmentLinkHost\"")
