@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.AdaptiveHandoff
+import io.syn443.android.vpn.EngineConfig
 import io.syn443.android.vpn.ManagedAdaptiveRoutes
 import io.syn443.android.vpn.AdaptivePolicyBinding
 import io.syn443.android.vpn.RouteSnapshot
@@ -1557,6 +1558,44 @@ class ManagedAdaptiveRoutesTest {
             rows.put(JSONObject().put("outbound", "static").put("required", true).put("checks", JSONArray().put(check("two"))))
         }
         return raw.toString()
+    }
+
+    private fun statusCheck(verb: String, status: Int) = JSONObject().put("method", "https_status")
+        .put("target", "https://service.example.invalid/").put("http_method", verb).put("expected_status", status)
+
+    @Test fun statusOnlyCannotAuthorizeAdaptiveSelection() {
+        for ((verb, status) in listOf("GET" to 200, "HEAD" to 200, "GET" to 302)) {
+            val engine = JSONObject(targetConfig(mixed = true))
+            val rows = engine.getJSONArray("route_checks")
+            val managed = rows.getJSONObject(0)
+            val checks = JSONArray().put(statusCheck(verb, status))
+            managed.put("checks", checks)
+            // An independent proof on another outbound cannot validate this group.
+            assertThrows(IllegalArgumentException::class.java) { EngineConfig.validate(engine.toString()) }
+            checks.put(JSONObject().put("method", "tcp").put("target", "service.example.invalid:443"))
+            checks.put(JSONObject().put("method", "tls").put("target", "https://service.example.invalid/"))
+            assertThrows(IllegalArgumentException::class.java) { EngineConfig.validate(engine.toString()) }
+            checks.put(JSONObject().put("method", "https_204").put("target", "https://proof.example.invalid/generate_204"))
+            EngineConfig.validate(engine.toString())
+            // A diagnostic on an ordinary direct route remains valid.
+            rows.getJSONObject(1).put("required", false).put("checks", JSONArray().put(statusCheck(verb, status)))
+            EngineConfig.validate(engine.toString())
+        }
+    }
+
+    @Test fun namedStatusAlternativeCannotBypassMandatoryAdaptiveProof() {
+        val engine = JSONObject(targetConfig(named = true))
+        val profile = engine.getJSONArray("route_checks").getJSONObject(0).getJSONObject("profile")
+        val leaves = profile.getJSONArray("leaves")
+        leaves.getJSONObject(0).put("check", JSONObject().put("method", "https_body")
+            .put("target", "https://proof.example.invalid/health").put("expected_body_sha256", Policy.hash("expected")))
+        leaves.put(JSONObject().put("id", "status").put("check", statusCheck("GET", 200)))
+        val alternatives = JSONArray().put(JSONObject().put("leaf", "status")).put(JSONObject().put("leaf", "one"))
+        profile.put("gates", JSONArray()).put("stages", JSONArray().put(JSONObject().put("any", alternatives)))
+        io.syn443.policy.RouteCheckProfile.decode(profile.toString())
+        assertThrows(IllegalArgumentException::class.java) { EngineConfig.validate(engine.toString()) }
+        profile.put("stages", JSONArray().put(JSONObject().put("all", alternatives)))
+        EngineConfig.validate(engine.toString())
     }
 
     private fun targetReport(code: String): JSONObject {

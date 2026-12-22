@@ -137,16 +137,38 @@ class ManagedFailoverTest {
         }
     }
 
-    @Test fun failoverMembersMustMatchSelectorHTTPMethodAndStatus() {
+    private fun statusSelector(verb: String, status: Int, vararg additional: JSONObject): JSONObject {
         val engine = JSONObject(config)
         val rows = engine.getJSONArray("route_checks")
         for (i in 0 until rows.length()) {
-            val check = rows.getJSONObject(i).getJSONArray("checks").getJSONObject(0)
-            check.put("method", "https_status").put("target", "https://service.example.invalid/")
-                .put("http_method", "HEAD").put("expected_status", 200)
+            val checks = rows.getJSONObject(i).getJSONArray("checks")
+            checks.getJSONObject(0).put("method", "https_status").put("target", "https://service.example.invalid/")
+                .put("http_method", verb).put("expected_status", status)
+            for (check in additional) checks.put(JSONObject(check.toString()))
         }
+        return engine
+    }
+
+    @Test fun statusOnlyCannotAuthorizeFailoverWithoutIndependentProof() {
+        val tcp = JSONObject().put("method", "tcp").put("target", "home.example.invalid:443")
+        val tls = JSONObject().put("method", "tls").put("target", "https://home.example.invalid/")
+        val body = JSONObject().put("method", "https_body").put("target", "https://home.example.invalid/proof")
+            .put("expected_body_sha256", Policy.hash("expected"))
+        for ((verb, status) in listOf("GET" to 200, "HEAD" to 200, "GET" to 302)) {
+            for (other in listOf(emptyList<JSONObject>(), listOf(tcp), listOf(tls), listOf(tcp, tls))) {
+                val engine = statusSelector(verb, status, *other.toTypedArray())
+                RouteSnapshot.validate(engine)
+                assertThrows(IllegalArgumentException::class.java) { EngineConfig.validate(engine.toString()) }
+            }
+            EngineConfig.validate(statusSelector(verb, status, tcp, tls, body).toString())
+        }
+    }
+
+    @Test fun failoverMembersMustMatchSelectorHTTPMethodAndStatus() {
+        val proof = JSONObject().put("method", "https_204").put("target", "https://home.example.invalid/generate_204")
+        val engine = statusSelector("HEAD", 200, proof)
         EngineConfig.validate(engine.toString())
-        val member = rows.getJSONObject(1).getJSONArray("checks").getJSONObject(0)
+        val member = engine.getJSONArray("route_checks").getJSONObject(1).getJSONArray("checks").getJSONObject(0)
         member.put("http_method", "GET")
         assertTrue(runCatching { EngineConfig.validate(engine.toString()) }.isFailure)
         member.put("http_method", "HEAD").put("expected_status", 302)

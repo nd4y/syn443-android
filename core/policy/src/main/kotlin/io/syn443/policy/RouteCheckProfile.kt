@@ -53,6 +53,12 @@ class RouteCheckProfile private constructor(
     fun hasIPv6Target(): Boolean = leaves.any { it.ipv6Target }
     fun requireIntent(intent: String) {
         require(intent in setOf("RU", "NON_RU", "INTERNAL"))
+        if (leaves.any { it.method == "https_status" }) {
+            // Monotone stages: even granting all weak observations at once
+            // must not satisfy a selector without independent application proof.
+            val weak = leaves.filterNot { it.method in applicationProof }.map { it.id }.toSet()
+            require(!supportsPositiveReport(weak)) { "status_requires_independent_check" }
+        }
         val countries = leaves.filter { it.method == "https_exit_country" }
         require(countries.all { intent != "INTERNAL" && it.exit == intent && it.id in gates })
         require(intent == "INTERNAL" || countries.any { it.id in gates && it.exit == intent })
@@ -64,6 +70,14 @@ class RouteCheckProfile private constructor(
         private val methods = setOf("tcp", "tls", "https_204", "ssh_banner", "https_exit_ip", "https_exit_country", "https_status", "https_body")
         private val bodyHash = Regex("[a-f0-9]{64}")
         private val mandatory = setOf("tls", "https_exit_ip", "https_exit_country")
+        private val applicationProof = setOf("https_204", "https_body", "https_exit_ip", "https_exit_country", "ssh_banner")
+
+        /** Ordered checks are conjunctive. Standalone endpoint diagnostics remain independent. */
+        fun requireSelectionProof(checks: Collection<String>) {
+            require("https_status" !in checks || checks.any { it in applicationProof }) {
+                "status_requires_independent_check"
+            }
+        }
         private fun obj(value: JsonElement, keys: Set<String>): JsonObject =
             (value as? JsonObject).also { require(it != null && it.keys == keys) }!!
         private fun text(value: JsonElement?): String =

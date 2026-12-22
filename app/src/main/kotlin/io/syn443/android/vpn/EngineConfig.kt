@@ -166,6 +166,9 @@ object EngineConfig {
             }
             val checks = row.getJSONArray("checks")
             require(checks.length() in 1..4)
+            io.syn443.policy.RouteCheckProfile.requireSelectionProof(
+                (0 until checks.length()).map { checks.getJSONObject(it).getString("method") }
+            )
             val intent = requireNotNull(runtime.graph.groupInfo(group)).intent
             var country = false
             for (i in 0 until checks.length()) {

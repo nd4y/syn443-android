@@ -972,6 +972,24 @@ RESTRICTED_NETBIRD_REQUIRED = {
 if mode in RESTRICTED_NETBIRD_REQUIRED:
     assert set(RESTRICTED_NETBIRD_REQUIRED[mode]) <= set(identities), 'Missing negotiated NetBird detour outcomes'
 
+STATUS_SELECTION_PROOF_REQUIRED = {
+    'policy': [
+        ('io.syn443.policy.RouteSelectionProofTest', 'statusCodesRemainDiagnosticAndDoNotSubstituteForAnExactResponse'),
+        ('io.syn443.policy.RouteSelectionProofTest', 'optionalEvidenceCannotQualifyStatusButAnIndependentRequiredStageCan'),
+        ('io.syn443.policy.RouteSelectionProofTest', 'quorumMustForceAtLeastOneStrongObservationWithoutRequiringASingleFixedLeaf'),
+        ('io.syn443.policy.RouteSelectionProofTest', 'mandatoryEvidenceQualifiesAllAlternativesWithoutBypassingCountryIntent'),
+        ('io.syn443.policy.RouteSelectionProofTest', 'depthFourAlternativeCannotHideAWeakBranch'),
+    ],
+    'emulator': [
+        ('io.syn443.android.ManagedFailoverTest', 'statusOnlyCannotAuthorizeFailoverWithoutIndependentProof'),
+        ('io.syn443.android.ManagedFailoverTest', 'failoverMembersMustMatchSelectorHTTPMethodAndStatus'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'statusOnlyCannotAuthorizeAdaptiveSelection'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'namedStatusAlternativeCannotBypassMandatoryAdaptiveProof'),
+    ],
+}
+if mode in STATUS_SELECTION_PROOF_REQUIRED:
+    assert set(STATUS_SELECTION_PROOF_REQUIRED[mode]) <= set(identities), 'Missing independent status selection outcomes'
+
 STABILITY_WINDOW_REQUIRED = {
     'jvm': [
         ('io.syn443.decision.PathStabilityHistoryTest', 'threeAndFourSuccessesRemainProvisionalAndTheFifthExpiresWithItsWindow'),

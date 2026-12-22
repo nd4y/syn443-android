@@ -7,6 +7,12 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_status_alone_cannot_prove_automatic_route_selection(self):
+        self.assert_named_outcome_gate('STATUS_SELECTION_PROOF_REQUIRED', [
+            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing independent status selection outcomes')
+
     def test_route_stability_window_requires_history_selection_and_projection_outcomes(self):
         self.assert_named_outcome_gate('STABILITY_WINDOW_REQUIRED', [
             ('jvm', 2, 'core/decision/src/test/kotlin/io/syn443/decision'),
