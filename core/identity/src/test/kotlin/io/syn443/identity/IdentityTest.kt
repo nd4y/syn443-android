@@ -8,6 +8,7 @@ import org.junit.Test
 import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.KeyFactory
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
@@ -45,12 +46,23 @@ class IdentityTest {
         private fun callback(p:Pending,extra:Map<String,String> = emptyMap())=Identity.callback(Identity.callback+"?"+Identity.form(mapOf("code" to "synthetic-code","state" to p.state,"iss" to bootstrap.issuer)+extra),bootstrap,p,7,2,2000)
     }
     @Test fun pkceBrowserRequestBindsExactIssuerCallbackStateNonceAndKey() {
-        val p=pending();val auth=Identity.authorization(bootstrap,p)
-        assertTrue(auth.startsWith(bootstrap.issuer+"/protocol/openid-connect/auth?"))
-        assertTrue(auth.contains("code_challenge_method=S256"));assertTrue(auth.contains("dpop_jkt="+p.thumbprint))
-        assertTrue(auth.contains("code_challenge="+Identity.hash(p.verifier.toByteArray())))
-        assertFalse(auth.contains(p.verifier));assertTrue(auth.contains("redirect_uri=syn443%3A%2F%2Foauth%2Fcallback"))
-        assertNotEquals(p.state,p.nonce);assertEquals(43,p.verifier.length)
+        val p=pending()
+        assertNotEquals(p.state,p.nonce)
+        assertTrue(p.verifier.matches(Regex("[A-Za-z0-9_-]{43}")))
+        val challenge=Base64.getUrlEncoder().withoutPadding().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(p.verifier.toByteArray(Charsets.US_ASCII)))
+        val fields=listOf("client_id=${bootstrap.clientId}","redirect_uri=syn443%3A%2F%2Foauth%2Fcallback",
+            "response_type=code","scope=openid","state=${p.state}","nonce=${p.nonce}",
+            "code_challenge_method=S256","code_challenge=$challenge","dpop_jkt=${p.thumbprint}")
+        fun checkRequest(auth:String,expected:List<String>) {
+            assertEquals(bootstrap.issuer+"/protocol/openid-connect/auth",auth.substringBefore('?'))
+            assertFalse(auth.contains(p.verifier))
+            assertFalse(auth.contains("client_secret"))
+            // Compare wire fields as lists so duplicate names cannot disappear in a map.
+            assertEquals(expected.sorted(),auth.substringAfter('?',"").split('&').sorted())
+        }
+        checkRequest(Identity.authorization(bootstrap,p),fields)
+        checkRequest(Identity.authorization(bootstrap,p,reauthenticate=true),fields+"prompt=login")
     }
     @Test fun callbackRequiresCurrentIntentBootAndMonotonicDeadline() {
         val p=pending();assertEquals("synthetic-code",callback(p).code)
@@ -130,11 +142,25 @@ class IdentityTest {
         val p=pending();val original=claims(p,true)
         for((name,value) in listOf("iss" to JsonPrimitive("https://other.example.invalid"),"aud" to JsonPrimitive("other"),"azp" to JsonPrimitive("other"),"exp" to JsonPrimitive(now),"exp" to JsonPrimitive(now+601),"iat" to JsonPrimitive(now+31),"iat" to JsonPrimitive(now-601),"nbf" to JsonPrimitive(now+31),"sub" to JsonPrimitive("user\u0000id"),"sub" to JsonPrimitive(123),"exp" to JsonPrimitive((now+300).toString()))) fail {validate(p,id=change(original,name,value))}
         for(name in listOf("iss","sub","aud","exp","iat","nonce")) fail {validate(p,id=JsonObject(original.toMutableMap().also {it.remove(name)}))}
+        // A valid ID token cannot vouch for an unrelated or incomplete access token.
+        val access = claims(p, false)
+        for ((name, value) in listOf(
+            "iss" to JsonPrimitive("https://other.example.invalid"),
+            "aud" to JsonPrimitive(bootstrap.clientId),
+            "azp" to JsonPrimitive("different-client"),
+            "exp" to JsonPrimitive(now),
+            "iat" to JsonPrimitive(now + 31),
+        )) fail { validate(p, access = change(access, name, value)) }
+        for (name in listOf("iss", "sub", "aud", "exp", "iat", "azp", "cnf")) {
+            fail { validate(p, access = JsonObject(access - name)) }
+        }
     }
     @Test fun jwtRejectsUntrustedHeadersSignaturesAndDuplicateClaims() {
         val p=pending();val keys=Identity.rsaKeys(jwks());val id=token(claims(p,true));val access=token(claims(p,false))
         val parts=id.split('.');val sig=Policy.decode64(parts[2]);sig[0]=(sig[0].toInt() xor 1).toByte();val bad=parts.take(2).joinToString(".")+"."+Identity.encode(sig)
         fail {Identity.identity(bad,access,keys,bootstrap,p,now)}
+        val mismatched = access.substringBeforeLast('.') + "." + id.substringAfterLast('.')
+        fail { Identity.identity(id, mismatched, keys, bootstrap, p, now) }
         fail {Identity.identity(token(claims(p,true),"""{"alg":"RS256","kid":"fixture","typ":"JWT","jku":"https://other.example.invalid"}"""),access,keys,bootstrap,p,now)}
         fail {Identity.identity(id,access,emptyMap(),bootstrap,p,now)}
     }

@@ -46,24 +46,31 @@ the linked result across all modules. Toolchain and app versions are separate.
 
 The [compatibility matrix](../native/engine-compatibility.json) lists complete
 combinations. Each row binds the host API, native orchestrator, proxy adapter
-and NetBird adapter to the exact Binder surface and source lock. Version 1
-admits one combination. Selecting individual fields from different rows is
-unsupported. Every shipped combination needs its own complete CI run.
+and NetBird adapter to the exact Binder surface and source lock. The current
+matrix uses schema version 1 and declares Engine API 2. Its single row uses
+ABI 1 for the orchestrator and both adapters. Every shipped combination
+needs its own complete CI run.
 
-1. Review wire, lifecycle, DNS and cancellation changes. Bump the affected
-   ABI integer in the owning module on a breaking change. A changed Binder
-   surface needs a new runtime identity. Do not reuse the old four versions
-   and source lock for two different AIDL surfaces.
-2. Hash the exact LF bytes of `native/engine-lock.json`. For Binder use
+1. Review wire, lifecycle, DNS and cancellation changes. On a breaking
+   change bump the corresponding `engineAPI`, `orchestratorABI` or
+   `proxyAdapterABI` in [the bridge](../native/bridge/compatibility.go), or
+   `AdapterABI` in [the NetBird adapter](../native/engine-netbird/compatibility.go).
+   A changed Binder surface needs a new runtime identity. Do not reuse the
+   same four versions and source lock for two different AIDL surfaces.
+2. After updating the source pins below, hash the exact LF bytes of
+   `native/engine-lock.json` into the row's `engineLockSha256` and the
+   bridge's `engineLockSHA256`. For `aidlSha256` use
    `aidl_hash` in [the compatibility checker](../tools/check_engine_compatibility.py).
    It hashes the sorted, relative POSIX names and contents of every AIDL file
    under the main source set, with a NUL after each name and each payload.
-3. Review the new row and update the native lock constant and the host's
-   expected identity together. Remove obsolete tuples from the release.
-   Run the native tests in normal and race modes, the VLESS emergency path,
-   resolver, handover and shutdown tests, and all three packaged emulator
-   runs. An unsupported row, a substituted adapter or a missing JNI method
-   fails admission. Reject the build if either ABI inventory differs.
+3. Update [the host's `EXPECTED`](../app/src/main/kotlin/io/syn443/android/vpn/EngineCompatibility.kt)
+   from the same row. The current format is `syn443/2/1/1/1/<engineLockSha256>`.
+   Remove obsolete rows. Require [TestEngineCompatibilityIdentity](../native/bridge/compatibility_test.go)
+   in ordinary and race runs, the [matrix rejection tests](../tools/test_engine_compatibility.py)
+   and [EngineCompatibilityTest](../app/src/androidTest/kotlin/io/syn443/android/EngineCompatibilityTest.kt)
+   on all three emulator APIs. The packaged test compares the actual JNI
+   response with the host and rejects missing or substituted identities.
+   Reject unsupported combinations and unreviewed components on either ABI.
 
 The Android service compares the linked JNI identity before constructing
 the runtime. This check identifies version mismatches. APK signatures and
@@ -92,25 +99,52 @@ the separate binary and source inventories establish artifact integrity.
    into [APK notices](../app/src/main/assets/licenses/).
    [Notice verification](../tools/check_netbird_notices.py) compares them
    with the pinned Git objects and the patched checkout.
-4. **sing** - This shared dependency provides the UDP session queue used by
-   sing-tun and the DNS handler. Check the upstream tag against both commit
-   fields and the version in [the workspace check](../tools/check_native_workspace.py).
-   Keep the bridge replacement at `../sing`. Review the
-   [queue patch](../native/patches/sing.patch) and the original
-   [license](../app/src/main/assets/licenses/sing-notice.txt) separately from
-   sing-box. Recheck the first DNS packet during handler installation in
-   both ordinary and race runs. A successful rerun alone cannot establish
-   which layer lost a packet on Android.
+4. **sing** - Follow the shared dependency procedure below when changing
+   the UDP session queue used by sing-tun and the DNS handler.
 5. Review any changes to the [bridge checksums](../native/bridge/go.sum), adapter and
    [distribution notices](../native/THIRD_PARTY.md). Keep the other engine,
    screens and provisioning schema unchanged for an isolated update.
    Document any required cross-module change separately.
 
-The build manifest binds the sing patch digest alongside the engine lock
-and bridge module files. For each ABI, find one `github.com/sagernet/sing`
-component in the linked inventory. Check its requested version, local
-module ID, base commit and patch digest. Replacing the module locally
-keeps its existing identity in the inventory.
+### Update the shared sing dependency
+
+1. Resolve the reviewed SagerNet/sing tag to a full commit. Set both
+   `sources.sing.base` and `sources.sing.revision` to it. Match
+   `SING_VERSION` and `SING_REVISION` in [the workspace check](../tools/check_native_workspace.py).
+   Review the requirements in [the bridge](../native/bridge/go.mod) and
+   [the NetBird adapter](../native/engine-netbird/go.mod). Keep the bridge
+   replacement at `../sing`. Update the literal version in the read-only
+   `go list` check in [native/build_engine.sh](../native/build_engine.sh).
+2. Rebase [sing.patch](../native/patches/sing.patch) and record its exact
+   digest in `sources.sing.patchSha256`. The current build requires
+   `localWorkingPatch: true` and a nonempty patch. Copy the new tag's
+   `LICENSE` byte for byte to [sing-notice.txt](../app/src/main/assets/licenses/sing-notice.txt).
+   Review any digest change in [the APK notice test](../tools/test_apk_assets.py).
+   The build also compares the notice with the checked-out license.
+3. Inspect the original `common/udpnat2/service.go` before updating its
+   SHA-256 in [the test overlay](../native/udp-guard/overlay.py). Check
+   that each hook still has exactly one insertion point, one before the
+   packet copy and one before enqueue. Keep both in `go test -overlay`.
+4. Require [TestDNSFirstDatagramHandoff](../native/udp-guard/handoff_test.go)
+   with both cache modes in ordinary and race runs. With the current
+   upstream negative control, installing the handler during the copy must
+   strand the first datagram. The patched code must deliver it exactly once.
+   Installation after enqueue must succeed in both variants. Check the lock
+   at enqueue and delivery of the second datagram as well.
+5. If upstream already fixes the defect, stop the routine rebase. Preserve
+   a separately pinned faulty source as the test-only negative control.
+   Review the patch requirement, overlay and build checks together before
+   adopting the fixed source. Keep the exactly-once checks on the shipped
+   implementation. These tests alone cannot identify the cause of an
+   Android DNS timeout.
+6. Update the [workspace](../tools/test_native_workspace.py),
+   [linked inventory](../tools/test_overlay_engine_inventory.py) and
+   [SBOM](../tools/test_native_sbom.py) fixtures. Keep rejected versions
+   distinct from the new pin. Refresh the compatibility row above and
+   require [the manifest tests](../tools/test_build_manifest.py). For each
+   ABI, find one `github.com/sagernet/sing` component in the linked inventory.
+   Check its requested version, local module ID, base commit and patch
+   digest against the lock and build manifest.
 
 ## Evidence required before promotion
 
@@ -135,9 +169,12 @@ Inspect the `native`, `jvm-and-apk` and `emulator` jobs for the same commit.
   and the workflow's ZIP alignment check for 16 KiB pages. Check [assets](../tools/check_apk_assets.py)
   against the lock and notices. [Release inventory](../tools/release_input.py)
   requires the two release JNI hashes to match their AAR counterparts.
-- **Decision.** Compare the [build manifest](../tools/build_manifest.py)
-  and unsigned release inventory with the baseline. Record changes and
-  outstanding checks, including physical handovers and signing, separately.
+- **Decision.** Compare both JNI inventories, the [build manifest](../tools/build_manifest.py)
+  and unsigned release inventory with the baseline. A patch-only update can
+  change the module's `src-` version while the upstream revision shown in the
+  app stays the same. Updating the lock constant also changes the bridge's
+  source version. Explain any other module changes. Record outstanding
+  checks, including physical handovers and signing, separately.
   Stop promotion on missing or failed evidence. Keep the last accepted
   release available and revert the source update as a unit if needed.
   Follow [public-data rules](PUBLIC_DATA.md) for all evidence.

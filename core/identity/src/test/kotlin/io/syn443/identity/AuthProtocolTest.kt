@@ -1160,18 +1160,47 @@ class AuthProtocolTest {
         invalid {TrustedTime(2,0,now,now+51_000).proofSecond(2,0)}
     }
     @Test fun pinnedDiscoveryAndCodeExchangeVerifyActualRsaTokens() {
-        val f=Fixture();val credential=f.login()
-        assertEquals("fixture-subject",credential.subject);assertEquals(f.pending.thumbprint,credential.keyThumbprint)
-        assertEquals(3,f.requests.size);assertFalse(credential.toString().contains(credential.accessToken))
+        val f=Fixture()
+        val base=b.issuer+"/protocol/openid-connect"
+        val endpoints=listOf(b.issuer+"/.well-known/openid-configuration","$base/certs","$base/token")
         val original=f.handler
         f.handler={m,u,h,body,s,max->
-            if(u.endsWith("/token")) {
+            if(u=="$base/token") {
+                assertEquals("POST",m)
+                assertEquals(setOf("Content-Type","DPoP"),h.keys)
                 assertEquals("application/x-www-form-urlencoded",h["Content-Type"])
-                assertTrue(body!!.toString(Charsets.UTF_8).contains("code_verifier="+f.pending.verifier))
-                val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(h.getValue("DPoP").split('.')[1])))
-                assertFalse(proof.containsKey("ath"));assertFalse(proof.containsKey("req_hash"))
-            };original(m,u,h,body,s,max)
-        };f.login()
+                val form=Policy.utf8(checkNotNull(body))
+                assertFalse(form.contains("client_secret"))
+                val expected=listOf("grant_type=authorization_code","client_id=${b.clientId}",
+                    "redirect_uri=syn443%3A%2F%2Foauth%2Fcallback","code_verifier=${f.pending.verifier}","code=fixture-code")
+                assertTrue("Unexpected or duplicate code exchange fields",expected.sorted()==form.split('&').sorted())
+                val parts=h.getValue("DPoP").split('.')
+                val header=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[0])))
+                val proof=Identity.objectJSON(Policy.utf8(Policy.decode64(parts[1])))
+                assertEquals(setOf("alg","jwk","typ"),header.keys)
+                assertEquals("ES256",header.getValue("alg").jsonPrimitive.content)
+                assertEquals("dpop+jwt",header.getValue("typ").jsonPrimitive.content)
+                assertEquals(Identity.jwk(pub),header["jwk"])
+                assertEquals(setOf("htm","htu","iat","jti"),proof.keys)
+                assertEquals(m,proof.getValue("htm").jsonPrimitive.content)
+                assertEquals(u,proof.getValue("htu").jsonPrimitive.content)
+                for(value in listOf(f.pending.verifier,"fixture-code",f.pending.state,f.pending.nonce)) {
+                    assertFalse(header.toString().contains(value))
+                    assertFalse(proof.toString().contains(value))
+                }
+            } else {
+                assertEquals("GET",m)
+                assertEquals(mapOf("Cache-Control" to "no-store"),h)
+                assertNull(body)
+            }
+            original(m,u,h,body,s,max)
+        }
+        val credential=f.login()
+        assertEquals("fixture-subject",credential.subject);assertEquals(f.pending.thumbprint,credential.keyThumbprint)
+        assertFalse(credential.toString().contains(credential.accessToken))
+        assertEquals(endpoints,f.requests)
+        f.login()
+        assertEquals(endpoints+endpoints,f.requests)
     }
     @Test fun discoveryRejectsEndpointSubstitutionMissingAlgorithmsAndMalformedReplies() {
         val f=Fixture();val original=f.handler

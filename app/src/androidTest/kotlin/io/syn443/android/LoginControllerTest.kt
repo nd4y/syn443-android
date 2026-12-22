@@ -24,8 +24,13 @@ import io.syn443.android.vpn.LoginJournal
 import io.syn443.android.vpn.LoginStorageException
 import io.syn443.android.vpn.ManagedOverlayStorage
 import io.syn443.android.vpn.OverlayVault
+import io.syn443.health.CheckJob
+import io.syn443.health.Probe
+import io.syn443.health.ProbePool
+import io.syn443.health.Stage
 import io.syn443.identity.*
 import io.syn443.policy.Canonical
+import io.syn443.policy.MeasuredBaseline
 import io.syn443.policy.Policy
 import io.syn443.policy.Payload
 import io.syn443.policy.Gate
@@ -151,6 +156,7 @@ class LoginControllerTest {
             return reply(text=Canonical.encode(buildJsonObject{put("consumed",false);put("envelope",envelope)}),timeMs=issued)
         }
         @Volatile var policyRevision=1L
+        @Volatile var activationGate = Gate(30, false, listOf(Check("internet", "https_204", "https://health.example.org/generate_204")))
         @Volatile var policyLifetimeMs=3_600_000L
         @Volatile var policyRefreshAfterMs=30_000L
         @Volatile var activationStatus=204
@@ -358,7 +364,7 @@ class LoginControllerTest {
                     val issued=now()
                     val payload=Payload(2,policyRevision,0,0,session.deviceId,"syn443-device",issued,issued,issued+minOf(policyRefreshAfterMs,policyLifetimeMs),issued+policyLifetimeMs,
                         IdentityOperation.requiredCapabilities+extra,algorithm,Identity.encode(engine.toByteArray()),Policy.hash(engine),
-                        Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),
+                        activationGate,
                         keyThumbprint=if(foreignPolicyKey)Identity.random() else thumb)
                     val input=Identity.encode("""{"alg":"ES256","kid":"root","typ":"syn443-policy+jws"}""".toByteArray())+"."+
                         Identity.encode(Canonical.encode(Canonical.parse(Policy.json.encodeToString(payload))).toByteArray())
@@ -3439,6 +3445,121 @@ class LoginControllerTest {
         assertEquals(after.deviceId,restored.deviceId);assertEquals(after.thumbprint,restored.thumbprint)
         assertEquals(renewed.journal,f.journal.readAssignment(restored)!!.journal)
         assertEquals(config,f.controller.assignedRuntime.config(restored));assertTrue(f.controller.allowsConnect())
+    }
+    @Test fun signedOfflineNasRecoversNonRuAndNewRegressionRollsBackOnlyOnce() = fixture(reportVpnOn = { true }) { f ->
+        val gate = Gate(30, true, listOf(
+            Check("non_ru", "https_204", "https://outside.example.invalid/generate_204"),
+            Check("nas", "tcp_banner", "nas.example.invalid", 22, "SSH-"),
+        ))
+        f.server.activationGate = gate
+        f.server.policyRefreshAfterMs = 300_000L
+        f.server.policyReady = true
+        f.controller.callback(f.begin())
+        f.idle()
+        val policies = RuntimePolicies(context) { f.controller }
+        fun state() = checkNotNull(f.journal.readAssignment(f.journal.snapshot()))
+        fun poll(revision: Long, tag: String) {
+            val reads = f.server.paths.count { it == "/v1/device/policy" }
+            f.server.engineTag = tag
+            f.server.policyRevision = revision
+            f.controller.retry(f.journal.snapshot().generation)
+            f.idle()
+            assertEquals(reads + 1, f.server.paths.count { it == "/v1/device/policy" })
+        }
+        // Simulate endpoint outcomes in the signed check order. The worker,
+        // assignment journal, baseline comparison and delivery use real code.
+        fun measure(plan: Gate, nonRu: Boolean, nas: Boolean) = ProbePool().use { pool ->
+            assertEquals(gate, plan)
+            val batch = CheckJob(pool, Probe { check, scope ->
+                scope.enter(Stage.RESPONSE)
+                when (check.id) {
+                    "non_ru" -> nonRu
+                    "nas" -> nas
+                    else -> error("unexpected activation check")
+                }
+            }).run(plan.checks)
+            assertTrue(batch.complete && batch.observations.all { it.stage == Stage.RESPONSE && it.failure == null })
+            batch.values().also { assertEquals(listOf(nonRu, nas), it) }
+        }
+        val first = policies.read()
+        val original = checkNotNull(policies.allowed(first.journal.candidate, first))
+        assertTrue(policies.begin(emptyList()))
+        f.idle()
+        assertTrue(policies.finish(measure(original.payload.activation, true, true), true))
+        f.idle()
+        assertEquals("committed", state().journal.phase)
+        val good = checkNotNull(state().journal.lastGood)
+        assertEquals(original.envelope, good)
+
+        fun replace(revision: Long, tag: String, nonRuBefore: Boolean, nonRuAfter: Boolean): AssignmentState {
+            poll(revision, tag)
+            val prepared = policies.read()
+            val previous = checkNotNull(policies.allowed(prepared.journal.active, prepared))
+            val next = checkNotNull(policies.allowed(prepared.journal.candidate, prepared))
+            assertEquals(revision, next.payload.revision)
+            assertEquals(revision - 1, previous.payload.revision)
+            val engineHash = Policy.hash(checkNotNull(policies.config { null }))
+            val baseline = checkNotNull(MeasuredBaseline.capture(prepared.journal, previous, engineHash, next,
+                7, 11, measure(next.payload.activation, nonRuBefore, false)))
+            assertTrue(policies.begin(baseline.values))
+            f.idle()
+            val applying = state().journal
+            assertTrue(baseline.matches(applying, 7, 11))
+            assertEquals(next.payload.contentHash, Policy.hash(checkNotNull(policies.config { null })))
+            val actual = measure(next.payload.activation, nonRuAfter, false)
+            assertEquals(!nonRuBefore || nonRuAfter, Policy.allowsDegraded(applying, next, actual))
+            // Hold the final observations constant. Only the measured baseline
+            // distinguishes an existing double outage from a new regression.
+            val bothDown = listOf(false, false)
+            assertEquals(!nonRuBefore, Policy.allowsDegraded(applying, next, bothDown))
+            assertEquals(if (nonRuBefore) "rolled_back" else "degraded",
+                Policy.finish(applying, next, bothDown, true).phase)
+            assertTrue(policies.finish(actual, true))
+            f.idle()
+            return state().also {
+                assertNull(it.journal.candidate)
+                assertEquals(good, it.journal.lastGood)
+                assertEquals(next.envelope, it.journal.desired)
+            }
+        }
+        val degraded = replace(2, "recovered", nonRuBefore = false, nonRuAfter = true)
+        assertEquals("degraded", degraded.journal.phase)
+        assertEquals("baseline_also_unavailable", degraded.journal.reason)
+        assertEquals(degraded.journal.desired, degraded.journal.active)
+        assertTrue(degraded.journal.failedRevisions.isEmpty())
+        val recovered = checkNotNull(degraded.activationReport)
+        assertEquals("degraded", recovered.outcome)
+        assertEquals(2L, recovered.activePolicyRevision)
+        assertTrue(f.controller.refreshAssignment(false))
+        f.idle()
+        assertEquals(listOf(recovered), f.server.activationReports.toList())
+        f.restart()
+        poll(2, "recovered")
+        assertEquals(degraded.journal, state().journal)
+
+        // The same NAS is still down. Only the now-working NON_RU check regresses.
+        val failed = replace(3, "regression", nonRuBefore = true, nonRuAfter = false)
+        assertEquals("rolled_back", failed.journal.phase)
+        assertEquals("activation_failed", failed.journal.reason)
+        assertEquals(listOf(3L), failed.journal.failedRevisions)
+        assertEquals(good, failed.journal.active)
+        assertEquals(original.engineConfig, policies.config { null })
+        val rollback = checkNotNull(failed.activationReport)
+        assertEquals("rolled_back", rollback.outcome)
+        assertEquals(3L, rollback.policyRevision)
+        assertEquals(1L, rollback.activePolicyRevision)
+        assertTrue(f.controller.refreshAssignment(false))
+        f.idle()
+        assertFalse(policies.rollback("activation_deadline"))
+        // A late success can enter the queue, but cannot publish another outcome.
+        assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(), listOf(true, true), true))
+        f.idle()
+        assertEquals(failed, state())
+        poll(3, "regression")
+        assertEquals(failed.journal, state().journal)
+        assertEquals(rollback, state().activationReport)
+        assertFalse(f.controller.refreshAssignment(false))
+        assertEquals(listOf(recovered, rollback), f.server.activationReports.toList())
     }
     @Test fun assignedFailedReplacementRollsBackAndRejectsStaleActivationResults() = fixture {f->
         f.server.policyReady=true;f.controller.callback(f.begin());f.idle()

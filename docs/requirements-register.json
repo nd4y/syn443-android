@@ -103,10 +103,13 @@
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/non-lte-acceptance-20261115.md",
         "tools/test_overlay_engine_inventory.py",
-        "tools/check_apk.py"
+        "tools/check_apk.py",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "native/engine-compatibility.json",
+        "tools/check_engine_compatibility.py"
       ],
-      "implementationScope": " The dated2026-11-15 checkpoint records exact accepted source, CI and physical/live scope; statuses remain partial.",
-      "remainingScope": " Full normative clauses and excluded physical/operational gates remain required."
+      "implementationScope": "The embedded engine inventory and compatibility matrix bind the packaged adapters and their protocol surfaces to the source and build inputs.",
+      "remainingScope": "Verify the full release protocol matrix and offline first connection with provisioned credentials on physical devices."
     },
     {
       "id": "MOD-02",
@@ -147,10 +150,13 @@
       "text": "Обновление одного движка меняет версию его модуля и адаптер при необходимости, не требует переписывать экраны и бизнес-модель. Пакетная сборка может перелинковать общие native-библиотеки; независимость модулей не означает гарантированного ABI между произвольными upstream версиями.",
       "status": "partial",
       "evidence": [
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "docs/engine-maintenance.md",
+        "tools/test_engine_compatibility.py"
       ],
-      "implementationScope": "Embedded isolated adapters, source locks, alignment and reproducible native/Android tests.",
-      "remainingScope": "Complete capabilities/version/SBOM/release/update and physical acceptance."
+      "implementationScope": "The engine update procedure separates module and shared build changes. The matrix checks pinned adapters and engine API compatibility.",
+      "remainingScope": "Rehearse isolated upstream upgrades and rollback for every module with unchanged UI and policy semantics."
     },
     {
       "id": "MOD-06",
@@ -228,10 +234,13 @@
       "evidence": [
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/engine-maintenance.md",
-        "tools/test_check_apk.py"
+        "tools/test_check_apk.py",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "tools/check_apk.py",
+        "native/build_engine.sh"
       ],
-      "implementationScope": "Embedded isolated adapters, source locks, alignment and reproducible native/Android tests.",
-      "remainingScope": "Complete capabilities/version/SBOM/release/update and physical acceptance."
+      "implementationScope": "Maintenance instructions cover source pins, patch controls, build and evidence checks. CI exercises packaged native alignment and JNI entry points.",
+      "remainingScope": "Complete per-engine upgrade rehearsals, clean release rebuild and the physical runtime isolation and alignment campaign."
     },
     {
       "id": "AUTH-01",
@@ -267,8 +276,12 @@
         "tools/test_enrollment_fixture.py",
         "tools/run_enrolled_vpn.py",
         "docs/implementation-status.md#evidence-index-and-register-semantics",
-        "docs/capability-negotiation.md"
-      ]
+        "docs/capability-negotiation.md",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "core/identity/src/test/kotlin/io/syn443/identity/IdentityTest.kt"
+      ],
+      "implementationScope": "The browser flow uses a public client, exact redirect and PKCE S256. Identity fixtures check the authorization query, code exchange form, DPoP binding and independent token validation.",
+      "remainingScope": "Confirm the expanded assertions in Actions and reconcile the browser, callback and physical Keycloak evidence on the accepted build."
     },
     {
       "id": "AUTH-02",
@@ -834,10 +847,14 @@
         "native/engine-netbird/managed_state_test.go",
         "native/patches/netbird.patch",
         "native/engine-netbird/options.go",
-        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/TransportPathsTest.kt",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "app/src/androidTest/kotlin/io/syn443/android/OverlayHandoffTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/OverlayHandoff.kt",
+        "app/src/main/aidl/io/syn443/android/vpn/IEngineHost.aidl"
       ],
-      "implementationScope": "Addressed managed overlay delivery, Keystore grant erasure and strict native sealed-key ownership. New expiry-to-keyless-reconciliation and local activation retry fixes have pending Actions acceptance.",
-      "remainingScope": "Managed issuer/resource integration, provider peer reconciliation, complete UI and exact physical Cloud/keyless-recovery acceptance remain open."
+      "implementationScope": "The VLESS adapter rejects unsupported datagrams. Engine API 2 binds management probes to a live owner, caller and deadline. The handoff checks the detector result and owner before consuming a proof.",
+      "remainingScope": "The production switch remains disabled. Require safe retirement and reactivation, no direct bootstrap, explicit transport and peer-mode UI and a full physical failover and return."
     },
     {
       "id": "NB-03",
@@ -3481,10 +3498,11 @@
         "docs/implementation-status.md#single-device-357-measurements-and-rapid-switches",
         "docs/implementation-status.md#single-device-364-measurements-and-rapid-switches",
         "docs/implementation-status.md#physical-handover-in-version-190",
-        "docs/TESTING.md#returning-to-a-primary-after-tls-failures"
+        "docs/TESTING.md#returning-to-a-primary-after-tls-failures",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows. Version 190 completed four more series on a single client and two rapid sequences. One of the four ordinary series missed both targets. All transitions remain in the summary.",
-      "remainingScope": "Repeat the full cycle and rapid-switch campaign on a second physical device and verify the required crash, ANR and deadlock criteria across the two-device campaign."
+      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows. Version 190 completed four more series on a single client and two rapid sequences. One of the four ordinary series missed both targets. All transitions remain in the summary. A later single-device run on version 227 recovered initially but failed a follow-up HTTPS handshake on cellular. Older series cannot qualify this version.",
+      "remainingScope": "Recheck steady traffic and directional p95 on the corrected build. Complete the two-device ordinary and rapid-switch campaign, including crash, ANR and deadlock review."
     },
     {
       "id": "AC13",
@@ -3657,9 +3675,12 @@
         "app/src/androidTest/java/io/syn443/android/acceptance/ForeignOperatorActivity.java",
         "tools/test_release_operator_adb_evidence.py",
         "tools/test_syn443ctl.py",
-        "tools/syn443ctl.py"
+        "tools/syn443ctl.py",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "tools/check_test_evidence.py"
       ],
-      "remainingScope": "Verify the installer fixture's eleven read methods and five private calls from an unrelated UID in Actions. The enrolled emulator also checks legacy import-file cleanup while online and stopped under a signed assignment. Full managed export/import, per-command audit and physical combined acceptance remain open."
+      "remainingScope": "Verify malformed-input results, full managed export and import, audit coverage and the physical combined scenario.",
+      "implementationScope": "The installer fixture tests eleven reads and five private calls from an unrelated UID. The enrolled driver checks managed denial and import-file cleanup. Additional cases distinguish malformed UTF-8 from a valid replacement character."
     },
     {
       "id": "AC24",
@@ -4321,9 +4342,12 @@
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#baselineOutageCanDegradeButNeverHideRegression",
         "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#commitAndSingleRollbackNeverPromoteFailure",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
-        "tools/run_policy_activation.py#main"
+        "tools/run_policy_activation.py#main",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#signedOfflineNasRecoversNonRuAndNewRegressionRollsBackOnlyOnce"
       ],
-      "implementationScope": "The policy evaluator distinguishes a pre-existing outage from a new required-path regression. Emulator cases baselineOutageCanCommitDegraded and requiredRegressionRollsBack keep the previous good pair after degraded activation and restore the previous revision after a regression. A combined offline NAS and improved NON_RU path with intent-specific gates and repeated observations remains open."
+      "implementationScope": "The signed assignment test uses a simulated unavailable NAS and recovering NON_RU check. It checks a degraded commit across restart, then one rollback on a new required failure, stale completion and repeat poll.",
+      "remainingScope": "Validate the combined case on all emulator API levels and reconcile it with the measured activation tests. Fixture check outcomes are synthetic."
     },
     {
       "id": "AC78",

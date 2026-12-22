@@ -10,7 +10,7 @@ elif mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=549
+    minimum=550
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
     minimum=23
@@ -1009,6 +1009,14 @@ MIXED_PRIORITY_REQUIRED = {
 }
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
+
+ASSIGNED_DEGRADED_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'signedOfflineNasRecoversNonRuAndNewRegressionRollsBackOnlyOnce'),
+    ],
+}
+if mode in ASSIGNED_DEGRADED_REQUIRED:
+    assert set(ASSIGNED_DEGRADED_REQUIRED[mode]) <= set(identities), 'Missing signed degraded assignment outcomes'
 
 RESTRICTED_MANAGEMENT_REQUIRED = {
     'emulator': [
