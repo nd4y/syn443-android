@@ -25,27 +25,29 @@ internal class FinalTcpRecheck {
     }
 
     // A reserve admission only acknowledges delivery. It can shorten the IPC
-    // allowance of an existing Wi-Fi wake, never create a new check or mark
+    // allowance of an existing reserve wake, never create a new check or mark
     // the route healthy. The original request object belongs to one batch.
-    class WifiWake(
+    class ReserveWake(
         private val request: PolicyCheckSnapshot.ReserveRequest,
         private val owner: Owner,
         private val handover: HandoverRecoveryProbe.Scope,
         private val started: Long,
         private val issuedUptime: Long,
         private val scheduled: Long,
+        val isHandover: Boolean = true,
     ) {
         fun earlier(
             accepted: PolicyCheckSnapshot.ReserveRequest, live: Owner?,
             pending: HandoverRecoveryProbe.Scope?, lastStart: Long, elapsed: Long,
-            uptime: Long, backoff: RequiredHealthBackoff,
+            uptime: Long, backoff: RequiredHealthBackoff, handoverPending: Boolean = true,
         ): Long? {
             if (request !== accepted || request.owner != owner.applied || live != owner ||
-                owner.transport != PhysicalTransport.WIFI || owner.checks != 1 ||
+                handoverPending != isHandover || owner.checks != 1 ||
+                owner.transport != PhysicalTransport.WIFI && (isHandover || owner.transport != PhysicalTransport.CELLULAR) ||
                 pending != handover || handover.transport != owner.transport ||
                 handover.generation != owner.scope.intent || handover.epoch != owner.scope.network ||
                 started != lastStart || !freshResponse(request.issuedAt, elapsed)) return null
-            return backoff.confirmWifiReserveDelivery(started, issuedUptime, scheduled, uptime)
+            return backoff.confirmReserveDelivery(started, issuedUptime, scheduled, uptime, owner.transport)
         }
     }
 

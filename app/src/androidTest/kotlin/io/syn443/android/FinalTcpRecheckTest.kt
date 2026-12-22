@@ -51,14 +51,42 @@ class FinalTcpRecheckTest {
         assertEquals(native, admit(current, current, 1_000, doubleEof, 1_500, digest))
     }
 
+    @Test fun steadyConfirmationRespectsBothTransportsWithoutUsingHandoverAllowance() {
+        for (path in listOf(wifi, cellular)) {
+            val owner = requireNotNull(gate().owner(path))
+            val health = RequiredHealthBackoff()
+            val delivery = PolicyCheckSnapshot.ReserveRequest(native, 61_000)
+            val onPath = HandoverRecoveryProbe.Scope(scope.intent, scope.network, path.transport)
+            val due = requireNotNull(health.scheduleReserve(10_000, 11_050, 11_000, path.transport))
+            val steady = FinalTcpRecheck.ReserveWake(delivery, owner, onPath, 10_000, 11_000, due, isHandover = false)
+            fun move(handover: Boolean, current: HandoverRecoveryProbe.Scope = onPath) =
+                steady.earlier(delivery, owner, current, 10_000, 61_100, 11_100, health, handoverPending = handover)
+            assertNull(move(true))
+            assertNull(move(false, onPath.copy(epoch = onPath.epoch + 1)))
+            assertNull(move(false, onPath.copy(generation = onPath.generation + 1)))
+            assertEquals(15_101L, move(false))
+            assertNull(move(false))
+        }
+    }
+
+    @Test fun firstCellularHandoverCannotSpendAStablePathReceipt() {
+        val owner = requireNotNull(gate().owner(cellular))
+        val health = RequiredHealthBackoff()
+        val delivery = PolicyCheckSnapshot.ReserveRequest(native, 61_000)
+        val onPath = HandoverRecoveryProbe.Scope(scope.intent, scope.network, PhysicalTransport.CELLULAR)
+        val due = requireNotNull(health.scheduleReserve(10_000, 11_050, 11_000, PhysicalTransport.CELLULAR))
+        val handover = FinalTcpRecheck.ReserveWake(delivery, owner, onPath, 10_000, 11_000, due, isHandover = true)
+        assertNull(handover.earlier(delivery, owner, onPath, 10_000, 61_100, 11_100, health, handoverPending = true))
+    }
+
     @Test fun onlyTheOriginalAdmissionMayAdvanceThePendingWifiCheck() {
         val owner = requireNotNull(gate().owner())
         val request = PolicyCheckSnapshot.ReserveRequest(native, 50_000L)
         val pending = HandoverRecoveryProbe.Scope(scope.intent, scope.network, PhysicalTransport.WIFI)
         val health = RequiredHealthBackoff()
-        val wake = requireNotNull(health.protectWifiReserve(10_000L, 11_100L, 11_000L))
+        val wake = requireNotNull(health.scheduleReserve(10_000L, 11_100L, 11_000L))
         assertEquals(17_000L, wake)
-        val ticket = FinalTcpRecheck.WifiWake(request, owner, pending, 10_000L, 11_000L, wake)
+        val ticket = FinalTcpRecheck.ReserveWake(request, owner, pending, 10_000L, 11_000L, wake)
         val checks = PolicyCheckSnapshot(true) { 50_250L }
         checks.record(doubleEof, scope.intent, scope.network, scope.activation, request)
         assertNull(checks.reserveAdmission(native, 49_999L, true))
@@ -82,13 +110,13 @@ class FinalTcpRecheckTest {
         val request = PolicyCheckSnapshot.ReserveRequest(native, 50_000L)
         val pending = HandoverRecoveryProbe.Scope(scope.intent, scope.network, PhysicalTransport.WIFI)
         val health = RequiredHealthBackoff()
-        val original = FinalTcpRecheck.WifiWake(request, owner, pending, 10_000L, 11_000L, 17_000L)
+        val original = FinalTcpRecheck.ReserveWake(request, owner, pending, 10_000L, 11_000L, 17_000L)
         fun earlier(receipt: PolicyCheckSnapshot.ReserveRequest = request, live: FinalTcpRecheck.Owner? = owner,
                     current: HandoverRecoveryProbe.Scope? = pending, started: Long = 10_000L,
                     now: Long = 50_200L) =
             original.earlier(receipt, live, current, started, now, 11_200L, health)
         assertNull(earlier())
-        assertEquals(17_000L, health.protectWifiReserve(10_000L, 11_100L, 11_000L))
+        assertEquals(17_000L, health.scheduleReserve(10_000L, 11_100L, 11_000L))
         assertNull(earlier(PolicyCheckSnapshot.ReserveRequest(native, request.issuedAt)))
         assertNull(earlier(live = null))
         assertNull(earlier(live = owner.copy(applied = native.copy(epoch = 3))))
