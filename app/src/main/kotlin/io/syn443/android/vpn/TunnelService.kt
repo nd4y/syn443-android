@@ -2110,15 +2110,14 @@ class TunnelService : VpnService() {
                             proof, false)
                     }.isSuccess
                 } == true
-                // An IPC write does not prove a switch. Only schedule an ordinary
-                // check for a previously healthy signed single-target route and
-                // two independent pre-request EOFs. Admission above is once per
-                // acknowledged path and already enforces the 30-second limit.
-                // A failed Binder return on cellular is also an uncertain delivery.
-                // Leave the entire delivery and comparison window to the native owner.
-                val confirmReserve = (comparisonSent || admitted != null && after?.transport == PhysicalTransport.CELLULAR) &&
-                    internetHealthy &&
+                // An IPC write does not prove a switch. A failed Binder return on
+                // cellular is also an uncertain delivery. Only a previously healthy
+                // route earns an ordinary confirmation. A first Wi-Fi failure must
+                // still qualify for the existing handover allowance below.
+                val pairedReserve = (comparisonSent || admitted != null && after?.transport == PhysicalTransport.CELLULAR) &&
                     FinalTcpRecheck.isDigest(proof) && result.observations.singleOrNull()?.repeatedTlsEof == true
+                val confirmReserve = pairedReserve && internetHealthy
+                val wifiReserve = pairedReserve && after?.transport == PhysicalTransport.WIFI
                 if (ok && after != null && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)) {
                     finalTcpRecheck.arm(recheckOwner, after, result, proof, batchCompleted)?.let { owner ->
                         runCatching {
@@ -2175,19 +2174,24 @@ class TunnelService : VpnService() {
                     phase(if(partial)"Degraded" else "Recovering", code, generation, measurement = measurement)
                     // A remaining Wi-Fi handover allowance must not race a
                     // reserve comparison or bypass its ordinary health backoff.
-                    if (!confirmReserve && retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
+                    val handoverRequested = !confirmReserve && retryScope != null && PolicyChecks.isHandoverRecoveryEligible(result,
                             retryScope.transport, probeContext?.network?.validated == true,
                             realTargets = if (synthetic) emptyList() else targets) &&
                         handoverRecoveryProbe.request(retryScope, SystemClock.uptimeMillis(),
-                            PolicyChecks.onlyClosedHandshakes(result), SystemClock.elapsedRealtime())) {
+                            PolicyChecks.onlyClosedHandshakes(result), SystemClock.elapsedRealtime())
+                    if (!handoverRequested) handoverRecoveryProbe.discardAfterSuccess()
+                    if (handoverRequested && !wifiReserve) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.
                         handler.postDelayed(earlyHandoverProbe, healthProbeGap().coerceAtLeast(0L))
-                    } else {
-                        handoverRecoveryProbe.discardAfterSuccess()
-                        if (confirmReserve && !handler.hasCallbacks(earlyProbe)) {
-                            requiredHealthBackoff.reserveWakeAt(startedAt, SystemClock.uptimeMillis(), issuedUptime)?.let {
-                                handler.postAtTime(earlyProbe, it)
-                            }
+                    } else if (handoverRequested || confirmReserve) {
+                        val now = SystemClock.uptimeMillis()
+                        val wake = if (wifiReserve) requiredHealthBackoff.protectWifiReserve(startedAt, now, issuedUptime)
+                            else requiredHealthBackoff.reserveWakeAt(startedAt, now, issuedUptime)
+                        if (handoverRequested) {
+                            if (wake == null) handoverRecoveryProbe.clearPending()
+                            else handler.postAtTime(earlyHandoverProbe, wake)
+                        } else if (wake != null && !handler.hasCallbacks(earlyProbe)) {
+                            handler.postAtTime(earlyProbe, wake)
                         }
                     }
                     // A target/network failure is not evidence that the native process must restart.

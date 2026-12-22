@@ -244,6 +244,8 @@ if mode=="recovery":
         "reserveWakeChargesDeliveryAndNativeTimeOnceOnTheUptimeClock",
         "capabilityWakeUsesLaterOfProbeGapAndExistingBackoff",
         "capabilityWakeDoesNotReplaceOrdinaryTickOrRenewAllowance",
+        "firstWifiReserveKeepsOneHandoverAttemptUntilComparisonEnds",
+        "wifiReservePreservesOriginalWakeAcrossCapabilityChanges",
     }} <= set(identities), "Required separate health backoff cases missing"
 if mode=="jvm":
     assert {("io.syn443.decision.RouteGraphTest",name) for name in {

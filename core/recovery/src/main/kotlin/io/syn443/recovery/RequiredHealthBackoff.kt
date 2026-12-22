@@ -51,6 +51,21 @@ class RequiredHealthBackoff {
         return nowMs + wait
     }
 
+    /**
+     * Keep an already authorized Wi-Fi confirmation behind the native comparison,
+     * even when a capability update replaces its callback with an ordinary check.
+     * The original periodic tick wins if there is no earlier slot. Never shorten
+     * a longer backoff or charge a second delay on replacement. All times are uptime.
+     */
+    fun protectWifiReserve(previousStart: Long, nowMs: Long, issuedUptimeMs: Long): Long? {
+        if (previousStart <= 0L || previousStart > Long.MAX_VALUE - HandoverRecoveryProbe.PERIODIC_MS ||
+            issuedUptimeMs < previousStart || nowMs < issuedUptimeMs ||
+            nowMs - previousStart >= HandoverRecoveryProbe.PERIODIC_MS) return null
+        val wake = reserveWakeAt(previousStart, nowMs, issuedUptimeMs)
+        retryAtMs = maxOf(retryAtMs, wake ?: (previousStart + HandoverRecoveryProbe.PERIODIC_MS))
+        return wake
+    }
+
     fun failed(nowMs: Long, jitter: Double) {
         val delayMs = Recovery.delay(attempt, jitter)
         retryAtMs = if (nowMs > Long.MAX_VALUE - delayMs) Long.MAX_VALUE else nowMs + delayMs

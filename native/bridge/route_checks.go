@@ -999,8 +999,11 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	}
 	defer response.Body.Close()
 	if c.Method == "https_exit_ip" {
+		// An empty first field can hide another Age or Content-Encoding value.
+		// The exit proof requires a fresh, fixed-length identity response.
 		if response.StatusCode != 200 || response.ContentLength < 2 || response.ContentLength > 47 ||
-			len(response.TransferEncoding) > 0 || response.Header.Get("Content-Encoding") != "" || response.Header.Get("Age") != "" {
+			len(response.TransferEncoding) > 0 || len(response.Trailer) != 0 ||
+			len(response.Header.Values("Content-Encoding")) != 0 || len(response.Header.Values("Age")) != 0 {
 			return "exit_evidence_invalid", true
 		}
 		body, readErr := io.ReadAll(response.Body)

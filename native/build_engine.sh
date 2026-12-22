@@ -77,6 +77,11 @@ require_bridge_lock() {
 require_bridge_lock
 gofmt -w ./*.go
 check_body_responses() {
+    local exit_ip=TestExitIPRejectsEmptyAndRepeatedCacheOrEncodingFields
+    for test in TestRouteExitProofRequiresExactIPFromFreshVerifiedHTTPSResponse "$exit_ip" "$exit_ip"/{empty_age,masked_age,empty_encoding,masked_encoding}; do
+        jq -es --arg name "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     for test in TestHTTPSResponseCannotOutrunContextDeadline TestHTTPS204RequiresEmptyUnencodedResponseAndBoundedHeaders TestHTTPS204TailReadKeepsOriginalDeadline TestHTTPSBodyWireStrictAndProgramEquality TestHTTPSBodyUsesSelectedTrustedTLSAndExactBytes TestHTTPSBodyRejectsInvalidFramingAndBounds TestHTTPSBodyRejectsCancelledOrLateEvidence; do
         jq -es --arg name "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$1"

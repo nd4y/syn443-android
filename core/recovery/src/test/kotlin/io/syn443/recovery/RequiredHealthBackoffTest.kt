@@ -123,6 +123,69 @@ class RequiredHealthBackoffTest {
         assertTrue(health.ready(20_200))
     }
 
+    @Test fun firstWifiReserveKeepsOneHandoverAttemptUntilComparisonEnds() {
+        val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
+        val probe = HandoverRecoveryProbe()
+        val health = RequiredHealthBackoff()
+        probe.pathChanged(wifi)
+        health.failed(10_250, 0.5)
+        // Elapsed time includes a minute of suspend. The handler runs on uptime.
+        assertTrue(probe.request(wifi, 10_250, closedHandshake = true, elapsedMs = 70_250))
+        val due = checkNotNull(health.protectWifiReserve(10_000, 10_300, 10_200))
+        assertEquals(16_200L, due)
+        assertFalse(health.ready(15_000))
+        assertFalse(health.ready(due - 1))
+        assertTrue(probe.isPending(wifi))
+        assertTrue(health.ready(due))
+        assertTrue(probe.dispatched(wifi, due, 76_200))
+        assertFalse(probe.dispatched(wifi, due + 1, 76_201))
+        val next = wifi.copy(epoch = 10)
+        probe.pathChanged(next)
+        assertFalse(probe.request(next, due + 29_999))
+        probe.pathChanged(next)
+        assertTrue(probe.request(next, due + 30_000))
+    }
+
+    @Test fun wifiReservePreservesOriginalWakeAcrossCapabilityChanges() {
+        val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
+        val next = wifi.copy(epoch = 10)
+        val probe = HandoverRecoveryProbe()
+        val health = RequiredHealthBackoff()
+        probe.pathChanged(wifi)
+        health.failed(10_250, 0.5)
+        assertTrue(probe.request(wifi, 10_250, closedHandshake = true))
+        assertEquals(16_200L, health.protectWifiReserve(10_000, 10_300, 10_200))
+        probe.advanceEpoch(next)
+        assertFalse(probe.dispatched(wifi, 15_000))
+        assertFalse(probe.isPending(next))
+        assertEquals(16_200L, health.capabilityWakeAt(next, true, 10_000, 11_500))
+        val final = next.copy(epoch = 11)
+        probe.advanceEpoch(final)
+        assertEquals(16_200L, health.capabilityWakeAt(final, true, 10_000, 16_199))
+        assertNull(health.capabilityWakeAt(final, false, 10_000, 16_199))
+        assertNull(health.capabilityWakeAt(final, true, 10_000, 16_200))
+        health.reset()
+        assertTrue(health.ready(11_500))
+
+        // No earlier slot. Neither a replacement nor delayed handling can move
+        // the periodic deadline or shorten an independently longer backoff.
+        assertNull(health.protectWifiReserve(10_000, 14_500, 14_000))
+        assertNull(health.capabilityWakeAt(final, true, 10_000, 15_000))
+        assertFalse(health.ready(19_999))
+        assertTrue(health.ready(20_000))
+        repeat(4) { health.failed(12_200, 0.5) }
+        assertNull(health.protectWifiReserve(10_000, 13_000, 12_200))
+        assertFalse(health.ready(20_199))
+        assertTrue(health.ready(20_200))
+
+        health.reset()
+        assertNull(health.protectWifiReserve(10_000, 10_300, 70_200))
+        assertNull(health.protectWifiReserve(10_000, 70_300, 10_200))
+        assertNull(health.protectWifiReserve(10_000, 10_300, 9_999))
+        assertNull(health.protectWifiReserve(Long.MAX_VALUE - 1, Long.MAX_VALUE, Long.MAX_VALUE))
+        assertTrue(health.ready(10_300))
+    }
+
     @Test fun capabilityWakeUsesLaterOfProbeGapAndExistingBackoff() {
         val health = RequiredHealthBackoff()
         val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
