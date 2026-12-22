@@ -12,6 +12,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing confirmed owner and probe scheduling outcomes')
 
+    def test_direct_socket_and_host_validation(self):
+        self.assert_named_outcome_gate('DIRECT_PROBE_REQUIRED', [
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing direct socket and host outcomes')
+
     def test_overlay_exit_requires_all_owner_and_detector_boundaries(self):
         self.assert_named_outcome_gate('OVERLAY_EXIT_REQUIRED', [
             ('host', 4, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),

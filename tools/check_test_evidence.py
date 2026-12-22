@@ -1050,6 +1050,22 @@ RESTRICTED_OWNER_REQUIRED = {
 if mode in RESTRICTED_OWNER_REQUIRED:
     assert set(RESTRICTED_OWNER_REQUIRED[mode]) <= set(identities), 'Missing confirmed owner and probe scheduling outcomes'
 
+DIRECT_PROBE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.DirectManagementSocketTest', 'onlySignedLiteralUsesProtectedBoundSocketOnce'),
+        ('io.syn443.android.DirectManagementSocketTest', 'absentGrantForeignNetworkAndUnsafeThreadsHaveNoEffects'),
+        ('io.syn443.android.DirectManagementSocketTest', 'delayedOrRewoundClockNeverReachesTheNextEffect'),
+        ('io.syn443.android.DirectManagementSocketTest', 'cancellationAndRevocationFenceEveryEffect'),
+        ('io.syn443.android.DirectManagementSocketTest', 'substitutedPeerOrFailedOperationClosesWithoutRetry'),
+        ('io.syn443.android.DirectManagementSocketTest', 'cancellationClosesBlockedConnectOffCallerThread'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'directHostRejectsAndClosesDescriptorsBeforeAnyWorker'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'directHostRequiresCanonicalGrantAndCurrentIdentity'),
+        ('io.syn443.android.RestrictedManagementHostTest', 'borrowedDescriptorSurvivesCancellationUntilWorkerRetires'),
+    ],
+}
+if mode in DIRECT_PROBE_REQUIRED:
+    assert set(DIRECT_PROBE_REQUIRED[mode]) <= set(identities), 'Missing direct socket and host outcomes'
+
 OVERLAY_EXIT_REQUIRED = {
     'host': [
         ('io.syn443.host.OverlayExitWitnessTest', 'readyExitRequiresOriginalTokenAndReceipt'),

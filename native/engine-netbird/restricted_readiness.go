@@ -151,7 +151,7 @@ func (d *Deferred) observeRestrictedControl(parent context.Context, detour strin
 		d.mu.Unlock()
 		return nil
 	}
-	d.controlReady = nil
+	d.controlReady, d.returnReady = nil, nil
 	identity := liveDirectIdentity(owner)
 	if identity.namespace == "" || identity.namespace != d.options.ManagedNamespace {
 		d.mu.Unlock()
