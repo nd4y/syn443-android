@@ -1072,6 +1072,11 @@ CHAT_PICKER_REQUIRED = {
         ('io.syn443.android.ChatStorageTest', 'chatVideoBitrateRejectsUnsupportedDurationsAtTheActualBudgetBoundary'),
         ('io.syn443.android.ChatStorageTest', 'chatMalformedVideoCannotFallBackToOriginal'),
         ('io.syn443.android.ChatStorageTest', 'chatVideoEncoderStartFailureAndNoSpaceCleanUpBeforeRetry'),
+        ('io.syn443.android.LoginControllerTest', 'logoutDuringUploadDropsLateSuccessAndIsolatesTheNextAccount'),
+        ('io.syn443.android.LoginControllerTest', 'losingAdminDuringUploadRequiresReviewWithoutPublishingOrLoggingOut'),
+        ('io.syn443.android.ChatStorageTest', 'chatRotatedVideoExportsAudioWithBoundedProgress'),
+        ('io.syn443.android.ChatStorageTest', 'chatVideoLateExportFailureDiscardsLargeOriginalBeforeRetry'),
+        ('io.syn443.android.ChatVideoResponsivenessTest', 'composerCancelsVideoWhileEncoderStartupIsBlocked'),
     ],
 }
 if mode in CHAT_PICKER_REQUIRED:

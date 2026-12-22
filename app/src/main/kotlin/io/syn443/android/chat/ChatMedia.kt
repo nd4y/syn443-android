@@ -7,6 +7,9 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -17,9 +20,9 @@ import androidx.media3.effect.MatrixTransformation
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.transformer.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import java.io.File
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.ContinuationInterceptor
 
 data class PreparedMedia(val file:File,val name:String,val mime:String,val kind:String):AutoCloseable {
     override fun close() {file.delete()}
@@ -57,6 +60,19 @@ object ChatMedia {
         if (bitrate < 160_000) throw ChatFailure("MEDIA_UNSUPPORTED")
         return bitrate.coerceAtMost(2_000_000).toInt()
     }
+
+    // Media3 requires one application looper for start, callbacks, polling and cancel.
+    // Keep synchronous codec work off the composer thread, including looper startup.
+    private suspend fun onVideoLooper(block: suspend CoroutineScope.(Looper) -> Unit) =
+        withContext(Dispatchers.IO) {
+            val worker = HandlerThread("chat-video").apply { start() }
+            try {
+                val looper = requireNotNull(worker.looper)
+                withContext(Handler(looper).asCoroutineDispatcher()) { block(looper) }
+            } finally {
+                worker.quitSafely()
+            }
+        }
 
     suspend fun prepare(context:Context,uri:Uri,compress:Boolean,progress:(String)->Unit):PreparedMedia =
         prepare(context, uri, compress, progress) { transformer, item, output ->
@@ -121,53 +137,57 @@ object ChatMedia {
             }
             val bitrate = videoBitrate(duration)
             progress("Сжатие видео на устройстве")
-            withContext(Dispatchers.Main.immediate) {withVideoPreparationTimeout {
-                var transformer:Transformer?=null
-                var monitor:Job?=null
-                var failed = false
-                try {
-                    suspendCancellableCoroutine<Unit> {cont->
-                        val encoder=DefaultEncoderFactory.Builder(context)
-                            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
-                            .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(96_000).build()).build()
-                        transformer=Transformer.Builder(context).setEncoderFactory(encoder)
-                            .setAssetLoaderFactory(DefaultAssetLoaderFactory(context,
-                                DefaultDecoderFactory.Builder(context).setMediaCodecSelector(decoderSelector)
-                                    .setEnableDecoderFallback(true).build(),Clock.DEFAULT,null))
-                            .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                            .addListener(object:Transformer.Listener {
-                                override fun onCompleted(composition:Composition,result:ExportResult) {if(cont.isActive)cont.resume(Unit)}
-                                override fun onError(composition:Composition,result:ExportResult,error:ExportException) {
-                                    if(cont.isActive)cont.resumeWithException(error)
-                                }
-                            }).build()
-                        val edited=EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(raw)))
-                            .setEffects(Effects(emptyList(),listOf(BoundedVideoFrame(),FrameDropEffect.createDefaultFrameDropEffect(30f)))).build()
-                        val activeTransformer=requireNotNull(transformer)
-                        startExport(activeTransformer, edited, output)
-                        progress("Сжатие видео: 0%")
-                        monitor=launch {
-                            val holder=ProgressHolder()
-                            while(isActive) {
-                                delay(250)
-                                if(activeTransformer.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE)
-                                    progress("Сжатие видео: ${holder.progress}%")
+            val caller = currentCoroutineContext()[ContinuationInterceptor] ?: Dispatchers.Main.immediate
+            withVideoPreparationTimeout {
+                onVideoLooper { looper ->
+                    val done = CompletableDeferred<Unit>()
+                    val encoder = DefaultEncoderFactory.Builder(context)
+                        .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+                        .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(96_000).build()).build()
+                    val transformer = Transformer.Builder(context).setLooper(looper).setEncoderFactory(encoder)
+                        .setAssetLoaderFactory(DefaultAssetLoaderFactory(context,
+                            DefaultDecoderFactory.Builder(context).setMediaCodecSelector(decoderSelector)
+                                .setEnableDecoderFallback(true).build(), Clock.DEFAULT, null))
+                        .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, result: ExportResult) { done.complete(Unit) }
+                            override fun onError(composition: Composition, result: ExportResult, error: ExportException) {
+                                done.completeExceptionally(error)
+                            }
+                        }).build()
+                    var failed = false
+                    try {
+                        val edited = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(raw)))
+                            .setEffects(Effects(emptyList(), listOf(BoundedVideoFrame(),
+                                FrameDropEffect.createDefaultFrameDropEffect(30f)))).build()
+                        ensureActive()
+                        startExport(transformer, edited, output)
+                        withContext(caller) { progress("Сжатие видео: 0%") }
+                        val holder = ProgressHolder()
+                        var reported = 0
+                        while (withTimeoutOrNull(250) { done.await() } == null) {
+                            if (!done.isCompleted && transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE &&
+                                holder.progress in (reported + 1)..99) {
+                                reported = holder.progress
+                                withContext(caller) { progress("Сжатие видео: $reported%") }
                             }
                         }
+                    } catch (failure: Exception) {
+                        failed = true
+                        throw failure
+                    } finally {
+                        done.cancel()
+                        // Cleanup must not mask cancellation or storage exhaustion.
+                        try { transformer.cancel() } catch (cleanup: Exception) {
+                            if (!failed) throw cleanup
+                        }
                     }
-                } catch (failure: Exception) {
-                    failed = true
-                    throw failure
-                } finally {
-                    monitor?.cancel()
-                    // Cleanup of a partly started encoder must not mask cancellation or ENOSPC.
-                    try { transformer?.cancel() } catch (cleanup: Exception) {
-                        if (!failed) throw cleanup
-                    }
+                    require(output.length() in 1..ChatLimits.file.toLong())
                 }
-            }}
+            }
             currentCoroutineContext().ensureActive()
-            require(output.length() in 1..ChatLimits.file.toLong())
+            progress("Сжатие видео: 100%")
+            currentCoroutineContext().ensureActive()
             return finish(output,name.substringBeforeLast('.',name)+".mp4","video/mp4","video")
         } catch (error: Exception) {
             if (!preparingVideo || error is CancellationException) throw error

@@ -559,13 +559,17 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 if (visible && outgoing === sender && generation == sender.key.generation &&
                     conversation == sender.key.conversation) sender.pause()
             }
-        } else if (!savingDraft && (busy || refreshRunning)) TextButton(onClick = {
+        } else if (!savingDraft && (busy || refreshRunning)) ChatCancelOperation {
             if (outgoing == null && !savingDraft) {
                 if (displayed != null && picker != null) displayed.take(picker)
                 else if (operations.busy) operations.cancel() else refreshNonce++
             }
-        }) {Text("Отменить операцию")}
+        }
     }
+}
+
+@Composable internal fun ChatCancelOperation(onClick: () -> Unit) {
+    TextButton(onClick = onClick) { Text("Отменить операцию") }
 }
 
 @Composable internal fun ChatPauseAction(stage: ChatSend.Stage, pause: () -> Unit) {

@@ -28,7 +28,9 @@ with tempfile.TemporaryDirectory() as directory:
     landscape = Path(directory) / 'landscape.mp4'
     geometry_clip(landscape, '320x240')
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-        '-display_rotation:v:0', '90', '-i', str(landscape), '-c', 'copy', str(rotated)],
+        '-display_rotation:v:0', '90', '-i', str(landscape),
+        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=1',
+        '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', str(rotated)],
         check=True, timeout=30)
 rotation = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
     '-show_entries', 'stream=width,height:stream_side_data=rotation', '-of', 'json', str(rotated)],
@@ -37,4 +39,9 @@ stream, = json.loads(rotation)['streams']
 assert (stream['width'], stream['height']) == (320, 240)
 assert any(abs(item.get('rotation', 0)) == 90 for item in stream.get('side_data_list', [])), \
     'Rotated fixture requires a quarter-turn MP4 display matrix'
-print('Generated synthetic chat clips, including a verified 90-degree display transform')
+audio = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'a:0',
+    '-show_entries', 'stream=codec_name,nb_frames', '-of', 'json', str(rotated)],
+    text=True, timeout=15)
+track, = json.loads(audio)['streams']
+assert track['codec_name'] == 'aac' and int(track['nb_frames']) > 1
+print('Generated synthetic chat clips, including a verified 90-degree display transform with AAC')

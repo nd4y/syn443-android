@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.syn443.android.chat.*
 import io.syn443.android.vpn.DeviceKey
 import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.android.vpn.LoginController
@@ -31,6 +32,8 @@ import io.syn443.policy.Gate
 import io.syn443.policy.Check
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -167,6 +170,7 @@ class LoginControllerTest {
         @Volatile var subject="synthetic-owner"
         @Volatile var replaceRegisteredDevice=false
         @Volatile var chatStatus=200
+        @Volatile var chatResponder: ((String, JSONObject) -> Pair<Int, JSONObject>)? = null
         val enrollmentEntered=CountDownLatch(1);val release=CountDownLatch(1)
         val revokeEntered=CountDownLatch(1);val releaseRevoke=CountDownLatch(1)
         val receipts=linkedMapOf<String,String>();val enrollBodies=mutableListOf<String>();val paths=mutableListOf<String>()
@@ -261,6 +265,11 @@ class LoginControllerTest {
             }
             if(java.net.URI(url).path.startsWith("/v1/chat/")) {
                 check(headers.getValue("Authorization")=="DPoP "+sessions.getValue(thumb).accessToken)
+                chatResponder?.let { respond ->
+                    val (status, result) = respond(java.net.URI(url).path.removePrefix("/v1/chat/"),
+                        JSONObject(Policy.utf8(checkNotNull(body))))
+                    return reply(status, result.toString())
+                }
                 return reply(chatStatus,"""{"admin":false}""")
             }
             if(url.endsWith("/token")) {
@@ -2944,6 +2953,164 @@ class LoginControllerTest {
         f.controller.cancel();f.idle()
         assertEquals("gone",f.controller.chatResult(id,before.generation).getString("state"))
     }
+    @Test fun logoutDuringUploadDropsLateSuccessAndIsolatesTheNextAccount() = fixture { f ->
+        f.interruptChatUpload(switchAccount = true)
+    }
+
+    @Test fun losingAdminDuringUploadRequiresReviewWithoutPublishingOrLoggingOut() = fixture { f ->
+        f.interruptChatUpload(switchAccount = false)
+    }
+
+    private fun Fixture.interruptChatUpload(switchAccount: Boolean) {
+        server.policyReady = true
+        controller.callback(begin())
+        idle()
+        val first = journal.snapshot()
+        assertEquals(LoginPhase.POLICY_CACHED, first.phase)
+        val dialog = ChatLimits.id()
+        val id = ChatLimits.id()
+        val remote = ChatLimits.id()
+        val bytes = "synthetic attachment".toByteArray()
+        val entered = CountDownLatch(1)
+        val releasePart = CountDownLatch(1)
+        val admin = AtomicBoolean(true)
+        val partReply = AtomicInteger()
+        val start = server.paths.size
+        server.chatResponder = { action, body ->
+            when (action) {
+                "self" -> 200 to JSONObject().put("admin", admin.get())
+                "uploads/begin" -> {
+                    check(admin.get() && body.getString("conversation") == dialog && !body.has("localId"))
+                    body.remove("conversation")
+                    body.remove("clientId")
+                    200 to JSONObject().put("attachment", body.put("id", remote))
+                        .put("complete", false).put("parts", JSONArray())
+                }
+                "uploads/part" -> {
+                    check(body.getString("upload") == remote && body.getInt("part") == 0)
+                    check(Base64.getDecoder().decode(body.getString("data")).contentEquals(bytes))
+                    check(body.getString("sha256") == ChatLimits.hash(bytes))
+                    entered.countDown()
+                    check(releasePart.await(10, TimeUnit.SECONDS))
+                    // The wire can deliver a successful response after local cancellation.
+                    val status = if (admin.get()) 200 else 403
+                    partReply.set(status)
+                    status to JSONObject().put("ok", status == 200)
+                }
+                else -> error("unexpected chat operation")
+            }
+        }
+        fun self(generation: Long): Boolean {
+            val ticket = ChatLimits.id()
+            assertTrue(controller.chatStart(ticket, generation, "self", "{}"))
+            idle()
+            val result = controller.chatResult(ticket, generation)
+            assertEquals("done", result.getString("state"))
+            controller.chatCancel(ticket)
+            return JSONObject(result.getString("body")).getBoolean("admin")
+        }
+        assertTrue(self(first.generation))
+        val queue = "test-" + ChatLimits.id()
+        val source = File.createTempFile("chat-session-", ".txt", context.cacheDir)
+        try {
+            source.writeBytes(bytes)
+            ChatOutbox(context, first.generation, queue).use { old ->
+                val file = old.importFile(source, "synthetic.txt", "text/plain", "file")
+                val fileId = file.getString("localId")
+                old.saveDraft(id, JSONObject().put("conversation", dialog).put("text", "old")
+                    .put("files", JSONArray().put(file)))
+                val key = DraftSelection(first.generation, dialog, id, checkNotNull(old.draft(id)))
+                val calls = mutableListOf<String>()
+                val sender = ChatSend(key, old) { action, body ->
+                    calls += action
+                    val ticket = ChatLimits.id()
+                    assertTrue(controller.chatStart(ticket, key.generation, action, body.toString()))
+                    try {
+                        if (action == "uploads/part") {
+                            try {
+                                assertTrue(entered.await(10, TimeUnit.SECONDS))
+                                assertEquals("pending", controller.chatResult(ticket, key.generation).getString("state"))
+                                if (switchAccount) controller.cancel() else admin.set(false)
+                            } finally { releasePart.countDown() }
+                        }
+                        idle()
+                        val result = controller.chatResult(ticket, key.generation)
+                        when (result.getString("state")) {
+                            "done" -> JSONObject(result.getString("body"))
+                            "failed" -> throw ChatFailure(result.getString("reason"))
+                            "gone" -> {
+                                assertFalse(result.has("body"))
+                                throw ChatFailure("ACCOUNT_CHANGED")
+                            }
+                            else -> error("chat request did not finish")
+                        }
+                    } finally { controller.chatCancel(ticket) }
+                }
+                val failure = assertThrows(ChatFailure::class.java) {
+                    kotlinx.coroutines.runBlocking { sender.send(false) {} }
+                }
+                assertEquals(ChatSend.Stage.FINISHED, sender.stage)
+                assertEquals(listOf("uploads/begin", "uploads/part"), calls)
+                val saved = checkNotNull(old.draft(id))
+                val local = saved.getJSONObject(LOCAL)
+                if (switchAccount) {
+                    assertEquals(200, partReply.get())
+                    assertEquals("ACCOUNT_CHANGED", failure.code)
+                    assertEquals(LoginPhase.SIGNED_OUT, journal.snapshot().phase)
+                    assertEquals(Delivery.QUEUED, delivery(saved))
+                    assertEquals(remote, local.getJSONArray("uploads").getString(0))
+                    val stale = ChatAttempt(key, local.getString("nonce"), saved)
+                    // The isolated controller leaves the test outbox intact. A new
+                    // login must isolate it even if logout cleanup was interrupted.
+                    server.subject = "another-synthetic-owner"
+                    admin.set(false)
+                    controller.callback(begin())
+                    idle()
+                    val second = journal.snapshot()
+                    assertEquals(LoginPhase.POLICY_CACHED, second.phase)
+                    assertNotEquals(first.ownerTag, second.ownerTag)
+                    assertTrue(second.generation > first.generation)
+                    assertFalse(controller.chatStart(ChatLimits.id(), key.generation, "uploads/complete",
+                        JSONObject().put("upload", remote).toString()))
+                    ChatOutbox(context, second.generation, queue).use { fresh ->
+                        assertTrue(fresh.drafts().isEmpty())
+                        assertThrows(IllegalStateException::class.java) { fresh.chunk(fileId, 0) }
+                        val replacement = JSONObject().put("conversation", dialog).put("text", "new").put("files", JSONArray())
+                        fresh.saveDraft(id, replacement)
+                        // Even a perfect match on draft ID, dialog and body cannot replace generation ownership.
+                        val staleClick = DraftSelection(key.generation, dialog, id, replacement)
+                        val rejected = assertThrows(ChatFailure::class.java) { fresh.acquire(staleClick, true) }
+                        assertEquals("ACCOUNT_CHANGED", rejected.code)
+                        assertThrows(ChatFailure::class.java) { old.seal(stale) }
+                        assertThrows(ChatFailure::class.java) { old.requireReview(stale, 0) }
+                        assertEquals(replacement.toString(), checkNotNull(fresh.draft(id)).toString())
+                    }
+                } else {
+                    assertEquals(403, partReply.get())
+                    assertEquals("ACCESS_DENIED", failure.code)
+                    assertEquals(Delivery.RETRY, delivery(saved))
+                    assertEquals("", local.getJSONArray("uploads").getString(0))
+                    ChatOutbox(context, first.generation, queue).use { reopened ->
+                        assertNull(nextAutomatic(reopened.drafts(), dialog, dialog))
+                        assertArrayEquals(bytes, reopened.chunk(fileId, 0))
+                    }
+                    assertEquals(first.generation, journal.snapshot().generation)
+                    assertEquals(first.policyHash, journal.snapshot().policyHash)
+                    assertEquals(LoginPhase.POLICY_CACHED, journal.snapshot().phase)
+                }
+                assertFalse(self(journal.snapshot().generation))
+                assertEquals(listOf("/v1/chat/self", "/v1/chat/uploads/begin", "/v1/chat/uploads/part", "/v1/chat/self"),
+                    server.paths.drop(start).filter { it.startsWith("/v1/chat/") })
+            }
+        } finally {
+            releasePart.countDown()
+            server.chatResponder = null
+            source.delete()
+            ChatOutbox.erase(context, queue)
+            context.deleteDatabase(File(context.noBackupFilesDir, "$queue.db").path)
+        }
+    }
+
     @Test fun chatResumesPersistedRefreshAfterTransportLossWithoutManualLogin()=fixture {f->
         f.server.policyReady=true;f.server.shortAccess=true
         f.server.capabilitySchemaHints=emptyList()
