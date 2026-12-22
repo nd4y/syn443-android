@@ -15,14 +15,18 @@ internal object RestrictedOverlayRender {
         routes: ((NetBirdWifiRoutes?) -> Unit)? = null, observe: ((EffectiveConfig) -> Unit)? = null,
     ): String = EngineConfig.renderHandoff(raw, stateRoot, material, permit, routes, observe)
 
+    fun requireSamePlan(actual: RestrictedNetBirdPolicy, plan: RestrictedNetBirdPolicy) {
+        require(actual.overlayTag == plan.overlayTag && actual.restrictedDetour == plan.restrictedDetour &&
+            actual.managementOrigin == plan.managementOrigin && actual.directReturnIPv4 == plan.directReturnIPv4)
+    }
+
     /** A pure projection of one managed outbound. No local namespace, launch
      * material or native configuration is available through this helper. */
     internal class Branch(private val plan: RestrictedNetBirdPolicy, private val viaVless: Boolean) {
         fun project(source: JSONObject): JSONObject = try {
             val raw = source.toString()
             val actual = RestrictedNetBirdPolicy.parseOutbound(Canonical.parse(raw).jsonObject)
-            require(actual.overlayTag == plan.overlayTag && actual.restrictedDetour == plan.restrictedDetour &&
-                actual.managementOrigin == plan.managementOrigin && actual.directReturnIPv4 == plan.directReturnIPv4)
+            requireSamePlan(actual, plan)
             JSONObject(raw).apply {
                 remove("restricted_detour")
                 // A permission for a separate controller check is not an SDK

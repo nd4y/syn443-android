@@ -19,4 +19,8 @@ type OutboundOptions struct {
 	// identity storage while addressed credentials are unavailable.
 	CredentialPending bool `json:"credential_pending,omitempty"`
 	RecoverExisting   bool `json:"recover_existing,omitempty"`
+	// Local, in-memory launch only. Android supplies the registered identity
+	// evidence. The hold never enrolls a peer or starts the SDK.
+	HoldForPath          bool   `json:"hold_for_path,omitempty"`
+	HoldIdentityEvidence string `json:"hold_identity_evidence,omitempty"`
 }

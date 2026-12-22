@@ -1809,16 +1809,20 @@ class LoginController private constructor(private val context:android.app.Applic
     }
     internal fun renderAssigned(raw:String,stateRoot:File, routes: ((NetBirdWifiRoutes?) -> Unit)? = null,
         observe: ((EffectiveConfig) -> Unit)? = null,
-        launched: ((OverlayRuntimeMaterial.Stamp) -> Unit)? = null):String {
+        launched: ((OverlayRuntimeMaterial.Stamp) -> Unit)? = null,
+        heldPlan: io.syn443.policy.RestrictedNetBirdPolicy? = null):String {
         val material=overlayMaterials[io.syn443.policy.Policy.hash(raw)]
         if(material==null) {
+            if (heldPlan != null) throw OverlayLaunchPending()
             val outbounds=JSONObject(raw).getJSONArray("outbounds")
             if((0 until outbounds.length()).any{outbounds.getJSONObject(it).optString("type")=="netbird"})throw OverlayLaunchPending()
             return EngineConfig.renderObserved(raw,stateRoot,routes,observe)
         }
         if(!material.available())throw OverlayLaunchPending()
         return try {
-            EngineConfig.renderManaged(raw,stateRoot,material,routes,observe).also {
+            val result = if (heldPlan == null) EngineConfig.renderManaged(raw,stateRoot,material,routes,observe)
+                else EngineConfig.renderHeld(raw, stateRoot, material, heldPlan, routes, observe)
+            result.also {
                 if(overlayMaterials[material.configHash]!==material || !material.available())throw OverlayLaunchPending()
                 launched?.invoke(material.stamp)
             }

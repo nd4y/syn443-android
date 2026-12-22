@@ -40,6 +40,8 @@ object EngineConfig {
                         while (reader.hasNext()) {
                             val key = reader.nextName()
                             if (depth == 0 && key.equals("adaptive_routes", ignoreCase = true)) adaptiveSeen()
+                            // Only the local launch builder may suspend a managed peer.
+                            require(!RestrictedNetBirdPolicy.isHoldField(key)) { "restricted_overlay_unavailable" }
                             // Graph validity alone cannot authorize a network switch.
                             // Reject the reserved key before a local import, projection
                             // or SDK decoder could discard it and silently start direct.
@@ -415,6 +417,49 @@ object EngineConfig {
         return renderInternal(raw,stateRoot,material,routes,observe).also{material.requireCurrent()}
     }
 
+    private enum class RestrictedLaunch { DIRECT, VLESS, HELD }
+
+    private fun <T> restricted(
+        raw: String, material: OverlayRuntimeMaterial, plan: RestrictedNetBirdPolicy,
+        launch: RestrictedLaunch, use: (CheckedGraph) -> T,
+    ): T = try {
+        require(material.launchMode == "keyless" && raw.length in 1..262_144 &&
+            io.syn443.policy.Policy.hash(raw) == material.configHash)
+        material.requireCurrent()
+        val signed = requireNotNull(RestrictedNetBirdPolicy.fromEngine(raw))
+        RestrictedOverlayRender.requireSamePlan(signed, plan)
+        if (launch == RestrictedLaunch.HELD) require(signed.directReturnIPv4 != null)
+        // Validate both graphs against the original bytes. Only the chosen
+        // graph can receive the local identity namespace during rendering.
+        fun checked(vless: Boolean): CheckedGraph {
+            val graph = validateInternal(raw, RestrictedOverlayRender.Branch(signed, vless)) {}
+            checkAssignment(raw, graph.value, material)
+            return graph
+        }
+        val direct = checked(false)
+        val reserve = checked(true)
+        material.requireCurrent()
+        use(if (launch == RestrictedLaunch.DIRECT) direct else reserve).also { material.requireCurrent() }
+    } catch (_: Exception) {
+        throw IllegalArgumentException("restricted_overlay_unavailable")
+    }
+
+    internal fun validateHeld(raw: String, material: OverlayRuntimeMaterial, plan: RestrictedNetBirdPolicy) {
+        restricted(raw, material, plan, RestrictedLaunch.HELD) {}
+    }
+
+    /** A cold launch has no path evidence. Only a held VLESS peer can be
+     * prepared here. Activating it requires a separate live path decision. */
+    internal fun renderHeld(
+        raw: String, stateRoot: java.io.File, material: OverlayRuntimeMaterial, plan: RestrictedNetBirdPolicy,
+        routes: ((NetBirdWifiRoutes?) -> Unit)? = null, observe: ((EffectiveConfig) -> Unit)? = null,
+    ): String = restricted(raw, material, plan, RestrictedLaunch.HELD) { graph ->
+        renderChecked(graph, stateRoot, material,
+            routes = if (routes == null) null else { value -> material.requireCurrent(); routes(value) },
+            observe = if (observe == null) null else { value -> material.requireCurrent(); observe(value) },
+            held = plan)
+    }
+
     internal fun renderHandoff(
         raw: String, stateRoot: java.io.File, material: OverlayRuntimeMaterial, permit: OverlayHandoff.Permit,
         routes: ((NetBirdWifiRoutes?) -> Unit)? = null, observe: ((EffectiveConfig) -> Unit)? = null,
@@ -422,28 +467,11 @@ object EngineConfig {
         // Keep only the ordinary launch projections until consume rechecks the owner.
         val publish = mutableListOf<() -> Unit>()
         return permit.consume(material, raw, publish) { plan, viaVless ->
-            try {
-                require(material.launchMode == "keyless")
-                material.requireCurrent()
-                val signed = requireNotNull(RestrictedNetBirdPolicy.fromEngine(raw))
-                require(signed.overlayTag == plan.overlayTag && signed.restrictedDetour == plan.restrictedDetour &&
-                    signed.managementOrigin == plan.managementOrigin && signed.directReturnIPv4 == plan.directReturnIPv4)
-                // Validate both choices against the exact original bytes, including
-                // adaptive input size, duplicate fields, owner and credential binding.
-                // Only the selected copy receives a native identity namespace.
-                fun checked(vless: Boolean): CheckedGraph {
-                    val graph = validateInternal(raw, RestrictedOverlayRender.Branch(signed, vless)) {}
-                    checkAssignment(raw, graph.value, material)
-                    return graph
-                }
-                val direct = checked(false)
-                val reserve = checked(true)
-                renderChecked(if (viaVless) reserve else direct, stateRoot, material,
+            val launch = if (viaVless) RestrictedLaunch.VLESS else RestrictedLaunch.DIRECT
+            restricted(raw, material, plan, launch) { graph ->
+                renderChecked(graph, stateRoot, material,
                     routes = if (routes == null) null else { value -> publish.add { routes(value) } },
                     observe = if (observe == null) null else { value -> publish.add { observe(value) } })
-                    .also { material.requireCurrent() }
-            } catch (_: Exception) {
-                throw IllegalArgumentException("restricted_overlay_unavailable")
             }
         }
     }
@@ -462,7 +490,8 @@ object EngineConfig {
     }
 
     private fun renderChecked(graph:CheckedGraph,stateRoot:java.io.File,material:OverlayRuntimeMaterial?,
-        routes: ((NetBirdWifiRoutes?) -> Unit)?, observe: ((EffectiveConfig) -> Unit)?):String {
+        routes: ((NetBirdWifiRoutes?) -> Unit)?, observe: ((EffectiveConfig) -> Unit)?,
+        held: RestrictedNetBirdPolicy? = null):String {
         val tags = graph.overlayTags
         val value = graph.value
         // Native adaptive construction extracts its immutable approved checks
@@ -484,6 +513,15 @@ object EngineConfig {
             if(material!=null) {
                 require(!managedApplied);managedApplied=true
                 material.localize(item,stateRoot)
+                if (held != null) {
+                    require(material.launchMode == "keyless" && item.get("managed_namespace") == material.namespace &&
+                        item.get("tag") == held.overlayTag && item.get("management_url") == held.managementOrigin &&
+                        item.get("connection_mode") == "vless" && item.get("detour") == held.restrictedDetour)
+                    // Only the local native launch copy receives these values.
+                    // Native must match the existing identity before any dial.
+                    item.put("hold_for_path", true)
+                    item.put("hold_identity_evidence", material.identityEvidence)
+                }
                 if(!item.has("connection_mode"))item.put("connection_mode","direct")
                 continue
             }
@@ -495,7 +533,7 @@ object EngineConfig {
             item.put("state_directory", java.io.File(stateRoot, "netbird/$hash").absolutePath)
             if (!item.has("connection_mode")) item.put("connection_mode", "direct")
         }
-        require(material==null || managedApplied)
+        require((material == null && held == null) || managedApplied)
         value.put("inbounds", JSONArray().put(JSONObject().put("type", "tun").put("tag", "tun")
             .put("address", JSONArray().put("192.0.2.1/30").put("fd00:443::1/126"))
             .put("udp_timeout", "5m").put("mtu", 1400).put("auto_route", false).put("stack", "gvisor")))

@@ -16,6 +16,27 @@ Native CI requires five bridge and five peer cases both normally and
 under the race detector. Fixtures use synthetic sockets or local test
 peers. These checks exercise the components separately.
 
+## Cold start with a registered peer
+
+An enrolled keyless peer with the signed restricted plan can be rendered
+in a local hold. The controller validates both branches against the
+unchanged signed bytes. Only the private launch receives the hold marker
+and the expected identity digest. The native module locks the existing
+namespace and compares the manifest and configuration to this digest.
+It does not start the SDK, enroll, dial, or repair missing identity data.
+A hold cannot forward traffic to the overlay.
+
+Only the verified management checks may nominate a first path. Restricted
+cellular requires the approved VLESS leaf. Ordinary cellular and validated
+Wi-Fi require a protected connection to the explicit direct target.
+The checks keep their single-use, expiry and physical ownership rules.
+No path is restored from the previous process on trust.
+
+The gate adds one policy case, seven Android cases and eight native cases
+in both standard and race runs. Capability negotiation remains disabled
+while the complete signed launch and device rollout await validation.
+The ordinary direct and fixed VLESS modes keep their existing behavior.
+
 ## Verified Wi-Fi return for an enrolled peer
 
 A validated Wi-Fi path, including a late Android validation, needs
@@ -33,8 +54,7 @@ a cellular vote.
 
 Nineteen required emulator outcomes cover the admission, evidence,
 network reports, expiry, descriptor transfer and restart boundaries.
-They do not replace radio tests. Negotiation remains disabled pending
-cold-start handling and end-to-end verification.
+They do not replace radio tests or verify the initial activation.
 
 ## Return from VLESS on ordinary cellular
 
@@ -84,7 +104,7 @@ revocation. The tests drive the handoff directly with simulated observations.
 The ordinary service passes the exact launch stamp from render through bind.
 
 The client still declines policies with the restricted detour marker.
-Initial startup and verification with a managed peer remain
+An approved rollout and verification with a managed peer remain
 prerequisites for advertising the capability. A failed check, a cancelled transition
 or an uncertain stop cannot authorize another path. Verify the complete
 transition with a managed peer and independent network observations.

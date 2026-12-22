@@ -15,12 +15,7 @@ import (
 // ValidDirectReturnTarget mirrors the signed direct_return_ipv4 contract.
 // The caller must also bind this exact pair to its current policy and network.
 func ValidDirectReturnTarget(origin, address string) bool {
-	host, _, ok := managementProbeTarget(origin)
-	if !ok || origin != "https://"+host || host != strings.ToLower(host) || strings.HasSuffix(host, ".localhost") {
-		return false
-	}
-	dot := strings.LastIndexByte(host, '.')
-	return dot > 0 && dot+1 < len(host) && host[dot+1] >= 'a' && host[dot+1] <= 'z' && publicReturnIPv4(address)
+	return validDirectReturnOrigin(origin) && publicReturnIPv4(address)
 }
 
 func publicReturnIPv4(address string) bool {
@@ -84,8 +79,17 @@ type returnOwner struct {
 // manager under the lifecycle locks.
 func (d *Deferred) returnOwnerLocked(namespace, origin string) returnOwner {
 	o := d.current
+	if d.options.HoldForPath {
+		identity := d.heldPathLocked(namespace, origin, d.options.Detour)
+		if identity.namespace == "" {
+			return returnOwner{}
+		}
+		// No SDK transport exists during a hold. InterfaceUpdated revokes
+		// the in-flight probe and retires its epoch under this same lock.
+		return returnOwner{peer: o, identity: identity, epoch: d.reportEpoch, detour: d.options.Detour}
+	}
 	if o == nil || d.ctx == nil || d.ctx.Err() != nil || d.reportUpdates != 0 ||
-		d.options.ConnectionMode != "vless" || d.options.ManagedNamespace != namespace ||
+		d.options.HoldIdentityEvidence != "" || d.options.ConnectionMode != "vless" || d.options.ManagedNamespace != namespace ||
 		d.options.ManagementURL != origin || d.options.Detour == "" ||
 		d.options.SetupKey != "" || d.options.CredentialPending || d.options.RecoverExisting ||
 		!o.mu.TryRLock() {
@@ -95,7 +99,7 @@ func (d *Deferred) returnOwnerLocked(namespace, origin string) returnOwner {
 	opts := o.options
 	client := reflect.ValueOf(o.client)
 	u := o.underlay
-	if o.closed || !o.ready || client.Kind() != reflect.Pointer || client.IsNil() ||
+	if opts.HoldForPath || opts.HoldIdentityEvidence != "" || o.closed || !o.ready || client.Kind() != reflect.Pointer || client.IsNil() ||
 		opts.ConnectionMode != "vless" || opts.Detour != d.options.Detour || opts.ManagementURL != origin ||
 		opts.ManagedNamespace != namespace || opts.StateDirectory != d.options.StateDirectory ||
 		validateManagedPath(opts.StateDirectory, namespace) != nil ||
@@ -173,10 +177,11 @@ func (d *Deferred) probeDirectReturn(parent context.Context, namespace, origin, 
 	d.probeCancel = cancel
 	d.mu.Unlock()
 	stopPeer := context.AfterFunc(d.ctx, cancel)
-	stopTransport := context.AfterFunc(owner.transport, cancel)
+	if owner.transport != nil {
+		defer context.AfterFunc(owner.transport, cancel)()
+	}
 	defer func() {
 		stopPeer()
-		stopTransport()
 		cancel()
 		d.mu.Lock()
 		d.probeCancel = nil

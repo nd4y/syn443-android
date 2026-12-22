@@ -204,6 +204,10 @@ func stopBounded(peer *Outbound, timeout time.Duration) error {
 }
 func (d *Deferred) run() {
 	defer close(d.done)
+	if d.options.HoldForPath {
+		d.runHeldPeer()
+		return
+	}
 	retry := retryState{}
 	if d.options.CredentialPending {
 		d.set("Recovering", "credentials_pending", retry)

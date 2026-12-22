@@ -115,17 +115,28 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         return AdaptivePolicyBinding.fromVerified(value,authority,deadline,currentBoot)
     }
 
+    private fun validateLaunch(value: Verified) {
+        val material = overlay(value.payload.contentHash)
+        val plan = value.restrictedNetBird
+        if (plan == null) EngineConfig.validateAssigned(value.engineConfig, material)
+        else {
+            require(Policy.NETBIRD_RESTRICTED in value.payload.requiredCapabilities &&
+                value.cellularDetection != null && plan.directReturnIPv4 != null)
+            EngineConfig.validateHeld(value.engineConfig, requireNotNull(material), plan)
+        }
+    }
+
     fun prepare(login:LoginIntent,payload:LoginPayload,state:AssignmentState,delivery:PolicyReply?=null):Prepared {
         check(Looper.myLooper()!=Looper.getMainLooper() && !Thread.currentThread().name.startsWith("Binder:"))
         payload.requireBound(login)
         val currentBoot=boot();val now=elapsed()
         val candidate=runCatching {Assignments.authorized(state,login,payload,currentBoot,now,true).also {
-            EngineConfig.validateAssigned(it.engineConfig,overlay(it.payload.contentHash))
+            validateLaunch(it)
         }}.getOrNull()
         val candidateDeadline=if(candidate==null)0 else Math.addExact(now,candidate.payload.offlineUntilMs-checkNotNull(state.time).window(currentBoot,now).upperMs)
         val permit=runCatching {Assignments.permit(state,login,payload,currentBoot,now).also {
             val v=it.authorized(login,state,currentBoot,now)
-            EngineConfig.validateAssigned(v.engineConfig,overlay(v.payload.contentHash))
+            validateLaunch(v)
         }}.getOrNull()
         val anchor=if(candidate!=null || permit!=null) {
             runCatching {anchorFingerprint()}.getOrNull()?.takeIf { value ->
@@ -185,7 +196,7 @@ internal class AssignedPolicyRuntime(private val boot:()->Int,private val elapse
         val currentBoot = boot()
         val active = permit.authorized(login, state, currentBoot, elapsed())
         require(usable(active))
-        EngineConfig.validateAssigned(active.engineConfig, overlay(active.payload.contentHash))
+        validateLaunch(active)
         val binding = bindingFor(active, permit.deadlineElapsed, login, roots, currentBoot, null)
         val policy = active.payload
         return Prepared(login, state, null, 0, permit, null, binding,

@@ -965,6 +965,7 @@ if mode in MANAGED_NETWORK_MODE_REQUIRED:
 
 DIRECT_RETURN_REQUIRED = {
     'policy': [
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'localHoldMarkersNeverAuthorizeTheirOwnLaunch'),
         ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'optionalDirectReturnBindsCanonicalDnsOriginAndPublicIPv4'),
         ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'directReturnRejectsPrivateMalformedAndNonIPv4Targets'),
         ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'directReturnRejectsAmbiguousOriginsAndNonDnsNames'),
@@ -1049,6 +1050,20 @@ RESTRICTED_OWNER_REQUIRED = {
 }
 if mode in RESTRICTED_OWNER_REQUIRED:
     assert set(RESTRICTED_OWNER_REQUIRED[mode]) <= set(identities), 'Missing confirmed owner and probe scheduling outcomes'
+
+HELD_PEER_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.HeldOverlayRenderTest', 'heldLaunchLocalizesOnlyTheExactKeylessVlessPeer'),
+        ('io.syn443.android.HeldOverlayRenderTest', 'heldLaunchRequiresBothSignedBranchesAndMatchingBytes'),
+        ('io.syn443.android.HeldOverlayRenderTest', 'heldLaunchRejectsForeignPendingAndRevokedMaterial'),
+        ('io.syn443.android.HeldOverlayRenderTest', 'holdCannotEnterThroughRawFieldsOrImports'),
+        ('io.syn443.android.HeldOverlayRenderTest', 'ordinaryAndConfirmedLaunchesNeverInheritTheHold'),
+        ('io.syn443.android.ManagedPeerLaunchTest', 'heldPeerCannotSelectAnInitialPathFromAnUnknownOrManualMode'),
+        ('io.syn443.android.ManagedPeerLaunchTest', 'initialProbeAndLiveReplacementHaveDifferentPermittedDirections'),
+    ],
+}
+if mode in HELD_PEER_REQUIRED:
+    assert set(HELD_PEER_REQUIRED[mode]) <= set(identities), 'Missing held peer launch outcomes'
 
 WIFI_RETURN_REQUIRED = {
     'emulator': [

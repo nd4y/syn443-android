@@ -12,6 +12,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing confirmed owner and probe scheduling outcomes')
 
+    def test_held_peer_needs_an_authorized_first_path(self):
+        self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
+            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing held peer launch outcomes')
+
     def test_wifi_return_requires_fresh_physical_and_management_evidence(self):
         self.assert_named_outcome_gate('WIFI_RETURN_REQUIRED', [
             ('emulator', 19, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -113,7 +118,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_direct_return_requires_explicit_authority_and_projection_boundaries(self):
         self.assert_named_outcome_gate('DIRECT_RETURN_REQUIRED', [
-            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('policy', 6, 'core/policy/src/test/kotlin/io/syn443/policy'),
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing explicit direct management target outcomes')
 

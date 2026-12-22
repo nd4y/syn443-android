@@ -2,6 +2,7 @@ package io.syn443.identity
 
 import io.syn443.policy.Canonical
 import io.syn443.policy.Verified
+import io.syn443.policy.RestrictedNetBirdPolicy
 import io.syn443.policy.Policy
 import kotlinx.serialization.json.*
 
@@ -16,7 +17,7 @@ object OverlayAssignments {
      * Neither legacy nor managed JSON can set internal model properties. */
     fun validateFieldNames(fields: Set<String>) {
         require("type" in fields && fields.none { key ->
-            modelFields.any { key.equals(it, ignoreCase = true) } ||
+            RestrictedNetBirdPolicy.isHoldField(key) || modelFields.any { key.equals(it, ignoreCase = true) } ||
                 canonicalFields.any { key != it && key.equals(it, ignoreCase = true) }
         })
     }
