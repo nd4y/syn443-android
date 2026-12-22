@@ -65,6 +65,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing Wi-Fi reserve receipt outcomes')
 
+    def test_resolver_paths_reject_cyclic_dependencies(self):
+        self.assert_named_outcome_gate('RESOLVER_DEPENDENCY_REQUIRED', [
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing explicit DNS dependency outcomes')
+
     def test_resource_prefix_needs_the_same_observation(self):
         self.assert_named_outcome_gate('NETBIRD_RESOURCE_PREFIX_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),

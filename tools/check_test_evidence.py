@@ -1175,6 +1175,18 @@ WIFI_RESERVE_ACK_REQUIRED = {
 if mode in WIFI_RESERVE_ACK_REQUIRED:
     assert set(WIFI_RESERVE_ACK_REQUIRED[mode]) <= set(identities), 'Missing Wi-Fi reserve receipt outcomes'
 
+RESOLVER_DEPENDENCY_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ResolverDependencyTest', 'explicitResolversRejectSelfAndMutualDnsCycles'),
+        ('io.syn443.android.ResolverDependencyTest', 'proxyAndGroupBootstrapRejectCyclesBeforeRendering'),
+        ('io.syn443.android.ResolverDependencyTest', 'independentAndNumericBootstrapKeepSeparateTagSpaces'),
+        ('io.syn443.android.ResolverDependencyTest', 'remoteDetoursAndDnsFinalDoNotImplyLocalResolution'),
+        ('io.syn443.android.ResolverDependencyTest', 'missingAndAmbiguousResolverBindingsDoNotFallBackToPhysicalDns'),
+    ],
+}
+if mode in RESOLVER_DEPENDENCY_REQUIRED:
+    assert set(RESOLVER_DEPENDENCY_REQUIRED[mode]) <= set(identities), 'Missing explicit DNS dependency outcomes'
+
 NETBIRD_RESOURCE_PREFIX_REQUIRED = {
     'emulator': [
         ('io.syn443.android.RouteSnapshotTest', 'netBirdResourcePrefixBelongsToOneCurrentCompleteObservation'),
