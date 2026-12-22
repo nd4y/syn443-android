@@ -183,7 +183,8 @@ class TunnelService : VpnService() {
 
     private fun modeView(policy: AdaptivePolicyBinding, starting:Boolean=false): ManagedNetworkMode.View? {
         val path = routeScope() ?: return null
-        val detected = detectedMode(policy) ?: return null
+        val detected = if (starting && replacement != null && runningDetouredPeer)
+            NetworkMode.CELLULAR_RESTRICTED else detectedMode(policy) ?: return null
         if ((!starting && !ownsReadyEngine(path.intent)) || destroyed || retiring || !Recovery.current(store.checkpoint(), path.intent)) return null
         val scope = ManagedNetworkMode.Scope(path.intent, path.network, path.engine, policy.contentHash, policy.semanticAuthority, policy.boot)
         return modeChoices.observe(scope, policy.modeSelection, detected, SystemClock.elapsedRealtime(), policy.leaseDeadlineElapsed)
@@ -200,11 +201,84 @@ class TunnelService : VpnService() {
 
     private fun adaptiveMode() = adaptivePolicy()?.let { modeView(it)?.effective }
 
+    private val restrictedWorker = lazy { Executors.newSingleThreadExecutor() }
+    private val restrictedChecks = lazy {
+        RestrictedManagementScheduler(ControllerProbeBudget.get(this), restrictedWorker.value,
+            { delay, task -> handler.postDelayed({ task() }, delay) }, SystemClock::elapsedRealtime,
+            ::requiredProbePending)
+    }
+    private var replacement: RestrictedReplacement? = null
+    private var runningDetouredPeer = false
+
+    private fun cancelRestrictedCheck() {
+        if (restrictedChecks.isInitialized()) restrictedChecks.value.cancel()
+    }
+
+    private fun discardReplacement() {
+        replacement?.cancel()
+        replacement = null
+    }
+
+    // Unlike optional exploration, the signed check can run on metered LTE.
+    // It cannot compete with an outstanding required health check, control
+    // operation, queued network update or an active route measurement.
+    private fun tryRestrictedCheck(policy: AdaptivePolicyBinding, routes: ManagedAdaptiveRoutes) {
+        if (policy.restrictedNetBird == null || replacement != null || runningDetouredPeer ||
+            runningHasSetup || runningOverlayMode != "keyless" || requiredProbePending() ||
+            !cellularMode.isInitialized() || (deliveredReadyNetworkEpoch != epoch && startNetworkEpoch != epoch)) return
+        val detector = cellularMode.value
+        val scope = cellularScope(policy) ?: return
+        val choice = modeReport ?: return
+        val address = OverlayHandoff.Fence(scope, choice)
+        val now = SystemClock.elapsedRealtime()
+        if (detector.handoffProof(scope, now)?.mode != NetworkMode.CELLULAR_RESTRICTED ||
+            routes.restrictedProbeOwner(address, now) == null) return
+        val dispatch = dispatchReceipt ?: return
+        val owned = hostToken ?: return
+        val original = scope.route
+        val ticket = policies.read().ticket ?: return
+        val lease = LoginController.get(this).captureOverlayLease(original.engine, original.config) ?: return
+        val selected = network ?: return
+        // This check survives a deliberate stop, when routeScope() no longer
+        // has a running token. Never infer continuity from the transport alone.
+        fun currentPath(): Boolean {
+            if (destroyed || epoch != original.network || physicalPathContinuity.currentToken !== scope.physical ||
+                network != selected || selected.networkHandle != scope.handle || !eligibleLiveUnderlay(selected) ||
+                !Recovery.current(store.checkpoint(), original.intent) || !lease.material.available()) return false
+            val state = policies.read()
+            if (!state.enrolled || !state.managed || state.ticket != ticket || state.journal.phase != "committed" ||
+                state.journal.candidate != null || state.journal.activationGeneration != original.activation) return false
+            val actual = policies.adaptiveBinding(state.journal.active, state) ?: return false
+            return actual.contentHash == original.config && actual.revision == scope.policyRevision &&
+                actual.semanticAuthority == scope.policyAuthority && actual.boot == scope.boot &&
+                actual.leaseDeadlineElapsed == scope.lease && actual.cellularDetection?.contentHash == scope.grantHash &&
+                actual.restrictedNetBird != null
+        }
+        fun liveOwner(): RestrictedManagementAdmission.Owner? {
+            if (runningDetouredPeer || replacement != null || adaptiveRoutes !== routes ||
+                !Recovery.replacementReady(store.checkpoint(), System.currentTimeMillis()) ||
+                !currentPath() || !lease.current() || dispatchReceipt !== dispatch || hostToken !== owned ||
+                scope != cellularScope(policy) || modeReport != choice || (deliveredReadyNetworkEpoch != epoch && startNetworkEpoch != epoch)) return null
+            val native = routes.restrictedProbeOwner(address, SystemClock.elapsedRealtime()) ?: return null
+            return RestrictedManagementAdmission.Owner(host ?: return null, address, native.nativeEpoch, native.nativeScope, false)
+        }
+        val handoff = OverlayHandoff(SystemClock::elapsedRealtime, { address }, OverlayHandoff.Owner(
+            lease, dispatchOwner, dispatch, fence, owned, ticket, { policies.read().ticket }))
+        restrictedChecks.value.schedule(policy, lease.material, detector, handoff, ::liveOwner) { permit ->
+            val swap = RestrictedReplacement(handoff, permit, lease.material, ::currentPath, SystemClock::elapsedRealtime)
+            // Keep a rollback slot, and charge the new engine as a heavy start.
+            if (Recovery.replacementReady(store.checkpoint(), System.currentTimeMillis()) && swap.beginStop())
+                retire(true, swap)
+            else swap.cancel()
+        }
+    }
+
     private fun requiredProbePending(): Boolean =
         healthJob != null || policyJob != null ||
             handler.hasCallbacks(earlyProbe) || handler.hasCallbacks(earlyHandoverProbe)
 
     private fun clearCellularMode() {
+        cancelRestrictedCheck()
         if (cellularMode.isInitialized()) cellularMode.value.observe(null)
     }
 
@@ -336,7 +410,9 @@ class TunnelService : VpnService() {
             if(current() && SystemClock.elapsedRealtime() in 0L..latest && runtime!=null)
                 runCatching {runtime.checkRoutes(session,command)}.isSuccess else false
         }
-        if(routes.requiresRetirement())retire(true)
+        if(routes.requiresRetirement()) { retire(true); return }
+        if (restrictedChecks.isInitialized()) restrictedChecks.value.refresh()
+        if (detectorTick && policy.restrictedNetBird != null) tryRestrictedCheck(policy, routes)
     }
     private fun dueMixedTurn(context: MixedContext, now: Long, current: () -> Boolean): ManagedAdaptiveRoutes.MixedTurn? {
         // At least one shared five-second start slot between ordinary starts is
@@ -936,6 +1012,8 @@ class TunnelService : VpnService() {
         if (retiring) {
             // Network callbacks still update the candidate map. Do not enter
             // the retiring host or attempt to replay an obsolete selection.
+            discardReplacement()
+            clearCellularMode()
             refreshAfterRetirement = true
             return
         }
@@ -967,6 +1045,16 @@ class TunnelService : VpnService() {
                 }
             }
             return
+        }
+        cancelRestrictedCheck()
+        if (replacement != null) {
+            discardReplacement()
+            clearCellularMode()
+            if (dispatchReceipt != null) {
+                refreshAfterRetirement = true
+                retire(false)
+                return
+            }
         }
         // Keep the existing serialized epoch boundary on the private
         // controller. Neither a frozen Binder nor a stale reply may authorize
@@ -1427,7 +1515,20 @@ class TunnelService : VpnService() {
             var summary: EffectiveConfig? = null
             var launchRoutes: NetBirdWifiRoutes? = null
             var launchStamp: OverlayRuntimeMaterial.Stamp? = null
-            val rendered = policies.render(raw, noBackupFilesDir, { launchRoutes = it }, { launchStamp = it }) { summary = it }
+            val transition = replacement
+            val rendered = if (transition == null) {
+                policies.render(raw, noBackupFilesDir, { launchRoutes = it }, { launchStamp = it }) { summary = it }
+            } else {
+                if (!Recovery.replacementReady(cp, System.currentTimeMillis())) {
+                    discardReplacement()
+                    clearCellularMode()
+                    phase("Recovering", "retry_scheduled")
+                    return
+                }
+                transition.render(checkNotNull(raw), noBackupFilesDir, { launchRoutes = it },
+                    { launchStamp = it }) { summary = it }
+            }
+            runningDetouredPeer = transition != null
             runningConfigHash = raw?.let { Policy.hash(it) }.orEmpty()
             runningHasSetup=policies.overlayHasSetup(runningConfigHash)
             runningOverlayMode=policies.overlayLaunchMode(runningConfigHash)
@@ -1480,6 +1581,10 @@ class TunnelService : VpnService() {
             bindingAt = SystemClock.uptimeMillis()
             if (!binding) failed("native_bind_failed") else phase("Connecting", "native_start", cp.generation)
         } catch (_: OverlayLaunchPending) {
+            if (replacement != null) {
+                discardReplacement()
+                clearCellularMode()
+            }
             if (dispatchReceipt != null) retire(false)
             phase("Recovering","overlay_credentials_pending",cp.generation)
         }
@@ -1496,6 +1601,10 @@ class TunnelService : VpnService() {
         // No bind or callback was created on this synchronous early-return path.
         check(dispatchOwner.dispatcherAborted(receipt) && dispatchOwner.release(receipt))
         if (dispatchReceipt === receipt) dispatchReceipt = null
+        if (replacement != null) {
+            discardReplacement()
+            clearCellularMode()
+        }
     }
     private var pendingConfig: PendingConfig? = null
     private var startingConfig: ReadyConfig? = null
@@ -1697,6 +1806,12 @@ class TunnelService : VpnService() {
                     val transition = fence.started(checkNotNull(hostToken), SystemClock.uptimeMillis())
                     if (transition.snapshot.phase == HostFence.Phase.RUNNING) {
                         ready = true; lastPulse = SystemClock.uptimeMillis()
+                        val swap = replacement
+                        if (swap != null) {
+                            val next = adaptivePolicy()?.let(::cellularScope)
+                            if (next == null || !swap.ready(next)) { retire(false); return@post }
+                            replacement = null
+                        }
                         ReadyConfig.publish(startingConfig)
                         if (epoch != startNetworkEpoch && network != null) queueReadyNetworkUpdate() else {
                             finalTcpRecheck.started(session, boundGeneration, startNetworkEpoch, epoch, network != null)
@@ -1840,6 +1955,7 @@ class TunnelService : VpnService() {
                 val config = checkNotNull(pendingConfig)
                 if (config.overlayStamp != null && !LoginController.get(this@TunnelService)
                         .overlayLaunchCurrent(session, runningConfigHash, config.overlayStamp)) return@effectCurrent
+                if (replacement?.dispatch() == false) return@effectCurrent
                 if (!dispatchOwner.dispatch(dispatch, checkNotNull(hostToken), generation, startNetworkEpoch, epoch)) return@effectCurrent
                 check(verifiedPid())
                 nativeOwnerFile.record(hostPid, checkNotNull(pidIdentity), generation)
@@ -1870,7 +1986,10 @@ class TunnelService : VpnService() {
             file.channel.tryLock()?.use { true } ?: false
         }
     }.getOrDefault(false)
-    private fun retire(heavy: Boolean) {
+    private fun retire(heavy: Boolean, swap: RestrictedReplacement? = null) {
+        cancelRestrictedCheck()
+        discardReplacement()
+        replacement = swap
         invalidatePeerStarts()
         peerStartDispatched = false
         dispatchReceipt?.let(dispatchOwner::revoke)
@@ -1882,7 +2001,8 @@ class TunnelService : VpnService() {
         finalTcpRecheck.pathChanged()
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
-        clearCellularMode();appliedDetectorExpiry=0L
+        if (swap == null) clearCellularMode()
+        appliedDetectorExpiry=0L
         startingConfig = null
         updateOverlayRoutes(null)
         ReadyConfig.publish(null)
@@ -1944,6 +2064,10 @@ class TunnelService : VpnService() {
         }
         dispatchReceipt = null
         hostToken?.let { fence.confirmedExit(it, true, SystemClock.uptimeMillis()) }
+        if (replacement?.stopped() == false) {
+            discardReplacement()
+            clearCellularMode()
+        }
         runCatching {
             stopWindow?.release(SystemClock.uptimeMillis(), SystemClock.elapsedRealtime())?.let(SlowEngineStop::remember)
         }
@@ -2011,6 +2135,7 @@ class TunnelService : VpnService() {
         invalidatePeerStarts()
         // The detector and live checks share the serial coordinator. Cancel
         // its receipt wait or active sockets even if this check needs a gap.
+        cancelRestrictedCheck()
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         val gap = if (lastProbe > 0) healthProbeGap() else 0L
         val remaining = networkObservations[selected]?.initialWifiProbe?.remaining(SystemClock.elapsedRealtime(), gap) ?: gap
@@ -2395,6 +2520,7 @@ class TunnelService : VpnService() {
         lastPolicyCheck = android.os.SystemClock.elapsedRealtime()
         invalidatePeerStarts()
         // Activation uses the same bounded process-wide probe pool.
+        cancelRestrictedCheck()
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         finalTcpRecheck.resetSeries()
         if (internetHealthy) { healthJob?.cancel(); healthJob = null }
@@ -2502,6 +2628,9 @@ class TunnelService : VpnService() {
         }
     }
     override fun onDestroy() {
+        discardReplacement()
+        cancelRestrictedCheck()
+        if (restrictedWorker.isInitialized()) restrictedWorker.value.shutdown()
         dispatchReceipt?.let(dispatchOwner::revoke)
         homeWiFi.observe(null); if(homeWorker.isInitialized())homeWorker.value.close()
         clearCellularMode()

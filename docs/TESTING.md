@@ -34,6 +34,27 @@ and prove a safe return to Direct. A failed check, a cancelled transition
 or an uncertain stop cannot authorize another path. Verify the complete
 transition with a managed peer and independent network observations.
 
+## Restricted-mode management scheduling
+
+The controller accepts an idle routing owner on the confirmed physical
+network, including metered cellular. The epoch and scope come from the
+engine. A configure command, a configuration hash or a previous owner
+cannot stand in for a fresh report. A routine grant covers one observation.
+Mandatory recovery, stale reports, a different account, a changed lease or
+a new path invalidate pending work.
+
+The controller freezes the corroborated decision before retiring the peer.
+It requires a confirmed exit and an unlocked identity before handing the
+same provisioned namespace to the new engine. The signed deadline and the
+physical network are checked again at dispatch and READY. No automatic
+direct fallback follows a failed probe.
+
+The emulator gate checks 16 routing, scheduling and lifecycle outcomes per
+API. The Go test also exercises 14 rejected peer states before any dial.
+The VLESS switch uses a synthetic enrolled peer in these tests. Negotiation
+of the capability stays disabled. Initial launch, return to direct mode
+and testing against a live peer are separate requirements.
+
 ## Saving a reviewed DNS draft from the mobile editor
 
 Saving creates an independent destination draft. The original source and

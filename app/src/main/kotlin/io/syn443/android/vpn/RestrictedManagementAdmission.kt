@@ -111,8 +111,11 @@ internal class RestrictedManagementAdmission(
         return Result.Refused
     }
 
+    /** Handler-safe logical cancellation. close() drains the remote on a worker. */
+    fun revoke() { closed.set(true) }
+
     override fun close() {
-        closed.set(true)
+        revoke()
         release()
     }
 

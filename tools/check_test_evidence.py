@@ -1010,6 +1010,29 @@ MIXED_PRIORITY_REQUIRED = {
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
 
+RESTRICTED_OWNER_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.RestrictedReplacementTest', 'replacementCannotMoveTheVoteAcrossAnUnrelatedNetworkOrLease'),
+        ('io.syn443.android.RestrictedReplacementTest', 'releasedPeerUsesOneStampedRenderAndOneReadyDispatch'),
+        ('io.syn443.android.RestrictedReplacementTest', 'uncertainExitOrCancellationCannotPublishOrResume'),
+        ('io.syn443.android.RestrictedReplacementTest', 'delayedBindAndReadyRequireOriginalPathAndObservationDeadline'),
+        ('io.syn443.android.RestrictedReplacementTest', 'badLaunchBytesAndStaleMaterialFailClosedBeforeBinding'),
+        ('io.syn443.android.OverlayHandoffTest', 'oneRoutineGrantDrivesProbeAndConsumptionOffHandler'),
+        ('io.syn443.android.OverlayHandoffTest', 'lateGrantAndRequiredRecoveryCannotDispatchOrRefund'),
+        ('io.syn443.android.OverlayHandoffTest', 'cancelledProbeNeverCallsBinderFromHandlerOrPublishesLateResults'),
+        ('io.syn443.android.OverlayHandoffTest', 'missingOrLateStorageCallbackCannotRechargeAnAcceptedRequest'),
+        ('io.syn443.android.OverlayHandoffTest', 'refusalDoesNotSpendAnotherStartForTheSameObservation'),
+        ('io.syn443.android.OverlayHandoffTest', 'successfulWorkerCannotPublishAfterOwnerOrObservationChanges'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'restrictedProbeNeedsFreshConfirmedNativeScopeAndModeDeadline'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'restrictedProbeDiscardsCorruptBusyAndStaleReplies'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'restrictedProbeFencesPolicyActivationAndPhysicalOwnership'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'restrictedProbeWaitsForCurrentEpochAfterInvalidation'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'restrictedProbeWaitsForRouteCompletionAndIgnoresForeignResults'),
+    ],
+}
+if mode in RESTRICTED_OWNER_REQUIRED:
+    assert set(RESTRICTED_OWNER_REQUIRED[mode]) <= set(identities), 'Missing confirmed owner and probe scheduling outcomes'
+
 OVERLAY_EXIT_REQUIRED = {
     'host': [
         ('io.syn443.host.OverlayExitWitnessTest', 'readyExitRequiresOriginalTokenAndReceipt'),

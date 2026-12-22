@@ -73,6 +73,21 @@ internal class CellularModeEvidence : CellularHandoffEvidence {
         return true
     }
 
+    /** Move the routing decision only, never the authorization to switch peers.
+     * The replacement needs two new matching rounds to earn that authority. */
+    fun resumeRouting(previous: CellularModeScope, expected: Proof, next: CellularModeScope, now: Long): Boolean {
+        val engine = next.route.engine
+        if (!frozen || active != previous || engine.isBlank() || engine == previous.route.engine ||
+            next.physical !== previous.physical || next != previous.copy(route = previous.route.copy(engine = engine)) ||
+            expected.mode != NetworkMode.CELLULAR_RESTRICTED || handoffProof(previous, now) !== expected) return false
+        active = next
+        vote = null
+        inconclusiveRounds = 0
+        bound = Bound(next, Proof(expected.mode, expected.until), null)
+        frozen = false
+        return true
+    }
+
     fun interval(scope: CellularModeScope, now: Long): Long {
         val current = if (scope.requireHandoffConfirmation) handoffProof(scope, now) else proof(scope, now)
         if (current != null && current.mode == vote?.mode) return SETTLED_INTERVAL_MS
@@ -141,6 +156,12 @@ internal class CellularModeDetector(
     fun freezeForHandoff(scope: CellularModeScope, expected: CellularModeEvidence.Proof): Boolean {
         if (!evidence.freezeForHandoff(scope, expected, clock())) return false
         running?.cancel()
+        return true
+    }
+
+    fun resumeRouting(previous: CellularModeScope, expected: CellularModeEvidence.Proof, next: CellularModeScope): Boolean {
+        if (observed != previous || !evidence.resumeRouting(previous, expected, next, clock())) return false
+        observed = next
         return true
     }
 

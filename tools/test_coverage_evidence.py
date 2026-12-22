@@ -7,6 +7,11 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_restricted_owner_requires_native_confirmation_and_bounded_work(self):
+        self.assert_named_outcome_gate('RESTRICTED_OWNER_REQUIRED', [
+            ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing confirmed owner and probe scheduling outcomes')
+
     def test_overlay_exit_requires_all_owner_and_detector_boundaries(self):
         self.assert_named_outcome_gate('OVERLAY_EXIT_REQUIRED', [
             ('host', 4, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),

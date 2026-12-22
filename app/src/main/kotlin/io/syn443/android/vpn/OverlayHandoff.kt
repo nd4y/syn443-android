@@ -129,6 +129,11 @@ internal class OverlayHandoff(
         return Permit(plan, material, detector, proof, targetVless, until).also { active = it }
     }
 
+    /** Delivery may wait on the handler after a successful worker reply.
+     * Recheck identity and owner independently of the network observation. */
+    @Synchronized fun canDeliver(ticket: Permit): Boolean =
+        active === ticket && draining == null && confirmedStop == null && ticket.valid(now(), released = false)
+
     /** Handler only, immediately before revoking the active dispatch. Keep
      * the exact vote without permitting a late result to renew its deadline. */
     @Synchronized fun beginStop(ticket: Permit): Boolean {
@@ -161,6 +166,24 @@ internal class OverlayHandoff(
         private val targetVless: Boolean,
         private val until: Long,
     ) {
+        // Once consumed, the old owner may no longer be IDLE. Keep the
+        // signed time limit and original vote through dispatch and READY.
+        internal fun validLaunchWindow(time: Long): Boolean = synchronized(this@OverlayHandoff) {
+            targetVless && !terminated && time >= proof.sampledAt && time < until &&
+                detector.handoffProof(proof.fence.scope, time) === proof.detection &&
+                current() == proof.fence && original.available()
+        }
+
+        internal fun resumeRouting(next: CellularModeScope, time: Long): Boolean = synchronized(this@OverlayHandoff) {
+            if (active != null || rendering || !validLaunchWindow(time)) return false
+            val before = proof.fence.scope
+            when (detector) {
+                is CellularModeDetector -> detector.resumeRouting(before, proof.detection, next)
+                is CellularModeEvidence -> detector.resumeRouting(before, proof.detection, next, time)
+                else -> false
+            }
+        }
+
         internal fun freeze(time: Long): Boolean {
             if (active !== this || !valid(time, released = false)) return false
             return when (detector) {

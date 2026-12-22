@@ -58,6 +58,69 @@ func TestRestrictedManagementConsumesOneLiveReceipt(t *testing.T) {
 	}
 }
 
+type controlProbeLookup struct {
+	adapter.OutboundManager
+	calls atomic.Int32
+}
+
+func (m *controlProbeLookup) Outbound(tag string) (adapter.Outbound, bool) {
+	m.calls.Add(1)
+	return m.OutboundManager.Outbound(tag)
+}
+
+func TestRestrictedManagementRequiresReadyDirectIdentityBeforeDetour(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Deferred)
+	}{
+		{"no-owner", func(d *Deferred) { d.current = nil }},
+		{"not-started", func(d *Deferred) { d.current.ready = false }},
+		{"closed", func(d *Deferred) { d.current.closed = true }},
+		{"missing-client", func(d *Deferred) { d.current.client = nil }},
+		{"typed-nil-client", func(d *Deferred) { d.current.client = (*pendingPeer)(nil) }},
+		{"enrollment-pending", func(d *Deferred) { d.current.options.CredentialPending = true }},
+		{"setup-present", func(d *Deferred) { d.current.options.SetupKey = "unused" }},
+		{"recovering", func(d *Deferred) { d.current.options.RecoverExisting = true }},
+		{"missing-namespace", func(d *Deferred) { d.current.options.ManagedNamespace = "" }},
+		{"different-namespace", func(d *Deferred) { d.current.options.ManagedNamespace += "-other" }},
+		{"no-identity", func(d *Deferred) { d.current.identityEvidence = "" }},
+		{"noncanonical-identity", func(d *Deferred) { d.current.identityEvidence = strings.Repeat("A", 42) + "B" }},
+		{"already-vless", func(d *Deferred) { d.current.options.ConnectionMode = "vless" }},
+		{"direct-with-detour", func(d *Deferred) { d.current.options.Detour = "pool" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, nodes, _ := readinessFixture(t)
+			graph := &controlProbeLookup{OutboundManager: d.current.manager}
+			d.current.manager = graph
+			var dials atomic.Int32
+			for _, tag := range []string{"chosen", "other"} {
+				nodes[tag].(*graphOutbound).dial = func(context.Context, string, M.Socksaddr) (net.Conn, error) {
+					dials.Add(1)
+					return nil, net.ErrClosed
+				}
+			}
+			probe := func() {
+				t.Helper()
+				if d.ProbeRestrictedManagement(context.Background(), d.options.ManagedNamespace, "pool") != nil ||
+					d.controlReady != nil || d.probeCancel != nil {
+					t.Fatal("rejected probe left a management receipt or an active slot")
+				}
+			}
+			// First prove that this exact graph reaches the intercepted dial
+			// through the public entry point. No real socket is opened.
+			probe()
+			if graph.calls.Swap(0) == 0 || dials.Swap(0) != 1 {
+				t.Fatal("ready direct peer did not reach the test dialer exactly once")
+			}
+			tc.change(d)
+			probe()
+			if graph.calls.Load() != 0 || dials.Load() != 0 {
+				t.Fatal("ineligible direct peer reached the VLESS graph")
+			}
+		})
+	}
+}
+
 func TestRestrictedManagementRejectsChangedBinding(t *testing.T) {
 	for _, reason := range []string{"unsealed", "recovering", "wrong-owner-namespace", "client-during-probe", "identity-during-probe"} {
 		t.Run(reason, func(t *testing.T) {
