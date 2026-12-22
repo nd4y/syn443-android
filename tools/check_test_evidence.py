@@ -85,12 +85,13 @@ if mode == "emulator":
 ADAPTIVE_ADDRESS_FAMILY_REQUIRED = {
     "emulator": [
         ("io.syn443.android.AdaptiveEngineConfigTest", "adaptiveIpv6RoutesAndDetoursRequireEveryReachableExit"),
+        ("io.syn443.android.AdaptiveEngineConfigTest", "adaptiveGroupsEnforceIPv6WithoutLiteralTargets"),
         ("io.syn443.android.TransportPathsTest", "invertedIpVersionChecksTheOppositeFamilyWithoutGuessingCidrScope"),
     ],
 }
 if mode in ADAPTIVE_ADDRESS_FAMILY_REQUIRED:
     family_cases = set(ADAPTIVE_ADDRESS_FAMILY_REQUIRED[mode])
-    assert len(family_cases) == 2 and family_cases <= set(identities), "Missing adaptive address family outcomes"
+    assert len(family_cases) == 3 and family_cases <= set(identities), "Missing adaptive address family outcomes"
     minimum += len(family_cases)
     assert len(identities) >= minimum, "Missing additive adaptive IP family cases"
 

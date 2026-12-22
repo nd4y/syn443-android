@@ -8,6 +8,91 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 )
 
+func TestAdaptiveGroupsEnforceIPv6WithoutLiteralTargets(t *testing.T) {
+	for _, tc := range []struct {
+		shape, version string
+		reject         bool
+	}{
+		{"single", "4", true}, {"single", "4a", true},
+		{"mixed", "4", true}, {"mixed", "4a", true}, {"mixed", "5", false},
+		{"last-hop", "4a", true}, {"prefix", "4a", false},
+		{"disconnected", "4", false}, {"ineligible", "4a", false}, {"tcp-only", "4", false},
+		{"separate", "4a", false}, {"separate-v6", "4a", true},
+	} {
+		t.Run(tc.shape+"/"+tc.version, func(t *testing.T) {
+			raw, _, control := adaptiveRuntimeTestConfig(t, 3)
+			root := privateAdaptiveObject(t, raw)
+			graph, catalogue, tags := privateAdaptiveWireFixture(t, 3)
+			doc := privateAdaptiveObject(t, graph)
+			profiles := privateAdaptiveObject(t, catalogue)
+			socks := profiles["hop-000"].(map[string]any)
+			socks["type"], socks["version"] = "socks", tc.version
+			profiles["hop-001"].(map[string]any)["server"] = "192.0.2.2"
+			render := func() []byte {
+				root["adaptive_routes"] = json.RawMessage(privateAdaptiveEncode(t,
+					privateAdaptiveMarshal(t, doc), privateAdaptiveMarshal(t, profiles), tags))
+				return privateAdaptiveMarshal(t, root)
+			}
+			checks := []routeCheck{{Method: "ssh_banner", Target: "probe.example.invalid:22"}}
+			rows := root["route_checks"].([]any)
+			rows[0].(map[string]any)["checks"] = checks
+			tcp := []string{"TCP"}
+			features := []string{"TCP", "IPV6"}
+			if tc.shape == "tcp-only" {
+				features = tcp
+			}
+			groups := doc["groups"].([]any)
+			group := groups[0].(map[string]any)
+			group["features"] = features
+			hops := doc["hops"].([]any)
+			for _, hop := range hops {
+				hop.(map[string]any)["features"] = features
+			}
+			templates := doc["templates"].([]any)
+			first := templates[0].(map[string]any)
+			switch tc.shape {
+			case "single":
+				first["slots"] = [][]string{{"hop-000"}}
+			case "ineligible":
+				hops[0].(map[string]any)["features"] = tcp
+			case "prefix", "last-hop", "disconnected":
+				entry, exit := "hop-000", "hop-001"
+				if tc.shape == "last-hop" {
+					entry, exit = exit, entry
+				}
+				ends := []string{exit}
+				if tc.shape == "disconnected" {
+					entry = "hop-002"
+					ends = append(ends, "hop-000") // Listed, but no incoming edge.
+				}
+				first["slots"] = [][]string{{entry}, ends}
+				doc["edges"] = []any{map[string]any{"from": entry, "to": exit, "features": features}}
+			case "separate", "separate-v6":
+				first["slots"] = [][]string{{"hop-001"}}
+				doc["templates"] = append(templates, map[string]any{"id": "second", "slots": [][]string{{"hop-000"}}})
+				if tc.shape == "separate" {
+					features = tcp
+				}
+				group = map[string]any{"id": "extra", "intent": "INTERNAL", "features": features, "templates": []string{"second"}}
+				doc["groups"] = append(groups, group)
+				tags["extra"] = "managed-extra"
+				root["outbounds"] = append(root["outbounds"].([]any), map[string]any{
+					"type": privateAdaptiveOutboundType, "group": "extra", "tag": "managed-extra",
+				})
+				root["route_checks"] = append(rows, map[string]any{"outbound": "managed-extra", "required": true, "checks": checks})
+			}
+			if tc.reject {
+				rejectAdaptiveRuntimeConfig(t, render(), control)
+				// The same TCP path must pass without the IPv6 requirement.
+				group["features"] = tcp
+			}
+			if _, input, err := adaptiveRuntimeConfig(string(render()), control); err != nil || input == nil {
+				t.Fatal("compatible adaptive group rejected")
+			}
+		})
+	}
+}
+
 func TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals(t *testing.T) {
 	raw, _, control := adaptiveRuntimeTestConfig(t, 2)
 	root := privateAdaptiveObject(t, raw)

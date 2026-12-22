@@ -797,10 +797,10 @@ index 0000000..9cdddb5
 +}
 diff --git a/common/urltest/udp.go b/common/urltest/udp.go
 new file mode 100644
-index 0000000..d221509
+index 0000000..a0139bb
 --- /dev/null
 +++ b/common/urltest/udp.go
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,142 @@
 +package urltest
 +
 +import (
@@ -887,10 +887,61 @@ index 0000000..d221509
 +	if err = answer.Unpack(buffer[:n]); err != nil {
 +		return 0, err
 +	}
-+	if !answer.Response || answer.Id != question.Id || answer.Truncated || answer.Rcode != dns.RcodeSuccess || len(answer.Answer) == 0 || len(answer.Question) != 1 || !strings.EqualFold(answer.Question[0].Name, name) || answer.Question[0].Qtype != dns.TypeA || answer.Question[0].Qclass != dns.ClassINET {
++	if !answer.Response || answer.Opcode != question.Opcode || answer.Id != question.Id ||
++		answer.Truncated || answer.Rcode != dns.RcodeSuccess || len(answer.Question) != 1 ||
++		!strings.EqualFold(answer.Question[0].Name, name) || answer.Question[0].Qtype != dns.TypeA ||
++		answer.Question[0].Qclass != dns.ClassINET || !udpProbeHasAddress(name, answer.Answer) {
 +		return 0, E.New("invalid UDP probe DNS response")
 +	}
 +	return uint16(max(1, min(65535, time.Since(start)/time.Millisecond))), nil
++}
++
++// udpProbeHasAddress follows only IN records from this answer. A CNAME is
++// not a positive result until an address for its target is present. Do not
++// retry through another resolver or depend on the order of answer records.
++func udpProbeHasAddress(name string, records []dns.RR) bool {
++	type owner struct {
++		target           string
++		address, invalid bool
++	}
++	owners := make(map[string]owner)
++	for _, record := range records {
++		h := record.Header()
++		if h.Class != dns.ClassINET {
++			continue
++		}
++		key := strings.ToLower(h.Name)
++		node := owners[key]
++		switch rr := record.(type) {
++		case *dns.A:
++			if rr.A.To4() == nil {
++				node.invalid = true
++			}
++			node.address = true
++		case *dns.CNAME:
++			target := strings.ToLower(rr.Target)
++			if target == "" || (node.target != "" && node.target != target) {
++				node.invalid = true
++			}
++			node.target = target
++		default:
++			continue
++		}
++		owners[key] = node
++	}
++	// Consume each owner at most once. A cycle therefore terminates as a
++	// missing target and work is bounded by the size of the datagram.
++	for key := strings.ToLower(name); ; {
++		node, ok := owners[key]
++		if !ok || node.invalid {
++			return false
++		}
++		if node.address {
++			return node.target == ""
++		}
++		delete(owners, key)
++		key = node.target
++	}
 +}
 diff --git a/common/xray/buf/multi_buffer.go b/common/xray/buf/multi_buffer.go
 index 8fe09c8..b877a49 100644

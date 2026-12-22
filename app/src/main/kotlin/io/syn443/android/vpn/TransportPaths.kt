@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import io.syn443.decision.AdaptiveRuntime
+import io.syn443.decision.PathFeature
 import io.syn443.policy.RestrictedNetBirdPolicy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -254,12 +255,16 @@ internal object TransportPaths {
                 val networks = node.list("network")
                 val result = when (type) {
                     "direct" -> prefix.copy(vlessExit = false)
-                    "syn443-adaptive" -> Path(
-                        tcp = !runtime.hasNonTcpExit(node.text("group"), tag),
-                        udp = false,
-                        // Routes, detours and probes must all fit every reachable exit.
-                        ipv6 = !runtime.hasIPv4OnlyExit(node.text("group"), tag),
-                    )
+                    "syn443-adaptive" -> {
+                        val group = node.text("group")
+                        val ipv6 = !runtime.hasIPv4OnlyExit(group, tag)
+                        // A hostname probe can succeed over IPv4 even when the
+                        // group requires every reachable exit to support IPv6.
+                        require(ipv6 || PathFeature.IPV6 !in requireNotNull(runtime.graph.groupInfo(group)).features) {
+                            "route_ipv6_unavailable"
+                        }
+                        Path(tcp = !runtime.hasNonTcpExit(group, tag), udp = false, ipv6 = ipv6)
+                    }
                     "netbird" -> {
                         val direct = node.optString("connection_mode", "direct") == "direct"
                         if (node.has("direct_ice_timeout_seconds")) {

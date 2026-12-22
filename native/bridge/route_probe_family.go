@@ -115,10 +115,17 @@ func (cfg *routeProbeConfig) admit(wire *privateAdaptiveWire) bool {
 			}
 		}
 		for group, tag := range wire.groups {
-			exits[tag] = routeProbeExit{
+			exit := routeProbeExit{
 				tcp:  !wire.graph.HasReachableExit(group, noTCP),
 				ipv6: !wire.graph.HasReachableExit(group, ipv4Only),
 			}
+			// The group requirement applies even to probes that use names.
+			// An IPv4-only prefix can still carry a dual-stack exit over IPv4.
+			info, ok := wire.graph.GroupInfo(group)
+			if !ok || !exit.ipv6 && slices.Contains(info.Features, "IPV6") {
+				return false
+			}
+			exits[tag] = exit
 		}
 	}
 	// Only direct wrappers and groups inherit the payload capabilities

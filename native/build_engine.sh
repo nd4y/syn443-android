@@ -87,11 +87,16 @@ check_selector_sessions() {
         .Test == "TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow" and
         .Action != "output") | .Action] == ["run","pass"]' "$1"
     local udp_trace=TestUDPSelectorProxyTraceRejectsEqualCountSubstitution
+    local udp_answer=TestURLTestUDPDNSAnswer
+    for test in "$udp_answer" "$udp_answer"/{direct,cname_chain,duplicate_alias,aaaa_only,txt_only,unrelated_a,wrong_class,missing_target,additional_only,cycle,conflicting_aliases,alias_and_a,wrong_opcode,truncated}; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     for test in "$udp_trace" "$udp_trace"/{reordered,swapped,duplicate,unexpected-on-reserve}; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done
-    for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch; do
+    for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch TestAdaptiveGroupsEnforceIPv6WithoutLiteralTargets; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done
