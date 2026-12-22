@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-test "${GITHUB_ACTIONS:-}" = true
-test "${SYN443_CI_AVD:-}" = syn443-ci
-test "$(adb -e emu avd name | tr -d '\r')" = $'syn443-ci\nOK'
-test "$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-case "$(adb -e shell getprop ro.hardware | tr -d '\r')" in
-  ranchu|goldfish) ;;
-  *) exit 1 ;;
-esac
+source tools/installer_emulator.sh
+require_installer_emulator
 # A new emulator has no installed identity. The run never receives a real account.
-test -z "$(adb -e shell pm list packages --user 0 io.syn443.android | tr -d '\r')"
+packages=$(installer_adb shell pm list packages --user 0 io.syn443.android | tr -d '\r')
+test -z "$packages"
 case "${1:---system-installer}" in
   --system-installer)
+    echo "Installer acceptance: release consent"
     python3 tools/run_release_operator_consent.py
     base="$RUNNER_TEMP/base-debug.apk"
     driver=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ;;
@@ -21,17 +17,20 @@ case "${1:---system-installer}" in
     driver="$RUNNER_TEMP/historical-upgrade/driver.apk" ;;
   *) exit 2 ;;
 esac
-adb -e install "$base"
-adb -e install -t "$driver"
-adb -e shell appops set io.syn443.android ACTIVATE_VPN allow
-adb -e shell pm grant io.syn443.android android.permission.POST_NOTIFICATIONS
-original=$(adb -e shell settings get global stay_on_while_plugged_in | tr -d '\r')
+echo "Installer acceptance: install baseline"
+installer_adb install "$base"
+installer_adb install -t "$driver"
+installer_adb shell appops set io.syn443.android ACTIVATE_VPN allow
+installer_adb shell pm grant io.syn443.android android.permission.POST_NOTIFICATIONS
+original=$(installer_adb shell settings get global stay_on_while_plugged_in | tr -d '\r')
 restore_display() {
-  if [[ "$original" == null ]]; then adb -e shell settings delete global stay_on_while_plugged_in
-  else adb -e shell settings put global stay_on_while_plugged_in "$original"; fi
+  echo "Installer acceptance: restore emulator settings"
+  if [[ "$original" == null ]]; then installer_adb shell settings delete global stay_on_while_plugged_in
+  else installer_adb shell settings put global stay_on_while_plugged_in "$original"; fi
 }
 trap restore_display EXIT
-adb -e shell settings put global stay_on_while_plugged_in 7
-adb -e shell input keyevent KEYCODE_WAKEUP
-adb -e shell wm dismiss-keyguard
+installer_adb shell settings put global stay_on_while_plugged_in 7
+installer_adb shell input keyevent KEYCODE_WAKEUP
+installer_adb shell wm dismiss-keyguard
+echo "Installer acceptance: verify update"
 python3 tools/run_enrolled_vpn.py "${1:---system-installer}"

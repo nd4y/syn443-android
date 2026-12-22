@@ -51,13 +51,17 @@
     {
       "id": "ARC-05",
       "text": "Разрешённый граф конечен и объявлен шаблонами ingress/transit/egress с cardinality/edge constraints. Reference limit: до4096 различных цепочек на intent, четыре proxy hops, до64 resident frontier states плюс компактный cursor; каталог500профилей не означает500 в каждой позиции четырёх hops. Preview вычисляет/оценивает верхнюю границу, превышение отклоняется с предложением сузить шаблон. Нельзя незаметно обрезать хвост и затем заявить полный coverage. Порядок enumeration и продолжение детерминированы; на малом конечном fixture полнота обхода проверяется.",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/route-frontier.md",
         "docs/chat-acceptance-20261115.md",
-        "docs/non-lte-acceptance-20261116.md"
+        "docs/non-lte-acceptance-20261116.md",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteFrontierTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteFrontierResumeTest.kt"
       ],
-      "remainingScope": "Bounded cursor completeness/continuity has source CI and virtual-clock phone cases. Activated managed chains, full cross-protocol/four-mode exploration and physical coverage remain open."
+      "implementationScope": "Four-hop and 4096-chain limits, at most 64 resident frontier states, deterministic cursor continuation and rejection above the bound. Shared vectors and server preview cover the finite reference graph."
     },
     {
       "id": "ARC-06",
@@ -327,7 +331,7 @@
     {
       "id": "AUTH-05",
       "text": "Выйти из аккаунта и выключить VPN - разные действия. Выход удаляет локальные сессии и секреты приложения, завершает VPN и снимает локальную регистрацию; серверный отзыв выполняется идемпотентно. Системные настройки Android пользователь меняет средствами ОС.",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/LoginControls.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AccountExitControlsTest.kt",
@@ -344,8 +348,11 @@
         "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/OverlayVault.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/OverlayVaultTest.kt"
-      ]
+        "app/src/androidTest/kotlin/io/syn443/android/OverlayVaultTest.kt",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "tools/run_enrolled_vpn.py"
+      ],
+      "implementationScope": "An explicit logout fences stale requests, stops the owned tunnel and retires protected session, chat and overlay secrets. Stop alone preserves the binding. Uncertain results retain only a recovery marker. Repeating server revoke is idempotent."
     },
     {
       "id": "ONB-01",
@@ -470,14 +477,28 @@
     {
       "id": "SUB-08",
       "text": "Загрузка идемпотентна, использует ETag/Last-Modified, ограничения размера и времени, backoff и изоляцию источников. Начальные лимиты: 10 MiB распакованного ответа, 5000 профилей на источник, 30 секунд загрузки. YAML не исполняет пользовательские теги. Защита от SSRF проверяет DNS, redirects и фактический адрес соединения; внутренние адреса разрешаются только для явно доверенных источников.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "core/identity/src/main/kotlin/io/syn443/identity/DeviceSubscription.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionDownload.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/SubscriptionDownloadTest.kt"
+      ],
+      "implementationScope": "The device bounds conditional HTTPS retrieval, redirect credentials and the set of eligible destination addresses.",
+      "remainingScope": "Full source import, catalogue isolation, retrieval scheduling and parser limits belong to the control plane."
     },
     {
       "id": "SUB-09",
       "text": "Пустой ответ, HTML вместо подписки, ошибка авторизации или резкое исчезновение профилей не удаляют последнюю рабочую выдачу автоматически. Кандидат помещается в карантин. Начальный порог проверки - исчезновение более 20% профилей или любого профиля, на который ссылается маршрут/цепочка. Явный отзыв доступа или подтверждённое истечение не подменяются бесконечным кэшем.",
-      "status": "planned",
-      "evidence": []
+      "status": "partial",
+      "evidence": [
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "core/identity/src/main/kotlin/io/syn443/identity/DeviceSubscription.kt",
+        "core/identity/src/main/kotlin/io/syn443/identity/SubscriptionDownload.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/SubscriptionDownloadTest.kt"
+      ],
+      "implementationScope": "The device classifies invalid content, limits conditional reuse and respects expiry.",
+      "remainingScope": "The control plane owns removal thresholds, candidate quarantine and last-known-good preservation."
     },
     {
       "id": "SUB-10",
@@ -973,7 +994,7 @@
     {
       "id": "OVL-07",
       "text": "Общий UI/health API показывает provider, сеть, управление, data plane, маршруты и фактический путь в пределах capabilities. В 1.0 данные отдаёт только NetBird; planned provider возвращает not_implemented и не получает ложный Connected. Контракт проверяется синтетическими моделями без реальных подключений будущих систем.",
-      "status": "implemented",
+      "status": "verified",
       "evidence": [
         "docs/netbird-diagnostic-lifecycle.md",
         "app/src/androidTest/kotlin/io/syn443/android/NetBirdReportTest.kt",
@@ -984,10 +1005,10 @@
         "docs/adb-control.md",
         "docs/managed-overlay.md#read-provider-health",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
-        "tools/syn443ctl.py"
+        "tools/syn443ctl.py",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "The phone and consent-gated CLI distinguish network assignment, control transport, peer coverage, data path and the assigned route check. Future providers have no live reader.",
-      "remainingScope": "Verify synthetic samples, operator consent and on-device rendering in the hosted matrix."
+      "implementationScope": "Synthetic status and UI checks distinguish management, peer data, routes and observed transport. Reserved providers have no active path."
     },
     {
       "id": "MODE-01",
@@ -2637,14 +2658,17 @@
     },
     {
       "id": "CHAT-08",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md#evidence-index-and-register-semantics"
+        "docs/implementation-status.md#evidence-index-and-register-semantics",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatMedia.kt"
       ],
-      "text": "При выборе режима «Фото» Android на устройстве учитывает ориентацию, уменьшает изображение до разрешённого размера и кодирует JPEG/WebP с ограниченным качеством/числом попыток. Метаданные геолокации удаляются; декодирование имеет предел пикселей и памяти. Исходник пользователя не изменяется. Режим «Файл» позволяет отправить оригинал в пределах25MiB без преобразования; UI явно отличает режимы."
+      "text": "При выборе режима «Фото» Android на устройстве учитывает ориентацию, уменьшает изображение до разрешённого размера и кодирует JPEG/WebP с ограниченным качеством/числом попыток. Метаданные геолокации удаляются; декодирование имеет предел пикселей и памяти. Исходник пользователя не изменяется. Режим «Файл» позволяет отправить оригинал в пределах25MiB без преобразования; UI явно отличает режимы.",
+      "implementationScope": "The photo path bounds source pixels and output dimensions, applies orientation and produces a metadata-free JPEG within the attachment limit. File mode preserves original bytes."
     },
     {
       "id": "CHAT-09",
@@ -2854,15 +2878,15 @@
     {
       "id": "ADB-03",
       "text": "В рабочем приложении доступ только после локального opt-in и проверки разрешённого Android shell UID. Порт управления не публикуется в LAN/интернет. Managed policy не обходится ADB изменением locked полей.",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/adb-control.md",
         "tools/run_release_operator_consent.py",
-        "app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/OperatorReadConsentTest.kt",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "The ordinary release has a dedicated permission-protected shell-only read provider. Local explicit consent on the diagnostics screen admits passive VPN status, redacted per-route freshness and adaptive search state, overlay status and redacted logs for fifteen minutes, with immediate revocation and process-local lifetime. The general controller continues to be private in release. The Android 15 installer check confirms an unrelated app UID without DUMP cannot call either provider while an authorized shell can still read.",
-      "remainingScope": "Production mutation operations with per-operation authorization, managed-field enforcement and central audit."
+      "implementationScope": "Release shell reads require explicit local consent. Both entry points reject foreign UIDs. The bridge exposes no network listener or path to overwrite managed settings."
     },
     {
       "id": "ADB-04",
@@ -3465,7 +3489,7 @@
     {
       "id": "AC13",
       "specRow": " 24 часа смешанной работы и 8 часов idle/Doze | Нет неконтролируемого роста памяти, повторных crash/restart; budgets соблюдены |",
-      "status": "planned",
+      "status": "partial",
       "evidence": [
         "tools/check_endurance_receipt.py",
         "tools/test_endurance_receipt.py#test_ac13_durations_and_resource_deltas_are_never_physical_acceptance",
@@ -3477,9 +3501,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/ResourceDiagnosticsTest.kt#resourceRequestsAreBoundedRedactedAndDoNotChangeIntent",
         "tools/collect_endurance_receipt.py",
         "tools/test_collect_endurance_receipt.py#test_trial_pins_usb_before_and_after_and_is_not_an_acceptance_receipt",
-        "docs/endurance-receipt.md"
+        "docs/endurance-receipt.md",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "An offline checker validates a pinned series of scheduled process samples. It cannot establish physical acceptance. A simulated two-hour maintenance run for sixteen groups checks minute and hourly limits and recovery capacity. Separate tests bound a stalled journal queue and check on-demand resource reports. A continuous 24-hour workload, eight hours of idle or Doze, memory trends and physical restart counts remain unmeasured. The USB collector can sample an already active debug VPN. Its three-sample trial is separate from a mixed-use receipt. Hosted mocks exercise transport, APK, process, session and time guards."
+      "implementationScope": "Receipt validation, workload accounting and explicit rejection of USB-only trial results are covered. No field endurance result is claimed.",
+      "remainingScope": "Requires a 24-hour mixed trial and 8 hours of real idle or Doze with measured resource deltas."
     },
     {
       "id": "AC14",
@@ -3544,7 +3570,7 @@
     {
       "id": "AC17",
       "specRow": " Панель/IdP/телеметрия недоступны, очередь полна | Рабочий VPN в пределах lease сохранён, очередь ограничена, потери событий учтены |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/implementation-status.md#management-outage-on-wi-fi",
         "app/src/androidTest/kotlin/io/syn443/android/EnrollmentDriver.kt",
@@ -3552,10 +3578,10 @@
         "core/identity/src/test/kotlin/io/syn443/identity/TelemetryTest.kt",
         "tools/test_enrolled_driver.py",
         "tools/run_enrolled_vpn.py",
-        "app/src/main/kotlin/io/syn443/android/vpn/PhysicalIdentityRoute.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/PhysicalIdentityRoute.kt",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "The enrolled Wi-Fi scenario requires useful traffic before and after management loss, controller restart and lease renewal. The test seeds a full queue under synthetic consent, requires a rejected full batch and checks local eviction after recovery.",
-      "remainingScope": "Repeat with independent identity, subscription and control outages, verify lease expiry, durable queues and recovery on physical networks."
+      "implementationScope": "Disposable enrolled devices exercise independent management failures, cached operation through restart, bounded reporting and expiry."
     },
     {
       "id": "AC18",
@@ -3638,14 +3664,14 @@
     {
       "id": "AC24",
       "specRow": " Обновление APK/схемы, восстановление сервера из backup | Конфиг/identity сохранены при разрешённой миграции, rollback/restore действительно проверены |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "tools/run_enrolled_vpn.py",
         "tools/verify_upgrade_fixture.py",
-        ".github/workflows/ci.yml"
+        ".github/workflows/ci.yml",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "The Actions upgrade scenario installs a higher-version APK over an enrolled app, checks explicit Off and the existing committed policy, then signs a fresh policy request and reconnects through the real TUN with the original device binding.",
-      "remainingScope": "Hosted results for this revision, historical Android data schema migrations, release-signed physical upgrades and the combined server restore and rollback acceptance."
+      "implementationScope": "Historical and current enrolled upgrades, physical identity preservation, same-version rollback and a separate server backup restore were verified."
     },
     {
       "id": "AC25",
@@ -3861,13 +3887,14 @@
     {
       "id": "AC43",
       "specRow": " Конкурирующие стабильный и более быстрый нестабильный пути | Стабильный допустимый путь выбран по приоритету; меньший ping не компенсирует существенные сбои |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/decision/src/test/kotlin/io/syn443/decision/FailoverAdmissionTest.kt",
         "core/decision/src/test/kotlin/io/syn443/decision/PathStabilityHistoryTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "remainingScope": "The protected decision and Android coordinator tests compare attributed failures, a stable slower reserve, an additional hop and the latency threshold. An extended comparison using two fluctuating live exits remains open."
+      "implementationScope": "Three attributable failures move traffic to a slower stable reserve. Lower latency does not override the stability tier."
     },
     {
       "id": "AC44",
@@ -3953,15 +3980,17 @@
     {
       "id": "AC49",
       "specRow": " Равностабильные пути при idle, metered и низком заряде | Более дешёвый план выбран до оптимизации скорости; точность повышается только в обоснованном бюджете |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/decision/src/main/kotlin/io/syn443/decision/Decision.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
         "core/decision/src/test/kotlin/io/syn443/decision/DecisionTest.kt#candidateLimitsAndWorstEnergy",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit",
-        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#healthyMeteredModesConfirmCurrentWithoutExploration"
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#healthyMeteredModesConfirmCurrentWithoutExploration",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt"
       ],
-      "implementationScope": "The controller limits optional exploration under power and network constraints. Tests include budget changes after two faster reserve samples and while waiting for a result. Physical energy measurements remain open."
+      "implementationScope": "With equal stability, idle, metered and power constraints take priority over speed. Deferred probes recheck admission before dispatch."
     },
     {
       "id": "AC50",
@@ -4009,13 +4038,14 @@
     {
       "id": "AC53",
       "specRow": " Рабочая цепочка находится за пределами первых20кандидатов | Поиск порционно продолжается, не голодает каталог; до исследования нет ложного вывода все пути недоступны |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesFairnessTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveSearchStatusTest.kt",
-        "tools/run_enrolled_vpn.py"
+        "tools/run_enrolled_vpn.py",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "remainingScope": "The coordinator reaches the last path of a 500-path graph after budget and TTL pauses, yields to other groups, and distinguishes an incomplete search from exhaustion. The enrolled Wi-Fi case checks actual traffic on the last of 21 candidates. Paired physical multi-hop acceptance remains open."
+      "implementationScope": "Cursor fairness reaches the final path after budget and freshness pauses in a 500-path graph. A 21-path fixture checks real traffic on the last candidate."
     },
     {
       "id": "AC54",
@@ -4082,13 +4112,14 @@
     {
       "id": "AC59",
       "specRow": " ICMP через TCP-only цепочку или несовместимый UDP/DNS метод | Unsupported до активации; прямая проба не подставляется как успех туннеля |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/androidTest/kotlin/io/syn443/android/RouteCheckPlanTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/AdaptiveEngineConfigTest.kt",
-        "native/bridge/route_checks_test.go"
+        "native/bridge/route_checks_test.go",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "Named ICMP and UDP leaves on a concrete TCP proxy chain are rejected during configuration validation. Covered sources also exercise unsupported native inputs. Physical and broader DNS transport combinations remain open."
+      "implementationScope": "Incompatible checks are rejected before activation. A direct probe cannot certify a tunnel."
     },
     {
       "id": "AC60",
@@ -4109,12 +4140,13 @@
     {
       "id": "AC61",
       "specRow": " Смена check profile revision, метода, exit predicate и сетевого контекста | Неактуальные измерения не переиспользуются неверно; site reachability не доказывает страну выхода |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/androidTest/kotlin/io/syn443/android/RouteCheckPlanTest.kt",
-        "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt"
+        "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "A scoped regression exercises revision, method, exit predicate and physical-network generation changes independently, including a late receipt while a fresh check is pending. Physical-device acceptance remains open."
+      "implementationScope": "A changed check revision, method, exit condition or network invalidates prior evidence. Reachability cannot establish an exit country."
     },
     {
       "id": "AC62",
@@ -4154,8 +4186,15 @@
     {
       "id": "AC67",
       "specRow": " 500профилей и ограниченное пространство цепочек | Нет декартового взрыва/потери хвоста; превышенный graph отклонён до публикации, маленький допустимый граф покрыт полностью |",
-      "status": "planned",
-      "evidence": []
+      "status": "verified",
+      "evidence": [
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteGraphTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteFrontierTest.kt",
+        "core/decision/src/test/kotlin/io/syn443/decision/RouteFrontierResumeTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesFairnessTest.kt"
+      ],
+      "implementationScope": "The 500-profile fixture preserves the final candidate. The finite generator covers the small graph and the server rejects overflow before issue."
     },
     {
       "id": "AC68",
@@ -4191,16 +4230,16 @@
     {
       "id": "AC70",
       "specRow": " Replay device request, refresh reuse, ключ утрачен; QR claim/approve race | DPoP/key/audience/status и anti-replay проверены; approval связан с точным key, чужой claim/старыйID не регистрируются |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/LoginJournal.kt",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#missingRegisteredKeyBlocksCachedPolicyAndEnrollmentAfterRestart",
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#replacedRegisteredKeyBlocksReauthenticationAndEnrollmentAfterRestart",
-        "docs/verified-policy-and-routing.md"
+        "docs/verified-policy-and-routing.md",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
       ],
-      "implementationScope": "PostgreSQL replay, exact refresh receipt, competing claim and ownership checks passed in run 50758583176. Android run 50752532241 covered absent and replaced keys after restart using an isolated alias.",
-      "remainingScope": "Verify loss and recovery with a separate physical test enrollment while preserving existing device keys."
+      "implementationScope": "Disposable registrations reject lost and substituted keys after restart. Server checks bind claims and approvals to one key, enforce audience and reject replay."
     },
     {
       "id": "AC71",
@@ -4473,14 +4512,17 @@
     },
     {
       "id": "AC94",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md"
+        "docs/implementation-status.md",
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatMedia.kt"
       ],
-      "specRow": " Фото с EXIF/GPS/rotation, большое разрешение, PNG/JPEG/WebP | Корректная ориентация, сжатие на телефоне, удаление GPS, bounded память; исходник не изменён, готовый файл в лимите |"
+      "specRow": " Фото с EXIF/GPS/rotation, большое разрешение, PNG/JPEG/WebP | Корректная ориентация, сжатие на телефоне, удаление GPS, bounded память; исходник не изменён, готовый файл в лимите |",
+      "implementationScope": "Six cases per API level cover JPEG, PNG, WebP, orientation, location removal, input bounds and original-file integrity. Long-run resource budgets remain under AC13."
     },
     {
       "id": "AC95",

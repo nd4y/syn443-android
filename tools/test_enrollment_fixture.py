@@ -2,14 +2,62 @@ import base64
 import json
 from pathlib import Path
 import secrets
+import socket
 import ssl
 import subprocess
+import threading
 import time
 import unittest
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, HTTPSHandler, ProxyHandler
 from enrollment_fixture import ISSUER_DISCOVERY, Fixture, canonical, decode, digest
 from policy_fixture import Publisher, b64
+
+
+class EnrollmentTLSDeadlineTest(unittest.TestCase):
+    def test_silent_peer_does_not_block_discovery_or_shutdown(self):
+        fixture = Fixture(None, oidc_only=True)
+        server = fixture.server
+        # Per-instance only. Other issuers may be active in the same process.
+        server.handshake_timeout = .25
+        accepting = threading.Event()
+        get_request = server.get_request
+
+        def observed_accept():
+            accepting.set()
+            return get_request()
+
+        server.get_request = observed_accept
+        closed = threading.Event()
+
+        def close():
+            fixture.close()
+            closed.set()
+
+        closer = threading.Thread(target=close, daemon=True)
+        try:
+            context = ssl.create_default_context(cafile=str(fixture.cert))
+            opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+            # Keep TCP open without sending a ClientHello. A queued TLS client
+            # must still get an authenticated response on this same listener.
+            with socket.create_connection(server.server_address, timeout=2):
+                self.assertTrue(accepting.wait(2))
+                with opener.open(fixture.origin + ISSUER_DISCOVERY, timeout=3) as response:
+                    self.assertEqual(json.loads(response.read(16384))['issuer'], fixture.issuer)
+
+            accepting.clear()
+            with socket.create_connection(server.server_address, timeout=2):
+                self.assertTrue(accepting.wait(2))
+                closer.start()
+                self.assertTrue(closed.wait(3), 'shutdown blocked on a silent TLS peer')
+                self.assertFalse(fixture.thread.is_alive())
+        finally:
+            # Release the silent peer before cleanup even on a regression.
+            if closer.ident is None:
+                closer.start()
+            closer.join(timeout=3)
+            self.assertTrue(closed.is_set(), 'fixture cleanup incomplete')
+
 
 class EnrollmentFixtureTest(unittest.TestCase):
     @classmethod

@@ -47,6 +47,8 @@ jobs:
           bash -n tools/run_emulator_tests.sh
           bash -n tools/prepare_android_tools.sh
           bash -n tools/run_installer_acceptance.sh
+          bash -n tools/installer_emulator.sh
+          bash -n tools/run_root_rotation_acceptance.sh
       - run: python3 -m unittest discover -s tools -p test_emulator_policy_ui.py
       - run: python3 -m unittest discover -s tools -p test_emulator_heap.py
   native:
@@ -341,11 +343,14 @@ jobs:
           python3 tools/check_apk_assets.py "$RUNNER_TEMP/syn443-root-rotation-private/base-debug.apk"
           python3 tools/check_apk_assets.py "$RUNNER_TEMP/syn443-root-rotation-private/new-debug.apk"
       - name: Cancel verified update in the Android system installer
+        timeout-minutes: 20
         uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
         env:
           SYN443_CI_AVD: syn443-ci
+          SYN443_RUNNER: ${{ runner.environment }}
         with:
           avd-name: syn443-ci
+          emulator-port: 5554
           api-level: 35
           arch: x86_64
           target: google_apis
@@ -358,6 +363,7 @@ jobs:
           script: |
             bash tools/run_installer_acceptance.sh
             bash tools/run_root_rotation_acceptance.sh
+            python3 tools/finish_installer_emulator.py
       - name: Scan only the allowlisted root migration outcome
         run: |
           python3 tools/check_public_data.py "$RUNNER_TEMP/syn443-root-rotation-private/public-tests.xml"

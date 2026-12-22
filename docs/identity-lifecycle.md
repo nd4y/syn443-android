@@ -77,7 +77,7 @@ The next cache stage connects registration to signed policy receipt and exact se
 
 Additive module declarations after an APK update use [independently approved capability negotiation](capability-negotiation.md). Protected metadata preserves legacy bytes, refresh and assigned-policy ownership. Pending approval retains an existing lease; it does not grant a policy or restart the engine.
 
-## Logout after idle access expiry (new source, acceptance pending)
+## Logout after idle access expiry
 
 An explicit logout may occur after the short device access token expired while
 its refresh lease remains valid. The bounded online retirement attempt first
@@ -87,7 +87,8 @@ Protected storage was already erased; renewed credentials are never persisted
 or published as a usable login/runtime view. A cancelled, expired, substituted
 or uncertain refresh cannot re-enroll or restore credentials. The private key is
 retired and the public recovery tombstone remains until an authorized outcome.
-Required JVM/Android cases cover both confirmed and lost-response retirement;
-actual server/device/provider cleanup remains a physical acceptance requirement.
+[Android fixtures](https://github.com/nd4y/syn443-android/actions/runs/50870408963) cover confirmed and lost-response retirement.
+[Server tests](https://github.com/nd4y/syn443-control-plane/actions/runs/50998906753) confirm idempotent revoke and restore fencing.
+Real provider credential removal remains a separate acceptance condition under AC22.
 
 A same-boot interrupted refresh stops at its original three-minute replay deadline. The app reports `REFRESH_REPLAY_EXPIRED` and requires the existing account to sign in again. A previously authorized policy remains eligible until its original signed deadline. A server denial retires that authorization. Any new candidate waits for same-account reauthentication. Session refresh selects its DPoP timestamp within the enrollment API's verification window and rechecks the original lease immediately before sending. The existing trust checks apply to the response.

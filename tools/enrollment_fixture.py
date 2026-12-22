@@ -90,6 +90,22 @@ class _PolicyExample(str):
     """Marks the example selected for this response, even if the next one is already queued."""
 
 
+class _TLSHTTPServer(HTTPServer):
+    handshake_timeout = 5
+
+    def __init__(self, context):
+        self.context = context
+        super().__init__(('127.0.0.1', 0), Handler)
+
+    def get_request(self):
+        # Wrapping the listener would handshake inside accept(), before the
+        # handler's timeout, blocking both the next request and shutdown().
+        connection, address = super().get_request()
+        with connection:
+            connection.settimeout(self.handshake_timeout)
+            return self.context.wrap_socket(connection, server_side=True), address
+
+
 class Fixture:
     def __init__(self,config, *, assigned_device=None, policy_ttl_seconds=600, oidc_only=False):
         self.assigned_device=assigned_device
@@ -106,9 +122,8 @@ class Fixture:
         modulus=subprocess.check_output([OPENSSL,'rsa','-in',str(self.rsa),'-noout','-modulus']).decode().strip().split('=',1)[1]
         self.jwk={'kid':'test-issuer','kty':'RSA','use':'sig','alg':'RS256','n':b64(bytes.fromhex(modulus)),'e':'AQAB'}
         self.ca=base64.b64encode(subprocess.check_output([OPENSSL,'x509','-in',str(self.cert),'-outform','DER'])).decode()
-        self.server=HTTPServer(('127.0.0.1',0),Handler);self.server.fixture=self
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(self.cert),str(self.tls_key))
-        self.server.socket=context.wrap_socket(self.server.socket,server_side=True)
+        self.server=_TLSHTTPServer(context);self.server.fixture=self
         self.origin='https://127.0.0.1:'+str(self.server.server_port);self.issuer=self.origin+'/realms/test'
         self.authorization={};self.codes={};self.tokens={};self.sessions={};self.receipts={};self.refresh_receipts={};self.proofs=set()
         self.config=config;self.revision=1;self.policy_status=200;self.envelopes={};self.policy_requests=0;self.registrations=0
