@@ -123,6 +123,16 @@ class InstallerOperator(Device):
         }
 
 
+def _visible_bounds(node, width, height):
+    shape = re.fullmatch(r"\[([0-9]{1,6}),([0-9]{1,6})\]\[([0-9]{1,6}),([0-9]{1,6})\]",
+                         node.get("bounds", ""))
+    if shape:
+        left, top, right, bottom = map(int, shape.groups())
+        if 0 <= left < right <= width and 0 <= top < bottom <= height:
+            return left, top, right, bottom
+    return None
+
+
 def operator_ui_class(root, label, width, height):
     """Closed synthetic fixture observations; never UI text, bounds or owners."""
     result = {"hierarchy": "unavailable", "ownedNodes": 0, "target": "absent"}
@@ -137,12 +147,7 @@ def operator_ui_class(root, label, width, height):
     if len(targets) > 1:
         result["target"] = "ambiguous"
     elif targets:
-        shape = re.fullmatch(r"\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]\[(-?[0-9]{1,6}),(-?[0-9]{1,6})\]",
-                             targets[0].get("bounds", ""))
-        values = tuple(map(int, shape.groups())) if shape else ()
-        result["target"] = "visible" if len(values) == 4 and (
-            0 <= values[0] < values[2] <= width and 0 <= values[1] < values[3] <= height
-        ) else "clipped_or_empty"
+        result["target"] = "visible" if _visible_bounds(targets[0], width, height) else "clipped_or_empty"
     return result
 
 
@@ -197,20 +202,92 @@ def operator_ui_failure(root, label, width, height):
     }
 
 
+def _operator_window(label):
+    """Fresh u0 focus is mandatory even if the previous dump belonged to SYN443."""
+    try:
+        raw = adb("shell", "dumpsys", "window", "displays", timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if (classified_focus_snapshot(raw) != {"focusCount": 1, "category": "unrecognized"}
+            or re.search(rb"\bm(?:KeyguardShowing|AodShowing|KeyguardGoingAway)=true\b", raw)):
+        return None
+    focus = re.search(rb"(?m)^\s*mCurrentFocus=([^\r\n]+)", raw)[1].strip()
+    activity = b".MainActivity" if label == "Диагностический архив" else b".support.DiagnosticsActivity"
+    component = re.fullmatch(rb"Window\{([a-f0-9]+) u0 io\.syn443\.android/([A-Za-z0-9_.]+)\}", focus)
+    if component and component[2] in (activity, PACKAGE.encode() + activity):
+        return component[1]
+    return None
+
+
+def _operator_action(root, label, width, height):
+    """Active-window dumps only. A missing target alone never authorizes a scroll."""
+    state = operator_ui_class(root, label, width, height)
+    if state["hierarchy"] != "ready" or len(root.findall("node")) != 1:
+        return None, None
+    nodes = list(root.iter("node"))
+    if any(node.get("package") != PACKAGE for node in nodes):
+        return None, None
+    if state["target"] == "visible":
+        parents = {child: parent for parent in nodes for child in parent}
+        node = next(n for n in nodes if label in (n.get("text"), n.get("content-desc")))
+        button = None
+        while node is not None:
+            if node.get("enabled") == "false" or node.get("visible-to-user", "true") != "true":
+                return None, None
+            if button is None and node.get("clickable") == "true":
+                button = node
+            node = parents.get(node)
+        if button is not None and button.get("enabled") == "true" and _visible_bounds(button, width, height):
+            return button, None
+        return None, None
+    if state["target"] != "absent":
+        return None, None
+    # Both activities use one scrolling Compose column. Wait for a busy or
+    # changing consent button in place instead of scrolling past it.
+    scrolls = [n for n in nodes if n.get("scrollable") == "true"]
+    if len(scrolls) != 1 or scrolls[0].get("enabled") != "true" or scrolls[0].get("visible-to-user") == "false":
+        return None, None
+    area = _visible_bounds(scrolls[0], width, height)
+    if not area or area[2] - area[0] < width // 2 or area[3] - area[1] < height // 2:
+        return None, None
+    visible = {n.get("text") for n in scrolls[0].iter("node")
+               if n.get("visible-to-user", "true") == "true" and _visible_bounds(n, width, height)}
+    if label == "Диагностический архив":
+        before = {"Secure Your Network", "VPN включён", "VPN выключен", "Сообщить о проблеме"}
+        after = {"Вход в SYN443", "Привязать по приглашению или QR", "Чат с администратором",
+                 "Обновление приложения", "Маршруты и диагностика"}
+    else:
+        if visible & {"Проверить доступ", "Разрешить на 15 минут", "Отозвать доступ"}:
+            return None, None
+        before = {"Диагностика", "Собрать архив", "В SYN443 не отправлен", "Чтение через ADB"}
+        after = {"Статус для поддержки", "Предложения поддержки"}
+    if bool(visible & before) == bool(visible & after):
+        return None, None
+    left, top, right, bottom = area
+    start, end = top + (bottom - top) * 7 // 10, top + (bottom - top) * 4 // 10
+    if visible & after:
+        start, end = end, start
+    return None, ((left + right) // 2, start, end)
+
+
 def press(label):
+    assert label in ("Диагностический архив", "Разрешить на 15 минут", "Отозвать доступ")
     width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size").decode())[-1])
-    last_tree = None
-    for _ in range(9):
+    previous = last_tree = None
+    for attempt in range(9):
         last_tree = tree()
-        for node in last_tree.iter("node"):
-            if node.get("package") == PACKAGE and label in (node.get("text"), node.get("content-desc")):
-                bounds = [int(v) for v in re.findall(r"\d+", node.get("bounds", ""))]
-                if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
-                    tap(node)
-                    return
-        adb("shell", "input", "swipe", str(width // 2), str(height * 4 // 5),
-            str(width // 2), str(height // 3), "330")
-        time.sleep(.25)
+        button, swipe = _operator_action(last_tree, label, width, height)
+        window = _operator_window(label) if button is not None or swipe is not None else None
+        target = (window, button.get("bounds")) if window is not None and button is not None else None
+        if target is not None and target == previous:
+            tap(button)
+            return
+        previous = target
+        if attempt < 8:
+            if window is not None and swipe is not None:
+                x, start, end = swipe
+                adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "330")
+            time.sleep(.25)
     print("Release operator UI evidence", json.dumps(operator_ui_failure(last_tree, label, width, height),
                                                    sort_keys=True), flush=True)
     raise AssertionError("Release diagnostics control did not appear")

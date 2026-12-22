@@ -36,12 +36,21 @@ internal class CellularProbeRound(
     private val network = NetworkProbe(resolve = { host ->
         listOf(InetAddress.getByAddress(requireNotNull(endpoints[host]).addressBytes()))
     }, socketFactory = {
-        if (!current()) unavailable()
+        if (!canOpenSocket()) unavailable()
         val socket = Socket(Proxy.NO_PROXY)
-        if (!runCatching { bindPhysical(socket) }.getOrDefault(false) || !current()) {
-            runCatching { socket.close() }
-            unavailable()
+        var accepted = false
+        try {
+            // Android creates the kernel socket lazily. VpnService.protect
+            // reads its descriptor directly, before Network.bindSocket would
+            // materialize it. Query an option without changing it or dialing.
+            socket.getReuseAddress()
+            accepted = canOpenSocket() && bindPhysical(socket) && canOpenSocket()
+        } catch (_: Exception) {
+            accepted = false
+        } finally {
+            if (!accepted) runCatching { socket.close() }
         }
+        if (!accepted) unavailable()
         socket
     }, verifyPeer = { host, cert ->
         val expected = requireNotNull(endpoints[host]).spkiSha256
@@ -59,6 +68,13 @@ internal class CellularProbeRound(
         if (isControl && passed) controlPassed.set(true)
         passed
     })
+
+    private fun canOpenSocket(): Boolean {
+        if (invalidated.get() || !admission.allowed || !current()) return false
+        val now = clock()
+        return now >= admission.observedAtMs && now - admission.observedAtMs < 9_000L &&
+            (controlPassed.get() || now <= admission.latestStartMs)
+    }
 
     fun cancel() = job.cancel()
 

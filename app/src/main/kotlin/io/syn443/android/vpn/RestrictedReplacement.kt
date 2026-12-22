@@ -13,6 +13,8 @@ internal class RestrictedReplacement(
     private val current: () -> Boolean,
     private val elapsed: () -> Long,
 ) {
+    val targetVless: Boolean get() = permit.targetVless
+
     private enum class Phase { OFFERED, DRAINING, RELEASED, RENDERING, RENDERED, DISPATCHED, FINISHED }
     private var phase = Phase.OFFERED
     private var observed = -1L

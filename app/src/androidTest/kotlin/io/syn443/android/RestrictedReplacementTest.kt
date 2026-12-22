@@ -1,14 +1,15 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.*
+import io.syn443.decision.NetworkMode
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class RestrictedReplacementTest {
-    private class Scenario {
-        val f = OverlayHandoffTest.Fixture()
+    private class Scenario(restricted: Boolean = true) {
+        val f = OverlayHandoffTest.Fixture(restricted)
         val next = f.scope.copy(route = f.route.copy(engine = "new-session"))
         var expireInside = false
         var authorized = true
@@ -38,6 +39,7 @@ class RestrictedReplacementTest {
 
     @Test fun releasedPeerUsesOneStampedRenderAndOneReadyDispatch() {
         with(Scenario()) {
+            assertTrue(replacement.targetVless)
             stopped()
             assertTrue(f.detector.frozen)
             val nodes = JSONObject(render()).getJSONArray("outbounds")
@@ -61,9 +63,72 @@ class RestrictedReplacementTest {
         }
     }
 
+    @Test fun confirmedOrdinaryCellularRestartsDirectOnceWithOriginalPeer() {
+        with(Scenario(restricted = false)) {
+            assertFalse(replacement.targetVless)
+            stopped()
+            assertTrue(f.detector.frozen)
+            val nodes = JSONObject(render()).getJSONArray("outbounds")
+            val mesh = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("type") == "netbird" }
+            assertEquals("direct", mesh.getString("connection_mode"))
+            assertEquals(f.origin, mesh.getString("management_url"))
+            assertEquals(8, mesh.getInt("direct_ice_timeout_seconds"))
+            assertFalse(mesh.has("detour") || mesh.has("restricted_detour") || mesh.has("direct_return_ipv4"))
+            assertFalse(mesh.has("setup_key") || mesh.has("managed"))
+            assertEquals(f.material.namespace, mesh.getString("managed_namespace"))
+            assertSame(f.material.stamp, published)
+            checkNotNull(f.dispatch.reserve(f.route.intent, f.route.network))
+            assertTrue(replacement.dispatch())
+            assertTrue(replacement.ready(next))
+            assertFalse(f.detector.frozen)
+            assertNull(f.detector.proof(f.scope, f.clock))
+            val resumed = checkNotNull(f.detector.proof(next, f.clock))
+            assertEquals(NetworkMode.CELLULAR, resumed.mode)
+            assertEquals(f.proof.detection.until, resumed.until)
+            assertNotSame(f.proof.detection, resumed)
+            assertNull(f.detector.handoffProof(next, f.clock))
+            assertFalse(replacement.ready(next))
+            assertFalse(replacement.beginStop())
+            assertThrows(OverlayLaunchPending::class.java) { render() }
+        }
+    }
+
+    @Test fun directRestartRejectsMissingGrantStaleVoteAndWifi() {
+        assertNull(OverlayHandoffTest.Fixture(restricted = false, allowReturn = false).offer())
+        with(OverlayHandoffTest.Fixture(restricted = false)) {
+            assertNull(offer(proof.copy(target = plan.restrictedDetour)))
+            assertNull(owner.prepare(policy, material, detector, false, proof))
+            for (invalid in listOf(choice.copy(source = "manual"), choice.copy(effective = NetworkMode.WIFI),
+                choice.copy(effective = NetworkMode.HOME_WIFI), choice.copy(effective = NetworkMode.UNKNOWN))) {
+                val fence = proof.fence.copy(choice = invalid)
+                live = fence
+                assertNull(offer(proof.copy(fence = fence)))
+            }
+        }
+        for (result in listOf(null, NetworkMode.CELLULAR_RESTRICTED)) {
+            with(Scenario(restricted = false)) {
+                f.detector.complete(f.scope, result, f.clock)
+                assertSame(f.proof.detection, f.detector.proof(f.scope, f.clock))
+                assertFalse(replacement.beginStop())
+                assertFalse(f.detector.frozen)
+                assertNull(published)
+            }
+        }
+        with(Scenario(restricted = false)) {
+            stopped()
+            render()
+            assertTrue(replacement.dispatch())
+            f.live = f.proof.fence.copy(choice = f.choice.copy(effective = NetworkMode.WIFI))
+            assertFalse(replacement.ready(next))
+            f.live = f.proof.fence
+            assertFalse(replacement.ready(next))
+            assertNull(f.detector.proof(next, f.clock))
+        }
+    }
+
     @Test fun uncertainExitOrCancellationCannotPublishOrResume() {
         for (kind in listOf("still-running", "no-exit", "cancelled", "lost", "rotation", "renewed", "replay")) {
-            with(Scenario()) {
+            for (restricted in listOf(true, false)) with(Scenario(restricted)) {
                 assertTrue(replacement.beginStop())
                 when (kind) {
                     "still-running" -> Unit
@@ -87,7 +152,7 @@ class RestrictedReplacementTest {
     @Test fun delayedBindAndReadyRequireOriginalPathAndObservationDeadline() {
         for (ready in listOf(false, true)) {
             for (kind in listOf("expired", "inside", "rewind", "material", "underlay", "detection", "cancel")) {
-                with(Scenario()) {
+                for (restricted in listOf(true, false)) with(Scenario(restricted)) {
                     stopped()
                     render()
                     if (ready) assertTrue(replacement.dispatch())
@@ -109,19 +174,12 @@ class RestrictedReplacementTest {
     }
 
     @Test fun badLaunchBytesAndStaleMaterialFailClosedBeforeBinding() {
-        for (kind in listOf("changed", "lost", "ticket", "too-early", "direct")) {
-            with(Scenario()) {
+        for (kind in listOf("changed", "lost", "ticket", "too-early")) {
+            for (restricted in listOf(true, false)) with(Scenario(restricted)) {
                 if (kind != "too-early") stopped()
                 when (kind) {
                     "lost" -> authorized = false
                     "ticket" -> f.ticket = null
-                    "direct" -> {
-                        val ordinary = OverlayHandoffTest.Fixture(false)
-                        val reverse = RestrictedReplacement(ordinary.owner, checkNotNull(ordinary.offer()),
-                            ordinary.material, { true }, { ordinary.clock })
-                        assertFalse(reverse.beginStop())
-                        replacement.cancel()
-                    }
                 }
                 assertThrows(OverlayLaunchPending::class.java) { render(if (kind == "changed") f.raw + " " else f.raw) }
                 assertNull(published)
@@ -132,7 +190,7 @@ class RestrictedReplacementTest {
 
     @Test fun replacementCannotMoveTheVoteAcrossAnUnrelatedNetworkOrLease() {
         for (kind in listOf("owner", "engine", "handle", "network", "physical", "grant", "lease", "revision", "authority")) {
-            with(Scenario()) {
+            for (restricted in listOf(true, false)) with(Scenario(restricted)) {
                 stopped()
                 render()
                 assertTrue(replacement.dispatch())

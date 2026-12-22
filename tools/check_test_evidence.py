@@ -1050,6 +1050,27 @@ RESTRICTED_OWNER_REQUIRED = {
 if mode in RESTRICTED_OWNER_REQUIRED:
     assert set(RESTRICTED_OWNER_REQUIRED[mode]) <= set(identities), 'Missing confirmed owner and probe scheduling outcomes'
 
+CELLULAR_RETURN_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnOwnerRequiresFreshAutomaticCellularReport'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnOwnerBindsStampPolicyAndPhysicalPath'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnOwnerRejectsMissingPermissionRestrictedAndWifiModes'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnOwnerWaitsForRouteCompletionAndNewEpoch'),
+        ('io.syn443.android.RestrictedReplacementTest', 'confirmedOrdinaryCellularRestartsDirectOnceWithOriginalPeer'),
+        ('io.syn443.android.RestrictedReplacementTest', 'directRestartRejectsMissingGrantStaleVoteAndWifi'),
+        ('io.syn443.android.CellularModeDetectorTest', 'directResumeCannotReplayOrExtendFrozenCellularEvidence'),
+        ('io.syn443.android.DirectReturnAdmissionTest', 'pairedReturnUsesOneBoundDescriptorAndConfirmedExit'),
+        ('io.syn443.android.DirectReturnAdmissionTest', 'missingTargetSocketOrPairedObservationCannotSpendBudget'),
+        ('io.syn443.android.DirectReturnAdmissionTest', 'staleGrantAndChangedOwnerCannotOpenDirectSocket'),
+        ('io.syn443.android.DirectReturnAdmissionTest', 'failedHandoffCancelsReturnedHandleWithoutAnotherCharge'),
+        ('io.syn443.android.DirectReturnAdmissionTest', 'onlyCurrentSuccessfulConsumptionCanPublishDirectPermit'),
+        ('io.syn443.android.DirectReturnAdmissionTest', 'cancellationDuringBinderWaitDoesNotBlockController'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'cellularSocketHasLiveDescriptorBeforeProtectionAndClosesOnRefusal'),
+    ],
+}
+if mode in CELLULAR_RETURN_REQUIRED:
+    assert set(CELLULAR_RETURN_REQUIRED[mode]) <= set(identities), 'Missing direct return controller and retirement outcomes'
+
 DIRECT_PROBE_REQUIRED = {
     'emulator': [
         ('io.syn443.android.DirectManagementSocketTest', 'onlySignedLiteralUsesProtectedBoundSocketOnce'),

@@ -88,6 +88,10 @@ internal class DirectManagementSocket(
                 guard()
             }
             requireFreshSocket()
+            // Socket(Proxy.NO_PROXY) is lazy. Like Network.bindSocket, read
+            // a socket option to allocate the fd before VpnService.protect.
+            socket.reuseAddress
+            requireFreshSocket()
             if (!protect(socket)) return false
             requireFreshSocket()
             bind(socket)

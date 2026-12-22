@@ -41,20 +41,22 @@ internal class RestrictedManagementScheduler(
         detector: CellularHandoffEvidence,
         handoff: OverlayHandoff,
         current: () -> RestrictedManagementAdmission.Owner?,
+        directSocket: DirectManagementSocket? = null,
         deliver: (OverlayHandoff.Permit) -> Unit,
     ): Boolean {
         if (active != null || requiredPending() || budget.invalidated()) return false
         val now = elapsed()
         if (now !in 0L..(Decision.MAX_TIME - TIMEOUT_MS) || !budget.canStart(now, true)) return false
         val address = current() ?: return false
-        if (address.viaVless) return false
-        val proof = handoff.eligible(policy, material, detector, false, address.fence) ?: return false
-        if (proof.mode != NetworkMode.CELLULAR_RESTRICTED || spent === proof) return false
+        if (address.viaVless && directSocket == null) return false
+        val proof = handoff.eligible(policy, material, detector, address.viaVless, address.fence) ?: return false
+        val expected = if (address.viaVless) NetworkMode.CELLULAR else NetworkMode.CELLULAR_RESTRICTED
+        if (proof.mode != expected || spent === proof) return false
         val request = RestrictedManagementAdmission(policy, material, detector, handoff, {
             // The handler may have renewed a decision for the same network
             // while this worker was queued. The charge belongs to this vote.
             address.takeIf { detector.handoffProof(it.fence.scope, elapsed()) === proof }
-        }, elapsed)
+        }, elapsed, directSocket.takeIf { address.viaVless })
         val attempt = Attempt(proof, request, handoff, {
             address == current() && detector.handoffProof(address.fence.scope, elapsed()) === proof
         }, deliver, now)

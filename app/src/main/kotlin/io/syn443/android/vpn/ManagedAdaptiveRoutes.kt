@@ -174,6 +174,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     private var policyRevision=0L
     private var boundPolicy:AdaptivePolicyBinding?=null
     private var boundPhysicalPathToken:PhysicalPathToken?=null
+    private var boundModeStamp:String?=null
     private var previousPolicyScope=""
     private var retireOwner=false
     private var lastCommandAt=Long.MIN_VALUE/2
@@ -183,7 +184,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     fun bind(scope:RouteScope,networkMode:NetworkMode,revision:Long) {
         require(revision>0)
         if(boundPolicy==null && routeScope==scope && mode==networkMode && policyRevision==revision)return
-        boundPolicy=null;boundPhysicalPathToken=null
+        boundPolicy=null;boundPhysicalPathToken=null;boundModeStamp=null
         reset(scope,networkMode,revision,null)
     }
     /** Pure lease renewal labels the same live execution; it is not a native
@@ -194,7 +195,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     /** The opaque token proves only continuity of the observed OS path inside
      * this live service. It carries no selection, route or network authority. */
     fun bind(scope:RouteScope,networkMode:NetworkMode,binding:AdaptivePolicyBinding,now:Long,
-        physicalPathToken:PhysicalPathToken?) {
+        physicalPathToken:PhysicalPathToken?, modeStamp:String?=null) {
         if(!advanceClock(now)) {publishSearch();return}
         if(now>=binding.leaseDeadlineElapsed) {retireOwner=true;publishSearch();return}
         val previous=boundPolicy
@@ -206,13 +207,14 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             physicalPathToken===boundPhysicalPathToken &&
             binding.revision>=policyRevision && binding.contentHash==previous.contentHash &&
             binding.semanticAuthority==previous.semanticAuthority) {
-            if (binding.revision != previous.revision || binding.leaseDeadlineElapsed != previous.leaseDeadlineElapsed ||
+            if (modeStamp != boundModeStamp || binding.revision != previous.revision ||
+                binding.leaseDeadlineElapsed != previous.leaseDeadlineElapsed ||
                 binding.cellularDetection?.contentHash != previous.cellularDetection?.contentHash ||
                 binding.restrictedNetBird?.restrictedDetour != previous.restrictedNetBird?.restrictedDetour ||
                 binding.restrictedNetBird?.managementOrigin != previous.restrictedNetBird?.managementOrigin ||
                 binding.restrictedNetBird?.directReturnIPv4 != previous.restrictedNetBird?.directReturnIPv4 ||
                 binding.restrictedNetBird?.overlayTag != previous.restrictedNetBird?.overlayTag) restrictedAckAt = -1L
-            boundPolicy=binding;policyRevision=binding.revision
+            boundPolicy=binding;policyRevision=binding.revision;boundModeStamp=modeStamp
             if(manualCheck?.revision?.let {it!=policyRevision}==true)publishSearch()
             return
         }
@@ -231,7 +233,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }
         val preserveFailures=compatibleFailures && oldScope!=null && scope.network>oldScope.network
         if(reset(scope,networkMode,binding.revision,binding.semanticAuthority,preserveFailures)) {
-            boundPolicy=binding;boundPhysicalPathToken=physicalPathToken
+            boundPolicy=binding;boundPhysicalPathToken=physicalPathToken;boundModeStamp=modeStamp
         }
     }
     private fun reset(scope:RouteScope,networkMode:NetworkMode,revision:Long,authority:String?,preserveFailures:Boolean=false):Boolean {
@@ -429,13 +431,20 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
      * next start. Match that command without retaining its receipt or callbacks.
      * Neither a selected route nor the local configure request proves ownership. */
     private fun acknowledgeRestrictedOwner(raw: JSONObject, now: Long, completed: Pending? = null) {
-        if (mode != NetworkMode.CELLULAR_RESTRICTED || boundPolicy?.restrictedNetBird == null) return
+        val plan = boundPolicy?.restrictedNetBird ?: return
+        if (mode != NetworkMode.CELLULAR_RESTRICTED && mode != NetworkMode.CELLULAR) return
         val code = raw.opt("code") as? String ?: return
         if (completed != null) completedProbe = CompletedProbe(completed.request, completed.group, completed.path.hops, code)
         val age = raw.opt("workAgeMs")
         if (nativeRunning || !addressedOwnerLive(now) || raw.opt("policyScope") != policyScope ||
-            raw.has("homeProofUntilBootMs") || safeInteger(raw,"modeUntilBootMs") != modeOverrideUntil ||
+            raw.has("homeProofUntilBootMs") ||
             (age != 0 && age != 0L) || raw.opt("groupSelected") !is Boolean) return
+        // Go omits modeUntilBootMs when the automatic cellular mode has no
+        // temporary grant. Even an explicit zero or null is a different report.
+        if (mode == NetworkMode.CELLULAR) {
+            if (plan.directReturnIPv4 == null || boundModeStamp.isNullOrBlank() ||
+                modeOverrideUntil != 0L || raw.has("modeUntilBootMs")) return
+        } else if (safeInteger(raw, "modeUntilBootMs") != modeOverrideUntil) return
         val prior = restrictedOwner
         // With the same policy and mode, Go derives the scope from the
         // runtime nonce and epoch. Changing only one cannot identify an owner.
@@ -464,24 +473,32 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
 
     /** Handler only. Return the native coordinates, never a config hash or
      * policy scope. The caller separately rechecks the actual detector proof. */
-    internal fun restrictedProbeOwner(fence: OverlayHandoff.Fence, now: Long): RestrictedProbeOwner? {
+    internal fun restrictedProbeOwner(fence: OverlayHandoff.Fence, now: Long, viaVless: Boolean = false): RestrictedProbeOwner? {
         val owner = restrictedOwner ?: return null
         val policy = boundPolicy ?: return null
+        val plan = policy.restrictedNetBird ?: return null
         val (scope, choice) = fence
         val route = scope.route
+        val validUntil = if (viaVless) {
+            if (mode != NetworkMode.CELLULAR || plan.directReturnIPv4 == null || modeOverrideUntil != 0L ||
+                choice.stamp != boundModeStamp) return null
+            policy.leaseDeadlineElapsed
+        } else {
+            if (mode != NetworkMode.CELLULAR_RESTRICTED || modeOverrideUntil <= 0L) return null
+            modeOverrideUntil
+        }
         if (restrictedAckAt < 0 || now !in lastNow..Decision.MAX_TIME || now - restrictedAckAt >= 30_000L ||
             !addressedOwnerLive(now) || nativeRunning || pending != null || pendingAdmission != null || manualCheck != null ||
             owner.nativeEpoch != nativeEpoch || owner.nativeScope != nativeScope ||
             owner.modeUntilBootMs != modeOverrideUntil || modeOverrideUntil > policy.leaseDeadlineElapsed) return null
-        if (mode != NetworkMode.CELLULAR_RESTRICTED || policy.restrictedNetBird == null ||
-            !scope.requireHandoffConfirmation || scope.physical !== boundPhysicalPathToken || scope.handle <= 0 ||
+        if (!scope.requireHandoffConfirmation || scope.physical !== boundPhysicalPathToken || scope.handle <= 0 ||
             scope.policyAuthority != policy.semanticAuthority || scope.policyRevision != policy.revision ||
             scope.lease != policy.leaseDeadlineElapsed || scope.boot != policy.boot ||
             scope.grantHash != policy.cellularDetection?.contentHash || route != routeScope ||
             route.config != policy.contentHash || route.intent <= 0 || route.network <= 0 ||
             route.activation <= 0 || route.engine.isBlank()) return null
         if (choice.effective != mode || choice.source != "automatic" || choice.stamp.isBlank() ||
-            choice.until != 0L || choice.validUntil != modeOverrideUntil || !choice.validAt(now) ||
+            choice.until != 0L || choice.validUntil != validUntil || !choice.validAt(now) ||
             choice.scope != ManagedNetworkMode.Scope(route.intent, route.network, route.engine, route.config,
                 policy.semanticAuthority, policy.boot)) return null
         return owner

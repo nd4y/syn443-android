@@ -143,8 +143,7 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "^Release diagnostics control did not appear$"):
                 press("Диагностический архив")
         self.assertEqual(observe.call_count, 9)
-        self.assertEqual(len([c for c in shell.call_args_list if c.args[:3] == ("shell", "input", "swipe")]), 9)
-        self.assertEqual(shell.call_count, 10)
+        shell.assert_called_once_with("shell", "wm", "size")
         tapped.assert_not_called()
         self.assertEqual([c.args[0] for c in read.call_args_list], [
             ["adb", "-e", "shell", "dumpsys", "window"], ["adb", "-e", "shell", "dumpsys", "power"],
@@ -156,16 +155,125 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
             "currentScreen": {"focus": "system_ui", "wakefulness": "asleep", "keyguard": None},
         })
 
-    def test_successful_press_performs_no_extra_observation_or_navigation(self):
-        root = ET.fromstring('<hierarchy><node package="io.syn443.android" text="Диагностический архив" bounds="[1,2][100,30]"/></hierarchy>')
+    @staticmethod
+    def operator_tree(label="Диагностический архив", bounds="[40,400][650,520]", *, anchor=None):
+        root = ET.Element("hierarchy")
+        attrs = {"package": "io.syn443.android", "enabled": "true"}
+        scroll = ET.SubElement(root, "node", **attrs, scrollable="true", bounds="[0,60][1080,1800]")
+        if anchor:
+            ET.SubElement(scroll, "node", **attrs, text=anchor, bounds="[10,350][900,400]")
+        else:
+            button = ET.SubElement(scroll, "node", **attrs, bounds=bounds, clickable="true")
+            ET.SubElement(button, "node", **attrs, text=label, bounds=bounds, clickable="false")
+        return root
+
+    @staticmethod
+    def operator_focus(activity=b".MainActivity", window=b"abc"):
+        return b"mCurrentFocus=Window{" + window + b" u0 io.syn443.android/" + activity + b"}\n"
+
+    def test_successful_press_requires_stable_owned_button_and_never_replays_a_tap(self):
+        first = self.operator_tree(bounds="[40,500][650,620]")
+        root = self.operator_tree()
+        focused = self.operator_focus()
         output = io.StringIO()
-        with patch("run_release_operator_consent.adb", return_value=b"Physical size: 1080x1920") as shell, \
-                patch("run_release_operator_consent.tree", return_value=root) as observe, \
+        with patch("run_release_operator_consent.adb", side_effect=[
+                b"Physical size: 1080x1920", focused, focused, self.operator_focus(window=b"def"),
+                self.operator_focus(window=b"def")]) as shell, \
+                patch("run_release_operator_consent.tree", side_effect=[first, root, root, root]) as observe, \
                 patch("run_release_operator_consent.tap") as tapped, \
+                patch("run_release_operator_consent.time.sleep"), \
                 patch("run_release_operator_consent.subprocess.run") as read, redirect_stdout(output):
             press("Диагностический архив")
-        self.assertEqual(shell.call_count, 1); self.assertEqual(observe.call_count, 1)
-        tapped.assert_called_once_with(root[0]); read.assert_not_called(); self.assertEqual(output.getvalue(), "")
+        self.assertEqual(observe.call_count, 4)
+        self.assertTrue(all(c.args == ("shell", "dumpsys", "window", "displays") for c in shell.call_args_list[1:]))
+        tapped.assert_called_once_with(root[0][0])
+        read.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+
+    def test_invalid_ambiguous_mixed_or_disabled_controls_never_receive_input(self):
+        for kind in ("mixed", "ambiguous", "disabled", "hidden", "unclickable", "empty", "oversized",
+                     "negative", "malformed", "outside", "unknown", "no_scroll", "invalid_scroll"):
+            root = self.operator_tree()
+            button, child = root[0][0], root[0][0][0]
+            if kind == "mixed":
+                ET.SubElement(root[0], "node", package="com.android.systemui")
+            elif kind == "ambiguous":
+                root[0].append(self.operator_tree()[0][0])
+            elif kind == "disabled":
+                button.set("enabled", "false")
+            elif kind == "hidden":
+                root[0].set("visible-to-user", "false")
+            elif kind == "unclickable":
+                button.set("clickable", "false")
+            elif kind == "empty":
+                root.clear()
+            elif kind == "oversized":
+                for _ in range(2049):
+                    ET.SubElement(root[0], "node", package="io.syn443.android")
+            elif kind == "negative":
+                button.set("bounds", "[-1,20][120,40]")
+            elif kind == "malformed":
+                child.set("bounds", "invalid[1,20][120,40]")
+            elif kind == "outside":
+                child.set("bounds", "[1,20][120,1940]")
+            elif kind == "unknown":
+                root = self.operator_tree(anchor="opaque-capture-marker")
+            else:
+                root = self.operator_tree(anchor="Secure Your Network")
+                if kind == "no_scroll":
+                    root[0].set("scrollable", "false")
+                else:
+                    root[0].set("bounds", "[-10,20][1080,1900]")
+            with self.subTest(kind=kind), patch("run_release_operator_consent.tree", return_value=root) as observe, \
+                    patch("run_release_operator_consent.adb", return_value=b"Physical size: 1080x1920") as shell, \
+                    patch("run_release_operator_consent.tap") as tapped, \
+                    patch("run_release_operator_consent.time.sleep"), \
+                    patch("run_release_operator_consent.operator_ui_failure", return_value={}), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(AssertionError, "^Release diagnostics control did not appear$"):
+                    press("Диагностический архив")
+                self.assertEqual(observe.call_count, 9)
+                shell.assert_called_once_with("shell", "wm", "size")
+                tapped.assert_not_called()
+
+    def test_foreign_anr_or_stale_focus_prevents_both_scroll_and_press(self):
+        focus = self.operator_focus()
+        foreign = b"mCurrentFocus=Window{abc u0 Application Not Responding: foreign.opaque}\n"
+        for rejected in (foreign, focus + focus, focus + b"mKeyguardShowing=true", focus.replace(b"u0", b"u1"),
+                         self.operator_focus(b".support.DiagnosticsActivity"), OSError("opaque-capture-marker")):
+            with self.subTest(rejected=rejected), patch("run_release_operator_consent.adb", side_effect=[
+                    b"Physical size: 1080x1920", rejected, focus, rejected, focus, focus]) as shell, \
+                    patch("run_release_operator_consent.tree", side_effect=[
+                        self.operator_tree(anchor="Secure Your Network"), *[self.operator_tree() for _ in range(4)]
+                    ]) as observe, patch("run_release_operator_consent.tap") as tapped, \
+                    patch("run_release_operator_consent.time.sleep"):
+                press("Диагностический архив")
+                self.assertEqual(observe.call_count, 5)
+                self.assertFalse(any(c.args[:2] == ("shell", "input") for c in shell.call_args_list))
+                tapped.assert_called_once()
+
+    def test_recognized_scroll_and_consent_require_the_matching_activity(self):
+        for label, anchor, activity, down in (
+                ("Диагностический архив", "Чат с администратором", b".MainActivity", False),
+                ("Разрешить на 15 минут", "Собрать архив", b"io.syn443.android.support.DiagnosticsActivity", True),
+                ("Отозвать доступ", "Статус для поддержки", b".support.DiagnosticsActivity", False)):
+            focus = self.operator_focus(activity)
+            visible = self.operator_tree(label)
+            visible[0][0].remove(visible[0][0][0])
+            visible[0][0].set("content-desc", label)
+            with self.subTest(label=label), patch("run_release_operator_consent.adb", side_effect=[
+                    b"Physical size: 1080x1920", focus, b"", focus, focus]) as shell, \
+                    patch("run_release_operator_consent.tree", side_effect=[
+                        self.operator_tree(anchor=anchor), visible, visible]) as observe, \
+                    patch("run_release_operator_consent.tap", side_effect=TimeoutError) as tapped, \
+                    patch("run_release_operator_consent.time.sleep"):
+                with self.assertRaises(TimeoutError):
+                    press(label)
+                self.assertEqual(observe.call_count, 3)
+                gestures = [c.args for c in shell.call_args_list if c.args[:2] == ("shell", "input")]
+                self.assertEqual(len(gestures), 1)
+                self.assertEqual(gestures[0][2], "swipe")
+                self.assertEqual(int(gestures[0][4]) > int(gestures[0][6]), down)
+                tapped.assert_called_once_with(visible[0][0])
 
     def test_unavailable_diagnostic_reads_remain_unknown_without_a_retry(self):
         with patch("run_release_operator_consent.subprocess.run", side_effect=[

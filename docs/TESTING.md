@@ -14,8 +14,29 @@ receipt expires with the session, route, lease or underlay.
 Nine required emulator outcomes cover the socket and host boundaries.
 Native CI requires five bridge and five peer cases both normally and
 under the race detector. Fixtures use synthetic sockets or local test
-peers. These checks exercise the components separately. The service
-does not yet request this reverse transition on a real network.
+peers. These checks exercise the components separately.
+
+## Return from VLESS on ordinary cellular
+
+The controller requests a direct observation only when the current
+enrolled peer runs through VLESS. It requires two agreeing cellular
+measurements, an automatic mode, a fresh matching native report,
+a signed IPv4 target and an IPv4 route on the same physical network.
+An ordinary cellular report must omit the temporary mode deadline.
+The signed lease, decision and management response still expire.
+The identity can be reused only after confirmed retirement. The new
+engine inherits the remaining routing interval and needs fresh
+evidence for any later switch.
+
+The detector and return dialer read a socket option before calling
+Android VPN protection. This creates the kernel descriptor without
+connecting. A rejected or throwing protection callback closes the
+unconnected socket and cannot count as evidence of a restricted path.
+
+Fourteen emulator checks cover these conditions and use a loopback
+listener for descriptor transfer. A stale or cancelled call must
+discard any late host handle. This suite does not prove a live
+provider or a return on Wi-Fi.
 
 Engine API 2 introduced a private, same-UID check. The controller binds the
 current automatic cellular decision, policy, peer namespace, direct owner
@@ -43,16 +64,15 @@ revocation. The tests drive the handoff directly with simulated observations.
 The ordinary service passes the exact launch stamp from render through bind.
 
 The client still declines policies with the restricted detour marker.
-Before enabling them, the controller must bind automatic detection to
-the live native owner, retain the exact handoff across a confirmed stop,
-and prove a safe return to Direct. A failed check, a cancelled transition
+Initial startup, the Wi-Fi return path and verification with a managed
+peer remain prerequisites for advertising the capability. A failed check, a cancelled transition
 or an uncertain stop cannot authorize another path. Verify the complete
 transition with a managed peer and independent network observations.
 
 ## Explicit direct management target
 
 A signed managed NetBird plan may pair the restricted detour with
-`direct_return_ipv4`. This is a single public IPv4 address for a future
+`direct_return_ipv4`. This is a single public IPv4 address for a
 direct management check against the signed HTTPS origin on port 443.
 It does not change the management URL or authorize a DNS lookup.
 The field is absent by default. Without it a restricted connection
@@ -81,8 +101,7 @@ direct fallback follows a failed probe.
 The emulator gate checks 16 routing, scheduling and lifecycle outcomes per
 API. The Go test also exercises 14 rejected peer states before any dial.
 The VLESS switch uses a synthetic enrolled peer in these tests. Negotiation
-of the capability stays disabled. Initial launch, return to direct mode
-and testing against a live peer are separate requirements.
+of the capability stays disabled until the remaining paths are verified.
 
 ## Saving a reviewed DNS draft from the mobile editor
 
