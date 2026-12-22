@@ -112,6 +112,20 @@ def scan_history():
     return problems
 
 
+def elf_credential_shape(data):
+    """Explain a blocked native library without emitting matched bytes or identifiers."""
+    shapes = set()
+    for match in PATTERNS["credential-url"].finditer(data.decode("utf-8", errors="replace")):
+        value = match.group()
+        if "\0" in value:
+            shapes.add("nul-boundary")
+        elif "\ufffd" in value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            shapes.add("nontext")
+        else:
+            shapes.add("text")
+    return sorted(shapes)
+
+
 def scan_payload(data, location, depth=0):
     if zipfile.is_zipfile(io.BytesIO(data)):
         if depth >= 3:
@@ -126,7 +140,11 @@ def scan_payload(data, location, depth=0):
                 if not member.is_dir():
                     problems.extend(scan_payload(archive.read(member), location + ":" + member.filename, depth + 1))
         return problems
-    return [(location, rule) for rule in sorted(findings(data))]
+    rules = findings(data)
+    if data.startswith(b"\x7fELF") and "credential-url" in rules:
+        # A shape is diagnostic only. Every original rule still fails the job.
+        rules.update("elf-url-" + shape for shape in elf_credential_shape(data))
+    return [(location, rule) for rule in sorted(rules)]
 
 
 def scan_files(paths):

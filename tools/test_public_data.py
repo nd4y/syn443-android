@@ -28,6 +28,16 @@ class PublicDataTest(unittest.TestCase):
         self.assertIn("credential-url", findings(("https://" + "synthetic:placeholder@" + "example.invalid").encode()))
         self.assertFalse(findings(b"https://example.invalid:443/path"))
 
+    def test_native_url_diagnostics_never_clear_a_match_or_print_any_values(self):
+        from check_public_data import scan_payload
+        prefix = b"\x7fELF\0https://" + b"synthetic:"
+        for fragment, shape in ((b"placeholder", "text"), (b"p\0b", "nul-boundary"), (b"p\xffb", "nontext")):
+            data = prefix + fragment + b"@example.invalid"
+            self.assertEqual(scan_payload(data, "module"), [
+                ("module", "credential-url"), ("module", "elf-url-" + shape)])
+            self.assertEqual(scan_payload(data[4:], "asset"), [("asset", "credential-url")])
+        self.assertEqual(scan_payload(prefix + b"443/path", "module"), [])
+
     def test_history_scans_deleted_blobs_and_binary_bytes_on_other_refs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
