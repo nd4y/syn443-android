@@ -221,6 +221,11 @@ jobs:
             echo "The separate-UID ADB fixture belongs only to the Android test APK."
             exit 1
           fi
+      - name: Require a single packaged VPN service in the debug app
+        run: |
+          set -euo pipefail
+          apkanalyzer manifest print app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/debug-manifest.xml"
+          python3 tools/release_input.py --check-vpn-service "$RUNNER_TEMP/debug-manifest.xml"
       - name: Scan APK payloads
         run: |
           python3 tools/check_apk_assets.py
