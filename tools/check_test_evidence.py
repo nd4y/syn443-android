@@ -989,6 +989,15 @@ STABILITY_WINDOW_REQUIRED = {
 if mode in STABILITY_WINDOW_REQUIRED:
     assert set(STABILITY_WINDOW_REQUIRED[mode]) <= set(identities), 'Missing full stability window outcomes'
 
+INVENTORY_READ_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AuthProtocolTest', 'extendedInventoryIsAnExplicitBoundReadWithoutFeatureOptIns'),
+        ('io.syn443.identity.AuthProtocolTest', 'extendedInventoryRejectsAmbiguousUnsupportedOrInconsistentReplies'),
+    ],
+}
+if mode in INVENTORY_READ_REQUIRED:
+    assert set(INVENTORY_READ_REQUIRED[mode]) <= set(identities), 'Missing inventory read outcomes'
+
 MOBILE_OIDC_REQUIRED = {
     'identity': [
         ('io.syn443.identity.IdentityTest', 'pkceBrowserRequestBindsExactIssuerCallbackStateNonceAndKey'),

@@ -326,7 +326,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         enrollmentRefreshUntilMs: Long? = null, beforeDispatch: ((Int, Long) -> Unit)? = null,
         foregroundSupportDispatch: (() -> Unit)? = null, cellularPolicyDispatch: (() -> Unit)? = null,
         acceptCellularPolicyRefusal: Boolean = false, recoveryDispatch: (() -> Unit)? = null,
-        deferCapabilityRead: Boolean = false, onFirstWrite: (() -> Unit)? = null):Delivered {
+        deferCapabilityRead: Boolean = false, extendedInventory: Boolean = false, onFirstWrite: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         if (onFirstWrite != null) check(enrollmentRefreshUntilMs != null && body != null)
@@ -378,6 +378,10 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             if (body == null && (path == "/v1/device/policy" || path == "/v1/device/capabilities" ||
                     path == "/v1/devices/capabilities"))
                 headers["X-SYN443-Accept-HTTPS-Body"] = "1"
+            if (extendedInventory) {
+                check(path == "/v1/device/capabilities" && body == null)
+                headers["X-SYN443-Accept-Extended-Capabilities"] = "1"
+            }
             if(acceptMeasurementScope) {
                 check(path=="/v1/device/policy" && body==null)
                 headers["X-SYN443-Accept-Measurement-Scope"]="1"
@@ -498,6 +502,18 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
             else -> IdentityOperation.legacyEnrollmentCapabilities
         }
     }
+    /** Inspect the independent approval head without changing the durable
+     * enrollment declaration, issuing a proposal or enabling a policy mode. */
+    fun approvedInventory(current: SessionReply, scope: IdentityScope): CapabilitySnapshot = checked {
+        bound(current)
+        if (current.time.window(boot(), elapsed()).upperMs >= current.session.accessUntilMs)
+            throw AuthException(AuthFailure.REAUTHENTICATE)
+        val observed = apiBytes("/v1/device/capabilities", null, current.session.accessToken,
+            current.session.nonce, current.time, scope, 8192, extendedInventory = true)
+        val schema = requireNotNull(observed.reply.single("x-syn443-device-capability-schema"))
+        CapabilityNegotiation.inventory(Policy.utf8(observed.reply.body), schema)
+    }
+
     fun negotiateCapabilities(current:SessionReply,implemented:List<String>,scope:IdentityScope,
         awaitingAssignment: Boolean = false):List<String>? = checked {
         bound(current)

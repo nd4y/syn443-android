@@ -471,6 +471,74 @@ class AuthProtocolTest {
         assertEquals(5,f.requests.size)
     }
 
+    private fun fullDeviceInventory(): List<String> = (IdentityOperation.supportedCapabilities + listOf(
+        CapabilityNegotiation.CELLULAR_DETECTION, "netbird.direct", "netbird.vless", "netbird.restricted.v1"
+    )).sorted()
+
+    private fun inventoryWire(names: List<String>, revision: Long): String {
+        val sorted = names.sorted()
+        val digest = Identity.hash(Canonical.encode(JsonArray(sorted.map(::JsonPrimitive))).toByteArray(Charsets.UTF_8))
+        return Canonical.encode(buildJsonObject {
+            put("version", revision)
+            put("hash", digest)
+            put("capabilities", JsonArray(sorted.map(::JsonPrimitive)))
+            put("authorityHash", Identity.hash("inventory-fixture".toByteArray()))
+        })
+    }
+
+    @Test fun extendedInventoryIsAnExplicitBoundReadWithoutFeatureOptIns() {
+        val full = fullDeviceInventory()
+        val original = IdentityOperation.supportedCapabilities.sorted()
+        assertEquals(22, full.size)
+        for ((schema, inventory) in listOf("18/15" to original,
+            "19/16" to (original + CapabilityNegotiation.CELLULAR_DETECTION).sorted(), "22/19" to full)) {
+            val f = Fixture()
+            var calls = 0
+            f.handler = { method, url, headers, body, _, _ ->
+                calls++
+                assertEquals("GET", method)
+                assertEquals(b.apiOrigin + "/v1/device/capabilities", url)
+                assertNull(body)
+                assertEquals("1", headers["X-SYN443-Accept-HTTPS-Body"])
+                assertEquals("1", headers["X-SYN443-Accept-Extended-Capabilities"])
+                assertFalse(headers.containsKey("X-SYN443-Accept-Cellular-Detection"))
+                assertFalse(headers.containsKey("X-SYN443-Accept-NetBird-Restricted"))
+                json(text = inventoryWire(inventory, inventory.size - 3L),
+                    extra = mapOf("x-syn443-device-capability-schema" to schema))
+            }
+            val observed = f.client.approvedInventory(f.current(), IdentityScope())
+            assertEquals(inventory, observed.capabilities)
+            assertEquals(inventory.size - 3L, observed.version)
+            assertEquals(1, calls)
+            assertFalse(observed.toString().contains(observed.authorityHash))
+            assertEquals(original, IdentityOperation.supportedCapabilities.sorted())
+        }
+        assertThrows(IllegalArgumentException::class.java) { CapabilityNegotiation.snapshot(inventoryWire(full, 19)) }
+        assertThrows(IllegalArgumentException::class.java) { CapabilityNegotiation.declaration(full) }
+    }
+
+    @Test fun extendedInventoryRejectsAmbiguousUnsupportedOrInconsistentReplies() {
+        val full = fullDeviceInventory()
+        val ok = inventoryWire(full, 19)
+        for ((hints, wire) in listOf(
+            emptyList<String>() to ok, listOf("22/19", "22/19") to ok, listOf("22/19, 22/19") to ok,
+            listOf("23/20") to ok, listOf("19/16") to ok, listOf("18/15") to ok,
+            listOf("22/19") to inventoryWire(full + "extra", 19),
+            listOf("22/19") to inventoryWire(full, 20),
+            listOf("22/19") to inventoryWire(full.dropLast(1), 19),
+            listOf("22/19") to inventoryWire(full.dropLast(1) + full.first(), 19),
+            listOf("22/19") to ok.replace("netbird.direct", "netbird.changed")
+        )) {
+            val f = Fixture()
+            f.handler = { method, _, _, _, _, _ ->
+                assertEquals("GET", method)
+                val response = json(text = wire)
+                response.copy(headers = response.headers + ("x-syn443-device-capability-schema" to hints))
+            }
+            assertThrows(AuthException::class.java) { f.client.approvedInventory(f.current(), IdentityScope()) }
+        }
+    }
+
     @Test fun httpsBodyOptInAndProposalsRespectServerSchemaAndDetectorApproval() {
         val current = IdentityOperation.supportedCapabilities
         val xmux = IdentityOperation.xmuxCapabilities

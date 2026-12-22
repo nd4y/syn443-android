@@ -13,6 +13,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing full stability window outcomes')
 
+    def test_inventory_discovery_requires_explicit_bound_reads(self):
+        self.assert_named_outcome_gate('INVENTORY_READ_REQUIRED', [
+            ('identity', 2, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing inventory read outcomes')
+
     def test_mobile_oidc_requires_exact_callback_and_token_outcomes(self):
         self.assert_named_outcome_gate('MOBILE_OIDC_REQUIRED', [
             ('identity', 8, 'core/identity/src/test/kotlin/io/syn443/identity'),
