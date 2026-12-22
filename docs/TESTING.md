@@ -1262,6 +1262,17 @@ query ends the sample. There is no retry, warm-up or deadline extension.
 Distinct assertion lines identify the failed phase in sanitized CI output.
 The post-handover query still needs a fresh answer before the old TTL ends.
 
+### Explicit DNS dependencies
+
+Android validates declared resolver dependencies before import, assignment
+and rendering. A DNS transport may use a proxy whose own first hop needs
+resolution. Such a loop is rejected even when only the second member of a
+selector or URL test group is cyclic. DNS and outbound tags are separate.
+An explicit resolver overrides the route default. An IP address or a
+hostname handed to a remote carrier adds no local lookup. This check
+does not infer a bootstrap dependency from the default destination for
+application DNS queries. It does not add a resolver or contact the network.
+
 ### Recovery after two closed TLS handshakes
 
 The current mandatory internet check distinguishes two observed TLS EOFs
