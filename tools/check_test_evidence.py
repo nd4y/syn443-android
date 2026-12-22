@@ -963,6 +963,23 @@ MANAGED_NETWORK_MODE_REQUIRED = {
 if mode in MANAGED_NETWORK_MODE_REQUIRED:
     assert set(MANAGED_NETWORK_MODE_REQUIRED[mode]) <= set(identities), "Missing managed network mode outcomes"
 
+DIRECT_RETURN_REQUIRED = {
+    'policy': [
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'optionalDirectReturnBindsCanonicalDnsOriginAndPublicIPv4'),
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'directReturnRejectsPrivateMalformedAndNonIPv4Targets'),
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'directReturnRejectsAmbiguousOriginsAndNonDnsNames'),
+        ('io.syn443.policy.RestrictedNetBirdPolicyTest', 'directReturnMarkerCannotEscapeItsManagedRestrictedOutbound'),
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedDirectReturnRequiresRestrictedPlanAndKeepsAdmissionDisabled'),
+    ],
+    'emulator': [
+        ('io.syn443.android.RestrictedOverlayRenderTest', 'directReturnPermissionIsNeverProjectedIntoEitherSdkBranch'),
+        ('io.syn443.android.TransportPathsTest', 'directReturnPermissionCannotEnterLocalConfigOrAnUnrelatedTransport'),
+        ('io.syn443.android.OverlayHandoffTest', 'aSuccessfulReturnObservationStillRequiresASeparateSignedTarget'),
+    ],
+}
+if mode in DIRECT_RETURN_REQUIRED:
+    assert set(DIRECT_RETURN_REQUIRED[mode]) <= set(identities), 'Missing explicit direct management target outcomes'
+
 RESTRICTED_NETBIRD_REQUIRED = {
     'policy': [
         ('io.syn443.policy.AdaptivePolicyTest', 'signedRestrictedNetBirdRequiresExactCapabilitiesWithoutEnablingAdmission'),

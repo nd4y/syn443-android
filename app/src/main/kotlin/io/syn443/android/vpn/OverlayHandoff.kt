@@ -86,7 +86,8 @@ internal class OverlayHandoff(
     ): CellularModeEvidence.Proof? {
         val time = now()
         if (terminated || rendering || active != null || time < 0 || !material.available() || material.launchMode != "keyless") return null
-        if (policy.restrictedNetBird == null) return null
+        val plan = policy.restrictedNetBird ?: return null
+        if (viaVless && plan.directReturnIPv4 == null) return null
         if (current() != fence) return null
         val (scope, choice) = fence
         val route = scope.route

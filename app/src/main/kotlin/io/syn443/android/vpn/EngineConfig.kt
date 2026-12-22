@@ -47,6 +47,11 @@ object EngineConfig {
                                 (branch != null && depth == 2 && key == "restricted_detour")) {
                                 "restricted_overlay_unavailable"
                             }
+                            if (RestrictedNetBirdPolicy.isDirectReturnField(key)) {
+                                require(branch != null && depth == 2 && key == "direct_return_ipv4") {
+                                    "restricted_overlay_unavailable"
+                                }
+                            }
                             require(keys.size < 256 && keys.add(key))
                             if (tlsOptions && key.equals("insecure", ignoreCase = true)) {
                                 require(depth < 32 && reader.peek() == android.util.JsonToken.BOOLEAN && !reader.nextBoolean()) {
@@ -421,7 +426,8 @@ object EngineConfig {
                 require(material.launchMode == "keyless")
                 material.requireCurrent()
                 val signed = requireNotNull(RestrictedNetBirdPolicy.fromEngine(raw))
-                require(signed.overlayTag == plan.overlayTag && signed.restrictedDetour == plan.restrictedDetour)
+                require(signed.overlayTag == plan.overlayTag && signed.restrictedDetour == plan.restrictedDetour &&
+                    signed.managementOrigin == plan.managementOrigin && signed.directReturnIPv4 == plan.directReturnIPv4)
                 // Validate both choices against the exact original bytes, including
                 // adaptive input size, duplicate fields, owner and credential binding.
                 // Only the selected copy receives a native identity namespace.

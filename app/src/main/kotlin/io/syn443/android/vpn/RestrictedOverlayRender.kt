@@ -21,9 +21,13 @@ internal object RestrictedOverlayRender {
         fun project(source: JSONObject): JSONObject = try {
             val raw = source.toString()
             val actual = RestrictedNetBirdPolicy.parseOutbound(Canonical.parse(raw).jsonObject)
-            require(actual.overlayTag == plan.overlayTag && actual.restrictedDetour == plan.restrictedDetour)
+            require(actual.overlayTag == plan.overlayTag && actual.restrictedDetour == plan.restrictedDetour &&
+                actual.managementOrigin == plan.managementOrigin && actual.directReturnIPv4 == plan.directReturnIPv4)
             JSONObject(raw).apply {
                 remove("restricted_detour")
+                // A permission for a separate controller check is not an SDK
+                // option, an alternate endpoint or authority to bypass VLESS.
+                remove("direct_return_ipv4")
                 if (viaVless) {
                     remove("direct_ice_timeout_seconds")
                     put("connection_mode", "vless")
