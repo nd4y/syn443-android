@@ -794,6 +794,33 @@ class PackagedInstrumentationTest(unittest.TestCase):
         self.assertIn('runner_stopped; completed=0/2; active=io.syn443.android.AdminOperationRouteTest.', str(error.exception))
         self.assertNotIn('private synthetic detail', str(error.exception))
 
+    def test_phase_timeout_keeps_only_finished_sanitized_vpn_faults_from_the_expected_phase(self):
+        names = ('realTunTrafficAndExplicitStop', 'closingActivityDoesNotStopVpn')
+        expected = {(VPN_LIFECYCLE_CLASS, name) for name in names}
+
+        def status(i, code):
+            return event(names[i], i + 1, code).replace('io.syn443.android.ExampleTest', VPN_LIFECYCLE_CLASS)
+
+        header = ('INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: VPN lifecycle deadline exceeded: '
+                  'phase=Off, reason=user_stop, wifi=true, stage=setup_stop, desiredOn=false, '
+                  'engineStateKnown=true, engineActive=false, processPresent=true, resetReady=false, '
+                  'tunnelSeen=false\nCaused by: private-marker\n')
+        start = status(0, 1) + header
+        complete = start + status(0, -2)
+        for raw, inventory, visible in (
+                (complete + status(1, 1) + header, expected, True),
+                (complete + status(1, 1) + header + status(1, -2), expected, True),
+                (start, expected, False), (complete, None, False),
+                (start + status(0, 0), expected, False),
+                (start + header + status(0, -2), expected, False),
+                (complete, {(VPN_LIFECYCLE_CLASS, 'other')}, False)):
+            with self.subTest(visible=visible), redirect_stdout(io.StringIO()) as log:
+                err = deadline_failure(raw.encode(), expected=inventory)
+                self.assertIsInstance(err, InstrumentationInterrupted)
+                self.assertNotIn('private-marker', log.getvalue() + str(err))
+                self.assertEqual(int(visible), log.getvalue().count('VPN lifecycle deadline: stage=setup_stop'))
+                self.assertEqual(int(visible), log.getvalue().count('phase timeout: case=1'))
+
     def test_deadline_reports_completed_tests_and_last_checked_in_method_without_raw_output(self):
         name = 'explicitNativeSearchKeepsPrefixAcrossPagesAndForgetsItOnForegroundLoss'
         active = SECOND.replace('ExampleTest', 'AdminOperationRouteTest').replace('secondCase', name)

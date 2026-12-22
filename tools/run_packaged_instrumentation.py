@@ -337,6 +337,17 @@ def _main_receipt_summary(timing, expected, cases, active):
           f'active={current} active_observed_ms={duration} slowest_completed_ms={slowest}')
 
 
+def _report_vpn_snapshot(snapshot):
+    phase, reason, wifi, fixture, *flags = snapshot
+    print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
+    if flags:
+        stage, desired, known, engine, process, reset, seen = flags
+        print(f'VPN lifecycle deadline: stage={stage}, desiredOn={desired}, engineStateKnown={known}, '
+              f'engineActive={engine}, processPresent={process}, resetReady={reset}, tunnelSeen={seen}')
+    if fixture is not None:
+        print(f'VPN fixture Wi-Fi: {fixture}')
+
+
 def parse_run(output, *, timed_out=False, timing=None, expected=None):
     """Require a matching start and finish for each AndroidJUnitRunner result."""
     fields = {}
@@ -441,6 +452,14 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     source_lines[active] = int(frame[1])
     if timed_out:
         _main_receipt_summary(timing, expected, cases, active)
+        # A stalled owner can consume every subsequent setup deadline. Keep
+        # only the earliest complete, sanitized failure from this exact phase.
+        if expected and all(owner == VPN_LIFECYCLE_CLASS for owner, _ in expected):
+            for position, (identity, code) in enumerate(cases.items(), 1):
+                if code in (-1, -2) and vpn_snapshots.get(identity) is not None:
+                    print(f'Completed VPN deadline before phase timeout: case={position}')
+                    _report_vpn_snapshot(vpn_snapshots[identity])
+                    break
         raise interruption(None, len(cases), total, active)
     if not finished or not cases:
         raise ValueError('Missing instrumentation completion')
@@ -490,14 +509,7 @@ def parse_run(output, *, timed_out=False, timing=None, expected=None):
                     print(f'Handover changed: result={outcome}, received/matched/sent={bits}, '
                           f'same-owner/generation/epoch/tunnel/online={same}{extra}')
             if code in (-1, -2) and vpn_snapshots.get((classname, method)) is not None:
-                phase, reason, wifi, fixture, *flags = vpn_snapshots[classname, method]
-                print(f'VPN lifecycle snapshot: phase={phase}, reason={reason}, wifi={wifi}')
-                if flags:
-                    stage, desired, known, engine, process, reset, seen = flags
-                    print(f'VPN lifecycle deadline: stage={stage}, desiredOn={desired}, engineStateKnown={known}, '
-                          f'engineActive={engine}, processPresent={process}, resetReady={reset}, tunnelSeen={seen}')
-                if fixture is not None:
-                    print(f'VPN fixture Wi-Fi: {fixture}')
+                _report_vpn_snapshot(vpn_snapshots[classname, method])
             if (classname, method) in large_text_checkpoints:
                 stage, checkpoint = large_text_checkpoints[classname, method]
                 print(f'Large-text checkpoint: stage={stage}, code={checkpoint}')
