@@ -375,7 +375,19 @@ jobs:
           script: |
             bash tools/run_installer_acceptance.sh
             bash tools/run_root_rotation_acceptance.sh
+            bash tools/run_installer_acceptance.sh --online-upgrade
+            python3 tools/check_online_upgrade.py
             python3 tools/finish_installer_emulator.py
+      - name: Check the isolated Online upgrade outcome
+        run: |
+          python3 tools/check_public_data.py "$RUNNER_TEMP/upgrade-fixture/online-success.xml"
+          bash tools/scan_secrets.sh "$RUNNER_TEMP/upgrade-fixture/online-success.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: syn443-online-upgrade-outcome
+          path: ${{ runner.temp }}/upgrade-fixture/online-success.xml
+          if-no-files-found: error
+          retention-days: 7
       - name: Scan only the allowlisted root migration outcome
         run: |
           python3 tools/check_public_data.py "$RUNNER_TEMP/syn443-root-rotation-private/public-tests.xml"

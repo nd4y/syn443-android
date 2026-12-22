@@ -107,6 +107,86 @@ class FailoverAdmissionTest {
         assertEquals("reserve-a", choose(history = false))
     }
 
+    private data class Reserve(val successes: Int, val latencyMs: Long, val energy: Int = 1)
+
+    // Both reserves finish in the same batch. Only the last two batches fail
+    // the primary, so no earlier choice can affect the rank under test.
+    private fun expectReserve(winner: String, a: Reserve, b: Reserve, gapAfterFiveMs: Long = 1_000) {
+        val count = maxOf(a.successes, b.successes)
+        for (reverse in listOf(false, true)) {
+            val admission = FailoverAdmission(context, ExitClass.privateRoute, members, "comparison",
+                mapOf("reserve-a" to a.energy, "reserve-b" to b.energy))
+            for (n in 1..count) {
+                val now = if (n <= 5) n * 1_000L else 5_000L + gapAfterFiveMs + (n - 6) * 1_000L
+                fun reserve(id: String, spec: Reserve) = if (n <= count - spec.successes) null else
+                    sample(id, n, ProbeVerdict.VERIFIED, spec.latencyMs).copy(sampledAtMs = now)
+                val rows = listOfNotNull(reserve("reserve-a", a), reserve("reserve-b", b))
+                val verdict = if (n > count - 2) ProbeVerdict.CONFIRMED_PATH_FAILURE else ProbeVerdict.VERIFIED
+                val choice = admission.decide(context, n.toLong(), "probe-$n", now, "primary",
+                    sample("primary", n, verdict).copy(sampledAtMs = now), if (reverse) rows.reversed() else rows)
+                if (n < count) assertNull(choice)
+                else assertEquals(FailoverChoice("primary", winner, "probe-$n"), choice)
+            }
+        }
+    }
+
+    @Test fun reserveRankUsesLatencyBandsAndStableIdInEitherOrder() {
+        expectReserve("reserve-a", Reserve(2, 24), Reserve(2, 1))
+        expectReserve("reserve-b", Reserve(2, 25), Reserve(2, 24))
+        expectReserve("reserve-a", Reserve(2, 49), Reserve(2, 25))
+        expectReserve("reserve-b", Reserve(2, 50), Reserve(2, 49))
+    }
+
+    @Test fun reserveRankCapsStabilityBeforeEnergyLatencyAndConfidence() {
+        // The fifth success still improves stability. Further successes can
+        // improve confidence only after energy and latency bands have tied.
+        expectReserve("reserve-b", Reserve(4, 1, 0), Reserve(5, 300, 2))
+        expectReserve("reserve-a", Reserve(5, 300, 0), Reserve(10, 1, 2))
+        expectReserve("reserve-b", Reserve(10, 25), Reserve(5, 24))
+        expectReserve("reserve-a", Reserve(5, 24), Reserve(9, 1))
+        expectReserve("reserve-b", Reserve(9, 1), Reserve(10, 24))
+        expectReserve("reserve-a", Reserve(10, 24), Reserve(11, 1))
+    }
+
+    @Test fun confidenceExpiresAtTheContinuityBoundary() {
+        // Only B has five successes before the gap. Both then earn five.
+        expectReserve("reserve-b", Reserve(5, 10), Reserve(10, 10), gapAfterFiveMs = 119_999)
+        expectReserve("reserve-a", Reserve(5, 10), Reserve(10, 10), gapAfterFiveMs = 120_000)
+
+        // A confirmed failure also breaks B's streak, even within the time window.
+        val admission = make()
+        for (n in 1..11) {
+            val primary = if (n < 10) ProbeVerdict.VERIFIED else ProbeVerdict.CONFIRMED_PATH_FAILURE
+            val b = if (n == 6) ProbeVerdict.CONFIRMED_PATH_FAILURE else ProbeVerdict.VERIFIED
+            val reserves = listOf(sample("reserve-b", n, b), sample("reserve-a", n, ProbeVerdict.VERIFIED))
+            val choice = admission.decide(context, n.toLong(), "probe-$n", n * 1_000L, "primary",
+                sample("primary", n, primary), if (n <= 6) reserves.take(1) else reserves)
+            if (n < 11) assertNull(choice)
+            else assertEquals(FailoverChoice("primary", "reserve-a", "probe-11"), choice)
+        }
+    }
+
+    @Test fun newNetworkEpochStartsWithoutReserveHistory() {
+        val previous = make()
+        val next = context.copy(networkEpoch = context.networkEpoch + 1)
+        fun batch(admission: FailoverAdmission, scope: Context, n: Int): FailoverChoice? {
+            val verdict = if (n < 10) ProbeVerdict.VERIFIED else ProbeVerdict.CONFIRMED_PATH_FAILURE
+            val reserves = listOf("reserve-b", "reserve-a").map { sample(it, n, ProbeVerdict.VERIFIED) }
+            return admission.decide(scope, n.toLong(), "probe-$n", n * 1_000L, "primary",
+                sample("primary", n, verdict), if (n <= 5) reserves.take(1) else reserves)
+        }
+        // Previous epoch has one confirmed failure and more confidence in B.
+        for (n in 1..10) assertNull(batch(previous, context, n))
+        assertNull(batch(previous, next, 11))
+        assertEquals(FailoverChoice("primary", "reserve-b", "probe-11"), batch(previous, context, 11))
+
+        // The new owner has neither the old confirmation nor its switch hold-down.
+        val current = FailoverAdmission(next, ExitClass.privateRoute, members, "comparison")
+        assertNull(batch(current, context, 10))
+        assertNull(batch(current, next, 11))
+        assertEquals(FailoverChoice("primary", "reserve-a", "probe-12"), batch(current, next, 12))
+    }
+
     @Test fun evidenceFromAnotherExitCannotAuthorizeAReplacementOrAdvanceFailureCount() {
         for ((required, wrong) in listOf(ExitClass.RU to ExitClass.NON_RU, ExitClass.NON_RU to ExitClass.RU)) {
             val d = FailoverAdmission(context, required, members, "comparison")

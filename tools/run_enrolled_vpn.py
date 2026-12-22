@@ -1,6 +1,7 @@
 """Actual TLS/PKCE/DPoP -> controller -> signed policy -> isolated Go/TUN on a disposable emulator."""
 import base64
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from chat_recovery_fixture import ChatRecoveryScenario
 import hashlib
@@ -19,7 +20,7 @@ import time
 import xml.etree.ElementTree as ET
 from enrollment_fixture import DIAGNOSTIC_COUNTER_KEYS, ISSUER_DISCOVERY, Fixture, decode
 from emulator_policy_ui import classified_focus_snapshot, tap, tree
-from run_vpn_process_faults import ROOT, PACKAGE, URI, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
+from run_vpn_process_faults import ROOT, PACKAGE, URI, ControlUnavailable, Proxy, Server, adb, call, pid, await_condition, vpn_stopped
 from run_route_lifecycle import RouteProxy, exchange_through_proxy
 from known_start_slo import SAMPLES, StartupCampaign
 from support_status_fixture import OFFER_PATH, RESULT_PATH, SupportStatusScenario
@@ -381,6 +382,183 @@ def root_rotation_phase(phase):
         'Installed root migration fixture failed'
 
 
+def installed_version():
+    versions = re.findall(rb'^\s*versionCode=(\d+)\b', adb('shell', 'dumpsys', 'package', PACKAGE), re.MULTILINE)
+    if len(versions) != 1:
+        raise ValueError('Installed package version is ambiguous')
+    return int(versions[0])
+
+
+def installed_uid():
+    data = adb('shell', 'pm', 'list', 'packages', '-U', PACKAGE).splitlines()
+    matches = [line for line in data if re.fullmatch(rb'package:io\.syn443\.android uid:\d+', line)]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def online_upgrade_fixture():
+    from build_manifest import describe
+    if (not __debug__ or os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
+            or adb('emu', 'avd', 'name').splitlines() != [b'syn443-ci', b'OK']
+            or adb('shell', 'getprop', 'ro.hardware').strip() not in (b'ranchu', b'goldfish')
+            or adb('shell', 'getprop', 'ro.build.version.sdk').strip() != b'35'):
+        raise ValueError('Online upgrade requires the disposable API 35 CI emulator')
+    directory = upgrade_directory()
+    receipt = json.loads((directory / 'upgrade.json').read_bytes())
+    if (type(receipt.get('previous')) is not int or type(receipt.get('following')) is not int
+            or receipt['previous'] <= 0 or receipt['following'] != receipt['previous'] + 1
+            or receipt.get('sameVersionRollback', False) is not False
+            or describe(directory.parent / 'base-debug.apk')['sha256'] != receipt['baseSha256']
+            or describe(directory / 'new-debug.apk') != receipt['candidate']
+            or installed_version() != receipt['previous']):
+        raise ValueError('Online upgrade does not match the verified APK pair')
+    return receipt
+
+
+def _upgrade_owners(*, ready=False):
+    try:
+        controller, engine = pid(':controller', timeout=8), pid(':engine', timeout=8)
+    except ControlUnavailable:
+        # Ordinary process polls retry ambiguous pidof results. Here any
+        # observation with two matching owners invalidates the handover.
+        raise AssertionError('Multiple VPN process owners during APK replacement') from None
+    links = adb('shell', 'ip', 'link', timeout=8)
+    assert re.search(rb'(?m)^[1-9]\d*: lo: ', links)
+    tunnels = re.findall(rb'(?m)^([1-9]\d*): (tun\d+)(?:@[^:\s]+)?: <([^>\r\n]+)>', links)
+    assert len(tunnels) <= 1, 'Concurrent VPN interfaces during APK replacement'
+    if ready:
+        assert controller and engine and tunnels and b'UP' in tunnels[0][2].split(b',')
+    return controller, engine, tunnels[0][0] if tunnels else None
+
+
+@contextmanager
+def _watch_upgrade_owners(original):
+    # install -r blocks the driving thread. Keep sampling both process roles
+    # and the kernel interface throughout replacement and recovery.
+    stop = threading.Event()
+
+    def watch():
+        while True:
+            _upgrade_owners()
+            if stop.wait(.2):
+                return
+
+    assert _upgrade_owners(ready=True) == original
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        observation = pool.submit(watch)
+        try:
+            yield
+        finally:
+            stop.set()
+            observation.result()
+
+
+def _upgrade_recovery(before, original, proxy, progress):
+    # A provider read or foreground-open can itself record a missing marker.
+    # Require evidence from the replacement before either interaction.
+    outcome = None
+
+    def observed():
+        nonlocal outcome
+        try:
+            state = json.loads(adb('shell', 'run-as', PACKAGE, 'cat', 'no_backup/vpn-intent.json', timeout=8))
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            return False
+        assert state['desiredOn'] is True and state['generation'] == before['generation']
+        assert state['intentBoot'] == before['intentBoot'] and state['configRevision'] == before['configRevision']
+        assert state['phase'] != 'NeedsPermission', 'VPN permission lost during upgrade'
+        restricted = state['phase'] == 'NeedsAction' and state.get('reason') == 'os_start_restricted'
+        if state.get('resumeRequired') is True or restricted:
+            _, engine, tunnel = _upgrade_owners()
+            assert not engine and not tunnel
+            outcome = 'explicit'
+            return True
+        if state['phase'] != 'Online' or proxy.progress <= progress:
+            return False
+        if not any(event['sequence'] > before['eventSequence'] and event['phase'] == 'Online'
+                   and event['intentGeneration'] == before['generation'] for event in state['events']):
+            return False
+        current = _upgrade_owners()
+        if not all(current) or any(old == new for old, new in zip(original, current)):
+            return False
+        outcome = 'automatic'
+        return True
+
+    await_condition(observed, 120)
+    if outcome == 'explicit':
+        adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+
+        def resume_required():
+            state = call('status')
+            _, engine, tunnel = _upgrade_owners()
+            assert not engine and not tunnel and state.get('engineActive') is not True
+            assert state['desiredOn'] is True and state['generation'] == before['generation']
+            assert state['configRevision'] == before['configRevision'] and state['phase'] != 'NeedsPermission'
+            return (state.get('resumeRequired') is True and state['phase'] == 'NeedsAction'
+                    and state.get('reason') == 'explicit_resume_required' and state.get('engineStateKnown') is True
+                    and state['engineActive'] is False and state['policy'].get('activeRevision') == 1)
+
+        await_condition(resume_required, 30)
+        # Never replay a command with a missing acknowledgement.
+        assert call('connect')['generation'] == before['generation'] + 1
+    return outcome
+
+
+def check_online_upgrade(fixture, proxy, auth_generation, receipt):
+    def binding():
+        pairs = [(thumb, session['deviceId']) for thumb, session in fixture.sessions.copy().items()]
+        assert fixture.registrations == 1 and len(pairs) == 1 and all(pairs[0])
+        return pairs[0]
+
+    def online(revision, generation):
+        state = call('status')
+        assert state['desiredOn'] is True and state['generation'] == generation
+        assert state.get('resumeRequired') is False and state['intentBoot'] == before['intentBoot']
+        assert state['configRevision'] == before['configRevision']
+        assert state['policy'].get('managed') is True and state['policy'].get('source') == 'account'
+        auth = call('auth-status')
+        assert auth['generation'] == auth_generation and binding() == original_binding
+        return (committed_online(state, revision) and state.get('engineStateKnown') is True
+                and auth['phase'] == 'POLICY_CACHED')
+
+    original_binding = binding()
+    thumb = original_binding[0]
+    assert fixture.policy_requests > 0 and (thumb, 1) in fixture.envelopes and (thumb, 2) not in fixture.envelopes
+    before = call('status')
+    generation = before['generation']
+    assert type(generation) is int and generation > 0 and online(1, generation)
+    uid = installed_uid()
+    assert installed_version() == receipt['previous']
+    original = _upgrade_owners(ready=True)
+    exchange_through_proxy(proxy)
+    assert online(1, generation)
+    before = call('status')
+    assert before['generation'] == generation and committed_online(before, 1) and before['desiredOn'] is True
+    with _watch_upgrade_owners(original):
+        progress = proxy.progress
+        response = adb('install', '-r', str(upgrade_directory() / 'new-debug.apk'), timeout=120)
+        assert b'Success' in response.splitlines() and installed_version() == receipt['following'] and installed_uid() == uid
+        outcome = _upgrade_recovery(before, original, proxy, progress)
+        if outcome == 'explicit':
+            generation += 1
+        await_condition(lambda: online(1, generation), 90)
+        restored = _upgrade_owners(ready=True)
+        assert all(old != new for old, new in zip(original, restored))
+        exchange_through_proxy(proxy)
+        assert online(1, generation) and _upgrade_owners(ready=True) == restored
+        # The fixture counts GETs only after DPoP, nonce and access checks.
+        # Revision 2 is first offered after the upgraded APK has passed traffic.
+        requests = fixture.policy_requests
+        fixture.revision = 2
+        call('policy-refresh')
+        await_condition(lambda: fixture.policy_requests > requests and (thumb, 2) in fixture.envelopes
+                        and online(2, generation), 90)
+        exchange_through_proxy(proxy)
+        assert online(2, generation) and installed_uid() == uid
+        assert _upgrade_owners(ready=True)[0] == restored[0]
+    print('Online upgrade recovery: ' + outcome, flush=True)
+
+
 def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=False, historical=False, root_rotation=False,
                            compatibility_rollback=False):
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
@@ -390,20 +568,8 @@ def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=Fal
     receipt = json.loads((directory / 'upgrade.json').read_bytes())
     assert (receipt.get('sameVersionRollback') is True) == compatibility_rollback
 
-    def installed_version():
-        versions = re.findall(rb'^\s*versionCode=(\d+)\b', adb('shell', 'dumpsys', 'package', PACKAGE), re.MULTILINE)
-        if len(versions) != 1:
-            raise ValueError('Installed package version is ambiguous')
-        return int(versions[0])
-
     def binding():
         return {(thumb, session['deviceId']) for thumb, session in fixture.sessions.copy().items()}
-
-    def installed_uid():
-        data = adb('shell', 'pm', 'list', 'packages', '-U', PACKAGE).splitlines()
-        matches = [line for line in data if re.fullmatch(rb'package:io\.syn443\.android uid:\d+', line)]
-        assert len(matches) == 1
-        return matches[0]
 
     original = binding()
     assert len(original) == 1 and fixture.registrations == 1
@@ -1712,14 +1878,15 @@ def failure_summary():
         'controllerPresent':bool(pid(':controller')),'nativePresent':bool(pid(':engine'))}
 
 def main():
+    args=sys.argv[1:]
+    online_receipt=online_upgrade_fixture() if args == ['--online-upgrade'] else None
     assert adb('shell','getprop','ro.hardware').decode().strip() in ('ranchu','goldfish'),'Emulator only'
     assert PACKAGE+'.test/io.syn443.android.EnrollmentDriver' in adb('shell','pm','list','instrumentation').decode(),'Test APK enrollment driver is not installed'
-    args=sys.argv[1:]
     if args == ['--prepare-wifi']:
         prepare_emulator_wifi()
         return
     suite=ET.Element('testsuite',name='SYN443 enrolled native VPN')
-    if args not in ([], ['--system-installer'], ['--historical'], ['--root-rotation'], ['--compatibility-rollback']):
+    if args not in ([], ['--system-installer'], ['--historical'], ['--root-rotation'], ['--compatibility-rollback'], ['--online-upgrade']):
         raise ValueError('Unexpected enrollment scenario')
     installer_only=args==['--system-installer']
     compatibility_rollback=args==['--compatibility-rollback']
@@ -1731,6 +1898,8 @@ def main():
         out=upgrade_directory(historical=True)/'result.xml'
     if root_rotation:
         out=upgrade_directory(root_rotation=True)/'result.xml'
+    if online_receipt is not None:
+        out=upgrade_directory()/'online-upgrade.xml'
     proxy=Server(('127.0.0.1',0),EnrolledRouteProxy);threading.Thread(target=proxy.serve_forever,daemon=True).start()
     proxy.ssh_ok=True;proxy.delay=0;proxy.health_ok=True;proxy.route_probes=0
     port=proxy.server_address[1];adb('reverse','tcp:'+str(port),'tcp:'+str(port))
@@ -1752,7 +1921,7 @@ def main():
             envelope=(directory/'syn443-update.txt').read_text(encoding='ascii')
             device=json.loads(decode(envelope.split('.')[1]))['scope']['deviceId']
             assert b'Success' in adb('install','-r',str(directory/'installer-base.apk'),timeout=120).splitlines()
-        logout(fresh_install=historical or installer or root_rotation)
+        logout(fresh_install=historical or installer or root_rotation or online_receipt is not None)
         close_fixture();call('policy-test-reset');call('test-reset')
         if telemetry or wifi_required:
             prepare_emulator_wifi()
@@ -1829,6 +1998,8 @@ def main():
         names=['enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload']
     elif root_rotation:
         names=['enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation']
+    elif online_receipt is not None:
+        names=['enrolledOnlineUpgradePreservesIntentBindingAndSingleOwner']
     def observed_report(revision,outcome,selected):
         return any(r['policyRevision']==revision and r['outcome']==outcome and r['activePolicyRevision']==selected
                    for r in list(fixture.activation_reports.values()))
@@ -1992,6 +2163,8 @@ def main():
                     assert len(fixture.sessions)==1 and next(iter(fixture.sessions.values()))['generation']>0
                     assert vpn_stopped() and call('status')['generation']==stopped
                     assert fixture.registrations==1 and call('auth-status')['generation']==generation
+                elif name=='enrolledOnlineUpgradePreservesIntentBindingAndSingleOwner':
+                    check_online_upgrade(fixture, proxy, generation, online_receipt)
                 elif name in ('enrolledVersionUpgradeRetainsBindingPolicyAndRealTun','enrolledSystemInstallerCancelKeepsBoundPolicy','enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload',
                               'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation','enrolledSameVersionRollbackKeepsOriginalBindingAndClassicPayload'):
                     check_enrolled_upgrade(fixture, proxy, generation, system_installer=installer_only, historical=historical,

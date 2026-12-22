@@ -6,7 +6,9 @@ import json
 import os
 import subprocess
 import xml.etree.ElementTree as ET
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -840,6 +842,172 @@ class SignedPolicyReadinessTest(unittest.TestCase):
         ready = dict(online, policy={'phase': 'committed', 'activeRevision': 2})
         self.assertTrue(committed_online(ready, 2))
         self.assertFalse(committed_online(dict(ready, engineActive=False), 2))
+
+
+class OnlineUpgradeTest(unittest.TestCase):
+    ci = {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}
+    emulator = [b'syn443-ci\nOK\n', b'ranchu\n', b'35\n']
+
+    def test_online_upgrade_rejects_non_ci_or_wrong_avd_before_setup(self):
+        for env, responses in [({}, []), (dict(self.ci, SYN443_CI_AVD='other'), []),
+                               (self.ci, [b'other\nOK\n']), (self.ci, self.emulator[:1] + [b'physical']),
+                               (self.ci, self.emulator[:2] + [b'34'])]:
+            with self.subTest(env=env, responses=responses), patch.dict(os.environ, env, clear=True), \
+                    patch.object(driver.sys, 'argv', ['driver', '--online-upgrade']), \
+                    patch.object(driver, 'adb', side_effect=responses) as adb, patch.object(driver, 'Server') as server:
+                with self.assertRaises(ValueError):
+                    driver.main()
+                self.assertEqual(adb.call_count, len(responses))
+                server.assert_not_called()
+
+    def test_online_upgrade_requires_the_exact_increment_and_recorded_apk_pair(self):
+        with TemporaryDirectory() as root, patch.dict(os.environ, dict(self.ci, RUNNER_TEMP=root)):
+            directory = Path(root) / 'upgrade-fixture'
+            directory.mkdir()
+            (Path(root) / 'base-debug.apk').write_bytes(b'base')
+            (directory / 'new-debug.apk').write_bytes(b'candidate')
+            receipt = dict(previous=10, following=11, baseSha256=hashlib.sha256(b'base').hexdigest(),
+                           candidate=dict(bytes=9, sha256=hashlib.sha256(b'candidate').hexdigest()))
+            for change in [{}, {'following': 10}, {'following': 12}, {'sameVersionRollback': True},
+                           {'baseSha256': 'wrong'}, {'candidate': {}}, {'previous': True}]:
+                (directory / 'upgrade.json').write_text(json.dumps(dict(receipt, **change)), encoding='utf-8')
+                with self.subTest(change=change), patch.object(driver, 'adb', side_effect=self.emulator + [b' versionCode=10\n']):
+                    if change:
+                        with self.assertRaises(ValueError):
+                            driver.online_upgrade_fixture()
+                    else:
+                        self.assertEqual(driver.online_upgrade_fixture(), receipt)
+
+    def test_duplicate_process_or_tunnel_sample_is_terminal_even_inside_a_poll(self):
+        link = b'1: lo: <UP>\n2: tun0: <UP,POINTOPOINT>\n'
+        for pids, data in [([ControlUnavailable()], link), (['11', ControlUnavailable()], link),
+                           (['11', '12'], link + b'3: tun1: <UP>\n'), (['11', '12'], b'')]:
+            with patch.object(driver, 'pid', side_effect=pids), patch.object(driver, 'adb', return_value=data):
+                with self.assertRaises(AssertionError):
+                    driver._upgrade_owners()
+        original = ('11', '12', b'2')
+        with patch.object(driver, '_upgrade_owners', side_effect=[original, AssertionError('concurrent owner')]):
+            with self.assertRaisesRegex(AssertionError, 'concurrent owner'):
+                with driver._watch_upgrade_owners(original):
+                    pass
+
+    def upgrade(self, mode='automatic', fault=None):
+        self.steps = []
+        fixture = SimpleNamespace(sessions={'key': {'deviceId': 'device'}}, registrations=1, revision=1,
+                                  policy_requests=1, envelopes={('key', 1): b'one'})
+        proxy = SimpleNamespace(progress=1)
+        status = dict(generation=7, desiredOn=True, phase='Online', engineStateKnown=True, engineActive=True,
+                      intentBoot=5, resumeRequired=False, configRevision='config', eventSequence=3,
+                      events=[dict(phase='Online', sequence=3, intentGeneration=7)],
+                      policy=dict(managed=True, source='account', activeRevision=1, phase='committed'))
+        auth = dict(generation=14, phase='POLICY_CACHED')
+
+        def adb(*args, **kwargs):
+            if args[:2] == ('install', '-r'):
+                self.steps.append('install')
+                if fault == 'install-ack':
+                    raise subprocess.TimeoutExpired('install', 120)
+                if mode == 'automatic':
+                    proxy.progress += 1
+                    if fault != 'stale':
+                        status['events'].append(dict(phase='Online', sequence=4, intentGeneration=7))
+                else:
+                    status.update(engineActive=False, resumeRequired=mode == 'marker')
+                    if mode == 'restricted':
+                        status.update(phase='NeedsAction', reason='os_start_restricted')
+                if fault == 'key':
+                    fixture.sessions = {'new': {'deviceId': 'device'}}
+                if fault == 'device':
+                    fixture.sessions['key']['deviceId'] = 'other'
+                if fault == 'registration':
+                    fixture.registrations += 1
+                if fault == 'auth':
+                    auth['generation'] += 1
+                if fault == 'intent':
+                    status['desiredOn'] = False
+                if fault == 'generation':
+                    status['generation'] += 1
+                if fault == 'permission':
+                    status.update(phase='NeedsPermission', reason='vpn_permission_required')
+                return b'Success\n'
+            if args == ('shell', 'run-as', PACKAGE, 'cat', 'no_backup/vpn-intent.json'):
+                self.steps.append('passive')
+                return json.dumps(status).encode()
+            if args == ('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity'):
+                self.steps.append('open')
+                status.update(resumeRequired=True, phase='NeedsAction', reason='explicit_resume_required')
+                return b''
+            self.fail('Unexpected emulator operation')
+
+        def control(method):
+            if 'install' in self.steps and 'passive' not in self.steps:
+                self.fail('Provider initialized before passive observation')
+            if method == 'status':
+                return copy.deepcopy(status)
+            if method == 'auth-status':
+                return auth
+            self.steps.append(method)
+            if method == 'connect':
+                if fault == 'connect-ack':
+                    raise ControlUnavailable()
+                status.update(generation=8, resumeRequired=False, engineActive=True, phase='Online')
+                return dict(generation=8)
+            if method == 'policy-refresh':
+                if fault != 'unsigned':
+                    fixture.policy_requests += 1
+                fixture.envelopes['other' if fault == 'foreign' else 'key', fixture.revision] = b'two'
+                status['policy']['activeRevision'] = fixture.revision
+                return {}
+            self.fail('Unexpected provider command')
+
+        def owners(**kwargs):
+            if 'install' not in self.steps or fault == 'old-owner':
+                return ('11', '12', b'2')
+            if not status['engineActive'] and fault != 'premature':
+                return ('21', '', None)
+            return ('21', '22', b'3')
+
+        def traffic(_):
+            self.steps.append('traffic')
+            if fault == 'traffic' and 'install' in self.steps:
+                raise AssertionError('No application reply')
+
+        with ExitStack() as stack:
+            for name, effect in [('adb', adb), ('call', control), ('installed_version', [10, 11]),
+                                 ('installed_uid', [1, 2 if fault == 'uid' else 1, 1]),
+                                 ('_upgrade_owners', owners), ('exchange_through_proxy', traffic),
+                                 ('await_condition', lambda predicate, timeout: self.assertTrue(predicate()))]:
+                stack.enter_context(patch.object(driver, name, side_effect=effect))
+            stack.enter_context(patch.object(driver, '_watch_upgrade_owners', return_value=nullcontext()))
+            stack.enter_context(patch.object(driver, 'upgrade_directory', return_value=Path('private')))
+            output = stack.enter_context(patch('sys.stdout', new_callable=io.StringIO))
+            driver.check_online_upgrade(fixture, proxy, 14, {'previous': 10, 'following': 11})
+            return output.getvalue()
+
+    def test_recovered_online_generation_uses_no_ui_or_connect_and_refreshes_with_the_same_key(self):
+        self.assertEqual(self.upgrade(), 'Online upgrade recovery: automatic\n')
+        self.assertEqual(self.steps, ['traffic', 'install', 'passive', 'traffic', 'policy-refresh', 'traffic'])
+
+    def test_explicit_connect_only_after_missing_marker_or_os_restriction_without_engine(self):
+        for mode in ['marker', 'restricted']:
+            self.assertEqual(self.upgrade(mode), 'Online upgrade recovery: explicit\n')
+            self.assertEqual(self.steps, ['traffic', 'install', 'passive', 'open', 'connect', 'traffic', 'policy-refresh', 'traffic'])
+            with self.assertRaises(AssertionError):
+                self.upgrade(mode, 'premature')
+            self.assertNotIn('connect', self.steps)
+
+    def test_missing_acknowledgements_never_repeat_install_or_connect(self):
+        for command, error in [('install', subprocess.TimeoutExpired), ('connect', ControlUnavailable)]:
+            with self.assertRaises(error):
+                self.upgrade('marker', command + '-ack')
+            self.assertEqual(self.steps.count(command), 1)
+
+    def test_stale_or_changed_evidence_and_missing_traffic_are_not_repaired_by_connect(self):
+        for fault in ['stale', 'old-owner', 'permission', 'uid', 'key', 'device', 'auth', 'registration',
+                      'intent', 'generation', 'unsigned', 'foreign', 'traffic']:
+            with self.subTest(fault=fault), self.assertRaises(AssertionError):
+                self.upgrade(fault=fault)
+            self.assertNotIn('connect', self.steps)
 
 
 class FreshInstallReadinessTest(unittest.TestCase):

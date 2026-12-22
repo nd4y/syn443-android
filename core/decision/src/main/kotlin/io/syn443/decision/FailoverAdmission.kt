@@ -40,7 +40,12 @@ class FailoverAdmission(
 ) {
     private val members = authorized.toSet()
     private val energy = energyClasses.toMap()
-    private data class Success(val at: Long, val streak: Int)
+    // Five consecutive successes saturate stability. Further observations
+    // improve confidence only after the energy class and latency band tie.
+    private data class Success(val at: Long, val streak: Int) {
+        val stability = -streak.coerceAtMost(Decision.MIN_STABLE_SAMPLES)
+        val confidence = Decision.confidenceClass(streak.toLong())
+    }
     private val success = mutableMapOf<String, Success>()
     private val health = RouteHealthMemory(context)
     private data class TransientFailures(val observedAt: Long, val count: Int)
@@ -165,7 +170,7 @@ class FailoverAdmission(
         val accepted = samples.filter { it.verdict == ProbeVerdict.VERIFIED && track(it, sequence, nowMs) }
         for (sample in accepted) {
             val old = success[sample.pathId]
-            val streak = if (old != null && nowMs - old.at < 120_000) (old.streak + 1).coerceAtMost(5) else 1
+            val streak = if (old != null && nowMs - old.at < 120_000) (old.streak + 1).coerceAtMost(10) else 1
             success[sample.pathId] = Success(nowMs, streak)
         }
         for (sample in samples) {
@@ -188,7 +193,11 @@ class FailoverAdmission(
         lastFailureAt = nowMs
         if (failureStreak < confirmations || nowMs < nextSwitch) return null
         val best = verified.minWith(compareBy<VerifiedPathSample>(
-            { -(success[it.pathId]?.streak ?: 0) }, { energy[it.pathId] ?: 2 }, { it.latencyMs }, { it.pathId },
+            { success.getValue(it.pathId).stability },
+            { energy[it.pathId] ?: 2 },
+            { Decision.latencyBand(it.latencyMs) },
+            { success.getValue(it.pathId).confidence },
+            { it.pathId },
         ))
         clearFailure()
         nextSwitch = nowMs + minSwitchIntervalMs
