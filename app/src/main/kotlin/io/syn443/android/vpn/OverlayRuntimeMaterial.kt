@@ -13,6 +13,9 @@ internal class OverlayLaunchPending:IllegalArgumentException("overlay_credential
 internal class OverlayRuntimeMaterial(val binding:OverlayCredentialBinding,val configHash:String,
     val loginGeneration:Long,val identityEvidence:String,private val secret:OverlaySetupSecret?,
     private val admitted:()->Boolean,private val window:()->TimeWindow,val waiting:Boolean=false,val reconciling:Boolean=false):AutoCloseable {
+    // A receipt for this exact instance. It cannot retain a setup key.
+    class Stamp { override fun toString() = "OverlayRuntimeMaterial.Stamp([redacted])" }
+    val stamp = Stamp()
     val namespace=ManagedOverlay.namespace(binding.address)
     @Volatile private var closed=false
     init {

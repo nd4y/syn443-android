@@ -412,26 +412,33 @@ object EngineConfig {
 
     internal fun renderHandoff(
         raw: String, stateRoot: java.io.File, material: OverlayRuntimeMaterial, permit: OverlayHandoff.Permit,
-    ): String = permit.consume(material, raw) { plan, viaVless ->
-        try {
-            require(material.launchMode == "keyless")
-            material.requireCurrent()
-            val signed = requireNotNull(RestrictedNetBirdPolicy.fromEngine(raw))
-            require(signed.overlayTag == plan.overlayTag && signed.restrictedDetour == plan.restrictedDetour)
-            // Validate both choices against the exact original bytes, including
-            // adaptive input size, duplicate fields, owner and credential binding.
-            // Only the selected copy receives a native identity namespace.
-            fun checked(vless: Boolean): CheckedGraph {
-                val graph = validateInternal(raw, RestrictedOverlayRender.Branch(signed, vless)) {}
-                checkAssignment(raw, graph.value, material)
-                return graph
+        routes: ((NetBirdWifiRoutes?) -> Unit)? = null, observe: ((EffectiveConfig) -> Unit)? = null,
+    ): String {
+        // Keep only the ordinary launch projections until consume rechecks the owner.
+        val publish = mutableListOf<() -> Unit>()
+        return permit.consume(material, raw, publish) { plan, viaVless ->
+            try {
+                require(material.launchMode == "keyless")
+                material.requireCurrent()
+                val signed = requireNotNull(RestrictedNetBirdPolicy.fromEngine(raw))
+                require(signed.overlayTag == plan.overlayTag && signed.restrictedDetour == plan.restrictedDetour)
+                // Validate both choices against the exact original bytes, including
+                // adaptive input size, duplicate fields, owner and credential binding.
+                // Only the selected copy receives a native identity namespace.
+                fun checked(vless: Boolean): CheckedGraph {
+                    val graph = validateInternal(raw, RestrictedOverlayRender.Branch(signed, vless)) {}
+                    checkAssignment(raw, graph.value, material)
+                    return graph
+                }
+                val direct = checked(false)
+                val reserve = checked(true)
+                renderChecked(if (viaVless) reserve else direct, stateRoot, material,
+                    routes = if (routes == null) null else { value -> publish.add { routes(value) } },
+                    observe = if (observe == null) null else { value -> publish.add { observe(value) } })
+                    .also { material.requireCurrent() }
+            } catch (_: Exception) {
+                throw IllegalArgumentException("restricted_overlay_unavailable")
             }
-            val direct = checked(false)
-            val reserve = checked(true)
-            renderChecked(if (viaVless) reserve else direct, stateRoot, material, null, null)
-                .also { material.requireCurrent() }
-        } catch (_: Exception) {
-            throw IllegalArgumentException("restricted_overlay_unavailable")
         }
     }
 

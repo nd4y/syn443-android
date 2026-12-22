@@ -15,7 +15,7 @@ import io.syn443.decision.NetworkMode
 internal class RestrictedManagementAdmission(
     private val policy: AdaptivePolicyBinding,
     private val material: OverlayRuntimeMaterial,
-    private val detector: CellularModeEvidence,
+    private val detector: CellularHandoffEvidence,
     private val handoff: OverlayHandoff,
     private val current: () -> Owner?,
     private val elapsed: () -> Long,
@@ -50,7 +50,8 @@ internal class RestrictedManagementAdmission(
     private fun valid(now: Long): Boolean {
         val pinned = owner ?: return false
         return !closed.get() && now in observed until deadline && pinned == current() &&
-            proof != null && detector.proof(pinned.fence.scope, now) === proof && material.available()
+            proof != null && detector.handoffProof(pinned.fence.scope, now) === proof &&
+            handoff.eligible(policy, material, detector, pinned.viaVless, pinned.fence) === proof
     }
 
     /** The host also verifies the owner, network, lease, and actual worker start. */

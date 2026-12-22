@@ -125,13 +125,51 @@ class LoginController private constructor(private val context:android.app.Applic
         val bindings:Map<String,OverlayCredentialBinding>)
     @Volatile private var overlayAuthority:OverlayAuthority?=null
     @Volatile private var overlayMaterials:Map<String,OverlayRuntimeMaterial> = emptyMap()
-    private data class OverlayOwner(val session:String,val hash:String)
-    @Volatile private var overlayOwner:OverlayOwner?=null
-    internal fun overlayStarting(session:String,hash:String) {
-        require(session.length in 16..128)
-        if(overlayMaterials[hash]?.authorized()==true)overlayOwner=OverlayOwner(session,hash)
+    // Every start replaces even a stopped owner. The exit marker has no
+    // back-reference to a host, a session or a credential.
+    private sealed interface OverlayOwnership
+    private class OverlayExit : OverlayOwnership
+    private class OverlayOwner(val session:String,val hash:String,val epoch:Long,
+        val keyless:OverlayRuntimeMaterial?) : OverlayOwnership {
+        val exit=OverlayExit()
+        override fun toString()="OverlayOwner([redacted])"
     }
-    internal fun overlayStopped(session:String) {if(overlayOwner?.session==session)overlayOwner=null}
+    private val overlayOwnership=AtomicReference<OverlayOwnership?>()
+    private val overlayOwner get()=overlayOwnership.get() as? OverlayOwner
+    internal fun overlayStamp(hash:String) = overlayMaterials[hash]?.stamp
+
+    internal fun overlayStarting(session:String,hash:String,stamp:OverlayRuntimeMaterial.Stamp?) {
+        require(session.length in 16..128)
+        val epoch=commandEpoch
+        val material=overlayMaterials[hash]
+        if(material?.stamp !== stamp || material?.available()==false) throw OverlayLaunchPending()
+        overlayOwnership.set(if(session.isNotBlank() && material?.authorized()==true)
+            OverlayOwner(session,hash,epoch,material.takeIf{it.launchMode=="keyless"}) else null)
+    }
+    internal fun overlayLaunchCurrent(session:String,hash:String,stamp:OverlayRuntimeMaterial.Stamp):Boolean {
+        val owner=overlayOwner ?: return false
+        val material=overlayMaterials[hash] ?: return false
+        return owner.session==session && owner.hash==hash && owner.epoch==commandEpoch &&
+            material.stamp===stamp && material.available() && overlayMaterials[hash]===material && overlayOwner===owner
+    }
+
+    internal fun overlayStopped(session:String) {
+        val owner=overlayOwner ?: return
+        if(owner.session==session)overlayOwnership.compareAndSet(owner,owner.exit)
+    }
+    /** An enrolling host cannot acquire its replacement's keyless lease
+     * after registration. Only a new launch can claim that material. */
+    internal fun captureOverlayLease(session:String,hash:String):OverlayOwnerLease? {
+        val owner=overlayOwner ?: return null
+        if(owner.session!=session || owner.hash!=hash)return null
+        val material=owner.keyless ?: return null
+        return OverlayOwnerLease(owner.session,material) { released ->
+            val expected=if(released)owner.exit else owner
+            overlayOwnership.get()===expected && material.available() &&
+                overlayMaterials[hash]===material && overlayAuthority?.generation==material.loginGeneration &&
+                commandEpoch==owner.epoch && overlayOwnership.get()===expected
+        }.takeIf{it.current()}
+    }
     @Volatile private var lastAssignmentFetch= -300_000L
     private var provisioningRetry=ProvisioningRetry()
     @Volatile private var lastOverlayFetch=0L
@@ -1627,7 +1665,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun clearOverlays() {
         lastOverlayFetch=0L;overlayRetry=ProvisioningRetry()
         overlayAuthority=null
-        overlayOwner=null
+        overlayOwnership.set(null)
         val previous=overlayMaterials;overlayMaterials=emptyMap()
         previous.values.forEach{it.close()}
     }
@@ -1770,7 +1808,8 @@ class LoginController private constructor(private val context:android.app.Applic
         policyChanged()
     }
     internal fun renderAssigned(raw:String,stateRoot:File, routes: ((NetBirdWifiRoutes?) -> Unit)? = null,
-        observe: ((EffectiveConfig) -> Unit)? = null):String {
+        observe: ((EffectiveConfig) -> Unit)? = null,
+        launched: ((OverlayRuntimeMaterial.Stamp) -> Unit)? = null):String {
         val material=overlayMaterials[io.syn443.policy.Policy.hash(raw)]
         if(material==null) {
             val outbounds=JSONObject(raw).getJSONArray("outbounds")
@@ -1778,7 +1817,12 @@ class LoginController private constructor(private val context:android.app.Applic
             return EngineConfig.renderObserved(raw,stateRoot,routes,observe)
         }
         if(!material.available())throw OverlayLaunchPending()
-        return try{EngineConfig.renderManaged(raw,stateRoot,material,routes,observe)}catch(_:IllegalStateException){throw OverlayLaunchPending()}
+        return try {
+            EngineConfig.renderManaged(raw,stateRoot,material,routes,observe).also {
+                if(overlayMaterials[material.configHash]!==material || !material.available())throw OverlayLaunchPending()
+                launched?.invoke(material.stamp)
+            }
+        }catch(_:IllegalStateException){throw OverlayLaunchPending()}
     }
     internal fun overlayHasSetup(hash:String)=overlayMaterials[hash]?.launchMode=="enrolling"
     internal fun overlayLaunchMode(hash:String)=overlayMaterials[hash]?.takeIf{it.available()}?.launchMode.orEmpty()
@@ -1786,9 +1830,10 @@ class LoginController private constructor(private val context:android.app.Applic
     /** Private Binder input only. The service supplies a RAM-only host/config/
      * recovery fence; it is checked before and after durable registration. */
     internal fun overlayIdentity(session:String,hash:String,raw:String,stillCurrent:()->Boolean):Boolean {
-        if(raw.length !in 1..512 || !stillCurrent())return false
-        val expected=OverlayOwner(session,hash)
-        fun owned()=overlayOwner==expected && stillCurrent()
+        if(raw.length !in 1..512)return false
+        val expected=overlayOwner ?: return false
+        if(expected.session!=session || expected.hash!=hash)return false
+        fun owned()=stillCurrent() && overlayOwner===expected && expected.epoch==commandEpoch
         return submitIfIdle(admit={owned() && overlayMaterials[hash]?.authorized()==true}) {
             val s=journal.snapshot();current(s);val p=payload(s)
             val binding=checkNotNull(overlayAuthority?.bindings?.get(hash))

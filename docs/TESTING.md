@@ -13,6 +13,20 @@ every supported API. They use the actual Binder classes and a synthetic
 native exchange. The inactive JNI test also calls the packaged method
 and requires no network activity. Neither test qualifies a working VPN.
 
+For a handoff the last cellular result must corroborate the chosen mode.
+Ordinary routing can retain a prior observation during a disagreement.
+Switching NetBird requires a new pair of matching observations in that case.
+Before stopping, the detector freezes only the current proof for the original
+deadline. A new path, a new dispatch, a changed login or a different material
+instance invalidates the attempt. A matching configuration hash alone cannot
+authorize the replacement. Rendering uses the original signed bytes and
+collects observations locally. Callers discard them on any error.
+
+Four JVM cases check the dispatch and supervisor exit evidence. Twelve more
+emulator cases cover ownership, detection, route projections, retirement and
+revocation. The tests drive the handoff directly with simulated observations.
+The ordinary service passes the exact launch stamp from render through bind.
+
 The client still declines policies with the restricted detour marker.
 Before enabling them, the controller must bind automatic detection to
 the live native owner, retain the exact handoff across a confirmed stop,

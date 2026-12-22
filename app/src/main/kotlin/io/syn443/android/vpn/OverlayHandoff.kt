@@ -1,6 +1,8 @@
 package io.syn443.android.vpn
 
 import io.syn443.decision.NetworkMode
+import io.syn443.host.HostFence
+import io.syn443.host.NativeDispatchOwner
 import io.syn443.policy.Policy
 import io.syn443.policy.RestrictedNetBirdPolicy
 
@@ -13,9 +15,37 @@ import io.syn443.policy.RestrictedNetBirdPolicy
 internal class OverlayHandoff(
     private val elapsed: () -> Long,
     private val current: () -> Fence?,
+    private val owner: Owner,
 ) {
     data class Fence(val scope: CellularModeScope, val choice: ManagedNetworkMode.View) {
         override fun toString() = "OverlayHandoff.Fence([redacted])"
+    }
+
+    /** Pinned before the management probe. A stop request, an old binder
+     * callback, or a later owner reaching IDLE cannot satisfy this check. */
+    class Owner(
+        private val lease: OverlayOwnerLease,
+        private val dispatch: NativeDispatchOwner,
+        private val receipt: NativeDispatchOwner.DispatchReceipt,
+        private val supervisor: HostFence,
+        private val host: HostFence.Token,
+        private val ticket: AssignedPolicyRuntime.Ticket,
+        private val readTicket: () -> AssignedPolicyRuntime.Ticket?,
+    ) {
+        fun matches(scope: CellularModeScope, material: OverlayRuntimeMaterial, released: Boolean): Boolean {
+            val route = scope.route
+            if (receipt.generation != route.intent || receipt.reservedEpoch > route.network ||
+                material !== lease.material || !lease.matches(route.engine) ||
+                ticket.activation != route.activation || ticket.loginGeneration != material.loginGeneration ||
+                ticket != readTicket()) return false
+            if (released) return lease.released() && dispatch.releasedAfterReady(receipt, host) &&
+                supervisor.idleAfter(host)
+            val state = supervisor.snapshot()
+            return state.phase == HostFence.Phase.RUNNING && state.token === host &&
+                dispatch.running(receipt, host) && lease.current()
+        }
+
+        override fun toString() = "OverlayHandoff.Owner([redacted])"
     }
 
     /** The path verifier supplies this only after an authenticated exchange.
@@ -28,6 +58,7 @@ internal class OverlayHandoff(
     }
 
     private var active: Permit? = null
+    private var draining: Permit? = null
     private var confirmedStop: Permit? = null
     private var rendering = false
     private var latest = -1L
@@ -36,6 +67,7 @@ internal class OverlayHandoff(
 
     @Synchronized fun invalidate() {
         active = null
+        draining = null
         confirmedStop = null
         terminated = true
     }
@@ -50,7 +82,7 @@ internal class OverlayHandoff(
     /** Apply the same checks before issuing IPC and before accepting its reply. */
     @Synchronized fun eligible(
         policy: AdaptivePolicyBinding, material: OverlayRuntimeMaterial,
-        detector: CellularModeEvidence, viaVless: Boolean, fence: Fence,
+        detector: CellularHandoffEvidence, viaVless: Boolean, fence: Fence,
     ): CellularModeEvidence.Proof? {
         val time = now()
         if (terminated || rendering || active != null || time < 0 || !material.available() || material.launchMode != "keyless") return null
@@ -58,7 +90,8 @@ internal class OverlayHandoff(
         if (current() != fence) return null
         val (scope, choice) = fence
         val route = scope.route
-        val detection = detector.proof(scope, time) ?: return null
+        if (!owner.matches(scope, material, false)) return null
+        val detection = detector.handoffProof(scope, time) ?: return null
         val targetVless = when (detection.mode) {
             NetworkMode.CELLULAR_RESTRICTED -> true
             NetworkMode.CELLULAR -> false
@@ -78,7 +111,7 @@ internal class OverlayHandoff(
 
     @Synchronized fun prepare(
         policy: AdaptivePolicyBinding, material: OverlayRuntimeMaterial,
-        detector: CellularModeEvidence, viaVless: Boolean, proof: PathProof,
+        detector: CellularHandoffEvidence, viaVless: Boolean, proof: PathProof,
     ): Permit? {
         val detection = eligible(policy, material, detector, viaVless, proof.fence) ?: return null
         if (proof.detection !== detection) return null
@@ -96,13 +129,26 @@ internal class OverlayHandoff(
         return Permit(plan, material, detector, proof, targetVless, until).also { active = it }
     }
 
-    /** A negative or indeterminate stop retires the whole controller. */
-    @Synchronized fun stopped(ticket: Permit, confirmed: Boolean): Boolean {
+    /** Handler only, immediately before revoking the active dispatch. Keep
+     * the exact vote without permitting a late result to renew its deadline. */
+    @Synchronized fun beginStop(ticket: Permit): Boolean {
         if (active !== ticket) return false
-        if (!confirmed || confirmedStop != null || !ticket.valid(now())) {
+        if (draining != null || !ticket.freeze(now())) {
             invalidate()
             return false
         }
+        draining = ticket
+        return true
+    }
+
+    /** A negative or indeterminate stop retires the whole controller. */
+    @Synchronized fun stopped(ticket: Permit): Boolean {
+        if (active !== ticket) return false
+        if (draining !== ticket || confirmedStop != null || !ticket.valid(now())) {
+            invalidate()
+            return false
+        }
+        draining = null
         confirmedStop = ticket
         return true
     }
@@ -110,17 +156,28 @@ internal class OverlayHandoff(
     inner class Permit internal constructor(
         private val plan: RestrictedNetBirdPolicy,
         private val original: OverlayRuntimeMaterial,
-        private val detector: CellularModeEvidence,
+        private val detector: CellularHandoffEvidence,
         private val proof: PathProof,
         private val targetVless: Boolean,
         private val until: Long,
     ) {
-        internal fun valid(time: Long) =
+        internal fun freeze(time: Long): Boolean {
+            if (active !== this || !valid(time, released = false)) return false
+            return when (detector) {
+                is CellularModeDetector -> detector.freezeForHandoff(proof.fence.scope, proof.detection)
+                is CellularModeEvidence -> detector.freezeForHandoff(proof.fence.scope, proof.detection, time)
+                else -> false
+            }
+        }
+
+        internal fun valid(time: Long, released: Boolean = true) =
             !terminated && time >= proof.sampledAt && time < until &&
-                detector.proof(proof.fence.scope, time) === proof.detection &&
-                current() == proof.fence && original.available()
+                detector.handoffProof(proof.fence.scope, time) === proof.detection &&
+                current() == proof.fence && original.available() &&
+                owner.matches(proof.fence.scope, original, released)
 
         fun consume(material: OverlayRuntimeMaterial, raw: String,
+                    observations: List<() -> Unit> = emptyList(),
                     build: (RestrictedNetBirdPolicy, Boolean) -> String): String {
             synchronized(this@OverlayHandoff) {
                 check(active === this) { "overlay_handoff_unavailable" }
@@ -137,8 +194,20 @@ internal class OverlayHandoff(
             return try {
                 check(Policy.hash(raw) == material.configHash) { "overlay_handoff_unavailable" }
                 val result = build(plan, targetVless)
-                synchronized(this@OverlayHandoff) {
+                fun requireLive() = synchronized(this@OverlayHandoff) {
                     check(valid(now())) { "overlay_handoff_unavailable" }
+                }
+                // Only collect launch-local observations. The controller may
+                // publish them together after a successful return. Never hold
+                // the monitor across callbacks or proceed after a revocation.
+                requireLive()
+                for (observe in observations) {
+                    try {
+                        observe()
+                    } catch (_: Exception) {
+                        throw IllegalArgumentException("restricted_overlay_unavailable")
+                    }
+                    requireLive()
                 }
                 result
             } finally {

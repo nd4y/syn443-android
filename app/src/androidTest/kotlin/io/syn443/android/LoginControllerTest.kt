@@ -4001,7 +4001,7 @@ class LoginControllerTest {
         assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
         val applying=f.controller.assignmentTicket();val login=f.journal.snapshot()
         val raw=f.controller.assignedRuntime.config(login);val hash=Policy.hash(raw);val owned=login.overlayNamespaces.single()
-        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash)
+        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
         val evidence=Identity.random();val proof=org.json.JSONObject().put("namespace",owned).put("identityEvidence",evidence).toString()
         assertFalse(f.controller.overlayIdentity(UUID.randomUUID().toString(),hash,proof){true})
         assertFalse(f.controller.overlayIdentity(session,hash,proof){false})
@@ -4022,6 +4022,117 @@ class LoginControllerTest {
         assertEquals(raw,f.controller.assignedRuntime.config(f.journal.snapshot()))
         assertFalse(org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0).has("setup_key"))
         assertEquals(1,f.server.overlayFetchBodies.size)
+    }
+    private fun Fixture.startKeylessOverlay(): Pair<String,String> {
+        server.policyReady=true
+        server.managedOverlayPolicy=true
+        controller.callback(begin());idle()
+        assertTrue(controller.beginAssignment(controller.assignmentTicket(),listOf(false)));idle()
+        val applying=controller.assignmentTicket()
+        val login=journal.snapshot()
+        val hash=Policy.hash(controller.assignedRuntime.config(login))
+        val session=UUID.randomUUID().toString()
+        controller.overlayStarting(session,hash,controller.overlayStamp(hash))
+        assertEquals("enrolling",controller.overlayLaunchMode(hash))
+        assertNull(controller.captureOverlayLease(session,hash))
+        val proof=org.json.JSONObject().put("namespace",login.overlayNamespaces.single())
+            .put("identityEvidence",Identity.random()).toString()
+        // The old registration callback must also fail when a launch with
+        // the same session and hash replaces it during the admission check.
+        var replaced=false
+        assertFalse(controller.overlayIdentity(session,hash,proof){
+            if(!replaced){replaced=true;controller.overlayStarting(session,hash,controller.overlayStamp(hash))}
+            true
+        })
+        assertTrue(replaced)
+        assertTrue(controller.overlayIdentity(session,hash,proof){true});idle()
+        assertTrue(controller.finishAssignment(applying,listOf(true),true));idle()
+        assertEquals("keyless",controller.overlayLaunchMode(hash))
+        // Registration replaced the material, but the host still launched with a setup key.
+        assertNull(controller.captureOverlayLease(session,hash))
+        controller.overlayStopped(session)
+        assertNull(controller.captureOverlayLease(session,hash))
+        controller.overlayStarting(session,hash,controller.overlayStamp(hash))
+        return session to hash
+    }
+    @Test fun keylessOverlayLeaseRequiresCurrentOwnerAndMatchingExit()=fixture{f->
+        val (session,hash)=f.startKeylessOverlay()
+        val other=UUID.randomUUID().toString()
+        val lease=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        assertTrue(lease.current());assertFalse(lease.released())
+        assertTrue(lease.matches(session));assertFalse(lease.matches(other));assertFalse(lease.matches(""))
+        assertEquals("OverlayOwnerLease([redacted])",lease.toString())
+        assertEquals("OverlayRuntimeMaterial([redacted])",lease.material.toString())
+        assertEquals("keyless",lease.material.launchMode)
+        assertEquals(f.journal.snapshot().generation,lease.material.loginGeneration)
+        assertNull(f.controller.captureOverlayLease(other,hash))
+        assertNull(f.controller.captureOverlayLease(session,"0".repeat(64)))
+        f.controller.overlayStopped(other)
+        assertTrue(lease.current());assertFalse(lease.released())
+        f.controller.overlayStopped(session)
+        assertFalse(lease.current());assertTrue(lease.released())
+        assertTrue(lease.matches(session));assertFalse(lease.matches(other))
+        assertNull(f.controller.captureOverlayLease(session,hash))
+        // Even a non-overlay launch ends this narrow handoff window.
+        f.controller.overlayStarting(other,"0".repeat(64),f.controller.overlayStamp("0".repeat(64)))
+        f.controller.overlayStopped(other)
+        assertFalse(lease.current());assertFalse(lease.released())
+        val blank=" ".repeat(16)
+        f.controller.overlayStarting(blank,hash,f.controller.overlayStamp(hash))
+        assertNull(f.controller.captureOverlayLease(blank,hash))
+        f.controller.overlayStopped(blank)
+        assertEquals(1,f.server.overlayFetchBodies.size)
+    }
+    @Test fun keylessOverlayLeaseRejectsRepeatedSessionAndLogout()=fixture{f->
+        val (session,hash)=f.startKeylessOverlay()
+        val first=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        val second=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        assertSame(first.material,second.material)
+        assertFalse(first.current());assertFalse(first.released())
+        f.controller.overlayStopped(session)
+        assertFalse(first.released());assertTrue(second.released())
+        f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        assertFalse(second.released())
+        val third=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        f.controller.overlayStopped(session)
+        assertFalse(first.released());assertFalse(second.released());assertTrue(third.released())
+        f.controller.cancel()
+        assertFalse(third.current());assertFalse(third.released());assertFalse(third.material.available())
+        f.idle()
+        assertNull(f.controller.captureOverlayLease(session,hash))
+    }
+    @Test fun keylessOverlayLeaseRejectsMaterialRenewalWithUnchangedConfig()=fixture{f->
+        val (session,hash)=f.startKeylessOverlay()
+        val old=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        val raw=f.controller.assignedRuntime.config(f.journal.snapshot())
+        var renderedStamp:io.syn443.android.vpn.OverlayRuntimeMaterial.Stamp?=null
+        f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace),launched={renderedStamp=it})
+        val original=checkNotNull(renderedStamp)
+        assertSame(old.material.stamp,original)
+        assertTrue(f.controller.overlayLaunchCurrent(session,hash,original))
+        f.server.policyLifetimeMs+=120_000L
+        f.server.policyRevision=2
+        f.controller.retry(f.journal.snapshot().generation);f.idle()
+        assertEquals(hash,Policy.hash(f.controller.assignedRuntime.config(f.journal.snapshot())))
+        assertEquals("keyless",f.controller.overlayLaunchMode(hash))
+        assertFalse(old.material.available());assertFalse(old.current())
+        assertNull(f.controller.captureOverlayLease(session,hash))
+        assertFalse(f.controller.overlayLaunchCurrent(session,hash,original))
+        f.controller.overlayStopped(session)
+        assertThrows(io.syn443.android.vpn.OverlayLaunchPending::class.java) {
+            f.controller.overlayStarting(session,hash,original)
+        }
+        assertNull(f.controller.captureOverlayLease(session,hash))
+        assertFalse(old.released())
+        f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        val renewed=checkNotNull(f.controller.captureOverlayLease(session,hash))
+        assertNotSame(old.material,renewed.material)
+        assertTrue(renewed.material.binding.offlineUntilMs>old.material.binding.offlineUntilMs)
+        assertEquals(1,f.server.overlayFetchBodies.size)
+        f.restart()
+        assertFalse(renewed.current());assertFalse(renewed.released())
+        assertNull(f.controller.captureOverlayLease(session,hash))
     }
     @Test fun managedControllerLogoutFencesALateCredentialAndKeepsNoRuntimeMaterial()=fixture{f->
         f.server.policyReady=true;f.server.managedOverlayPolicy=true;f.server.holdOverlayFetch=true
@@ -4061,6 +4172,10 @@ class LoginControllerTest {
         assertEquals(OverlayPhase.RESERVED,record.phase)
         val raw=f.controller.assignedRuntime.read(login).candidate!!.engineConfig;val hash=Policy.hash(raw)
         assertEquals("waiting",f.controller.overlayLaunchMode(hash));assertFalse(f.controller.overlayHasSetup(hash))
+        val waitingSession=UUID.randomUUID().toString()
+        f.controller.overlayStarting(waitingSession,hash,f.controller.overlayStamp(hash))
+        assertNull(f.controller.captureOverlayLease(waitingSession,hash))
+        f.controller.overlayStopped(waitingSession)
         val waiting=org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0)
         assertTrue(waiting.getBoolean("credential_pending"));assertFalse(waiting.has("setup_key"))
         assertFalse(File(waiting.getString("state_directory")).exists())
@@ -4135,7 +4250,8 @@ class LoginControllerTest {
         assertEquals("reconciling",f.controller.overlayLaunchMode(hash));assertFalse(f.controller.overlayHasSetup(hash))
         val probe=org.json.JSONObject(f.controller.renderAssigned(raw,File(context.noBackupFilesDir,f.namespace))).getJSONArray("outbounds").getJSONObject(0)
         assertTrue(probe.getBoolean("recover_existing"));assertFalse(probe.has("setup_key"));assertEquals(1,f.server.overlayFetchBodies.size)
-        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash)
+        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,hash,f.controller.overlayStamp(hash))
+        assertNull(f.controller.captureOverlayLease(session,hash))
         val proof=org.json.JSONObject().put("namespace",owned).put("identityEvidence",Identity.random()).toString()
         assertFalse(f.controller.overlayIdentity(session,hash,proof){false})
         assertTrue(f.controller.overlayIdentity(session,hash,proof){true});f.idle()
@@ -4152,7 +4268,7 @@ class LoginControllerTest {
         assertTrue(f.controller.beginAssignment(f.controller.assignmentTicket(),listOf(false)));f.idle()
         assertTrue(f.controller.finishAssignment(f.controller.assignmentTicket(),listOf(true),true));f.idle()
         val login=f.journal.snapshot();val old=f.controller.assignedRuntime.config(login);val oldHash=Policy.hash(old)
-        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,oldHash)
+        val session=UUID.randomUUID().toString();f.controller.overlayStarting(session,oldHash,f.controller.overlayStamp(oldHash))
         f.server.overlayReference=Identity.random();f.server.policyRevision=2;f.server.managedTag="renamed-home"
         f.controller.retry(login.generation);f.idle()
         assertEquals(1,f.server.overlayFetchBodies.size);assertTrue(f.server.overlayConsumeBodies.isEmpty())

@@ -168,7 +168,8 @@ class TunnelService : VpnService() {
                 else !families.ipv6Address || !families.ipv6Default
             }) return null
         return CellularModeScope(path, physical, selected.handle, policy.revision, policy.semanticAuthority,
-            grant.contentHash, policy.boot, policy.leaseDeadlineElapsed)
+            grant.contentHash, policy.boot, policy.leaseDeadlineElapsed,
+            requireHandoffConfirmation = policy.restrictedNetBird != null)
     }
 
     private fun detectedMode(policy: AdaptivePolicyBinding): NetworkMode? {
@@ -1425,7 +1426,8 @@ class TunnelService : VpnService() {
             if (currentNativeUnderlay(cp.generation) == null) return
             var summary: EffectiveConfig? = null
             var launchRoutes: NetBirdWifiRoutes? = null
-            val rendered = policies.render(raw, noBackupFilesDir, { launchRoutes = it }) { summary = it }
+            var launchStamp: OverlayRuntimeMaterial.Stamp? = null
+            val rendered = policies.render(raw, noBackupFilesDir, { launchRoutes = it }, { launchStamp = it }) { summary = it }
             runningConfigHash = raw?.let { Policy.hash(it) }.orEmpty()
             runningHasSetup=policies.overlayHasSetup(runningConfigHash)
             runningOverlayMode=policies.overlayLaunchMode(runningConfigHash)
@@ -1452,7 +1454,7 @@ class TunnelService : VpnService() {
             stableSince = 0; successes = 0; lastProbe = 0
             requiredHealthBackoff.reset()
             boundGeneration = cp.generation
-            LoginController.get(this).overlayStarting(checkNotNull(token),runningConfigHash)
+            LoginController.get(this).overlayStarting(checkNotNull(token),runningConfigHash,launchStamp)
             adaptiveRoutes=ManagedAdaptiveRoutes.read(raw) {ControllerProbeBudget.get(this)}
             val routeSelection = adaptiveRoutes?.let {routes->
                 val policy=checkNotNull(adaptivePolicy())
@@ -1463,7 +1465,7 @@ class TunnelService : VpnService() {
             // binding recomputes the warning before the new epoch is visible.
             updateOverlayRoutes(launchRoutes)
             startingConfig = summary?.let { ReadyConfig(cp.generation, it) }
-            pendingConfig = PendingConfig(rendered, routeSelection)
+            pendingConfig = PendingConfig(rendered, routeSelection, launchStamp)
             startAt = SystemClock.uptimeMillis(); lastPulse = startAt
             val reservation = fence.reserveStart(startAt)
             check(reservation.rejection == null)
@@ -1487,7 +1489,8 @@ class TunnelService : VpnService() {
         }
         catch (_: Exception) { failed("start_failed", cp.generation) }
     }
-    private class PendingConfig(val engine: String, val routeSelection: String)
+    private class PendingConfig(val engine: String, val routeSelection: String,
+                                val overlayStamp: OverlayRuntimeMaterial.Stamp?)
     private fun abandonUnboundDispatch(receipt: io.syn443.host.NativeDispatchOwner.DispatchReceipt) {
         dispatchOwner.revoke(receipt)
         // No bind or callback was created on this synchronous early-return path.
@@ -1835,6 +1838,8 @@ class TunnelService : VpnService() {
                 startNetworkEpoch = epoch
                 appliedLeaseDeadline = deadline
                 val config = checkNotNull(pendingConfig)
+                if (config.overlayStamp != null && !LoginController.get(this@TunnelService)
+                        .overlayLaunchCurrent(session, runningConfigHash, config.overlayStamp)) return@effectCurrent
                 if (!dispatchOwner.dispatch(dispatch, checkNotNull(hostToken), generation, startNetworkEpoch, epoch)) return@effectCurrent
                 check(verifiedPid())
                 nativeOwnerFile.record(hostPid, checkNotNull(pidIdentity), generation)

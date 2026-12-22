@@ -1,6 +1,7 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.AdaptiveStartAdmission
+import io.syn443.android.vpn.CellularHandoffEvidence
 import io.syn443.android.vpn.CellularModeDetector
 import io.syn443.android.vpn.CellularModeEvidence
 import io.syn443.android.vpn.CellularModeScope
@@ -252,6 +253,153 @@ class CellularModeEvidenceTest {
         monitor.complete(a, NetworkMode.CELLULAR_RESTRICTED, 35_001L)
         assertNull(monitor.proof(b, 40_000L))
         assertNull(monitor.proof(a, 40_000L))
+    }
+
+    @Test fun handoffRequiresFreshConfirmationAfterConflictingOrInconclusiveRounds() {
+        for (enabled in listOf(false, true)) {
+            val scope = modeScope().copy(lease = 200_000L, requireHandoffConfirmation = enabled)
+            val restricted = NetworkMode.CELLULAR_RESTRICTED
+            for (mode in listOf(restricted, NetworkMode.CELLULAR)) {
+                val opposite = if (mode == restricted) NetworkMode.CELLULAR else restricted
+                for (interruption in listOf(null, opposite)) {
+                    val evidence = CellularModeEvidence()
+                    val reader: CellularHandoffEvidence = evidence
+                    evidence.observe(scope)
+                    evidence.complete(scope, mode, 1_000L)
+                    assertNull(reader.handoffProof(scope, 1_000L))
+                    evidence.complete(scope, mode, 31_000L)
+                    val first = requireNotNull(reader.handoffProof(scope, 31_000L))
+                    assertSame(first, evidence.proof(scope, 31_000L))
+                    assertNull(reader.handoffProof(scope, 30_999L))
+                    assertNull(reader.handoffProof(scope.copy(physical = PhysicalPathToken()), 31_000L))
+
+                    evidence.complete(scope, interruption, 61_000L)
+                    assertSame(first, evidence.proof(scope, 61_000L))
+                    assertNull(reader.handoffProof(scope, 61_000L))
+                    assertFalse(evidence.freezeForHandoff(scope, first, 61_000L))
+                    evidence.complete(scope, mode, 121_000L)
+                    assertEquals(mode, evidence.proof(scope, 121_000L)?.mode)
+                    assertNull(reader.handoffProof(scope, 121_000L))
+                    assertEquals(if (enabled) 30_000L else 120_000L, evidence.interval(scope, 121_000L))
+
+                    evidence.complete(scope, mode, 151_000L)
+                    val fresh = requireNotNull(reader.handoffProof(scope, 151_000L))
+                    assertEquals(first, fresh) // Same mode and lease, different authority.
+                    assertNotSame(first, fresh)
+                    assertSame(fresh, evidence.proof(scope, 151_000L))
+                    assertFalse(evidence.freezeForHandoff(scope, first, 151_000L))
+                    assertEquals(120_000L, evidence.interval(scope, 151_000L))
+                    assertSame(fresh, reader.handoffProof(scope, 199_999L))
+                    assertNull(reader.handoffProof(scope, 200_000L))
+                    assertFalse(evidence.freezeForHandoff(scope, fresh, 200_000L))
+                }
+            }
+        }
+    }
+
+    @Test fun frozenHandoffRejectsLateResultsUntilReset() {
+        val scope = modeScope().copy(requireHandoffConfirmation = true)
+        val policy = CellularDetectionPolicy.parse(grant)
+        val budget = AdaptiveProbeBudget()
+        val callbacks = ArrayDeque<() -> Unit>()
+        var now = 1_000L
+        var finished = 0
+        val detector = CellularModeDetector({ it.run() }, ImmediateAdaptiveStartAdmission(budget), { now },
+            { callbacks.addLast(it) }, { NetworkMode.CELLULAR_RESTRICTED }, { false })
+        val reader: CellularHandoffEvidence = detector
+        fun schedule(path: CellularModeScope = scope) =
+            detector.schedule(path, policy, { false }, { true }, { finished++ })
+        schedule()
+        callbacks.removeFirst().invoke()
+        now = 31_000L
+        schedule()
+        callbacks.removeFirst().invoke()
+        val proof = requireNotNull(reader.handoffProof(scope, now))
+        now = 151_000L
+        schedule() // The worker has completed, but the controller has not consumed its result.
+        assertEquals(1, callbacks.size)
+        assertFalse(detector.freezeForHandoff(scope, proof.copy()))
+        assertTrue(detector.freezeForHandoff(scope, proof))
+        assertFalse(detector.freezeForHandoff(scope, proof))
+        now = 181_000L
+        schedule()
+        assertSame(proof, reader.handoffProof(scope, now))
+        schedule(scope.copy(physical = PhysicalPathToken()))
+        assertNull(reader.handoffProof(scope, now))
+        schedule()
+        assertNull(detector.proof(scope, now))
+        detector.observe(null)
+        schedule() // Still waiting for the cancelled coordinator to release its slot.
+        assertEquals(1, callbacks.size)
+        callbacks.removeFirst().invoke()
+        assertEquals(2, finished)
+        assertNull(reader.handoffProof(scope, now))
+        assertEquals(3, budget.checkpoint().entries.size)
+
+        schedule()
+        callbacks.removeFirst().invoke()
+        assertNull(detector.proof(scope, now))
+        now = 211_000L
+        schedule()
+        callbacks.removeFirst().invoke()
+        val fresh = requireNotNull(reader.handoffProof(scope, now))
+        assertNotSame(proof, fresh)
+        assertEquals(4, finished)
+        assertTrue(detector.freezeForHandoff(scope, fresh))
+        detector.observe(null)
+        assertNull(detector.proof(scope, now))
+        assertNull(reader.handoffProof(scope, now))
+    }
+
+    @Test fun frozenHandoffCancelsAnActiveRoundWithoutExtendingEvidence() {
+        val scope = modeScope().copy(requireHandoffConfirmation = true)
+        val policy = CellularDetectionPolicy.parse(grant)
+        val checks = Executors.newSingleThreadExecutor()
+        val callbacks = LinkedBlockingQueue<() -> Unit>()
+        val budget = AdaptiveProbeBudget()
+        val entered = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var now = 1_000L
+        var finished = 0
+        val detector = CellularModeDetector(checks, ImmediateAdaptiveStartAdmission(budget), { now },
+            { callbacks.add(it) }, { round -> if (now <= 31_000L) NetworkMode.CELLULAR else round.run() }, { false })
+        fun schedule() = detector.schedule(scope, policy, { socket ->
+            if (!socket.isConnected) entered.countDown()
+            try { release.await(10, TimeUnit.SECONDS) }
+            catch (_: InterruptedException) { interrupted.countDown() }
+            false // Never connect to a fixture address.
+        }, { true }, { finished++ })
+        try {
+            schedule()
+            checkNotNull(callbacks.poll(5, TimeUnit.SECONDS)).invoke()
+            now = 31_000L
+            schedule()
+            checkNotNull(callbacks.poll(5, TimeUnit.SECONDS)).invoke()
+            val proof = requireNotNull(detector.handoffProof(scope, now))
+            assertSame(proof, detector.proof(scope, now))
+            assertEquals(211_000L, proof.until)
+            now = 151_000L
+            schedule()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertTrue(detector.freezeForHandoff(scope, proof))
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS))
+            checkNotNull(callbacks.poll(5, TimeUnit.SECONDS)).invoke()
+            assertEquals(2, finished)
+            now = 210_999L
+            schedule()
+            assertSame(proof, detector.handoffProof(scope, now))
+            now++
+            schedule()
+            checks.submit(Runnable {}).get(5, TimeUnit.SECONDS)
+            assertTrue(callbacks.isEmpty())
+            assertEquals(3, budget.checkpoint().entries.size)
+            assertNull(detector.handoffProof(scope, now))
+            assertNull(detector.proof(scope, now))
+        } finally {
+            release.countDown()
+            checks.shutdownNow()
+        }
     }
 
     @Test fun missingStartDeadlineAndProtectionFailureCannotSendFurtherChecks() {

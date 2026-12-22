@@ -61,8 +61,9 @@ internal class RuntimePolicies(private val context:Context,
         if(pendingActivationReport(hash)!=ticket)return@runCatching false
         login.confirmActiveAssignment(ticket,hash,canCommit)
     }.getOrDefault(false)
-    fun render(raw: String?, root: java.io.File, routes: (NetBirdWifiRoutes?) -> Unit, observe: (EffectiveConfig) -> Unit): String =
-        if (login.ownsPolicy()) login.renderAssigned(checkNotNull(raw), root, routes, observe) else EngineConfig.renderObserved(raw, root, routes, observe)
+    fun render(raw: String?, root: java.io.File, routes: (NetBirdWifiRoutes?) -> Unit,
+               launched: (OverlayRuntimeMaterial.Stamp) -> Unit, observe: (EffectiveConfig) -> Unit): String =
+        if (login.ownsPolicy()) login.renderAssigned(checkNotNull(raw), root, routes, observe, launched) else EngineConfig.renderObserved(raw, root, routes, observe)
     fun overlayHasSetup(hash:String)=login.ownsPolicy() && login.overlayHasSetup(hash)
     fun overlayLaunchMode(hash:String)=if(login.ownsPolicy())login.overlayLaunchMode(hash) else ""
     fun overlayNeedsRotation(hash:String)=login.ownsPolicy() && login.overlayNeedsRotation(hash)

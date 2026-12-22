@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import io.syn443.android.support.EffectiveConfig
 import io.syn443.policy.Canonical
 import io.syn443.policy.RestrictedNetBirdPolicy
 import java.io.File
@@ -9,8 +10,10 @@ import org.json.JSONObject
 /** The caller cannot choose a branch. Only the current single-use handoff
  * permit can supply a decision to the engine's private launch builder. */
 internal object RestrictedOverlayRender {
-    fun render(raw: String, stateRoot: File, material: OverlayRuntimeMaterial, permit: OverlayHandoff.Permit): String =
-        EngineConfig.renderHandoff(raw, stateRoot, material, permit)
+    fun render(
+        raw: String, stateRoot: File, material: OverlayRuntimeMaterial, permit: OverlayHandoff.Permit,
+        routes: ((NetBirdWifiRoutes?) -> Unit)? = null, observe: ((EffectiveConfig) -> Unit)? = null,
+    ): String = EngineConfig.renderHandoff(raw, stateRoot, material, permit, routes, observe)
 
     /** A pure projection of one managed outbound. No local namespace, launch
      * material or native configuration is available through this helper. */

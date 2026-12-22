@@ -2,6 +2,8 @@ package io.syn443.android
 
 import io.syn443.android.vpn.*
 import io.syn443.decision.NetworkMode
+import io.syn443.host.HostFence
+import io.syn443.host.NativeDispatchOwner
 import io.syn443.identity.Identity
 import io.syn443.identity.OverlayAddress
 import io.syn443.identity.OverlayCredentialBinding
@@ -16,7 +18,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OverlayHandoffTest {
-    private class Fixture(val restricted: Boolean = true) {
+    internal class Fixture(val restricted: Boolean = true, private val includeMeshRoute: Boolean = false) {
         val digest: String = Identity.hash("fixture-reference".toByteArray())
         val origin = "https://control.example.invalid"
         private val grant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
@@ -26,6 +28,8 @@ class OverlayHandoffTest {
                 .put("networkId", "tenant").put("identityEpoch", 1)
                 .put("setupReference", reference).put("setupVersion", 1)
             val engine = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = 1, groupCount = 1))
+            if (includeMeshRoute) engine.getJSONObject("route").put("rules", org.json.JSONArray()
+                .put(JSONObject().put("ip_cidr", "192.0.2.0/24").put("outbound", "Mesh")))
             engine.put("cellular_detection", JSONObject(grant))
             engine.getJSONArray("outbounds")
                 .put(JSONObject().put("type", "vless").put("tag", "Exit").put("server", "192.0.2.5")
@@ -56,15 +60,50 @@ class OverlayHandoffTest {
         var clock = 32_000L
         var admitted = true
         var live: OverlayHandoff.Fence? = OverlayHandoff.Fence(scope, choice)
-        val owner = OverlayHandoff({ clock }, { live })
         val proof = OverlayHandoff.PathProof(requireNotNull(live), requireNotNull(detector.proof(scope, clock)),
             if (restricted) "Exit" else "Mesh", clock, clock + 10_000)
         private val binding = OverlayCredentialBinding(OverlayAddress("fixture", digest, "device-12345", "overlay",
             "netbird", "resource", "tenant", 1, origin), digest, digest, 1, 0, 100_000)
         fun fresh() = OverlayRuntimeMaterial(binding, hash, 4, digest, null, { admitted }, { TimeWindow(1_000, 1_000) })
         val material = fresh()
+        val dispatch = NativeDispatchOwner()
+        val supervisor = HostFence("f".repeat(32))
+        val receipt = requireNotNull(dispatch.reserve(route.intent, route.network))
+        val host = requireNotNull(supervisor.reserveStart(1).snapshot.token)
+        var ticket: AssignedPolicyRuntime.Ticket? = AssignedPolicyRuntime.Ticket(4, digest, route.activation, 0)
+        var leaseCurrent = true
+        var leaseReleased = false
+        val lease = OverlayOwnerLease(route.engine, material) { released ->
+            if (released) leaseReleased else leaseCurrent
+        }
+        init {
+            check(dispatch.bind(receipt, host))
+            check(dispatch.dispatch(receipt, host, route.intent, route.network, route.network))
+            check(dispatch.ready(receipt, host))
+            check(supervisor.started(host, 2).snapshot.phase == HostFence.Phase.RUNNING)
+        }
+        val owner = OverlayHandoff({ clock }, { live }, OverlayHandoff.Owner(
+            lease, dispatch, receipt, supervisor, host, requireNotNull(ticket), { ticket }))
+        fun stopDispatch() {
+            check(dispatch.revoke(receipt))
+            check(dispatch.dispatcherAborted(receipt))
+            check(dispatch.confirmedExit(receipt, host, true))
+            check(dispatch.release(receipt))
+        }
+        fun stopHost() {
+            check(supervisor.requestStop(3).snapshot.phase == HostFence.Phase.STOPPING)
+            check(supervisor.confirmedExit(host, true, 4).snapshot.phase == HostFence.Phase.IDLE)
+        }
+        fun stop(permit: OverlayHandoff.Permit): Boolean {
+            if (!owner.beginStop(permit)) return false
+            leaseCurrent = false
+            leaseReleased = true
+            stopDispatch()
+            stopHost()
+            return owner.stopped(permit)
+        }
         fun offer(path: OverlayHandoff.PathProof = proof) = owner.prepare(policy, material, detector, !restricted, path)
-        fun ready() = requireNotNull(offer()).also { assertTrue(owner.stopped(it, true)) }
+        fun ready() = requireNotNull(offer()).also { assertTrue(stop(it)) }
         fun render(ticket: OverlayHandoff.Permit, using: OverlayRuntimeMaterial = material) =
             RestrictedOverlayRender.render(raw, File("/synthetic/state"), using, ticket)
     }
@@ -124,7 +163,7 @@ class OverlayHandoffTest {
             next()
             val permit = (request.poll() as RestrictedManagementAdmission.Result.Ready).permit
             assertSame(RestrictedManagementAdmission.Result.Refused, request.poll())
-            assertTrue(fixture.owner.stopped(permit, true))
+            assertTrue(fixture.stop(permit))
             val rendered = fixture.render(permit)
             val nodes = JSONObject(rendered).getJSONArray("outbounds")
             val mesh = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("type") == "netbird" }
@@ -158,7 +197,7 @@ class OverlayHandoffTest {
     }
 
     @Test fun failedProbeAndRevocationDuringConsumptionCannotProduceAPermit() {
-        for (event in listOf("failed", "cancel", "during_delivery", "native", "epoch", "newVote", "owner", "lease", "deadline")) {
+        for (event in listOf("failed", "cancel", "during_delivery", "native", "epoch", "newVote", "owner", "lease", "deadline", "dispatch", "reauth")) {
             with(ManagedProbe(Fixture())) {
                 confirmed = event != "failed"
                 changeOnReply = {
@@ -166,6 +205,8 @@ class OverlayHandoffTest {
                         "during_delivery" -> afterReceipt = { request.close() }
                         "native" -> stillOwned = false
                         "epoch" -> epoch++
+                        "dispatch" -> check(fixture.dispatch.revoke(fixture.receipt))
+                        "reauth" -> fixture.ticket = fixture.ticket!!.copy(reauthRevision = 1)
                         "newVote" -> fixture.detector.complete(fixture.scope, fixture.mode, fixture.clock)
                         "owner" -> fixture.live = null
                         "lease" -> fixture.admitted = false
@@ -210,8 +251,8 @@ class OverlayHandoffTest {
         for (restricted in listOf(true, false)) {
             with(Fixture(restricted)) {
                 val permit = requireNotNull(offer())
-                assertFalse(owner.stopped(permit, false))
-                assertFalse(owner.stopped(permit, true))
+                assertFalse(owner.stopped(permit))
+                assertFalse(stop(permit))
                 assertThrows(IllegalStateException::class.java) { render(permit) }
                 clock++
                 assertNull(offer(proof.copy(sampledAt = clock)))
@@ -220,7 +261,7 @@ class OverlayHandoffTest {
                 val permit = requireNotNull(offer())
                 assertNull(offer())
                 assertThrows(IllegalStateException::class.java) { render(permit) }
-                assertFalse(owner.stopped(permit, true))
+                assertFalse(stop(permit))
             }
         }
     }
@@ -294,6 +335,80 @@ class OverlayHandoffTest {
             detector.observe(scope)
             detector.complete(scope, mode, clock)
             assertNull(offer())
+        }
+    }
+
+    @Test fun exitNeedsAllThreeOwnersAndRejectsAnyInterveningLaunch() {
+        for (event in listOf("lease", "host", "dispatch", "newHost", "newReceipt", "ticket", "path", "expired")) {
+            with(Fixture()) {
+                val permit = requireNotNull(offer())
+                assertTrue(owner.beginStop(permit))
+                leaseCurrent = false
+                leaseReleased = event != "lease"
+                if (event != "dispatch") stopDispatch()
+                if (event != "host") stopHost()
+                when (event) {
+                    "newHost" -> {
+                        val next = requireNotNull(supervisor.reserveStart(5).snapshot.token)
+                        check(supervisor.confirmedExit(next, true, 6).snapshot.phase == HostFence.Phase.IDLE)
+                    }
+                    "newReceipt" -> {
+                        val next = requireNotNull(dispatch.reserve(route.intent, route.network))
+                        check(dispatch.revoke(next) && dispatch.dispatcherAborted(next) && dispatch.release(next))
+                        // A repeated release of the original receipt is idempotent and cannot restore it.
+                        check(dispatch.release(receipt))
+                    }
+                    "ticket" -> ticket = ticket!!.copy(reauthRevision = 1)
+                    "path" -> live = proof.fence.copy(scope = scope.copy(handle = 11))
+                    "expired" -> clock = proof.until
+                }
+                assertFalse(event, owner.stopped(permit))
+                assertThrows(IllegalStateException::class.java) { render(permit) }
+            }
+        }
+    }
+
+    @Test fun pendingTransitionCannotFreezeAnAmbiguousOrReplacedObservation() {
+        for (event in listOf("unknown", "conflict", "replacement", "activation", "owner", "revoked")) {
+            with(Fixture()) {
+                val permit = requireNotNull(offer())
+                when (event) {
+                    "unknown" -> detector.complete(scope, null, clock)
+                    "conflict" -> detector.complete(scope, NetworkMode.CELLULAR, clock)
+                    "replacement" -> detector.complete(scope, mode, clock)
+                    "activation" -> ticket = ticket!!.copy(activation = 4)
+                    "owner" -> leaseCurrent = false
+                    "revoked" -> check(dispatch.revoke(receipt))
+                }
+                assertNotNull(detector.proof(scope, clock))
+                assertFalse(event, owner.beginStop(permit))
+                assertFalse(owner.stopped(permit))
+                assertThrows(IllegalStateException::class.java) { render(permit) }
+            }
+        }
+    }
+
+    @Test fun secondStopOrRotationDuringRenderCannotPublishTheReplacement() {
+        with(Fixture()) {
+            val permit = requireNotNull(offer())
+            assertTrue(owner.beginStop(permit))
+            assertFalse(owner.beginStop(permit))
+            assertFalse(owner.stopped(permit))
+        }
+        for (event in listOf("lease", "dispatch", "ticket", "supervisor")) with(Fixture()) {
+            val permit = ready()
+            assertThrows(IllegalStateException::class.java) {
+                permit.consume(material, raw) { _, _ ->
+                    when (event) {
+                        "lease" -> leaseReleased = false
+                        "dispatch" -> checkNotNull(dispatch.reserve(route.intent, route.network))
+                        "ticket" -> ticket = null
+                        "supervisor" -> checkNotNull(supervisor.reserveStart(8).snapshot.token)
+                    }
+                    "discard"
+                }
+            }
+            assertThrows(IllegalStateException::class.java) { render(permit) }
         }
     }
 }

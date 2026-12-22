@@ -19,11 +19,17 @@ internal data class CellularModeScope(
     val grantHash: String,
     val boot: Int,
     val lease: Long,
+    val requireHandoffConfirmation: Boolean = false,
 ) {
     override fun toString() = "CellularModeScope([redacted])"
 }
 
-internal class CellularModeEvidence {
+/** Read-only access for the handoff worker. Mutations belong to the controller handler. */
+internal interface CellularHandoffEvidence {
+    fun handoffProof(scope: CellularModeScope?, now: Long): CellularModeEvidence.Proof?
+}
+
+internal class CellularModeEvidence : CellularHandoffEvidence {
     companion object {
         const val MIN_INTERVAL_MS = 30_000L
         private const val SETTLED_INTERVAL_MS = 120_000L
@@ -32,16 +38,22 @@ internal class CellularModeEvidence {
 
     data class Proof(val mode: NetworkMode, val until: Long)
     private data class Vote(val mode: NetworkMode, val at: Long)
-    private data class Bound(val scope: CellularModeScope, val proof: Proof)
+    // Publish the routing decision and the stricter handoff verdict together.
+    private data class Bound(val scope: CellularModeScope, val proof: Proof, val confirmedAt: Long?)
 
     private var active: CellularModeScope? = null
     private var vote: Vote? = null
     private var inconclusiveRounds = 0
     @Volatile private var bound: Bound? = null
+    var frozen = false
+        private set
 
     fun observe(scope: CellularModeScope?) {
+        if (scope == null) frozen = false
         if (scope == active) return
-        active = scope
+        // A changed path revokes the proof, but cannot resume measurements
+        // during retirement. Only an explicit controller reset can do that.
+        active = if (frozen) null else scope
         vote = null
         bound = null
         inconclusiveRounds = 0
@@ -49,24 +61,44 @@ internal class CellularModeEvidence {
 
     fun proof(scope: CellularModeScope?, now: Long): Proof? = bound?.takeIf { it.scope == scope && now < it.proof.until }?.proof
 
+    override fun handoffProof(scope: CellularModeScope?, now: Long): Proof? = bound?.takeIf {
+        it.scope == scope && it.confirmedAt != null && now >= it.confirmedAt && now < it.proof.until
+    }?.proof
+
+    fun freezeForHandoff(scope: CellularModeScope, expected: Proof, now: Long): Boolean {
+        if (frozen || handoffProof(scope, now) !== expected) return false
+        frozen = true
+        vote = null
+        inconclusiveRounds = 0
+        return true
+    }
+
     fun interval(scope: CellularModeScope, now: Long): Long {
-        val current = proof(scope, now)
+        val current = if (scope.requireHandoffConfirmation) handoffProof(scope, now) else proof(scope, now)
         if (current != null && current.mode == vote?.mode) return SETTLED_INTERVAL_MS
         return MIN_INTERVAL_MS shl inconclusiveRounds
     }
 
     fun complete(scope: CellularModeScope, result: NetworkMode?, now: Long) {
-        if (active != scope || now >= scope.lease) return
+        if (frozen || active != scope || now >= scope.lease) return
         val earlier = vote
         if (result != NetworkMode.CELLULAR && result != NetworkMode.CELLULAR_RESTRICTED) {
+            bound = bound?.copy(confirmedAt = null)
             vote = null
             inconclusiveRounds = (inconclusiveRounds + 1).coerceAtMost(2)
             return
         }
         inconclusiveRounds = 0
         vote = Vote(result, now)
-        if (proof(scope, now)?.mode == result || earlier?.mode == result && now - earlier.at in 20_000L..90_000L) {
-            bound = Bound(scope, Proof(result, minOf(scope.lease, now + PROOF_LIFETIME_MS)))
+        val pair = earlier?.mode == result && now - earlier.at in 20_000L..90_000L
+        if (proof(scope, now)?.mode == result || pair) {
+            // Routing keeps its hysteresis. After any interruption only a
+            // new pair can grant another handoff, never the old proof object.
+            val confirmed = pair || handoffProof(scope, now)?.mode == result
+            bound = Bound(scope, Proof(result, minOf(scope.lease, now + PROOF_LIFETIME_MS)),
+                now.takeIf { confirmed })
+        } else {
+            bound = bound?.copy(confirmedAt = null)
         }
     }
 }
@@ -77,8 +109,13 @@ internal class CellularModeDetector(
     private val admission: AdaptiveStartAdmission,
     private val clock: () -> Long,
     private val post: (() -> Unit) -> Unit,
+    private val runRound: (CellularProbeRound) -> NetworkMode?,
     private val requiredPending: () -> Boolean,
-) {
+) : CellularHandoffEvidence {
+    constructor(checks: Executor, admission: AdaptiveStartAdmission, clock: () -> Long,
+                post: (() -> Unit) -> Unit, requiredPending: () -> Boolean) :
+        this(checks, admission, clock, post, CellularProbeRound::run, requiredPending)
+
     private class Attempt(val scope: CellularModeScope) {
         val cancelled = AtomicBoolean()
         val receipt = CompletableFuture<AdaptiveStartAdmission.Result>()
@@ -97,6 +134,15 @@ internal class CellularModeDetector(
     private var lastStart = -CellularModeEvidence.MIN_INTERVAL_MS
 
     fun proof(scope: CellularModeScope?, now: Long) = evidence.proof(scope, now)
+
+    override fun handoffProof(scope: CellularModeScope?, now: Long) = evidence.handoffProof(scope, now)
+
+    /** Handler only. Keep the slot until the cancelled coordinator actually exits. */
+    fun freezeForHandoff(scope: CellularModeScope, expected: CellularModeEvidence.Proof): Boolean {
+        if (!evidence.freezeForHandoff(scope, expected, clock())) return false
+        running?.cancel()
+        return true
+    }
 
     fun observe(scope: CellularModeScope?) {
         if (observed == scope) return
@@ -120,6 +166,7 @@ internal class CellularModeDetector(
     fun schedule(scope: CellularModeScope, grant: CellularDetectionPolicy, bindPhysical: (Socket) -> Boolean,
         current: () -> Boolean, completed: () -> Unit) {
         observe(scope)
+        if (evidence.frozen) return
         if (requiredPending()) {
             yieldToRequired()
             return
@@ -139,7 +186,7 @@ internal class CellularModeDetector(
             val round = CellularProbeRound(grant, bindPhysical, stillCurrent, clock, receipt)
             attempt.round.set(round)
             if (!stillCurrent()) round.cancel()
-            return round.run()
+            return runRound(round)
         }
         try {
             checks.execute {
@@ -157,7 +204,7 @@ internal class CellularModeDetector(
                         running = null
                         // A refused or expired admission provides no evidence.
                         // Preserve the last vote and the inconclusive-round count.
-                        if (attempt.round.get() != null && observed == attempt.scope && stillCurrent()) {
+                        if (!evidence.frozen && attempt.round.get() != null && observed == attempt.scope && stillCurrent()) {
                             evidence.complete(scope, result, clock())
                             completed()
                         }

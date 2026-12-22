@@ -10,7 +10,7 @@ elif mode=="jvm":
     minimum=21
 elif mode=="emulator":
     paths=list((root/"app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
-    minimum=550
+    minimum=562
 elif mode=="host":
     paths=list((root/"core/host-lifecycle/build/test-results/test").glob("TEST-*.xml"))
     minimum=23
@@ -1009,6 +1009,31 @@ MIXED_PRIORITY_REQUIRED = {
 }
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
+
+OVERLAY_EXIT_REQUIRED = {
+    'host': [
+        ('io.syn443.host.OverlayExitWitnessTest', 'readyExitRequiresOriginalTokenAndReceipt'),
+        ('io.syn443.host.OverlayExitWitnessTest', 'replacementPermanentlyRetiresBothExitWitnesses'),
+        ('io.syn443.host.OverlayExitWitnessTest', 'abortedOrUnreadyDispatchCannotProveReadyExit'),
+        ('io.syn443.host.OverlayExitWitnessTest', 'delayedIdentityReleaseCannotAuthorizeHandoff'),
+    ],
+    'emulator': [
+        ('io.syn443.android.OverlayHandoffTest', 'exitNeedsAllThreeOwnersAndRejectsAnyInterveningLaunch'),
+        ('io.syn443.android.OverlayHandoffTest', 'pendingTransitionCannotFreezeAnAmbiguousOrReplacedObservation'),
+        ('io.syn443.android.OverlayHandoffTest', 'secondStopOrRotationDuringRenderCannotPublishTheReplacement'),
+        ('io.syn443.android.LoginControllerTest', 'keylessOverlayLeaseRequiresCurrentOwnerAndMatchingExit'),
+        ('io.syn443.android.LoginControllerTest', 'keylessOverlayLeaseRejectsRepeatedSessionAndLogout'),
+        ('io.syn443.android.LoginControllerTest', 'keylessOverlayLeaseRejectsMaterialRenewalWithUnchangedConfig'),
+        ('io.syn443.android.RestrictedOverlayObservationTest', 'bothBranchesPublishOnlyRenderedRoutesAndRedactedConfig'),
+        ('io.syn443.android.RestrictedOverlayObservationTest', 'revocationDuringRenderingSuppressesBothObservations'),
+        ('io.syn443.android.RestrictedOverlayObservationTest', 'failedOrReplayedHandoffCannotPublishFallbackObservations'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'handoffRequiresFreshConfirmationAfterConflictingOrInconclusiveRounds'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'frozenHandoffRejectsLateResultsUntilReset'),
+        ('io.syn443.android.CellularModeEvidenceTest', 'frozenHandoffCancelsAnActiveRoundWithoutExtendingEvidence'),
+    ],
+}
+if mode in OVERLAY_EXIT_REQUIRED:
+    assert set(OVERLAY_EXIT_REQUIRED[mode]) <= set(identities), 'Missing overlay exit outcomes'
 
 ASSIGNED_DEGRADED_REQUIRED = {
     'emulator': [
