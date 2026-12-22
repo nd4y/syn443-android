@@ -40,6 +40,7 @@ internal fun NetBirdControls(
     }
     val now = System.currentTimeMillis()
     val model = NetBirdPresentation.read(overlay, now)
+    val resources = NetBirdPresentation.resources(routeHealth)
     var peerPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var diagnosticPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var peerTimeout by remember { mutableStateOf(false) }
@@ -77,13 +78,12 @@ internal fun NetBirdControls(
         Text("Серверы relay · ${model.relayStatus ?: "н/д"}", Modifier.testTag("netbird-relay"))
         if (overlay.opt("configuredInRunningProfile") == true) {
             val health = OverlayProviderHealth.details("netbird", now) {
-                OverlayProviderHealth.Sample(overlay, NetBirdPresentation.target(routeHealth))
+                OverlayProviderHealth.Sample(overlay, resources.target)
             }
-            OverlayHealthSummary(health)
+            OverlayHealthSummary(health, resources)
         } else {
             Text(model.connection, Modifier.testTag("netbird-connection"))
-            Text("Назначенная цель NetBird · ${NetBirdPresentation.resourceStatus(routeHealth)}",
-                Modifier.testTag("netbird-assigned-target"))
+            AssignedResources(resources.target, resources)
         }
         if (model.stale) Text("Статус NetBird устарел или ещё не получен")
         model.reason?.let { Text("NetBird: $it") }
@@ -168,7 +168,7 @@ internal fun NetBirdControls(
 }
 
 @Composable
-internal fun OverlayHealthSummary(health: JSONObject) {
+internal fun OverlayHealthSummary(health: JSONObject, resources: NetBirdPresentation.ResourceView? = null) {
     if (health.opt("provider") != "netbird" || health.opt("implementation") != "available") return
     val network = if (health.opt("network") == "assigned") "адрес назначен" else "нет свежих данных"
     val control = when (health.opt("control")) {
@@ -195,7 +195,17 @@ internal fun OverlayHealthSummary(health: JSONObject) {
     Text("Сеть NetBird · $network", Modifier.testTag("overlay-network"))
     Text(control, Modifier.testTag("netbird-connection"))
     Text("Пиры$scope · $peers", Modifier.testTag("overlay-peer-path"))
-    Text("Назначенная цель NetBird · ${target.label}", Modifier.testTag("netbird-assigned-target"))
+    AssignedResources(target, resources)
+}
+
+@Composable
+private fun AssignedResources(target: OverlayTarget, resources: NetBirdPresentation.ResourceView?) {
+    val title = if (resources?.multiple == true) "Назначенные ресурсы NetBird" else "Назначенная цель NetBird"
+    Text("$title · ${target.label}", Modifier.testTag("netbird-assigned-target"))
+    if (resources == null || resources.target != target) return
+    resources.lines.forEachIndexed { index, line ->
+        Text(line, Modifier.testTag("netbird-resource-check-$index"))
+    }
 }
 
 @Composable

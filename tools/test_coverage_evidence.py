@@ -59,6 +59,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing time-bound inventory replies outcomes')
 
+    def test_resource_prefix_needs_the_same_observation(self):
+        self.assert_named_outcome_gate('NETBIRD_RESOURCE_PREFIX_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing NetBird assigned resource prefix outcomes')
+
     def test_held_peer_needs_an_authorized_first_path(self):
         self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
             ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -1426,9 +1431,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(24, len(expected))
+        self.assertEqual(27, len(expected))
         self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
-                          'io.syn443.android.NetBirdReportTest': 6, 'io.syn443.android.NetBirdPagingUiTest': 5,
+                          'io.syn443.android.NetBirdReportTest': 8, 'io.syn443.android.NetBirdPagingUiTest': 6,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 1}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and

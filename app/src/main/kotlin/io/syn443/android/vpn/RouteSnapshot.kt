@@ -42,6 +42,46 @@ object RouteSnapshot {
                            val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean) {
         val adaptiveTarget = if (required && type == "syn443-adaptive") AdaptiveTarget() else null
     }
+    // The native runner stops at the first unsuccessful check. A route-level
+    // failure alone cannot tell the user which resource was actually checked.
+    private class OverlayProgress(val observation: RouteObservation, val attempted: Int)
+    private var overlayProgress: OverlayProgress? = null
+
+    private fun Row.progress(result: JSONObject, path: JSONArray, code: String, ok: Boolean,
+                             observation: RouteObservation): OverlayProgress? {
+        if (type != "netbird" || profile != null || checks.length() !in 2..4 ||
+            result.opt("complete") != true || result.opt("ok") != ok || result.has("checkPlan") ||
+            path.length() != chain.size || chain.indices.any { path.opt(it) != chain[it] }) return null
+        val count = result.opt("attemptedChecks") as? Int ?: return null
+        if (count !in 1..checks.length()) return null
+        val method = checks.getJSONObject(count - 1).getString("method")
+        val consistent = if (ok) code == "ok" && count == checks.length() else when (code) {
+            "dial_failed", "check_timeout" -> true
+            "tls_failed" -> method in tlsMethods
+            "request_failed", "response_failed" -> method in tlsMethods && method != "tls"
+            "http_response_mismatch" -> method in setOf("https_204", "https_status", "https_body")
+            "ssh_banner_mismatch" -> method == "ssh_banner"
+            "exit_ip_mismatch" -> method == "https_exit_ip"
+            "exit_country_mismatch" -> method == "https_exit_country"
+            "exit_evidence_invalid" -> method == "https_exit_ip" || method == "https_exit_country"
+            else -> false
+        }
+        return if (consistent) OverlayProgress(observation, count) else null
+    }
+
+    private fun Row.resourceChecks(attempted: Int, passed: Boolean): JSONArray {
+        val results = JSONArray()
+        for (index in 0 until checks.length()) {
+            val state = when {
+                index >= attempted -> "skipped"
+                !passed && index == attempted - 1 -> "failed"
+                else -> "passed"
+            }
+            results.put(JSONObject().put("method", checks.getJSONObject(index).getString("method")).put("state", state))
+        }
+        return results
+    }
+
     private fun Row.confirmedExitClass(): String? {
         if (profile != null) {
             val result = checkPlans[id] ?: return null
@@ -269,7 +309,9 @@ object RouteSnapshot {
         }
     }
 
-    @Synchronized fun invalidate() {current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();selectedHistory=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
+    @Synchronized fun invalidate() {
+        overlayProgress = null
+        current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();selectedHistory=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
         completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null;addressedKey=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
         require(intervalMs in 10_000..60_000)
@@ -526,6 +568,7 @@ object RouteSnapshot {
         val measuredInRequest = mutableSetOf<String>()
         var nextObservations=observations;var nextCodes=codes;var nextTimings=timings;var nextReceipts=receipts;var nextPaths=measuredPaths;var nextPlans=checkPlans
         val nextDurations = durations.toMutableMap()
+        var nextProgress = overlayProgress
         for(i in 0 until results.length()) {
             val r=results.getJSONObject(i);val id=r.getString("id");val nativeCode=r.getString("code")
             require(id in queued && seen.add(id) && nativeCode in codesAllowed && r.getLong("elapsedMs") in 0..35_000)
@@ -565,8 +608,18 @@ object RouteSnapshot {
                 nextPaths=if(complete)nextPaths+(id to path) else nextPaths-id
                 nextPlans=if(diagnostic!=null)nextPlans+(id to diagnostic) else nextPlans-id
             }
+            if (row.type == "netbird" && !running) {
+                // A repeated heartbeat cannot attribute a different terminal
+                // result to the first observation retained for this request.
+                val retained = nextObservations[id]
+                nextProgress = if (complete && retained != null && retained.scope == scope &&
+                    retained.elapsedMs == sampled && nextCodes[id] == code &&
+                    nextPaths[id]?.toString() == path.toString())
+                    row.progress(r, path, code, ok, retained) else null
+            }
         }
         durations=nextDurations
+        overlayProgress=nextProgress
         observations=nextObservations;codes=nextCodes;timings=nextTimings;receipts=nextReceipts;measuredPaths=nextPaths;checkPlans=nextPlans
         if(addressed) {
             AddressedRouteJobs.completedBatch(scope,pending,now,empty=results.length()==0,measured=measuredInRequest==queued)
@@ -750,6 +803,12 @@ object RouteSnapshot {
                 .put("ageMs",if(sample!=null && now>=sample.elapsedMs)now-sample.elapsedMs else JSONObject.NULL)
                 .put("latencyMs",if(sample!=null)timings[row.id] ?: JSONObject.NULL else JSONObject.NULL)
                 .also {value->
+                    if (row.type == "netbird" && currentSnapshot && !checking &&
+                        (state == RouteState.WORKING || state == RouteState.FAILED)) {
+                        overlayProgress?.takeIf { it.observation === sample }?.let {
+                            value.put("resourceChecks", row.resourceChecks(it.attempted, state == RouteState.WORKING))
+                        }
+                    }
                     if (currentSnapshot && state == RouteState.WORKING && row.id !in queued) {
                         durations[row.id]?.summary(now)?.let { value.put("durationDistribution", it) }
                         if (sample != null && (measuredPaths[row.id]?.length() ?: 0) > 0) {

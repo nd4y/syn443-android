@@ -1160,6 +1160,15 @@ INVENTORY_REPLY_REQUIRED = {
 if mode in INVENTORY_REPLY_REQUIRED:
     assert set(INVENTORY_REPLY_REQUIRED[mode]) <= set(identities), 'Missing time-bound inventory replies outcomes'
 
+NETBIRD_RESOURCE_PREFIX_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.RouteSnapshotTest', 'netBirdResourcePrefixBelongsToOneCurrentCompleteObservation'),
+        ('io.syn443.android.RouteSnapshotTest', 'netBirdResourcePrefixRejectsContradictoryCountsMethodsAndPaths'),
+    ],
+}
+if mode in NETBIRD_RESOURCE_PREFIX_REQUIRED:
+    assert set(NETBIRD_RESOURCE_PREFIX_REQUIRED[mode]) <= set(identities), 'Missing NetBird assigned resource prefix outcomes'
+
 HELD_PEER_REQUIRED = {
     'emulator': [
         ('io.syn443.android.HeldOverlayRenderTest', 'heldLaunchLocalizesOnlyTheExactKeylessVlessPeer'),
@@ -2449,6 +2458,8 @@ OVERLAY_REPORT_REQUIRED = {
         'screenSeparatesHistoricalResultsFromCurrentPageWithoutRequests',
     },
     'io.syn443.android.NetBirdReportTest': {
+        'assignedResourceChecksRequireOrderedOutcomesMatchingTheFreshRoute',
+        'assignedResourceChecksRejectMalformedRowsAndUnknownMethods',
         'selectedVlessLeafNeedsFreshActiveAndConsistentConnectionEvidence',
         'unknownConnectionFieldsNeverBecomeDisconnectedZeroPeersOrVless',
         'knownAndLegacySnapshotsRetainExplicitConnectionAndProxyLabels',
@@ -2457,6 +2468,7 @@ OVERLAY_REPORT_REQUIRED = {
         'malformedPagesFieldsUtf8AndOverLimitPayloadsFailBounded',
     },
     'io.syn443.android.NetBirdPagingUiTest': {
+        'multipleAssignedResourcesShowOnlyCurrentNumberedChecksWithoutCommands',
         'onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands',
         'peerAndDiagnosticPagingControlsRespectBoundsAndOutstandingRequests',
         'peerStartRequiresStrictDisplayedNetworkOwner',
@@ -2478,7 +2490,7 @@ OVERLAY_REPORT_REQUIRED = {
 }
 if mode == "emulator":
     required = {(owner, name) for owner, names in OVERLAY_REPORT_REQUIRED.items() for name in names}
-    assert len(required) == 24 and required <= set(identities), "Missing exact NetBird report outcomes"
+    assert len(required) == 27 and required <= set(identities), "Missing exact NetBird report outcomes"
     for classname, expected in OVERLAY_REPORT_REQUIRED.items():
         source = (root / "app/src/androidTest/kotlin/io/syn443/android" / (classname.rsplit(".", 1)[1] + ".kt")).read_text(encoding="utf-8")
         methods = re.findall(r"@Test\s+fun\s+(\w+)", source)
