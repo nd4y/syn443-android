@@ -13,6 +13,7 @@ require_clean_source() {
     fi
 }
 require_clean_source
+python3 "$root/tools/check_engine_compatibility.py"
 python3 - "$root/native" "$gomobile" <<'PY'
 import pathlib,subprocess,sys
 root=pathlib.Path(sys.argv[1])
@@ -114,6 +115,11 @@ check_body_responses() {
     done
 }
 check_selector_sessions() {
+    local identity=TestEngineCompatibilityIdentity
+    for test in "$identity" "$identity"/{current,api,orchestrator,proxy,netbird,lock,duplicate}; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     jq -es '[.[] | select(.Package == "io.syn443/bridge" and
         .Test == "TestConcurrentTCPUDPSelectorSwitchAndRefusalRecoveryAccountsEveryFlow" and
         .Action != "output") | .Action] == ["run","pass"]' "$1"

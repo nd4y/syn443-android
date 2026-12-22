@@ -7,6 +7,11 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_engine_compatibility_requires_both_real_and_unsupported_results(self):
+        self.assert_named_outcome_gate('ENGINE_MATRIX_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing packaged engine compatibility outcomes')
+
     def test_mixed_probes_share_priority_before_a_reservation_is_spent(self):
         self.assert_named_outcome_gate('MIXED_PRIORITY_REQUIRED', [
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),

@@ -1010,6 +1010,15 @@ MIXED_PRIORITY_REQUIRED = {
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
 
+ENGINE_MATRIX_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.EngineCompatibilityTest', 'packagedEngineMatchesCurrentHostBeforeOpeningATunnel'),
+        ('io.syn443.android.EngineCompatibilityTest', 'missingIdentityOrVersionSubstitutionCannotStartTheEngine'),
+    ],
+}
+if mode in ENGINE_MATRIX_REQUIRED:
+    assert set(ENGINE_MATRIX_REQUIRED[mode]) <= set(identities), 'Missing packaged engine compatibility outcomes'
+
 STABILITY_WINDOW_REQUIRED = {
     'jvm': [
         ('io.syn443.decision.PathStabilityHistoryTest', 'threeAndFourSuccessesRemainProvisionalAndTheFifthExpiresWithItsWindow'),

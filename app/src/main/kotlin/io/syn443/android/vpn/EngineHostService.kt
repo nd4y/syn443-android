@@ -260,6 +260,11 @@ class EngineHostService : Service() {
             }
             worker.post {
                 try {
+                    if (!EngineCompatibility.verify { Bridge.engineCompatibility() }) {
+                        fd.close()
+                        platform.event(session, INVALID)
+                        return@post
+                    }
                     val outbounds=org.json.JSONObject(config).getJSONArray("outbounds")
                     managedProofEnabled=(0 until outbounds.length()).any {
                         val outbound=outbounds.getJSONObject(it)

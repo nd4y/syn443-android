@@ -14,6 +14,7 @@ APKS = (
 )
 AAR = Path("native/build/engine.aar")
 INPUTS = (
+    Path("native/engine-compatibility.json"),
     Path("native/engine-lock.json"), Path("native/patches/sing.patch"), Path("native/bridge/go.mod"),
     Path("native/bridge/go.sum"), Path("native/routegraph/go.mod"), Path("gradle/wrapper/gradle-wrapper.properties"),
     Path("contracts/lock.json"),
@@ -105,6 +106,8 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
+    from check_engine_compatibility import verify
+    verify(root)
     record = build_record(root, args.source, args.run, args.attempt)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -42,6 +42,33 @@ uses the base and patch digests. For local modules it uses the top-level
 production Go files and resolved module files. The library digest identifies
 the linked result across all modules. Toolchain and app versions are separate.
 
+## Review compatibility before updating a source
+
+The [compatibility matrix](../native/engine-compatibility.json) lists complete
+combinations. Each row binds the host API, native orchestrator, proxy adapter
+and NetBird adapter to the exact Binder surface and source lock. Version 1
+admits one combination. Selecting individual fields from different rows is
+unsupported. Every shipped combination needs its own complete CI run.
+
+1. Review wire, lifecycle, DNS and cancellation changes. Bump the affected
+   ABI integer in the owning module on a breaking change. A changed Binder
+   surface needs a new runtime identity. Do not reuse the old four versions
+   and source lock for two different AIDL surfaces.
+2. Hash the exact LF bytes of `native/engine-lock.json`. For Binder use
+   `aidl_hash` in [the compatibility checker](../tools/check_engine_compatibility.py).
+   It hashes the sorted, relative POSIX names and contents of every AIDL file
+   under the main source set, with a NUL after each name and each payload.
+3. Review the new row and update the native lock constant and the host's
+   expected identity together. Remove obsolete tuples from the release.
+   Run the native tests in normal and race modes, the VLESS emergency path,
+   resolver, handover and shutdown tests, and all three packaged emulator
+   runs. An unsupported row, a substituted adapter or a missing JNI method
+   fails admission. Reject the build if either ABI inventory differs.
+
+The Android service compares the linked JNI identity before constructing
+the runtime. This check identifies version mismatches. APK signatures and
+the separate binary and source inventories establish artifact integrity.
+
 ## Update one source
 
 1. Start from a reviewed [engine lock](../native/engine-lock.json). Record
