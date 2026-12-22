@@ -93,6 +93,25 @@ class EngineClassBoundaryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "variant"):
             verify(self.root, "debug")
 
+    def test_generated_resource_class_only_ignores_its_own_identity_in_the_app(self):
+        owner = "go/bridge/gojni/R"
+        resource = self.put(self.app, owner)
+        verify(self.root, "debug")
+        for options in (dict(classes=["go/Seq"]), dict(descriptor="Lbridge/Runtime;")):
+            self.put(self.app, owner, **options)
+            with self.assertRaisesRegex(ValueError, "outside engine host"):
+                verify(self.root, "debug")
+        self.put(self.app, owner)
+        for other in (APP + "ResourceReader", owner + "Other", "go/bridge/gojni/Other"):
+            path = self.put(self.app, other, classes=[owner])
+            with self.assertRaisesRegex(ValueError, "outside engine host"):
+                verify(self.root, "debug")
+            path.unlink()
+        resource.unlink()
+        self.put(self.root / "core/health/build/classes/kotlin/main", owner)
+        with self.assertRaisesRegex(ValueError, "outside engine host"):
+            verify(self.root, "debug")
+
     def test_ui_rejects_owners_descriptors_arrays_generics_and_annotation_class_values(self):
         for options in (dict(classes=["bridge/Bridge"]), dict(classes=["[Lgo/Seq;"]),
                         dict(descriptor="[[Lbridge/Runtime;"), dict(pair="(I[Lgo/Seq;)V"),

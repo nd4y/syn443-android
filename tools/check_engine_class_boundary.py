@@ -244,6 +244,11 @@ def verify(root, variant):
                 refs, parents = inspect_class(path.read_bytes(), owner)
             except ValueError as exc:
                 raise ValueError(f"{owner}: {exc}") from exc
+            # AGP contributes the empty AAR resource class to PROJECT.
+            # Its own CONSTANT_Class names the resource package, not a call
+            # into gomobile. Retain every other reference, including from R.
+            if app and owner == "go/bridge/gojni/R":
+                refs.discard(owner.encode("ascii"))
             if owner == HOST and b"bridge/Runtime" not in refs:
                 raise ValueError("Missing engine host runtime")
             if not refs:
