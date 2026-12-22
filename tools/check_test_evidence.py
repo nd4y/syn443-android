@@ -1328,8 +1328,21 @@ OVERLAY_EXIT_REQUIRED = {
 if mode in OVERLAY_EXIT_REQUIRED:
     assert set(OVERLAY_EXIT_REQUIRED[mode]) <= set(identities), 'Missing overlay exit outcomes'
 
+CHAT_LIFECYCLE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatUiTest', 'supportChatRecreationRetainsPollThrottleAndAutomaticSendDelay'),
+        ('io.syn443.android.ChatUiTest', 'supportChatGenerationChangeRejectsOldRetriesAndLateCompletions'),
+        ('io.syn443.android.ChatUiTest', 'supportChatResumesAfterRepeatedBackgroundTransitions'),
+    ],
+}
+if mode in CHAT_LIFECYCLE_REQUIRED:
+    assert set(CHAT_LIFECYCLE_REQUIRED[mode]) <= set(identities), 'Missing chat lifecycle outcomes'
+if mode == 'emulator':
+    assert ('io.syn443.android.EnrolledVpn', 'enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn') in identities, 'Missing interrupted chat delivery outcome'
+
 MARKUP_FILE_REQUIRED = {
     'emulator': [
+        ('io.syn443.android.ChatReadReceiptsTest', 'chatUntrustedHistoryStaysLiteralUntilAnExplicitSave'),
         ('io.syn443.android.ChatStorageTest', 'chatMarkupImportsStayOpaqueAndPathFreeAcrossEncryptedReopen'),
         ('io.syn443.android.ChatIpcTest', 'chatMarkupDownloadsUseOnlyAttachmentIdAndVerifiedBytes'),
         ('io.syn443.android.ChatIpcTest', 'chatDeniedOrCorruptMarkupDownloadsErasePartialFiles'),

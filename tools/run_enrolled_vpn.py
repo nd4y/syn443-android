@@ -2,6 +2,7 @@
 import base64
 import copy
 from contextlib import contextmanager
+from chat_recovery_fixture import ChatRecoveryScenario
 import hashlib
 import http.client
 import json
@@ -1397,6 +1398,127 @@ def enrolled_diagnostic_window(fixture, proxy, generation):
     assert (session['deviceId'],session['generation']) == binding_before and fixture.diagnostic_uploads == 1
 
 
+_CHAT_COMPONENT = (PACKAGE.encode(), b'io.syn443.android.chat.SupportActivity')
+
+
+def _chat_surface():
+    """No UI content is retained. An unrelated window is never a tap target."""
+    raw = adb('shell', 'dumpsys', 'window', 'displays', timeout=5)
+    focus = re.findall(rb'(?m)^\s*mCurrentFocus=([^\r\n]+)', raw)
+    if len(focus) != 1 or re.search(rb'\bm(?:KeyguardShowing|AodShowing|KeyguardGoingAway)=true\b', raw):
+        return None
+    match = re.fullmatch(rb'Window\{[a-f0-9]+ u0 ([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)\}', focus[0].strip())
+    if not match:
+        return None
+    component = _component(match[1], match[2])
+    if component in _AVD_LAUNCHERS:
+        return 'home'
+    return {_MAIN_COMPONENT: 'main', _CHAT_COMPONENT: 'chat'}.get(component)
+
+
+def _show_chat():
+    _require_diagnostic_avd()
+    await_condition(lambda: _chat_surface() in ('main', 'chat'), 20)
+    if _chat_surface() == 'chat':
+        return
+    width, height = map(int, re.findall(rb'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
+    for _ in range(9):
+        root = tree()
+        assert _chat_surface() == 'main' and {n.get('package') for n in root.iter('node')} == {PACKAGE}
+        entries = [n for n in root.iter('node') if n.get('text') == 'Чат с администратором']
+        if entries:
+            node, = entries
+            left, top, right, bottom = map(int, re.fullmatch(
+                r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', '')).groups())
+            if left < right <= width and 0 < top < bottom < height * 94 // 100:
+                assert node.get('enabled') == 'true'
+                tap(node)
+                await_condition(lambda: _chat_surface() == 'chat', 20)
+                return
+        adb('shell', 'input', 'swipe', str(width//2), str(height*7//10),
+            str(width//2), str(height*4//10), '420')
+    raise AssertionError('Chat entry unavailable')
+
+
+def _chat_received():
+    if _chat_surface() != 'chat':
+        return False
+    labels = [n.get('text', '') for n in tree().iter('node') if n.get('package') == PACKAGE]
+    return (labels.count('synthetic') == 1 and sum('Сохранить: fixture.bin' in s for s in labels) == 1
+            and not set(labels).intersection(('Ожидает отправки', 'Проверить отправку',
+                                              'Удалить попытку', 'Удалить локальную попытку')))
+
+
+def enrolled_chat_recovery(fixture, proxy, generation):
+    """Keep the real TUN while an interrupted outbox transfer crosses background and Wi-Fi loss."""
+    _require_diagnostic_avd()
+    assert adb('shell', 'cmd', 'connectivity', 'airplane-mode').strip() == b'enabled'
+    scenario = fixture.chat_recovery
+    session, = fixture.sessions.values()
+    device = session['deviceId']
+    before = call('status')
+    assert committed_online(before, 1) and before['physicalLink']['transport'] == 'WIFI'
+    controller, engine = pid(':controller'), pid(':engine')
+    assert controller and engine and before['desiredOn'] and not scenario.dropped.is_set()
+    exchange_through_proxy(proxy)
+
+    def same_vpn():
+        state = call('status')
+        assert state['desiredOn'] and state['generation'] == before['generation']
+        assert state['configRevision'] == before['configRevision']
+        assert state.get('heavyWallMs', []) == before.get('heavyWallMs', [])
+        assert state['policy']['activationGeneration'] == before['policy']['activationGeneration']
+        assert pid(':engine') == engine and pid(':controller') == controller
+        return state
+
+    _show_chat()
+    assert scenario.dropped.wait(50), 'Chat did not start the queued upload'
+    assert _chat_surface() == 'chat'
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    await_condition(lambda: _chat_surface() == 'home', 20)
+    # Count every chat request, including errors. The reverse ADB path stays
+    # reachable for more than a normal foreground polling interval.
+    baseline = scenario.requests
+    assert baseline >= 4
+    time.sleep(11)
+    assert _chat_surface() == 'home' and scenario.requests == baseline
+    adb('shell', 'svc', 'wifi', 'disable')
+    try:
+        await_condition(lambda: same_vpn()['phase'] == 'NoNetwork', 45)
+        lost = same_vpn()
+        assert lost['phase'] == 'NoNetwork' and lost['reason'] == 'network_unavailable'
+        assert lost.get('physicalLink') is None and lost['networkEpoch'] > before['networkEpoch']
+        assert not scenario.history.is_set()
+        progress = proxy.progress
+    finally:
+        adb('shell', 'svc', 'wifi', 'enable')
+
+    def recovered():
+        state = same_vpn()
+        return (committed_online(state, 1) and state['networkEpoch'] > lost['networkEpoch']
+                and (state.get('physicalLink') or {}).get('transport') == 'WIFI' and proxy.progress > progress)
+
+    await_condition(recovered, 90)
+    exchange_through_proxy(proxy)
+    # adb reverse is independent of the radio. The fixture must remain offline
+    # until after the VPN delivers fresh traffic over the new Wi-Fi network.
+    assert _chat_surface() == 'home' and not scenario.history.is_set() and scenario.requests == baseline
+    scenario.restore()
+    adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c',
+        'android.intent.category.LAUNCHER', '-f', '0x10200000', '-n', PACKAGE + '/.MainActivity')
+    _show_chat()
+    assert scenario.history.wait(120), 'Chat queue failed to recover automatically'
+    await_condition(_chat_received, 30)
+    scenario.verify()
+    assert recovered() and fixture.registrations == 1 and call('auth-status')['generation'] == generation
+    session, = fixture.sessions.values()
+    assert session['deviceId'] == device
+    exchange_through_proxy(proxy)
+    assert _chat_surface() == 'chat'
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    await_condition(lambda: _chat_surface() == 'main', 20)
+
+
 def enrolled_support_status(fixture, proxy, generation):
     """Actual enrolled Off app screen -> Binder/controller -> signed TLS/DPoP round trip."""
     assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SYN443_CI_AVD') == 'syn443-ci'
@@ -1619,7 +1741,7 @@ def main():
         if fixture:
             adb('reverse','--remove','tcp:'+str(fixture.server.server_port));fixture.close();fixture=None
     def setup(pending=False, telemetry=None, installer=False, wifi_required=False, diagnostic=False, support_status=False,
-              support_reconnect=False, single_tap=False, check_imports=False):
+              support_reconnect=False, single_tap=False, check_imports=False, chat_recovery=False):
         nonlocal fixture
         device=None
         if installer:
@@ -1646,6 +1768,9 @@ def main():
         fixture.telemetry_outage = telemetry == 'pressure'
         fixture.exercise_issuer_renewal = telemetry == 'pressure'
         fixture.diagnostic_enabled=diagnostic
+        if chat_recovery:
+            _require_diagnostic_avd()
+            fixture.chat_recovery = ChatRecoveryScenario()
         if support_status:
             fixture.support_status=SupportStatusScenario(fixture.publisher)
         if support_reconnect:
@@ -1657,6 +1782,7 @@ def main():
         call('auth-bootstrap-file');await_condition(lambda:call('auth-status').get('configured') and not call('auth-status').get('busy'),20)
         before=proxy.progress
         driver=subprocess.run(['adb','-e','shell','am','instrument','-w','-e','fixturePort',str(fixture_port),'-e','fixtureCa',fixture.ca,
+            *(['-e','fixtureChat','recovery'] if chat_recovery else []),
             *(['-e','fixtureTelemetry',telemetry if telemetry in ('stopped', 'pressure') else 'true'] if telemetry else []),
             PACKAGE+'.test/io.syn443.android.EnrollmentDriver'],capture_output=True,timeout=(150 if telemetry=='stopped' else 75) + (60 if telemetry else 0))
         result=driver.stdout.decode()
@@ -1693,7 +1819,8 @@ def main():
            'enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath', 'enrolledManagementOutageRetainsTunnelThroughControllerDeath',
            'enrolledVersionUpgradeRetainsBindingPolicyAndRealTun','enrolledDiagnosticWindowSendsFrozenCountersOnce',
            'enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt',
-           'enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff']
+           'enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff',
+           'enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn']
     if installer_only:
         names=['enrolledSystemInstallerCancelKeepsBoundPolicy']
     elif compatibility_rollback:
@@ -1716,7 +1843,9 @@ def main():
                                     telemetry=telemetry_modes.get(name), installer=installer_only,
                                     check_imports=name=='enrolledSignedAssignmentStartsRealTun',
                                     single_tap=name=='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun',
+                                    chat_recovery=name=='enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn',
                                     wifi_required=name in ('enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath',
+                                        'enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn',
                                         'enrolledSignedAssignmentStartsRealTun','enrolledDiagnosticWindowSendsFrozenCountersOnce',
                                         'enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt',
                                         'enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff'),
@@ -1745,6 +1874,8 @@ def main():
                     verify_outage_queue(fixture)
                 elif name=='enrolledDiagnosticWindowSendsFrozenCountersOnce':
                     enrolled_diagnostic_window(fixture, proxy, generation)
+                elif name=='enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn':
+                    enrolled_chat_recovery(fixture, proxy, generation)
                 elif name=='enrolledSupportStatusRequiresPreviewThenSendsOneCorrelatedReceipt':
                     enrolled_support_status(fixture, proxy, generation)
                 elif name=='enrolledReconnectSuggestionDismissesPassivelyThenAcknowledgesOnceWhileOff':

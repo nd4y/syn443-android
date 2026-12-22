@@ -12,10 +12,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -59,6 +65,33 @@ class ChatReadReceiptsTest {
                 items(page.rows, key = ::chatMessageKey) { BasicText("Message", Modifier.height(80.dp)) }
             }
         }
+    }
+
+    @Test fun chatUntrustedHistoryStaysLiteralUntilAnExplicitSave() {
+        val text = "<svg onload=alert(1)> https://example.invalid/ <script>1</script>"
+        val file = JSONObject().put("id", ChatLimits.id()).put("name", "../index.html").put("size", 1024)
+        val message = row(1, "another-admin").put("text", text)
+            .put("attachments", JSONArray().put(file))
+        val history = ChatMessageWindow(rows = listOf(message))
+        val downloads = mutableListOf<JSONObject>()
+        val opened = mutableListOf<String>()
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) { opened.add(uri) }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides handler) {
+                MaterialTheme { LazyColumn {
+                    chatDeliveryRows(history, actor, 0L, emptyList(), true, { downloads.add(it) }, {}) { _, _, _ ->
+                        error("unexpected local draft")
+                    }
+                } }
+            }
+        }
+        compose.onNodeWithText(text).assertTextEquals(text).assertHasNoClickAction().performTouchInput { click() }
+        compose.onNodeWithText("index.html", substring = true).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(opened.isEmpty()); assertTrue(downloads.isEmpty()) }
+        compose.onNodeWithText("Сохранить: attachment.bin (1 КБ)").performClick()
+        compose.runOnIdle { assertTrue(opened.isEmpty()); assertSame(file, downloads.single()) }
     }
 
     @Test fun sentAndReadLabelsRequireTheExactSenderRegardlessOfRole() {

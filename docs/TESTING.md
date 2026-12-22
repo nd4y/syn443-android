@@ -1,10 +1,32 @@
 # Testing and release gates
 
+## Interrupted chat delivery
+
+On a disposable Android emulator the test APK seeds a two-part synthetic
+attachment in the normal encrypted queue. The enrolled VPN starts before
+the chat opens. A loopback server accepts part zero and drops the response.
+The driver backgrounds the app and disables emulator Wi-Fi in airplane mode.
+An explicit server outage also covers the reverse ADB connection, which
+would otherwise remain available when the physical network disappears.
+
+The driver requires a new network epoch and an HTTP 204 through the proxy
+before restoring the chat service. The engine and controller PIDs, VPN
+intent, restart budget, assignment and registration must survive. The
+foreground chat must query upload status, finish only the missing part,
+send once and show one message with a save action. The server compares
+both parts and the complete digest. Only the outcome goes into JUnit.
+Separate Compose cases cover activity recreation during a retry delay
+and invalidation of stale attempts when the login generation changes.
+The activity owns only in-memory retry timing and error categories.
+Process death and real device radio performance are separate checks.
+
 ## Chat markup attachments
 
 On each supported Android API, the controller tests read synthetic HTML
 and SVG through FileProvider, reopen the encrypted outbox and verify
-opaque file bytes and sanitized names. Local IPC replies exercise the
+opaque file bytes and sanitized names. Compose renders untrusted markup
+as literal text. A tap on it cannot launch a URL or download a file. The
+save button selects the original attachment. Local IPC replies exercise the
 download client, digest checks and cleanup after a denied part or changed
 payload. These tests have no live account and do not operate the system
 file picker. The server access tests run in the control-plane repository.

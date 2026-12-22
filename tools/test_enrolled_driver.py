@@ -1039,3 +1039,119 @@ class StoppedControllerRecoveryTest(unittest.TestCase):
             self.assertEqual('activation_deadline',failure_summary()['policy']['reason'])
         self.assertNotIn('synthetic-secret',json.dumps(result))
         self.assertNotIn('private-fixture',json.dumps(result))
+
+
+class ChatDeliveryDriverTest(unittest.TestCase):
+    def test_interruption_requires_stable_vpn_ownership_and_a_new_network(self):
+        for fault in ('none', 'controller', 'engine', 'policy', 'epoch', 'progress', 'budget',
+                      'intent', 'duplicate', 'registration', 'attachment', 'history', 'session', 'poll'):
+            with self.subTest(fault=fault):
+                self.simulate(fault)
+
+    def simulate(self, fault):
+        state = {'generation': 1, 'desiredOn': True, 'configRevision': 4, 'networkEpoch': 20,
+                 'physicalLink': {'transport': 'WIFI'}, 'phase': 'Online', 'engineActive': True,
+                 'policy': {'activationGeneration': 2, 'phase': 'committed', 'activeRevision': 1}}
+        surface = ['main']
+        radio = [True]
+        delivered = []
+        restored = []
+        proxy = SimpleNamespace(progress=10)
+        session = {'deviceId': 'synthetic'}
+        scenario = SimpleNamespace(requests=4, dropped=driver.threading.Event(), history=driver.threading.Event())
+        fixture = SimpleNamespace(chat_recovery=scenario, registrations=1, sessions={'fixture': session})
+
+        def call(method):
+            if method == 'auth-status':
+                return {'generation': 3}
+            self.assertEqual(method, 'status')
+            return copy.deepcopy(state)
+
+        def adb(*args):
+            if args[1:4] == ('cmd', 'connectivity', 'airplane-mode'):
+                return b'enabled'
+            if args[1:3] == ('svc', 'wifi'):
+                radio[0] = args[-1] == 'enable'
+                if not radio[0]:
+                    self.assertEqual('home', surface[0])
+                    self.assertTrue(scenario.dropped.is_set())
+                    state.update(phase='NoNetwork', reason='network_unavailable', physicalLink=None, networkEpoch=21)
+                    if fault == 'intent':
+                        state['generation'] += 1
+                    if fault == 'budget':
+                        state['heavyWallMs'] = [42]
+                else:
+                    state.update(phase='Online', physicalLink={'transport': 'WIFI'}, networkEpoch=21 if fault == 'epoch' else 22)
+                    if fault == 'policy':
+                        state['policy']['activationGeneration'] += 1
+                    if fault != 'progress':
+                        proxy.progress += 1
+                return
+            if args[1:3] == ('am', 'start'):
+                self.assertEqual([True], restored)
+                surface[0] = 'main'
+                return
+            self.assertEqual(('input', 'keyevent'), args[1:3])
+            surface[0] = {'KEYCODE_HOME': 'home', 'KEYCODE_BACK': 'main'}[args[-1]]
+
+        def show():
+            self.assertEqual('main', surface[0])
+            surface[0] = 'chat'
+            if restored:
+                scenario.history.set()
+            else:
+                scenario.dropped.set()
+
+        def restore():
+            self.assertEqual(['Online', 'Online'], delivered)
+            self.assertTrue(radio[0])
+            self.assertEqual('home', surface[0])
+            restored.append(True)
+            if fault == 'registration':
+                fixture.registrations = 2
+            if fault == 'session':
+                session['deviceId'] = 'another'
+
+        def pid(suffix):
+            return 'rotated' if fault == suffix[1:] and not radio[0] else suffix
+
+        def verify():
+            self.assertNotIn(fault, ('duplicate', 'attachment'))
+
+        scenario.restore, scenario.verify = restore, verify
+        def wait(seconds):
+            self.assertGreater(seconds, 10)
+            if fault == 'poll':
+                scenario.requests += 1
+
+        with patch.multiple(driver, time=SimpleNamespace(sleep=wait), _require_diagnostic_avd=lambda: None,
+                            adb=adb, call=call, pid=pid,
+                            _chat_surface=lambda: surface[0], _show_chat=show, _chat_received=lambda: fault != 'history',
+                            await_condition=lambda predicate, timeout: self.assertTrue(predicate()),
+                            exchange_through_proxy=lambda _: delivered.append(state['phase'])):
+            if fault == 'none':
+                driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertEqual(['Online'] * 3, delivered)
+                self.assertEqual('main', surface[0])
+            else:
+                with self.assertRaises(AssertionError):
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+            self.assertTrue(radio[0])
+
+    def test_enrolled_chat_requires_the_exact_outcome(self):
+        import ast
+        root = driver.Path(driver.__file__).parent
+        source = ast.parse((root / 'check_test_evidence.py').read_text(encoding='utf-8'))
+        required = ('io.syn443.android.EnrolledVpn', 'enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn')
+        check, = [node for node in source.body if isinstance(node, ast.If) and
+                  any(isinstance(item, ast.Assert) and required[1] in ast.unparse(item) for item in node.body)]
+        code = compile(ast.Module(body=[check], type_ignores=[]), '<chat-evidence>', 'exec')
+        exec(code, dict(mode='emulator', identities=[required]))
+        for cases in ([], [('other', required[1])], [(required[0], 'other')]):
+            with self.assertRaisesRegex(AssertionError, 'Missing interrupted chat delivery outcome'):
+                exec(code, dict(mode='emulator', identities=cases))
+        suite = ast.parse((root / 'run_enrolled_vpn.py').read_text(encoding='utf-8'))
+        plans = [ast.literal_eval(n.value) for n in ast.walk(suite) if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == 'names' for t in n.targets)
+                 and isinstance(n.value, ast.List)]
+        self.assertEqual(1, sum(plan.count(required[1]) for plan in plans))

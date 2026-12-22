@@ -29,6 +29,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -43,6 +44,7 @@ private val chatQueue = Mutex()
 class SupportActivity:ComponentActivity() {
     companion object { internal const val REPORT_PROBLEM = "io.syn443.reportProblem" }
     private var incidentRequested by mutableStateOf(false)
+    internal val chatRetries by lazy { ViewModelProvider(this)[ChatRetryModel::class.java] }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -60,7 +62,7 @@ class SupportActivity:ComponentActivity() {
         // Install the root during onCreate. Cache preparation must not attach a
         // new Compose root later, after the resumed window has begun drawing.
         setContent {Syn443Theme {Surface(Modifier.fillMaxSize()) {
-            if(prepared)SupportChat(incidentRequested) { incidentRequested = false }
+            if(prepared)SupportChat(incidentRequested, chatRetries) { incidentRequested = false }
             else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
                 Text("Подготовка чата",Modifier.testTag("chat-preparing"))
             }
@@ -107,7 +109,7 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     currentCoroutineContext().ensureActive()
 }
 
-@Composable private fun SupportChat(incidentRequested: Boolean, closeIncident: () -> Unit) {
+@Composable private fun SupportChat(incidentRequested: Boolean, retries: ChatRetryModel, closeIncident: () -> Unit) {
     val context=LocalContext.current;val scope=rememberCoroutineScope();val mutex=chatQueue
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
@@ -131,8 +133,7 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     var text by remember { mutableStateOf(TextFieldValue()) }
     var files by remember {mutableStateOf(emptyList<JSONObject>())}
     var status by remember {mutableStateOf("Подключение к поддержке")}
-    var nextAttempt by remember {mutableStateOf(0L)}
-    var refreshGate by remember {mutableStateOf(ChatRefreshGate())}
+    var schedule by remember { mutableStateOf<ChatRetryModel.Schedule?>(null) }
     var refreshRunning by remember {mutableStateOf(false)}
     var connectionProblem by remember {mutableStateOf(false)}
     var manualRefresh by remember {mutableStateOf(false)}
@@ -183,12 +184,19 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
         finally {withContext(NonCancellable+Dispatchers.IO) {mutex.withLock { current?.close() }}}
     }
     fun run(block:suspend ()->Unit) {
+        val owner = schedule ?: return
         operations.launch {
-            try {mutex.withLock {block()}}
+            try {mutex.withLock {
+                if (owner !== schedule) return@withLock
+                block()
+            }}
             catch(e:CancellationException) {throw e}
             catch(e:Exception) {
                 if(io.syn443.android.BuildConfig.DEBUG)android.util.Log.w("SYN443Chat","operation_failed/"+chatCode(e))
-                status=chatError(e,pending.isNotEmpty());nextAttempt=android.os.SystemClock.elapsedRealtime()+60_000
+                if (owner === schedule) {
+                    status=chatError(e,pending.isNotEmpty())
+                    owner.deferAutomatic(android.os.SystemClock.elapsedRealtime())
+                }
             }
         }
     }
@@ -345,19 +353,28 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
             try {mutex.withLock {
                 val login=withContext(Dispatchers.IO) {JSONObject(context.contentResolver.call("content://io.syn443.control".toUri(),"auth-status",null,null)?.getString("json")?:"{}")}
                 val next=login.optLong("generation",-1)
-                if(login.optString("phase") !in setOf("PROVISIONING","POLICY_CACHED","REFRESHING")) {
+                val gate = retries.forGeneration(next,
+                    available = login.optString("phase") in setOf("PROVISIONING","POLICY_CACHED","REFRESHING"))
+                if(gate == null) {
                     generation= -1;client=null;store=null;selfOwner="";selectConversation("");inbox=ChatInboxWindow();admin=false
-                    refreshGate=ChatRefreshGate();connectionProblem=false;manualRefresh=false
+                    schedule=null;connectionProblem=false;manualRefresh=false
                     status="Для чата войдите в SYN443 на главном экране."
                 } else {
-                    if(generation!=next) {
+                    val opening = schedule !== gate
+                    if(opening) {
                         selectConversation("");inbox=ChatInboxWindow();admin=false;selfOwner=""
-                        client=null;store=null;generation=next;refreshGate=ChatRefreshGate();nextAttempt=0
+                        client=null;store=null;generation=next;schedule=gate;manualRefresh=false
+                        connectionProblem = gate.problem != null
+                        status = when (gate.problem) {
+                            null -> "Подключение к поддержке"
+                            ChatRefreshGate.Result.AUTHORITY_REQUIRED -> "Проверьте доступ к чату и повторите подключение."
+                            ChatRefreshGate.Result.THROTTLED -> "Сервер занят. Повторим подключение позже."
+                            else -> "Чат временно недоступен. Повторим подключение."
+                        }
                     }
-                    val gate=refreshGate
                     val ticket=gate.begin(android.os.SystemClock.elapsedRealtime(),manualRefresh)
                     manualRefresh=false
-                    if(ticket!=null) {
+                    if(ticket!=null || opening) {
                         refreshRunning=true
                         try {
                             if(client==null || store==null) {
@@ -370,6 +387,8 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                             val local = withContext(Dispatchers.IO) { requireNotNull(store).drafts() }
                             unaddressed = local.filter { it.second.opt("incident") == true && it.second.opt("conversation") == "" }.map { it.first }
                             pending=currentDrafts(local)
+                            // Restore the local queue during backoff without polling or dispatching.
+                            if (ticket == null) return@withLock
                             val own=requireNotNull(client).objectCall("self")
                             val permittedAdmin=own.getBoolean("admin")
                             if(admin && !permittedAdmin) {selectConversation("");inbox=ChatInboxWindow()}
@@ -390,16 +409,17 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                             }
                             pending=currentDrafts(eligible)
                             val automatic = nextAutomatic(eligible, conversation, ownId)
-                            if(automatic != null && android.os.SystemClock.elapsedRealtime()>=nextAttempt) {
-                                nextAttempt=android.os.SystemClock.elapsedRealtime()+30_000
+                            if(automatic != null && gate.tryAutomatic(android.os.SystemClock.elapsedRealtime())) {
                                 sendPending(DraftSelection(next, automatic.second.getString("conversation"), automatic.first, automatic.second))
                             } else status=if(admin && conversation.isEmpty())"Выберите диалог" else "На связи"
                             connectionProblem=false
                             gate.complete(ticket,ChatRefreshGate.Result.SUCCESS,android.os.SystemClock.elapsedRealtime())
                         } catch(e:CancellationException) {
-                            gate.complete(ticket,ChatRefreshGate.Result.CANCELLED,android.os.SystemClock.elapsedRealtime());throw e
+                            if (ticket != null) gate.complete(ticket,ChatRefreshGate.Result.CANCELLED,android.os.SystemClock.elapsedRealtime())
+                            throw e
                         } catch(e:Exception) {
-                            gate.complete(ticket,refreshResult(e),android.os.SystemClock.elapsedRealtime());throw e
+                            if (ticket != null) gate.complete(ticket,refreshResult(e),android.os.SystemClock.elapsedRealtime())
+                            throw e
                         } finally {refreshRunning=false}
                     }
                 }
@@ -407,9 +427,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
             catch(e:Exception) {
                 if(io.syn443.android.BuildConfig.DEBUG)android.util.Log.w("SYN443Chat","refresh_failed/"+chatCode(e))
                 connectionProblem=true;status=chatError(e,pending.isNotEmpty())
-                nextAttempt=android.os.SystemClock.elapsedRealtime()+60_000
+                schedule?.deferAutomatic(android.os.SystemClock.elapsedRealtime())
             }
-            retryReady=refreshGate.manualReady(android.os.SystemClock.elapsedRealtime())
+            retryReady=schedule?.manualReady(android.os.SystemClock.elapsedRealtime()) ?: true
             delay(10_000)
         }
     }

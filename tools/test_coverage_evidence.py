@@ -49,6 +49,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing restricted device review outcomes')
 
+    def test_chat_lifecycle_requires_current_generation_and_background_recovery(self):
+        self.assert_named_outcome_gate('CHAT_LIFECYCLE_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat lifecycle outcomes')
+
     def test_chat_history_matches_only_its_own_pending_row(self):
         self.assert_named_outcome_gate('CHAT_HISTORY_MATCH_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -115,7 +120,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_markup_download_needs_storage_and_partial_cleanup(self):
         self.assert_named_outcome_gate('MARKUP_FILE_REQUIRED', [
-            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing chat attachment safety outcomes')
 
     def test_degraded_rollback_requires_signed_assignment_case(self):

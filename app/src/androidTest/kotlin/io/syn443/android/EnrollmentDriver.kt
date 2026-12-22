@@ -2,6 +2,8 @@ package io.syn443.android
 
 import androidx.test.runner.AndroidJUnitRunner
 import android.net.Uri
+import io.syn443.android.chat.ChatLimits
+import io.syn443.android.chat.ChatOutbox
 import io.syn443.android.vpn.TelemetryCapture
 import io.syn443.android.vpn.TechnicalTelemetryDisk
 import io.syn443.identity.Identity
@@ -36,6 +38,27 @@ class EnrollmentDriver:AndroidJUnitRunner() {
         fixtureArguments=args?.takeIf {it.containsKey("fixturePort")}
         super.onCreate(args)
     }
+    // Seed only the test APK on a disposable AVD. The normal app queue, network
+    // client and chat UI must recover the upload after instrumentation exits.
+    private fun seedChat(generation: Long) {
+        require(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        require(Settings.Global.getInt(targetContext.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1)
+        val source = java.io.File.createTempFile("recovery", ".bin", targetContext.cacheDir)
+        try {
+            source.writeBytes(ByteArray(ChatLimits.chunk + 73) { (it % 251).toByte() })
+            ChatOutbox(targetContext, generation).use { queue ->
+                check(queue.drafts().isEmpty())
+                val file = queue.importFile(source, "fixture.bin", "application/octet-stream", "file")
+                val message = JSONObject().put("text", "synthetic").put("conversation", "a".repeat(32))
+                    .put("files", org.json.JSONArray().put(file))
+                queue.saveDraft(ChatLimits.id(), message)
+                check(queue.drafts().single().second.getString("conversation") == "a".repeat(32))
+            }
+        } finally {
+            check(source.delete())
+        }
+    }
+
     private fun fixtureWifi(): String {
         val capture = runCatching {
             io.syn443.android.vpn.PhysicalIdentityRoute.capture(targetContext, wifiOnly = true, unmeteredOnly = true).check()
@@ -178,6 +201,10 @@ class EnrollmentDriver:AndroidJUnitRunner() {
             val registered=await {it.getString("phase")=="POLICY_CACHED" && !it.getBoolean("busy")}
             stage="candidate_validated"
             check(registered.getJSONObject("assignedPolicy").getBoolean("candidateValidated"))
+            if (arguments.getString("fixtureChat") == "recovery") {
+                stage = "chat_queue"
+                seedChat(registered.getLong("generation"))
+            }
             val telemetryMode = arguments.getString("fixtureTelemetry")
             if (telemetryMode in setOf("stopped", "true", "pressure")) {
                 require(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
