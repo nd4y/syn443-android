@@ -2,7 +2,22 @@
 
 ## NetBird management checks on a restricted cellular network
 
-Engine API 2 adds a private, same-UID check. The controller binds the
+Engine API 3 also accepts one connected TCP socket for the reverse
+management check. The Android worker needs an explicit signed public
+IPv4 target, a fresh budget and the original network handle. It protects
+the socket from the VPN and binds it to that network before connecting.
+The host duplicates the descriptor and retains it until JNI leaves the
+worker. The linked peer checks the original management name over TLS
+and authenticates the management exchange without a second dial. The
+receipt expires with the session, route, lease or underlay.
+
+Nine required emulator outcomes cover the socket and host boundaries.
+Native CI requires five bridge and five peer cases both normally and
+under the race detector. Fixtures use synthetic sockets or local test
+peers. These checks exercise the components separately. The service
+does not yet request this reverse transition on a real network.
+
+Engine API 2 introduced a private, same-UID check. The controller binds the
 current automatic cellular decision, policy, peer namespace, direct owner
 and VLESS detour to a single request. A delayed worker must still meet
 the original probe budget. Native code verifies the actual route and

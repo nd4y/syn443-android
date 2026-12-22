@@ -449,28 +449,73 @@ class EngineHostService : Service() {
                 tag == null || namespace == null || detour == null || scope == null ||
                 !RestrictedManagementHost.validRequest(tag, namespace, detour, nativeEpoch, scope) ||
                 !RestrictedManagementHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) return null
-            val (runtime, owned) = synchronized(controlLock) {
-                val runtime = engine ?: return null
-                if (session != token || !assignedReady || assignedNetworkPending || desiredLease < deadline ||
-                    assignedOwner != null) return null
-                val epoch = assignedEpoch.get()
-                val owned = RestrictedManagementHost(owner, deadline, latestStartMs, managementWorker,
-                    current = { engine === runtime && token == session && assignedReady && !assignedNetworkPending &&
-                        assignedEpoch.get() == epoch && desiredLease >= deadline },
-                    retired = { previous -> synchronized(controlLock) { if (assignedOwner === previous) assignedOwner = null } })
-                assignedOwner = owned
-                runtime to owned
-            }
-            val started = owned.begin {
+            return beginManagementCheck(session, owner, deadline, latestStartMs) { runtime ->
                 val handle = runtime.newRestrictedManagementCheck(tag, namespace, detour, nativeEpoch, scope, deadline)
-                    ?: return@begin null
+                    ?: return@beginManagementCheck null
                 object : RestrictedManagementNative {
                     override fun probe() = handle.probe()
                     override fun consume() = handle.consume()
                     override fun cancel() = handle.cancel()
                 }
             }
-            return owned.takeIf { started }
+        }
+        override fun beginDirectReturn(session: String?, owner: IBinder?, tag: String?, namespace: String?,
+                                       origin: String?, address: String?, nativeEpoch: Long, scope: String?,
+                                       deadline: Long, latestStartMs: Long,
+                                       connected: ParcelFileDescriptor?): IRestrictedManagementCheck? {
+            if (connected == null) return null
+            try {
+                if (android.os.Binder.getCallingUid() != Process.myUid() || session.isNullOrBlank() || owner == null ||
+                    tag == null || namespace == null || origin == null || address == null || scope == null ||
+                    !RestrictedManagementHost.validDirectRequest(tag, namespace, origin, address, nativeEpoch, scope) ||
+                    !RestrictedManagementHost.validWindow(SystemClock.elapsedRealtime(), deadline, latestStartMs)) return null
+                val retained = try {
+                    ParcelFileDescriptor.dup(connected.fileDescriptor)
+                } catch (_: Exception) {
+                    return null
+                }
+                return beginManagementCheck(session, owner, deadline, latestStartMs, retained) { runtime ->
+                    val handle = runtime.newDirectReturnCheck(tag, namespace, origin, address, nativeEpoch, scope, deadline)
+                        ?: return@beginManagementCheck null
+                    object : RestrictedManagementNative {
+                        override fun probe() = handle.probe(retained.fd)
+                        override fun consume() = handle.consume()
+                        override fun cancel() = handle.cancel()
+                    }
+                }
+            } finally {
+                runCatching { connected.close() }
+            }
+        }
+
+        // Both directions compete with assigned checks for one slot. No native
+        // work under controlLock. Keep a borrowed fd valid until even a late
+        // worker has left JNI, including cancellation before factory return.
+        private fun beginManagementCheck(session: String, owner: IBinder, deadline: Long, latestStartMs: Long,
+                                         retained: ParcelFileDescriptor? = null,
+                                         create: (Runtime) -> RestrictedManagementNative?): IRestrictedManagementCheck? {
+            var transferred = false
+            try {
+                val (runtime, owned) = synchronized(controlLock) {
+                    val runtime = engine ?: return null
+                    if (session != token || !assignedReady || assignedNetworkPending || desiredLease < deadline ||
+                        assignedOwner != null) return null
+                    val epoch = assignedEpoch.get()
+                    val owned = RestrictedManagementHost(owner, deadline, latestStartMs, managementWorker,
+                        current = { engine === runtime && token == session && assignedReady && !assignedNetworkPending &&
+                            assignedEpoch.get() == epoch && desiredLease >= deadline },
+                        retired = { previous ->
+                            runCatching { retained?.close() }
+                            synchronized(controlLock) { if (assignedOwner === previous) assignedOwner = null }
+                        })
+                    assignedOwner = owned
+                    transferred = true
+                    runtime to owned
+                }
+                return owned.takeIf { owned.begin { create(runtime) } }
+            } finally {
+                if (!transferred) runCatching { retained?.close() }
+            }
         }
         override fun prepareAssignedRouteCheck(session: String?, owner: IBinder?, outbound: String?, profileId: String?,
                                                profileRevision: Long, deadline: Long): IAssignedRouteCheck? {
@@ -626,6 +671,11 @@ class EngineHostService : Service() {
                                                detour: String?, nativeEpoch: Long, scope: String?, deadline: Long,
                                                latestStartMs: Long) =
             binder.beginRestrictedManagement(token, owner, tag, namespace, detour, nativeEpoch, scope, deadline, latestStartMs)
+        override fun beginDirectReturn(token: String?, owner: IBinder?, tag: String?, namespace: String?,
+                                       origin: String?, address: String?, nativeEpoch: Long, scope: String?,
+                                       deadline: Long, latestStartMs: Long, connected: ParcelFileDescriptor?) =
+            binder.beginDirectReturn(token, owner, tag, namespace, origin, address, nativeEpoch, scope,
+                deadline, latestStartMs, connected)
         override fun prepareAssignedRouteCheck(token: String?, owner: IBinder?, outbound: String?, profileId: String?,
                                                profileRevision: Long, deadline: Long) =
             binder.prepareAssignedRouteCheck(token, owner, outbound, profileId, profileRevision, deadline)

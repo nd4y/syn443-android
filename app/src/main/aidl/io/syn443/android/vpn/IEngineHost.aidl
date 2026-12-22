@@ -22,4 +22,5 @@ interface IEngineHost {
     IAssignedRouteCheck prepareAssignedRouteCheck(String token, IBinder owner, String outbound, String profileId, long profileRevision, long deadline);
     oneway void recheckFinalTcp(String token, long intentGeneration, long networkEpoch, long issuedAt, String targetHash, boolean armOnly);
     IRestrictedManagementCheck beginRestrictedManagement(String token, IBinder owner, String tag, String namespace, String detour, long nativeEpoch, String scope, long deadline, long latestStartMs);
+    IRestrictedManagementCheck beginDirectReturn(String token, IBinder owner, String tag, String namespace, String origin, String address, long nativeEpoch, String scope, long deadline, long latestStartMs, in ParcelFileDescriptor connected);
 }

@@ -14,8 +14,8 @@ class EngineCompatibilityTest {
     @Test fun missingIdentityOrVersionSubstitutionCannotStartTheEngine() {
         val fields = Bridge.engineCompatibility().split('/')
         assertTrue(fields.size == 6)
-        assertTrue(fields[1] == "2")
-        assertFalse(EngineCompatibility.accepts(fields.toMutableList().apply { set(1, "1") }.joinToString("/")))
+        assertTrue(fields[1] == "3")
+        assertFalse(EngineCompatibility.accepts(fields.toMutableList().apply { set(1, "2") }.joinToString("/")))
         for (index in fields.indices) {
             val changed = fields.toMutableList()
             changed[index] = if (index in 1..4) "65535" else fields[index].reversed()

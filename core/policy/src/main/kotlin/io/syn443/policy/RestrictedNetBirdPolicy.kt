@@ -64,10 +64,7 @@ class RestrictedNetBirdPolicy private constructor(
             // A signed address authorizes only a literal dial to the exact DNS
             // origin. Legacy plans have no return target, even for a public IP.
             val directReturn = if (RETURN in node) {
-                val host = requireNotNull(origin.host)
-                CellularDetectionPolicy.requireHostname(host)
-                require(host.substringAfterLast('.').first() in 'a'..'z' && url == "https://$host")
-                text(node, RETURN).also { CellularDetectionPolicy.requirePublicIPv4(it) }
+                text(node, RETURN).also { require(validDirectReturnTarget(url, it)) }
             } else null
             val managed = node["managed"] as? JsonObject
             require(managed != null && managed.keys == identity)
@@ -77,6 +74,18 @@ class RestrictedNetBirdPolicy private constructor(
             val reference = text(managed, "setupReference")
             require(reference.length == 43 && Policy.decode64(reference).size == 32)
             return RestrictedNetBirdPolicy(tag, detour, url, directReturn)
+        }
+
+        // The service validates the same closed grammar on the other side of Binder.
+        fun validDirectReturnTarget(url: String, address: String): Boolean = try {
+            require(url.length in 1..261 && url.all { it.code in 33..126 } && address.length in 7..15)
+            val host = requireNotNull(URI(url).host)
+            CellularDetectionPolicy.requireHostname(host)
+            require(host.substringAfterLast('.').first() in 'a'..'z' && url == "https://$host")
+            CellularDetectionPolicy.requirePublicIPv4(address)
+            true
+        } catch (_: Exception) {
+            false
         }
 
         /** Check raw keys before a JSON tree can discard a duplicate parent.

@@ -3,6 +3,7 @@ package io.syn443.android
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.syn443.android.vpn.EngineHostService
 import io.syn443.android.vpn.IEngineHost
@@ -83,6 +84,69 @@ class RestrictedManagementHostTest {
         val now = SystemClock.elapsedRealtime()
         assertNull(host.beginRestrictedManagement("synthetic-session", Binder(), "Mesh", namespace,
             "Entry", 1L, scope, now + 5_000L, now + 1_000L))
+    }
+
+    @Test fun directHostRejectsAndClosesDescriptorsBeforeAnyWorker() {
+        val host = IEngineHost.Stub.asInterface(EngineHostService().onBind(Intent()))
+        for (case in listOf("inactive", "invalid", "expired", "missing", "closed")) {
+            val (input, output) = ParcelFileDescriptor.createPipe()
+            output.use {
+                val incoming = input.fileDescriptor
+                if (case == "closed") input.close()
+                val now = SystemClock.elapsedRealtime()
+                assertNull(host.beginDirectReturn("synthetic-session", if (case == "missing") null else Binder(),
+                    "Mesh", namespace, "https://mesh.example", if (case == "invalid") "localhost" else "8.8.8.8",
+                    1L, scope, if (case == "expired") now else now + 5_000L, now + 1_000L, input))
+                assertFalse(incoming.valid())
+                assertTrue(output.fileDescriptor.valid())
+            }
+        }
+    }
+
+    @Test fun directHostRequiresCanonicalGrantAndCurrentIdentity() {
+        fun valid(tag: String = "Mesh", ns: String = namespace, origin: String = "https://mesh.example",
+                  ip: String = "8.8.8.8", epoch: Long = 1L, hash: String = scope) =
+            RestrictedManagementHost.validDirectRequest(tag, ns, origin, ip, epoch, hash)
+        assertTrue(valid())
+        assertFalse(valid(tag = "direct"))
+        assertFalse(valid(ns = namespace + "="))
+        assertFalse(valid(epoch = 0))
+        assertFalse(valid(hash = scope.uppercase()))
+        for (origin in listOf("https://mesh.example:443", "https://MESH.example", "https://mesh.example/",
+            "https://user@mesh.example", "https://mesh.example#fragment", "https://8.8.8.8", "http://mesh.example",
+            "https://mesh.localhost", "https://[", "x".repeat(2049))) assertFalse(valid(origin = origin))
+        for (ip in listOf("localhost", "8.8.08.8", "8.8.8.8:443", "::1", "0.0.0.0")) assertFalse(valid(ip = ip))
+    }
+
+    @Test fun borrowedDescriptorSurvivesCancellationUntilWorkerRetires() {
+        val (input, output) = ParcelFileDescriptor.createPipe()
+        input.use {
+            output.use {
+                val retained = ParcelFileDescriptor.dup(input.fileDescriptor)
+                val fd = retained.fileDescriptor
+                val queue = ConcurrentLinkedQueue<Runnable>()
+                val owner = Owner()
+                val host = RestrictedManagementHost(owner, 5_000, 2_000, Executor { queue.add(it) },
+                    { true }, { retained.close() }, { 1_000 })
+                val native = Native()
+                var during = false
+                native.observe = {
+                    owner.die()
+                    during = fd.valid() && native.cancels.get() == 1
+                    true
+                }
+                host.use {
+                    assertTrue(host.begin { native })
+                    input.close()
+                    requireNotNull(queue.poll()).run()
+                    assertTrue(during)
+                    assertFalse(fd.valid())
+                    assertEquals(-1, host.take())
+                    assertEquals(0, native.consumes.get())
+                    assertTrue(queue.isEmpty())
+                }
+            }
+        }
     }
 
     @Test fun validatesCanonicalTargetAndBoundedStartWindow() {

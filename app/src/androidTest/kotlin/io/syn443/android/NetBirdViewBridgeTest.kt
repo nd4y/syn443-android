@@ -61,6 +61,10 @@ class NetBirdViewBridgeTest {
                     "Mesh", "managed-netbird/" + "A".repeat(43), "Exit", 1L, "a".repeat(64),
                     android.os.SystemClock.elapsedRealtime() + 1_000L,
                 ))
+                assertNull(runtime.newDirectReturnCheck(
+                    "Mesh", "managed-netbird/" + "A".repeat(43), "https://mesh.example", "8.8.8.8",
+                    1L, "a".repeat(64), android.os.SystemClock.elapsedRealtime() + 1_000L,
+                ))
                 val method = runtime.javaClass.getMethod("netBirdView", String::class.java)
                 assertEquals(Boolean::class.javaPrimitiveType, method.returnType)
                 for ((phase, raw) in listOf(
