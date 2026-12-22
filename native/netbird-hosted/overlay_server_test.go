@@ -23,10 +23,10 @@ import (
 
 func prepareHostedNetBird(t *testing.T, ctx context.Context, root string) (*x509.CertPool, string, string) {
 	t.Helper()
-	return prepareHostedNetBirdOn(t, ctx, root, root, hostedServerAddr, hostedServerURL, "localhost", []int{})
+	return prepareHostedNetBirdOn(t, ctx, root, root, hostedServerAddr, hostedServerURL, "localhost", nil)
 }
 
-func prepareHostedNetBirdOn(t *testing.T, ctx context.Context, root, runtimeRoot, listenAddress, exposedURL, tlsName string, stunPorts []int) (*x509.CertPool, string, string) {
+func prepareHostedNetBirdOn(t *testing.T, ctx context.Context, root, runtimeRoot, listenAddress, exposedURL, tlsName string, stuns []map[string]string) (*x509.CertPool, string, string) {
 	t.Helper()
 	cert, key, ca := hostedNetBirdCA(t, tlsName)
 	certPath, keyPath := filepath.Join(root, "server.crt"), filepath.Join(root, "server.key")
@@ -41,10 +41,10 @@ func prepareHostedNetBirdOn(t *testing.T, ctx context.Context, root, runtimeRoot
 	if err != nil {
 		t.Fatal("cannot generate disposable store encryption")
 	}
-	config, err := json.Marshal(map[string]any{"server": map[string]any{
+	server := map[string]any{
 		"listenAddress": listenAddress, "exposedAddress": exposedURL,
 		"healthcheckAddress": "127.0.0.1:17002", "metricsPort": 17003,
-		"dataDir": runtimeRoot, "logLevel": "error", "stunPorts": stunPorts,
+		"dataDir": runtimeRoot, "logLevel": "error", "stunPorts": []int{},
 		"tls": map[string]string{
 			"certFile": filepath.Join(runtimeRoot, "server.crt"),
 			"keyFile":  filepath.Join(runtimeRoot, "server.key"),
@@ -52,7 +52,11 @@ func prepareHostedNetBirdOn(t *testing.T, ctx context.Context, root, runtimeRoot
 		"authSecret": relaySecret, "disableAnonymousMetrics": true, "disableGeoliteUpdate": true,
 		"auth":  map[string]any{"issuer": exposedURL + "/oauth2"},
 		"store": map[string]string{"engine": "sqlite", "encryptionKey": storeSecret},
-	}})
+	}
+	if len(stuns) != 0 {
+		server["stuns"] = stuns
+	}
+	config, err := json.Marshal(map[string]any{"server": server})
 	if err != nil {
 		t.Fatal("cannot encode disposable combined configuration")
 	}

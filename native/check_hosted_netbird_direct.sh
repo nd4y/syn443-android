@@ -52,7 +52,10 @@ emit_direct_diagnostics() {
         bidirectional-bytes owned-endpoints identity-valid; do
         markers+=("b.diag-proof-return-ready-$stage")
     done
-    markers+=("a.after-restoration" "b.after-restoration" "b.returned-ready"
+    for phase in p2p return-ready returned cycle-direct; do
+        markers+=("b.diag-proof-$phase-local-control-srflx")
+    done
+    markers+=("a.after-restoration" "b.after-restoration" "b.returned-ready" "a.returned" "b.returned"
         "b.diag-proof-relay-identity-unchanged" "b.diag-proof-returned-identity-unchanged")
     markers+=(b.cycle-vless-ready a.cycle-vless b.cycle-vless a.cycle-blocked b.cycle-blocked
         b.cycle-direct-ready a.cycle-direct b.cycle-direct b.diag-proof-cycle-direct-shared-bridge-endpoints

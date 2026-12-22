@@ -96,6 +96,17 @@ class ControlProvider : ContentProvider() {
             if(method=="status")putString("json",LifecycleAccess.lockedStatus().toString()) else putString("error","needs_unlock")
         }
         return try {
+            if (io.syn443.android.BuildConfig.DEBUG && method == "pilot-refresh-login") {
+                // Re-read the removed fixture without killing a live provider client.
+                require(caller == Process.myUid() && arg == null && (extras == null || extras.isEmpty))
+                require(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+                val login = LoginController.get(context)
+                val signedOut = login.status()
+                require(signedOut.getString("phase") == "SIGNED_OUT" && !signedOut.getBoolean("busy"))
+                require(!java.io.File(context.noBackupFilesDir, "identity-bootstrap.json").exists())
+                login.recover()
+                return Bundle().apply { putBoolean("ok", true) }
+            }
             if (io.syn443.android.BuildConfig.DEBUG && method == "test-chat-attachment") {
                 // Emulator-only private round trip. No session, controller or network.
                 require(caller == Process.myUid() && arg == null &&

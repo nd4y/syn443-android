@@ -856,6 +856,14 @@ check as a peer-reflexive candidate. The local candidate must be a host and
 the selected transport must report direct.
 
 The return phase restores only B's original bridge membership and IPv4 address.
+The direct fixture isolates host ICE on that bridge. The pinned combined
+server defaults an empty STUN port list to port 3478. An explicit loopback
+STUN target in each peer namespace prevents the management bridge from
+supplying a reflected candidate. Neither peer runs a STUN server. The
+test rejects control addresses and server-reflexive local candidates even
+if the SDK reports P2P. This exercise covers bridge loss and return.
+NAT traversal with a reachable STUN service needs separate coverage.
+
 The fixture sets B's SDK candidate poll interval to two seconds and keeps the
 link detached for at least 14 seconds so the monitor can observe loss before
 restoration. Both peers verify their owned direct UDP path and still-isolated

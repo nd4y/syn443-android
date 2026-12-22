@@ -74,6 +74,10 @@ def build_record(root, source, run, attempt):
 
     aars = {AAR.as_posix(): describe(root / AAR)}
     apks = {path.as_posix(): apk_record(root, path, application) for path, application in APKS}
+    engine = native_members(root / AAR, "jni")
+    packaged = native_members(root / APKS[0][0], "lib")
+    if packaged != engine:
+        raise ValueError("Debug APK differs from the verified native engine artifact")
     dependencies = Path("dependency-inventory.txt")
     return {
         "schemaVersion": 1,
@@ -83,8 +87,8 @@ def build_record(root, source, run, attempt):
         "artifacts": {**apks, **aars, dependencies.as_posix(): describe(root / dependencies)},
         "sourceInputs": {path.as_posix(): describe(root / path) for path in INPUTS},
         "nativeLibraries": {
-            "engineAar": native_members(root / AAR, "jni"),
-            "debugApk": native_members(root / APKS[0][0], "lib"),
+            "engineAar": engine,
+            "debugApk": packaged,
         },
     }
 

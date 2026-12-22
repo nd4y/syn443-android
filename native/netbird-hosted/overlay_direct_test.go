@@ -86,7 +86,24 @@ func TestHostedNetBirdDirectNode(t *testing.T) {
 func prepareDirectFixture(t *testing.T, ctx context.Context) {
 	t.Helper()
 	server := filepath.Join(directFixtureState, "server")
-	_, keyA, keyB := prepareHostedNetBirdOn(t, ctx, server, directFixtureState, "0.0.0.0:17001", directControlURL, directControlHost, []int{3478})
+	// The pinned combined server defaults an empty port list to 3478 on
+	// both control links. That lets STUN reflect a control address even
+	// though host discovery already excludes the control interface. Give
+	// peers an explicit loopback-only STUN target in their own namespaces.
+	// Neither peer runs a STUN server. Keep actual control and relay intact.
+	stuns := []map[string]string{{"uri": "stun:127.0.0.1:3478"}}
+	_, keyA, keyB := prepareHostedNetBirdOn(t, ctx, server, directFixtureState, "0.0.0.0:17001", directControlURL, directControlHost, stuns)
+	var selected struct {
+		Server struct {
+			Stuns     []struct{ URI string }
+			StunPorts []int
+		}
+	}
+	config, err := os.ReadFile(filepath.Join(server, "combined.json"))
+	if err != nil || json.Unmarshal(config, &selected) != nil || len(selected.Server.StunPorts) != 0 ||
+		len(selected.Server.Stuns) != 1 || selected.Server.Stuns[0].URI != "stun:127.0.0.1:3478" {
+		t.Fatal("unexpected direct fixture STUN configuration")
+	}
 	ca, err := os.ReadFile(filepath.Join(server, "server.crt"))
 	if err != nil {
 		t.Fatal("cannot stage trust for isolated peers")
@@ -810,6 +827,9 @@ func directReceiverTransport(client *embed.Client, side directSide, relayed bool
 		stage("remote-candidate-" + directCandidateKind(peer.RemoteIceCandidateType))
 		stage("local-endpoint-" + directEndpointKind(local, localErr))
 		stage("remote-endpoint-" + directEndpointKind(remote, remoteErr))
+		if peer.LocalIceCandidateType == "srflx" && directEndpointKind(local, localErr) == "control-bridge" {
+			stage("local-control-srflx")
+		}
 		if localErr != nil || remoteErr != nil ||
 			!directFixtureSubnet.Contains(local.Addr()) || !directFixtureSubnet.Contains(remote.Addr()) {
 			return directIdentity{}, false
@@ -838,6 +858,13 @@ func ownedDirectCandidates(side directSide, localType, remoteType string, local,
 
 func verifyDirectFixtureCandidates(t *testing.T) {
 	local := netip.MustParseAddrPort("203.0.113.3:32701")
+	control := netip.MustParseAddrPort("198.51.100.3:32701")
+	remote := netip.MustParseAddrPort("203.0.113.2:32702")
+	if ownedDirectCandidates(directB, "srflx", "host", control, remote) ||
+		ownedDirectCandidates(directB, "host", "host", control, remote) ||
+		ownedDirectCandidates(directB, "srflx", "host", local, remote) {
+		t.Fatal("control interface or reflexive local endpoint accepted as direct")
+	}
 	for _, test := range []struct {
 		name, localType, remoteType, remote string
 		want                                bool
