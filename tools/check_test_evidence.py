@@ -1353,6 +1353,8 @@ if mode in ADAPTIVE_REQUIRED:
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'delayedSelectionKeepsTheProbeTimeForStatusAndMaintenance'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureKeepsVerifiedRecoveryWithoutPathPenalty'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureRequiresOneMatchingTargetAndCause'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedExitServiceFailureKeepsVerifiedRecoveryWithoutPathPenalty'),
+            ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedExitServiceFailureRequiresMatchingEvidenceAndPreservesExitMismatch'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedHttpsFailureDoesNotMaskANewIncumbentFailure'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'malformedCompletionCannotSelectAndOlderReceiptsAgeFromStart'),
             ('io.syn443.android.ManagedAdaptiveRoutesTest', 'manualGroupRecheckKeepsOtherHealthyGroupsOnTheirOriginalCadence'),

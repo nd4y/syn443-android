@@ -1536,6 +1536,10 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    private fun targetProfile(check: JSONObject) = JSONObject().put("schemaVersion", 2).put("id", "target").put("revision", 3)
+        .put("deadlineMs", 8_000).put("leaves", JSONArray().put(JSONObject().put("id", "one").put("check", check)))
+        .put("gates", JSONArray().put("one")).put("stages", JSONArray())
+
     private fun targetConfig(named: Boolean = false, mixed: Boolean = false, required: Boolean = true,
                              multiple: Boolean = false, choices: Int = 3): String {
         val raw = JSONObject(config(choices = choices))
@@ -1545,9 +1549,7 @@ class ManagedAdaptiveRoutesTest {
             .put("target", "https://common-target.example.invalid/$path")
         if (named) {
             row.remove("checks")
-            row.put("profile", JSONObject().put("schemaVersion", 2).put("id", "target").put("revision", 3)
-                .put("deadlineMs", 8_000).put("leaves", JSONArray().put(JSONObject().put("id", "one").put("check", check("one"))))
-                .put("gates", JSONArray().put("one")).put("stages", JSONArray()))
+            row.put("profile", targetProfile(check("one")))
         } else {
             val checks = JSONArray().put(check("one"))
             if (multiple) checks.put(check("two"))
@@ -1558,6 +1560,18 @@ class ManagedAdaptiveRoutesTest {
             rows.put(JSONObject().put("outbound", "static").put("required", true).put("checks", JSONArray().put(check("two"))))
         }
         return raw.toString()
+    }
+
+    private fun exitTargetConfig(country: Boolean, named: Boolean = false, choices: Int = 3): String {
+        val raw = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = choices, publicExit = country))
+        val row = raw.getJSONArray("route_checks").getJSONObject(0)
+        val check = if (country) row.getJSONArray("checks").getJSONObject(0) else JSONObject()
+            .put("method", "https_exit_ip").put("target", "https://exit.invalid/").put("expected_ip", "192.0.2.9")
+        if (named) {
+            row.remove("checks")
+            row.put("profile", targetProfile(check))
+        } else row.put("checks", JSONArray().put(check))
+        return raw.toString().also { EngineConfig.validate(it) }
     }
 
     private fun statusCheck(verb: String, status: Int) = JSONObject().put("method", "https_status")
@@ -1610,7 +1624,7 @@ class ManagedAdaptiveRoutesTest {
     }
 
     private fun compareTargetFailures(raw: String, first: String, second: String, shared: Boolean,
-                                      named: Boolean = false, mixed: Boolean = false,
+                                      named: Boolean = false, mixed: Boolean = false, expectedExit: String? = null,
                                       secondPlan: JSONObject? = if (named) targetReport(second) else null) {
         Harness(raw).use { h ->
             fun verify(probe: JSONObject, now: Long) {
@@ -1630,7 +1644,9 @@ class ManagedAdaptiveRoutesTest {
             val row = h.view().getJSONArray("routes").getJSONObject(0)
             assertEquals("failed", row.getString("state"))
             assertEquals(first, row.getString("reason"))
+            assertFalse(row.has("verifiedExit"))
             assertFalse(h.view().toString().contains("common-target.example.invalid"))
+            assertFalse(h.view().toString().contains("exit.invalid"))
             assertTrue(h.historicalFailures.isEmpty())
             assertNull(h.tick(70_999, false, false))
             val c = checkNotNull(h.tick(71_000, false, false))
@@ -1641,6 +1657,7 @@ class ManagedAdaptiveRoutesTest {
             h.report(h.result(c, "selected", 500, selected = true), 71_001)
             val view = h.view()
             assertEquals("working", view.getJSONArray("routes").getJSONObject(0).getString("state"))
+            assertEquals(expectedExit, view.getJSONArray("routes").getJSONObject(0).optJSONObject("verifiedExit")?.getString("class"))
             if (view.getJSONArray("routes").getJSONObject(0).getBoolean("required")) {
                 assertEquals(!mixed, view.getBoolean("requiredReady"))
             }
@@ -1659,6 +1676,42 @@ class ManagedAdaptiveRoutesTest {
         compareTargetFailures(body.toString(), "http_response_mismatch", "http_response_mismatch", shared = true)
         compareTargetFailures(targetConfig(mixed = true), "http_response_mismatch", "http_response_mismatch",
             shared = true, mixed = true)
+    }
+
+    @Test fun sharedExitServiceFailureKeepsVerifiedRecoveryWithoutPathPenalty() {
+        for (country in listOf(false, true)) for (named in listOf(false, true)) {
+            val raw = exitTargetConfig(country, named)
+            for (code in listOf("exit_evidence_invalid", "response_failed")) {
+                compareTargetFailures(raw, code, code, shared = true, named = named, expectedExit = if (country) "RU" else null)
+            }
+        }
+    }
+
+    @Test fun sharedExitServiceFailureRequiresMatchingEvidenceAndPreservesExitMismatch() {
+        val invalid = "exit_evidence_invalid"
+        compareTargetFailures(targetConfig(), invalid, invalid, shared = false)
+        val ip = exitTargetConfig(country = false)
+        compareTargetFailures(ip, invalid, "response_failed", shared = false)
+        compareTargetFailures(ip, "http_response_mismatch", "http_response_mismatch", shared = false)
+        compareTargetFailures(exitTargetConfig(country = true, named = true), invalid, invalid,
+            shared = false, named = true, expectedExit = "RU", secondPlan = targetReport(invalid).put("revision", 4))
+
+        // A well-formed result proving the wrong country withdraws the current
+        // path and two such measurements still enforce its ordinary cooldown.
+        Harness(exitTargetConfig(country = true, choices = 1)).use { h ->
+            h.ready()
+            h.selected(checkNotNull(h.tick(1_000)), 1_000)
+            assertTrue(h.view().getBoolean("requiredReady"))
+            for (now in listOf(61_000L, 66_000L)) {
+                val probe = checkNotNull(h.tick(now))
+                h.report(h.result(probe, "exit_mismatch", selected = false), now)
+                val row = h.view().getJSONArray("routes").getJSONObject(0)
+                assertEquals("exit_mismatch", row.getString("reason"))
+                assertFalse(row.has("verifiedExit"))
+                assertFalse(h.view().getBoolean("requiredReady"))
+            }
+            assertNull(h.tick(71_000))
+        }
     }
 
     @Test fun sharedHttpsFailureRequiresOneMatchingTargetAndCause() {

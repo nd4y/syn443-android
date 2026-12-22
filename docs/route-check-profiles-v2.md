@@ -201,6 +201,20 @@ Publication requires the device capability `route.https-status.v1` together with
 
 HTTPS status, strict 204, exit IP and exit country checks evaluate the final HTTP response. Each permits up to four informational responses on its assigned connection within the existing time and byte budgets. An HTTP 101 protocol switch ends the exchange.
 
+## Checking the end of an exit proof
+
+The IP and country checks request connection close. The original deadline
+covers the last read after a fixed-length or chunked response. A valid
+prefix followed by extra bytes cannot confirm an exit or prove the wrong
+exit. If the server keeps the connection open beyond the deadline, the
+measurement is incomplete. The country check also accepts bounded bodies
+whose end is delimited by the peer closing the connection.
+
+Matching invalid evidence or response failures on independent routes to
+the same single required target can identify a shared service failure.
+These results do not verify an exit. A complete valid response showing a
+different exit still withdraws the affected path.
+
 ## Confirming an empty response
 
 For `https_204` the client asks the peer to close the connection. A successful

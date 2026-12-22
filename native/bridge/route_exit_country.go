@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
@@ -74,10 +75,16 @@ func exitCountryClass(body []byte) (string, bool) {
 	return "NON_RU", true
 }
 
+type exitCountryResponse struct {
+	*http.Response
+	reader  *bufio.Reader
+	limited *io.LimitedReader
+}
+
 // Header reading is bounded before http.ReadResponse can allocate a whole
 // attacker-controlled line. The same reader retains any prefetched body bytes;
 // after the header, a separate wire budget also bounds chunk framing/trailers.
-func readExitCountryResponse(conn io.Reader, req *http.Request) (*http.Response, error) {
+func readExitCountryResponse(conn io.Reader, req *http.Request) (*exitCountryResponse, error) {
 	limited := &io.LimitedReader{R: conn, N: exitCountryHeaderLimit + 1}
 	reader := bufio.NewReaderSize(limited, 1024)
 	remaining := exitCountryHeaderLimit
@@ -108,43 +115,46 @@ func readExitCountryResponse(conn io.Reader, req *http.Request) (*http.Response,
 		if limited.N < 0 {
 			return nil, io.ErrUnexpectedEOF
 		}
-		return http.ReadResponse(bufio.NewReaderSize(io.MultiReader(bytes.NewReader(header), reader), 1024), req)
+		wire := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(header), reader), 1024)
+		response, err = http.ReadResponse(wire, req)
+		if err != nil {
+			return nil, err
+		}
+		return &exitCountryResponse{response, wire, limited}, nil
 	}
 	return nil, io.ErrUnexpectedEOF
 }
 
 func probeExitCountryResponse(parent, ctx context.Context, conn io.Reader, req *http.Request, expected string) (string, bool) {
+	return finishHTTPSProof(parent, ctx, readExitCountryProof(conn, req, expected), time.Now())
+}
+
+func readExitCountryProof(conn io.Reader, req *http.Request, expected string) string {
 	response, err := readExitCountryResponse(conn, req)
-	if parent.Err() != nil {
-		return "cancelled", false
-	}
-	if ctx.Err() != nil {
-		return "check_timeout", false
-	}
 	if err != nil {
-		return "response_failed", true
+		return "response_failed"
 	}
-	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > exitCountryBodyLimit ||
 		len(response.TransferEncoding) > 1 || len(response.TransferEncoding) == 1 && response.TransferEncoding[0] != "chunked" ||
 		len(response.Header.Values("Content-Encoding")) != 0 || len(response.Header.Values("Age")) != 0 ||
 		len(response.Trailer) != 0 {
-		return "exit_evidence_invalid", true
+		return "exit_evidence_invalid"
 	}
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, exitCountryBodyLimit+1))
-	if parent.Err() != nil {
-		return "cancelled", false
-	}
-	if ctx.Err() != nil {
-		return "check_timeout", false
-	}
 	actual, valid := exitCountryClass(body)
 	if readErr != nil || !valid || len(response.Trailer) != 0 ||
 		response.ContentLength >= 0 && int64(len(body)) != response.ContentLength {
-		return "exit_evidence_invalid", true
+		return "exit_evidence_invalid"
+	}
+	// A valid close-delimited body already consumed a real EOF: the decoded
+	// body limit is strictly below the wire limit. Framed bodies still need it.
+	if response.ContentLength >= 0 || len(response.TransferEncoding) != 0 {
+		if code := exitProofEOF(response.reader, response.limited); code != "ok" {
+			return code
+		}
 	}
 	if actual != expected {
-		return "exit_country_mismatch", true
+		return "exit_country_mismatch"
 	}
-	return "ok", true
+	return "ok"
 }

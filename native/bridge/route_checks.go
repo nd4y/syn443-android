@@ -966,19 +966,16 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	if c.Method == "https_exit_country" {
 		return probeExitCountryResponse(parent, ctx, secure, req, c.ExpectedExitClass)
 	}
+	if c.Method == "https_exit_ip" {
+		return finishHTTPSProof(parent, ctx, readExitIPProof(secure, req, c.ExpectedIP), time.Now())
+	}
 	if c.Method == "https_body" {
 		return probeHTTPSBodyResponse(parent, ctx, secure, req, c.ExpectedBodySHA256)
 	}
 	if c.Method == "https_204" {
 		return probeHTTPS204Response(parent, ctx, secure, req)
 	}
-	// The status-only probe keeps its existing 8 KiB header limit. The other
-	// probes share one 8193-byte allowance for all headers and the small body.
-	limit := int64(8193)
-	if c.Method == "https_status" {
-		limit = routeStatusHeaderLimit
-	}
-	response, err := finalRouteResponse(bufio.NewReader(io.LimitReader(secure, limit)), req)
+	response, err := finalRouteResponse(bufio.NewReader(io.LimitReader(secure, routeStatusHeaderLimit)), req)
 	if parent.Err() != nil {
 		return "cancelled", false
 	}
@@ -997,31 +994,50 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		}
 		return "http_response_mismatch", true
 	}
-	defer response.Body.Close()
-	if c.Method == "https_exit_ip" {
-		// An empty first field can hide another Age or Content-Encoding value.
-		// The exit proof requires a fresh, fixed-length identity response.
-		if response.StatusCode != 200 || response.ContentLength < 2 || response.ContentLength > 47 ||
-			len(response.TransferEncoding) > 0 || len(response.Trailer) != 0 ||
-			len(response.Header.Values("Content-Encoding")) != 0 || len(response.Header.Values("Age")) != 0 {
-			return "exit_evidence_invalid", true
-		}
-		body, readErr := io.ReadAll(response.Body)
-		if parent.Err() != nil {
-			return "cancelled", false
-		}
-		if ctx.Err() != nil {
-			return "check_timeout", false
-		}
-		reported, ok := routeExitIP(strings.TrimSuffix(strings.TrimSuffix(string(body), "\n"), "\r"))
-		if readErr != nil || int64(len(body)) != response.ContentLength || !ok {
-			return "exit_evidence_invalid", true
-		}
-		expected, _ := routeExitIP(c.ExpectedIP)
-		if reported != expected {
-			return "exit_ip_mismatch", true
-		}
-		return "ok", true
-	}
 	return "unsupported", false
+}
+
+// Each proof uses one Connection: close request. The caller closes its socket
+// even when the response is rejected without draining a potentially long body.
+// A framed body EOF alone cannot prove that the peer sent no more bytes.
+func exitProofEOF(reader *bufio.Reader, limited *io.LimitedReader) string {
+	// Do not add this byte to the header or body allowance. Read from the
+	// original parser buffer first, including bytes it may have prefetched.
+	limited.N = 1
+	switch confirmHTTPSProofEOF(reader, limited) {
+	case "http_response_mismatch":
+		return "exit_evidence_invalid"
+	case "ok":
+		return "ok"
+	default:
+		return "response_failed"
+	}
+}
+
+func readExitIPProof(conn io.Reader, req *http.Request, expectedIP string) string {
+	limited := &io.LimitedReader{R: conn, N: 8193}
+	reader := bufio.NewReader(limited)
+	response, err := finalRouteResponse(reader, req)
+	if err != nil {
+		return "response_failed"
+	}
+	// An empty first field can hide another Age or Content-Encoding value.
+	if response.StatusCode != http.StatusOK || response.ContentLength < 2 || response.ContentLength > 47 ||
+		len(response.TransferEncoding) > 0 || len(response.Trailer) != 0 ||
+		len(response.Header.Values("Content-Encoding")) != 0 || len(response.Header.Values("Age")) != 0 {
+		return "exit_evidence_invalid"
+	}
+	body, readErr := io.ReadAll(response.Body)
+	reported, ok := routeExitIP(strings.TrimSuffix(strings.TrimSuffix(string(body), "\n"), "\r"))
+	if readErr != nil || int64(len(body)) != response.ContentLength || !ok {
+		return "exit_evidence_invalid"
+	}
+	if code := exitProofEOF(reader, limited); code != "ok" {
+		return code
+	}
+	expected, _ := routeExitIP(expectedIP)
+	if reported != expected {
+		return "exit_ip_mismatch"
+	}
+	return "ok"
 }

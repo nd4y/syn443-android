@@ -322,9 +322,15 @@ object RouteSnapshot {
             if (leaf.get("outcome") != "FALSE" || leaf.get("code") != code) return null
             profile.methods().single()
         }
+        val exitCheck = method == "https_exit_ip" || method == "https_exit_country"
+        val httpCheck = method == "https_204" || method == "https_status" || method == "https_body"
         val compatible = when (code) {
             "tls_failed" -> method in tlsMethods
-            "response_failed", "http_response_mismatch" -> method in setOf("https_204", "https_status", "https_body")
+            "response_failed" -> httpCheck || exitCheck
+            "http_response_mismatch" -> httpCheck
+            // Invalid exit evidence can implicate the service. A valid but
+            // different IP or country is a separate native exit_mismatch.
+            "exit_evidence_invalid" -> exitCheck
             else -> false
         }
         return target.takeIf { compatible }
