@@ -300,6 +300,30 @@ def direct_boot_diagnostics():
             'packagePresent':package.startswith('package:'),'controllerPresent':controller.isdigit(),'control':control}
 
 
+def require_system_lockdown():
+    # While the VpnService is detached its in-process policy is unknown.
+    # Read the disposable emulator's own settings without modifying them.
+    def secure(key):
+        return adb('shell','settings','--user','0','get','secure',key).strip()
+    assert secure('always_on_vpn_app') == PACKAGE.encode('ascii'), 'Unexpected always-on owner'
+    assert secure('always_on_vpn_lockdown') == b'1', 'System lockdown is not active'
+    assert secure('always_on_vpn_lockdown_whitelist') in (b'',b'null'), 'Unexpected lockdown exclusions'
+
+
+def verify_retained_lockdown():
+    from run_packaged_instrumentation import run_lockdown_probe
+    assert vpn_stopped(), 'The prior tunnel has not stopped'
+    require_system_lockdown()
+    try:
+        run_lockdown_probe(ROOT)
+    except SystemExit:
+        # The packaged runner records its own failure XML. Also fail the
+        # external route case instead of publishing an empty success.
+        raise AssertionError('The lockdown instrumentation case failed') from None
+    await_condition(vpn_stopped,30)
+    require_system_lockdown()
+
+
 def main():
     assert adb('shell','getprop','ro.hardware').decode().strip() in ('ranchu','goldfish')
     suite=ET.Element('testsuite',name='SYN443 route and Android lifecycle')
@@ -407,6 +431,30 @@ def main():
         assert not pid(':engine') and not call('status')['desiredOn'] and call('status')['generation']==before['generation']
         toggle(policy_ui,'Block connections without VPN',False);toggle(policy_ui,'Always-on VPN',False);policy_set=False
         adb('shell','input','keyevent','KEYCODE_BACK');assert not call('status')['desiredOn']
+        print(case.get('name')+': passed',flush=True)
+
+        # The previous case includes returning both settings to off. Start
+        # a separate tunnel, then stop it before the test runner takes over.
+        case=new_case('retainedTunUnderLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid')
+        prepare()
+        policy_ui=open_policy()
+        toggle(policy_ui,'Always-on VPN',True)
+        policy_set=True
+        toggle(policy_ui,'Block connections without VPN',True)
+        def both_enabled():
+            policy=call('status').get('osPolicy',{})
+            return all(policy.get(k) is True for k in ('known','alwaysOn','lockdown'))
+        await_condition(both_enabled,40)
+        stop()
+        verify_retained_lockdown()
+        # Instrumentation launched the main activity, so the previous
+        # Settings window no longer owns any touch target.
+        policy_ui=open_policy()
+        toggle(policy_ui,'Block connections without VPN',False)
+        toggle(policy_ui,'Always-on VPN',False)
+        policy_set=False
+        adb('shell','input','keyevent','KEYCODE_BACK')
+        assert vpn_stopped()
         print(case.get('name')+': passed',flush=True)
 
         case=new_case('rebootBeforeUnlockDoesNotReadCredentialStateThenReconciles')

@@ -7,6 +7,61 @@ from run_route_lifecycle import check_selected_route, direct_boot_diagnostics, l
 from run_vpn_process_faults import ControlUnavailable, await_condition, vpn_stopped
 
 
+class LockdownTunnelProbeTest(unittest.TestCase):
+    def execute(self, *, before=None, after=None, running=False, failure=None):
+        import run_route_lifecycle as driver
+        values = {'always_on_vpn_app': driver.PACKAGE.encode('ascii'),
+                  'always_on_vpn_lockdown': b'1', 'always_on_vpn_lockdown_whitelist': b'null'}
+        trace = []
+
+        def read(*args):
+            self.assertEqual(args[:-1], ('shell','settings','--user','0','get','secure'))
+            override = after if 'probe' in trace else before
+            trace.append(args[-1])
+            return {**values, **(override or {})}[args[-1]]
+
+        def probe(root):
+            self.assertEqual(root, driver.ROOT)
+            trace.append('probe')
+            if failure is not None:
+                raise failure
+
+        def wait(predicate, timeout):
+            self.assertIs(predicate, driver.vpn_stopped)
+            self.assertEqual(timeout, 30)
+            trace.append('stop')
+
+        self.trace = trace
+        with patch.object(driver, 'vpn_stopped', return_value=not running), \
+                patch.object(driver, 'adb', side_effect=read), \
+                patch.object(driver, 'await_condition', side_effect=wait), \
+                patch('run_packaged_instrumentation.run_lockdown_probe', side_effect=probe):
+            driver.verify_retained_lockdown()
+        self.assertEqual(trace, [*values, 'probe', 'stop', *values])
+
+    def test_requires_the_same_system_policy_around_the_isolated_case(self):
+        self.execute()
+        self.execute(after={'always_on_vpn_lockdown_whitelist': b''})
+
+    def test_wrong_owner_disabled_or_exempt_fails_on_either_side(self):
+        for key, value in [('always_on_vpn_app', b'other.package'), ('always_on_vpn_lockdown', b'0'),
+                           ('always_on_vpn_lockdown_whitelist', b'io.syn443.android.test')]:
+            for side in ('before', 'after'):
+                with self.subTest(side=side, key=key), self.assertRaises(AssertionError):
+                    self.execute(**{side: {key: value}})
+                self.assertEqual('probe' in self.trace, side == 'after')
+
+    def test_active_prior_tunnel_cannot_supply_the_result(self):
+        with self.assertRaises(AssertionError):
+            self.execute(running=True)
+        self.assertEqual(self.trace, [])
+
+    def test_runner_exit_becomes_a_failure_in_the_external_xml(self):
+        with self.assertRaisesRegex(AssertionError, '^The lockdown instrumentation case failed$'):
+            self.execute(failure=SystemExit('private details'))
+        self.assertEqual(self.trace[-1], 'probe')
+
+
 class ForegroundResumeBoundaryTest(unittest.TestCase):
     before={'configRevision':'synthetic','generation':7}
     def check(self,changes=None,native=''):
