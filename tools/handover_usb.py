@@ -4,11 +4,46 @@ from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import re
+import secrets
 import subprocess
 from typing import NamedTuple
 
 from check_endurance_receipt import reject_number, unique
 from collect_endurance_receipt import PACKAGE, usb_transport
+
+
+_CURL_TIMES = ("dns=%{time_namelookup}|tcp=%{time_connect}|tls=%{time_appconnect}|"
+               "ttfb=%{time_starttransfer}|total=%{time_total}|")
+_STAGES = ("dnsMs", "tcpMs", "tlsMs", "ttfbMs", "totalMs")
+
+
+def _timings(frame, outcome):
+    # curl reports cumulative seconds with six decimal places. Check ordering
+    # before rounding so even sub-millisecond inversions remain invalid.
+    fields = frame.split("|")
+    if len(fields) != len(_STAGES):
+        raise ValueError("probe")
+    timings = {}
+    previous = 0
+    missing = False
+    for key, field in zip(_STAGES, fields):
+        name, _, raw = field.partition("=")
+        if name != key[:-2] or not re.fullmatch(r"(?:[0-9]\.[0-9]{6}|10\.000000)", raw):
+            raise ValueError("probe")
+        # Bound the nine-second request plus one second of scheduling slack.
+        micros = int(raw.replace(".", ""))
+        if key != "totalMs":
+            if micros == 0 and outcome["curl_exit"] != 0 and outcome["http_status"] == 0:
+                missing = True
+                timings[key] = None
+                continue
+            if not micros or missing:
+                raise ValueError("probe")
+        if micros < previous:
+            raise ValueError("probe")
+        timings[key] = (micros + 999) // 1000
+        previous = micros
+    return timings
 
 
 class OwnedTun(NamedTuple):
@@ -271,25 +306,45 @@ class UsbReader:
         return owner
 
     def probe(self):
+        return self._outcome(self._curl())
+
+    def probe_timed(self):
+        """Run one probe. Only the second return value is safe to publish."""
+        frame, _, result = self._curl(timed=True).rpartition("|")
+        outcome = self._outcome(result, strict=True)
+        return outcome, _timings(frame, outcome)
+
+    def _curl(self, *, timed=False):
         # Check the caller in the same device shell before sending any traffic.
         # Report curl's exit in-band so a broken ADB transport cannot look like a curl failure.
+        marker = secrets.token_hex(8) + "|" if timed else ""
+        prefix = marker + _CURL_TIMES if timed else ""
         reply = _run(self._transport,
                      'uid=$(id -u) && [ "$uid" = 2000 ] || exit 125; '
                      "curl -q -4 --silent --noproxy '*' --proto =https --max-redirs 0 "
                      "--connect-timeout 5 --max-time 9 --output /dev/null "
-                     "--write-out '%{remote_ip}/%{http_code}/%{ssl_verify_result}' "
-                     'https://www.gstatic.com/generate_204; printf "/%s" "$?"', probe=True)
+                     f"--write-out '{prefix}%{{remote_ip}}/%{{http_code}}/%{{ssl_verify_result}}' "
+                     'https://www.gstatic.com/generate_204; printf "/%s" "$?"', probe=True, framed=timed)
+        if timed and (len(reply) > 160 or not reply.startswith(marker)):
+            raise ValueError("probe")
+        return reply[len(marker):]
+
+    @staticmethod
+    def _outcome(reply, *, strict=False):
         fields, sep, status = reply.rpartition("/")
         if not sep or not re.fullmatch(r"[0-9]{1,3}", status) or int(status) > 255:
             raise ValueError("probe")
         code = int(status)
         match = re.fullmatch(r"([0-9.]{0,15})/([0-9]{3})/([0-9]{1,10})", fields)
         if match:
+            if strict and (str(code) != status or str(int(match[3])) != match[3] or
+                           not (100 <= int(match[2]) <= 599 or code and match[2] == "000")):
+                raise ValueError("probe")
             try:
                 address = str(ipaddress.IPv4Address(match[1])) if match[1] or not code else ""
                 return dict(remote_ip=address, http_status=int(match[2]), tls_verify=int(match[3]), curl_exit=code)
             except ValueError:
                 pass
-        if code:
+        if code and not strict:
             return dict(remote_ip="", http_status=0, tls_verify=-1, curl_exit=code)
         raise ValueError("probe")

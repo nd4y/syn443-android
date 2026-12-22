@@ -90,3 +90,23 @@ GitHub Actions runs deterministic host tests without USB or real user data.
 Full AC12 also requires two physical devices, 50 cycles, 20 rapid changes,
 and independent checks for crashes, ANRs and deadlocks. A passing smoke
 run or CI result leaves that physical acceptance open.
+
+## Optional transport timings
+
+Pass `--timings` to record extra numeric diagnostics on the same HTTPS request.
+The switch plan declares this before the campaign. The baseline remains excluded.
+Every transition that reached a usable physical network has one bounded row.
+The timestamps firstReadyMs, firstOwnedMs, startMs, responseMs and validatedMs
+are relative to observing that usable network. They record the host's first
+observation, including USB latency. validatedMs is present only after a matching
+post-response check. It does not replace the original responseMs for p95.
+
+Each row retains the attempt count, the first request and the last request.
+Within each request, dnsMs, tcpMs, tlsMs, ttfbMs and totalMs are cumulative
+curl milestones from the start of that request, rounded up to milliseconds.
+Null marks an unreached stage. Do not add the milestones together or infer a
+root cause from a timeout alone. Only numeric HTTP and curl codes are copied.
+The report omits addresses, names, identities, probe contents and raw errors.
+Invalid timing output fails the campaign. There is no second, unmeasured probe
+to replace an error. The deadlines, sample count and nearest-rank method remain
+the same with or without this option.

@@ -80,6 +80,89 @@ class Device:
                        emit=self.emit, clock=lambda: self.ns, sleep=self.sleep)
 
 
+class TimedCampaignTest(unittest.TestCase):
+    def campaign(self, phone):
+        return observe(phone, cycles=1, first_target="CELLULAR", revision=7, expected_config=CONFIG,
+                       emit=phone.emit, clock=lambda: phone.ns, sleep=phone.sleep, timings=True)
+
+    @staticmethod
+    def milestones():
+        return dict(dnsMs=0, tcpMs=1, tlsMs=1, ttfbMs=1, totalMs=1)
+
+    def test_curl_stage_details_do_not_start_a_second_probe_or_move_the_slo(self):
+        phone = Device()
+        def owned():
+            if phone.attempts == 1:
+                phone.sleep(.2)
+            if phone.attempts == 2 and phone.transport == "CELLULAR":
+                phone.sleep(16)
+            return Device.owned(phone)
+
+        phone.owned = owned
+        phone.probe_timed = lambda: (phone.probe(), self.milestones())
+        report = self.campaign(phone)
+        self.assertEqual(phone.attempts, 3)
+        self.assertTrue(report["sloPassed"])
+        self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 201)
+        self.assertTrue(phone.events[0]["transportTimings"])
+        self.assertEqual(len(report["transportTimings"]), 2)
+        first = report["transportTimings"][0]
+        self.assertEqual(first["firstReadyMs"], 0)
+        self.assertEqual(first["firstOwnedMs"], 200)
+        self.assertEqual(first["first"], first["last"])
+        self.assertEqual(first["last"], dict(self.milestones(), startMs=200, responseMs=201,
+                                             validatedMs=16_201, curlExit=0, httpStatus=204))
+        self.assertNotIn("remote_ip", str(report))
+        self.assertNotIn(CONFIG, str(report))
+        ordinary = Device().run()
+        self.assertNotIn("transportTimings", ordinary)
+
+    def test_failed_first_handshake_and_successful_retry_share_the_same_start(self):
+        phone = Device()
+        def probe():
+            reply = phone.probe()
+            if phone.attempts == 2:
+                reply.update(curl_exit=35, http_status=0, tls_verify=-1)
+                return reply, dict(self.milestones(), tlsMs=None, ttfbMs=None)
+            return reply, self.milestones()
+
+        phone.probe_timed = probe
+        report = self.campaign(phone)
+        first, last = report["transportTimings"]
+        self.assertEqual((first["attempts"], last["attempts"]), (2, 1))
+        self.assertEqual(first["first"]["curlExit"], 35)
+        self.assertIsNone(first["first"]["tlsMs"])
+        self.assertNotIn("validatedMs", first["first"])
+        self.assertEqual(first["last"]["startMs"], 651)
+        self.assertEqual(first["last"]["responseMs"], 652)
+        self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
+        self.assertEqual(report["rejectedProbes"][0]["elapsedMs"], 1)
+        self.assertEqual(report["rows"][0]["elapsedMs"], 652)
+
+    def test_bad_series_cannot_publish_free_text_or_be_retried_as_a_success(self):
+        for change in (dict(tcpMs=True), dict(dnsMs=2), dict(totalMs=10001), dict(tlsMs=None),
+                       dict(totalMs=None), dict(unexpected="never-emit-this")):
+            with self.subTest(keys=list(change)):
+                phone = Device()
+                phone.probe_timed = lambda: (phone.probe(), dict(self.milestones(), **change))
+                report = self.campaign(phone)
+                self.assertFalse(report["sloPassed"])
+                self.assertIsNone(report["directions"]["CELLULAR"]["p95Ms"])
+                self.assertEqual(report["directions"]["WIFI"]["not_started"], 1)
+                self.assertEqual(phone.attempts, 2)
+                self.assertIsNone(report["transportTimings"][0]["first"])
+                self.assertNotIn("never-emit-this", str(report) + str(phone.events))
+
+    def test_timeout_has_no_fabricated_owned_connection_or_curl_milestones(self):
+        phone = Device()
+        phone.owned_for = lambda target: phone.owned() if target == "WIFI" else None
+        report = self.campaign(phone)
+        self.assertEqual(phone.attempts, 1)
+        self.assertEqual(report["rows"][0]["outcome"], "timeout")
+        self.assertEqual(report["transportTimings"], [dict(index=1, transport="CELLULAR", firstReadyMs=0,
+                                                           firstOwnedMs=None, attempts=0, first=None, last=None)])
+
+
 class CampaignTest(unittest.TestCase):
     def test_fresh_control_pairs_bracket_each_probe_and_preserve_elapsed_time(self):
         phone = Device()

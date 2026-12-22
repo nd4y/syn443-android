@@ -36,17 +36,47 @@ def _controls(reader):
     return reader.status(), reader.auth()
 
 
+def _transport_trace(outcome, milestones, start_ms, response_ms):
+    # The USB reader also owns a remote address. Never merge the whole reader
+    # result into evidence. Only closed, numeric timing and status fields leave it.
+    keys = ("dnsMs", "tcpMs", "tlsMs", "ttfbMs", "totalMs")
+    require(type(milestones) is dict and set(milestones) == set(keys))
+    code, status = outcome["curl_exit"], outcome["http_status"]
+    require(type(code) is int and 0 <= code <= 255)
+    require(type(status) is int and (status == 0 or 100 <= status <= 599))
+    require(0 <= start_ms <= response_ms)
+    trace = dict(startMs=start_ms, responseMs=response_ms, curlExit=code, httpStatus=status)
+    prev = 0
+    missing = False
+    for key in keys:
+        value = milestones[key]
+        if value is None:
+            require(code != 0 and key != "totalMs")
+            missing = True
+        else:
+            require(type(value) is int and prev <= value <= 10_000)
+            require(not missing or key == "totalMs")
+            prev = value
+        trace[key] = value
+    return trace
+
+
 def observe(reader, *, cycles, first_target, revision, expected_config,
-            emit, clock=time.monotonic_ns, sleep=time.sleep):
+            emit, clock=time.monotonic_ns, sleep=time.sleep, timings=False):
     # Declare the whole denominator before USB access. Do not collect only
     # completed transitions or promote a retry to a new first observation.
     rows = []
+    traces = []
     rejected = {}
+    require(type(timings) is bool)
     summarize(rows, cycles=cycles, first_target=first_target)
     require(type(revision) is int and 0 < revision <= MAX_INT)
     require(type(expected_config) is str and re.fullmatch("[a-f0-9]{64}", expected_config))
-    emit(dict(plan="known_good", cycles=cycles, firstTarget=first_target,
-              underlayMs=UNDERLAY_MS, recoveryMs=RECOVERY_MS, targetMs=15_000))
+    plan = dict(plan="known_good", cycles=cycles, firstTarget=first_target,
+                underlayMs=UNDERLAY_MS, recoveryMs=RECOVERY_MS, targetMs=15_000)
+    if timings:
+        plan["transportTimings"] = True
+    emit(plan)
     target = OTHER[first_target]
     last_epoch = 0
     index = 0
@@ -88,6 +118,9 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                 return None
             # VPN ownership and the usable underlying link must agree in one
             # snapshot on each side. Never reuse the initial link observation.
+            timeline = traces[-1] if timings and index else None
+            if timeline is not None and timeline["firstReadyMs"] is None:
+                timeline["firstReadyMs"] = elapsed(clock, start)
             owner = reader.owned_for(target)
             if not owner or owner.transport != target or elapsed(clock, start) >= RECOVERY_MS:
                 return None
@@ -96,8 +129,23 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             if owner_uid is None:
                 owner_uid = owner.uid
             require(owner.uid == owner_uid)
-            outcome = reader.probe()
-            response_ms = elapsed(clock, start)
+            trace = None
+            if timeline is not None:
+                start_ms = elapsed(clock, start)
+                if timeline["firstOwnedMs"] is None:
+                    timeline["firstOwnedMs"] = start_ms
+                if start_ms >= RECOVERY_MS:
+                    return None
+                timeline["attempts"] += 1
+                outcome, milestones = reader.probe_timed()
+                response_ms = elapsed(clock, start)
+                trace = _transport_trace(outcome, milestones, start_ms, response_ms)
+                if timeline["first"] is None:
+                    timeline["first"] = trace
+                timeline["last"] = trace
+            else:
+                outcome = reader.probe()
+                response_ms = elapsed(clock, start)
             end_owner = reader.owned_for(target)
             after, auth = checked_controls()
             if end_owner is None or end_owner.identity != owner.identity:
@@ -113,6 +161,8 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             elif not reader.physical(target):
                 reject("physical_changed", response_ms)
             else:
+                if trace is not None:
+                    trace["validatedMs"] = elapsed(clock, start)
                 return after["networkEpoch"], response_ms
             return None
 
@@ -136,6 +186,9 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                 break
             active = clock()
             stage = "recovery"
+            if timings:
+                traces.append(dict(index=index, transport=target, firstReadyMs=None, firstOwnedMs=None,
+                                   attempts=0, first=None, last=None))
             while True:
                 proof = sample(active) if elapsed(clock, active) < RECOVERY_MS else None
                 ms = proof[1] if proof is not None else elapsed(clock, active)
@@ -160,8 +213,11 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
             rows.append(dict(index=index, transport=target, outcome="underlay_unavailable", elapsedMs=None))
     summary = summarize(rows, cycles=cycles, first_target=first_target)
     # An interrupted final emit may already have appended all the timings.
-    return dict(summary, stage=stage, rows=rows, rejectedProbes=list(rejected.values()),
-                sloPassed=stage == "complete" and summary["sloPassed"])
+    report = dict(summary, stage=stage, rows=rows, rejectedProbes=list(rejected.values()),
+                  sloPassed=stage == "complete" and summary["sloPassed"])
+    if timings:
+        report["transportTimings"] = traces
+    return report
 
 
 def main(argv=None):
@@ -169,6 +225,7 @@ def main(argv=None):
     parser.add_argument("--cycles", required=True, type=int, choices=range(1, 51))
     parser.add_argument("--first-target", required=True, choices=OTHER.keys())
     parser.add_argument("--revision", required=True, type=int)
+    parser.add_argument("--timings", action="store_true", help="Include bounded numeric HTTPS stage timings")
     args = parser.parse_args(argv)
 
     def emit(value):
@@ -178,7 +235,7 @@ def main(argv=None):
         reader = UsbReader(os.environ["SYN443_USB_SERIAL"])
         result = observe(reader, cycles=args.cycles, first_target=args.first_target,
                          revision=args.revision, expected_config=os.environ["SYN443_CONFIG_SHA256"],
-                         emit=emit)
+                         emit=emit, timings=args.timings)
         emit(result)
         return 0 if result["stage"] == "complete" and result["sloPassed"] else 1
     except (KeyError, ValueError, OSError, KeyboardInterrupt):
