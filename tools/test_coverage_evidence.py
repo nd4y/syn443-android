@@ -15,6 +15,34 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing approved archive or explicit path cases')
 
+    def test_archive_delivery_requires_transport_http_and_foreground_outcomes(self):
+        self.assert_named_outcome_gate('ARCHIVE_DELIVERY_REQUIRED', [
+            ('identity', 12, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing foreground archive delivery outcomes')
+
+    def test_archive_delivery_requires_each_identity_class_at_ninety_percent(self):
+        root = Path(__file__).resolve().parent.parent
+        gradle = (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
+        required = {'io.syn443.identity.' + name for name in (
+            'SupportArchiveDelivery', 'SupportArchiveSession', 'SupportArchiveOffer', 'SupportArchivePreview',
+            'SupportArchiveSubmission', 'SupportArchiveReceipt', 'PendingArchiveBody',
+        )}
+        self.assertTrue(required <= IDENTITY_CLASSES)
+        for name in required:
+            self.assertIn(f'"{name}"', gradle)
+
+        def row(name, covered=90):
+            return (f'<class name="{name.replace(".", "/")}">'
+                    f'<counter type="LINE" covered="{covered}" missed="{100 - covered}"/></class>')
+
+        verify_classes(self.report('<report>' + ''.join(map(row, sorted(required))) + '</report>'), required)
+        for name in sorted(required):
+            others = ''.join(row(other, 100) for other in sorted(required - {name}))
+            for changed in ('', row(name, 89)):
+                with self.subTest(name=name, changed=changed), self.assertRaises(AssertionError):
+                    verify_classes(self.report('<report>' + others + changed + '</report>'), required)
+
     def test_device_unlink_must_not_claim_external_revocation(self):
         self.assert_named_outcome_gate('DEVICE_UNLINK_REQUIRED', [
             ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),

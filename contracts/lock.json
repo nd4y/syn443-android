@@ -35,6 +35,7 @@
     "support-archive-upload-vectors.json": "5984895c9b756734e89f328c9e04260b6bf6091f32acb1ea86b5425a5ad19472",
     "support-archive-authorization.schema.json": "d7c96371515ae8612bd43201fe9e21a8e127c170857db25855bd59362cafcbff",
     "support-archive-authorization-vectors.json": "b9ffc2ab55293b955d87dc95184fec16194536b1af07669861741b48b760c47a",
-    "support-archive-android-vector.json": "67d522c5b1c2434718a95de4545fb3a71d72348c7b11b6065ec0a63b2ce6f35e"
+    "support-archive-android-vector.json": "67d522c5b1c2434718a95de4545fb3a71d72348c7b11b6065ec0a63b2ce6f35e",
+    "support-archive-session-authority.schema.json": "df1d4fba9eff6440c6e163d200dd8b80be2078b517a51bdd673c025951322920"
   }
 }

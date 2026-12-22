@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.Inet6Address
 import java.net.InetSocketAddress
@@ -34,6 +35,17 @@ interface HttpRoute {
     fun check()
 }
 
+/** A cancelled queued task may never run. Only the writer or the cancelling
+ * caller owns this private copy, so cancellation cannot clear a live write. */
+internal class PendingArchiveBody(source: ByteArray) {
+    private val pending = AtomicReference<ByteArray?>(source.copyOf())
+    fun write(output: OutputStream) {
+        val owned = pending.getAndSet(null) ?: throw DeliveryException(DeliveryFailure.CANCELLED)
+        try { output.write(owned) } finally { owned.fill(0) }
+    }
+    fun clear() { pending.getAndSet(null)?.fill(0) }
+}
+
 /** One controller-owned instance survives logout/retry; blocked platform DNS cannot grow the pool. */
 class BoundedHttp:AutoCloseable {
     private val workers=ThreadPoolExecutor(2,2,30,TimeUnit.SECONDS,ArrayBlockingQueue(1),
@@ -44,6 +56,16 @@ class BoundedHttp:AutoCloseable {
     class Scope internal constructor(private val dispatchCheck: (() -> Unit)?, private val onFirstWrite: (() -> Unit)?) {
         constructor():this(null, null)
         internal constructor(dispatchCheck: (() -> Unit)?):this(dispatchCheck, null)
+        internal val hasDispatchCheck get() = dispatchCheck != null
+        @Volatile internal var archiveRemainingMs: (() -> Long)? = null
+        internal fun archiveTimeout(timeoutMs: Long): Long {
+            // At most twelve archive POSTs including authority and nonce challenges.
+            active()
+            val budget = minOf(timeoutMs, 10_000L, archiveRemainingMs?.invoke() ?: 10_000L)
+            active()
+            if (budget <= 0) throw DeliveryException(DeliveryFailure.DEADLINE)
+            return budget
+        }
         private val writeStarted = onFirstWrite?.let { AtomicBoolean() }
         @Volatile internal var writeAdmitted = false
             private set
@@ -86,7 +108,14 @@ class BoundedHttp:AutoCloseable {
             require(uri.rawQuery==null && method=="POST" && route!=null && body!=null &&
                 body.size in 1..DiagnosticCounterDelivery.MAX_BYTES)
         }
-        val requestLimit=if(route!=null && method=="POST")DeviceSubscription.resultLimit(uri.path) ?: 360_448 else 360_448
+        val archiveLimit = Identity.archiveRequestLimit(method, uri.rawPath, body)
+        if (archiveLimit != null) {
+            require(route != null && scope.hasDispatchCheck)
+            val replyLimit = if (uri.rawPath == SupportArchiveDelivery.OFFER_PATH) SupportArchiveDelivery.MAX_OFFER_BYTES
+                else SupportArchiveDelivery.MAX_DOCUMENT_BYTES
+            require(maxBody <= replyLimit)
+        }
+        val requestLimit=archiveLimit ?: if(route!=null && method=="POST")DeviceSubscription.resultLimit(uri.path) ?: 360_448 else 360_448
         require(maxRequestBody in 1..requestLimit)
         require((method=="GET" && body==null) || (method=="POST" && body!=null && body.size<=maxRequestBody))
         return exchangeUri(method,uri,headers,body,scope,timeoutMs,maxBody,factory,route,false,connect)
@@ -119,17 +148,34 @@ class BoundedHttp:AutoCloseable {
         timeoutMs:Long,maxBody:Int,factory:SSLSocketFactory,route:HttpRoute?,gzip:Boolean,
         connect:(Socket,URI,Int)->Unit):Reply {
         val reserved=setOf("host","content-length","connection","transfer-encoding","accept-encoding")
-        require(headers.size<=16 && headers.keys.map {it.lowercase()}.distinct().size==headers.size)
-        require(headers.all {(k,v)->k.matches(Regex("[A-Za-z0-9-]{1,64}")) && k.lowercase() !in reserved && v.length<=16_384 && v.all {it.code in 32..126}})
-        require(headers.entries.sumOf {it.key.length+it.value.length}<=24_576)
-        val safeHeaders=headers.toMap();val safeBody=body?.copyOf();val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        require(headers.size<=16)
+        val safeHeaders = headers.toMap()
+        require(safeHeaders.size<=16 && safeHeaders.keys.map {it.lowercase()}.distinct().size==safeHeaders.size)
+        require(safeHeaders.all {(k,v)->k.matches(Regex("[A-Za-z0-9-]{1,64}")) && k.lowercase() !in reserved && v.length<=16_384 && v.all {it.code in 32..126}})
+        require(safeHeaders.entries.sumOf {it.key.length+it.value.length}<=24_576)
+        val archive = !gzip && SupportArchiveDelivery.path(uri.rawPath)
+        val upload = archive && uri.rawPath == SupportArchiveDelivery.UPLOAD_PATH
+        val contentType = safeHeaders.entries.singleOrNull { it.key.equals("Content-Type", true) }?.value
+        if (archive) {
+            require(contentType == if (upload) RemoteArchiveUpload.CONTENT_TYPE else "application/json")
+            require(safeHeaders.keys.none { it.equals("Content-Encoding", true) || it.equals("Origin", true) })
+        } else if (contentType != null) {
+            require(contentType.split(',').none {
+                it.substringBefore(';').trim().equals(RemoteArchiveUpload.CONTENT_TYPE, true)
+            })
+        }
+        val budget = if (archive) scope.archiveTimeout(timeoutMs) else timeoutMs
+        val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(budget)
+        val contentLength = body?.size
+        val safeBody = if (archive) null else body?.copyOf()
+        val archiveBody = if (archive) PendingArchiveBody(requireNotNull(body)) else null
         var future:Future<Reply>?=null
         try {
             if(Thread.currentThread().isInterrupted)throw DeliveryException(DeliveryFailure.CANCELLED)
             scope.active()
             future=workers.submit<Reply> {
                 scope.active()
-                fun remaining():Int {scope.active();val ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());if(ms<=0)throw DeliveryException(DeliveryFailure.DEADLINE);return ms.coerceAtMost(timeoutMs).toInt()}
+                fun remaining():Int {scope.active();val ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());if(ms<=0)throw DeliveryException(DeliveryFailure.DEADLINE);return ms.coerceAtMost(budget).toInt()}
                 fun checkWriteAdmission(first: Boolean = false) {
                     try {
                         if (first) scope.admitRequestWrite { remaining(); route?.check() }
@@ -144,18 +190,20 @@ class BoundedHttp:AutoCloseable {
                     val request=buildString {
                         append("$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nAccept-Encoding: ${if(gzip)"gzip, identity" else "identity"}\r\n")
                         safeHeaders.forEach {(name,value)->append("$name: $value\r\n")}
-                        if(safeBody!=null)append("Content-Length: ${safeBody.size}\r\n")
+                        if(contentLength!=null)append("Content-Length: $contentLength\r\n")
                         append("\r\n")
                     }.toByteArray(Charsets.US_ASCII)
                     tls.soTimeout=remaining()
                     val output=tls.outputStream
                     checkWriteAdmission(first = true)
-                    if (scope.writeAdmitted) remaining()
+                    if (archive) { route?.check(); remaining() }
+                    else if (scope.writeAdmitted) remaining()
                     output.write(request)
-                    if(safeBody!=null) {
+                    if(contentLength!=null) {
                         if(uri.rawPath==DiagnosticCounterDelivery.PATH) {remaining();route?.check()}
                         checkWriteAdmission()
-                        output.write(safeBody)
+                        if (archive) { route?.check(); remaining() }
+                        if (archiveBody != null) archiveBody.write(output) else output.write(checkNotNull(safeBody))
                     }
                     output.flush()
                     response(tls.inputStream.buffered(),maxBody,gzip) {tls.soTimeout=remaining()}.also {remaining();route?.check()}
@@ -181,7 +229,10 @@ class BoundedHttp:AutoCloseable {
                 is java.net.SocketTimeoutException->DeliveryException(DeliveryFailure.DEADLINE)
                 else->DeliveryException(DeliveryFailure.TRANSPORT)
             }
-        } finally {scope.cancel();future?.cancel(true);(future as? Runnable)?.let {workers.remove(it)}}
+        } finally {
+            archiveBody?.clear()
+            scope.cancel();future?.cancel(true);(future as? Runnable)?.let {workers.remove(it)}
+        }
     }
     // Address retries end here. No HTTP header, proof or request body has been sent.
     private fun establishTls(

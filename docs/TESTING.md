@@ -1497,3 +1497,23 @@ of the three disjoint result sets, including every source method in its
 expected class. An incomplete phase fails the run. The host job has room
 for the extra process on all three API levels. Actual device deadlines do
 not change.
+
+## In-app support archive review
+
+The device must have a current online assignment and an authenticated session.
+Use the support screen on a validated, unmetered Wi-Fi route. A foreground
+lookup requests the device's current authority before reading a signed offer.
+A disabled endpoint or expired authority cannot grant permission. The preview
+button prepares versions.json and health.json in memory, alongside a manifest.
+Verify the displayed values, byte count and SHA-256 against the canonical ZIP.
+Only a separate confirmation may submit that same artifact. The operator
+cannot use a command to start collection or to bypass either action.
+
+Exercise cancellation before collection, after preview, and on each dispatch
+edge. Also replace the physical network, owner, policy and login. Any such
+change invalidates the review. Check that an interrupted upload with no receipt
+is never reported as successful or silently retried. Verify exact JSON and
+binary limits, nonce challenge handling, authorization refresh, and receipt
+binding in the identity JVM suite. Require each named transport, HTTP, owner and
+screen test to have a real passing outcome. Hosted tests use synthetic data.
+No rollout of remote collection or production operator grants is implied.

@@ -57,6 +57,8 @@ class LoginController private constructor(private val context:android.app.Applic
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
         internal fun physicalRequestLimit(method:String,path:String):Int = when {
+            method=="POST" && path==SupportArchiveDelivery.UPLOAD_PATH -> SupportArchiveDelivery.MAX_UPLOAD_BYTES
+            method=="POST" && SupportArchiveDelivery.path(path) -> 2
             path==DiagnosticCounterDelivery.PATH -> DiagnosticCounterDelivery.MAX_BYTES
             path=="/v1/chat/uploads/part" -> 360_448
             path.startsWith("/v1/chat/") -> 32_768
@@ -524,6 +526,19 @@ class LoginController private constructor(private val context:android.app.Applic
     private fun supportStatusRemaining(request: SupportStatusForeground, now: Long, boot: Int): Long {
         val cutoff = checkNotNull(request.offerExpiryMs())
         val time = when (request.kind) {
+            ForegroundSupportKind.ARCHIVE -> {
+                val review = checkNotNull(request.archive)
+                require(assignedRuntime.hasDiagnosticPermit(review.policy))
+                val window = review.offer.time.window(boot, now)
+                require(review.offer.permit.current(window.lowerMs, window.upperMs))
+                val remaining = minOf(cutoff - window.upperMs, review.session.session.accessUntilMs - window.upperMs,
+                    review.session.session.refreshUntilMs - window.upperMs, request.retainUntil - now,
+                    review.policy.deadlineElapsed - now)
+                // confirm() consumes the preview. Active operations enforce their own clock
+                // at each write, including while the preview object is being constructed.
+                return if (request.stage == SupportStatusStage.OFFER || request.stage == SupportStatusStage.PREVIEW)
+                    minOf(remaining, review.offer.remainingMs()) else remaining
+            }
             ForegroundSupportKind.STATUS -> checkNotNull(request.offer).let {
                 it.time.window(boot, now).also { window -> require(it.permit.current(window.lowerMs, window.upperMs)) }
             }
@@ -628,16 +643,121 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
+    // The session is kept only while the foreground owner is alive. The controller worker
+    // may serve other commands during review. Each subsequent use revalidates the lease.
+    private fun runArchiveOffer(request: SupportStatusForeground, data: LoginPayload, session: SessionReply) {
+        val physical = PhysicalIdentityRoute.capture(context, wifiOnly = true, unmeteredOnly = true)
+        val permit = diagnosticPolicy(request.login).second
+        val scope = IdentityScope()
+        var retained = false
+        fun guard() {
+            val stage = synchronized(commands) { request.stage }
+            require(stage == SupportStatusStage.PENDING || stage == SupportStatusStage.PREPARING ||
+                stage == SupportStatusStage.SENDING)
+            require(diagnosticPolicy(request.login).second === permit)
+            checkSupportStatus(request, stage, physical)
+            require(assignedRuntime.hasDiagnosticPermit(permit))
+        }
+        val route = object : HttpRoute {
+            override fun resolve(host: String) = physical.resolve(host)
+            override fun bind(socket: java.net.Socket) = physical.bind(socket)
+            override fun check() {
+                request.requireDispatch(request.boot, ::supportStatusVpnIntent, {
+                    journal.isCurrent(request.login) && assignedRuntime.hasDiagnosticPermit(permit) && diagnosticUnlocked()
+                }, physical::check)
+            }
+        }
+        try {
+            synchronized(commands) {
+                current(request.login)
+                require(supportStatus === request && request.open() && activeScope == null)
+                request.transport = scope
+                activeScope = scope
+            }
+            val client = AuthProtocol(data.bootstrap, DeviceKey.open(request.login.keyAlias),
+                exchange(request.login.generation, data.bootstrap, false, route,
+                    foregroundSupport = ForegroundSupportKind.ARCHIVE), ::boot, ::elapsed)
+            val offer = client.supportArchiveOffer(session, scope) { currentBoot, _ ->
+                require(currentBoot == request.boot)
+                guard()
+            }
+            guard()
+            synchronized(commands) {
+                require(supportStatus === request && request.open() && request.stage == SupportStatusStage.PENDING)
+                if (offer == null) {
+                    request.stage = SupportStatusStage.NO_OFFER
+                } else {
+                    request.physical = physical
+                    request.archive = SupportArchiveReview(client, session, offer, permit)
+                    request.stage = SupportStatusStage.OFFER
+                    request.expireIn(supportStatusRemaining(request, elapsed(), request.boot))
+                    retained = true
+                }
+            }
+        } finally {
+            synchronized(commands) {
+                if (activeScope === scope) activeScope = null
+                if (!retained && request.transport === scope) request.transport = null
+            }
+            if (!retained) scope.cancel()
+        }
+    }
+
+    private fun runArchiveAction(request: SupportStatusForeground, send: Boolean) {
+        val stage = if (send) SupportStatusStage.SENDING else SupportStatusStage.PREPARING
+        val (physical, review, scope) = synchronized(commands) {
+            Triple(checkNotNull(request.physical), checkNotNull(request.archive), checkNotNull(request.transport))
+        }
+        checkSupportStatus(request, stage, physical)
+        require(review.session == supportStatusPayload(request).session)
+        synchronized(commands) {
+            current(request.login)
+            require(supportStatus === request && request.open() && activeScope == null)
+            activeScope = scope
+        }
+        try {
+            if (!send) {
+                lateinit var fields: JSONObject
+                val preview = review.offer.preview {
+                    fields = SupportArchiveReview.fields(LifecycleAccess.engineStatus(context, state().read()))
+                    SupportArchiveReview.pack(fields)
+                }
+                checkSupportStatus(request, stage, physical)
+                synchronized(commands) {
+                    require(supportStatus === request && request.open() && request.stage == stage)
+                    review.publish(preview, fields)
+                    request.stage = SupportStatusStage.PREVIEW
+                    request.expireIn(supportStatusRemaining(request, elapsed(), request.boot))
+                }
+            } else {
+                val preview = synchronized(commands) { review.preview() }
+                val submission = review.offer.confirm(preview)
+                val accepted = review.client.supportArchiveUpload(review.session, submission)
+                checkSupportStatus(request, stage, physical)
+                synchronized(commands) {
+                    require(supportStatus === request && request.open() && request.stage == stage)
+                    request.acceptedAt = accepted.acceptedAtMs
+                    request.clearPayload()
+                    request.stage = SupportStatusStage.COMPLETED
+                }
+            }
+        } finally {
+            synchronized(commands) { if (activeScope === scope) activeScope = null }
+        }
+    }
+
     private fun runSupportStatusOffer(request: SupportStatusForeground) {
         try {
             checkSupportStatus(request, SupportStatusStage.PENDING)
             val data = supportStatusPayload(request)
             val session = checkNotNull(data.session)
+            if (request.kind == ForegroundSupportKind.ARCHIVE) return runArchiveOffer(request, data, session)
             val physical = PhysicalIdentityRoute.capture(context)
             val (statusOffer, reconnectOffer) = withSupportStatusProtocol(
                 request, SupportStatusStage.PENDING, data, physical
             ) { protocol, scope, guard ->
                 when (request.kind) {
+                    ForegroundSupportKind.ARCHIVE -> error("separate_archive_session")
                     ForegroundSupportKind.STATUS -> protocol.supportStatusOffer(session, scope, guard) to null
                     ForegroundSupportKind.RECONNECT -> null to protocol.supportReconnectOffer(session, scope, guard)
                 }
@@ -685,9 +805,13 @@ class LoginController private constructor(private val context:android.app.Applic
     }
 
     internal fun supportStatusAction(id: String, owner: IBinder, send: Boolean,
-                                     disposition: SupportReconnectDisposition? = null): JSONObject {
-        require(disposition == null || send)
-        val kind = if (disposition == null) ForegroundSupportKind.STATUS else ForegroundSupportKind.RECONNECT
+                                     disposition: SupportReconnectDisposition? = null, archive: Boolean = false): JSONObject {
+        require(disposition == null || send && !archive)
+        val kind = when {
+            archive -> ForegroundSupportKind.ARCHIVE
+            disposition != null -> ForegroundSupportKind.RECONNECT
+            else -> ForegroundSupportKind.STATUS
+        }
         val expected = if (send && disposition == null) SupportStatusStage.PREVIEW else SupportStatusStage.OFFER
         val started = if (send) SupportStatusStage.SENDING else SupportStatusStage.PREPARING
         var request: SupportStatusForeground? = null
@@ -703,7 +827,8 @@ class LoginController private constructor(private val context:android.app.Applic
             }, onAdmission = { checkNotNull(request).stage = started }) {
                 val current = checkNotNull(request)
                 try {
-                    if (send) runSupportStatusSubmit(current, disposition) else runSupportStatusPreview(current)
+                    if (archive) runArchiveAction(current, send)
+                    else if (send) runSupportStatusSubmit(current, disposition) else runSupportStatusPreview(current)
                 } catch (_: Exception) {
                     failSupportStatus(current)
                 }
@@ -1541,6 +1666,7 @@ class LoginController private constructor(private val context:android.app.Applic
             uri.path == SupportStatusDelivery.OFFER_PATH || uri.path == SupportStatusDelivery.RESULT_PATH ->
                 ForegroundSupportKind.STATUS
             SupportReconnectDelivery.path(uri.path) -> ForegroundSupportKind.RECONNECT
+            SupportArchiveDelivery.path(uri.path) -> ForegroundSupportKind.ARCHIVE
             else -> null
         }
         require(supportPath == foregroundSupport)
@@ -1572,9 +1698,14 @@ class LoginController private constructor(private val context:android.app.Applic
         val requestLimit=when (supportPath) {
             ForegroundSupportKind.STATUS -> SupportStatusDelivery.MAX_DOCUMENT_BYTES
             ForegroundSupportKind.RECONNECT -> SupportReconnectDelivery.MAX_DOCUMENT_BYTES
-            null -> physicalRequestLimit(method,uri.path)
+            ForegroundSupportKind.ARCHIVE, null -> physicalRequestLimit(method,uri.path)
         }
-        http.exchange(method,url,headers,body,child,timeoutMs=if(counterUpload)4_500 else 20_000,
+        val timeout: Long = when {
+            counterUpload -> 4_500
+            supportPath == ForegroundSupportKind.ARCHIVE -> 10_000
+            else -> 20_000
+        }
+        http.exchange(method,url,headers,body,child,timeoutMs=timeout,
             maxBody=maxBody,factory=tls(b,uri),route=route,maxRequestBody=requestLimit)
     }
     private fun resumeInvitation(initial:LoginIntent,original:LoginPayload) {

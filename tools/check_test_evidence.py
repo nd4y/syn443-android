@@ -1049,6 +1049,36 @@ ARCHIVE_AND_EXIT_REQUIRED = {'emulator': [('io.syn443.android.ManagedAdaptiveRou
 if mode in ARCHIVE_AND_EXIT_REQUIRED:
     assert set(ARCHIVE_AND_EXIT_REQUIRED[mode]) <= set(identities), 'Missing approved archive or explicit path cases'
 
+ARCHIVE_DELIVERY_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveTransportBindsExactBodyAndFreshAuthorityOnEveryNonceRetry'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveAuthorityRejectsMalformedForeignAndExpiredReplies'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveOfferRejectsMissingOrMalformedAuthorityAndPermit'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveSubmissionRequiresOneCurrentReviewedPreview'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveUploadFencesRevokedAuthorityAndSessionBeforeEveryWrite'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveUploadRejectsExpiredLostOrUncorrelatedReceipt'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveOwnerLossCancellationAndPolicyChangesRetireTheReview'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveProofBindsBinaryOnlyToAuthenticatedExactPost'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveTransportRejectsInvalidScopeTypeAndBoundsBeforeDns'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archivePrivateCopyHasOneWriterAndIsErasedEvenOnFailure'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveTlsPreservesMaximumUploadAndBoundsTheReceipt'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveTlsCancellationAndLostRoutePreventDispatch'),
+    ],
+    'emulator': [
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveNeedsExplicitLookupPreparationReviewAndSend'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveRejectsHiddenFieldsAndChangedBytesBeforeSend'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveDiscardsPreparedBytesAndLateReplyOnPause'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveCancelAndExpiryPreventSubmission'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveMissingReceiptDoesNotRetry'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archiveOwnerCannotReuseStatusOrReconnectRights'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archivePreviewContainsOnlyDeclaredVersionAndHealthFields'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archiveDispatchRejectsPhysicalChangeOrLostOwner'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archiveBodyBudgetAppliesOnlyToItsExactPosts'),
+    ],
+}
+if mode in ARCHIVE_DELIVERY_REQUIRED:
+    assert set(ARCHIVE_DELIVERY_REQUIRED[mode]) <= set(identities), 'Missing foreground archive delivery outcomes'
+
 DEVICE_UNLINK_REQUIRED = {
     'emulator': [
         ('io.syn443.android.LoginControllerTest', 'lostUnlinkReplyIsNotConfirmationAndAnotherOwnerSeesNoCleanup'),
