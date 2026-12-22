@@ -78,7 +78,7 @@ require_bridge_lock
 gofmt -w ./*.go
 check_body_responses() {
     local tail=TestExitEvidenceRequiresWireEOF deadline=TestExitEvidenceKeepsOriginalDeadline
-    for test in "$tail" "$tail"/{ip_exact,ip_extra,ip_mismatch_extra,country_exact,country_extra,country_mismatch_extra,chunked_exact,chunked_extra,ip_budget,chunked_budget} "$deadline" "$deadline"/{https_exit_ip,https_exit_country}; do
+    for test in "$tail" "$tail"/{ip_exact,ip_extra,ip_mismatch_extra,country_exact,country_extra,country_mismatch_extra,chunked_exact,chunked_extra,ip_budget,chunked_budget,chunked_over_budget} "$deadline" "$deadline"/{https_exit_ip,https_exit_country}; do
         jq -es --arg name "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done

@@ -24,7 +24,23 @@ func TestExitEvidenceRequiresWireEOF(t *testing.T) {
 	chunk := fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(country), country)
 	ipPad := 8193 - len(fixed(ip)) - len("X-Pad: \r\n")
 	ipBudget := strings.Replace(fixed(ip), header, header+"X-Pad: "+strings.Repeat("a", ipPad)+"\r\n", 1)
-	chunkBudget := strings.Replace(chunk, "\r\n", ";"+strings.Repeat("a", exitCountryFramedBodyLimit-len(chunk)-1)+"\r\n", 1)
+	// Hit the aggregate framing limit without violating the parser's
+	// independent limit on each line of chunk extensions.
+	parts := []string{country[:10], country[10:20], country[20:]}
+	remaining := exitCountryFramedBodyLimit - len("0\r\n\r\n")
+	for _, part := range parts {
+		remaining -= len(fmt.Sprintf("%x;\r\n%s\r\n", len(part), part))
+	}
+	var chunks strings.Builder
+	for i, part := range parts {
+		pad := remaining / (len(parts) - i)
+		fmt.Fprintf(&chunks, "%x;%s\r\n%s\r\n", len(part), strings.Repeat("a", pad), part)
+		remaining -= pad
+	}
+	chunkBudget := chunks.String() + "0\r\n\r\n"
+	if len(chunkBudget) != exitCountryFramedBodyLimit {
+		t.Fatal("wrong wire boundary")
+	}
 	for _, tc := range []struct{ name, method, wire, want string }{
 		{"ip_exact", "https_exit_ip", fixed(ip), "ok"},
 		{"ip_extra", "https_exit_ip", fixed(ip) + "CAPTCHA", "exit_evidence_invalid"},
@@ -36,6 +52,7 @@ func TestExitEvidenceRequiresWireEOF(t *testing.T) {
 		{"chunked_extra", "https_exit_country", chunkHeader + chunk + "x", "exit_evidence_invalid"},
 		{"ip_budget", "https_exit_ip", ipBudget, "ok"},
 		{"chunked_budget", "https_exit_country", chunkHeader + chunkBudget, "ok"},
+		{"chunked_over_budget", "https_exit_country", chunkHeader + strings.Replace(chunkBudget, ";", ";a", 1), "exit_evidence_invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, roots := exitCountryRawFixture(t, tc.wire)
