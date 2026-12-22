@@ -30,21 +30,45 @@ class ResolverDependencyTest {
         EngineConfig.render(raw, File("/synthetic/state"))
     }
 
-    private fun cycle(config: JSONObject) {
+    private fun rejected(config: JSONObject, reason: String) {
         val raw = config.toString()
         fun reject(check: () -> Unit) {
             val failure = assertThrows(IllegalArgumentException::class.java) { check() }
-            assertEquals("resolver_cycle", failure.message)
+            assertEquals(reason, failure.message)
         }
         reject { EngineConfig.validate(raw) }
         reject { EngineConfig.validateAssigned(raw) }
         reject { EngineConfig.render(raw, File("/synthetic/state")) }
     }
 
+    private fun cycle(config: JSONObject) = rejected(config, "resolver_cycle")
+
     @Test fun missingAndAmbiguousResolverBindingsDoNotFallBackToPhysicalDns() {
         val server = dns("active")
         val local = JSONObject().put("type", "local").put("tag", "physical")
         val entry = proxy("entry").put("domain_resolver", "absent")
+        val implicit = profile(listOf(server), entry)
+        implicit.remove("dns")
+        rejected(implicit, "missing_domain_resolver")
+        entry.put("domain_resolver", "physical-dns")
+        valid(implicit)
+        implicit.put("dns", JSONObject())
+        rejected(implicit, "missing_domain_resolver")
+        implicit.put("dns", JSONObject().put("servers", JSONArray()))
+        rejected(implicit, "missing_domain_resolver")
+        implicit.put("dns", JSONObject().put("servers", JSONObject()))
+        rejected(implicit, "invalid_dns_servers")
+        implicit.put("dns", JSONArray())
+        rejected(implicit, "invalid_dns")
+        implicit.remove("dns")
+        entry.remove("domain_resolver")
+        implicit.getJSONObject("route").put("default_domain_resolver", "absent")
+        rejected(implicit, "missing_domain_resolver")
+        implicit.getJSONObject("route").remove("default_domain_resolver")
+        entry.put("server", "192.0.2.12")
+        valid(implicit)
+
+        entry.put("server", "entry.example.invalid").put("domain_resolver", "absent")
         val config = profile(listOf(server, local), entry)
         config.getJSONObject("route").put("default_domain_resolver", "physical")
         val missing = assertThrows(IllegalArgumentException::class.java) { EngineConfig.validate(config.toString()) }
