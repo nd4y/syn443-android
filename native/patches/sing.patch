@@ -1,0 +1,22 @@
+diff --git a/common/udpnat2/service.go b/common/udpnat2/service.go
+--- a/common/udpnat2/service.go
++++ b/common/udpnat2/service.go
+@@ -81,7 +81,18 @@ func (s *Service) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
+ 	if handler != nil {
+ 		handler.NewPacketEx(buffer, destination)
+ 		return
+ 	}
++	// SetHandler publishes the handler and drains packetChan once. It can
++	// finish both steps while the first datagram is being copied. Recheck
++	// under the publication lock and keep it through the nonblocking send
++	// so the packet is either drained or dispatched, never stranded.
++	conn.handlerAccess.RLock()
++	if handler = conn.handler; handler != nil {
++		conn.handlerAccess.RUnlock()
++		handler.NewPacketEx(buffer, destination)
++		return
++	}
++	defer conn.handlerAccess.RUnlock()
+ 	packet := N.NewPacketBuffer()
+ 	*packet = N.PacketBuffer{
+ 		Buffer:      buffer,

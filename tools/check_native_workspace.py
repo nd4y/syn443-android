@@ -5,7 +5,26 @@ from pathlib import Path
 import re
 
 
-SOURCES = frozenset(('sing-box', 'netbird', 'utls', 'net', 'amneziawg-go'))
+SOURCES = frozenset(('sing', 'sing-box', 'netbird', 'utls', 'net', 'amneziawg-go'))
+SING_MODULE = 'github.com/sagernet/sing'
+SING_VERSION = 'v0.8.10'
+SING_REVISION = '9404d4d2a252db5bb5dae1bbacaa55bb2bf08ed4'
+
+
+def check_sing_source(source, bridge: Path):
+    # A checksum on an unrelated patch must not stand in for the reviewed
+    # upstream tag. The resolved module and each linked ABI are checked too.
+    if (not isinstance(source, dict) or source.get('url') != 'https://github.com/SagerNet/sing.git'
+            or source.get('base') != SING_REVISION or source.get('revision') != SING_REVISION
+            or source.get('localWorkingPatch') is not True or source.get('license') != 'GPL-3.0-or-later'):
+        raise ValueError('Unexpected sing source or revision')
+    # Require the canonical declarations used by the reviewed bridge, ignoring
+    # commented-out replacements and distinct modules such as sing-box.
+    lines = [line.partition('//')[0].split() for line in bridge.read_text(encoding='utf-8').splitlines()]
+    declarations = [line for line in lines if SING_MODULE in line]
+    if (len(declarations) != 2 or [SING_MODULE, SING_VERSION] not in declarations
+            or ['replace', SING_MODULE, '=>', '../sing'] not in declarations):
+        raise ValueError('Expected the pinned sing module and replacement')
 
 
 def _unique(pairs):
@@ -22,6 +41,7 @@ def prepare(native: Path, go: str, gomobile: str):
     sources = lock['sources']
     if not isinstance(sources, dict) or sources.keys() != SOURCES:
         raise ValueError('Unexpected native source inventory')
+    check_sing_source(sources['sing'], native / 'bridge/go.mod')
     for source in sources.values():
         if not re.fullmatch('[0-9a-f]{40}', source['base']):
             raise ValueError('Native base must be a full commit')
@@ -37,6 +57,8 @@ def prepare(native: Path, go: str, gomobile: str):
         data = patch.read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError('Native patch differs from engine-lock.json')
+        if name == 'sing' and not data:
+            raise ValueError('Missing sing working patch')
         patches[name] = data
 
     work = native / 'build'

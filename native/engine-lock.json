@@ -2,6 +2,14 @@
   "go": "1.26.12",
   "gomobile": "v0.1.12",
   "sources": {
+    "sing": {
+      "url": "https://github.com/SagerNet/sing.git",
+      "base": "9404d4d2a252db5bb5dae1bbacaa55bb2bf08ed4",
+      "revision": "9404d4d2a252db5bb5dae1bbacaa55bb2bf08ed4",
+      "patchSha256": "9b75cbffc6193c3fe450150c6bb83a3ff8e7395f15f694d7b9e6869dede1ad84",
+      "localWorkingPatch": true,
+      "license": "GPL-3.0-or-later"
+    },
     "sing-box": {
       "url": "https://github.com/AlwaysBusyStack/sing-box.git",
       "base": "476d2436e84995f97fb3af605934cf07d3f95907",

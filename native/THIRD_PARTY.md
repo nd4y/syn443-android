@@ -6,6 +6,14 @@ These components are GPL-3.0-or-later. Corresponding source, patches, pinned rev
 and upstream notices must accompany distribution; generated AARs are build outputs.
 The native engine is loaded only in the application's private engine process.
 
+The shared [sing v0.8.10 source](https://github.com/SagerNet/sing/tree/9404d4d2a252db5bb5dae1bbacaa55bb2bf08ed4)
+is licensed under GPL-3.0-or-later. The APK includes its
+[original notice](../app/src/main/assets/licenses/sing-notice.txt) alongside
+the GPL text and the separate sing-box notice. The [local patch](patches/sing.patch)
+coordinates UDP packet enqueue with installation of the DNS handler.
+The bridge resolves `github.com/sagernet/sing` to this pinned checkout for
+both Android architectures.
+
 NetBird is a separate local Go module (`engine-netbird`), derived from the NekoBox
 adapter. Its SDK and dependency forks are pinned in `engine-lock.json` and
 `bridge/go.mod`; the source recipe applies the exact reviewed patch. The SDK's

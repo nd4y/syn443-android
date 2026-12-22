@@ -56,6 +56,20 @@ Five cover admission while the owner is busy, a new physical network or
 owner before dispatch, and lease loss before or during the SDK roster read.
 A queued request cannot transfer to the replacement owner.
 
+The first UDP datagram has a deterministic regression test in
+`native/udp-guard`. Two disposable Go overlays install the real handler
+between the nil snapshot and packet copy, or after enqueue as a control.
+The upstream version must strand exactly the first query in the former
+ordering. The patched version must deliver each query exactly once in
+both orderings. Both cache modes run normally and under the race detector.
+The hook is absent from the module used for Android builds.
+
+`TestRuntimeFirstDNSAfterNetworkUpdate` separately holds a platform
+response across a network change, then repeats with the same interface
+index. It checks the first new answer, stale cancellation and remote cache
+invalidation without a warm-up. These tests do not establish how often
+packets are lost on a real TUN. AC15 and AC21 still require device evidence.
+
 The [direct administrative home entry](mobile-admin-browser.md) requires three
 `AdminPanelEntryTest` Compose outcomes and one explicit cached-grant expiry case
 in `LoginControllerTest`, in addition to all six earlier trusted-browser roots.

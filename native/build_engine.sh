@@ -38,6 +38,7 @@ for name,source in sources.items():
         else: subprocess.run(['git','-C',str(target),'apply','--reverse','--check','-'],input=compat,check=True)
 PY
 python3 "$root/tools/check_netbird_notices.py" "$work/netbird"
+cmp "$root/app/src/main/assets/licenses/sing-notice.txt" "$work/sing/LICENSE"
 mkdir "$work/bridge"
 cp -R "$root/native/engine-netbird" "$work/"
 cp -R "$root/native/routegraph" "$work/"
@@ -70,12 +71,32 @@ export GOBIND="$work/bin/gobind"
 # Dependency updates are reviewed source changes, never a side effect of
 # assembling a release. Both gomobile tools and the bind package are pinned.
 test "$(go list -mod=readonly -m -f '{{.Version}}' github.com/sagernet/gomobile)" = "$gomobile"
+test "$(go list -mod=readonly -m -f '{{.Version}} {{if .Replace}}{{.Replace.Path}}{{end}}' github.com/sagernet/sing)" = 'v0.8.10 ../sing'
 require_bridge_lock() {
     cmp "$root/native/bridge/go.mod" "$work/bridge/go.mod"
     cmp "$root/native/bridge/go.sum" "$work/bridge/go.sum"
 }
 require_bridge_lock
 gofmt -w ./*.go
+test -z "$(gofmt -l "$root/native/udp-guard/handoff_test.go")"
+python3 "$root/native/udp-guard/overlay.py" "$work"
+run_udp_handoff() {
+    local variant=$1 report=$2 package=github.com/sagernet/sing/common/udpnat2
+    local test=TestDNSFirstDatagramHandoff name
+    shift 2
+    go test "$@" -mod=readonly -overlay="$work/udp-$variant.json" -json -count=1 \
+        -timeout=30s -run "^$test$" "$package" | tee "$report"
+    for name in "$test" "$test/$variant"/{shared,single}/{during_copy,after_enqueue}; do
+        jq -es --arg test "$name" --arg pkg "$package" '[.[] | select(.Package == $pkg and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$report"
+    done
+}
+for variant in upstream fixed; do
+    run_udp_handoff "$variant" "$work/udp-$variant-tests.jsonl"
+    if [[ "${SYN443_RACE:-0}" == 1 ]]; then
+        run_udp_handoff "$variant" "$work/udp-$variant-race-tests.jsonl" -race
+    fi
+done
 check_body_responses() {
     local tail=TestExitEvidenceRequiresWireEOF deadline=TestExitEvidenceKeepsOriginalDeadline
     for test in "$tail" "$tail"/{ip_exact,ip_extra,ip_mismatch_extra,country_exact,country_extra,country_mismatch_extra,chunked_exact,chunked_extra,ip_budget,chunked_budget,chunked_over_budget} "$deadline" "$deadline"/{https_exit_ip,https_exit_country}; do
@@ -126,7 +147,7 @@ check_selector_sessions() {
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/engine-netbird" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done
-    for test in TestFinalTCPWindowRequiresUnchangedLease TestFinalTCPRecheckConfiguration TestFinalTCPRecheckRequiresLiveOwner TestFinalTCPRecheckSignalsManagedURLTest TestRuntimeHandoverNotificationOrder TestRestrictedManagementCheckSingleUse TestRestrictedManagementCheckRequiresBoundedAuthority TestRestrictedManagementCheckRejectsStaleAuthority TestRestrictedManagementCheckConcurrentCancel TestRestrictedManagementCheckActiveCancellation; do
+    for test in TestFinalTCPWindowRequiresUnchangedLease TestFinalTCPRecheckConfiguration TestFinalTCPRecheckRequiresLiveOwner TestFinalTCPRecheckSignalsManagedURLTest TestRuntimeHandoverNotificationOrder TestRuntimeFirstDNSAfterNetworkUpdate TestRestrictedManagementCheckSingleUse TestRestrictedManagementCheckRequiresBoundedAuthority TestRestrictedManagementCheckRejectsStaleAuthority TestRestrictedManagementCheckConcurrentCancel TestRestrictedManagementCheckActiveCancellation; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done

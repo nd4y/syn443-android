@@ -6,6 +6,7 @@ import unittest
 
 from check_native import BRIDGE, LOCAL_MODULES, check_go_modules
 from native_sbom import documents, source_versions
+from test_native_workspace import BRIDGE_MOD, SING_PIN
 from test_overlay_engine_inventory import GO, INFO
 
 
@@ -22,12 +23,13 @@ class NativeSbomTest(unittest.TestCase):
         for directory in ["bridge", *LOCAL_MODULES.values()]:
             work = self.native / "build" / directory
             work.mkdir(parents=True)
-            (work / "go.mod").write_bytes(b"resolved")
+            module = BRIDGE_MOD.encode() if directory == "bridge" else b"resolved"
+            (work / "go.mod").write_bytes(module)
             (work / "go.sum").write_bytes(b"sums")
             if directory in ("bridge", "engine-netbird", "routegraph"):
                 tracked = self.native / directory
                 tracked.mkdir()
-                (tracked / "go.mod").write_bytes(b"resolved")
+                (tracked / "go.mod").write_bytes(module)
                 (tracked / "go.sum").write_bytes(b"sums")
                 (work / "engine.go").write_bytes(directory.encode())
             else:
@@ -36,6 +38,7 @@ class NativeSbomTest(unittest.TestCase):
                     "base": "b" * 40, "revision": "c" * 40,
                     "license": "test notice", "patchSha256": hashlib.sha256(b"change").hexdigest(),
                 }
+        self.lock["sources"]["sing"].update(SING_PIN)
         modules = check_go_modules(INFO, GO)
         self.inventory = {abi: {"modules": copy.deepcopy(modules), "sha256": key * 64}
                           for abi, key in (("arm64-v8a", "a"), ("x86_64", "b"))}
@@ -60,6 +63,17 @@ class NativeSbomTest(unittest.TestCase):
             self.assertEqual(p["syn443:working-go.sum"], p["syn443:tracked-go.sum"])
             deps = {entry["bom-ref"]: entry for entry in doc["components"]}
             self.assertTrue(set(LOCAL_MODULES).issubset(deps))
+            sing = deps["github.com/sagernet/sing"]
+            attrs = {pair["name"]: pair["value"] for pair in sing["properties"]}
+            self.assertEqual(attrs["syn443:moduleId"], "sing")
+            self.assertEqual(attrs["syn443:requestedVersion"], "v0.8.10")
+            self.assertEqual(attrs["syn443:base"], SING_PIN["base"])
+            self.assertEqual(attrs["syn443:declaredRevision"], SING_PIN["revision"])
+            self.assertEqual(attrs["syn443:patch"], self.lock["sources"]["sing"]["patchSha256"])
+            self.assertEqual(attrs["syn443:licenseNotice"], SING_PIN["license"])
+            self.assertRegex(sing["version"], "^src-[0-9a-f]{64}$")
+            self.assertEqual(len(deps), len(doc["components"]))
+            self.assertEqual(set(deps), set(self.inventory[abi]["modules"]))
             if abi == "x86_64":
                 self.assertEqual(deps["example.org/one"]["name"], "example.org/two")
                 self.assertEqual(deps["example.org/one"]["version"], "v1.2.0")
@@ -77,6 +91,29 @@ class NativeSbomTest(unittest.TestCase):
                         self.docs()
                     path.write_bytes(original)
         self.assertEqual(2, len(self.docs()))
+
+    def test_sing_must_remain_the_reviewed_replacement_in_both_linked_libraries(self):
+        for abi in self.inventory:
+            modules = self.inventory[abi]["modules"]
+            name = "github.com/sagernet/sing"
+            original = modules[name]
+            for wrong in ({"version": "v0.8.10"}, {**original, "version": "v0.8.11"},
+                          {**original, "local": "sing-box"}, {**original, "replacement": {"version": "v0.8.10"}}):
+                modules[name] = wrong
+                with self.subTest(abi=abi, module=wrong), self.assertRaises(ValueError):
+                    self.docs()
+            modules[name] = original
+
+    def test_sing_patch_changes_only_the_linked_sing_source_version(self):
+        before = self.docs()
+        (self.patches / "sing.patch").write_bytes(b"updated")
+        with self.assertRaisesRegex(ValueError, "Unexpected engine patch"):
+            self.docs()
+        self.lock["sources"]["sing"]["patchSha256"] = hashlib.sha256(b"updated").hexdigest()
+        for abi, doc in self.docs().items():
+            previous = {entry["name"]: entry["version"] for entry in before[abi]["components"]}
+            changed = [entry["name"] for entry in doc["components"] if previous[entry["name"]] != entry["version"]]
+            self.assertEqual(changed, ["github.com/sagernet/sing"])
 
     def test_module_version_changes_only_when_its_inputs_change(self):
         def versions():

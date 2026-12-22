@@ -65,10 +65,25 @@ the linked result across all modules. Toolchain and app versions are separate.
    into [APK notices](../app/src/main/assets/licenses/).
    [Notice verification](../tools/check_netbird_notices.py) compares them
    with the pinned Git objects and the patched checkout.
-4. Review any changes to the [bridge checksums](../native/bridge/go.sum), adapter and
+4. **sing** - This shared dependency provides the UDP session queue used by
+   sing-tun and the DNS handler. Check the upstream tag against both commit
+   fields and the version in [the workspace check](../tools/check_native_workspace.py).
+   Keep the bridge replacement at `../sing`. Review the
+   [queue patch](../native/patches/sing.patch) and the original
+   [license](../app/src/main/assets/licenses/sing-notice.txt) separately from
+   sing-box. Recheck the first DNS packet during handler installation in
+   both ordinary and race runs. A successful rerun alone cannot establish
+   which layer lost a packet on Android.
+5. Review any changes to the [bridge checksums](../native/bridge/go.sum), adapter and
    [distribution notices](../native/THIRD_PARTY.md). Keep the other engine,
    screens and provisioning schema unchanged for an isolated update.
    Document any required cross-module change separately.
+
+The build manifest binds the sing patch digest alongside the engine lock
+and bridge module files. For each ABI, find one `github.com/sagernet/sing`
+component in the linked inventory. Check its requested version, local
+module ID, base commit and patch digest. Replacing the module locally
+keeps its existing identity in the inventory.
 
 ## Evidence required before promotion
 

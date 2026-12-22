@@ -40,6 +40,9 @@ class BuildManifestTest(unittest.TestCase):
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("synthetic", encoding="utf-8")
+        patch_hash = hashlib.sha256((root / "native/patches/sing.patch").read_bytes()).hexdigest()
+        (root / "native/engine-lock.json").write_text(
+            json.dumps({"sources": {"sing": {"patchSha256": patch_hash}}}), encoding="utf-8")
 
     def record(self):
         with patch("build_manifest.subprocess.check_output", side_effect=[self.source + "\n", b"?? dependency-inventory.txt\n"]):
@@ -55,12 +58,19 @@ class BuildManifestTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Debug APK differs"):
                     self.record()
 
+    def test_manifest_rejects_sing_patch_substitution_on_the_apk_runner(self):
+        (self.root / "native/patches/sing.patch").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(ValueError, "unreviewed sing patch"):
+            self.record()
+
     def test_records_exact_files_and_primary_native_members(self):
         root, source = self.root, self.source
         record = self.record()
         self.assertEqual(record["sourceCommit"], source)
         self.assertEqual((record["actionsRun"], record["actionsAttempt"]), (123, 2))
         self.assertEqual(len(record["artifacts"]), 4)
+        self.assertTrue({"native/engine-lock.json", "native/patches/sing.patch", "native/bridge/go.mod",
+                         "native/bridge/go.sum"}.issubset(record["sourceInputs"]))
         self.assertEqual(record["artifacts"][APKS[1][0].as_posix()]["versionCode"], 0)
         for path in (*INPUTS, AAR, APKS[0][0], APKS[1][0]):
             expected = hashlib.sha256((root / path).read_bytes()).hexdigest()

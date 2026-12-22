@@ -14,7 +14,7 @@ APKS = (
 )
 AAR = Path("native/build/engine.aar")
 INPUTS = (
-    Path("native/engine-lock.json"), Path("native/bridge/go.mod"),
+    Path("native/engine-lock.json"), Path("native/patches/sing.patch"), Path("native/bridge/go.mod"),
     Path("native/bridge/go.sum"), Path("native/routegraph/go.mod"), Path("gradle/wrapper/gradle-wrapper.properties"),
     Path("contracts/lock.json"),
 )
@@ -79,13 +79,17 @@ def build_record(root, source, run, attempt):
     if packaged != engine:
         raise ValueError("Debug APK differs from the verified native engine artifact")
     dependencies = Path("dependency-inventory.txt")
+    inputs = {path.as_posix(): describe(root / path) for path in INPUTS}
+    lock = json.loads((root / "native/engine-lock.json").read_bytes())
+    if inputs["native/patches/sing.patch"]["sha256"] != lock["sources"]["sing"]["patchSha256"]:
+        raise ValueError("Manifest contains an unreviewed sing patch")
     return {
         "schemaVersion": 1,
         "sourceCommit": source,
         "actionsRun": run,
         "actionsAttempt": attempt,
         "artifacts": {**apks, **aars, dependencies.as_posix(): describe(root / dependencies)},
-        "sourceInputs": {path.as_posix(): describe(root / path) for path in INPUTS},
+        "sourceInputs": inputs,
         "nativeLibraries": {
             "engineAar": engine,
             "debugApk": packaged,

@@ -9,10 +9,12 @@ import tempfile
 import zipfile
 
 from check_apk import PRIMARY_ABIS, check_elf, native_inventory
+from check_native_workspace import SING_MODULE, SING_VERSION
 
 
 BRIDGE = "io.syn443/bridge"
 LOCAL_MODULES = {
+    SING_MODULE: "sing",
     "github.com/sagernet/sing-box": "sing-box",
     "github.com/netbirdio/netbird": "netbird",
     "io.syn443/engine-netbird": "engine-netbird",
@@ -30,6 +32,15 @@ RESERVED_ENGINES = {
     "io.syn443/engine-tailscale", "io.syn443/engine-zerotier",
 }
 RESERVED_DIRECTORIES = {name.rsplit("/", 1)[-1] for name in RESERVED_ENGINES} | {"zerotier"}
+
+
+def check_local_modules(dependencies: dict) -> None:
+    for module, directory in LOCAL_MODULES.items():
+        row = dependencies.get(module, {})
+        if row.get("local") != directory or "replacement" in row:
+            raise ValueError("Missing linked local source for " + module)
+    if dependencies[SING_MODULE].get("version") != SING_VERSION:
+        raise ValueError("Unexpected linked sing version")
 
 
 def check_go_modules(metadata: str, expected: str, abi: str | None = None) -> dict:
@@ -83,9 +94,7 @@ def check_go_modules(metadata: str, expected: str, abi: str | None = None) -> di
         raise ValueError("Missing or ambiguous Android bridge")
     if abi is not None and paths != [[f"{BRIDGE}/build/{GO_ARCH[abi]}/libgojni"]]:
         raise ValueError("Bridge build target does not match JNI architecture")
-    for module, directory in LOCAL_MODULES.items():
-        if dependencies.get(module, {}).get("local") != directory:
-            raise ValueError("Missing linked local source for " + module)
+    check_local_modules(dependencies)
     return dependencies
 
 

@@ -16,11 +16,12 @@ ADAPTER = "\tdep\tio.syn443/engine-netbird\tv0.0.0\n\t=>\t../engine-netbird\t(de
 SDK = "\tdep\tgithub.com/netbirdio/netbird\tv0.0.0\n\t=>\t../netbird\t(devel)\n"
 BRIDGE = "\tmod\tio.syn443/bridge\t(devel)\n"
 BOX = "\tdep\tgithub.com/sagernet/sing-box\tv1.0.0\n\t=>\t../sing-box\t(devel)\n"
+SING = "\tdep\tgithub.com/sagernet/sing\tv0.8.10\n\t=>\t../sing\t(devel)\n"
 GRAPH = "\tdep\tio.syn443/routegraph\tv0.0.0\n\t=>\t../routegraph\t(devel)\n"
 UTLS = "\tdep\tgithub.com/metacubex/utls\tv1.8.4\n\t=>\t../utls\t(devel)\n"
 NET = "\tdep\tgolang.org/x/net\tv0.58.0\n\t=>\t../net\t(devel)\n"
 INFO = ("libgojni.so: " + GO + "\n\tpath\tio.syn443/bridge/build/arm64/libgojni\n" +
-        BRIDGE + SDK + ADAPTER + BOX + GRAPH + UTLS + NET)
+        BRIDGE + SDK + ADAPTER + BOX + SING + GRAPH + UTLS + NET)
 X86_INFO = INFO.replace("/arm64/", "/amd64/")
 
 
@@ -99,7 +100,7 @@ class OverlayInventoryTest(unittest.TestCase):
             check_go_modules(INFO.replace("../netbird", "/build path/netbird"), GO)
 
     def test_all_components_use_the_expected_sources_on_both_abis(self):
-        for part in (BRIDGE, BOX, GRAPH, ADAPTER, SDK, UTLS, NET):
+        for part in (BRIDGE, BOX, SING, GRAPH, ADAPTER, SDK, UTLS, NET):
             for change in ("", part + part, part.split("\t=>")[0], part.replace("../", "../other/")):
                 if part == change:
                     continue
@@ -116,6 +117,8 @@ class OverlayInventoryTest(unittest.TestCase):
             with patch("check_native.subprocess.check_output", side_effect=records), self.assertRaises(ValueError):
                 check_native(package(AAR), GO)
         for bad in (INFO.replace("../sing-box\t(devel)", "github.com/sagernet/sing-box\tv1.0.0"),
+                    INFO.replace("../sing\t(devel)", "github.com/sagernet/sing\tv0.8.10"),
+                    INFO.replace("v0.8.10", "v0.8.11"),
                     INFO.replace("../netbird", "../sing-box"), INFO.replace("io.syn443/bridge", "gobind"),
                     INFO + "\t=>\t../net\t(devel)\n", INFO + "\tdep\tio.syn443/bridge\tv0.0.0\n"):
             with self.assertRaises(ValueError):

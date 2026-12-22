@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from check_native import BRIDGE, GO_ARCH, LOCAL_MODULES
+from check_native import BRIDGE, GO_ARCH, LOCAL_MODULES, check_local_modules
+from check_native_workspace import check_sing_source
 
 
 def digest(path):
@@ -23,6 +24,7 @@ def properties(values):
 
 def source_versions(native, lock):
     """Version each embedded module by its own inputs, independently of the APK version."""
+    check_sing_source(lock["sources"].get("sing"), native / "bridge/go.mod")
     versions = {}
     for directory in ["bridge", *LOCAL_MODULES.values()]:
         work = native / "build" / directory
@@ -88,8 +90,7 @@ def documents(inventory, sources, commit, aar_hash, go_version):
         raise ValueError("Incomplete engine provenance")
     for abi, record in sorted(inventory.items()):
         modules = record["modules"]
-        if not set(LOCAL_MODULES).issubset(modules):
-            raise ValueError("Missing embedded components")
+        check_local_modules(modules)
         components = [component(name, row, sources) for name, row in sorted(modules.items())]
         bridge = component(BRIDGE, {"local": "bridge", "version": "(devel)"}, sources)
         bridge["hashes"] = [{"alg": "SHA-256", "content": record["sha256"]}]
