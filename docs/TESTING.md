@@ -1246,7 +1246,7 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 124 Go run/pass pairs in each of the
+The native transport matrix requires 189 Go run/pass pairs in each of the
 ordinary and race streams. It covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
 The DNS transports are UDP, TCP, TLS, HTTPS, QUIC and HTTP/3. Each runs inside
@@ -1258,7 +1258,15 @@ DNS question reaches the resolver. Question counts are checked again after
 shutdown to catch late retries.
 
 SSH cases cover password authentication, a four-hop key route, server pins,
-invalid settings, TCP forwarding and explicit UDP refusal. DNS over SSH
+invalid settings, TCP forwarding and explicit UDP refusal. The private
+catalogue builds an HTTP CONNECT → SOCKS → SSH → VLESS/XHTTP path from
+four ordered profiles with no preconfigured detours. A TCP echo verifies
+the h2 stream-one exit. A wrong SSH host key must prevent password
+submission and the XHTTP connection. With a wrong VLESS UUID, SSH
+authenticates and forwards to XHTTP but the echo target receives no
+connection. Each listener counts accepted connections through shutdown.
+
+DNS over SSH
 uses TCP, TLS and HTTPS. An invalid SSH pin prevents the resolver handshake.
 An untrusted resolver certificate permits a ClientHello but no DNS question.
 The outer links use IPv4 loopback. Provider and physical carrier acceptance

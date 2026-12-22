@@ -13,7 +13,7 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
         package = 'io.syn443/bridge'
         rows = self.rows(names, package=package)
-        self.assertEqual(185, verify(rows, names, package))
+        self.assertEqual(189, verify(rows, names, package))
         for bad in (rows[2:], rows[:-2], rows + rows[:2], self.rows(names),
                     self.rows(names, terminal='skip', package=package)):
             with self.assertRaises(AssertionError):
@@ -39,6 +39,20 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
                           self.rows({name}, 'fail', package), success * 2, success[::-1], success[1:]):
                 with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
                     verify(others + extra, names, package)
+
+    def test_compiled_ssh_xhttp_path_requires_both_denials_and_delivery(self):
+        from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names
+        package = 'io.syn443/bridge'
+        root = 'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP'
+        required = {root} | {f'{root}/{case}' for case in ('valid', 'wrong-host', 'wrong-uuid')}
+        self.assertEqual(required, {name for name in names if name.startswith(root)})
+        for name in required:
+            rest = self.rows(names - {name}, package=package)
+            ok = self.rows({name}, package=package)
+            for extra in ([], self.rows({name}), self.rows({name}, 'skip', package),
+                          self.rows({name}, 'fail', package), ok * 2, ok[::-1], ok[1:]):
+                with self.subTest(name=name, extra=extra), self.assertRaises(AssertionError):
+                    verify(rest + extra, names, package)
 
     def test_ssh_requires_password_pin_udp_and_resolver_authority_outcomes(self):
         from check_native_diagnostic_evidence import TRANSPORT_REQUIRED as names

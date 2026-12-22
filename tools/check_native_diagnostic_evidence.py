@@ -4,6 +4,10 @@ from pathlib import Path
 import sys
 
 TRANSPORT_REQUIRED = {
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP',
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/valid',
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/wrong-host',
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/wrong-uuid',
     'TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH',
     'TestRegisteredSOCKS5AuthenticatedUDPAssociation',
     'TestRegisteredXHTTPClientServerMatrix',
