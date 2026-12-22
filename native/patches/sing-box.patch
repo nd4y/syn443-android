@@ -2426,10 +2426,10 @@ index 0000000..e23faf3
 +}
 diff --git a/protocol/group/urltest_early_tcp.go b/protocol/group/urltest_early_tcp.go
 new file mode 100644
-index 0000000..ae04d4e
+index 0000000..2b2c059
 --- /dev/null
 +++ b/protocol/group/urltest_early_tcp.go
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,257 @@
 +package group
 +
 +import (
@@ -2451,7 +2451,9 @@ index 0000000..ae04d4e
 +)
 +
 +const (
-+	earlyTCPDuration       = 25 * time.Second
++	// Cover the first steady requests around 30s, an 8s pair and a full
++	// 4s comparison. A new reply or probe never extends this deadline.
++	earlyTCPDuration       = 45 * time.Second
 +	earlyTCPPair           = 8 * time.Second
 +	earlyTCPQueued   int64 = -1
 +	earlyTCPRetired  int64 = -2
@@ -2687,10 +2689,10 @@ index 0000000..ae04d4e
 +}
 diff --git a/protocol/group/urltest_early_tcp_test.go b/protocol/group/urltest_early_tcp_test.go
 new file mode 100644
-index 0000000..78c7e7c
+index 0000000..f9a2b97
 --- /dev/null
 +++ b/protocol/group/urltest_early_tcp_test.go
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,470 @@
 +package group
 +
 +import (
@@ -2757,7 +2759,7 @@ index 0000000..78c7e7c
 +			}
 +			if event == "valid" {
 +				w := g.tcpRecheck.early
-+				w.observe(w.started.Add(25*time.Second), false)
++				w.observe(w.started.Add(45*time.Second), false)
 +				if w.last.Load() != 0 {
 +					t.Fatal("expired signal")
 +				}
@@ -2989,8 +2991,8 @@ index 0000000..78c7e7c
 +		t.Fatal("arm late window")
 +	}
 +	w := g.tcpRecheck.early
-+	last := w.started.Add(21 * time.Second)
-+	if end, ok := tcpRecheckDeadline(last, w); !ok || !end.Equal(w.started.Add(25*time.Second)) {
++	last := w.started.Add(41 * time.Second)
++	if end, ok := tcpRecheckDeadline(last, w); !ok || !end.Equal(w.started.Add(45*time.Second)) {
 +		t.Fatal("full comparison budget rejected")
 +	}
 +	if _, ok := tcpRecheckDeadline(last.Add(time.Nanosecond), w); ok {
@@ -3005,7 +3007,7 @@ index 0000000..78c7e7c
 +	}
 +	defer scan.cancel()
 +	g.selectionAccess.Lock()
-+	w.started = time.Now().Add(-24 * time.Second)
++	w.started = time.Now().Add(-44 * time.Second)
 +	w.last.Store(earlyTCPQueued)
 +	current := g.earlyCurrentLocked(w, time.Now())
 +	g.selectionAccess.Unlock()
@@ -3028,8 +3030,10 @@ index 0000000..78c7e7c
 +
 +func TestURLTestEarlyTCPReserve(t *testing.T) {
 +	checkLateTCPHint(t)
-+	for _, event := range []string{"success", "wrong-status", "revoked", "replied", "queued-eof", "changed", "network"} {
++	for _, event := range []string{"success", "steady", "steady-replied", "wrong-status", "revoked", "replied", "queued-eof", "changed", "network"} {
 +		t.Run(event, func(t *testing.T) {
++			steady := event == "steady" || event == "steady-replied"
++			reply := event == "replied" || event == "steady-replied"
 +			var attempts, dials atomic.Int32
 +			entered, release := make(chan struct{}), make(chan struct{})
 +			var allowed atomic.Bool
@@ -3064,13 +3068,28 @@ index 0000000..78c7e7c
 +			g.probeCtx = service.ContextWith[adapter.CertificateStore](g.probeCtx, earlyRoots{pool: roots})
 +			g.outbounds[0].(*healthOutbound).dial = func(context.Context) (net.Conn, error) {
 +				third := dials.Add(1) == 3
-+				return &earlyFixtureConn{reply: third && event == "replied"}, nil
++				return &earlyFixtureConn{reply: third && reply}, nil
 +			}
 +			digest := reserveDigest(g.link)
++			// Age the original scan and window together before opening either
++			// TUN stream. The primary and reserve must still have fresh history.
++			start := time.Now().Add(-30 * time.Second)
++			if steady {
++				for _, member := range g.outbounds {
++					h := *g.history.LoadURLTestHistory(member.Tag())
++					h.Time = start.Add(-time.Second)
++					g.history.StoreURLTestHistory(member.Tag(), &h)
++				}
++			}
 +			if !s.ArmEarlyTCP(digest, allowed.Load) {
 +				t.Fatal("arm")
 +			}
 +			w := g.tcpRecheck.early
++			if steady {
++				g.selectionAccess.Lock()
++				w.started = start
++				g.selectionAccess.Unlock()
++			}
 +			for i := 0; i < 2; i++ {
 +				c, err := s.DialContext(earlyContext(443), N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:443"))
 +				if err != nil {
@@ -3086,6 +3105,9 @@ index 0000000..78c7e7c
 +					t.Fatal("read")
 +				}
 +				_ = c.Close()
++				if steady && (time.Since(w.started) < 26*time.Second || time.Since(w.started) > 35*time.Second) {
++					t.Fatal("stream outside the steady recovery interval")
++				}
 +				if i == 0 && (w.last.Load() <= 0 || attempts.Load() != 0) {
 +					t.Fatal("one symptom must not launch a probe")
 +				}
@@ -3102,7 +3124,7 @@ index 0000000..78c7e7c
 +			switch event {
 +			case "revoked":
 +				allowed.Store(false)
-+			case "replied", "queued-eof":
++			case "replied", "steady-replied", "queued-eof":
 +				wantDials++
 +				c, err := s.DialContext(earlyContext(443), N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:443"))
 +				if err != nil {
@@ -3113,10 +3135,10 @@ index 0000000..78c7e7c
 +				}
 +				n, readErr := N.UnwrapReader(c).Read(make([]byte, 1))
 +				_ = c.Close()
-+				if readErr != io.EOF || (n == 1) != (event == "replied") {
++				if readErr != io.EOF || (n == 1) != reply {
 +					t.Fatal("third read")
 +				}
-+				if event == "replied" && w.last.Load() != earlyTCPRetired || event == "queued-eof" && w.last.Load() != earlyTCPQueued {
++				if reply && w.last.Load() != earlyTCPRetired || !reply && w.last.Load() != earlyTCPQueued {
 +					t.Fatal("only a reply can retire a queued window")
 +				}
 +			case "changed":
@@ -3126,7 +3148,7 @@ index 0000000..78c7e7c
 +			}
 +			resume()
 +			finishTCPRecheck(t, g)
-+			wantSwitch := event == "success" || event == "queued-eof"
++			wantSwitch := event == "success" || event == "steady" || event == "queued-eof"
 +			if attempts.Load() != 1 || dials.Load() != wantDials || (s.Now() == "b") != wantSwitch || s.NowUDP() != "a" {
 +				t.Fatal("unexpected delegation, replay or UDP change")
 +			}

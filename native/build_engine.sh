@@ -175,6 +175,12 @@ jq -es '[.[] | select(.Package == "io.syn443/bridge" and .Action == "pass") | .T
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --assigned-route
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --retirement-stack
 python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-tests.jsonl" --transport-matrix
+# Keep the first steady HTTPS requests inside the comparison budget.
+go test -json -count=1 -timeout=45s -tags=with_gvisor,with_utls,with_quic \
+    -run '^TestURLTestEarlyTCP(Admission|Reserve)$' github.com/sagernet/sing-box/protocol/group | tee "$work/early-tcp-tests.jsonl"
+for test in TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{success,replied,queued-eof,steady,steady-replied}; do
+    jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/early-tcp-tests.jsonl"
+done
 if [ "${SYN443_RACE:-0}" = 1 ]; then
     go test -json -race -tags=with_gvisor,with_utls,with_quic ./... io.syn443/engine-netbird | tee "$work/native-race-tests.jsonl"
     python3 "$root/tools/check_native_diagnostic_evidence.py" "$work/native-race-tests.jsonl"
@@ -213,7 +219,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     for test in TestDNSCacheHandoverFence TestDNSCacheCancellationFence TestDNSLookupHandoverFence; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
-    for test in TestURLTestResetSkipsQueuedTCPProbes TestURLTestReportsOnlySelectedTCP TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{replied,queued-eof} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
+    for test in TestURLTestResetSkipsQueuedTCPProbes TestURLTestReportsOnlySelectedTCP TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{success,replied,queued-eof,steady,steady-replied} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
     for test in TestURLTestReserveTCPStatus/{success,network-reset,head-only,extra-byte,invalid-framing,missing-eof,interim,escaped-target} \

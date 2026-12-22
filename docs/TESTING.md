@@ -40,6 +40,22 @@ confirmation dialog. These cases use synthetic identities. A real
 administrative session and a server advertising guarded creation are
 required for live acceptance.
 
+## First steady HTTPS requests after a network change
+
+The final VLESS pool has one nonrenewable 45-second observation window.
+Two separate eligible streams must close without a reply within eight
+seconds. The last four seconds are reserved for checking the alternate
+path with the signed URL. A reply vetoes a queued comparison. No client
+request is replayed. Observer expiry cannot consume the explicit check.
+The native job requires both the steady and steady-replied cases in its
+ordinary and race runs.
+
+A successful current internet check that retried TLS can report the first
+failure as EOF, TIMEOUT or TRANSPORT. The field expires with that observation
+and is omitted from passive exports. A successful retry cannot identify
+which proxy handled an independent failed connection. Keep both results
+when evaluating physical handover. Do not count the retry as user recovery.
+
 ## USB handover observation
 
 The [physical handover observer](handover-measurement.md) verifies an existing
@@ -1141,7 +1157,7 @@ wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.
 
 A passive stream hint must leave all four seconds for the native check
-inside its 25-second window. A late hint cannot consume the attempt, even
+inside its 45-second window. A late hint cannot consume the attempt, even
 when a background scan owns the pending result. An explicit request is
 independent of that passive deadline. The current internet sample exposes
 reserveAdmission only for an explicit paired-EOF comparison. Accepted or

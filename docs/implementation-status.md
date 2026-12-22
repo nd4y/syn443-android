@@ -1,5 +1,14 @@
 # Implementation and acceptance snapshot
 
+## Steady HTTPS after a handover in version 248
+
+The initial passive window now spans 45 seconds from the first confirmed
+check. The observer still needs a pair of early closures on separate
+streams and an independently verified reserve. Freshness, authorization,
+the four-second comparison budget and the single-attempt limit still
+apply. The current internet snapshot distinguishes a recovered TLS close
+from a timeout. Physical verification remains open.
+
 ## Verified requirements and acceptance boundaries
 
 The register records the result for each stated condition. Performance

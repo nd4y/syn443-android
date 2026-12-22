@@ -22,6 +22,8 @@ enum class Failure { DNS, TLS, EOF, TIMEOUT, TRANSPORT, WORKER_REJECTED, WORKER_
 enum class DnsResult { NXDOMAIN, SERVFAIL, REFUSED, NO_ADDRESSES, OTHER_RCODE, RESOLVER_ERROR }
 /** Ordered so a specific inner certificate cause takes precedence over an I/O wrapper. */
 enum class TlsFailureDetail { HANDSHAKE, TRANSPORT, EOF, CERTIFICATE, TRUST }
+/** Only outcomes that admitted a second startHandshake attempt. */
+enum class HandshakeFailure { EOF, TIMEOUT, TRANSPORT }
 private val tlsDetailFailures = setOf(Failure.TLS, Failure.EOF, Failure.TRANSPORT)
 class ProbeDnsException(val result:DnsResult): java.net.UnknownHostException()
 /** Fixed vocabulary only: never contains an endpoint, exception message or response bytes. */
@@ -29,7 +31,8 @@ enum class Stage { QUEUED, RESOLVE, CONNECT, TLS, REQUEST, RESPONSE }
 /** Positional result only. No check identifier, target, exception or response is retained. */
 data class CheckObservation(val outcome: Outcome, val failure: Failure? = null, val stage: Stage? = null,
     val dnsResult: DnsResult? = null, val tlsDetail: TlsFailureDetail? = null, val transientTlsTransport: Boolean = false,
-    val handshakeRetried: Boolean = false, val repeatedTlsEof: Boolean = false) {
+    val handshakeRetried: Boolean = false, val repeatedTlsEof: Boolean = false,
+    val firstHandshakeFailure: HandshakeFailure? = null) {
     init {
         require(dnsResult == null || (outcome == Outcome.FAIL && failure == Failure.DNS && stage == Stage.RESOLVE))
         require(tlsDetail == null || (outcome == Outcome.FAIL && stage == Stage.TLS &&
@@ -37,6 +40,8 @@ data class CheckObservation(val outcome: Outcome, val failure: Failure? = null, 
         require(!transientTlsTransport || tlsDetail == TlsFailureDetail.EOF || tlsDetail == TlsFailureDetail.TRANSPORT)
         require(!repeatedTlsEof || (outcome == Outcome.FAIL && stage == Stage.TLS && handshakeRetried &&
             transientTlsTransport && tlsDetail == TlsFailureDetail.EOF && (failure == Failure.EOF || failure == Failure.TLS)))
+        require(firstHandshakeFailure == null || (outcome == Outcome.PASS && failure == null &&
+            stage == Stage.RESPONSE && handshakeRetried))
     }
 }
 data class Batch(val outcomes: List<Outcome>, val observations: List<CheckObservation> = emptyList()) {
@@ -54,20 +59,18 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
     private val socket = AtomicReference<Socket?>()
     @Volatile var stage: Stage = Stage.QUEUED
         private set
-    @Volatile internal var handshakeRetried = false
+    // A single admission records both the spent retry and its typed cause.
+    @Volatile internal var firstHandshakeFailure: HandshakeFailure? = null
         private set
-    // Record the admitted reason only. A timeout fallback or a socket error
-    // also spends the retry, but cannot prove a pair of early TLS closures.
-    @Volatile internal var handshakeRetryWasEof = false
-        private set
+    internal val handshakeRetried get() = firstHandshakeFailure != null
     @Volatile internal var secondHandshakeEof = false
         private set
 
     // Stage.TLS includes wrapping the socket, setting parameters and checking
     // the peer. Only the handshake itself can supply the second observation.
     internal fun recordHandshakeFailure(error: IOException) {
-        secondHandshakeEof = stage == Stage.TLS && handshakeRetried && handshakeRetryWasEof &&
-            transientTlsClosure(error) == TlsFailureDetail.EOF
+        secondHandshakeEof = stage == Stage.TLS && firstHandshakeFailure == HandshakeFailure.EOF &&
+            transientTlsClosure(error) == HandshakeFailure.EOF
     }
 
     // A silent first ClientHello must leave time for a different address
@@ -82,7 +85,7 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
         if (stage != Stage.TLS || handshakeRetried || cancelled.count == 0L ||
             error.javaClass != SocketTimeoutException::class.java || error.cause != null ||
             error.suppressed.isNotEmpty() || clockMillis() >= deadlineMillis) return false
-        handshakeRetried = true
+        firstHandshakeFailure = HandshakeFailure.TIMEOUT
         return true
     }
 
@@ -94,7 +97,7 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
         requireActive()
         check(stage == Stage.TLS && !handshakeRetried)
         val closure = transientTlsClosure(error) ?: return false
-        if (closure == TlsFailureDetail.EOF) {
+        if (closure == HandshakeFailure.EOF) {
             // A second immediate ClientHello can hit the same short outage.
             // If the delay cannot fit, preserve the original failure instead.
             val pauseMillis = 250L
@@ -103,8 +106,7 @@ class ProbeScope internal constructor(private val deadlineMillis: Long, private 
         }
         return synchronized(this) {
             if (cancelled.count == 0L || clockMillis() >= deadlineMillis) return false
-            handshakeRetryWasEof = closure == TlsFailureDetail.EOF
-            handshakeRetried = true
+            firstHandshakeFailure = closure
             true
         }
     }
@@ -257,21 +259,24 @@ class CheckJob(private val pool: ProbePool, private val probe: Probe,
         }
         return CheckObservation(outcome, checkFailure, if (scope.started) scope.stage else null,
             dnsResult.takeIf { outcome == Outcome.FAIL }, tlsDetail.takeIf { outcome == Outcome.FAIL },
-            transientTlsTransport, scope.handshakeRetried, repeatedTlsEof)
+            transientTlsTransport, scope.handshakeRetried, repeatedTlsEof,
+            scope.firstHandshakeFailure?.takeIf {
+                outcome == Outcome.PASS && check.type == "https_204" && scope.stage == Stage.RESPONSE
+            })
     }
 }
 
 /** A closed transport-only cause is one input to the existing bounded confirmation. */
 internal fun provesTransientTlsTransport(error: Throwable?): Boolean = transientTlsClosure(error) != null
 
-private fun transientTlsClosure(error: Throwable?): TlsFailureDetail? {
+private fun transientTlsClosure(error: Throwable?): HandshakeFailure? {
     var cause = error ?: return null
     val visited = IdentityHashMap<Throwable, Unit>(8)
     repeat(8) {
         if (visited.put(cause, Unit) != null || cause.suppressed.isNotEmpty()) return null
         when (cause.javaClass) {
-            EOFException::class.java -> return TlsFailureDetail.EOF.takeIf { cause.cause == null }
-            SocketException::class.java -> return TlsFailureDetail.TRANSPORT.takeIf { cause.cause == null }
+            EOFException::class.java -> return HandshakeFailure.EOF.takeIf { cause.cause == null }
+            SocketException::class.java -> return HandshakeFailure.TRANSPORT.takeIf { cause.cause == null }
             SSLException::class.java, SSLHandshakeException::class.java -> cause = cause.cause ?: return null
             else -> return null
         }
