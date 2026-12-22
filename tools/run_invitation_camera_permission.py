@@ -202,6 +202,40 @@ def fail_on_error_dialog(nodes, stage):
     raise AssertionError('The disposable emulator displayed an application crash or ANR')
 
 
+def camera_layout(nodes, target, size):
+    # camera_deny_target has already verified the unique camera prompt and
+    # owner. Remember the whole choice layout, including nearby allow buttons.
+    message = next(n for n in nodes if n.get('resource-id', '').endswith(':id/permission_message'))
+    prompt = visible_bounds(message, size)
+    deny = visible_bounds(target, size)
+    if prompt is None or deny is None:
+        return None
+    left, top, right, bottom = deny
+    if max(left, prompt[0]) < min(right, prompt[2]) and max(top, prompt[1]) < min(bottom, prompt[3]):
+        return None
+    x, y = (left + right) // 2, (top + bottom) // 2
+    others = []
+    for node in nodes:
+        if (node is target or node.get('enabled') != 'true' or node.get('clickable') != 'true'
+                or node.get('visible-to-user', 'true') != 'true'):
+            continue
+        resource = node.get('resource-id', '')
+        if ':id/permission_' not in resource or not resource.endswith('_button'):
+            continue
+        bounds = visible_bounds(node, size)
+        if bounds is None or (bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]):
+            return None
+        others.append((resource, bounds))
+    return size, prompt, deny, tuple(sorted(others))
+
+
+def short_press(target):
+    # Keep the pointer still over the same verified control for several frames.
+    left, top, right, bottom = map(int, re.findall(r'\d+', target.get('bounds')))
+    x, y = str((left + right) // 2), str((top + bottom) // 2)
+    adb('shell', 'input', 'touchscreen', 'swipe', x, y, x, y, '100', timeout=3)
+
+
 def deny_camera():
     deadline = time.monotonic() + 45
     stable = None
@@ -218,31 +252,37 @@ def deny_camera():
         if user_set:
             assert attempts > 0, 'Unexpected camera decision before denial'
             return
+        # A delayed PackageManager decision must win over a retry. Never
+        # retain a snapshot from the quiet period as the basis for a press.
+        if attempts >= 3 or time.monotonic() - last_tap < 2:
+            time.sleep(.3)
+            continue
+        size = display_size()
         root = tree()
         nodes = list(root.iter('node'))
         fail_on_error_dialog(nodes, 'deny permission')
         target = camera_deny_target(nodes)
-        if target is not None:
-            size = display_size()
-            message = next(n for n in nodes if n.get('resource-id', '').endswith(':id/permission_message'))
-            bounds = visible_bounds(message, size) and visible_bounds(target, size)
+        layout = camera_layout(nodes, target, size) if target is not None else None
         focus, window = focused_window()
         observation = None
         category = 'no_target'
         if target is not None:
-            if bounds is None or root.get('rotation', '0') != '0':
-                category = 'offscreen'
+            if layout is None or root.get('rotation', '0') != '0':
+                category = 'unsafe_layout'
             elif focus != 'permission' or window[0] != target.get('package'):
                 category = 'wrong_window'
             else:
                 category = 'ready'
-                observation = window, bounds
+                observation = window, layout
         observed.add((visible_owner(nodes), category, focus))
         now = time.monotonic()
         if now >= deadline:
             break
-        if observation is not None and observation == stable and attempts < 3 and now - last_tap >= 2:
-            tap(target)
+        if observation is not None and observation == stable:
+            if attempts == 1:
+                short_press(target)
+            else:
+                tap(target)
             attempts += 1
             last_tap = time.monotonic()
             stable = None
