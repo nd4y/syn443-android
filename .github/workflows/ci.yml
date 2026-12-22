@@ -57,6 +57,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       engine_artifact_id: ${{ steps.engine-upload.outputs.artifact-id }}
+      sbom_artifact_id: ${{ steps.sbom-upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -98,6 +99,7 @@ jobs:
           python3 tools/check_public_data.py public-evidence/native-sbom
           bash tools/scan_secrets.sh public-evidence/native-sbom
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: sbom-upload
         with:
           name: native-engine-sbom
           path: public-evidence/native-sbom/*.cdx.json
@@ -137,6 +139,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           ENGINE_ARTIFACT_ID: ${{ needs.native.outputs.engine_artifact_id }}
+          SBOM_ARTIFACT_ID: ${{ needs.native.outputs.sbom_artifact_id }}
         run: python3 tools/ci_input_artifacts.py native
       - uses: gradle/actions/wrapper-validation@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
@@ -222,6 +225,14 @@ jobs:
           python3 tools/check_apk_assets.py
           python3 tools/check_public_data.py app/build/outputs/apk/
           bash tools/scan_secrets.sh app/build/outputs/apk/
+      - name: Record and scan the exact build manifest
+        env:
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 tools/build_manifest.py "$SOURCE_COMMIT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" public-evidence/build-manifest.json
+          python3 tools/check_native_provenance.py "$RUNNER_TEMP/native-sbom" public-evidence/build-manifest.json
+          python3 tools/check_public_data.py public-evidence/build-manifest.json
+          bash tools/scan_secrets.sh public-evidence/build-manifest.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: apk-upload
         with:
@@ -229,13 +240,6 @@ jobs:
           path: app/build/outputs/apk/
           if-no-files-found: error
           retention-days: 14
-      - name: Record and scan the exact build manifest
-        env:
-          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          python3 tools/build_manifest.py "$SOURCE_COMMIT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" public-evidence/build-manifest.json
-          python3 tools/check_public_data.py public-evidence/build-manifest.json
-          bash tools/scan_secrets.sh public-evidence/build-manifest.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: manifest-upload
         with:
@@ -266,6 +270,7 @@ jobs:
           fi
           python3 tools/check_packaged_backup.py "$apk" "$RUNNER_TEMP/release-manifest.xml" "$ANDROID_HOME/build-tools/36.0.0/aapt2"
           python3 tools/release_input.py "$RUNNER_TEMP/release-manifest.xml" "$SOURCE_COMMIT" "$stage/inventory.json"
+          python3 tools/check_native_provenance.py "$RUNNER_TEMP/native-sbom" public-evidence/build-manifest.json "$stage/inventory.json"
           cp "$apk" "$stage/"
           python3 tools/check_public_data.py "$stage"
           bash tools/scan_secrets.sh "$stage"

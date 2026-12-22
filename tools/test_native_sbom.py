@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -79,6 +80,67 @@ class NativeSbomTest(unittest.TestCase):
                 self.assertEqual(deps["example.org/one"]["version"], "v1.2.0")
             else:
                 self.assertNotIn("example.org/one", deps)
+
+    def test_provenance_binds_both_sboms_to_manifest_and_release(self):
+        from build_manifest import describe
+        from check_native_provenance import verify
+
+        self.inventory["x86_64"]["modules"]["example.org/arch"] = {"version": "v1.0.0"}
+        self.lock["go"] = GO.removeprefix("go")
+        (self.native / "engine-lock.json").write_text(json.dumps(self.lock))
+        aar = self.native / "build/engine.aar"
+        aar.write_bytes(b"fixture")
+        inputs = {"native/" + name: describe(self.native / name) for name in ("engine-lock.json", "bridge/go.mod", "bridge/go.sum")}
+        libs = {abi: data["sha256"] for abi, data in self.inventory.items()}
+        source = "d" * 40
+        manifest = dict(schemaVersion=1, sourceCommit=source, actionsRun=23, actionsAttempt=2,
+                        sourceInputs=inputs, artifacts={"native/build/engine.aar": describe(aar)},
+                        nativeLibraries={"engineAar": libs, "debugApk": dict(libs)})
+        release = dict(schemaVersion=1, sourceCommit=source, kind="unsigned-release-input",
+                       nativeLibraries=dict(libs), engineLock=inputs["native/engine-lock.json"])
+        directory = self.native / "sbom"
+        directory.mkdir()
+        args = self.native, directory, manifest, source, 23, 2
+        sources = source_versions(self.native, self.lock)
+        docs = dict(documents(self.inventory, sources, source, describe(aar)["sha256"], self.lock["go"]))
+        with self.assertRaises(ValueError):
+            verify(*args)
+        for abi, doc in docs.items():
+            (directory / (abi + ".cdx.json")).write_text(json.dumps(doc))
+        verify(*args)
+        verify(*args, release)
+        for changed in (dict(release, sourceCommit="a" * 40), dict(release, engineLock={}),
+                        dict(release, nativeLibraries={**libs, "x86_64": libs["arm64-v8a"]})):
+            with self.assertRaises(ValueError):
+                verify(*args, changed)
+        with self.assertRaises(ValueError):
+            verify(*args[:-1], 3)
+        for abi, doc in docs.items():
+            path = directory / (abi + ".cdx.json")
+            original = path.read_bytes()
+            meta = doc["metadata"]
+            bridge = meta["component"]
+            for row in [*meta["properties"], *bridge["properties"]]:
+                if row["name"] not in ("syn443:source", "syn443:abi", "syn443:aarSha256", "syn443:go",
+                                       "syn443:working-go.mod", "syn443:tracked-go.sum"):
+                    continue
+                old, row["value"] = row["value"], "wrong"
+                path.write_text(json.dumps(doc))
+                with self.subTest(abi=abi, field=row["name"]), self.assertRaises(ValueError):
+                    verify(*args, release)
+                row["value"] = old
+            for changed in (original.replace(libs[abi].encode(), b"0" * 64),
+                            original.replace(bridge["version"].encode(), b"src-" + b"0" * 64),
+                            original.replace(b'"version": 1', b'"version": 1, "version": 1', 1),
+                            json.dumps(dict(doc, components=doc["components"] * 2)).encode(),
+                            json.dumps(dict(doc, metadata=dict(meta, properties=meta["properties"] * 2))).encode()):
+                path.write_bytes(changed)
+                with self.subTest(abi=abi), self.assertRaises(ValueError):
+                    verify(*args, release)
+            path.write_bytes(original)
+        manifest["nativeLibraries"]["debugApk"]["x86_64"] = libs["arm64-v8a"]
+        with self.assertRaises(ValueError):
+            verify(*args)
 
     def test_bridge_lock_drift_after_binding_blocks_inventory(self):
         for directory in ("build/bridge", "bridge"):

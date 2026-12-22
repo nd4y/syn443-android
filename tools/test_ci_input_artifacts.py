@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,6 +37,16 @@ class ArtifactInputsTest(unittest.TestCase):
         for items in ([previous], [previous,current,{**current,'id':101}]):
             with self.assertRaises(ValueError):
                 producer_artifact(items, PACKAGES, run, build)
+
+    def test_native_handoff_requires_both_sboms_by_producer_id_outside_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'GITHUB_ACTIONS':'true','RUNNER_TEMP':tmp}), patch('ci_input_artifacts.fetch') as read:
+            main('native')
+            engine, sbom = read.call_args_list
+            self.assertEqual(('embedded-native-engine', 'ENGINE_ARTIFACT_ID'), engine.args[:2])
+            self.assertEqual(('native-engine-sbom', 'SBOM_ARTIFACT_ID'), sbom.args[:2])
+            self.assertEqual([(name, Path(tmp) / 'native-sbom' / name)
+                              for name in ('arm64-v8a.cdx.json', 'x86_64.cdx.json')],
+                             [(name, path) for name, path, _ in sbom.args[2]])
 
     def test_emulator_handoff_has_both_signed_apks_metadata_and_the_upgrade_receipt(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'GITHUB_ACTIONS':'true','RUNNER_TEMP':tmp}), patch('ci_input_artifacts.fetch') as read:
