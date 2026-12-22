@@ -2723,6 +2723,9 @@ class LoginController private constructor(private val context:android.app.Applic
                     observed(if (elapsed() - submitted >= 90_000L) "RETRY" else "PENDING")
                 }
             } catch (e: AuthException) {
+                // A refusal can arrive before the protocol's post-response
+                // owner check. A stale reply must not change a pending review.
+                guard()
                 observed(when (e.reason) {
                     AuthFailure.ACCESS_DENIED, AuthFailure.CONFLICT -> "DECLINED"
                     else -> "PENDING"
