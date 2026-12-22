@@ -79,7 +79,8 @@ internal class CellularModeEvidence : CellularHandoffEvidence {
         val engine = next.route.engine
         if (!frozen || active != previous || engine.isBlank() || engine == previous.route.engine ||
             next.physical !== previous.physical || next != previous.copy(route = previous.route.copy(engine = engine)) ||
-            expected.mode != NetworkMode.CELLULAR_RESTRICTED || handoffProof(previous, now) !== expected) return false
+            (expected.mode != NetworkMode.CELLULAR_RESTRICTED && expected.mode != NetworkMode.CELLULAR) ||
+            handoffProof(previous, now) !== expected) return false
         active = next
         vote = null
         inconclusiveRounds = 0

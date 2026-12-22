@@ -164,13 +164,19 @@ internal class OverlayHandoff(
         private val original: OverlayRuntimeMaterial,
         private val detector: CellularHandoffEvidence,
         private val proof: PathProof,
-        private val targetVless: Boolean,
+        internal val targetVless: Boolean,
         private val until: Long,
     ) {
         // Once consumed, the old owner may no longer be IDLE. Keep the
         // signed time limit and original vote through dispatch and READY.
         internal fun validLaunchWindow(time: Long): Boolean = synchronized(this@OverlayHandoff) {
-            targetVless && !terminated && time >= proof.sampledAt && time < until &&
+            val authorized = if (targetVless) {
+                proof.detection.mode == NetworkMode.CELLULAR_RESTRICTED && proof.target == plan.restrictedDetour
+            } else {
+                plan.directReturnIPv4 != null && proof.detection.mode == NetworkMode.CELLULAR &&
+                    proof.target == plan.overlayTag
+            }
+            authorized && !terminated && time >= proof.sampledAt && time < until &&
                 detector.handoffProof(proof.fence.scope, time) === proof.detection &&
                 current() == proof.fence && original.available()
         }

@@ -1,5 +1,6 @@
 package io.syn443.android
 
+import android.os.ParcelFileDescriptor
 import io.syn443.android.vpn.AdaptiveStartAdmission
 import io.syn443.android.vpn.CellularHandoffEvidence
 import io.syn443.android.vpn.CellularModeDetector
@@ -416,6 +417,27 @@ class CellularModeEvidenceTest {
         }, { true }, { 1_010L }, AdaptiveStartAdmission.Result(true, 1_000L, 2_000L))
         assertNull(rejected.run())
         assertEquals(1, binds.get())
+    }
+
+    @Test fun cellularSocketHasLiveDescriptorBeforeProtectionAndClosesOnRefusal() {
+        for (throws in listOf(false, true)) {
+            val opened = java.util.concurrent.atomic.AtomicReference<java.net.Socket>()
+            val live = java.util.concurrent.atomic.AtomicBoolean()
+            val calls = AtomicInteger()
+            val round = CellularProbeRound(CellularDetectionPolicy.parse(grant), { socket ->
+                calls.incrementAndGet()
+                opened.set(socket)
+                ParcelFileDescriptor.fromSocket(socket)?.use {
+                    live.set(it.fileDescriptor.valid() && !socket.isConnected && !socket.isBound)
+                }
+                if (throws) throw java.io.IOException("synthetic rejection")
+                false
+            }, { true }, { 1_010L }, AdaptiveStartAdmission.Result(true, 1_000L, 2_000L))
+            assertNull(round.run())
+            assertEquals(1, calls.get())
+            assertTrue(live.get())
+            assertTrue(checkNotNull(opened.get()).isClosed)
+        }
     }
 
     @Test fun passiveModeStatusExpiresAtTheDetectorDeadlineBeforeTheNextTick() {
