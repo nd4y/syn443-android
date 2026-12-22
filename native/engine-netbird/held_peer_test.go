@@ -90,6 +90,9 @@ func TestHeldPeerRequiresExplicitManagedVLESSProfile(t *testing.T) {
 	ctx := service.ContextWithDefaultRegistry(context.Background())
 	service.MustRegister[adapter.OutboundManager](ctx, fakeManager{})
 	opts := heldTestOptions(t)
+	if raw := marshal(opts); !strings.Contains(raw, `"hold_for_path":true`) || !strings.Contains(raw, `"hold_identity_evidence":"`+opts.HoldIdentityEvidence+`"`) {
+		t.Fatal("explicit launch profile lost hold fields")
+	}
 	if _, err := NewOutbound(ctx, nil, logger.NOP(), "overlay", opts); err != nil {
 		t.Fatal("valid hold rejected", err)
 	}
@@ -227,20 +230,25 @@ func checkHeldTestFiles(t *testing.T, dir string) func() {
 
 func TestHeldPeerRejectsInvalidOrBusyIdentityWithoutRepair(t *testing.T) {
 	for _, reason := range []string{"missing config", "missing manifest", "unsealed", "foreign namespace",
-		"substituted keys", "substituted receipt", "busy", "mixed detour"} {
+		"substituted keys", "substituted receipt", "busy", "mixed detour", "lock symlink"} {
 		t.Run(reason, func(t *testing.T) {
 			opts := heldTestOptions(t)
 			dir := opts.StateDirectory
 			want := "identity_unavailable"
 			var manager adapter.OutboundManager = fakeManager{}
 			switch reason {
-			case "missing config", "missing manifest":
+			case "missing config", "missing manifest", "lock symlink":
 				name := "config.json"
 				if reason == "missing manifest" {
 					name = managedManifestName
 				}
 				if err := os.Remove(filepath.Join(dir, name)); err != nil {
 					t.Fatal(err)
+				}
+				if reason == "lock symlink" {
+					if err := os.Symlink(name, filepath.Join(dir, "identity.lock")); err != nil {
+						t.Fatal(err)
+					}
 				}
 			case "unsealed", "foreign namespace":
 				manifest := managedManifest{SchemaVersion: 1, Namespace: opts.ManagedNamespace}
@@ -277,7 +285,7 @@ func TestHeldPeerRejectsInvalidOrBusyIdentityWithoutRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkUnchanged()
-			if reason != "busy" {
+			if reason != "busy" && reason != "lock symlink" {
 				unlock, err := acquireIdentity(dir)
 				if err != nil {
 					t.Fatal("failed hold leaked identity lock")

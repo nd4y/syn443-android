@@ -2,6 +2,8 @@
 package netbird
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 )
@@ -67,6 +69,11 @@ func (d *Deferred) runHeldPeer() {
 func (o *Outbound) holdRegisteredIdentity() bool {
 	b := o.options.heldBinding()
 	if !validHeldOptions(o.options) || validateManagedDirectory(b.directory, b.namespace) != nil {
+		return false
+	}
+	// acquireIdentity opens with O_CREATE. A dangling lock symlink must
+	// not turn that into accidental creation of a missing SDK file.
+	if info, err := os.Lstat(filepath.Join(b.directory, "identity.lock")); err != nil && !os.IsNotExist(err) || err == nil && !info.Mode().IsRegular() {
 		return false
 	}
 	release, err := acquireIdentity(b.directory)
