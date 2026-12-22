@@ -65,6 +65,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing Wi-Fi reserve receipt outcomes')
 
+    def test_invitation_preserves_the_active_account(self):
+        self.assert_named_outcome_gate('INVITATION_ACCOUNT_REQUIRED', [
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing active invitation boundary outcomes')
+
     def test_resolver_paths_reject_cyclic_dependencies(self):
         self.assert_named_outcome_gate('RESOLVER_DEPENDENCY_REQUIRED', [
             ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),

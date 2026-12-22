@@ -1179,6 +1179,19 @@ WIFI_RESERVE_ACK_REQUIRED = {
 if mode in WIFI_RESERVE_ACK_REQUIRED:
     assert set(WIFI_RESERVE_ACK_REQUIRED[mode]) <= set(identities), 'Missing Wi-Fi reserve receipt outcomes'
 
+INVITATION_ACCOUNT_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.BootstrapTrustTest', 'invitationParserRejectsSubstitutionDuplicatesAndInvalidUtf8'),
+        ('io.syn443.identity.BootstrapTrustTest', 'appLinkUnwrapsOnlyAnExactHttpsCarrierAndRetainsInstallationTrust'),
+        ('io.syn443.identity.InvitationProtocolTest', 'stateSubstitutionClockRollbackAndNumericCoercionFailClosed'),
+    ],
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'activeAccountRejectsInvitationsBeforeChangingItsSessionPolicyOrKeys'),
+    ],
+}
+if mode in INVITATION_ACCOUNT_REQUIRED:
+    assert set(INVITATION_ACCOUNT_REQUIRED[mode]) <= set(identities), 'Missing active invitation boundary outcomes'
+
 RESOLVER_DEPENDENCY_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ResolverDependencyTest', 'explicitResolversRejectSelfAndMutualDnsCycles'),

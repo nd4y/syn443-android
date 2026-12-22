@@ -45,12 +45,17 @@ cases on each of API 29, 35 and 37 cover the managed route lifecycle.
 These checks cover the validity of stored decisions. The recovery latency
 and endurance criteria belong to AC12 and AC13.
 
-## Additional scenarios awaiting execution
+## Automatic reserve selection and rejected policies
 
 The AC10 emulator scenario starts the VPN with one tap on the app screen.
 It waits for a stable, enabled control in the app and fails on an uncertain tap.
 The elapsed time in the Actions log includes host and emulator overhead from
 the primary outage to the first confirmed payload on the reserve.
+[Protected run 51053644939](https://github.com/nd4y/syn443-android/actions/runs/51053644939)
+measured 94,912 ms on API 29, 93,799 ms on API 35 and 93,678 ms on API 37.0.
+The signed decision required four successful reserve checks. A request outside
+the selector still reached the unavailable primary. AC12 measures a different
+event, the transition between physical networks.
 
 After those assertions, AC51 delivers four invalid decisions over the same
 enrolled session. The original selector and reserve are already serving
