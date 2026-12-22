@@ -174,7 +174,8 @@ func (r *routeRunner) configureSelection(raw string) bool {
 	for _, path := range selection.Paths {
 		// V2 selector failover needs a separately pinned selector generation.
 		// A changing selector can never assemble a profile from mixed paths.
-		if path.Profile != nil || !r.exits.permits(path.Outbound, path.Checks, nil) {
+		if path.Profile != nil || (&routeCheckProgram{checks: path.Checks}).statusAloneCanPass() ||
+			!r.exits.permits(path.Outbound, path.Checks, nil) {
 			return false
 		}
 		if !members[path.Outbound] || path.ID != r.nodes[path.Outbound].ID || len(r.fixedPath(path.Outbound)) == 0 {
