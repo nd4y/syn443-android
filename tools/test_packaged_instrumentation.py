@@ -20,7 +20,7 @@ from run_packaged_instrumentation import (
     HANDOVER_IDENTITY, handover_checkpoint,
     AC15_IDENTITY, dns_checkpoint,
     deadline_failure, parse_run, verify_apks, run_phase, InstrumentationInterrupted,
-    main,
+    main, run_lockdown_probe,
 )
 
 
@@ -34,6 +34,100 @@ START = event('firstCase', 1, 1)
 PASS = event('firstCase', 1, 0)
 SECOND = event('secondCase', 2, 1)
 END = 'INSTRUMENTATION_CODE: -1\n'
+
+
+def fixture_manifest(root):
+    records = {}
+    for path, package in APKS:
+        apk = root / path
+        apk.parent.mkdir(parents=True)
+        apk.write_bytes(package.encode())
+        metadata = {'applicationId': package, 'elements': [
+            {'outputFile': path.name, 'versionCode': 1, 'versionName': 'test'}]}
+        apk.with_name('output-metadata.json').write_text(json.dumps(metadata))
+        records[path.as_posix()] = apk_record(root, path, package)
+    return dict(schemaVersion=1, sourceCommit='a'*40, actionsRun=12, actionsAttempt=1, artifacts=records)
+
+
+class LockdownProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / 'build-manifest.json').write_text(json.dumps(fixture_manifest(self.root)))
+        self.aggregate = self.root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
+        self.aggregate.parent.mkdir(parents=True)
+        self.aggregate.write_bytes(b'ordinary aggregate')
+        source = self.root / 'app/src/androidTest/kotlin/io/syn443/android'
+        source.mkdir(parents=True)
+        self.lifecycle = source / 'VpnLifecycleTest.kt'
+        methods = [AC21_IDENTITY[1]] + ['case' + str(i) for i in range(26)]
+        self.lifecycle.write_text('package io.syn443.android\nclass VpnLifecycleTest {\n' +
+                                  '\n'.join('@Test fun ' + method + '() {}' for method in methods) + '\n}\n')
+        (source / 'ExampleTest.kt').write_text('package io.syn443.android\nclass ExampleTest { @Test fun ordinary() {} }')
+        self.enterContext(mock.patch.dict('os.environ', dict(
+            RUNNER_TEMP=str(self.root), GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci',
+            GITHUB_RUN_ID='12', GITHUB_RUN_ATTEMPT='1'), clear=True))
+        self.read = self.enterContext(mock.patch('run_packaged_instrumentation.subprocess.check_output'))
+        self.dispatch = self.enterContext(mock.patch('run_packaged_instrumentation.collect_instrumentation'))
+
+    def invoke(self, output, serial=b'emulator-5554\n', avd=b'syn443-ci\nOK\n'):
+        self.read.side_effect = ['a' * 40, serial, avd]
+        self.dispatch.reset_mock()
+        self.dispatch.side_effect = None
+        if isinstance(output, Exception):
+            self.dispatch.side_effect = output
+        else:
+            self.dispatch.return_value = subprocess.CompletedProcess([], 0, stdout=output)
+        with redirect_stdout(io.StringIO()):
+            return run_lockdown_probe(self.root)
+
+    @staticmethod
+    def stream(code=0):
+        owner, method = AC21_IDENTITY
+        raw = event(method, 1, 1) + event(method, 1, code) + END
+        return raw.replace('io.syn443.android.ExampleTest', owner).replace('numtests=2', 'numtests=1').encode()
+
+    def test_lockdown_probe_runs_one_exact_method_and_preserves_ordinary_aggregate(self):
+        self.assertIsNone(self.invoke(self.stream()))
+        self.dispatch.assert_called_once_with([
+            'adb', '-e', 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
+            'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
+            '-e', 'syn443CiFixtureWifi', 'api29-open', '-e', 'syn443RequireLockdown', 'true',
+            '-e', 'class', '#'.join(AC21_IDENTITY), 'io.syn443.android.test/io.syn443.android.EnrollmentDriver',
+        ], timeout=180, timing=mock.ANY)
+        self.assertEqual(self.aggregate.read_bytes(), b'ordinary aggregate')
+
+    def test_lockdown_probe_rejects_wrong_runner_build_and_source_before_dispatch(self):
+        for override, serial, avd in (
+                ({'GITHUB_ACTIONS': 'false'}, b'emulator-5554', b'syn443-ci\nOK'),
+                ({'SYN443_CI_AVD': 'other'}, b'emulator-5554', b'syn443-ci\nOK'),
+                ({}, b'physical', b'syn443-ci\nOK'), ({}, b'emulator-5554', b'other\nOK'),
+                ({'GITHUB_RUN_ID': '13'}, b'emulator-5554', b'syn443-ci\nOK')):
+            with self.subTest(override=override, serial=serial, avd=avd), mock.patch.dict('os.environ', override):
+                with self.assertRaises(ValueError):
+                    self.invoke(self.stream(), serial, avd)
+                self.dispatch.assert_not_called()
+        for path, package in APKS:
+            (self.root / path).write_bytes(b'changed')
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'Downloaded APK'):
+                self.invoke(self.stream())
+            self.dispatch.assert_not_called()
+            (self.root / path).write_bytes(package.encode())
+        self.lifecycle.write_text(self.lifecycle.read_text().replace(AC21_IDENTITY[1], 'differentCase'))
+        with self.assertRaisesRegex(ValueError, 'Missing retained TUN'):
+            self.invoke(self.stream())
+        self.dispatch.assert_not_called()
+
+    def test_lockdown_probe_rejects_missing_wrong_or_nonpassing_result_without_replay(self):
+        raw = self.stream()
+        for output, failure in (
+                (raw.replace(AC21_IDENTITY[1].encode(), b'case0'), ValueError),
+                (raw.replace(b'numtests=1', b'numtests=2'), ValueError), (raw.removesuffix(END.encode()), ValueError),
+                (subprocess.TimeoutExpired('synthetic', 180, output=raw), InstrumentationInterrupted),
+                *((self.stream(code), SystemExit) for code in (-1, -2, -3, -4))):
+            with self.subTest(failure=failure), self.assertRaises(failure):
+                self.invoke(output)
+            self.dispatch.assert_called_once()
+            self.assertEqual(self.aggregate.read_bytes(), b'ordinary aggregate')
 
 
 class NonLifecycleReceiptTest(unittest.TestCase):
@@ -438,7 +532,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
     def test_ac21_exact_outcomes_and_local_frames(self):
         owner, method = AC21_IDENTITY
         self.assertEqual(('io.syn443.android.VpnLifecycleTest',
-                          'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid'), AC21_IDENTITY)
+                          'retainedTunStopsAndRestoresDnsAndIpv6ForAnotherUid'), AC21_IDENTITY)
         results = ['none', 'uid', 'before', 'dns_a', 'dns_aaaa', 'ipv6', 'after', 'unknown']
         results.extend('_'.join(row) for row in product(('ok', 'timeout'), repeat=3))
         for phase, step, result in product(('baseline', 'no_reader', 'restored'),
@@ -900,16 +994,7 @@ class PackagedInstrumentationTest(unittest.TestCase):
     def test_artifacts_must_match_both_files_and_the_producing_run(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            records = {}
-            for path, package in APKS:
-                apk = root / path
-                apk.parent.mkdir(parents=True)
-                apk.write_bytes(package.encode())
-                metadata = {'applicationId': package, 'elements': [
-                    {'outputFile': path.name, 'versionCode': 1, 'versionName': 'test'}]}
-                apk.with_name('output-metadata.json').write_text(json.dumps(metadata))
-                records[path.as_posix()] = apk_record(root, path, package)
-            manifest = dict(schemaVersion=1, sourceCommit='a'*40, actionsRun=12, actionsAttempt=1, artifacts=records)
+            manifest = fixture_manifest(root)
             verify_apks(root, manifest, 'a'*40, 12, 2)
             for field, value in [('sourceCommit', 'b'*40), ('actionsRun', 11), ('actionsAttempt', 3)]:
                 wrong = dict(manifest, **{field: value})

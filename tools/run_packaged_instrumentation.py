@@ -93,7 +93,7 @@ def interruption(reporter_line, completed, total, active):
 
 
 VPN_LIFECYCLE_CLASS = 'io.syn443.android.VpnLifecycleTest'
-AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid')
+AC21_IDENTITY = (VPN_LIFECYCLE_CLASS, 'retainedTunStopsAndRestoresDnsAndIpv6ForAnotherUid')
 HANDOVER_IDENTITY = (VPN_LIFECYCLE_CLASS, 'nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent')
 AC15_IDENTITY = (VPN_LIFECYCLE_CLASS, 'unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid')
 RESOURCE_UI_IDENTITY = ('io.syn443.android.PrototypeTest', 'resourceSnapshotIsExplicitAndVisible')
@@ -597,26 +597,44 @@ def run_phase(root, command, seconds, expected):
     return suite
 
 
+def _verify_build(root):
+    manifest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'build-manifest.json').read_bytes())
+    commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    verify_apks(root, manifest, commit, int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']))
+
+
+def _instrumentation_command():
+    adb = ['adb', '-e']
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
+            or not re.fullmatch(rb'emulator-[0-9]+', subprocess.check_output([*adb, 'get-serialno']).strip())
+            or subprocess.check_output([*adb, 'emu', 'avd', 'name']).splitlines() != [b'syn443-ci', b'OK']):
+        raise ValueError('The test runner requires the disposable CI emulator')
+    return [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
+            'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
+            '-e', 'syn443CiFixtureWifi', 'api29-open',
+            'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
+
+
+def run_lockdown_probe(root):
+    """The external lifecycle case owns lockdown and its result, never the packaged aggregate."""
+    _verify_build(root)
+    command = _instrumentation_command()
+    if AC21_IDENTITY not in source_inventory(root):
+        raise ValueError('Missing retained TUN instrumentation source')
+    selection = ['-e', 'syn443RequireLockdown', 'true', '-e', 'class', '#'.join(AC21_IDENTITY)]
+    run_phase(root, command[:-1] + selection + command[-1:], 180, {AC21_IDENTITY})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('step', choices=('verify', 'run'))
     parser.add_argument('--timeout-seconds', type=int, choices=(1200, 1500), default=1200)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    manifest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'build-manifest.json').read_bytes())
-    commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
-    verify_apks(root, manifest, commit, int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']))
+    _verify_build(root)
     if args.step == 'verify':
         return
-    adb = ['adb', '-e']
-    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
-            or not re.fullmatch(rb'emulator-[0-9]+', subprocess.check_output([*adb, 'get-serialno']).strip())
-            or subprocess.check_output([*adb, 'emu', 'avd', 'name']).splitlines() != [b'syn443-ci', b'OK']):
-        raise ValueError('The test runner requires the disposable CI emulator')
-    command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'listener',
-               'io.syn443.android.NetBirdTestProgress,io.syn443.android.DiagnosticBundleTestProgress',
-               '-e', 'syn443CiFixtureWifi', 'api29-open',
-               'io.syn443.android.test/io.syn443.android.EnrollmentDriver']
+    command = _instrumentation_command()
     path = root / 'app/build/outputs/androidTest-results/connected/TEST-packaged.xml'
     # A failed/partial retry must never leave an earlier aggregate as evidence.
     path.unlink(missing_ok=True)

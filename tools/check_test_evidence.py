@@ -785,6 +785,7 @@ if mode=="emulator":
     assert photo_cases <= observed, "Missing chat photo format or pixel-limit evidence"
     assert ("io.syn443.android.LoginControllerTest", "cachedPolicyRefreshUsesTheSignedDeadlineOrFiveMinuteLimit") in {(c.get("classname"),c.get("name")) for c in cases}, "Signed refresh deadline coverage missing"
     route_required.add("adbLocalConfigPreviewDoesNotWriteAndApplyFencesStaleBase")
+    assert ("io.syn443.android.RouteLifecycleTest", "retainedTunUnderLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid") in set(identities), "Missing actual lockdown DNS and IPv6 outcome"
     assert ("io.syn443.android.RouteLifecycleTest", "adbRouteCheckTargetsOnlyTheSelectedOutbound") in set(identities), "Missing targeted ADB probe evidence"
     route_required.add("assignmentQuotedStringStreamingMatchesReferenceDefaultsEscapesAndUnicode")
     fatal_required={"competingVpnOwnsTunAndRevokesOriginalWithoutRetryFight","fatalCommandsCannotStartAnOffNativeOwner","uncaughtJavaFaultRecoversRealTunAndRetainsIntent","uncaughtNativeFaultRecoversRealTunAndRetainsIntent","fatalCrashSeriesPreservesRestartBudgetAndStopFencesLateRecovery",
@@ -942,7 +943,7 @@ if mode in SPLIT_DNS_TUN_REQUIRED:
 
 RETAINED_TUN_REQUIRED = {
     'emulator': [
-        ('io.syn443.android.VpnLifecycleTest', 'retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid'),
+        ('io.syn443.android.VpnLifecycleTest', 'retainedTunStopsAndRestoresDnsAndIpv6ForAnotherUid'),
     ],
 }
 if mode in RETAINED_TUN_REQUIRED:
