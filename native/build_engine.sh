@@ -270,6 +270,11 @@ go test github.com/netbirdio/netbird/client/underlaytest -run '^TestControlAndRe
 require_bridge_lock
 python3 "$root/tools/check_local_engine_sources.py"
 gomobile bind -target=android/arm64,android/amd64 -androidapi=29 -trimpath -tags=with_gvisor,with_utls,with_quic -ldflags='-checklinkname=0 -s -w -linkmode=external -extldflags=-Wl,-z,max-page-size=16384' -o "$work/engine.aar" .
+# gomobile v0.1.12 removes each generated libgojni tree, leaving two
+# empty ABI directories in the previously verified disposable bridge copy.
+# Never ignore arbitrary contents or follow links during the postflight.
+test -d "$work/bridge/build" && test ! -L "$work/bridge/build" || exit 1
+rmdir -- "$work/bridge/build/arm64" "$work/bridge/build/amd64" "$work/bridge/build"
 require_bridge_lock
 python3 "$root/tools/check_local_engine_sources.py"
 require_clean_source
