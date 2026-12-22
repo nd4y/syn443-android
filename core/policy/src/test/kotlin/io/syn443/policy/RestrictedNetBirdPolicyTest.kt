@@ -23,6 +23,19 @@ class RestrictedNetBirdPolicyTest {
         assertNull(failure.cause)
     }
 
+    @Test fun localHoldMarkersNeverAuthorizeTheirOwnLaunch() {
+        for (key in listOf("hold_for_path", "holdForPath", "HOLD-FOR-PATH",
+                "hold_identity_evidence", "holdIdentityEvidence", "HOLD-IDENTITY-EVIDENCE")) {
+            assertTrue(RestrictedNetBirdPolicy.isHoldField(key))
+            val field = "\"$key\":true"
+            deny(engine(withReturn.dropLast(1) + ",$field},$entry"))
+            deny(engine().dropLast(1) + ",\"a\":{$field},\"a\":{}}")
+            deny("{\"nested\": [{$field}]}")
+            deny("{\"\\u0068" + key.lowercase().drop(1) + "\":false}")
+            assertNull(RestrictedNetBirdPolicy.fromEngine("{\"text\":\"$key\"}"))
+        }
+    }
+
     @Test fun optionalDirectReturnBindsCanonicalDnsOriginAndPublicIPv4() {
         val legacy = requireNotNull(RestrictedNetBirdPolicy.fromEngine(engine()))
         assertNull(legacy.directReturnIPv4)

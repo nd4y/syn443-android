@@ -16,8 +16,10 @@ class RestrictedNetBirdPolicy private constructor(
         private const val FIELD = "restricted_detour"
         private const val RETURN = "direct_return_ipv4"
         private val returnFields = listOf(RETURN, "directReturnIPv4", "direct-return-ipv4")
+        private val holdFields = listOf("hold_for_path", "holdForPath", "hold-for-path",
+            "hold_identity_evidence", "holdIdentityEvidence", "hold-identity-evidence")
         // A quoted key can encode each ASCII character as six bytes.
-        private val markerLengths = (returnFields + FIELD).let { keys ->
+        private val markerLengths = (returnFields + holdFields + FIELD).let { keys ->
             (keys.minOf { it.length } + 2)..(keys.maxOf { it.length } * 6 + 2)
         }
         private val identifier = Regex("[A-Za-z0-9_-]{1,64}")
@@ -32,6 +34,8 @@ class RestrictedNetBirdPolicy private constructor(
 
         /** Reserved spellings, including aliases that must always be rejected. */
         fun isDirectReturnField(key: String) = returnFields.any { key.equals(it, ignoreCase = true) }
+
+        fun isHoldField(key: String): Boolean = holdFields.any { key.equals(it, ignoreCase = true) }
 
         private fun text(node: JsonObject, name: String) =
             (node[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -92,7 +96,8 @@ class RestrictedNetBirdPolicy private constructor(
          * Old engines without the marker keep their existing numeric/array limits. */
         private fun markers(raw: String): Set<String> {
             if ("\\u" !in raw && !raw.contains(FIELD, ignoreCase = true) &&
-                returnFields.none { raw.contains(it, ignoreCase = true) }) return emptySet()
+                returnFields.none { raw.contains(it, ignoreCase = true) } &&
+                holdFields.none { raw.contains(it, ignoreCase = true) }) return emptySet()
             val found = mutableSetOf<String>()
             var i = 0
             while (i < raw.length) {
@@ -108,6 +113,7 @@ class RestrictedNetBirdPolicy private constructor(
                 while (i < raw.length && raw[i] in " \r\n\t") i++
                 if (i >= raw.length || raw[i] != ':' || end - start !in markerLengths) continue
                 val key = Canonical.json.decodeFromString<String>(raw.substring(start, end))
+                require(!isHoldField(key))
                 if (key.equals(FIELD, ignoreCase = true)) require(key == FIELD && found.add(FIELD))
                 if (isDirectReturnField(key)) require(key == RETURN && found.add(RETURN))
             }

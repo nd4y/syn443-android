@@ -62,8 +62,26 @@ internal class RuntimePolicies(private val context:Context,
         login.confirmActiveAssignment(ticket,hash,canCommit)
     }.getOrDefault(false)
     fun render(raw: String?, root: java.io.File, routes: (NetBirdWifiRoutes?) -> Unit,
-               launched: (OverlayRuntimeMaterial.Stamp) -> Unit, observe: (EffectiveConfig) -> Unit): String =
-        if (login.ownsPolicy()) login.renderAssigned(checkNotNull(raw), root, routes, observe, launched) else EngineConfig.renderObserved(raw, root, routes, observe)
+               launched: (OverlayRuntimeMaterial.Stamp) -> Unit, held: () -> Unit = {},
+               observe: (EffectiveConfig) -> Unit): String {
+        if (!login.ownsPolicy()) return EngineConfig.renderObserved(raw, root, routes, observe)
+        val config = checkNotNull(raw)
+        val state = read()
+        val envelope = if (state.journal.phase == "applying") state.journal.candidate else state.journal.active
+        val binding = adaptiveBinding(envelope, state)
+        val plan = binding?.restrictedNetBird
+        if (plan != null) {
+            check(binding.contentHash == io.syn443.policy.Policy.hash(config) && plan.directReturnIPv4 != null)
+        }
+        val result = login.renderAssigned(config, root, routes, observe, launched, plan)
+        if (plan != null) {
+            // The same execution permit and enrolled account must still own
+            // this held launch. No raw configuration can choose this branch.
+            if (adaptiveBinding(envelope, state) !== binding) throw OverlayLaunchPending()
+            held()
+        }
+        return result
+    }
     fun overlayHasSetup(hash:String)=login.ownsPolicy() && login.overlayHasSetup(hash)
     fun overlayLaunchMode(hash:String)=if(login.ownsPolicy())login.overlayLaunchMode(hash) else ""
     fun overlayNeedsRotation(hash:String)=login.ownsPolicy() && login.overlayNeedsRotation(hash)
