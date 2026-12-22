@@ -207,10 +207,12 @@ def scan_payload(data, location, depth=0):
             members = archive.infolist()
             if len(members) > 4096 or sum(m.file_size for m in members) > 256 * 1024 * 1024:
                 return [(location, "archive-budget-exceeded")]
-            for member in members:
-                problems.extend((location, rule) for rule in sorted(findings(member.filename.encode())))
+            for index, member in enumerate(members, 1):
+                # A nested failure must never echo an untrusted entry name in CI.
+                child = f"{location}:entry-{index}"
+                problems.extend((child, rule) for rule in sorted(findings(member.filename.encode())))
                 if not member.is_dir():
-                    problems.extend(scan_payload(archive.read(member), location + ":" + member.filename, depth + 1))
+                    problems.extend(scan_payload(archive.read(member), child, depth + 1))
         return problems
     rules = findings(data)
     if data.startswith(b"\x7fELF") and "credential-url" in rules:
@@ -224,11 +226,12 @@ def scan_payload(data, location, depth=0):
 
 def scan_files(paths):
     problems = []
-    for path in paths:
+    for argument, path in enumerate(paths, 1):
         files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
-        for file in files:
-            data = file.read_bytes()
-            problems.extend(scan_payload(data, file.name))
+        for index, file in enumerate(files, 1):
+            location = f"input-{argument}:file-{index}"
+            problems.extend((location, rule) for rule in sorted(findings(file.name.encode())))
+            problems.extend(scan_payload(file.read_bytes(), location))
     return problems
 
 

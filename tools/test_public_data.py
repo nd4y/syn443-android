@@ -74,7 +74,7 @@ class PublicDataTest(unittest.TestCase):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as z:
             z.writestr("lib/x86_64/test.so", self.native_image(code, extra=secret))
-        self.assertIn(("native.aar:lib/x86_64/test.so", "credential-url"), scan_payload(archive.getvalue(), "native.aar"))
+        self.assertIn(("native.aar:entry-1", "credential-url"), scan_payload(archive.getvalue(), "native.aar"))
 
     def test_credential_url(self):
         self.assertIn("credential-url", findings(("https://" + "synthetic:placeholder@" + "example.invalid").encode()))
@@ -118,6 +118,20 @@ class PublicDataTest(unittest.TestCase):
                     (old[:12] + ":probe.txt", "private-domain"),
                     (binary[:12] + ":probe.bin", "unreviewed-binary"),
                 })
+
+    def test_payload_reports_keep_private_entry_names_out_of_diagnostics(self):
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as child:
+            child.writestr("ordinary", "https://" + "fixture:synthetic@" + "example.invalid")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ("sensitive." + "local")
+            with zipfile.ZipFile(path, "w") as parent:
+                parent.writestr("name\nartifact." + "local", inner.getvalue())
+            self.assertEqual(scan_files([path]), [
+                ("input-1:file-1", "private-domain"),
+                ("input-1:file-1:entry-1", "private-domain"),
+                ("input-1:file-1:entry-1:entry-1", "credential-url"),
+            ])
 
     def test_compressed_android_archive_members_are_scanned(self):
         with tempfile.TemporaryDirectory() as directory:

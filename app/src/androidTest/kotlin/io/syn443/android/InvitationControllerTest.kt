@@ -41,6 +41,7 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -63,13 +64,13 @@ class InvitationControllerTest {
             val state=InvitationState(Identity.random(),2,"pending_approval",pairCode,Identity.random(),"",now+600,Identity.random())
             val device=Identity.random();val access=Identity.random();val refresh=Identity.random()
         }
-        @Volatile private var recipient=Recipient("123456")
+        @Volatile private var recipient=Recipient("704951")
         val link get()=recipient.link
         val state get()=recipient.state
         val device get()=recipient.device
         val access get()=recipient.access
         val refresh get()=recipient.refresh
-        fun replaceInvitation(){recipient=Recipient("654321");approved=false}
+        fun replaceInvitation(){recipient=Recipient("397082");approved=false}
         val paths=CopyOnWriteArrayList<String>()
         val claimRequests=CopyOnWriteArrayList<Pair<String,String>>()
         val claimCodeHashes=CopyOnWriteArrayList<String>()
@@ -175,7 +176,7 @@ class InvitationControllerTest {
         assertTrue(controller.previewInvitation(id,server.link));until{!controller.status().getBoolean("busy")}
         assertEquals("verified",controller.invitationPreview(id).getString("state"));assertTrue(server.paths.isEmpty())
         controller.startInvitation(id);until{!controller.status().getBoolean("busy")}
-        val pending=journal.snapshot();assertEquals(LoginPhase.INVITING,pending.phase);assertEquals("123456",controller.status().getString("pairCode"));assertFalse(server.completed)
+        val pending=journal.snapshot();assertEquals(LoginPhase.INVITING,pending.phase);assertTrue(server.state.pairCode==controller.status().optString("pairCode"));assertFalse(server.completed)
         server.approved=true;controller.retry(pending.generation);until{!controller.status().getBoolean("busy")}
         val registered=journal.snapshot();assertEquals(LoginPhase.PROVISIONING,registered.phase);assertEquals(server.device,registered.deviceId);assertTrue(server.completed)
         assertTrue("/v1/device/policy" in server.paths);assertTrue(server.paths.none{it.contains("openid")});assertFalse(controller.allowsConnect())
@@ -321,18 +322,93 @@ class InvitationControllerTest {
         assertEquals(LoginPhase.SIGNED_OUT,journal.snapshot().phase);assertFalse(server.completed)
         assertTrue("/v1/invitations/abandon" in server.paths);assertThrows(IllegalStateException::class.java){DeviceKey.open(pending.keyAlias)}
     }
-    @Test fun abandonedInvitationCannotBindOrCompleteWithItsReplacementKey()=fixture {server,controller,journal,_->
+    private fun cleanWindow(output:String,begin:String,end:String,forbidden:List<String>):Boolean {
+        var started=false
+        var finished=false
+        for(line in output.lineSequence()) {
+            val marker = if (line.substringBefore(':').trimEnd()=="I/Syn443Privacy")
+                line.substringAfter(':',"").trim() else ""
+            when(marker) {
+                begin->{
+                    if(started)return false
+                    started=true
+                }
+                end->{
+                    if(!started || finished)return false
+                    finished=true
+                }
+                else->if(started && !finished && forbidden.any {it in line})return false
+            }
+        }
+        return started && finished
+    }
+
+    // Use only the application UID and the instrumented process. No shell identity,
+    // log buffer reset, file, or log output in assertion messages or artifacts.
+    private fun cleanProcessLog(begin:String,end:String,forbidden:List<String>):Boolean {
+        val pid=android.os.Process.myPid()
+        val process=try {
+            ProcessBuilder("/system/bin/logcat","-b","main","--pid=$pid","-v","tag","-d","-t","4096","*:V").start()
+        } catch(_:Exception) {return false}
+        val read=FutureTask<Boolean> {
+            val bytes=ByteArray(1024*1024)
+            try {
+                var size=0
+                process.inputStream.use {stream->
+                    while(size<bytes.size) {
+                        val n=stream.read(bytes,size,bytes.size-size)
+                        if(n<0)break
+                        size+=n
+                    }
+                }
+                size<bytes.size && cleanWindow(bytes.decodeToString(0,size),begin,end,forbidden)
+            } finally {bytes.fill(0)}
+        }
+        return try {
+            Thread(read,"invitation-log-check").apply {isDaemon=true;start()}
+            read.get(5,TimeUnit.SECONDS) && process.waitFor(1,TimeUnit.SECONDS) && process.exitValue()==0
+        } catch(_:Exception) {false} finally {
+            read.cancel(true)
+            process.destroyForcibly()
+            process.errorStream.close()
+            process.outputStream.close()
+        }
+    }
+
+    private fun auditInvitation(block:(Server,LoginController,LoginJournal,MutableList<String>)->Unit) {
+        val begin="start-"+UUID.randomUUID()
+        val end="finish-"+UUID.randomUUID()
+        val forbidden=mutableListOf("syn443://enroll/")
+        check(android.util.Log.i("Syn443Privacy",begin)>0)
+        fixture {server,controller,journal,_->block(server,controller,journal,forbidden)}
+        check(android.util.Log.i("Syn443Privacy",end)>0)
+        val first="I/Syn443Privacy: $begin"
+        val last="I/Syn443Privacy: $end"
+        // Exercise missing, misordered and duplicate boundaries in memory only.
+        assertTrue(cleanWindow("before\n$first\nordinary event\n$last\nafter",begin,end,forbidden))
+        for(window in listOf(first,last,"$last\n$first","$first\n$first\n$last","$first\n$last\n$last"))
+            assertFalse(cleanWindow(window,begin,end,forbidden))
+        for(value in forbidden) {
+            assertFalse(cleanWindow("$first\nI/Fixture: $value\n$last",begin,end,forbidden))
+            assertFalse(cleanWindow("$first\nI/$value: fixture\n$last",begin,end,forbidden))
+        }
+        assertTrue("Invalid or unsafe invitation log window",cleanProcessLog(begin,end,forbidden))
+    }
+
+    @Test fun abandonedInvitationCannotBindOrCompleteWithItsReplacementKey()=auditInvitation {server,controller,journal,forbidden->
         fun idle()=until{!controller.status().getBoolean("busy")}
         fun claim():LoginIntent {
             val id=UUID.randomUUID().toString().replace("-","")
             val link=server.link
-            val codeHash=Identity.hash(checkNotNull(link.toUri().getQueryParameter("code")).toByteArray())
+            val code=checkNotNull(link.toUri().getQueryParameter("code"))
+            forbidden.addAll(listOf(link,code,server.state.pairCode))
+            val codeHash=Identity.hash(code.toByteArray())
             assertTrue(controller.previewInvitation(id,link));idle()
             assertEquals("verified",controller.invitationPreview(id).getString("state"))
             controller.startInvitation(id);idle()
             val pending=journal.snapshot()
             assertEquals(LoginPhase.INVITING,pending.phase)
-            assertEquals(server.state.pairCode,controller.status().getString("pairCode"))
+            assertTrue(server.state.pairCode==controller.status().optString("pairCode"))
             assertEquals(server.state.ownerTag,pending.ownerTag)
             assertEquals(Identity.thumbprint(DeviceKey.open(pending.keyAlias).publicKey),pending.thumbprint)
             assertEquals(pending.thumbprint,server.claimRequests.last().first)
@@ -376,7 +452,7 @@ class InvitationControllerTest {
             server.statusOverride=reply
             controller.retry(second.generation);idle()
             assertEquals("INVALID_REPLY",controller.status().getString("reason"))
-            assertEquals(server.state.pairCode,controller.status().getString("pairCode"))
+            assertTrue(server.state.pairCode==controller.status().optString("pairCode"))
             assertEquals(second,journal.snapshot())
             assertFalse("/v1/invitations/complete" in server.paths)
             assertFalse("/v1/device/policy" in server.paths)

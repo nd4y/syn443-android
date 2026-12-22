@@ -1285,6 +1285,14 @@ INVITATION_ACCOUNT_REQUIRED = {
 if mode in INVITATION_ACCOUNT_REQUIRED:
     assert set(INVITATION_ACCOUNT_REQUIRED[mode]) <= set(identities), 'Missing active invitation boundary outcomes'
 
+PACKAGED_SHARED_ENTRY_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty'),
+    ],
+}
+if mode in PACKAGED_SHARED_ENTRY_REQUIRED:
+    assert set(PACKAGED_SHARED_ENTRY_REQUIRED[mode]) <= set(identities), 'Missing packaged ingress recovery'
+
 MESH_AND_ENROLLMENT_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ResolverDependencyTest', 'netBirdResolverRejectsExplicitAndInheritedBootstrapCycles'),
