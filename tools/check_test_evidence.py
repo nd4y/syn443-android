@@ -1149,6 +1149,16 @@ CHAT_HISTORY_MATCH_REQUIRED = {
 if mode in CHAT_HISTORY_MATCH_REQUIRED:
     assert set(CHAT_HISTORY_MATCH_REQUIRED[mode]) <= set(identities), 'Missing chat history and retry outcomes'
 
+INVENTORY_REPLY_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'restrictedInventoryRetryRequiresReadAfterGraceAndNewConsent'),
+        ('io.syn443.android.LoginControllerTest', 'restrictedInventoryDeclinesOnlyWhileTicketIsCurrent'),
+        ('io.syn443.android.LoginControllerTest', 'restrictedInventoryLogoutDropsLateConfirmationRead'),
+    ],
+}
+if mode in INVENTORY_REPLY_REQUIRED:
+    assert set(INVENTORY_REPLY_REQUIRED[mode]) <= set(identities), 'Missing time-bound inventory replies outcomes'
+
 HELD_PEER_REQUIRED = {
     'emulator': [
         ('io.syn443.android.HeldOverlayRenderTest', 'heldLaunchLocalizesOnlyTheExactKeylessVlessPeer'),

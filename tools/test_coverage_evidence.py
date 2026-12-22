@@ -54,6 +54,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing chat history and retry outcomes')
 
+    def test_late_inventory_replies_cannot_consume_new_consent(self):
+        self.assert_named_outcome_gate('INVENTORY_REPLY_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing time-bound inventory replies outcomes')
+
     def test_held_peer_needs_an_authorized_first_path(self):
         self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
             ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),

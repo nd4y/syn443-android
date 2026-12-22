@@ -90,6 +90,8 @@ class LoginControllerTest {
         var extendedOverlayVersion=2L
         val extendedOverlayMethods=mutableListOf<String>()
         var extendedOverlayReads=0
+        var denyExtendedProposal:(()->Unit)?=null
+        var beforeExtendedReadReply:((Int)->Unit)?=null
         val restrictedReads=mutableListOf<Pair<Boolean,Boolean>>()
         var maximumCapabilityCount=18
         val capabilityBodies=mutableListOf<String>()
@@ -243,6 +245,10 @@ class LoginControllerTest {
                 check(input.keys==setOf("requestId","previousHash","capabilities"))
                 check(input.getValue("previousHash").jsonPrimitive.content==digest(head))
                 check(input.getValue("capabilities")==names(full) && full.containsAll(head) && head!=full)
+                denyExtendedProposal?.let { deny ->
+                    deny()
+                    return reply(403,"""{"code":"access_denied"}""")
+                }
                 if(!holdCapabilities) {
                     extendedOverlayHead=full
                     extendedOverlayVersion++
@@ -258,6 +264,7 @@ class LoginControllerTest {
                 }
             }
             val response=reply(text=Canonical.encode(result))
+            if(method=="GET")beforeExtendedReadReply?.invoke(extendedOverlayReads)
             return response.copy(headers=response.headers+("x-syn443-device-capability-schema" to listOf("22/19")))
         }
         override fun request(method:String,url:String,headers:Map<String,String>,body:ByteArray?,scope:BoundedHttp.Scope,maxBody:Int):Reply {
@@ -4245,6 +4252,101 @@ class LoginControllerTest {
             assertEquals(expected,f.server.extendedOverlayMethods)
             assertEquals(List(expected.size){"/v1/device/capabilities"},f.server.paths.drop(requests))
         }
+    }
+
+    @Test fun restrictedInventoryRetryRequiresReadAfterGraceAndNewConsent() {
+        val offset=AtomicLong()
+        fixture(reportVpnOn={false},monotonicMillis={SystemClock.elapsedRealtime()+offset.get()}) { f ->
+            f.startRestrictedOverlay()
+            f.server.holdCapabilities=true
+            val first=f.restrictedState("AVAILABLE")
+            assertTrue(f.controller.submitRestrictedInventory(first,true))
+            f.idle()
+            val proposal=f.server.capabilityBodies.last()
+            val expired=f.restrictedState("PENDING")
+            offset.addAndGet(90_000)
+            f.server.clockAdvanceMs+=90_000
+            assertFalse(f.controller.submitRestrictedInventory(expired,false))
+            // Time alone never offers another POST. A new read must still see an incomplete head.
+            val poll=f.restrictedState("PENDING")
+            assertFalse(f.controller.submitRestrictedInventory(poll,true))
+            assertTrue(f.controller.submitRestrictedInventory(poll,false))
+            f.idle()
+            val retry=f.restrictedState("RETRY")
+            assertEquals(listOf("GET","POST","GET"),f.server.extendedOverlayMethods)
+            assertFalse(f.journal.hasRestrictedNetBird(f.journal.snapshot()))
+            assertFalse(f.controller.submitRestrictedInventory(first,true))
+            assertFalse(f.controller.submitRestrictedInventory(retry,false))
+            f.server.holdCapabilities=false
+            assertTrue(f.controller.submitRestrictedInventory(retry,true))
+            f.idle()
+            assertFalse(f.controller.submitRestrictedInventory(retry,true))
+            f.restrictedState("APPROVED")
+            assertTrue(f.journal.hasRestrictedNetBird(f.journal.snapshot()))
+            assertEquals(listOf("GET","POST","GET","GET","POST","GET"),f.server.extendedOverlayMethods)
+            assertTrue(proposal==f.server.capabilityBodies.last())
+        }
+    }
+
+    @Test fun restrictedInventoryDeclinesOnlyWhileTicketIsCurrent() {
+        val offset=AtomicLong()
+        fixture(reportVpnOn={false},monotonicMillis={SystemClock.elapsedRealtime()+offset.get()}) { f ->
+            val login=f.startRestrictedOverlay()
+            fun advance(ms:Long) {
+                offset.addAndGet(ms)
+                f.server.clockAdvanceMs+=ms
+            }
+            f.server.denyExtendedProposal={}
+            assertTrue(f.controller.submitRestrictedInventory(f.restrictedState("AVAILABLE"),true))
+            f.idle()
+            val retry=f.restrictedState("DECLINED")
+            assertEquals(listOf("GET","POST"),f.server.extendedOverlayMethods)
+            assertFalse(f.journal.hasRestrictedNetBird(login))
+            // The same 403 arrives during a later review, just after its ticket expires.
+            advance(75_000)
+            f.server.denyExtendedProposal={advance(15_000)}
+            assertTrue(f.controller.submitRestrictedInventory(retry,true))
+            f.idle()
+            assertEquals(90_000L,offset.get())
+            assertEquals(listOf("GET","POST","GET","POST"),f.server.extendedOverlayMethods)
+            val pending=f.restrictedState("PENDING")
+            assertFalse(f.controller.submitRestrictedInventory(pending,true))
+            assertFalse(f.journal.hasRestrictedNetBird(login))
+        }
+    }
+
+    @Test fun restrictedInventoryLogoutDropsLateConfirmationRead()=fixture(reportVpnOn={false}) { f ->
+        val previous=f.startRestrictedOverlay()
+        val entered=CountDownLatch(1)
+        val release=CountDownLatch(1)
+        val returned=AtomicBoolean()
+        f.server.beforeExtendedReadReply={ read ->
+            if(read==2) {
+                entered.countDown()
+                check(release.await(12,TimeUnit.SECONDS))
+                returned.set(true)
+            }
+        }
+        val ticket=f.restrictedState("AVAILABLE")
+        try {
+            assertTrue(f.controller.submitRestrictedInventory(ticket,true))
+            assertTrue(entered.await(12,TimeUnit.SECONDS))
+            assertEquals(CapabilityNegotiation.restrictedInventory,f.server.extendedOverlayHead)
+            assertFalse(f.journal.hasRestrictedNetBird(previous))
+            f.controller.cancel()
+        } finally {release.countDown()}
+        f.idle()
+        assertTrue(returned.get())
+        assertEquals(LoginPhase.SIGNED_OUT,f.journal.snapshot().phase)
+        f.restrictedState("HIDDEN")
+        f.server.beforeExtendedReadReply=null
+        val next=f.startRestrictedOverlay()
+        assertNotEquals(previous.generation,next.generation)
+        assertNotEquals(previous.thumbprint,next.thumbprint)
+        assertFalse(f.controller.submitRestrictedInventory(ticket,true))
+        f.restrictedState("AVAILABLE")
+        assertFalse(f.journal.hasRestrictedNetBird(next))
+        assertEquals(listOf("GET","POST","GET"),f.server.extendedOverlayMethods)
     }
 
     @Test fun restrictedInventoryLogoutRejectsOldSessionTicket()=fixture(reportVpnOn={false}) { f ->
