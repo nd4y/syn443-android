@@ -255,6 +255,8 @@ internal object TransportPaths {
             }
         }
         val declared = mutableSetOf<String>()
+        // Only an omitted DNS block receives the engine's local resolver.
+        if (!config.has("dns")) declared.add("physical-dns")
         for (i in 0 until servers.length()) {
             val server = servers.getJSONObject(i)
             server.canonical("tag", "domain_resolver")
@@ -432,9 +434,13 @@ internal object TransportPaths {
                 if (':' in host) require(path.ipv6Probe) { "urltest_ipv6_unavailable" }
             }
         }
+        config.canonical("dns", "route")
         val dns = config.optJSONObject("dns")
+        require(!config.has("dns") || dns != null) { "invalid_dns" }
         dns?.canonical("servers")
-        dns?.optJSONArray("servers")?.let { servers ->
+        val declaredServers = dns?.optJSONArray("servers")
+        require(dns?.has("servers") != true || declaredServers != null) { "invalid_dns_servers" }
+        declaredServers?.let { servers ->
             for (index in 0 until servers.length()) {
                 val server = servers.getJSONObject(index)
                 server.canonical("type", "detour", "server")
@@ -448,7 +454,7 @@ internal object TransportPaths {
                 if (':' in server.text("server")) require(path.ipv6) { "dns_ipv6_unavailable" }
             }
         }
-        dns?.optJSONArray("servers")?.let { checkResolverDependencies(config, byTag, it) }
+        checkResolverDependencies(config, byTag, declaredServers ?: JSONArray())
         // Only constrain explicit transport-specific routes. A general TCP-only
         // exit can still be used with UDP blocked by the engine.
         val route = config.optJSONObject("route")
