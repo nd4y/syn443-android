@@ -34,6 +34,20 @@ and prove a safe return to Direct. A failed check, a cancelled transition
 or an uncertain stop cannot authorize another path. Verify the complete
 transition with a managed peer and independent network observations.
 
+## Explicit direct management target
+
+A signed managed NetBird plan may pair the restricted detour with
+`direct_return_ipv4`. This is a single public IPv4 address for a future
+direct management check against the signed HTTPS origin on port 443.
+It does not change the management URL or authorize a DNS lookup.
+The field is absent by default. Without it a restricted connection
+cannot be switched to Direct by a positive observation.
+
+Both launch projections remove the permission. Tests check a changed
+origin, address substitution, aliases, a missing grant, local imports
+and unrelated nodes. The client still does not advertise the restricted
+capability. Live return probing and Wi-Fi recovery need separate tests.
+
 ## Restricted-mode management scheduling
 
 The controller accepts an idle routing owner on the confirmed physical

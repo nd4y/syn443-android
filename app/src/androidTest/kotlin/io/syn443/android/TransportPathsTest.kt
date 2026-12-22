@@ -211,6 +211,26 @@ class TransportPathsTest {
         graphDenied(root, "transport_cycle")
     }
 
+    @Test fun directReturnPermissionCannotEnterLocalConfigOrAnUnrelatedTransport() {
+        val target = "8.8.4.4"
+        val field = "direct_return_ipv4"
+        val mesh = restrictedMesh("Exit").put(field, target)
+        val valid = config(mesh, hop("Exit", "vless"))
+        TransportPaths.validate(valid)
+        denied(valid, "restricted_overlay_unavailable")
+        for (alias in listOf(field, "DIRECT_RETURN_IPV4", "directReturnIPv4", "direct-return-ipv4", "d\u0131rect_return_ipv4")) {
+            val ordinary = config(hop("Exit", "vless").put(alias, target))
+            graphDenied(ordinary, "ambiguous_transport_field")
+            denied(ordinary, "restricted_overlay_unavailable")
+            val direct = managedMesh("Mesh", "network").put("connection_mode", "direct").put(alias, target)
+            graphDenied(config(direct))
+            denied(config(direct), "restricted_overlay_unavailable")
+            denied(config(hop("Exit", "vless").put("extra", JSONObject().put(alias, target))),
+                "restricted_overlay_unavailable")
+            if (alias != field) graphDenied(config(restrictedMesh("Exit").put(alias, target), hop("Exit", "vless")))
+        }
+    }
+
     @Test fun restrictedNetBirdRejectsLocalMixedAndAliasedAssignments() {
         val exit = hop("Exit", "vless")
         val mesh = restrictedMesh("Exit")

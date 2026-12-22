@@ -100,6 +100,26 @@ class AdaptivePolicyTest {
         rejected { verify(withEngine(previous, marked).copy(contentHash = previous.contentHash)) }
     }
 
+    @Test fun signedDirectReturnRequiresRestrictedPlanAndKeepsAdmissionDisabled() {
+        val target = ",\"direct_return_ipv4\":\"8.8.4.4\""
+        val marked = managedEngine("direct", ",\"restricted_detour\":\"Exit_1\"$target")
+        val base = payload(marked)
+        val candidate = base.copy(requiredCapabilities = base.requiredCapabilities + prerequisites + Policy.NETBIRD_RESTRICTED)
+        val plan = requireNotNull(Policy.restrictedNetBirdPlan(candidate, marked))
+        assertEquals("https://mesh.example.invalid", plan.managementOrigin)
+        assertEquals("8.8.4.4", plan.directReturnIPv4)
+        assertFalse(Policy.NETBIRD_RESTRICTED in Policy.capabilities)
+        rejected { verify(candidate) }
+        val previous = base.copy(requiredCapabilities = base.requiredCapabilities + prerequisites)
+        rejected { Policy.restrictedNetBirdPlan(previous, marked) }
+        rejected { verify(previous) }
+        for (outside in listOf(managedEngine("direct", target), managedEngine("vless", ",\"detour\":\"Exit_1\"$target"))) {
+            val signed = withEngine(previous, outside)
+            rejected { Policy.restrictedNetBirdPlan(signed, outside) }
+            rejected { verify(signed) }
+        }
+    }
+
     private val drop = """{"network":["udp"],"action":"reject","method":"drop"}"""
     private fun rules(count: Int) = List(count) {
         """{"network":["tcp"],"port":[${4000 + it}],"action":"route","outbound":"Exit_1"}"""

@@ -232,6 +232,9 @@ internal object TransportPaths {
             // The optional branch is exclusive with an ordinary detour. Count
             // its full span even when a caller is inspecting a direct network.
             val restricted = node.has("restricted_detour")
+            for (key in node.keys()) if (RestrictedNetBirdPolicy.isDirectReturnField(key)) {
+                require(restricted && key == "direct_return_ipv4") { "ambiguous_transport_field" }
+            }
             val detour = if (restricted) {
                 require(byTag.values.count { it.opt("type") == "netbird" } == 1) {
                     "one NetBird identity per native process"

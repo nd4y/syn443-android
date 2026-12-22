@@ -96,6 +96,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 8, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing managed NetBird handoff outcomes')
 
+    def test_direct_return_requires_explicit_authority_and_projection_boundaries(self):
+        self.assert_named_outcome_gate('DIRECT_RETURN_REQUIRED', [
+            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing explicit direct management target outcomes')
+
     def test_restricted_netbird_requires_signed_plan_and_graph_tests(self):
         self.assert_named_outcome_gate('RESTRICTED_NETBIRD_REQUIRED', [
             ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),

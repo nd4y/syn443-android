@@ -209,6 +209,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             if (binding.revision != previous.revision || binding.leaseDeadlineElapsed != previous.leaseDeadlineElapsed ||
                 binding.cellularDetection?.contentHash != previous.cellularDetection?.contentHash ||
                 binding.restrictedNetBird?.restrictedDetour != previous.restrictedNetBird?.restrictedDetour ||
+                binding.restrictedNetBird?.managementOrigin != previous.restrictedNetBird?.managementOrigin ||
+                binding.restrictedNetBird?.directReturnIPv4 != previous.restrictedNetBird?.directReturnIPv4 ||
                 binding.restrictedNetBird?.overlayTag != previous.restrictedNetBird?.overlayTag) restrictedAckAt = -1L
             boundPolicy=binding;policyRevision=binding.revision
             if(manualCheck?.revision?.let {it!=policyRevision}==true)publishSearch()

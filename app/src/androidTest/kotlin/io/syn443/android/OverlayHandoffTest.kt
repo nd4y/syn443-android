@@ -18,7 +18,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OverlayHandoffTest {
-    internal class Fixture(val restricted: Boolean = true, private val includeMeshRoute: Boolean = false) {
+    internal class Fixture(val restricted: Boolean = true, private val includeMeshRoute: Boolean = false,
+                           private val allowReturn: Boolean = !restricted) {
         val digest: String = Identity.hash("fixture-reference".toByteArray())
         val origin = "https://control.example.invalid"
         private val grant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
@@ -37,7 +38,7 @@ class OverlayHandoffTest {
                 .put(JSONObject().put("type", "netbird").put("tag", "Mesh")
                     .put("management_url", origin).put("connection_mode", "direct")
                     .put("direct_ice_timeout_seconds", 8).put("restricted_detour", "Exit")
-                    .put("managed", material))
+                    .put("managed", material).also { if (allowReturn) it.put("direct_return_ipv4", "8.8.4.4") })
             return engine.toString()
         }
 
@@ -225,6 +226,23 @@ class OverlayHandoffTest {
                 assertEquals(event, 1, calls.count { it == "release" })
                 assertEquals(event, 1, calls.count { it == "cancel" })
             }
+        }
+    }
+
+    @Test fun aSuccessfulReturnObservationStillRequiresASeparateSignedTarget() {
+        with(Fixture(restricted = false, allowReturn = false)) {
+            assertNull(plan.directReturnIPv4)
+            assertNull(offer())
+        }
+        for (restricted in listOf(true, false)) with(Fixture(restricted = restricted, allowReturn = true)) {
+            assertEquals("8.8.4.4", plan.directReturnIPv4)
+            val config = render(ready())
+            assertFalse(config.contains("direct_return_ipv4"))
+            assertFalse(config.contains("8.8.4.4"))
+            val nodes = JSONObject(config).getJSONArray("outbounds")
+            val peer = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("type") == "netbird" }
+            assertEquals(origin, peer.getString("management_url"))
+            assertEquals(if (restricted) "vless" else "direct", peer.getString("connection_mode"))
         }
     }
 
