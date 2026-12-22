@@ -116,7 +116,7 @@ class ControlProvider : ContentProvider() {
                 try {
                     java.io.DataInputStream(input).readFully(bytes)
                     require(input.read() == -1)
-                    return String(bytes, Charsets.UTF_8)
+                    return io.syn443.policy.Policy.utf8(bytes)
                 } finally { bytes.fill(0) }
             }
         } finally {
@@ -656,7 +656,8 @@ class ControlProvider : ContentProvider() {
                 "import", "import-file" -> {
                     val raw = stagedImport ?: run {
                         require(!store.checkpoint().desiredOn) { "stop before importing" }
-                        Base64.decode(requireNotNull(arg), Base64.NO_WRAP).toString(Charsets.UTF_8)
+                        val bytes = Base64.decode(requireNotNull(arg), Base64.NO_WRAP)
+                        try { io.syn443.policy.Policy.utf8(bytes) } finally { bytes.fill(0) }
                     }
                     store.importConfig(raw, debugShell = debugLocalWrite &&
                         arg == Base64.encodeToString(raw.toByteArray(), Base64.NO_WRAP))

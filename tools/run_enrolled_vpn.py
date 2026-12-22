@@ -1,6 +1,7 @@
 """Actual TLS/PKCE/DPoP -> controller -> signed policy -> isolated Go/TUN on a disposable emulator."""
 import base64
 import copy
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -204,15 +205,82 @@ def _assignment_stamp(revision, active):
             or policy.get('phase') != 'committed' or type(policy.get('activeRevision')) is not int
             or policy['activeRevision'] != 1 or type(policy.get('activationGeneration')) is not int):
         raise AssertionError('Active signed assignment not confirmed' if active else 'Stopped signed assignment not confirmed')
+    return state['generation'], policy['activationGeneration'], _local_config_digest()
+
+
+def _check_staging():
+    entries = adb('shell', 'run-as', PACKAGE, 'ls', '-1', 'no_backup').splitlines()
+    if (b'operator-import.json' in entries
+            or any(name.startswith((b'operator-import-', b'operator-local-config-')) for name in entries)):
+        raise AssertionError('Local configuration staging cleanup not confirmed')
+    return entries
+
+
+def _local_config_digest():
     # A managed status alone can mask a write to the dormant local fallback.
     digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', 'no_backup/vpn-config.enc').split()
     if len(digest) != 2 or not re.fullmatch(rb'[0-9a-f]{64}', digest[0]) or digest[1] != b'no_backup/vpn-config.enc':
         raise AssertionError('Local configuration not confirmed')
-    entries = adb('shell', 'run-as', PACKAGE, 'ls', '-1', 'no_backup').splitlines()
-    if (b'vpn-config.enc' not in entries or b'operator-import.json' in entries
-            or any(name.startswith((b'operator-import-', b'operator-local-config-')) for name in entries)):
-        raise AssertionError('Local configuration staging cleanup not confirmed')
-    return state['generation'], policy['activationGeneration'], digest[0]
+    if b'vpn-config.enc' not in _check_staging():
+        raise AssertionError('Local configuration not confirmed')
+    return digest[0]
+
+
+@contextmanager
+def _staged_legacy_import(raw):
+    path = 'no_backup/operator-import.json'
+    try:
+        subprocess.run(['adb', '-e', 'shell', '-T', 'run-as', PACKAGE, 'dd', 'of=' + path],
+                       input=raw, capture_output=True, check=True, timeout=15)
+        call('status')  # An unrelated method must leave the staged file alone.
+        digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', path).split()
+        if digest != [hashlib.sha256(raw).hexdigest().encode('ascii'), path.encode('ascii')]:
+            raise AssertionError('Legacy import staging not confirmed')
+        yield
+    finally:
+        adb('shell', 'run-as', PACKAGE, 'rm', '-f', path)
+
+
+def verify_unmanaged_imports(config):
+    # Run before enrollment so policy or VPN state cannot mask a decoder failure.
+    def stopped():
+        state = call('status')
+        policy = state.get('policy')
+        if (state.get('phase') != 'Off' or state.get('desiredOn') is not False
+                or state.get('engineStateKnown') is not True or state.get('engineActive') is not False
+                or type(state.get('generation')) is not int
+                or not isinstance(policy, dict) or policy.get('managed') is not False):
+            raise AssertionError('Stopped unmanaged configuration not confirmed')
+        return state
+
+    generation = stopped()['generation']
+    _check_staging()
+
+    def confirmed(raw, receipt=None):
+        revision = hashlib.sha256(raw).hexdigest()
+        state = stopped()
+        if (state['generation'] != generation or state.get('configRevision') != revision
+                or receipt is not None and receipt.get('configRevision') != revision):
+            raise AssertionError('Unexpected local import revision or generation')
+        return _local_config_digest()
+
+    # A literal U+FFFD is legal. A lossy decoder would turn the malformed byte
+    # into this same accepted JSON value, instead of refusing the import.
+    valid = b'{"outbounds":[{"type":"direct","tag":"fixture-\xef\xbf\xbd"}]}'
+    malformed = valid.replace(b'\xef\xbf\xbd', b'\xff')
+    with _staged_legacy_import(valid):
+        confirmed(valid, call('import-file'))
+
+    # Restore the exact synthetic fallback expected by the signed assignment.
+    base = json.dumps(config, separators=(',', ':')).encode()
+    before = confirmed(base, call('import', base64.b64encode(base).decode('ascii')))
+    with _staged_legacy_import(malformed):
+        _expect_write_refusal('import-file', None, b'command_rejected')
+        if confirmed(base) != before:
+            raise AssertionError('Malformed file import changed the encrypted configuration')
+    _expect_write_refusal('import', base64.b64encode(malformed).decode('ascii'), b'command_rejected')
+    if confirmed(base) != before:
+        raise AssertionError('Malformed inline import changed the encrypted configuration')
 
 
 def verify_enrolled_write_lock(config, *, active=False):
@@ -232,18 +300,9 @@ def verify_enrolled_write_lock(config, *, active=False):
 
     # The legacy file method rejects before reading while Online and after reading
     # while Off under a signed assignment. Both paths own the same private file.
-    path = 'no_backup/operator-import.json'
-    try:
-        subprocess.run(['adb', '-e', 'shell', '-T', 'run-as', PACKAGE, 'dd', 'of=' + path],
-                       input=raw, capture_output=True, check=True, timeout=15)
-        call('status')  # An unrelated method must leave the staged file alone.
-        digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', path).split()
-        if digest != [candidate.encode('ascii'), path.encode('ascii')]:
-            raise AssertionError('Legacy import staging not confirmed')
+    with _staged_legacy_import(raw):
         _expect_write_refusal('import-file', None, b'command_rejected')
         unchanged()  # Detect a provider leak before the driver's own cleanup.
-    finally:
-        adb('shell', 'run-as', PACKAGE, 'rm', '-f', path)
     if active:
         return
 
@@ -1560,7 +1619,7 @@ def main():
         if fixture:
             adb('reverse','--remove','tcp:'+str(fixture.server.server_port));fixture.close();fixture=None
     def setup(pending=False, telemetry=None, installer=False, wifi_required=False, diagnostic=False, support_status=False,
-              support_reconnect=False, single_tap=False):
+              support_reconnect=False, single_tap=False, check_imports=False):
         nonlocal fixture
         device=None
         if installer:
@@ -1575,7 +1634,10 @@ def main():
         close_fixture();call('policy-test-reset');call('test-reset')
         if telemetry or wifi_required:
             prepare_emulator_wifi()
-        call('import',base64.b64encode(json.dumps(config,separators=(',',':')).encode()).decode())
+        if check_imports:
+            verify_unmanaged_imports(config)
+        else:
+            call('import',base64.b64encode(json.dumps(config,separators=(',',':')).encode()).decode())
         call('test-health','synthetic-http');proxy.allowed=True
         # Keep the assignment valid for the first periodic job while the access token rotates.
         fixture=Fixture(config,assigned_device=device,policy_ttl_seconds=3600 if telemetry=='stopped' else 600)
@@ -1652,6 +1714,7 @@ def main():
                                  'enrolledStoppedTelemetryUsesScheduledWorkWithoutRevivingVpn':'stopped'}
                 driver_result=setup(name=='enrolledPendingAssignmentRetriesWhileVisible',
                                     telemetry=telemetry_modes.get(name), installer=installer_only,
+                                    check_imports=name=='enrolledSignedAssignmentStartsRealTun',
                                     single_tap=name=='enrolledNegotiatedFailoverAutonomouslySwitchesWorkingTun',
                                     wifi_required=name in ('enrolledOperatorModeKeepsTrafficOnTheObservedWiFiPath',
                                         'enrolledSignedAssignmentStartsRealTun','enrolledDiagnosticWindowSendsFrozenCountersOnce',

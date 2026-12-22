@@ -164,6 +164,81 @@ class ManagedWriteLockTest(unittest.TestCase):
                 driver.verify_enrolled_write_lock(self.config)
 
 
+class LegacyImportTest(unittest.TestCase):
+    def exercise(self, fault=None):
+        config = {'outbounds': [{'type': 'direct', 'tag': 'original'}]}
+        base = json.dumps(config, separators=(',', ':')).encode()
+        state = dict(phase='Off', generation=5, desiredOn=False, engineActive=False,
+                     engineStateKnown=True, policy={'managed': False})
+        path = 'no_backup/operator-import.json'
+        staged, actions = {}, []
+        fingerprint = b'c' * 64
+
+        def stage(command, *, input, **kw):
+            self.assertEqual('of=' + path, command[-1])
+            self.assertNotIn(path, staged)
+            staged[path] = input
+
+        def call(method, arg=None):
+            if method == 'status':
+                return state.copy()
+            actions.append(method)
+            if method == 'import-file':
+                raw = staged.pop(path)
+                self.assertIn('\ufffd', json.loads(raw)['outbounds'][0]['tag'])
+            else:
+                self.assertEqual('import', method)
+                raw = base64.b64decode(arg, validate=True)
+                self.assertEqual(base, raw)
+            state['configRevision'] = hashlib.sha256(raw).hexdigest()
+            return {'configRevision': '0' * 64} if fault == 'receipt' else state.copy()
+
+        def adb(*args):
+            nonlocal fingerprint
+            if args[:3] == ('shell', 'run-as', PACKAGE):
+                if args[3:] == ('ls', '-1', 'no_backup'):
+                    return b'vpn-config.enc\n' + (b'operator-import.json\n' if staged else b'')
+                if args[3:] == ('rm', '-f', path):
+                    staged.clear()
+                    return b''
+                self.assertEqual('sha256sum', args[3])
+                digest = hashlib.sha256(staged[path]).hexdigest().encode() if args[4] == path else fingerprint
+                return digest + b'  ' + args[4].encode() + b'\n'
+            method = args[6]
+            actions.append(method)
+            raw = staged[path] if method == 'import-file' else base64.b64decode(args[8], validate=True)
+            with self.assertRaises(UnicodeDecodeError):
+                raw.decode()
+            self.assertIn('\ufffd', json.loads(raw.decode(errors='replace'))['outbounds'][0]['tag'])
+            if fault != 'leak':
+                staged.clear()
+            if fault == 'accepted':
+                return b'Result: Bundle[{ok=true}]\n'
+            if fault == method:
+                fingerprint = b'd' * 64
+            if fault == 'generation':
+                state['generation'] += 1
+            return b'Result: Bundle[{ok=false, error=command_rejected}]\n'
+
+        with patch.object(driver, 'call', side_effect=call), patch.object(driver, 'adb', side_effect=adb), \
+                patch.object(driver.subprocess, 'run', side_effect=stage):
+            try:
+                driver.verify_unmanaged_imports(config)
+            finally:
+                self.assertFalse(staged)
+        self.assertEqual(['import-file', 'import'] * 2, actions)
+
+    def test_valid_replacement_and_malformed_input_take_distinct_paths(self):
+        self.exercise()
+
+    def test_false_success_or_hidden_writes_fail_the_driver(self):
+        for fault, message in [('leak', 'staging cleanup'), ('accepted', 'receipt'),
+                               ('receipt', 'revision'), ('generation', 'generation'),
+                               ('import', 'encrypted'), ('import-file', 'encrypted')]:
+            with self.subTest(fault=fault), self.assertRaisesRegex(AssertionError, message):
+                self.exercise(fault)
+
+
 class SignedProbeTest(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
