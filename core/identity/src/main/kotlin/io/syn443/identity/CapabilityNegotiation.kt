@@ -43,11 +43,13 @@ object CapabilityNegotiation {
 
     // Additive device availability only. Enrollment, invitations and policy
     // admission retain their own declarations and checks.
-    internal val restrictedInventory:List<String> = Collections.unmodifiableList(
+    val restrictedInventory:List<String> = Collections.unmodifiableList(
         canonical(IdentityOperation.supportedCapabilities + listOf(
             CELLULAR_DETECTION, NETBIRD_DIRECT, NETBIRD_VLESS, Policy.NETBIRD_RESTRICTED
         ), extendedCount).also { check(it.size == extendedCount) }
     )
+
+    fun hasRestrictedAvailability(approved:List<String>?):Boolean = restrictedInventory == approved
 
     internal fun declaration(input:List<String>):List<String> {
         require(input.size<=maxDeclaredCount && CELLULAR_DETECTION !in input)

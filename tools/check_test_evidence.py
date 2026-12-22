@@ -1051,8 +1051,46 @@ RESTRICTED_OWNER_REQUIRED = {
 if mode in RESTRICTED_OWNER_REQUIRED:
     assert set(RESTRICTED_OWNER_REQUIRED[mode]) <= set(identities), 'Missing confirmed owner and probe scheduling outcomes'
 
+RESTRICTED_RECEIPTS_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'visibleOverlayRefreshUsesOnlyApprovedInventoryAndPersistsSeparateReceipts'),
+        ('io.syn443.android.LoginJournalTest', 'restrictedApprovalRequiresEveryIndependentReceiptAndKeepsTheCredentialBlob'),
+        ('io.syn443.android.LoginJournalTest', 'restrictedReceiptCannotCrossInstallationSessionKeyOrRetirement'),
+    ],
+}
+if mode in RESTRICTED_RECEIPTS_REQUIRED:
+    assert set(RESTRICTED_RECEIPTS_REQUIRED[mode]) <= set(identities), 'Missing restricted peer receipt outcomes'
+
+RESTRICTED_AUTH_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.AssignmentsTest', 'restrictedAssignmentsRequireCompleteAvailabilityAndBoundAuthority'),
+        ('io.syn443.identity.AssignmentsTest', 'fullInventoryPreservesOrdinaryManagedAndCellularAssignments'),
+        ('io.syn443.identity.AssignmentsTest', 'restrictedJournalRenewalAndRollbackRecheckTheLiveApproval'),
+        ('io.syn443.identity.AssignmentsTest', 'offlineReauthenticationDoesNotRecoverRestrictedApprovalFromTheJournal'),
+        ('io.syn443.identity.AuthProtocolTest', 'restrictedPolicyUsesBothOptInsOnlyForTheBoundDeviceRead'),
+        ('io.syn443.identity.AuthProtocolTest', 'approvedInventoryCannotBeRetainedAcrossAnExpiredReadOrDispatch'),
+        ('io.syn443.identity.AuthProtocolTest', 'restrictedPolicyCannotDowngradeOrBorrowAnOrdinaryApproval'),
+        ('io.syn443.identity.AuthProtocolTest', 'restrictedPolicyRechecksTheOwnerAndDeadlineAtDispatchAndReceipt'),
+        ('io.syn443.identity.CapabilityNegotiationTest', 'restrictedAvailabilityRequiresTheExactImmutableApprovedInventory'),
+        ('io.syn443.identity.LoginPayloadTest', 'restrictedInventoryIsBoundToALiveSessionAndNeverAcceptedOnDisk'),
+    ],
+}
+if mode in RESTRICTED_AUTH_REQUIRED:
+    assert set(RESTRICTED_AUTH_REQUIRED[mode]) <= set(identities), 'Missing bound restricted assignment outcomes'
+
+RESTRICTED_POLICY_REQUIRED = {
+    'policy': [
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedRestrictedBoundAdmitsOnlyTheExplicitReaderAndKeepsOrdinaryPolicies'),
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedRestrictedBoundRequiresTargetDetectorAndExactCapabilities'),
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedRestrictedBoundRetainsSignatureLeaseAndInstallationBinding'),
+        ('io.syn443.policy.AdaptivePolicyTest', 'signedRestrictedBoundKeepsTheSixteenCapabilityLimit'),
+    ],
+}
+if mode in RESTRICTED_POLICY_REQUIRED:
+    assert set(RESTRICTED_POLICY_REQUIRED[mode]) <= set(identities), 'Missing restricted signed plan outcomes'
+
 RESTRICTED_INVENTORY_REQUIRED = {
-    'jvm': [
+    'identity': [
         ('io.syn443.identity.CapabilityNegotiationTest', 'restrictedInventoryExtendsOnlyApprovedSubsetsThroughRevisionNineteen'),
         ('io.syn443.identity.CapabilityNegotiationTest', 'restrictedOperationBindsCanonicalBytesToScopeAuthorityAndPreviousApproval'),
         ('io.syn443.identity.CapabilityNegotiationTest', 'restrictedOperationRejectsLossInvalidHistoryAndLegacyWidening'),

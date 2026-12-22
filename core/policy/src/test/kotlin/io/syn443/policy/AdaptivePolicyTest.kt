@@ -65,6 +65,103 @@ class AdaptivePolicyTest {
     private val prerequisites = listOf("netbird.direct", "netbird.vless",
         "overlay.credentials.v1", Policy.CELLULAR_DETECTION)
 
+    private fun returnEngine() = managedEngine("direct", ",\"restricted_detour\":\"Exit_1\",\"direct_return_ipv4\":\"8.8.4.4\"")
+    private fun returnPolicy(engine: String = returnEngine()) = payload(engine).let {
+        it.copy(requiredCapabilities = it.requiredCapabilities + prerequisites + Policy.NETBIRD_RESTRICTED)
+    }
+    private fun verifyRestricted(candidate: Payload) =
+        Policy.verifyRestrictedBound(sign(candidate), roots, "adaptive-device", thumb, now)
+
+    @Test fun signedRestrictedBoundAdmitsOnlyTheExplicitReaderAndKeepsOrdinaryPolicies() {
+        val candidate = returnPolicy()
+        val envelope = sign(candidate)
+        val verified = Policy.verifyRestrictedBound(envelope, roots, "adaptive-device", thumb, now)
+        assertEquals(envelope, verified.envelope)
+        assertEquals(candidate, verified.payload)
+        assertEquals(returnEngine(), verified.engineConfig)
+        assertEquals(2, requireNotNull(verified.cellularDetection).comparisons.size)
+        val plan = requireNotNull(verified.restrictedNetBird)
+        assertEquals("Mesh", plan.overlayTag)
+        assertEquals("Exit_1", plan.restrictedDetour)
+        assertEquals("https://mesh.example.invalid", plan.managementOrigin)
+        assertEquals("8.8.4.4", plan.directReturnIPv4)
+        assertFalse(Policy.NETBIRD_RESTRICTED in Policy.capabilities)
+        rejected { Policy.verify(envelope, roots, "adaptive-device", now) }
+        rejected { Policy.verifyBound(envelope, roots, "adaptive-device", thumb, now) }
+        for (ordinary in listOf(payload(), returnPolicy(managedEngine("direct", "")).copy(
+            requiredCapabilities = candidate.requiredCapabilities - Policy.NETBIRD_RESTRICTED))) {
+            val raw = sign(ordinary)
+            val legacy = Policy.verifyBound(raw, roots, "adaptive-device", thumb, now)
+            val current = Policy.verifyRestrictedBound(raw, roots, "adaptive-device", thumb, now)
+            assertEquals(legacy.payload, current.payload)
+            assertEquals(legacy.engineConfig, current.engineConfig)
+            assertNull(current.restrictedNetBird)
+        }
+    }
+
+    @Test fun signedRestrictedBoundRequiresTargetDetectorAndExactCapabilities() {
+        val candidate = returnPolicy()
+        val raw = returnEngine()
+        for (missing in candidate.requiredCapabilities) {
+            rejected { verifyRestricted(candidate.copy(requiredCapabilities = candidate.requiredCapabilities - missing)) }
+        }
+        for (extra in listOf(Policy.NETBIRD_RESTRICTED, "netbird.restricted.v2", Policy.ROUTE_XHTTP_XMUX)) {
+            rejected { verifyRestricted(candidate.copy(requiredCapabilities = candidate.requiredCapabilities + extra)) }
+        }
+        val withoutDetector = raw.replace(",\"cellular_detection\":" + cellularGrant, "")
+        for (bad in listOf(
+            managedEngine("direct", ""), managedEngine("direct", ",\"restricted_detour\":\"Exit_1\""),
+            raw.replace("8.8.4.4", "127.0.0.1"), raw.replace("\"8.8.4.4\"", "null"),
+            raw.replace("8.8.8.8", "127.0.0.1"), withoutDetector,
+            raw.replace("\"graphB64\":\"", "\"graphB64\":\"!"),
+            raw.replace("\"inside\":\"managed-inside\"", "\"unknown\":\"managed-inside\""),
+        )) rejected { verifyRestricted(returnPolicy(bad)) }
+        rejected { verifyRestricted(returnPolicy(withoutDetector).copy(
+            requiredCapabilities = candidate.requiredCapabilities - Policy.CELLULAR_DETECTION)) }
+    }
+
+    @Test fun signedRestrictedBoundRetainsSignatureLeaseAndInstallationBinding() {
+        val candidate = returnPolicy()
+        val raw = sign(candidate)
+        val other = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val foreign = mapOf("adaptive-test" to Base64.getEncoder().encodeToString(other.public.encoded))
+        rejected { Policy.verifyRestrictedBound(raw, foreign, "adaptive-device", thumb, now) }
+        rejected { Policy.verifyRestrictedBound(raw, roots, "another-device", thumb, now) }
+        rejected { Policy.verifyRestrictedBound(raw, roots, "adaptive-device", enc(ByteArray(32) { 8 }), now) }
+        rejected { Policy.verifyRestrictedBound(raw, roots, "adaptive-device", thumb, candidate.offlineUntilMs) }
+        rejected { verifyRestricted(candidate.copy(contentHash = Policy.hash("another engine"))) }
+        rejected { verifyRestricted(candidate.copy(operation = "release")) }
+        rejected { verifyRestricted(candidate.copy(activation = Gate(30, false, emptyList()))) }
+        val ordinary = payload()
+        val unbound = ordinary.copy(schemaVersion = 1, keyThumbprint = "",
+            requiredCapabilities = ordinary.requiredCapabilities - "policy.keybound.v2" -
+                Policy.ROUTE_DECISION - Policy.ROUTE_ADAPTIVE_TCP - "route.health.v1",
+            algorithmRevision = Policy.BASELINE_ALGORITHM)
+        val legacy = sign(withEngine(unbound, """{"outbounds":[{"type":"direct","tag":"direct"}]}"""))
+        assertEquals(1, Policy.verify(legacy, roots, "adaptive-device", now).payload.schemaVersion)
+        rejected { Policy.verifyRestrictedBound(legacy, roots, "adaptive-device", "", now) }
+    }
+
+    @Test fun signedRestrictedBoundKeepsTheSixteenCapabilityLimit() {
+        val pin = enc(ByteArray(32) { it.toByte() })
+        val address = listOf(10, 51, 1, 3).joinToString(".")
+        val home = """{"hostname":"node.example.invalid","address":"$address","port":443,"spkiSha256":"$pin"}"""
+        val mode = """{"preferredMode":"WIFI","userModes":["WIFI"],"maxOverrideMinutes":60}"""
+        val digest = Policy.hash("synthetic body")
+        val body = """{"method":"https_body","target":"https://probe.example.invalid/","expected_body_sha256":"$digest"}"""
+        val status = """{"method":"https_status","target":"https://probe.example.invalid/","http_method":"HEAD","expected_status":200}"""
+        val ip = """{"method":"https_exit_ip","target":"https://address.example.invalid/ip","expected_ip":"192.0.2.9"}"""
+        val raw = returnEngine().replaceFirst("{", """{"home_proof":$home,"network_mode":$mode,""")
+            .replaceFirst("\"checks\":[", "\"checks\":[$body,$status,$ip,")
+        val candidate = returnPolicy(raw)
+        val caps = candidate.requiredCapabilities + listOf(Policy.HOME_WIFI_PROOF, Policy.NETWORK_MODE_SELECTION,
+            Policy.ROUTE_HTTPS_BODY, Policy.ROUTE_HTTPS_STATUS, Policy.ROUTE_EXIT_IP)
+        assertEquals(16, verifyRestricted(candidate.copy(requiredCapabilities = caps)).payload.requiredCapabilities.size)
+        // A known, unique extra name isolates the count guard from the inventory check.
+        assertTrue("policy.es256.v1" in Policy.capabilities)
+        rejected { verifyRestricted(candidate.copy(requiredCapabilities = caps + "policy.es256.v1")) }
+    }
+
     @Test fun signedRestrictedNetBirdRequiresExactCapabilitiesWithoutEnablingAdmission() {
         val ordinary = managedEngine("direct", "")
         val fixed = managedEngine("vless", ",\"detour\":\"Exit_1\"")

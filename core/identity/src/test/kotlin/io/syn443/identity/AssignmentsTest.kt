@@ -12,6 +12,33 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
+private const val assignmentGraph = """{"edges":[],"groups":[{"features":["TCP","IPV4"],"id":"inside","intent":"INTERNAL","templates":["one"]}],"hops":[{"entryModes":["WIFI"],"exitClass":"INTERNAL","features":["TCP","IPV4"],"id":"hop"}],"schemaVersion":1,"templates":[{"id":"one","slots":[["hop"]]}]}"""
+
+private fun managedAssignmentPeer(restricted: Boolean): String {
+    val reference = Identity.hash("synthetic-reference".toByteArray())
+    val managed = """{"overlayId":"home","resourceId":"resource","networkId":"inside","identityEpoch":1,"setupReference":"$reference","setupVersion":1}"""
+    val alternative = if (restricted) ",\"restricted_detour\":\"exit\",\"direct_return_ipv4\":\"8.8.4.4\"" else ""
+    return """{"type":"netbird","tag":"home","connection_mode":"direct","managed":$managed,"management_url":"https://overlay.example.invalid"$alternative}"""
+}
+
+internal fun restrictedAssignmentFixture(base: Payload): Payload = cellularAssignmentFixture(base, true)
+
+private fun cellularAssignmentFixture(base: Payload, withOverlay: Boolean): Payload {
+    fun endpoint(ip: String, name: String) = """{"address":"$ip","hostname":"$name.example.invalid","port":443,"path":"/probe"}"""
+    val control = endpoint("8.8.8.8", "control")
+    val comparisons = listOf(endpoint("1.1.1.1", "first"), endpoint("9.9.9.9", "second")).joinToString(",")
+    val catalogue = """{"hop":{"server":"192.0.2.1","server_port":443,"tag":"hop","type":"vless","uuid":"00000000-0000-4000-8000-000000000001"}}"""
+    val adaptive = """{"catalogueB64":"${Identity.encode(catalogue.toByteArray())}","graphB64":"${Identity.encode(assignmentGraph.toByteArray())}","groups":{"inside":"managed-inside"},"schemaVersion":1}"""
+    val exit = """{"type":"vless","tag":"exit","server":"exit.example.invalid","server_port":443,"uuid":"00000000-0000-4000-8000-000000000002"}"""
+    val overlay = if (withOverlay) ",$exit,${managedAssignmentPeer(true)}" else ""
+    val engine = """{"outbounds":[{"type":"syn443-adaptive","tag":"managed-inside","group":"inside"}$overlay],"route":{"final":"managed-inside"},"route_checks":[{"outbound":"managed-inside","checks":[{"method":"tcp","target":"192.0.2.7:22"}]}],"adaptive_routes":$adaptive,"cellular_detection":{"control":$control,"comparisons":[$comparisons]}}"""
+    val required = IdentityOperation.requiredCapabilities + listOf(
+        "route.health.v1", Policy.ROUTE_ADAPTIVE_TCP, Policy.ROUTE_DECISION, Policy.CELLULAR_DETECTION
+    ) + if (withOverlay) listOf("overlay.credentials.v1", "netbird.direct", "netbird.vless", Policy.NETBIRD_RESTRICTED) else emptyList()
+    return base.copy(algorithmRevision = Policy.ADAPTIVE_ALGORITHM, requiredCapabilities = required,
+        engineConfigB64 = Identity.encode(engine.toByteArray()), contentHash = Policy.hash(engine))
+}
+
 class AssignmentsTest {
     private val root=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
     private val device=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
@@ -32,7 +59,7 @@ class AssignmentsTest {
         Gate(30,false,listOf(Check("internet","https_204","https://health.example.org/generate_204"))),keyThumbprint=thumb)
     private fun xmuxPolicy(): Payload {
         val catalogue = """{"hop":{"server":"192.0.2.1","server_port":443,"tag":"hop","transport":{"type":"xhttp","xmux":{}},"type":"vless","uuid":"00000000-0000-4000-8000-000000000001"}}"""
-        val graph = """{"edges":[],"groups":[{"features":["TCP","IPV4"],"id":"inside","intent":"INTERNAL","templates":["one"]}],"hops":[{"entryModes":["WIFI"],"exitClass":"INTERNAL","features":["TCP","IPV4"],"id":"hop"}],"schemaVersion":1,"templates":[{"id":"one","slots":[["hop"]]}]}"""
+        val graph = assignmentGraph
         val config = """{"outbounds":[{"type":"syn443-adaptive","tag":"managed-inside","group":"inside"}],"route":{"final":"managed-inside"},"route_checks":[{"outbound":"managed-inside","checks":[{"method":"tcp","target":"192.0.2.7:22"}]}],"adaptive_routes":{"catalogueB64":"${Identity.encode(catalogue.toByteArray())}","graphB64":"${Identity.encode(graph.toByteArray())}","groups":{"inside":"managed-inside"},"schemaVersion":1}}"""
         return policy(3).copy(securityEpoch = 2, revocationFloor = 2, algorithmRevision = Policy.ADAPTIVE_ALGORITHM,
             requiredCapabilities = IdentityOperation.requiredCapabilities + listOf(
@@ -45,10 +72,96 @@ class AssignmentsTest {
         val signature=Signature.getInstance("SHA256withECDSAinP1363Format").run {initSign(root.private);update(input.toByteArray());sign()}
         return input+"."+Identity.encode(signature)
     }
-    private fun receive(state:AssignmentState=AssignmentState(),p:Payload=policy(),intent:LoginIntent=login)=
-        Assignments.receive(state,intent,payload,PolicyReply(signed(p),time),1,1000)
-    private fun acknowledged(state:AssignmentState)=LoginRecovery.policyCached(login,1,Assignments.receipt(state,login,payload,1,1000),login.protectedHash)
+    private fun receive(state:AssignmentState=AssignmentState(),p:Payload=policy(),intent:LoginIntent=login,approved:LoginPayload=payload)=
+        Assignments.receive(state,intent,approved,PolicyReply(signed(p),time),1,1000)
+    private fun acknowledged(state:AssignmentState,approved:LoginPayload=payload)=
+        LoginRecovery.policyCached(login,1,Assignments.receipt(state,login,approved,1,1000),login.protectedHash)
     private fun invalid(block:()->Unit) {assertThrows(IllegalArgumentException::class.java,block)}
+
+    private val full = payload.copy(advertisedCapabilities = CapabilityNegotiation.restrictedInventory)
+    private val declared = IdentityOperation.supportedCapabilities.sorted()
+    private val withDetector = (declared + Policy.CELLULAR_DETECTION).sorted()
+
+    @Test fun restrictedAssignmentsRequireCompleteAvailabilityAndBoundAuthority() {
+        val plan = restrictedAssignmentFixture(policy())
+        val first = receive(p = plan, approved = full)
+        val current = acknowledged(first, full)
+        val verified = Assignments.authorized(first, current, full, 1, 1000, candidate = true)
+        assertEquals("8.8.4.4", verified.restrictedNetBird?.directReturnIPv4)
+        assertNotNull(verified.cellularDetection)
+        assertNotNull(OverlayAssignments.resolve(verified, bootstrap.serviceId, login.ownerTag, login.deviceId, thumb))
+        assertThrows(IllegalStateException::class.java) {
+            Assignments.receipt(first, login, full, 1, 1000) { desired ->
+                assertEquals(verified.envelope, desired.envelope)
+                error("peer_registration_required")
+            }
+        }
+        for (names in listOf(null, declared, withDetector, CapabilityNegotiation.restrictedInventory - "netbird.vless")) {
+            val older = payload.copy(advertisedCapabilities = names)
+            invalid { receive(p = plan, approved = older) }
+            invalid { Assignments.receipt(first, login, older, 1, 1000) { fail("unapproved peer") } }
+            invalid { Assignments.authorized(first, current, older, 1, 1000, candidate = true) }
+        }
+        invalid { receive(p = plan.copy(targetDevice = Identity.random()), approved = full) }
+        invalid { receive(p = plan.copy(keyThumbprint = Identity.random()), approved = full) }
+        invalid { receive(p = plan.copy(notBeforeMs = now + 1), approved = full) }
+        invalid { receive(p = plan.copy(requiredCapabilities = plan.requiredCapabilities - Policy.NETBIRD_RESTRICTED), approved = full) }
+    }
+
+    @Test fun fullInventoryPreservesOrdinaryManagedAndCellularAssignments() {
+        fun verify(p: Payload, names: List<String>): Verified {
+            val approved = payload.copy(advertisedCapabilities = names)
+            val state = receive(p = p, approved = approved)
+            return Assignments.authorized(state, acknowledged(state, approved), approved, 1, 1000, candidate = true)
+        }
+        val config = """{"outbounds":[${managedAssignmentPeer(false)}],"route":{"final":"home"}}"""
+        val direct = policy().copy(engineConfigB64 = Identity.encode(config.toByteArray()), contentHash = Policy.hash(config),
+            requiredCapabilities = IdentityOperation.requiredCapabilities + "overlay.credentials.v1")
+        val all = CapabilityNegotiation.restrictedInventory
+        for (names in listOf(declared, all)) {
+            val verified = verify(direct, names)
+            assertNull(verified.restrictedNetBird)
+            assertNotNull(OverlayAssignments.resolve(verified, bootstrap.serviceId, login.ownerTag, login.deviceId, thumb))
+        }
+        for (extra in listOf("netbird.direct", "netbird.vless", Policy.NETBIRD_RESTRICTED)) {
+            invalid { verify(direct.copy(requiredCapabilities = direct.requiredCapabilities + extra), all) }
+        }
+        val detection = cellularAssignmentFixture(policy(), false)
+        invalid { verify(detection, declared) }
+        for (names in listOf(withDetector, all)) {
+            val verified = verify(detection, names)
+            assertNotNull(verified.cellularDetection)
+            assertNull(verified.restrictedNetBird)
+        }
+        assertEquals(engine, verify(policy(), all).engineConfig)
+        assertTrue(Policy.ROUTE_XHTTP_XMUX in verify(xmuxPolicy(), all).payload.requiredCapabilities)
+    }
+
+    @Test fun restrictedJournalRenewalAndRollbackRecheckTheLiveApproval() {
+        val plan = restrictedAssignmentFixture(policy())
+        val first = receive(p = plan, approved = full)
+        val cached = acknowledged(first, full)
+        val applied = Assignments.finish(Assignments.begin(first, cached, full, listOf(false), 1, 1000),
+            cached, full, listOf(true), true, 1, 1000)
+        val renewed = receive(applied, plan.copy(revision = 2, offlineUntilMs = now + 7_200_000), cached, full)
+        assertEquals("committed", renewed.journal.phase)
+        assertEquals(applied.journal.activationGeneration, renewed.journal.activationGeneration)
+        val restored = Policy.json.decodeFromString<AssignmentState>(Policy.json.encodeToString(renewed))
+        val next = acknowledged(restored, full)
+        val permit = Assignments.permit(restored, next, full, 1, 1000)
+        assertNotNull(permit.authorized(next, restored, 1, 1000).restrictedNetBird)
+        invalid { Assignments.permit(restored, next, payload, 1, 1000) }
+        invalid { Assignments.permit(restored, next, full, 2, 1000) }
+        invalid { Assignments.lastWorkingPolicy(restored, next, payload, 1, 1000) }
+        val changed = receive(restored, policy(3), next, full)
+        val current = acknowledged(changed, full)
+        val applying = Assignments.begin(changed, current, full, listOf(true), 1, 1000)
+        val rolled = Assignments.abort(applying, current, full, "native_activation_failed")
+        assertEquals("rolled_back", rolled.journal.phase)
+        assertEquals(2L, Assignments.lastWorkingPolicy(rolled, current, full, 1, 1000).configRevision)
+        assertNotNull(Assignments.authorized(rolled, current, full, 1, 1000).restrictedNetBird)
+        invalid { Assignments.authorized(rolled, current, payload, 1, 1000) }
+    }
 
     private class OfflineBrowserFixture(
         val state: AssignmentState, val refresh: LoginIntent, val permit: AssignmentPermit,
@@ -60,12 +173,14 @@ class AssignmentsTest {
         fun ready() = arm().afterBrowserExpiry(browser, pending, offline, 1, expired)
     }
 
-    private fun offlineBrowser(): OfflineBrowserFixture {
-        val staged = receive(p = policy(3).copy(securityEpoch = 2, revocationFloor = 2))
-        val current = acknowledged(staged)
-        val applying = Assignments.begin(staged, current, payload, listOf(false), 1, 1000)
-        val committed = Assignments.finish(applying, current, payload, listOf(true), true, 1, 1000)
-        val permit = Assignments.permit(committed, current, payload, 1, 1000)
+    private fun offlineBrowser(restricted: Boolean = false): OfflineBrowserFixture {
+        val base = policy(3).copy(securityEpoch = 2, revocationFloor = 2)
+        val approved = if (restricted) full else payload
+        val staged = receive(p = if (restricted) restrictedAssignmentFixture(base) else base, approved = approved)
+        val current = acknowledged(staged, approved)
+        val applying = Assignments.begin(staged, current, approved, listOf(false), 1, 1000)
+        val committed = Assignments.finish(applying, current, approved, listOf(true), true, 1, 1000)
+        val permit = Assignments.permit(committed, current, approved, 1, 1000)
         val refresh = LoginRecovery.beginRefresh(current, current.generation, 1, 1000)
         val started = 181_000L
         val pending = Identity.newPending(refresh.generation, refresh.thumbprint, 1, started)
@@ -73,6 +188,12 @@ class AssignmentsTest {
             .copy(protectedHash = Identity.random())
         val offline = LoginRecovery.needsReauthentication(browser, browser.generation)
         return OfflineBrowserFixture(committed, refresh, permit, browser, pending, offline)
+    }
+
+    @Test fun offlineReauthenticationDoesNotRecoverRestrictedApprovalFromTheJournal() {
+        val f = offlineBrowser(restricted = true)
+        val ready = OfflineReauthContinuation.decode(f.ready().encode())
+        invalid { ready.permit(f.offline, f.state, bootstrap, thumb, 1, f.expired) }
     }
 
     @Test fun expiredSameKeyBrowserRestoresOnlyTheOriginalCommittedOfflineLease() {

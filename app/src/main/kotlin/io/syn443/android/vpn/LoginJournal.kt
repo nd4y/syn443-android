@@ -77,6 +77,7 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
     private val adaptiveXMux:CapabilityApproval
     private val cellularDetection:CapabilityApproval
     private val httpsBody:CapabilityApproval
+    private val restrictedNetBird:CapabilityApproval
     @Volatile private var diagnosticFence=Any()
     init {
         require(namespace.matches(Regex("[a-z0-9-]{1,48}")))
@@ -87,6 +88,7 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
         previousProtected=AtomicFile(File(directory,"protected.previous.bin"))
         adaptiveXMux=CapabilityApproval(AtomicFile(File(directory,"adaptive-xmux.bin")),"SYN443-XMUX-CAPABILITY-1",1)
         cellularDetection=CapabilityApproval(AtomicFile(File(directory,"cellular-detection.bin")),"SYN443-CELLULAR-DETECTION-CAPABILITY-2",2)
+        restrictedNetBird=CapabilityApproval(AtomicFile(File(directory,"netbird-restricted.bin")),"SYN443-NETBIRD-RESTRICTED-1",4)
         httpsBody=CapabilityApproval(AtomicFile(File(directory,"https-body.bin")),"SYN443-HTTPS-BODY-CAPABILITY-1",3)
     }
     class Prepared internal constructor(internal val generation:Long,internal val authority:String,
@@ -280,6 +282,15 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
     internal fun retainHTTPSBody(expected:LoginIntent)=retainCapabilityApproval(httpsBody,expected)
     internal fun hasHTTPSBody(expected:LoginIntent)=hasCapabilityApproval(httpsBody,expected)
 
+    // One more separately sealed receipt rather than changing the login wire
+    // format. A partial write never grants either path or the paired header.
+    private fun hasRestrictedPrerequisites(s:LoginIntent):Boolean =
+        hasAdaptiveXMux(s) && hasHTTPSBody(s) && hasCellularDetection(s)
+    internal fun retainRestrictedNetBird(s:LoginIntent):Boolean =
+        hasRestrictedPrerequisites(s) && retainCapabilityApproval(restrictedNetBird,s) && hasRestrictedNetBird(s)
+    internal fun hasRestrictedNetBird(s:LoginIntent):Boolean =
+        hasCapabilityApproval(restrictedNetBird,s) && hasRestrictedPrerequisites(s)
+
     private fun offlineReauthAad(expected: LoginIntent) = ("SYN443-OFFLINE-REAUTH-1\n$namespace\n" +
         "${expected.generation}\n${expected.authority}\n${expected.ownerTag}\n${expected.deviceId}\n${expected.thumbprint}\n" +
         "${expected.reauthRevision}\n${expected.protectedHash}").toByteArray(Charsets.US_ASCII)
@@ -412,9 +423,9 @@ class LoginJournal private constructor(context:Context,private val namespace:Str
     private fun eraseLocked() {
         diagnosticFence=Any()
         protected.delete();previousProtected.delete();assignment.delete()
-        adaptiveXMux.file.delete();cellularDetection.file.delete();httpsBody.file.delete()
+        adaptiveXMux.file.delete();cellularDetection.file.delete();httpsBody.file.delete();restrictedNetBird.file.delete()
         offlineReauth.delete()
-        check(!exists(protected) && !exists(previousProtected) && !exists(assignment) && !exists(offlineReauth))
+        check(!exists(protected) && !exists(previousProtected) && !exists(assignment) && !exists(offlineReauth) && !exists(restrictedNetBird.file))
     }
     /** Retry erasure after a persisted Cancel; retirement cannot be acknowledged until it succeeds. */
     fun eraseRetired(expected:LoginIntent):Boolean = guarded {synchronized(intentLock) {

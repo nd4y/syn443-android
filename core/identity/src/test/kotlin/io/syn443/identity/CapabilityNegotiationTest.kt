@@ -117,6 +117,22 @@ class CapabilityNegotiationTest {
         "network.cellular-detection.v1", "netbird.direct", "netbird.vless", "netbird.restricted.v1"
     )).sorted()
 
+    @Test fun restrictedAvailabilityRequiresTheExactImmutableApprovedInventory() {
+        assertTrue(CapabilityNegotiation.hasRestrictedAvailability(fullInventory.toList()))
+        assertFalse(CapabilityNegotiation.hasRestrictedAvailability(null))
+        for (name in fullInventory) {
+            assertFalse(CapabilityNegotiation.hasRestrictedAvailability(fullInventory - name))
+        }
+        assertFalse(CapabilityNegotiation.hasRestrictedAvailability(fullInventory.reversed()))
+        assertFalse(CapabilityNegotiation.hasRestrictedAvailability(fullInventory + fullInventory.last()))
+        assertFalse(CapabilityNegotiation.hasRestrictedAvailability(fullInventory.dropLast(1) + "unknown.v1"))
+        assertFalse(CapabilityNegotiation.hasDetectorAvailability(fullInventory))
+        assertThrows(UnsupportedOperationException::class.java) {
+            (CapabilityNegotiation.restrictedInventory as MutableList<*>).clear()
+        }
+        assertEquals(fullInventory, CapabilityNegotiation.restrictedInventory)
+    }
+
     // The server hashes the compact JSON array of sorted ASCII names.
     private fun inventoryHash(names: List<String>) = Identity.hash(
         names.sorted().joinToString(",", "[", "]") { "\"$it\"" }.toByteArray(Charsets.UTF_8)
