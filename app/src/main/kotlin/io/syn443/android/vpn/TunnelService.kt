@@ -106,7 +106,7 @@ class TunnelService : VpnService() {
     private val lateWifiValidation = LateWifiValidation()
     private val handoverRecoveryProbe = HandoverRecoveryProbe()
     private val finalTcpRecheck = FinalTcpRecheck()
-    private var wifiReserveWake: FinalTcpRecheck.WifiWake? = null
+    private var reserveWake: FinalTcpRecheck.ReserveWake? = null
     private val networkApplyTiming = NetworkApplyTiming()
     private val networkApplyBarrier = NetworkApplyBarrier()
     private var retryHeavy = false
@@ -1181,6 +1181,7 @@ class TunnelService : VpnService() {
         val previousContext = probeContext
         val pathChanged = PhysicalProbeContext.pathChanged(previousContext, context)
         var cellularWakeAt: Long? = null
+        var steadyCellularWakeAt: Long? = null
         val refreshValidated = refreshLateWifi(context, pathChanged)
         // Only replace a wake already requested on this same physical Wi-Fi.
         // A new link, lost validation or a different owner cannot inherit it.
@@ -1229,9 +1230,14 @@ class TunnelService : VpnService() {
             policyJob?.cancel()
             healthJob?.cancel(); healthJob = null
             val replacingPendingWake = !updateReadyNetwork && !keepInFlight && handler.hasCallbacks(earlyHandoverProbe)
+            if (!updateReadyNetwork && !keepInFlight && !replacingPendingWake && handler.hasCallbacks(earlyProbe)) {
+                steadyCellularWakeAt = requiredHealthBackoff.cellularReserveWakeAt(
+                    previousContext, context, lastProbe, SystemClock.uptimeMillis(),
+                )
+            }
             handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
-            wifiReserveWake = null
+            reserveWake = null
             if (pathChanged || refreshValidated) {
                 finalTcpRecheck.pathChanged()
                 requiredHealthBackoff.reset()
@@ -1266,7 +1272,9 @@ class TunnelService : VpnService() {
             if (updateReadyNetwork) queueReadyNetworkUpdate() else {
                 checkRoutes()
                 val wake = cellularWakeAt
+                val steadyWake = steadyCellularWakeAt
                 if (wake != null) handler.postAtTime(earlyHandoverProbe, wake)
+                else if (steadyWake != null) handler.postAtTime(earlyProbe, steadyWake)
                 else probe(replaceWifiWake = replaceWifiWake)
             }
         }
@@ -1871,15 +1879,16 @@ class TunnelService : VpnService() {
                 val accepted = PolicyChecks.reserveAdmission(
                     NetworkApplyTiming.Owner(session, generation, reportedEpoch), issuedAt, admitted,
                 ) ?: return@post
-                val waiting = wifiReserveWake ?: return@post
-                wifiReserveWake = null
-                if (healthJob != null || internetHealthy || !handler.hasCallbacks(earlyHandoverProbe)) return@post
-                val pending = handoverRecoveryScope()?.takeIf { handoverRecoveryProbe.isPending(it) } ?: return@post
+                val waiting = reserveWake ?: return@post
+                reserveWake = null
+                val callback = if (waiting.isHandover) earlyHandoverProbe else earlyProbe
+                if (healthJob != null || internetHealthy || !handler.hasCallbacks(callback)) return@post
+                val pending = handoverRecoveryScope() ?: return@post
                 val current = runCatching { finalTcpOwner(policies.read(), 1, synthetic = false) }.getOrNull()
                 val earlier = waiting.earlier(accepted, current, pending, lastProbe, SystemClock.elapsedRealtime(),
-                    SystemClock.uptimeMillis(), requiredHealthBackoff) ?: return@post
-                handler.removeCallbacks(earlyHandoverProbe)
-                handler.postAtTime(earlyHandoverProbe, earlier)
+                    SystemClock.uptimeMillis(), requiredHealthBackoff, handoverRecoveryProbe.isPending(pending)) ?: return@post
+                handler.removeCallbacks(callback)
+                handler.postAtTime(callback, earlier)
             }
         }
         override fun networkApplied(session: String, generation: Long, reportedEpoch: Long, appliedAt: Long) {
@@ -2128,7 +2137,7 @@ class TunnelService : VpnService() {
         healthJob?.cancel(); healthJob = null
         handler.removeCallbacks(earlyProbe)
         handler.removeCallbacks(earlyHandoverProbe)
-        wifiReserveWake = null
+        reserveWake = null
         handoverRecoveryProbe.pathChanged(null)
         OverlaySnapshot.clear()
         RouteSnapshot.cancelled();RouteSnapshot.owner(null);internetHealthy=false
@@ -2278,7 +2287,7 @@ class TunnelService : VpnService() {
             return
         }
         handler.removeCallbacks(earlyHandoverProbe)
-        wifiReserveWake = null
+        reserveWake = null
         val startedAt = SystemClock.uptimeMillis()
         if (earlyHandover) {
             if (!handoverRecoveryProbe.dispatched(checkNotNull(retryScope), startedAt, SystemClock.elapsedRealtime())) return
@@ -2460,18 +2469,16 @@ class TunnelService : VpnService() {
                         handler.postDelayed(earlyHandoverProbe, healthProbeGap().coerceAtLeast(0L))
                     } else if (handoverRequested || confirmReserve) {
                         val now = SystemClock.uptimeMillis()
-                        val wake = if (wifiReserve) requiredHealthBackoff.protectWifiReserve(startedAt, now, issuedUptime)
-                            else requiredHealthBackoff.reserveWakeAt(startedAt, now, issuedUptime)
-                        if (handoverRequested) {
-                            if (wake == null) handoverRecoveryProbe.clearPending()
-                            else if (handler.postAtTime(earlyHandoverProbe, wake) && wifiReserve &&
-                                request != null && after != null && retryScope != null) {
-                                wifiReserveWake = FinalTcpRecheck.WifiWake(
-                                    request, after, retryScope, startedAt, issuedUptime, wake,
-                                )
-                            }
-                        } else if (wake != null && !handler.hasCallbacks(earlyProbe)) {
-                            handler.postAtTime(earlyProbe, wake)
+                        val transport = if (wifiReserve) PhysicalTransport.WIFI else PhysicalTransport.CELLULAR
+                        val wake = requiredHealthBackoff.scheduleReserve(startedAt, now, issuedUptime, transport)
+                        val callback = if (handoverRequested) earlyHandoverProbe else earlyProbe
+                        if (wake == null) {
+                            if (handoverRequested) handoverRecoveryProbe.clearPending()
+                        } else if ((handoverRequested || !handler.hasCallbacks(callback)) &&
+                            handler.postAtTime(callback, wake) && request != null && after != null && retryScope != null) {
+                            reserveWake = FinalTcpRecheck.ReserveWake(
+                                request, after, retryScope, startedAt, issuedUptime, wake, isHandover = handoverRequested,
+                            )
                         }
                     }
                     // A target/network failure is not evidence that the native process must restart.

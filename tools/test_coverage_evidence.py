@@ -61,8 +61,8 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_wifi_reserve_ack_needs_one_owned_confirmation(self):
         self.assert_named_outcome_gate('WIFI_RESERVE_ACK_REQUIRED', [
-            ('recovery', 4, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
-            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('recovery', 6, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing Wi-Fi reserve receipt outcomes')
 
     def test_resolver_paths_reject_cyclic_dependencies(self):

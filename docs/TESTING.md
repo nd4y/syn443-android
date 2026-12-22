@@ -1284,8 +1284,14 @@ a matching reserve comparison. Admission is limited to a single signed
 HTTPS target and the acknowledged network owner. The failed batch remains
 visible. IPC freshness includes time asleep. The handler counts time awake
 from dispatch, allowing up to two seconds for delivery and four seconds
-for comparison. On a Wi-Fi handover the native owner may acknowledge
-admission after setting its comparison deadline. Only the first fresh,
+for comparison. This applies on Wi-Fi handover and after a previously
+healthy path on either Wi-Fi or cellular loses both handshakes. The native
+owner may acknowledge admission after setting its comparison deadline.
+A first cellular handover keeps its original allowance. No confirmation
+can borrow a callback from another path or from a different type of
+check. Across a capability update on the same physical cellular path,
+only the protected deadline can follow an ordinary confirmation. A late
+comparison also fences the periodic tick. Only the first fresh,
 positive reply for the same batch, policy, network and pending callback can
 move that callback earlier. Four full seconds plus one millisecond for
 rounding remain after receipt. The five-second probe gap and independent
