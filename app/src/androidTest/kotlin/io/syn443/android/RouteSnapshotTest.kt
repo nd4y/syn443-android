@@ -230,7 +230,7 @@ class RouteSnapshotTest {
         val raw = JSONObject(config)
         raw.getJSONArray("outbounds").getJSONObject(1).put("type", "netbird")
         raw.getJSONArray("route_checks").getJSONObject(1).getJSONArray("checks")
-            .put(JSONObject().put("method", "tls").put("target", "private.example.invalid:443"))
+            .put(JSONObject().put("method", "tls").put("target", "https://private.example.invalid:443"))
             .put(JSONObject().put("method", "tcp").put("target", "192.0.2.10:80"))
         RouteSnapshot.configure(raw.toString(), owner.config)
         RouteSnapshot.owner(owner)
@@ -281,6 +281,11 @@ class RouteSnapshotTest {
     }
 
     @Test fun netBirdResourcePrefixRejectsContradictoryCountsMethodsAndPaths() {
+        val invalid = JSONObject(config)
+        invalid.getJSONArray("outbounds").getJSONObject(1).put("type", "netbird")
+        invalid.getJSONArray("route_checks").getJSONObject(1).getJSONArray("checks")
+            .put(JSONObject().put("method", "tls").put("target", "private.example.invalid:443"))
+        assertThrows(IllegalArgumentException::class.java) { RouteSnapshot.validate(invalid) }
         val owner = resourceOwner()
         fun discard(change: (JSONObject) -> Unit) {
             val request = requireNotNull(RouteSnapshot.request(owner, force = true))
