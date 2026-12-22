@@ -10,6 +10,8 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import androidx.core.os.BundleCompat
 import io.syn443.android.chat.ChatIpc
@@ -84,6 +86,43 @@ class ControlProvider : ContentProvider() {
                     requireExplicitResume = true)
             })
         }
+    private fun readLegacyImport(context: android.content.Context): String {
+        val source = java.io.File(context.noBackupFilesDir, "operator-import.json")
+        fun ownedFile(file: java.io.File) = Os.lstat(file.path).also {
+            require(OsConstants.S_ISREG(it.st_mode) && it.st_uid == Process.myUid())
+        }
+        ownedFile(source)
+        // Claim the input before checking VPN state. Later requests reuse only the fixed name.
+        val file = java.io.File(context.noBackupFilesDir, "operator-import-${java.util.UUID.randomUUID()}.json")
+        Os.rename(source.path, file.path)
+        val staged = ownedFile(file)
+        fun removeStaged() {
+            val current = ownedFile(file)
+            check(current.st_dev == staged.st_dev && current.st_ino == staged.st_ino)
+            check(file.delete())
+        }
+        var removed = false
+        try {
+            file.inputStream().use { input ->
+                val opened = Os.fstat(input.fd)
+                check(opened.st_dev == staged.st_dev && opened.st_ino == staged.st_ino)
+                // Keep only the open descriptor during initialization, validation and reading.
+                removeStaged()
+                removed = true
+                require(opened.st_size in 1L..262_144L)
+                initializeUnlocked()
+                require(!StateStore.get(context).checkpoint().desiredOn) { "stop before importing" }
+                val bytes = ByteArray(opened.st_size.toInt())
+                try {
+                    java.io.DataInputStream(input).readFully(bytes)
+                    require(input.read() == -1)
+                    return String(bytes, Charsets.UTF_8)
+                } finally { bytes.fill(0) }
+            }
+        } finally {
+            if (!removed) removeStaged()
+        }
+    }
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = checkNotNull(context)
         val caller = Binder.getCallingUid()
@@ -189,7 +228,14 @@ class ControlProvider : ContentProvider() {
                     putString("revision", revision)
                 }
             }
-            initializeUnlocked()
+            val stagedImport = if (method == "import-file") {
+                require(io.syn443.android.BuildConfig.DEBUG && caller == 2000 &&
+                    arg == null && (extras == null || extras.isEmpty))
+                readLegacyImport(context)
+            } else {
+                initializeUnlocked()
+                null
+            }
             val store = StateStore.get(context)
             when (method) {
                 "release-context" -> {
@@ -608,17 +654,10 @@ class ControlProvider : ContentProvider() {
                     return Bundle().apply {putBoolean("ok",true);putString("json",plan.toString())}
                 }
                 "import", "import-file" -> {
-                    require(!store.checkpoint().desiredOn) { "stop before importing" }
-                    val raw = if (method == "import-file") {
-                        require(io.syn443.android.BuildConfig.DEBUG && caller == 2000)
-                        // Fixed private staging path. Credentials travel over ADB stdin,
-                        // never shell arguments, shared storage or an arbitrary path.
-                        val file = java.io.File(context.noBackupFilesDir, "operator-import.json")
-                        try {
-                            require(file.length() in 1..262_144)
-                            file.readText(Charsets.UTF_8)
-                        } finally { file.delete() }
-                    } else Base64.decode(requireNotNull(arg), Base64.NO_WRAP).toString(Charsets.UTF_8)
+                    val raw = stagedImport ?: run {
+                        require(!store.checkpoint().desiredOn) { "stop before importing" }
+                        Base64.decode(requireNotNull(arg), Base64.NO_WRAP).toString(Charsets.UTF_8)
+                    }
                     store.importConfig(raw, debugShell = debugLocalWrite &&
                         arg == Base64.encodeToString(raw.toByteArray(), Base64.NO_WRAP))
                     RouteSnapshot.configure(raw,store.read().optString("configRevision"))

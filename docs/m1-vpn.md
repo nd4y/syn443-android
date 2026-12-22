@@ -21,12 +21,17 @@ actual HTTPS 204 response through the TUN. Engine liveness alone never means Onl
 
 The debug-only shell API uses `content://io.syn443.control` with `status`,
 `connect`, `disconnect`, `resume`, `import` (base64 JSON), and bounded `logs`.
-For real credentials, use debug shell `import-file`: create the fixed private
+For local changes use [config-plan and config-apply](adb-control.md).
+For the legacy debug shell `import-file` method, create the fixed private
 `no_backup/operator-import.json` with `run-as io.syn443.android touch`, set mode
 600 with `run-as ... chmod`, then pipe JSON through `adb shell -T run-as
 io.syn443.android dd of=no_backup/operator-import.json`. Verify its SHA-256 before
-calling `import-file` without arguments. The fixed private staging file is bounded
-and removed after reading. Base64 shell arguments are for synthetic fixtures only.
+calling `import-file` without arguments. Use one writer at a time. The unlocked
+debug provider moves the app-owned file to a unique private name, reads up
+to 262144 bytes when the VPN is off, and checks deletion before import.
+It also removes the claimed file on refusal. After an interrupted transfer
+or a failed call, verify cleanup before staging another file. Base64 shell
+arguments are for synthetic fixtures only.
 Only the same UID or ADB shell may call the provider; the exported debug provider additionally
 requires DUMP. Release builds do not export it. Debug `fault-crash` and `fault-hang`
 target only a verified owned native PID. A fixed synthetic HTTP readiness mode is

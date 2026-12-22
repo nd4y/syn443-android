@@ -3624,13 +3624,16 @@
       "evidence": [
         "docs/adb-control.md",
         "tools/run_release_operator_consent.py",
+        "tools/run_enrolled_vpn.py",
+        "tools/test_enrolled_driver.py",
+        "app/src/main/kotlin/io/syn443/android/vpn/ControlProvider.kt",
         "tools/run_support_bundle_smoke.py",
         "app/src/androidTest/java/io/syn443/android/acceptance/ForeignOperatorActivity.java",
         "tools/test_release_operator_adb_evidence.py",
         "tools/test_syn443ctl.py",
         "tools/syn443ctl.py"
       ],
-      "remainingScope": "The installer fixture now checks ten read methods and four private calls from an unrelated UID. Verify the expanded matrix in Actions. Full managed export/import, per-command audit and physical combined acceptance remain open."
+      "remainingScope": "Verify the installer fixture's eleven read methods and five private calls from an unrelated UID in Actions. The enrolled emulator also checks legacy import-file cleanup while online and stopped under a signed assignment. Full managed export/import, per-command audit and physical combined acceptance remain open."
     },
     {
       "id": "AC24",

@@ -182,7 +182,8 @@ def known_start_response(proxy, *, package=PACKAGE, stage='startup'):
 
 def _expect_write_refusal(method, argument, code):
     try:
-        reply = adb('shell', 'content', 'call', '--uri', URI, '--method', method, '--arg', argument)
+        args = () if argument is None else ('--arg', argument)
+        reply = adb('shell', 'content', 'call', '--uri', URI, '--method', method, *args)
     except (OSError, subprocess.SubprocessError):
         raise AssertionError('Managed write transport failed') from None
     # content call serializes a Bundle in either key order. Never accept a
@@ -193,30 +194,31 @@ def _expect_write_refusal(method, argument, code):
         raise AssertionError('Unexpected managed write receipt for ' + method)
 
 
-def _stopped_assignment_stamp(revision):
+def _assignment_stamp(revision, active):
     state = call('status')
     policy = state.get('policy')
-    if (state.get('desiredOn') is not False or state.get('phase') != 'Off'
-            or state.get('engineStateKnown') is not True or state.get('engineActive') is not False
+    if (state.get('desiredOn') is not active or state.get('phase') != ('Online' if active else 'Off')
+            or state.get('engineStateKnown') is not True or state.get('engineActive') is not active
             or state.get('configRevision') != revision or type(state.get('generation')) is not int
             or not isinstance(policy, dict) or policy.get('managed') is not True or policy.get('source') != 'account'
             or policy.get('phase') != 'committed' or type(policy.get('activeRevision')) is not int
             or policy['activeRevision'] != 1 or type(policy.get('activationGeneration')) is not int):
-        raise AssertionError('Stopped signed assignment not confirmed')
+        raise AssertionError('Active signed assignment not confirmed' if active else 'Stopped signed assignment not confirmed')
     # A managed status alone can mask a write to the dormant local fallback.
     digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', 'no_backup/vpn-config.enc').split()
     if len(digest) != 2 or not re.fullmatch(rb'[0-9a-f]{64}', digest[0]) or digest[1] != b'no_backup/vpn-config.enc':
         raise AssertionError('Local configuration not confirmed')
     entries = adb('shell', 'run-as', PACKAGE, 'ls', '-1', 'no_backup').splitlines()
-    if b'vpn-config.enc' not in entries or any(name.startswith(b'operator-local-config-') for name in entries):
+    if (b'vpn-config.enc' not in entries or b'operator-import.json' in entries
+            or any(name.startswith((b'operator-import-', b'operator-local-config-')) for name in entries)):
         raise AssertionError('Local configuration staging cleanup not confirmed')
     return state['generation'], policy['activationGeneration'], digest[0]
 
 
-def verify_enrolled_write_lock(config):
+def verify_enrolled_write_lock(config, *, active=False):
     # setup imports these exact bytes before the first signed assignment.
     base = hashlib.sha256(json.dumps(config, separators=(',', ':')).encode()).hexdigest()
-    before = _stopped_assignment_stamp(base)
+    before = _assignment_stamp(base, active)
     local = copy.deepcopy(config)
     local['outbounds'][0]['tag'] = local['route']['final'] = 'local-only'
     raw = json.dumps(local, separators=(',', ':')).encode()
@@ -225,8 +227,25 @@ def verify_enrolled_write_lock(config):
         raise AssertionError('Expected a different local configuration')
 
     def unchanged():
-        if _stopped_assignment_stamp(base) != before:
+        if _assignment_stamp(base, active) != before:
             raise AssertionError('Managed refusal changed the assignment or local configuration')
+
+    # The legacy file method rejects before reading while Online and after reading
+    # while Off under a signed assignment. Both paths own the same private file.
+    path = 'no_backup/operator-import.json'
+    try:
+        subprocess.run(['adb', '-e', 'shell', '-T', 'run-as', PACKAGE, 'dd', 'of=' + path],
+                       input=raw, capture_output=True, check=True, timeout=15)
+        call('status')  # An unrelated method must leave the staged file alone.
+        digest = adb('shell', 'run-as', PACKAGE, 'sha256sum', path).split()
+        if digest != [candidate.encode('ascii'), path.encode('ascii')]:
+            raise AssertionError('Legacy import staging not confirmed')
+        _expect_write_refusal('import-file', None, b'command_rejected')
+        unchanged()  # Detect a provider leak before the driver's own cleanup.
+    finally:
+        adb('shell', 'run-as', PACKAGE, 'rm', '-f', path)
+    if active:
+        return
 
     # Invalid config and invalid digest must not produce the policy-specific receipt.
     _expect_write_refusal('import', base64.b64encode(b'{}').decode(), b'command_rejected')
@@ -1649,6 +1668,7 @@ def main():
                     assert call('status')['policy']['activeRevision']==1 and fixture.policy_requests>=1
                     await_condition(lambda:observed_report(1,'committed',1),45)
                     exchange_through_proxy(proxy)
+                    verify_enrolled_write_lock(config, active=True)
                     call('disconnect');await_condition(vpn_stopped)
                     verify_enrolled_write_lock(config)
                     measure_known_starts(proxy,fixture,generation)

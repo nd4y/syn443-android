@@ -810,6 +810,18 @@ provisioning, and a denied refresh each prevent the held request from starting V
 
 ## NetBird direct recovery and emergency relay integration
 
+The peer tests use a Go test overlay on the pinned SDK. They run its connection
+classifier and reconnection guard under a virtual clock. With a usable relay,
+an ICE-capable peer and no network changes, the guard gets three initial
+attempts and then one callback per hour. Recovery of the physical network or
+a new loss of the direct connection reopens the budget. Tests also cover an
+offline interval, cancellation, an active ICE negotiation, established ICE,
+forced relay and a remote peer with no ICE support. Only the two peer test
+commands use the overlay. The APK embeds the original scheduler.
+
+These checks count opportunities to retry. The isolated bridge below verifies
+the actual paths and payloads with an accelerated address-change monitor.
+
 The native Actions job runs a separate Linux fixture against the same pinned
 NetBird source and patch used by the AAR. The fixture starts the upstream
 combined management, signal and authenticated WebSocket relay services on

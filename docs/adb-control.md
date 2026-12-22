@@ -59,10 +59,11 @@ projection of VPN health, overlay connectivity and technical events. The CLI lis
 operations available through this grant.
 
 The Android 15 installer workflow starts a separate ordinary app UID while the
-owner's grant is active. It requires access denials for all ten read methods
-(including network timing) and four private calls on that UID. Before consent
-and after revocation the shell must receive a consent error for all nine CLI
-reads. During the grant the shell can read and VPN intent stays unchanged.
+owner's grant is active. It requires access denials for all eleven read methods
+(including network timing) and five private calls on that UID. Before consent
+and after revocation the shell must receive a consent error for all ten CLI
+reads and the separate network timing query. During the grant the shell can
+read and VPN intent stays unchanged.
 The app used to run this check is present only in the Android test APK.
 
 See the [installer result](https://github.com/nd4y/syn443-android/actions/runs/45187983487).
@@ -174,6 +175,15 @@ Keep the assigned policy in place. Use the control panel for a managed change.
 Version 1 preserves the generic `command_rejected` response.
 The ordinary release supports the passive reads listed above after local
 consent. Keep device output private.
+
+The [legacy debug import](m1-vpn.md) takes a single private file. The unlocked
+debug provider claims it only for a no-argument `import-file` call from shell.
+The provider verifies the opened file and unlinks it before reading its
+contents. Operators should still remove their input in a cleanup step if the
+provider could not be reached. An active VPN or a
+managed assignment rejects the import with `command_rejected`. The enrolled
+emulator scenario checks both refusals, removal of the staged and claimed
+files, and unchanged VPN intent, signed assignment and encrypted local config.
 
 If the managed VPN is Off and its committed policy needs a foreground refresh,
 `vpn-start` returns `policy_refresh_requires_foreground` with exit status 4.
