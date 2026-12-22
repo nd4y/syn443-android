@@ -1257,6 +1257,15 @@ The guard applies only when every reachable default exit is IPv4-only. It
 does not change signed policy bytes, remove working IPv6 paths from mixed
 groups or establish reachability on a physical network.
 
+At dial time a selected SOCKS4 or SOCKS4a hop refuses IPv6 locally. This
+decision applies to the destination of that specific hop. SOCKS4 keeps
+ordered IPv4 answers from the managed resolver. SOCKS4a still forwards
+names for remote resolution. The wire tests require zero connections to
+the proxy and the target on refusal, positive payloads through both IPv4
+variants and SOCKS5 IPv6, and a SOCKS4a remote name. A local refusal must
+leave URL test history intact and cannot complete a failed route probe.
+A real dial error with the same message must still count as a failure.
+
 Every selectable branch is visited. Route depth counts proxy hops separately
 from selector nesting. A TCP entry can carry a VLESS datagram inside h2.
 HTTP/3 requires a UDP entry. The SSH adapter accepts only pinned servers and

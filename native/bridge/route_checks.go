@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -910,13 +911,21 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		}
 		target = net.JoinHostPort(u.Hostname(), port)
 	}
-	conn, err := dial(ctx, "tcp", M.ParseSocksaddr(target))
-	if err != nil {
+	// A local family restriction can surface at dial or on the first write
+	// through a lazy proxy. It provides no evidence about peer health.
+	dialFailure := func(err error) (string, bool) {
 		if parent.Err() != nil {
 			return "cancelled", false
 		}
+		if errors.Is(err, C.ErrSOCKS4AddressFamily) {
+			return "unsupported", false
+		}
 		setRouteFailureCause(cause, "dial_failed", err)
 		return "dial_failed", true
+	}
+	conn, err := dial(ctx, "tcp", M.ParseSocksaddr(target))
+	if err != nil {
+		return dialFailure(err)
 	}
 	if conn == nil {
 		return "outbound_unavailable", false
@@ -935,8 +944,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	if c.Method == "tcp" {
 		if N.NeedHandshakeForWrite(conn) {
 			if _, err := conn.Write(nil); err != nil {
-				setRouteFailureCause(cause, "dial_failed", err)
-				return "dial_failed", true
+				return dialFailure(err)
 			}
 		}
 		if ctx.Err() != nil {
@@ -948,8 +956,7 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		// VLESS lazy streams must send their request before a server-first banner.
 		if N.NeedHandshakeForWrite(conn) {
 			if _, err := conn.Write(nil); err != nil {
-				setRouteFailureCause(cause, "dial_failed", err)
-				return "dial_failed", true
+				return dialFailure(err)
 			}
 		}
 		raw, err := bufio.NewReader(io.LimitReader(conn, 256)).ReadString('\n')
@@ -968,6 +975,9 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 	if err := secure.HandshakeContext(ctx); err != nil {
 		if parent.Err() != nil {
 			return "cancelled", false
+		}
+		if errors.Is(err, C.ErrSOCKS4AddressFamily) {
+			return "unsupported", false
 		}
 		// A lazy proxy can perform its DNS lookup on the first TLS write.
 		// A typed resolver failure at that boundary is still a dial failure,

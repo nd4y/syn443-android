@@ -133,7 +133,11 @@ check_selector_sessions() {
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done
-    for test in TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit \
+    for test in TestRegisteredSOCKS4RejectsIPv6BeforeDial TestRegisteredSOCKS4RejectsIPv6BeforeDial/{4,4a} \
+        TestRegisteredSOCKSFamilyWirePayload TestRegisteredSOCKSFamilyWirePayload/{4-ipv4,4a-ipv4,4a-remote-name,5-ipv6} \
+        TestPrivateProbeSOCKS4FamilyRefusalStaysLocal TestPrivateProbeSOCKS4FamilyRefusalSurvivesRetry \
+        TestRouteProbeSOCKS4FamilyRefusalIsIncomplete \
+        TestProbeTCPPayloadNetworks TestProbeTCPPreflightAndLateDispatch TestProbeTCPAdaptiveReachableExit \
         TestProbeFamilyPreflightFollowsReachableAdaptiveTerminals TestProbeFamilyPreflightGuardsStaticAndDirectDispatch \
         TestAdaptiveGroupsEnforceIPv6WithoutLiteralTargets TestImplicitURLTestRequiresEveryExit \
         TestImplicitURLTestRequiresEveryExit/{unusable-default,dual,invalid,alias,mapped,query,nested,v4} \
@@ -199,6 +203,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
       github.com/sagernet/sing-box/common/xray/buf \
       github.com/sagernet/sing-box/dns \
       github.com/sagernet/sing-box/protocol/ssh \
+      github.com/sagernet/sing-box/protocol/socks \
       github.com/sagernet/sing-box/protocol/group \
       github.com/sagernet/sing-box/common/dialer | tee "$work/native-patched-race-tests.jsonl"
     python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-patched-race-tests.jsonl" --nested-grpc
@@ -219,7 +224,9 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     for test in TestDNSCacheHandoverFence TestDNSCacheCancellationFence TestDNSLookupHandoverFence; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/dns" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
-    for test in TestURLTestResetSkipsQueuedTCPProbes TestURLTestReportsOnlySelectedTCP TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{success,replied,queued-eof,steady,steady-replied} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
+    jq -es '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/socks" and
+        .Test == "TestSOCKS4AddressSelection" and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
+    for test in TestURLTestUnsupportedSOCKS4DestinationKeepsHealth TestURLTestResetSkipsQueuedTCPProbes TestURLTestReportsOnlySelectedTCP TestURLTestEarlyTCPAdmission TestURLTestEarlyTCPStreams TestURLTestEarlyTCPWriteHandshake/{legacy,modern} TestURLTestEarlyTCPReserve TestURLTestEarlyTCPReserve/{success,replied,queued-eof,steady,steady-replied} TestURLTestReserveTCPWait/{delayed,last,empty,reset,cancel,close,changed} TestURLTestReserveTCPAdmission TestURLTestReserveTCPStatus TestURLTestReserveTCPFences TestURLTestManagedTCPSelectionPreservesStreams/{early,settled,ordinary} TestURLTestRecheckSelectedTCPIsolated TestURLTestRecheckSelectedTCPAdmission/{single,unverified,expired,nested,detour,closed} TestURLTestRecheckSelectedTCPFences/{success,fresh,changed,lost,network,close}; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/group" and .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
     for test in TestURLTestReserveTCPStatus/{success,network-reset,head-only,extra-byte,invalid-framing,missing-eof,interim,escaped-target} \

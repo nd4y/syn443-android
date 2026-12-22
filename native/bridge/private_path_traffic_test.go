@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,11 +14,75 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 )
+
+func TestPrivateProbeSOCKS4FamilyRefusalStaysLocal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"direct", C.ErrSOCKS4AddressFamily},
+		{"wrapped", fmt.Errorf("detour: %w", C.ErrSOCKS4AddressFamily)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var observed *privateProbeDialObservation
+			node := &privateTrafficTestNode{dial: func(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
+				observed, _ = ctx.Value(privateProbeDialKey{}).(*privateProbeDialObservation)
+				return nil, tc.err
+			}}
+			p, candidate, scope := privateTrafficCandidate(t, node)
+			s, err := newPrivatePathSelector(p, scope, "one", []routeCheck{{Method: "tcp", Target: "[2001:db8::9]:443"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if proof, err := s.probe(context.Background(), candidate); proof != nil || err != errPrivatePath {
+				t.Fatal("local SOCKS4 refusal became a checked route outcome")
+			}
+			if observed == nil || !observed.dispatched.Load() || !observed.completed.Load() || !observed.localRefusal.Load() ||
+				observed.observedFailure() || observed.rootRefused() || observed.dnsCause.Load() != privateDNSUnobserved {
+				t.Fatal("local SOCKS4 refusal was attributed to a peer or resolver")
+			}
+			if snap := p.snapshot(); snap.Holds != 0 || snap.Operations != 0 || snap.Retained != 0 {
+				t.Fatal("local refusal retained a flow reservation")
+			}
+		})
+	}
+}
+
+func TestPrivateProbeSOCKS4FamilyRefusalSurvivesRetry(t *testing.T) {
+	dst := M.ParseSocksaddr("[2001:db8::9]:443")
+	dial := func(ctx context.Context, result error) {
+		t.Helper()
+		node := &privateTrafficTestNode{dial: func(context.Context, string, M.Socksaddr) (net.Conn, error) {
+			return nil, result
+		}}
+		if conn, err, panicked := privateSafeTCPDial(node, ctx, "tcp", dst); conn != nil || err != result || panicked {
+			t.Fatal("observation changed the adapter outcome")
+		}
+	}
+	ctx, observed := privateProbeContext(context.Background(), "one")
+	dial(ctx, C.ErrSOCKS4AddressFamily)
+	timeout := &net.DNSError{IsTimeout: true}
+	dial(ctx, timeout)
+	if !observed.localRefusal.Load() || observed.observedFailure() || observed.checkedDNSCause("dial_failed", "") != "" {
+		t.Fatal("retry cleared the local refusal or introduced a DNS failure")
+	}
+	fresh, next := privateProbeContext(context.Background(), "one")
+	dial(fresh, timeout)
+	if next.localRefusal.Load() || !next.observedFailure() || next.checkedDNSCause("dial_failed", "") != "dns_timeout" {
+		t.Fatal("local refusal suppressed a separate network failure")
+	}
+	dial(fresh, errors.New(C.ErrSOCKS4AddressFamily.Error()))
+	if next.localRefusal.Load() || !next.observedFailure() {
+		t.Fatal("matching error text was treated as a local refusal")
+	}
+}
 
 func TestPrivateProbeDialObservationRejectsLocalQuotaPanicAndNilResults(t *testing.T) {
 	t.Run("operation quota after a real connection stays local", func(t *testing.T) {
