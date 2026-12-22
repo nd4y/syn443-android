@@ -8,6 +8,7 @@ import os
 import re
 import socketserver
 import subprocess
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -280,6 +281,44 @@ def off_after_reboot(before):
     return state.get('engineStateKnown') is True and state.get('engineActive') is False
 
 
+def connect_with_fresh_health(proxy, previous=None):
+    # The listener outlives all APK replacements and reboots. Its cumulative
+    # counter alone cannot prove that this particular Connect reached the proxy.
+    baseline = proxy.progress
+    receipt = call('connect')
+    assert receipt['desiredOn'] is True
+    if previous is not None:
+        assert receipt['generation'] == previous['generation'] + 1, 'Unexpected Connect generation'
+        assert receipt['configRevision'] == previous['configRevision'], 'Configuration changed before Connect'
+
+    def online():
+        state = call('status')
+        assert state['generation'] == receipt['generation'] and state['desiredOn'] is True, 'Connect was superseded'
+        return state['phase'] == 'Online' and state.get('engineActive') is True and proxy.progress > baseline
+
+    # Poll only. Do not retry an ambiguous Connect or intervene on NoNetwork.
+    await_condition(online, 150)
+
+
+def prepare_preserved_force_stop(before, proxy):
+    # Only between scenarios, with the previous Off assertion already complete.
+    # The existing fixture owns AVD checks, bounded reassociation and the fresh
+    # app-UID observation. Its instrumentation must never run under an active VPN.
+    progress = proxy.progress
+    subprocess.run([sys.executable, str(ROOT / 'tools/run_enrolled_vpn.py'), '--prepare-wifi'],
+                   check=True, timeout=150)
+    await_condition(lambda: off_after_reboot(before), 30)
+    assert adb('shell', 'cmd', 'connectivity', 'airplane-mode').strip() == b'enabled', 'Wi-Fi-only isolation failed'
+    print('Post-reboot Wi-Fi eligible for the app UID with VPN Off', flush=True)
+    # The same config, test health mode and reversed ports survived the reboot.
+    # Do not reset the restart budget, disconnect again or reimport anything.
+    adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+    await_condition(lambda: off_after_reboot(before), 30)
+    assert proxy.progress == progress, 'Unexpected proxy health traffic while VPN was Off'
+    connect_with_fresh_health(proxy, before)
+    await_condition(completed_route_batch, 35)
+
+
 def direct_boot_diagnostics():
     # The caller runs only on the disposable emulator. Keep output to bounded
     # classifications so errors never emit arbitrary ADB payloads.
@@ -348,7 +387,7 @@ def main():
         stop();call('policy-test-reset');call('test-reset');servers[0].ssh_ok=True;servers[0].delay=0;servers[0].health_ok=True
         adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
         call('import',base64.b64encode(raw.encode()).decode());call('test-health','synthetic-http');forward()
-        call('connect');await_condition(lambda:call('status')['phase']=='Online' and servers[0].progress>0,150)
+        connect_with_fresh_health(servers[0])
         await_condition(completed_route_batch,35)
     def row(index):return call('routes-status')['routes'][index]
     def reboot():
@@ -506,11 +545,13 @@ def main():
         print(case.get('name')+': passed',flush=True)
 
         case=new_case('forceStopThenPackageUpdateCannotResumeWithoutUserConnect')
-        prepare();before=call('status');adb('shell','am','force-stop',PACKAGE)
+        prepare_preserved_force_stop(before, servers[0])
+        before=call('status');adb('shell','am','force-stop',PACKAGE)
         adb('install','-r',str(ROOT/'app/build/outputs/apk/debug/app-debug.apk'),timeout=120)
         time.sleep(5);assert not pid(':engine');adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')
         await_condition(lambda:resume_blocked(before),30);after=call('status')
-        assert after['generation']==before['generation'];call('connect');await_condition(lambda:call('status')['phase']=='Online',150)
+        assert after['generation']==before['generation']
+        connect_with_fresh_health(servers[0], after)
         print(case.get('name')+': passed',flush=True)
     except Exception as error:
         try:

@@ -65,6 +65,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing Wi-Fi reserve receipt outcomes')
 
+    def test_late_interface_keeps_the_selected_path(self):
+        self.assert_named_outcome_gate('UNDERLAY_RETRY_REQUIRED', [
+            ('recovery', 2, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing delayed interface recovery outcomes')
+
     def test_invitation_preserves_the_active_account(self):
         self.assert_named_outcome_gate('INVITATION_ACCOUNT_REQUIRED', [
             ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),

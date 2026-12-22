@@ -1379,10 +1379,10 @@ class TunnelService : VpnService() {
         index.takeIf { it > 0 }?.let { NativeUnderlay(name, it) }
     }.getOrNull()
 
-    private fun eligibleLiveUnderlay(selected: Network): Boolean {
-        val live = liveUnderlayCandidate(selected) ?: return false
-        return probeContext?.network?.validated != true || live.validated
-    }
+    private fun eligibleLiveUnderlay(selected: Network): Boolean =
+        PhysicalNetworkSelection.permitsLiveRead(
+            selected.networkHandle, probeContext?.network, liveUnderlayCandidate(selected),
+        )
 
     private fun clearReadyNetworkUpdate() {
         if (pendingReadyNetwork == null) return
@@ -1521,7 +1521,6 @@ class TunnelService : VpnService() {
             phase("NeedsAction", "explicit_resume_required", wait.generation)
             return@Runnable
         }
-        if (probeContext?.network?.validated != true) return@Runnable
         val fixture = if (wait.fixture) nativeUnderlayFixture() else ""
         val policyEligible = runCatching {
             fixture != "expired-policy" &&
@@ -1535,7 +1534,7 @@ class TunnelService : VpnService() {
             handler.post(tick)
             return@Runnable
         }
-        if (liveUnderlayCandidate(wait.network)?.validated != true) {
+        if (!eligibleLiveUnderlay(wait.network)) {
             // A snapshot can be temporarily missing too. Keep the path
             // fenced until its ordered loss/capability event or a valid read.
             scheduleUnderlayRecheck(wait)
@@ -1558,7 +1557,6 @@ class TunnelService : VpnService() {
     private fun currentNativeUnderlay(generation: Long): NativeUnderlay? {
         val selected = network ?: return null
         val mockMissing = nativeUnderlayFixture() == "missing-underlay"
-        val orderedValidated = probeContext?.network?.validated == true
         if (eligibleLiveUnderlay(selected)) {
             readNativeUnderlay(selected, mockMissing)?.let { return it }
         }
@@ -1567,7 +1565,9 @@ class TunnelService : VpnService() {
         val wait = underlayScope(generation) ?: UnderlayWait(selected, epoch, generation, mockMissing)
         underlayWait = wait
         wait.waiting = true
-        if (orderedValidated) scheduleUnderlayRecheck(wait)
+        // The initial selection also permits an unvalidated physical link.
+        // Its interface index may appear without another capabilities callback.
+        scheduleUnderlayRecheck(wait)
         if (mockMissing) store.updateCurrent(generation) { it.put("testMissingNativeUnderlayObserved", true) }
         phase("NoNetwork", "network_unavailable", generation)
         return null

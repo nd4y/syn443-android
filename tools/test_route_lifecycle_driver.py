@@ -89,6 +89,95 @@ class RebootWithOffIntentTest(unittest.TestCase):
     before = {'generation': 4, 'configRevision': 'fixture', 'heavyWallMs': [123]}
     off = {**before, 'phase': 'Off', 'desiredOn': False, 'engineStateKnown': True, 'engineActive': False}
 
+    def test_force_stop_setup_rechecks_preserved_off_then_waits_for_new_proxy_progress(self):
+        import run_route_lifecycle as driver
+        proxy = SimpleNamespace(progress=7)
+        trace = []
+        online = dict(self.off, phase='Online', desiredOn=True, generation=5, engineActive=True)
+
+        def prepare(command, *, check, timeout):
+            self.assertEqual(command, [driver.sys.executable, str(driver.ROOT / 'tools/run_enrolled_vpn.py'), '--prepare-wifi'])
+            self.assertTrue(check and 0 < timeout <= 150)
+            trace.append('preflight')
+
+        def observe(before):
+            self.assertEqual(self.before, before)
+            trace.append('off')
+            return trace.count('off') > 1
+
+        def shell(*args):
+            if args == ('shell', 'cmd', 'connectivity', 'airplane-mode'):
+                trace.append('isolation')
+                return b'enabled\n'
+            self.assertEqual(('shell', 'am', 'start', '-W', '-n', driver.PACKAGE + '/.MainActivity'), args)
+            trace.append('foreground')
+
+        def command(method):
+            trace.append(method)
+            self.assertIn(method, ('connect', 'status'))
+            return online
+
+        def wait(condition, timeout):
+            if trace == ['preflight']:
+                self.assertEqual(30, timeout)
+                self.assertFalse(condition())
+            elif timeout == 150:
+                self.assertFalse(condition(), 'Old proxy traffic must not confirm this Connect')
+                proxy.progress += 1
+            elif timeout == 35:
+                self.assertIs(condition, driver.completed_route_batch)
+                trace.append('routes')
+            else:
+                self.assertEqual(30, timeout)
+            self.assertTrue(condition())
+
+        with (patch.object(driver.subprocess, 'run', side_effect=prepare),
+              patch.object(driver, 'off_after_reboot', side_effect=observe),
+              patch.object(driver, 'adb', side_effect=shell),
+              patch.object(driver, 'call', side_effect=command),
+              patch.object(driver, 'completed_route_batch', return_value=True),
+              patch.object(driver, 'await_condition', side_effect=wait)):
+            driver.prepare_preserved_force_stop(self.before, proxy)
+        self.assertEqual(['preflight', 'off', 'off', 'isolation', 'foreground', 'off',
+                          'connect', 'status', 'status', 'routes'], trace)
+
+    def test_preflight_failure_or_changed_restart_budget_prevents_connect(self):
+        import run_route_lifecycle as driver
+        for problem in (subprocess.CalledProcessError(1, 'preflight'), subprocess.TimeoutExpired('preflight', 150), None):
+            with (self.subTest(problem=problem), patch.object(driver.subprocess, 'run', side_effect=problem),
+                  patch.object(driver, 'pid', return_value=''), patch.object(driver, 'adb') as adb,
+                  patch.object(driver, 'call', return_value=dict(self.off, heavyWallMs=[])) as calls):
+                with self.assertRaises(AssertionError if problem is None else type(problem)):
+                    driver.prepare_preserved_force_stop(self.before, SimpleNamespace(progress=5))
+                adb.assert_not_called()
+                if problem is None:
+                    calls.assert_called_once_with('status', timeout=5)
+                else:
+                    calls.assert_not_called()
+
+    def test_no_network_and_lost_connect_reply_never_replay_connect_or_change_wifi(self):
+        import run_route_lifecycle as driver
+        state = dict(self.off, phase='NoNetwork', desiredOn=True, generation=5)
+        proxy = SimpleNamespace(progress=6)
+
+        def deadline(condition, timeout):
+            self.assertEqual(150, timeout)
+            proxy.progress += 1
+            self.assertFalse(condition())
+            raise TimeoutError('no network')
+
+        with (patch.object(driver, 'adb') as adb, patch.object(driver.subprocess, 'run') as preflight,
+              patch.object(driver, 'await_condition', side_effect=deadline) as wait,
+              patch.object(driver, 'call', side_effect=[state, state, ControlUnavailable('lost reply')]) as calls):
+            with self.assertRaises(TimeoutError):
+                driver.connect_with_fresh_health(proxy, self.before)
+            with self.assertRaises(ControlUnavailable):
+                driver.connect_with_fresh_health(proxy, self.before)
+            self.assertEqual([('connect',), ('status',), ('connect',)], [c.args for c in calls.call_args_list])
+            wait.assert_called_once()
+            adb.assert_not_called()
+            preflight.assert_not_called()
+
     def test_missing_provider_locked_user_and_unknown_engine_wait_for_explicit_off(self):
         locked = {'phase': 'NeedsUnlock', 'desiredOnKnown': False, 'desiredOn': None, 'engineActive': False}
         replies = [ControlUnavailable('starting'), subprocess.TimeoutExpired('status', 5),

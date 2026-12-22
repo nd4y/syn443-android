@@ -1179,6 +1179,19 @@ WIFI_RESERVE_ACK_REQUIRED = {
 if mode in WIFI_RESERVE_ACK_REQUIRED:
     assert set(WIFI_RESERVE_ACK_REQUIRED[mode]) <= set(identities), 'Missing Wi-Fi reserve receipt outcomes'
 
+UNDERLAY_RETRY_REQUIRED = {
+    'recovery': [
+        ('io.syn443.recovery.PhysicalNetworkSelectionTest', 'liveReadDoesNotRequireAnUpgradeToValidated'),
+        ('io.syn443.recovery.PhysicalNetworkSelectionTest', 'liveReadCannotSelectAPathOrIgnoreLostValidation'),
+    ],
+    'emulator': [
+        ('io.syn443.android.VpnLifecycleTest', 'staleSelectedUnderlayWaitsForNetworkObservationBeforeAndAfterBind'),
+        ('io.syn443.android.VpnLifecycleTest', 'policyExpiryDuringUnderlayWaitReturnsToPolicySupervisor'),
+    ],
+}
+if mode in UNDERLAY_RETRY_REQUIRED:
+    assert set(UNDERLAY_RETRY_REQUIRED[mode]) <= set(identities), 'Missing delayed interface recovery outcomes'
+
 INVITATION_ACCOUNT_REQUIRED = {
     'identity': [
         ('io.syn443.identity.BootstrapTrustTest', 'invitationParserRejectsSubstitutionDuplicatesAndInvalidUtf8'),

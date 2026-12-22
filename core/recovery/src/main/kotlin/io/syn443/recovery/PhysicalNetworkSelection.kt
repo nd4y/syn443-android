@@ -22,6 +22,16 @@ data class PhysicalProbeContext(val network: PhysicalCandidate, val linkSignatur
 object PhysicalNetworkSelection {
     const val MAX_CANDIDATES = 32
 
+    /**
+     * A synchronous read can veto the network chosen by callbacks. It cannot
+     * select a different path, restore lost validation or authorize a portal.
+     * A path initially chosen without VALIDATED may legitimately stay that way.
+     */
+    fun permitsLiveRead(selected: Long, ordered: PhysicalCandidate?, live: PhysicalCandidate?): Boolean =
+        ordered != null && live != null && selected == ordered.handle && selected == live.handle &&
+            ordered.transport == live.transport && !ordered.captive && !live.captive &&
+            (!ordered.validated || live.validated)
+
     fun choose(
         candidates: List<PhysicalCandidate>,
         current: Long?,

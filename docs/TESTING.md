@@ -1374,3 +1374,17 @@ AC12 still requires independent physical measurements. The build 202
 single-device rapid sequence recovered after 20 switches, but the longer
 campaign stopped during its first return to Wi-Fi after repeated TLS EOF.
 That failed series supplies no p95 and does not establish the cause of the EOF.
+
+## Delayed physical interface
+
+A callback may select a physical network before Android can return its
+interface index. Retry the same interface lookup with the existing backoff
+on both validated and initially unvalidated networks. An absent live read,
+a different transport or handle, a portal or a loss of validation blocks
+the start. Only callbacks can select a new path. A successful interface
+lookup still requires normal policy, VPN and health checks.
+
+The recovery tests cover the capability decision on Wi-Fi and cellular.
+The emulator exercises a delayed interface before and during bind, the
+unchanged restart budget and policy expiry during the wait. These fixtures
+do not determine why a particular emulator lost connectivity after reboot.
