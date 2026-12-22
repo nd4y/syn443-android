@@ -113,6 +113,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 12, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing overlay exit outcomes')
 
+    def test_markup_download_needs_storage_and_partial_cleanup(self):
+        self.assert_named_outcome_gate('MARKUP_FILE_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat attachment safety outcomes')
+
     def test_degraded_rollback_requires_signed_assignment_case(self):
         self.assert_named_outcome_gate('ASSIGNED_DEGRADED_REQUIRED', [
             ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),

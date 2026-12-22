@@ -307,6 +307,62 @@ class ChatStorageTest {
             ChatMedia.prepare(context,uri,false) {}.use {assertEquals("file",it.kind);assertEquals("not an image",it.file.readText())}
         } finally {input.delete()}
     }
+    @Test fun chatMarkupImportsStayOpaqueAndPathFreeAcrossEncryptedReopen() = fixture { namespace ->
+        val dir = File(context.cacheDir, "chat-test").apply { mkdirs() }
+        val samples = listOf(
+            "html" to "<html><script>/* synthetic-html-content */</script></html>",
+            "svg" to "<svg xmlns=\"http://www.w3.org/2000/svg\"><title>synthetic-svg-content</title></svg>",
+        )
+        val text = "<script>/* synthetic-chat-text */</script> & \"quoted\""
+        val id = ChatLimits.id()
+        val scratch = mediaScratch()
+        ChatOutbox(context, 7, namespace).use { store ->
+            val files = JSONArray()
+            for ((extension, markup) in samples) {
+                val input = File.createTempFile("markup-", ".$extension", dir)
+                try {
+                    input.writeText(markup)
+                    val display = "dir/sub\\untrusted\u202E.$extension"
+                    val uri = FileProvider.getUriForFile(context, "io.syn443.chat.fixture", input, display)
+                    runBlocking {
+                        ChatMedia.prepare(context, uri, false) {}.use { media ->
+                            assertEquals("file", media.kind)
+                            assertEquals("application/octet-stream", media.mime)
+                            assertEquals("dirsubuntrusted.$extension", media.name)
+                            assertTrue(media.file.readBytes().contentEquals(markup.toByteArray()))
+                            files.put(store.importFile(media.file, media.name, media.mime, media.kind))
+                        }
+                    }
+                } finally { input.delete() }
+            }
+            store.saveDraft(id, draft().put("text", text).put("files", files))
+        }
+        assertEquals(scratch, mediaScratch())
+        ChatOutbox(context, 7, namespace).use { store ->
+            val saved = checkNotNull(store.draft(id))
+            assertTrue(saved.getString("text") == text)
+            val files = saved.getJSONArray("files")
+            assertEquals(samples.size, files.length())
+            samples.forEachIndexed { index, (extension, markup) ->
+                val file = files.getJSONObject(index)
+                assertEquals("dirsubuntrusted.$extension", attachmentDisplayName(file))
+                assertEquals("application/octet-stream", file.getString("mime"))
+                assertEquals("file", file.getString("kind"))
+                val bytes = store.chunk(file.getString("localId"), 0)
+                assertTrue(bytes.contentEquals(markup.toByteArray()))
+                assertTrue(ChatLimits.hash(bytes) == file.getString("sha256"))
+            }
+        }
+        for (suffix in listOf("", "-wal", "-journal")) {
+            val db = File(context.noBackupFilesDir, "$namespace.db$suffix")
+            if (suffix.isEmpty()) assertTrue(db.isFile)
+            if (!db.isFile) continue
+            val disk = db.readBytes().toString(Charsets.ISO_8859_1)
+            for (marker in listOf("synthetic-chat-text", "synthetic-html-content", "synthetic-svg-content", "dirsubuntrusted"))
+                assertFalse(disk.contains(marker))
+        }
+    }
+
     @Test fun chatRestartReclaimsUnsentFilesButPreservesDraftAttachments()=fixture {name->
         val file=File(context.cacheDir,"chat-test-${ChatLimits.id()}").apply {writeText("synthetic document")}
         try {
