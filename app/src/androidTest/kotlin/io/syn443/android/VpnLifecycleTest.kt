@@ -899,9 +899,67 @@ class VpnLifecycleTest {
     }
     @Test fun fullyFrozenNativeProcessIsKilledOutsideItsControlLoop() {
         connect()
-        val old = pid()
-        shell("content call --uri content://io.syn443.control --method fault-hang")
+        val old = checkNotNull(pid())
+        val supervisor = checkNotNull(controller())
+        val generation = status().getLong("generation")
+        val attached = java.util.concurrent.ArrayBlockingQueue<android.os.IBinder>(1)
+        val connection = object : android.content.ServiceConnection {
+            override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+                attached.offer(service)
+            }
+            override fun onServiceDisconnected(name: android.content.ComponentName) = Unit
+        }
+        fun frozen() = pid() == old && runCatching {
+            java.io.File("/proc/$old/stat").readText().substringAfterLast(") ").startsWith("T ")
+        }.getOrDefault(false)
+        val intent = android.content.Intent(context, io.syn443.android.vpn.EngineHostService::class.java)
+        // Observe the existing service only. A test binding must not create a new owner.
+        assertTrue("Live engine bind rejected", context.bindService(intent, connection, 0))
+        val died = java.util.concurrent.CountDownLatch(1)
+        val returned = AtomicBoolean()
+        // Capacity for a second task makes accidental concurrency observable.
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val binder = checkNotNull(attached.poll(5, TimeUnit.SECONDS))
+            assertTrue("Expected a live remote engine", binder !is android.os.Binder && binder.isBinderAlive)
+            val service = checkNotNull(io.syn443.android.vpn.IEngineHost.Stub.asInterface(binder))
+            assertEquals(old, pool.submit<Int> { service.pid() }.get(5, TimeUnit.SECONDS).toInt())
+            binder.linkToDeath({ died.countDown() }, 0)
+            val submissions = AtomicInteger()
+            val executor = java.util.concurrent.Executor { work ->
+                submissions.incrementAndGet()
+                pool.execute(work)
+            }
+            val fence = io.syn443.host.NativeRevocationFence(executor, android.os.SystemClock::elapsedRealtime)
+            shell("content call --uri content://io.syn443.control --method fault-hang")
+            await { frozen() }
+            val entered = AtomicBoolean()
+            val started = android.os.SystemClock.elapsedRealtime()
+            val result = fence.revoke(peerFence = {
+                entered.set(true)
+                try { service.fencePeerStarts("invalid-test-session") } finally { returned.set(true) }
+            }, invalidate = null)
+            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+            assertEquals(-1L, result)
+            assertTrue("Frozen Binder did not observe the revocation deadline", elapsed in 500L..5_000L)
+            assertTrue("Missing blocked remote call", entered.get() && !returned.get() && frozen())
+            assertEquals(-1L, fence.revoke(peerFence = { true }, invalidate = null))
+            assertEquals("Timed-out Binder released its worker slot", 1, submissions.get())
+            val observed = pool.submit<JSONObject> { status() }.get(5, TimeUnit.SECONDS)
+            assertEquals(generation, observed.getLong("generation"))
+            assertTrue(observed.getBoolean("desiredOn"))
+            assertTrue("Controller changed or engine thawed", controller() == supervisor && frozen() && !returned.get())
+        } finally {
+            // Leave actual retirement to the VPN supervisor. A timeout alone
+            // cannot release the blocked call or prove the original host died.
+            pool.shutdown()
+            context.unbindService(connection)
+        }
         await(90_000) { pid() != null && pid() != old && status().optString("phase") == "Online" }
+        assertTrue("Original engine Binder survived replacement", died.await(5, TimeUnit.SECONDS))
+        assertFalse("Original engine process survived replacement", java.io.File("/proc/$old").exists())
+        assertTrue("Old Binder worker did not exit", pool.awaitTermination(5, TimeUnit.SECONDS) && returned.get())
+        assertTrue("Controller restarted during host recovery", controller() == supervisor)
         assertTrue(status().getBoolean("desiredOn"))
         assertTrue(tunnels.get() >= 2)
     }

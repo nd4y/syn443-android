@@ -36,6 +36,7 @@ import io.syn443.recovery.Recovery
 import io.syn443.recovery.RequiredHealthBackoff
 import io.syn443.host.HostFence
 import io.syn443.host.NativeBindGuard
+import io.syn443.host.NativeRevocationFence
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.NetworkInterface
@@ -63,6 +64,9 @@ internal fun allowOptionalRouteProbe(idle: Boolean, powerSave: Boolean, battery:
 class TunnelService : VpnService() {
     private val handler = Handler(Looper.getMainLooper())
     private val checks = Executors.newSingleThreadExecutor()
+    private val revocationWorker = Executors.newSingleThreadExecutor()
+    private val revocations = NativeRevocationFence(revocationWorker, SystemClock::elapsedRealtime)
+    private var refreshAfterRetirement = false
     private val policyWorker = Executors.newSingleThreadExecutor()
     private lateinit var policies: RuntimePolicies
     private lateinit var routeFailureReporter: (AssignedPolicyRuntime.Ticket, String, Long) -> Unit
@@ -243,7 +247,12 @@ class TunnelService : VpnService() {
         homeReport=HomeReport(scope.path.intent,scope.path.network,scope.path.engine,until)
         return until
     }
+    private fun invalidateNativeMode(session: String): Long {
+        val runtime = host ?: return -1L
+        return revocations.revoke(null) { runtime.invalidateAdaptiveContext(session) }
+    }
     private fun adaptiveTick(force:Boolean=false, detectorTick:Boolean=false) {
+        if (destroyed || retiring || !ready) return
         val routes=adaptiveRoutes ?: return
         val scope=routeScope() ?: return
         val session=token ?: return
@@ -257,7 +266,7 @@ class TunnelService : VpnService() {
             modeChoices.clear()
             if(lastHomeDeadline>0 || appliedManualExpiry>0 || appliedDetectorExpiry>0) {
                 lastHomeDeadline=0L;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L;appliedDetectorExpiry=0L
-                if ((runCatching { host?.invalidateAdaptiveContext(session) }.getOrNull() ?: -1L) < 0) retire(true)
+                if (invalidateNativeMode(session) < 0) retire(true)
             }
             return
         }
@@ -276,7 +285,8 @@ class TunnelService : VpnService() {
         if (appliedMode!=null && (appliedMode!=mode || appliedManualExpiry!=view.until) ||
             homeWasActive != (mode == NetworkMode.HOME_WIFI) ||
             homeWasActive && now>=lastHomeDeadline || appliedDetectorExpiry>0 && now>=appliedDetectorExpiry) {
-            val epoch = runCatching { host?.invalidateAdaptiveContext(session) }.getOrNull() ?: -1L
+            val epoch = invalidateNativeMode(session)
+            if (!Recovery.current(store.checkpoint(), boundGeneration)) { retire(false); return }
             if (!routes.awaitInvalidatedOwner(epoch, SystemClock.elapsedRealtime())) { retire(true);return }
         }
         if (appliedManualExpiry!=view.until || manualNativeDeadline-now<60_000L) {
@@ -915,6 +925,12 @@ class TunnelService : VpnService() {
     }
     private fun refreshNetwork(linkEvent: Network? = null) {
         if (destroyed) return
+        if (retiring) {
+            // Network callbacks still update the candidate map. Do not enter
+            // the retiring host or attempt to replay an obsolete selection.
+            refreshAfterRetirement = true
+            return
+        }
         val incumbent = network
         val ordered = sequenceOf(incumbent).filterNotNull() + networkObservations.keys.asSequence().filter { it != incumbent }
         val candidates = ordered.mapNotNull { candidateNetwork ->
@@ -944,6 +960,30 @@ class TunnelService : VpnService() {
             }
             return
         }
+        // Keep the existing serialized epoch boundary on the private
+        // controller. Neither a frozen Binder nor a stale reply may authorize
+        // publishing a new path. Only immutable owner references cross threads.
+        invalidatePeerStarts()
+        val fencePeer = peerStartDispatched
+        val invalidate = adaptiveRoutes != null
+        val runtime = host
+        val session = token
+        if (fencePeer || (invalidate && runtime != null)) {
+            if (runtime == null || session == null || revocations.revoke(
+                    if (fencePeer) ({ runtime.fencePeerStarts(session) }) else null,
+                    if (invalidate) ({ runtime.invalidateAdaptiveContext(session) }) else null,
+                ) < 0L) {
+                refreshAfterRetirement = true
+                retire(true)
+                return
+            }
+            if (!Recovery.current(store.checkpoint(), boundGeneration)) {
+                refreshAfterRetirement = true
+                retire(false)
+                return
+            }
+            peerStartDispatched = false
+        }
         val previousContext = probeContext
         val pathChanged = PhysicalProbeContext.pathChanged(previousContext, context)
         var cellularWakeAt: Long? = null
@@ -959,19 +999,6 @@ class TunnelService : VpnService() {
             networkApplyBarrier.advanceCapabilities(networkApplyOwner(SystemClock.elapsedRealtime()), epoch + 1)
         val updateReadyNetwork = !keepInFlight && (pathChanged || refreshValidated || inFlight != null)
         if (!keepInFlight) clearReadyNetworkUpdate()
-        invalidatePeerStarts()
-        if (peerStartDispatched) {
-            peerStartDispatched = false
-            val session = token
-            if (session != null && runCatching { host?.fencePeerStarts(session) }.getOrNull() != true) retire(true)
-        }
-        // Includes NoNetwork/captive/validation-only changes. A synchronous
-        // bounded control call revokes old native receipts before Java exposes
-        // the new epoch; the SDK worker is never entered by this call.
-        if(adaptiveRoutes!=null && host!=null) {
-            val revoked=token?.let {session->runCatching { (host?.invalidateAdaptiveContext(session) ?: -1L) >= 0 }.getOrDefault(false)}==true
-            if(!revoked)retire(true)
-        }
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
         clearCellularMode();appliedDetectorExpiry=0L
@@ -1467,7 +1494,7 @@ class TunnelService : VpnService() {
                 peerStarts.value.claim(latestStartMs)
 
         override fun physicalInterfaces(session: String): String {
-            check(session == token && Recovery.current(store.checkpoint(), boundGeneration))
+            check(Binder.getCallingUid() == Process.myUid() && !destroyed && !retiring && session == token && Recovery.current(store.checkpoint(), boundGeneration))
             val selected = checkNotNull(network)
             val selectedEpoch = epoch
             val properties = checkNotNull(connectivity.getLinkProperties(selected))
@@ -1475,7 +1502,7 @@ class TunnelService : VpnService() {
             val iface = checkNotNull(NetworkInterface.getByName(name))
             val addresses = properties.linkAddresses.filter { it.address is java.net.Inet4Address && !it.address.isLoopbackAddress && !it.address.isLinkLocalAddress }
                 .joinToString(" ") { "${it.address.hostAddress}/${it.prefixLength}" }
-            check(selected == network && selectedEpoch == epoch && session == token && Recovery.current(store.checkpoint(), boundGeneration))
+            check(Binder.getCallingUid() == Process.myUid() && !destroyed && !retiring && selected == network && selectedEpoch == epoch && session == token && Recovery.current(store.checkpoint(), boundGeneration))
             if (addresses.isEmpty()) return ""
             return "$name ${iface.index} ${iface.mtu} ${iface.isUp} true false ${iface.isPointToPoint} ${iface.supportsMulticast()}|$addresses"
         }
@@ -1914,12 +1941,17 @@ class TunnelService : VpnService() {
         handler.removeCallbacks(tick)
         store.update { it.put("engineActive", false) }
         val stopped = store.checkpoint()
+        val refresh = refreshAfterRetirement
+        refreshAfterRetirement = false
         if (!stopped.desiredOn) {
             tun?.close(); tun = null
             store.event("Off", "user_stop", epoch, stopped.generation)
             stopForeground(STOP_FOREGROUND_REMOVE); foreground = false
             stopSelf(latestStartId)
-        } else handler.post(tick)
+        } else {
+            if (refresh) handler.post { refreshNetwork() }
+            handler.post(tick)
+        }
     }
     private fun unbindRetiringConnection(): Boolean {
         if (!binding || retirementUnbound) return true
@@ -2330,6 +2362,7 @@ class TunnelService : VpnService() {
             }
             if(newAttempt)token?.let {runCatching {host?.cancelRouteChecks(it)}}
             checkRoutes(activation=true)
+            if (!ready || retiring || routeScope() != scope) return
             when (RouteSnapshot.activation(scope,started)) {
                 io.syn443.recovery.RouteActivation.WAIT -> return
                 io.syn443.recovery.RouteActivation.FAILED -> {
@@ -2477,6 +2510,7 @@ class TunnelService : VpnService() {
         policyJob?.cancel()
         RequiredProbeDispatch.releaseUnstarted(policyWorker.shutdownNow())
         healthJob?.cancel(); healthJob = null
+        revocationWorker.shutdown()
         dnsCallbacks.shutdownNow()
         super.onDestroy()
     }

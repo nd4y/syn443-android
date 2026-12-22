@@ -61,6 +61,14 @@ captive and validation-only changes, before publishing the new context. SDK work
 runs on one separately owned worker. Cancellation never frees a blocked worker.
 BOOTTIME fences apply before subsequent I/O as well as receipt publication.
 
+The private controller serializes this transition. It gives the peer fence and
+adaptive invalidation a single 500 ms budget, including queueing. A dedicated
+worker makes the blocking Binder calls. The UI runs in a different process.
+An overdue operation retains its only slot until the worker actually returns.
+A timeout starts retirement of the verified owner. The controller resamples
+the latest physical candidates after exit and lock release. It never applies
+an abandoned reply to a replacement host.
+
 The Android coordinator scans the bounded frontier, confirms actual native
 receipts and commits/discards them once. Lost acknowledgements retry the same
 receipt, then request real isolated host retirement; no timer pretends resources

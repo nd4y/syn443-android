@@ -1099,10 +1099,16 @@ NATIVE_OWNER_REQUIRED = {
         ('io.syn443.host.NativeBindGuardTest', 'supersededReservationReleasesBeforeRegistration'),
         ('io.syn443.host.NativeBindGuardTest', 'pendingIdentityUsesOnlyTheOriginalStopWindow'),
         ('io.syn443.host.NativeBindGuardTest', 'deadBinderOrChangedProcessCannotAuthorizeTermination'),
+        ('io.syn443.host.NativeRevocationFenceTest', 'requiresBothAcknowledgementsWithinOneBudget'),
+        ('io.syn443.host.NativeRevocationFenceTest', 'deadlineDuringPeerCallCannotStartInvalidation'),
+        ('io.syn443.host.NativeRevocationFenceTest', 'expiryAndClockReversalCannotAdmitDelayedWork'),
+        ('io.syn443.host.NativeRevocationFenceTest', 'deadlineRetainsSlotUntilActualWorkerExit'),
+        ('io.syn443.host.NativeRevocationFenceTest', 'failureRejectionAndInterruptionStayClosed'),
     ],
     'emulator': [
         ('io.syn443.android.VpnLifecycleTest', 'controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart'),
         ('io.syn443.android.VpnLifecycleTest', 'repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart'),
+        ('io.syn443.android.VpnLifecycleTest', 'fullyFrozenNativeProcessIsKilledOutsideItsControlLoop'),
     ],
 }
 if mode in NATIVE_OWNER_REQUIRED:
