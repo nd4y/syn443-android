@@ -15,8 +15,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import io.syn443.android.vpn.AdaptiveSearchState
 import io.syn443.android.vpn.IngressDependencyCooldown
+import io.syn443.android.vpn.ManagedAdaptiveRoutes
 import io.syn443.android.vpn.RouteControls
 import io.syn443.android.vpn.RouteSnapshot
+import io.syn443.decision.AdaptiveProbeBudget
 import io.syn443.decision.ExitClass
 import io.syn443.decision.PathHealthKey
 import io.syn443.decision.PathStabilityHistory
@@ -164,7 +166,7 @@ class RouteSearchStatusTest {
         val started = SystemClock.elapsedRealtime()
         assertTrue(RouteSnapshot.prepareActivation(scope, started))
         val first = checkNotNull(RouteSnapshot.nextMixedCheck(scope, null, started))
-        assertEquals(RouteSnapshot.MixedCandidate("route-2", false), first)
+        assertEquals(RouteSnapshot.MixedCandidate("route-2", routine = false, required = true), first)
         assertEquals(first, RouteSnapshot.nextMixedCheck(scope, "route-3", started))
         assertNull(RouteSnapshot.nextMixedCheck(scope.copy(network=4), null, started))
         assertNull(RouteSnapshot.nextMixedCheck(scope, "route-1", started))
@@ -181,9 +183,9 @@ class RouteSearchStatusTest {
         assertTrue(RouteSnapshot.update(scope, receipt))
         assertEquals(RouteActivation.WAIT, RouteSnapshot.activation(scope, started))
         val next = checkNotNull(RouteSnapshot.nextMixedCheck(scope, null, SystemClock.elapsedRealtime()))
-        assertEquals(RouteSnapshot.MixedCandidate("route-3", true), next)
+        assertEquals(RouteSnapshot.MixedCandidate("route-3", routine = true, required = false), next)
         val repeated = checkNotNull(RouteSnapshot.nextMixedCheck(scope, "route-2", sampled))
-        assertEquals(RouteSnapshot.MixedCandidate("route-2", true), repeated)
+        assertEquals(RouteSnapshot.MixedCandidate("route-2", routine = true, required = true), repeated)
         assertNull(RouteSnapshot.startMixedCheck(scope, first, sampled))
         val validThrough = sampled + io.syn443.recovery.RouteEvidence.DEFAULT_TTL_MS
         val optional = checkNotNull(RouteSnapshot.nextMixedCheck(scope, "route-3", validThrough))
@@ -212,6 +214,92 @@ class RouteSearchStatusTest {
         assertTrue(RouteSnapshot.update(scope, incomplete.toString()))
         assertEquals(repeated, RouteSnapshot.nextMixedCheck(scope, "route-2", again + 59_999L))
         assertEquals(first, RouteSnapshot.nextMixedCheck(scope, "route-3", again + 60_000L))
+    }
+
+    private fun mixedPolicy(required: Boolean, sparse: Boolean = false): String {
+        val config = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = if (sparse) 66 else 2, sparse = sparse))
+        config.getJSONArray("outbounds").put(JSONObject().put("type", "direct").put("tag", "fixed"))
+        config.getJSONArray("route_checks").put(JSONObject().put("outbound", "fixed").put("required", required)
+            .put("checks", JSONArray().put(JSONObject().put("method", "tcp").put("target", "192.0.2.7:22"))))
+        return config.toString()
+    }
+
+    // The adaptive and static starts spend the same production ledger. Only storage
+    // delivery and the actual native worker are replaced by synchronous test calls.
+    private fun ManagedAdaptiveRoutesFairnessTest.Harness.contend(
+        budget: AdaptiveProbeBudget, now: Long, manual: String? = null,
+    ): JSONObject? {
+        val candidate = checkNotNull(RouteSnapshot.nextMixedCheck(scope, manual, now))
+        val starts = mutableListOf<JSONObject>()
+        val turn = ManagedAdaptiveRoutes.MixedTurn(candidate, manual) {
+            if (!budget.start(now, candidate.routine)) false else {
+                starts += JSONObject(checkNotNull(RouteSnapshot.startMixedCheck(scope, candidate, now)))
+                true
+            }
+        }
+        controller.tickBudgeted(now, true, true, { true }, { true }, turn) { raw, deadline ->
+            assertEquals(now, deadline)
+            starts += JSONObject(JSONObject(raw).getString("commandJson"))
+            true
+        }
+        assertTrue(starts.size <= 1)
+        return starts.singleOrNull()
+    }
+
+    @Test fun mixedOptionalAndManualChecksLeaveTheFirstSlotForAdaptiveRecovery() {
+        for (manual in listOf(null, "route-2")) {
+            val budget = AdaptiveProbeBudget()
+            ManagedAdaptiveRoutesFairnessTest.Harness(mixedPolicy(required = false), budget = budget).use { h ->
+                h.ready(1000)
+                val recovery = checkNotNull(h.contend(budget, 1000, manual))
+                assertEquals("start", recovery.getString("command"))
+                assertFalse(budget.checkpoint().entries.single().routine)
+                h.selected(recovery, 1000)
+                assertNull(h.contend(budget, 5999, manual))
+                val next = checkNotNull(h.contend(budget, 6000, manual))
+                assertEquals("fixed", next.getJSONArray("routes").getJSONObject(0).getString("outbound"))
+                assertTrue(budget.checkpoint().entries.last().routine)
+            }
+        }
+    }
+
+    @Test fun mixedRequiredCheckPrecedesExplorationWithoutLosingTheAdaptiveCandidate() {
+        val budget = AdaptiveProbeBudget()
+        ManagedAdaptiveRoutesFairnessTest.Harness(mixedPolicy(required = true), budget = budget).use { h ->
+            h.ready(1000)
+            val first = checkNotNull(h.tick(1000))
+            h.selected(first, 1000)
+            for (at in listOf(61000L, 121000L, 181000L, 241000L)) h.selected(checkNotNull(h.tick(at)), at)
+            val fixed = checkNotNull(h.contend(budget, 301000))
+            assertEquals("fixed", fixed.getJSONArray("routes").getJSONObject(0).getString("outbound"))
+            assertFalse(budget.checkpoint().entries.last().routine)
+            assertNull(h.tick(305999))
+            val reserve = checkNotNull(h.tick(306000))
+            assertNotEquals(first.getJSONArray("hops").toString(), reserve.getJSONArray("hops").toString())
+            assertTrue(budget.checkpoint().entries.last().routine)
+        }
+    }
+
+    @Test fun mixedStaticTurnYieldsToAdaptiveManualWorkAndCanUseAnEmptyFrontierPage() {
+        val manualBudget = AdaptiveProbeBudget()
+        ManagedAdaptiveRoutesFairnessTest.Harness(mixedPolicy(required = false), budget = manualBudget).use { h ->
+            h.ready(1000)
+            val first = checkNotNull(h.tick(1000))
+            h.selected(first, 1000)
+            assertTrue(h.controller.requestGroupCheck(h.scope, "managed-00", manual = true))
+            val check = checkNotNull(h.contend(manualBudget, 6000))
+            assertEquals(first.getJSONArray("hops").toString(), check.getJSONArray("hops").toString())
+            assertTrue(manualBudget.checkpoint().entries.last().routine)
+        }
+        val sparseBudget = AdaptiveProbeBudget()
+        ManagedAdaptiveRoutesFairnessTest.Harness(mixedPolicy(required = false, sparse = true), budget = sparseBudget).use { h ->
+            h.ready(1000)
+            val fixed = checkNotNull(h.contend(sparseBudget, 1000))
+            assertEquals("fixed", fixed.getJSONArray("routes").getJSONObject(0).getString("outbound"))
+            assertTrue(sparseBudget.checkpoint().entries.single().routine)
+            assertEquals("hop-065", checkNotNull(h.tick(6000)).getJSONArray("hops").getString(0))
+            assertFalse(sparseBudget.checkpoint().entries.last().routine)
+        }
     }
 
     @Test fun singleRouteControlKeepsItsRowAndRejectsAReplacedNetworkOrConfiguration() {

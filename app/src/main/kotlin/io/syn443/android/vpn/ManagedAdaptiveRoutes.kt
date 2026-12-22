@@ -100,7 +100,34 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val frontierCandidate:FrontierCandidate?,val manual:ManualCheck?,
         val optional:OptionalProbe?,val isCurrent:()->Boolean,val handoff:(JSONObject,Long)->Boolean)
     private data class GroupChoice(val routine:Boolean,val manual:ManualCheck?,val explore:Boolean,
-        val preferred:PlannedPath?,val incumbentRecheck:Boolean)
+        val preferred:PlannedPath?,val incumbentRecheck:Boolean) {
+        val priority get() = when {
+            !routine -> ProbePriority.RECOVERY
+            incumbentRecheck -> ProbePriority.ACTIVE
+            manual != null -> ProbePriority.MANUAL
+            else -> ProbePriority.EXPLORATION
+        }
+    }
+
+    internal enum class ProbePriority { RECOVERY, ACTIVE, MANUAL, EXPLORATION }
+
+    /** One handler turn only. Equal priorities retain the mixed route's first
+     * opportunity, throttled by the service to at most one start per 10s. */
+    internal class MixedTurn(candidate: RouteSnapshot.MixedCandidate, manual: String?, private val submit: () -> Boolean) {
+        private val priority = when {
+            !candidate.routine -> ProbePriority.RECOVERY
+            candidate.id == manual -> ProbePriority.MANUAL
+            candidate.required -> ProbePriority.ACTIVE
+            else -> ProbePriority.EXPLORATION
+        }
+        private var waiting = true
+        fun offerBefore(other: ProbePriority): Boolean {
+            if (!waiting || priority > other) return false
+            waiting = false
+            return submit()
+        }
+        fun defer() { waiting = false }
+    }
     private val groups=wire.graph.groupIDs().associateWith {Group()}
     private val order=groups.keys.sortedWith(compareBy<String>({wire.groupTags()[it]!=priorityTag},{it}))
     private var context:Context?=null
@@ -760,12 +787,17 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     }
     fun tickBudgeted(now:Long,unmetered:Boolean,allowExplore:Boolean,isCurrent:()->Boolean,
         handoff:(String,Long)->Boolean) =
-        tickBudgeted(now,unmetered,allowExplore,isCurrent,{unmetered && allowExplore},handoff)
+        tickBudgeted(now,unmetered,allowExplore,isCurrent,{unmetered && allowExplore},handoff=handoff)
     fun tickBudgeted(now:Long,unmetered:Boolean,allowExplore:Boolean,isCurrent:()->Boolean,
-        stillAllowed:()->Boolean,handoff:(String,Long)->Boolean) {
-        try {tickCurrent(now,unmetered,allowExplore,isCurrent,stillAllowed) {command,latest->
-            handoff(AdaptiveHandoff.frame(command,latest),latest)
-        }} finally {publishSearch()}
+        stillAllowed:()->Boolean,mixed:MixedTurn?=null,handoff:(String,Long)->Boolean) {
+        try {
+            tickCurrent(now,unmetered,allowExplore,isCurrent,stillAllowed,mixed) {command,latest->
+                handoff(AdaptiveHandoff.frame(command,latest),latest)
+            }
+            // No queued adaptive start (e.g. a CPU-only frontier page). Leave
+            // the shared slot usable, but never retry a failed offer this tick.
+            if (!retireOwner) mixed?.offerBefore(ProbePriority.EXPLORATION)
+        } finally {publishSearch()}
     }
     /** One local choice for both fair-round ranking and the eventual candidate.
      * This calculation cannot start work, advance a cursor or spend admission. */
@@ -781,7 +813,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     }
 
     private fun tickCurrent(now:Long,unmetered:Boolean,allowExplore:Boolean,isCurrent:()->Boolean,
-        stillAllowed:()->Boolean={unmetered && allowExplore}, handoff:(JSONObject,Long)->Boolean) {
+        stillAllowed:()->Boolean={unmetered && allowExplore}, mixed:MixedTurn?=null, handoff:(JSONObject,Long)->Boolean) {
         val current= context ?: return
         if(retireOwner || !advanceClock(now))return
         expireAddressedManual()
@@ -824,17 +856,20 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         // CPU quantum must let every other due group try before competing
         // again. Force cannot erase this bounded fair-round debt.
         val unserved=due.filter {it !in cpuYields}
-        val round=if(unserved.isNotEmpty())unserved else due.also {cpuYields.clear()}
+        val round=unserved.ifEmpty { due }
         val groupID=round.firstOrNull {id->val g=groups.getValue(id);g.current==null || g.recheckFailed || g.urgentRecheck}
             ?: round.firstOrNull {groupChoice(it,now,unmetered,allowExplore).incumbentRecheck}
+            ?: round.firstOrNull {manualCheck?.group==it}
             ?: round.first()
+        val choice=groupChoice(groupID,now,unmetered,allowExplore)
+        if (mixed?.offerBefore(choice.priority) == true) return
+        if (unserved.isEmpty()) cpuYields.clear()
         val group=groups.getValue(groupID)
         markSearch(groupID,AdaptiveSearchState.SEARCH_INCOMPLETE)
         // A bounded CPU quantum must yield even when it cannot emit/dispatch
         // a candidate. Only rotating on I/O can starve other due groups.
         groupCursor=(order.indexOf(groupID)+1)%order.size
         cpuYields.add(groupID)
-        val choice=groupChoice(groupID,now,unmetered,allowExplore)
         val routine=choice.routine
         val manual=choice.manual
         val explore=choice.explore
@@ -917,6 +952,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 publishSearch()
             }
         }} catch(_:Exception) {false}
+        if(queued) mixed?.defer()
         if(!queued && pendingAdmission===admission) {
             pendingAdmission=null
             finishManual(manual)

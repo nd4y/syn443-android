@@ -1000,6 +1000,16 @@ STATUS_SELECTION_PROOF_REQUIRED = {
 if mode in STATUS_SELECTION_PROOF_REQUIRED:
     assert set(STATUS_SELECTION_PROOF_REQUIRED[mode]) <= set(identities), 'Missing independent status selection outcomes'
 
+MIXED_PRIORITY_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.RouteSearchStatusTest', 'mixedOptionalAndManualChecksLeaveTheFirstSlotForAdaptiveRecovery'),
+        ('io.syn443.android.RouteSearchStatusTest', 'mixedRequiredCheckPrecedesExplorationWithoutLosingTheAdaptiveCandidate'),
+        ('io.syn443.android.RouteSearchStatusTest', 'mixedStaticTurnYieldsToAdaptiveManualWorkAndCanUseAnEmptyFrontierPage'),
+    ],
+}
+if mode in MIXED_PRIORITY_REQUIRED:
+    assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
+
 STABILITY_WINDOW_REQUIRED = {
     'jvm': [
         ('io.syn443.decision.PathStabilityHistoryTest', 'threeAndFourSuccessesRemainProvisionalAndTheFifthExpiresWithItsWindow'),
@@ -1833,6 +1843,9 @@ if mode == 'emulator':
         assert case in identities, "Missing exact administrator advisory reset evidence"
 
 ADAPTIVE_SEARCH_REQUIRED = [
+    ('io.syn443.android.RouteSearchStatusTest', 'mixedOptionalAndManualChecksLeaveTheFirstSlotForAdaptiveRecovery'),
+    ('io.syn443.android.RouteSearchStatusTest', 'mixedRequiredCheckPrecedesExplorationWithoutLosingTheAdaptiveCandidate'),
+    ('io.syn443.android.RouteSearchStatusTest', 'mixedStaticTurnYieldsToAdaptiveManualWorkAndCanUseAnEmptyFrontierPage'),
     ('io.syn443.android.IngressDependencyProjectionTest', 'immutableCooldownHonorsExactExpiryClockAndNumericBounds'),
     ('io.syn443.android.IngressDependencyProjectionTest', 'localProjectionRejectsUnknownFieldsReasonsAndCoercedNumbersWithoutWalkingThem'),
     ('io.syn443.android.ManagedAdaptiveRoutesTest', 'actualIngressFailureProjectionRequiresLocalOptInAndNeverRenewsItsDeadline'),

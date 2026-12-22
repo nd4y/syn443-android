@@ -325,9 +325,9 @@ class TunnelService : VpnService() {
             mixedContext = mixed
             mixedManual = mixedManual?.takeIf { it.first == scope }
         }
-        startDueMixedCheck(mixed, now, current)
-        routes.tickBudgeted(SystemClock.elapsedRealtime(),probeContext?.network?.metered==false,
-            canExplore(),current,::canExplore) {command,latest->
+        val tickAt = SystemClock.elapsedRealtime()
+        routes.tickBudgeted(tickAt,probeContext?.network?.metered==false,
+            canExplore(),current,::canExplore,dueMixedTurn(mixed, tickAt, current)) {command,latest->
             // Storage admission can finish after this callback's service,
             // policy, network or native owner has been replaced. Never borrow
             // a later token to dispatch an old coordinator's command.
@@ -337,18 +337,24 @@ class TunnelService : VpnService() {
         }
         if(routes.requiresRetirement())retire(true)
     }
-    private fun startDueMixedCheck(context: MixedContext, now: Long, current: () -> Boolean) {
+    private fun dueMixedTurn(context: MixedContext, now: Long, current: () -> Boolean): ManagedAdaptiveRoutes.MixedTurn? {
         // At least one shared five-second start slot between ordinary starts is
         // available to adaptive recovery, including on policies with many rows.
         mixedAdmission?.let { reservation ->
-            if (now - reservation.requestedAt <= 12_000L) return
+            if (now - reservation.requestedAt <= 12_000L) return null
             mixedAdmission = null
         }
-        if (now - mixedLastStart < 10_000L) return
+        if (now - mixedLastStart < 10_000L) return null
         val manual = mixedManual?.second
-        val candidate = RouteSnapshot.nextMixedCheck(context.scope, manual, now) ?: return
+        val candidate = RouteSnapshot.nextMixedCheck(context.scope, manual, now) ?: return null
+        return ManagedAdaptiveRoutes.MixedTurn(candidate, manual) {
+            startDueMixedCheck(context, now, current, candidate, manual)
+        }
+    }
+    private fun startDueMixedCheck(context: MixedContext, now: Long, current: () -> Boolean,
+                                   candidate: RouteSnapshot.MixedCandidate, manual: String?): Boolean {
         val owner = ControllerProbeBudget.get(this)
-        if (!owner.canStart(now, candidate.routine)) return
+        if (!owner.canStart(now, candidate.routine) || !current()) return false
         val admission = MixedReservation(now)
         mixedAdmission = admission
         val queued = owner.request(now, candidate.routine) { outcome ->
@@ -367,6 +373,7 @@ class TunnelService : VpnService() {
             runCatching { runtime.checkRoutes(session, frame.toString()) }
         }
         if (!queued && mixedAdmission === admission) mixedAdmission = null
+        return queued
     }
 
     // Native READY can be followed immediately by an adaptive snapshot, before

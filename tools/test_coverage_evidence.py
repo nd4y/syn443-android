@@ -7,6 +7,11 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_mixed_probes_share_priority_before_a_reservation_is_spent(self):
+        self.assert_named_outcome_gate('MIXED_PRIORITY_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing mixed route priority outcomes')
+
     def test_status_alone_cannot_prove_automatic_route_selection(self):
         self.assert_named_outcome_gate('STATUS_SELECTION_PROOF_REQUIRED', [
             ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
@@ -784,7 +789,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual(1, len(declarations))
         required = ast.literal_eval(declarations[0].value)
         expected = set()
-        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 12),
+        for name, count in [('ManagedAdaptiveSearchStatusTest', 6), ('RouteSearchStatusTest', 15),
                             ('IngressDependencyProjectionTest', 2)]:
             path = root / 'app/src/androidTest/kotlin/io/syn443/android' / (name + '.kt')
             methods = re.findall(r'@Test\s+fun\s+(\w+)', path.read_text(encoding='utf-8'))

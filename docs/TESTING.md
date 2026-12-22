@@ -56,6 +56,13 @@ Five cover admission while the owner is busy, a new physical network or
 owner before dispatch, and lease loss before or during the SDK roster read.
 A queued request cannot transfer to the replacement owner.
 
+On API 29, 35 and 37.0 three mixed-route cases check contention for one
+probe slot. Adaptive recovery takes precedence over an optional check,
+required static confirmation precedes reserve exploration, and a turn
+that only advances an empty frontier page leaves the slot available.
+These tests cover two producers in the VPN controller. Whole-device
+socket, byte and CPU budgets require additional evidence under ARC-06.
+
 The first UDP datagram has a deterministic regression test in
 `native/udp-guard`. Two disposable Go overlays install the real handler
 between the nil snapshot and packet copy, or after enqueue as a control.
