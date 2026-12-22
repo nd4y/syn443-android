@@ -18,7 +18,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OverlayHandoffTest {
-    internal class Fixture(val restricted: Boolean = true, private val includeMeshRoute: Boolean = false) {
+    internal class Fixture(val restricted: Boolean = true, private val includeMeshRoute: Boolean = false,
+                           private val allowReturn: Boolean = !restricted) {
         val digest: String = Identity.hash("fixture-reference".toByteArray())
         val origin = "https://control.example.invalid"
         private val grant = """{"control":{"address":"8.8.8.8","hostname":"control.example.invalid","port":443,"path":"/probe"},"comparisons":[{"address":"1.1.1.1","hostname":"one.example.invalid","port":443,"path":"/probe"},{"address":"9.9.9.9","hostname":"two.example.invalid","port":443,"path":"/probe"}]}"""
@@ -37,7 +38,7 @@ class OverlayHandoffTest {
                 .put(JSONObject().put("type", "netbird").put("tag", "Mesh")
                     .put("management_url", origin).put("connection_mode", "direct")
                     .put("direct_ice_timeout_seconds", 8).put("restricted_detour", "Exit")
-                    .put("managed", material))
+                    .put("managed", material).also { if (allowReturn) it.put("direct_return_ipv4", "8.8.4.4") })
             return engine.toString()
         }
 
@@ -228,6 +229,23 @@ class OverlayHandoffTest {
         }
     }
 
+    @Test fun aSuccessfulReturnObservationStillRequiresASeparateSignedTarget() {
+        with(Fixture(restricted = false, allowReturn = false)) {
+            assertNull(plan.directReturnIPv4)
+            assertNull(offer())
+        }
+        for (restricted in listOf(true, false)) with(Fixture(restricted = restricted, allowReturn = true)) {
+            assertEquals("8.8.4.4", plan.directReturnIPv4)
+            val config = render(ready())
+            assertFalse(config.contains("direct_return_ipv4"))
+            assertFalse(config.contains("8.8.4.4"))
+            val nodes = JSONObject(config).getJSONArray("outbounds")
+            val peer = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("type") == "netbird" }
+            assertEquals(origin, peer.getString("management_url"))
+            assertEquals(if (restricted) "vless" else "direct", peer.getString("connection_mode"))
+        }
+    }
+
     @Test fun directAndVlessRenderTheSamePeerOnlyAfterConfirmedStop() {
         val namespaces = mutableSetOf<String>()
         for (restricted in listOf(true, false)) with(Fixture(restricted)) {
@@ -409,6 +427,222 @@ class OverlayHandoffTest {
                 }
             }
             assertThrows(IllegalStateException::class.java) { render(permit) }
+        }
+    }
+
+    private class ScheduledProbe {
+        val f = Fixture()
+        val probe = ManagedProbe(f)
+        val workers = java.util.ArrayDeque<Runnable>()
+        val callbacks = java.util.ArrayDeque<() -> Unit>()
+        val alarms = java.util.ArrayDeque<() -> Unit>()
+        var grants = 0
+        var required = false
+        var budgetSealed = false
+        var rejectWorker = false
+        var rejectPost = false
+        var missing = false
+        var permit: OverlayHandoff.Permit? = null
+        lateinit var charge: (AdaptiveStartAdmission.Result) -> Unit
+        val budget = object : AdaptiveStartAdmission {
+            override fun request(nowMs: Long, routine: Boolean, callback: (AdaptiveStartAdmission.Result) -> Unit): Boolean {
+                check(routine)
+                grants++
+                charge = callback
+                return true
+            }
+            override fun canStart(nowMs: Long, routine: Boolean) = routine
+            override fun currentTimeMs() = f.clock
+            override fun invalidated() = budgetSealed
+            override fun routineCadence(groupCount: Int) = 5_000L
+        }
+        val scheduler = RestrictedManagementScheduler(budget, java.util.concurrent.Executor {
+            if (rejectWorker) throw java.util.concurrent.RejectedExecutionException()
+            workers.add(it)
+        }, { delay, callback ->
+            if (rejectPost) false else if (delay == 30_000L) alarms.add(callback) else callbacks.add(callback)
+        }, { f.clock }, { required })
+
+        fun schedule(handoff: OverlayHandoff = f.owner) =
+            scheduler.schedule(f.policy, f.material, f.detector, handoff, {
+                if (missing) null else RestrictedManagementAdmission.Owner(
+                    probe.host, checkNotNull(f.live), probe.epoch, f.hash, probe.viaVless)
+            }) { check(permit == null); permit = it }
+        fun step() = workers.removeFirst().run()
+        fun observed() = callbacks.removeFirst().invoke()
+        fun drain() {
+            while (workers.isNotEmpty()) step()
+            while (probe.queued.isNotEmpty()) probe.next()
+            while (callbacks.isNotEmpty()) observed()
+            while (alarms.isNotEmpty()) alarms.removeFirst().invoke()
+            while (workers.isNotEmpty()) step()
+        }
+        fun throughConsume() {
+            check(schedule())
+            charge(probe.grant)
+            step()
+            probe.next()
+            observed()
+            step()
+            probe.next()
+            observed()
+            step()
+        }
+    }
+
+    @Test fun oneRoutineGrantDrivesProbeAndConsumptionOffHandler() {
+        with(ScheduledProbe()) {
+            assertTrue(schedule())
+            assertFalse(schedule())
+            charge(probe.grant)
+            charge(probe.grant)
+            assertEquals(1, workers.size)
+            assertTrue(probe.calls.isEmpty())
+            step()
+            probe.next()
+            observed()
+            step()
+            probe.next()
+            observed()
+            step()
+            assertNull(permit)
+            observed()
+            drain()
+            val approved = checkNotNull(permit)
+            assertTrue(f.stop(approved))
+            // JSON escaping can hide the slash. A path can also contain the
+            // namespace without assigning it to the managed peer.
+            val nodes = JSONObject(f.render(approved)).getJSONArray("outbounds")
+            val peer = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("type") == "netbird" }
+            assertEquals("Mesh", peer.getString("tag"))
+            assertEquals(f.material.namespace, peer.getString("managed_namespace"))
+            assertEquals("Exit", peer.getString("detour"))
+            assertEquals(listOf("begin", "probe", "consume", "cancel", "release"), probe.calls)
+            assertEquals(1, grants)
+        }
+    }
+
+    @Test fun lateGrantAndRequiredRecoveryCannotDispatchOrRefund() {
+        for (kind in listOf("required", "stale", "rewind", "budgetSealed", "spent", "worker", "watchdog")) {
+            with(ScheduledProbe()) {
+                required = true
+                assertFalse(schedule())
+                required = false
+                assertTrue(schedule())
+                when (kind) {
+                    "required" -> required = true
+                    "stale" -> f.clock += 1_001
+                    "rewind" -> f.clock--
+                    "budgetSealed" -> budgetSealed = true
+                    "spent" -> f.material.close()
+                    "worker" -> rejectWorker = true
+                    "watchdog" -> alarms.removeFirst().invoke()
+                }
+                charge(probe.grant)
+                required = false
+                budgetSealed = false
+                drain()
+                assertEquals(1, grants)
+                assertTrue(kind, probe.calls.isEmpty())
+                assertNull(permit)
+            }
+        }
+    }
+
+    @Test fun cancelledProbeNeverCallsBinderFromHandlerOrPublishesLateResults() {
+        for (kind in listOf("before", "renewal", "after", "rotation", "required", "epoch", "lost", "post")) {
+            with(ScheduledProbe()) {
+                assertTrue(schedule())
+                charge(probe.grant)
+                if (kind == "before") scheduler.cancel()
+                if (kind == "renewal") f.detector.complete(f.scope, f.mode, f.clock)
+                if (kind == "post") rejectPost = true
+                step()
+                when (kind) {
+                    "rotation" -> f.ticket = null
+                    "required" -> required = true
+                    "epoch" -> probe.epoch++
+                    "lost" -> missing = true
+                    "after" -> scheduler.cancel()
+                }
+                scheduler.refresh()
+                if (kind != "post") assertFalse(probe.calls.contains("cancel"))
+                drain()
+                assertNull(permit)
+                if (kind == "before" || kind == "renewal") assertTrue(probe.calls.isEmpty())
+                else assertEquals(kind, 1, probe.calls.count { it == "release" })
+            }
+        }
+    }
+
+    @Test fun missingOrLateStorageCallbackCannotRechargeAnAcceptedRequest() {
+        for (kind in listOf("watchdog", "cancel", "refused")) {
+            with(ScheduledProbe()) {
+                assertTrue(schedule())
+                when (kind) {
+                    "watchdog" -> alarms.removeFirst().invoke()
+                    "cancel" -> scheduler.cancel()
+                    "refused" -> charge(probe.grant.copy(allowed = false))
+                }
+                val late = charge
+                drain()
+                fun fresh() = OverlayHandoff({ f.clock }, { f.live }, OverlayHandoff.Owner(
+                    f.lease, f.dispatch, f.receipt, f.supervisor, f.host, checkNotNull(f.ticket), { f.ticket }))
+                assertEquals(kind, kind == "refused", schedule(fresh()))
+                late(probe.grant)
+                assertFalse(schedule(fresh()))
+                assertEquals(if (kind == "refused") 2 else 1, grants)
+                scheduler.cancel()
+                drain()
+                assertTrue(probe.calls.isEmpty())
+            }
+        }
+    }
+
+    @Test fun refusalDoesNotSpendAnotherStartForTheSameObservation() {
+        with(ScheduledProbe()) {
+            probe.confirmed = false
+            assertTrue(schedule())
+            charge(probe.grant)
+            step()
+            probe.next()
+            observed()
+            step()
+            observed()
+            drain()
+            assertNull(permit)
+            // A fresh coordinator over the same proof must not re-charge it.
+            val handoff = OverlayHandoff({ f.clock }, { f.live }, OverlayHandoff.Owner(
+                f.lease, f.dispatch, f.receipt, f.supervisor, f.host, checkNotNull(f.ticket), { f.ticket }))
+            assertSame(f.proof.detection, handoff.eligible(f.policy, f.material, f.detector, false, f.live!!))
+            repeat(8) { assertFalse(schedule(handoff)) }
+            assertEquals(1, grants)
+        }
+    }
+
+    @Test fun successfulWorkerCannotPublishAfterOwnerOrObservationChanges() {
+        for (kind in listOf("detector", "required", "epoch", "lost", "cancel", "clock", "expired", "ticket", "material", "revoke", "owner", "lease")) {
+            with(ScheduledProbe()) {
+                throughConsume()
+                assertTrue(probe.calls.contains("consume"))
+                when (kind) {
+                    "detector" -> f.detector.observe(null)
+                    "required" -> required = true
+                    "epoch" -> probe.epoch++
+                    "lost" -> missing = true
+                    "cancel" -> scheduler.cancel()
+                    "clock" -> f.clock--
+                    "expired" -> f.clock += 30_000
+                    "ticket" -> f.ticket = null
+                    "material" -> f.material.close()
+                    "revoke" -> check(f.dispatch.revoke(f.receipt))
+                    "owner" -> f.owner.invalidate()
+                    "lease" -> f.leaseCurrent = false
+                }
+                observed()
+                drain()
+                assertNull(kind, permit)
+            }
         }
     }
 }

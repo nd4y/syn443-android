@@ -2,6 +2,7 @@ package io.syn443.android.vpn
 
 import io.syn443.decision.NetworkMode
 import io.syn443.policy.CellularDetectionPolicy
+import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.RouteScope
 import java.net.Socket
 import java.util.concurrent.CompletableFuture
@@ -20,7 +21,11 @@ internal data class CellularModeScope(
     val boot: Int,
     val lease: Long,
     val requireHandoffConfirmation: Boolean = false,
+    val transport: PhysicalTransport = PhysicalTransport.CELLULAR,
+    val homeUntil: Long = 0L,
 ) {
+    val isCellular: Boolean get() = transport == PhysicalTransport.CELLULAR && homeUntil == 0L
+
     override fun toString() = "CellularModeScope([redacted])"
 }
 
@@ -53,7 +58,7 @@ internal class CellularModeEvidence : CellularHandoffEvidence {
         if (scope == active) return
         // A changed path revokes the proof, but cannot resume measurements
         // during retirement. Only an explicit controller reset can do that.
-        active = if (frozen) null else scope
+        active = if (frozen) null else scope?.takeIf { it.isCellular }
         vote = null
         bound = null
         inconclusiveRounds = 0
@@ -70,6 +75,22 @@ internal class CellularModeEvidence : CellularHandoffEvidence {
         frozen = true
         vote = null
         inconclusiveRounds = 0
+        return true
+    }
+
+    /** Move the routing decision only, never the authorization to switch peers.
+     * The replacement needs two new matching rounds to earn that authority. */
+    fun resumeRouting(previous: CellularModeScope, expected: Proof, next: CellularModeScope, now: Long): Boolean {
+        val engine = next.route.engine
+        if (!frozen || active != previous || engine.isBlank() || engine == previous.route.engine ||
+            next.physical !== previous.physical || next != previous.copy(route = previous.route.copy(engine = engine)) ||
+            (expected.mode != NetworkMode.CELLULAR_RESTRICTED && expected.mode != NetworkMode.CELLULAR) ||
+            handoffProof(previous, now) !== expected) return false
+        active = next
+        vote = null
+        inconclusiveRounds = 0
+        bound = Bound(next, Proof(expected.mode, expected.until), null)
+        frozen = false
         return true
     }
 
@@ -144,6 +165,12 @@ internal class CellularModeDetector(
         return true
     }
 
+    fun resumeRouting(previous: CellularModeScope, expected: CellularModeEvidence.Proof, next: CellularModeScope): Boolean {
+        if (observed != previous || !evidence.resumeRouting(previous, expected, next, clock())) return false
+        observed = next
+        return true
+    }
+
     fun observe(scope: CellularModeScope?) {
         if (observed == scope) return
         observed = scope
@@ -166,7 +193,7 @@ internal class CellularModeDetector(
     fun schedule(scope: CellularModeScope, grant: CellularDetectionPolicy, bindPhysical: (Socket) -> Boolean,
         current: () -> Boolean, completed: () -> Unit) {
         observe(scope)
-        if (evidence.frozen) return
+        if (!scope.isCellular || evidence.frozen) return
         if (requiredPending()) {
             yieldToRequired()
             return

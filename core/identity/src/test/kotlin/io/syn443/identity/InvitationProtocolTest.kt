@@ -112,6 +112,22 @@ class InvitationProtocolTest {
     }
     @Test fun stateSubstitutionClockRollbackAndNumericCoercionFailClosed(){
         val f=Fixture();val previous=InvitationReply(f.state,f.time);val status=InvitationOperation.mutation("status",f.state.id)
+        // No invitation reply can confer a role, even alongside a valid bound session.
+        fun elevate(value:JsonObject)=JsonObject(value+("role" to JsonPrimitive("admin")))
+        f.handler={_,_,_,_->f.json(Canonical.encode(elevate(Canonical.json.encodeToJsonElement(f.state).jsonObject)))}
+        error(AuthFailure.INVALID_REPLY){f.client.claim(f.operation,f.time,IdentityScope())}
+        f.handler={_,_,_,_->f.json(Canonical.encode(elevate(Canonical.json.encodeToJsonElement(f.ready).jsonObject)))}
+        error(AuthFailure.INVALID_REPLY){f.client.status(status,previous,f.time,IdentityScope())}
+        val ready=InvitationReply(f.ready,f.time)
+        val complete=InvitationOperation.mutation("complete",f.ready.id)
+        val session=Canonical.json.encodeToJsonElement(f.session).jsonObject
+        fun completion(body:JsonObject)=buildJsonObject { put("session",body);put("ownerTag",f.ready.ownerTag) }
+        for(forged in listOf(elevate(completion(session)),completion(elevate(session)))) {
+            f.handler={_,_,_,_->f.json(Canonical.encode(forged))}
+            error(AuthFailure.INVALID_REPLY){f.client.complete(complete,ready,f.time,IdentityScope())}
+        }
+        f.handler={_,_,_,_->f.json(Canonical.encode(completion(session)))}
+        assertTrue(f.session==f.client.complete(complete,ready,f.time,IdentityScope()).session.session)
         for(state in listOf(f.ready.copy(id=Identity.random()),f.ready.copy(nonce=Identity.random()),f.ready.copy(ownerTag=Identity.random()),f.ready.copy(pairCode="654321"),f.ready.copy(version=2),f.ready.copy(expires=f.state.expires+1))){
             f.handler={_,_,_,_->f.json(Canonical.json.encodeToString(state))};error(AuthFailure.INVALID_REPLY){f.client.status(status,previous,f.time,IdentityScope())}
         }

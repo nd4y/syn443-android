@@ -135,6 +135,27 @@ class ControlProvider : ContentProvider() {
             if(method=="status")putString("json",LifecycleAccess.lockedStatus().toString()) else putString("error","needs_unlock")
         }
         return try {
+            // An availability read must not start account recovery. These commands
+            // belong only to the app, including on builds with debug shell access.
+            when (method) {
+                "auth-netbird-availability" -> {
+                    require(caller == Process.myUid() && extras == null)
+                    val owner = requireNotNull(arg)
+                    require(owner.length <= 39 && owner.matches(Regex("[0-9]{1,19}:[0-9]{1,19}")))
+                    return LoginController.get(context).restrictedAvailability(
+                        owner.substringBefore(':').toLong(), owner.substringAfter(':').toLong()
+                    )
+                }
+                "auth-netbird-request", "auth-netbird-check" -> {
+                    require(caller == Process.myUid() && extras == null)
+                    val ticket = requireNotNull(arg)
+                    require(ticket.length == 32 && ticket.matches(Regex("[0-9a-f]{32}")))
+                    val admitted = LoginController.get(context).submitRestrictedInventory(
+                        ticket, method == "auth-netbird-request"
+                    )
+                    return Bundle().apply { putBoolean("admitted", admitted) }
+                }
+            }
             if (io.syn443.android.BuildConfig.DEBUG && method == "pilot-refresh-login") {
                 // Re-read the removed fixture without killing a live provider client.
                 require(caller == Process.myUid() && arg == null && (extras == null || extras.isEmpty))

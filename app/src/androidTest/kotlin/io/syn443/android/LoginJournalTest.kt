@@ -150,6 +150,74 @@ class LoginJournalTest {
         assertFalse(store.hasCellularDetection(updated))
     }
 
+    @Test fun restrictedApprovalRequiresEveryIndependentReceiptAndKeepsTheCredentialBlob() = withFixture { f ->
+        val login = registered(f)
+        val journal = f.journal
+        val originalBlob = journal.readProtected(login)
+        val path = File(f.directory, "netbird-restricted.bin")
+        assertFalse(journal.retainRestrictedNetBird(login))
+        assertTrue(journal.retainAdaptiveXMux(login))
+        assertTrue(journal.retainHTTPSBody(login))
+        assertFalse(journal.retainRestrictedNetBird(login))
+        assertTrue(journal.retainCellularDetection(login))
+        assertFalse(journal.hasRestrictedNetBird(login))
+        assertTrue(journal.retainRestrictedNetBird(login))
+        assertTrue(LoginJournal(context, f.name).hasRestrictedNetBird(login))
+        for (file in listOf("adaptive-xmux.bin", "https-body.bin", "cellular-detection.bin", path.name)) {
+            val receipt = File(f.directory, file)
+            val saved = receipt.readBytes()
+            receipt.writeBytes(saved.copyOf(saved.size - 1))
+            assertFalse(journal.hasRestrictedNetBird(login))
+            receipt.writeBytes(saved)
+            assertTrue(journal.hasRestrictedNetBird(login))
+        }
+        path.writeBytes(File(f.directory, "cellular-detection.bin").readBytes())
+        assertFalse(journal.hasRestrictedNetBird(login))
+        assertTrue(journal.hasCellularDetection(login))
+        assertEquals(originalBlob, journal.readProtected(login))
+    }
+
+    @Test fun restrictedReceiptCannotCrossInstallationSessionKeyOrRetirement() = withFixture { f ->
+        val login = registered(f)
+        val store = f.journal
+        assertTrue(store.retainAdaptiveXMux(login))
+        assertTrue(store.retainHTTPSBody(login))
+        assertTrue(store.retainCellularDetection(login))
+        assertTrue(store.retainRestrictedNetBird(login))
+        val path = File(f.directory, "netbird-restricted.bin")
+        val first = path.readBytes()
+        val intent = File(f.directory, "intent.json")
+        for (changed in listOf(login.copy(generation=2), login.copy(authority=Identity.random()),
+            login.copy(deviceId=Identity.random()), login.copy(thumbprint=Identity.random()),
+            login.copy(sessionGeneration=1), login.copy(protectedHash=Identity.random()))) {
+            intent.writeText(LoginRecovery.encode(changed))
+            assertTrue(store.retainAdaptiveXMux(changed))
+            assertTrue(store.retainHTTPSBody(changed))
+            assertTrue(store.retainCellularDetection(changed))
+            assertFalse(store.hasRestrictedNetBird(changed))
+            assertArrayEquals(first, path.readBytes())
+        }
+        intent.writeText(LoginRecovery.encode(login))
+        assertTrue(store.retainAdaptiveXMux(login))
+        assertTrue(store.retainHTTPSBody(login))
+        assertTrue(store.retainCellularDetection(login))
+        assertTrue(store.hasRestrictedNetBird(login))
+        withFixture { other ->
+            registered(other)
+            File(other.directory,"intent.json").writeText(LoginRecovery.encode(login))
+            assertTrue(other.journal.retainAdaptiveXMux(login))
+            assertTrue(other.journal.retainHTTPSBody(login))
+            assertTrue(other.journal.retainCellularDetection(login))
+            File(other.directory,path.name).writeBytes(first)
+            assertFalse(other.journal.hasRestrictedNetBird(login))
+        }
+        val reauth=store.commit(login, LoginRecovery.needsReauthentication(login,login.generation))
+        reason(LoginStorageFailure.STALE) { store.hasRestrictedNetBird(login) }
+        assertFalse(store.hasRestrictedNetBird(reauth))
+        store.commit(reauth, LoginRecovery.cancel(reauth,reauth.generation))
+        assertFalse(path.exists())
+    }
+
     @Test fun diagnosticCounterFenceStopsAtAssignmentRewriteAndAccountRetirement() = withFixture { fixture ->
         val login = registered(fixture)
         val store = fixture.journal

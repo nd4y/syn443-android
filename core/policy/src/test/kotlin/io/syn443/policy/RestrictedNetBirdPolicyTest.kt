@@ -10,6 +10,9 @@ class RestrictedNetBirdPolicyTest {
     private val managed = """{"overlayId":"Mesh-A","resourceId":"provider","networkId":"inside","identityEpoch":1,"setupReference":"$reference","setupVersion":1}"""
     private val node = """{"type":"netbird","tag":"Mesh-A","management_url":"https://overlay.example.invalid","managed":$managed,"connection_mode":"direct","restricted_detour":"Exit_2"}"""
     private val entry = """{"type":"vless","tag":"Exit_2"}"""
+    private val origin = "https://overlay.example.invalid"
+    private val addressField = "\"direct_return_ipv4\":\"8.8.4.4\""
+    private val withReturn = node.dropLast(1) + ",$addressField}"
     // Graph and cellular probe semantics are checked by their own validators.
     private fun engine(nodes: String = "$node,$entry") =
         """{"outbounds":[$nodes],"adaptive_routes":{},"cellular_detection":{}}"""
@@ -18,6 +21,96 @@ class RestrictedNetBirdPolicyTest {
         val failure = assertThrows(IllegalArgumentException::class.java) { RestrictedNetBirdPolicy.fromEngine(raw) }
         assertEquals("invalid_netbird_plan", failure.message)
         assertNull(failure.cause)
+    }
+
+    @Test fun localHoldMarkersNeverAuthorizeTheirOwnLaunch() {
+        for (key in listOf("hold_for_path", "holdForPath", "HOLD-FOR-PATH",
+                "hold_identity_evidence", "holdIdentityEvidence", "HOLD-IDENTITY-EVIDENCE")) {
+            assertTrue(RestrictedNetBirdPolicy.isHoldField(key))
+            val field = "\"$key\":true"
+            deny(engine(withReturn.dropLast(1) + ",$field},$entry"))
+            deny(engine().dropLast(1) + ",\"a\":{$field},\"a\":{}}")
+            deny("{\"nested\": [{$field}]}")
+            deny("{\"\\u0068" + key.lowercase().drop(1) + "\":false}")
+            assertNull(RestrictedNetBirdPolicy.fromEngine("{\"text\":\"$key\"}"))
+        }
+    }
+
+    @Test fun optionalDirectReturnBindsCanonicalDnsOriginAndPublicIPv4() {
+        val legacy = requireNotNull(RestrictedNetBirdPolicy.fromEngine(engine()))
+        assertNull(legacy.directReturnIPv4)
+        assertEquals(origin, legacy.managementOrigin)
+        for (old in listOf("$origin:8443/", "https://8.8.4.4", "https://host")) {
+            val prior = requireNotNull(RestrictedNetBirdPolicy.fromEngine(engine().replace(origin, old)))
+            assertNull(prior.directReturnIPv4)
+            assertEquals(old, prior.managementOrigin)
+        }
+        val longestHost = List(3) { "a".repeat(63) }.joinToString(".") + "." + "b".repeat(61)
+        assertEquals(253, longestHost.length)
+        for (url in listOf(origin, "https://a.b", "https://3a-b.sub.t1", "https://$longestHost")) {
+            val raw = withReturn.replace(origin, url)
+            for (target in listOf(
+                RestrictedNetBirdPolicy.parseOutbound(Canonical.parse(raw).jsonObject),
+                requireNotNull(RestrictedNetBirdPolicy.fromEngine(engine("$entry,$raw"))),
+            )) {
+                assertEquals(url, target.managementOrigin)
+                assertEquals("8.8.4.4", target.directReturnIPv4)
+                assertEquals("Exit_2", target.restrictedDetour)
+                assertEquals("RestrictedNetBirdPolicy([redacted])", target.toString())
+            }
+        }
+    }
+
+    @Test fun directReturnRejectsPrivateMalformedAndNonIPv4Targets() {
+        val raw = engine("$withReturn,$entry")
+        for (value in listOf("null", "false", "8", "[]", "{}", "\"\""))
+            deny(raw.replace("\"8.8.4.4\"", value))
+        fun v4(vararg octets: Int) = octets.joinToString(".")
+        for (address in listOf(
+            "8.8.4.4 ", " 8.8.4.4", "8.8.4.4:443", "8.8.4.4/32", "8.8.4.4.", "8.8.4", "8..4.4",
+            "8.008.4.4", "8.8.4.04", "8.8.4.256", "+8.8.4.4", "0x08.8.4.4", "overlay.example.invalid",
+            "::1", "2001:4860::1", "::ffff:8.8.4.4", "[2001:4860::1]",
+            v4(0,0,0,0), v4(10,0,0,1), v4(100,64,0,0), v4(100,127,255,255), v4(127,0,0,1),
+            v4(169,254,169,254), v4(172,16,0,0), v4(172,31,255,255), v4(192,168,0,1), v4(192,0,0,1),
+            v4(192,0,2,1), v4(198,18,0,0), v4(198,19,255,255), v4(198,51,100,1), v4(203,0,113,1),
+            v4(224,0,0,0), v4(240,0,0,0), v4(255,255,255,255),
+        )) deny(raw.replace("8.8.4.4", address))
+    }
+
+    @Test fun directReturnRejectsAmbiguousOriginsAndNonDnsNames() {
+        val raw = engine("$withReturn,$entry")
+        val tooLong = List(3) { "a".repeat(63) }.joinToString(".") + "." + "b".repeat(62)
+        for (url in listOf(
+            "$origin/", "$origin:443", "$origin:0443", "$origin:8443", "$origin?", "$origin#",
+            "$origin/path", "$origin.", "https://user@overlay.example.invalid", "https://a.localhost",
+            "https://Overlay.example.invalid", "https://host", "https://a.3b", "https://a.123",
+            "https://a.-b", "https://a-.b", "https://a..b", "https://a_b.example", "https://пример.invalid",
+            "https://8.8.4.4", "https://[2001:4860::1]", "https://$tooLong", "https://" + "a".repeat(64) + ".b",
+        )) deny(raw.replace(origin, url))
+    }
+
+    @Test fun directReturnMarkerCannotEscapeItsManagedRestrictedOutbound() {
+        val escaped = addressField.replace("direct_return_ipv4", """direct\u005freturn\u005fipv4""")
+        val raw = engine("$withReturn,$entry")
+        assertEquals("8.8.4.4", RestrictedNetBirdPolicy.fromEngine(raw.replace(addressField, escaped))?.directReturnIPv4)
+        val full = "direct_return_ipv4".map { "\\u" + it.code.toString(16).padStart(4, '0') }.joinToString("")
+        assertEquals("8.8.4.4", RestrictedNetBirdPolicy.fromEngine(raw.replace("direct_return_ipv4", full))?.directReturnIPv4)
+        val ordinary = withReturn.replace(",\"restricted_detour\":\"Exit_2\"", "")
+        deny(engine("$ordinary,$entry"))
+        deny(engine(ordinary.replace("direct_return_ipv4", full)))
+        deny(engine("$ordinary,$entry").replace("\"direct\"", "\"vless\""))
+        deny(raw.replace("\"direct\"", "\"vless\""))
+        deny(raw.replace(addressField, "$addressField,$escaped"))
+        deny(engine().dropLast(1) + ",$addressField}")
+        deny(engine(node + "," + entry.dropLast(1) + ",$addressField}"))
+        deny(engine().dropLast(1) + ",\"route\":{$escaped},\"route\":{}}")
+        deny(raw.dropLast(1) + ",\"route\":{$addressField}}")
+        for (alias in listOf("DIRECT_RETURN_IPV4", "directReturnIPv4", "direct-return-ipv4",
+            """d\u0130rect_return_ipv4""", """direct_return_\u0131pv4""", "DırectReturnİPv4")) {
+            deny(raw.replace("direct_return_ipv4", alias))
+            deny("""{"nested":{"$alias":null}}""")
+        }
+        assertNull(RestrictedNetBirdPolicy.fromEngine("""{"note":"direct_return_ipv4","other":"directReturnIPv4"}"""))
     }
 
     @Test fun onlyOneManagedDirectNodeCanNameTheRestrictedPath() {

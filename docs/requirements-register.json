@@ -3477,12 +3477,13 @@
     {
       "id": "AC10",
       "specRow": " Одна кнопка и отказ основного выхода | Самостоятельный переход на разрешённый рабочий кандидат без UI действий |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "tools/run_enrolled_vpn.py",
-        "tools/run_route_lifecycle.py"
+        "tools/run_route_lifecycle.py",
+        "docs/android-acceptance-network.md"
       ],
-      "implementationScope": "Three enrolled emulator API levels observed a primary application response change from HTTP 204 to 503 and the allowed reserve return 204 without a UI action. Actions 45104479452 also verified that the unassigned endpoint stayed unavailable. Physical-device active-session recovery remains open."
+      "implementationScope": "Protected Android run 51053644939 on APIs 29, 35 and 37.0 confirmed one tap, HTTP 204 then 503 on the primary, four reserve checks and an automatic HTTP 204 via the signed reserve through TUN. Traffic outside the rule still reached the failing primary. Process, activation and identity remained unchanged. The synthetic outage and network handovers (AC12) have separate timing criteria."
     },
     {
       "id": "AC11",
@@ -3664,7 +3665,7 @@
     {
       "id": "AC23",
       "specRow": " ADB конфиг/логи/бандл | Машинный контракт стабилен, managed права не обходятся, нет доступа у обычного чужого UID |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/adb-control.md",
         "tools/run_release_operator_consent.py",
@@ -3677,10 +3678,11 @@
         "tools/test_syn443ctl.py",
         "tools/syn443ctl.py",
         "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
-        "tools/check_test_evidence.py"
+        "tools/check_test_evidence.py",
+        "tools/run_route_lifecycle.py"
       ],
       "remainingScope": "Verify malformed-input results, full managed export and import, audit coverage and the physical combined scenario.",
-      "implementationScope": "The installer fixture tests eleven reads and five private calls from an unrelated UID. The enrolled driver checks managed denial and import-file cleanup. Additional cases distinguish malformed UTF-8 from a valid replacement character."
+      "implementationScope": "Protected run 51053644939 verified both providers on an installed release. A foreign UID could not use them and read consent did not authorize writes. Enrolled tests on APIs 29, 35 and 37.0 verified managed denials, local preview, stale writes and bundle collection, export and cancellation. CLI fixtures cover invalid frames, receipts, follow mode and redaction. This scope covers the existing machine contract. Full managed exports and server audit have separate requirements."
     },
     {
       "id": "AC24",
@@ -3719,7 +3721,7 @@
     {
       "id": "AC27",
       "specRow": " Параллельная правка web/телефон и обновление подписки | Конфликт выявлен, тройное сравнение корректно, чужие/новые поля не перезаписаны старой копией |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "app/src/main/kotlin/io/syn443/android/vpn/AdminEditorCoordinator.kt",
         "core/identity/src/main/kotlin/io/syn443/identity/AdminLayerComparison.kt",
@@ -3729,9 +3731,10 @@
         "app/src/androidTest/kotlin/io/syn443/android/AdminEditorCoordinatorTest.kt#verifyHostedConflict",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerComparisonTest.kt#disjointThreeWayMergePreservesCurrentParentsPermissionsAndIndependentRevisionDomains",
         "core/identity/src/test/kotlin/io/syn443/identity/AdminLayerComparisonTest.kt#boundExplicitChoicesResolveSamePathConflictsWithoutExposingAnUnresolvedProposal",
-        "tools/run_ac27_conflict_fixture.py#run_client"
+        "tools/run_ac27_conflict_fixture.py#run_client",
+        "app/src/androidTest/kotlin/io/syn443/android/AdminComparisonRouteTest.kt#conflictLoadResolveDetailAndConfirmedApplyOnlySendBoundLocalRebase"
       ],
-      "implementationScope": "A hosted API 35 fixture checks an editor publication conflict against a newer server revision, a three-way comparison and an explicit local rebase without republishing. Independent tests cover disjoint changes and conflicting choices. Concurrent web edits and a subscription refresh during a real phone edit remain open."
+      "implementationScope": "Protected runs 51053644939 (Android) and 51095328216 (Control Plane) verified the conflict on isolated fixtures. Separate mobile and web clients raced a subscription refresh in PostgreSQL. The stale write was rejected. Explicit three-way DNS resolution, fresh preview and publication preserved independent web changes, history and the refreshed source. Web tests rejected unsupported fields. Eight JVM checks and two Android checks per API (29, 35 and 37.0) established client behavior separately. No live account was edited."
     },
     {
       "id": "AC28",
@@ -3816,9 +3819,11 @@
         "core/identity/src/test/kotlin/io/syn443/identity/BootstrapTrustTest.kt#invitationParserRejectsSubstitutionDuplicatesAndInvalidUtf8",
         "core/identity/src/test/kotlin/io/syn443/identity/BootstrapTrustTest.kt#appLinkUnwrapsOnlyAnExactHttpsCarrierAndRetainsInstallationTrust",
         "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt#expiredManualApprovalRequiresActionInsteadOfPollingForever",
-        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt#cancelledClaimCannotCompleteOrResurrectItsRetiredKey"
+        "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt#cancelledClaimCannotCompleteOrResurrectItsRetiredKey",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#activeAccountRejectsInvitationsBeforeChangingItsSessionPolicyOrKeys",
+        "core/identity/src/test/kotlin/io/syn443/identity/InvitationProtocolTest.kt#stateSubstitutionClockRollbackAndNumericCoercionFailClosed"
       ],
-      "implementationScope": "Bootstrap tests reject malformed enrollment links, duplicate codes and untrusted HTTPS origins. The Android controller stops polling after manual approval expires and fences a late claim after cancellation. Reuse of a consumed invitation, forged roles and end-to-end preservation of an existing account and its secrets remain open."
+      "implementationScope": "Signed invitation, URI, protocol and active-session fixtures cover substitution, forged roles and preserving the current account, policy and key. Server-side expiry and replay require independent PostgreSQL evidence. The combined check awaits protected results."
     },
     {
       "id": "AC35",
@@ -4145,7 +4150,7 @@
     {
       "id": "AC60",
       "specRow": " Redirect/captcha/changed body и отказ probe target | Результат не принят за здоровый путь автоматически; endpoint failure отделён от proxy failure |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "native/bridge/https_status_test.go",
         "native/bridge/route_checks_test.go",
@@ -4154,9 +4159,16 @@
         "core/policy/src/test/kotlin/io/syn443/policy/HttpsBodyCheckTest.kt",
         "native/bridge/route_https_204_test.go",
         "core/health/src/test/kotlin/io/syn443/health/ChecksTest.kt",
-        "core/health/src/test/kotlin/io/syn443/health/TlsTest.kt"
+        "core/health/src/test/kotlin/io/syn443/health/TlsTest.kt",
+        "core/policy/src/main/kotlin/io/syn443/policy/RouteCheckProfile.kt#requireSelectionProof",
+        "core/policy/src/test/kotlin/io/syn443/policy/RouteSelectionProofTest.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/ManagedAdaptiveRoutes.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/RouteSnapshot.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#sharedHttpsFailureRequiresOneMatchingTargetAndCause",
+        "app/src/androidTest/kotlin/io/syn443/android/ManagedAdaptiveRoutesTest.kt#sharedHttpsFailureDoesNotMaskANewIncumbentFailure",
+        "docs/implementation-status.md#android-249-acceptance"
       ],
-      "implementationScope": "Unexpected HTTP replies fail verification. An all-path failure at the shared check target cannot move a VPN path into cooldown or permit a switch. A fresh verified alternative allows failover after the configured number of comparisons. Physical carrier/captive portal validation remains open. The optional HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads before returning success. The HTTPS 204 checks require an empty response through EOF under the original deadline."
+      "implementationScope": "A status code alone cannot authorize selection. The HTTPS body check rejects redirects, CAPTCHA substitution, changed bytes, invalid framing and incomplete reads. HTTPS 204 requires an empty response through EOF under the original deadline. Matching failures at a shared target cannot put a path into cooldown or trigger a switch without a verified alternative. The tests use controlled endpoints and emulators. Live carrier and captive portal behavior is outside this run."
     },
     {
       "id": "AC61",
@@ -4334,7 +4346,7 @@
     {
       "id": "AC77",
       "specRow": " NAS был offline до нового конфига, новая версия исправила NON_RU | Degraded activation по intent gate без apply/rollback loop; доказанная новая regression обязательного пути вызывает один rollback |",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "core/policy/src/main/kotlin/io/syn443/policy/Policy.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/ManagedPolicyStore.kt",
@@ -4344,10 +4356,14 @@
         "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#assignedFailedReplacementRollsBackAndRejectsStaleActivationResults",
         "tools/run_policy_activation.py#main",
         "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
-        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#signedOfflineNasRecoversNonRuAndNewRegressionRollsBackOnlyOnce"
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#signedOfflineNasRecoversNonRuAndNewRegressionRollsBackOnlyOnce",
+        "app/src/main/kotlin/io/syn443/android/vpn/RuntimePolicies.kt",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#measuredBaselineCannotCrossIntentNetworkEngineOrSignedTarget",
+        "core/policy/src/test/kotlin/io/syn443/policy/PolicyTest.kt#offlineHomeCheckAllowsNonRuRecoveryButNeverANewRequiredFailure",
+        "core/identity/src/test/kotlin/io/syn443/identity/AssignmentsTest.kt#missingAndRevokedBaselinesCannotAuthorizeDegradedAssignmentOrRetry",
+        "docs/implementation-status.md#android-249-acceptance"
       ],
-      "implementationScope": "The signed assignment test uses a simulated unavailable NAS and recovering NON_RU check. It checks a degraded commit across restart, then one rollback on a new required failure, stale completion and repeat poll.",
-      "remainingScope": "Validate the combined case on all emulator API levels and reconcile it with the measured activation tests. Fixture check outcomes are synthetic."
+      "implementationScope": "On all three emulator APIs a signed assignment restores NON_RU while the NAS remains offline. The degraded commit survives restart. A new mandatory regression triggers one rollback to the last known good revision. A late success and repeated polling cannot apply the failed revision again. The combined test simulates endpoint responses and uses the measured baseline and assignment journal."
     },
     {
       "id": "AC78",
@@ -4550,25 +4566,40 @@
     },
     {
       "id": "AC95",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md"
+        "app/src/main/kotlin/io/syn443/android/chat/ChatMedia.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatVideoTimeout.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatVideoTimeoutTest.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatVideoResponsivenessTest.kt#composerCancelsVideoWhileEncoderStartupIsBlocked",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatAttachmentNoticeTest.kt",
+        "docs/implementation-status.md#android-249-acceptance"
       ],
-      "specRow": " Видео с rotation/audio, encoder failure, отмена и нехватка места | MP4/H.264/AAC в лимите, прогресс/отмена и cleanup; нет отправки большого оригинала или зависшего UI |"
+      "specRow": " Видео с rotation/audio, encoder failure, отмена и нехватка места | MP4/H.264/AAC в лимите, прогресс/отмена и cleanup; нет отправки большого оригинала или зависшего UI |",
+      "implementationScope": "Rotated video exports to MP4 with H.264 and AAC samples within 25 MiB. The composer reports progress and accepts cancellation during blocked encoder startup. Cancellation, timeouts and injected encoder or storage failures remove temporary files without sending the oversized original."
     },
     {
       "id": "AC96",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/support-chat.md",
         "contracts/v1/chat-openapi.json",
         "app/src/androidTest/kotlin/io/syn443/android/ChatStorageTest.kt",
-        "docs/implementation-status.md"
+        "app/src/main/kotlin/io/syn443/android/chat/ChatOutbox.kt",
+        "app/src/main/kotlin/io/syn443/android/chat/ChatTransfer.kt",
+        "app/src/main/kotlin/io/syn443/android/vpn/LoginController.kt",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#logoutDuringUploadDropsLateSuccessAndIsolatesTheNextAccount",
+        "app/src/androidTest/kotlin/io/syn443/android/LoginControllerTest.kt#losingAdminDuringUploadRequiresReviewWithoutPublishingOrLoggingOut",
+        "app/src/androidTest/kotlin/io/syn443/android/ChatPickerOwnershipTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/AuthProtocolTest.kt",
+        "core/identity/src/test/kotlin/io/syn443/identity/ChatRefreshGateTest.kt",
+        "docs/implementation-status.md#android-249-acceptance"
       ],
-      "specRow": " Logout/смена аккаунта/отзыв административного права во время загрузки | Поздние callbacks не отправляют старую очередь, права проверяются сервером, чужая учётная запись не получает staged media |"
+      "specRow": " Logout/смена аккаунта/отзыв административного права во время загрузки | Поздние callbacks не отправляют старую очередь, права проверяются сервером, чужая учётная запись не получает staged media |",
+      "implementationScope": "Logout and account changes prevent late upload callbacks from publishing a previous queue or exposing staged media to the next account. Loss of administrator access requires explicit review. Separate Control Plane SQL and web tests verify authorization during upload and again before sending. These CI checks exclude production deployment."
     },
     {
       "id": "AC97",
@@ -4600,10 +4631,10 @@
     "verified": "All clauses and required acceptance proved for the declared scope."
   },
   "evidenceSnapshot": {
-    "date": "2026-12-12",
+    "date": "2026-12-22",
     "inventory": "docs/implementation-status.md",
-    "androidSource": "32ff10e855021d77b8e400dac2446f8902b6ae66",
-    "controlPlaneSource": "8fc801443331811520a99348f467b8bb226929c5",
-    "scope": "Previous protected baselines passed all eight jobs in Android 48995714213 and Control Plane 49022292867. New partial entries describe source and mandatory cases. They do not establish live trial activation, simultaneous load or physical recovery."
+    "androidSource": "3eee916552e9b65b18e492323309d7b5834b5ee2",
+    "controlPlaneSource": "9f498caaf404060a0fa110f604b10faff3b2e704",
+    "scope": "Android main 51053644939 and Control Plane main 51056369276 each passed all eight jobs. Named results cover AC60, AC77, AC95 and AC96. Field recovery, other partial cases and later changes remain separate."
   }
 }

@@ -7,6 +7,61 @@ from run_route_lifecycle import check_selected_route, direct_boot_diagnostics, l
 from run_vpn_process_faults import ControlUnavailable, await_condition, vpn_stopped
 
 
+class LockdownTunnelProbeTest(unittest.TestCase):
+    def execute(self, *, before=None, after=None, running=False, failure=None):
+        import run_route_lifecycle as driver
+        values = {'always_on_vpn_app': driver.PACKAGE.encode('ascii'),
+                  'always_on_vpn_lockdown': b'1', 'always_on_vpn_lockdown_whitelist': b'null'}
+        trace = []
+
+        def read(*args):
+            self.assertEqual(args[:-1], ('shell','settings','--user','0','get','secure'))
+            override = after if 'probe' in trace else before
+            trace.append(args[-1])
+            return {**values, **(override or {})}[args[-1]]
+
+        def probe(root):
+            self.assertEqual(root, driver.ROOT)
+            trace.append('probe')
+            if failure is not None:
+                raise failure
+
+        def wait(predicate, timeout):
+            self.assertIs(predicate, driver.vpn_stopped)
+            self.assertEqual(timeout, 30)
+            trace.append('stop')
+
+        self.trace = trace
+        with patch.object(driver, 'vpn_stopped', return_value=not running), \
+                patch.object(driver, 'adb', side_effect=read), \
+                patch.object(driver, 'await_condition', side_effect=wait), \
+                patch('run_packaged_instrumentation.run_lockdown_probe', side_effect=probe):
+            driver.verify_retained_lockdown()
+        self.assertEqual(trace, [*values, 'probe', 'stop', *values])
+
+    def test_requires_the_same_system_policy_around_the_isolated_case(self):
+        self.execute()
+        self.execute(after={'always_on_vpn_lockdown_whitelist': b''})
+
+    def test_wrong_owner_disabled_or_exempt_fails_on_either_side(self):
+        for key, value in [('always_on_vpn_app', b'other.package'), ('always_on_vpn_lockdown', b'0'),
+                           ('always_on_vpn_lockdown_whitelist', b'io.syn443.android.test')]:
+            for side in ('before', 'after'):
+                with self.subTest(side=side, key=key), self.assertRaises(AssertionError):
+                    self.execute(**{side: {key: value}})
+                self.assertEqual('probe' in self.trace, side == 'after')
+
+    def test_active_prior_tunnel_cannot_supply_the_result(self):
+        with self.assertRaises(AssertionError):
+            self.execute(running=True)
+        self.assertEqual(self.trace, [])
+
+    def test_runner_exit_becomes_a_failure_in_the_external_xml(self):
+        with self.assertRaisesRegex(AssertionError, '^The lockdown instrumentation case failed$'):
+            self.execute(failure=SystemExit('private details'))
+        self.assertEqual(self.trace[-1], 'probe')
+
+
 class ForegroundResumeBoundaryTest(unittest.TestCase):
     before={'configRevision':'synthetic','generation':7}
     def check(self,changes=None,native=''):
@@ -33,6 +88,95 @@ class ForegroundResumeBoundaryTest(unittest.TestCase):
 class RebootWithOffIntentTest(unittest.TestCase):
     before = {'generation': 4, 'configRevision': 'fixture', 'heavyWallMs': [123]}
     off = {**before, 'phase': 'Off', 'desiredOn': False, 'engineStateKnown': True, 'engineActive': False}
+
+    def test_force_stop_setup_rechecks_preserved_off_then_waits_for_new_proxy_progress(self):
+        import run_route_lifecycle as driver
+        proxy = SimpleNamespace(progress=7)
+        trace = []
+        online = dict(self.off, phase='Online', desiredOn=True, generation=5, engineActive=True)
+
+        def prepare(command, *, check, timeout):
+            self.assertEqual(command, [driver.sys.executable, str(driver.ROOT / 'tools/run_enrolled_vpn.py'), '--prepare-wifi'])
+            self.assertTrue(check and 0 < timeout <= 150)
+            trace.append('preflight')
+
+        def observe(before):
+            self.assertEqual(self.before, before)
+            trace.append('off')
+            return trace.count('off') > 1
+
+        def shell(*args):
+            if args == ('shell', 'cmd', 'connectivity', 'airplane-mode'):
+                trace.append('isolation')
+                return b'enabled\n'
+            self.assertEqual(('shell', 'am', 'start', '-W', '-n', driver.PACKAGE + '/.MainActivity'), args)
+            trace.append('foreground')
+
+        def command(method):
+            trace.append(method)
+            self.assertIn(method, ('connect', 'status'))
+            return online
+
+        def wait(condition, timeout):
+            if trace == ['preflight']:
+                self.assertEqual(30, timeout)
+                self.assertFalse(condition())
+            elif timeout == 150:
+                self.assertFalse(condition(), 'Old proxy traffic must not confirm this Connect')
+                proxy.progress += 1
+            elif timeout == 35:
+                self.assertIs(condition, driver.completed_route_batch)
+                trace.append('routes')
+            else:
+                self.assertEqual(30, timeout)
+            self.assertTrue(condition())
+
+        with (patch.object(driver.subprocess, 'run', side_effect=prepare),
+              patch.object(driver, 'off_after_reboot', side_effect=observe),
+              patch.object(driver, 'adb', side_effect=shell),
+              patch.object(driver, 'call', side_effect=command),
+              patch.object(driver, 'completed_route_batch', return_value=True),
+              patch.object(driver, 'await_condition', side_effect=wait)):
+            driver.prepare_preserved_force_stop(self.before, proxy)
+        self.assertEqual(['preflight', 'off', 'off', 'isolation', 'foreground', 'off',
+                          'connect', 'status', 'status', 'routes'], trace)
+
+    def test_preflight_failure_or_changed_restart_budget_prevents_connect(self):
+        import run_route_lifecycle as driver
+        for problem in (subprocess.CalledProcessError(1, 'preflight'), subprocess.TimeoutExpired('preflight', 150), None):
+            with (self.subTest(problem=problem), patch.object(driver.subprocess, 'run', side_effect=problem),
+                  patch.object(driver, 'pid', return_value=''), patch.object(driver, 'adb') as adb,
+                  patch.object(driver, 'call', return_value=dict(self.off, heavyWallMs=[])) as calls):
+                with self.assertRaises(AssertionError if problem is None else type(problem)):
+                    driver.prepare_preserved_force_stop(self.before, SimpleNamespace(progress=5))
+                adb.assert_not_called()
+                if problem is None:
+                    calls.assert_called_once_with('status', timeout=5)
+                else:
+                    calls.assert_not_called()
+
+    def test_no_network_and_lost_connect_reply_never_replay_connect_or_change_wifi(self):
+        import run_route_lifecycle as driver
+        state = dict(self.off, phase='NoNetwork', desiredOn=True, generation=5)
+        proxy = SimpleNamespace(progress=6)
+
+        def deadline(condition, timeout):
+            self.assertEqual(150, timeout)
+            proxy.progress += 1
+            self.assertFalse(condition())
+            raise TimeoutError('no network')
+
+        with (patch.object(driver, 'adb') as adb, patch.object(driver.subprocess, 'run') as preflight,
+              patch.object(driver, 'await_condition', side_effect=deadline) as wait,
+              patch.object(driver, 'call', side_effect=[state, state, ControlUnavailable('lost reply')]) as calls):
+            with self.assertRaises(TimeoutError):
+                driver.connect_with_fresh_health(proxy, self.before)
+            with self.assertRaises(ControlUnavailable):
+                driver.connect_with_fresh_health(proxy, self.before)
+            self.assertEqual([('connect',), ('status',), ('connect',)], [c.args for c in calls.call_args_list])
+            wait.assert_called_once()
+            adb.assert_not_called()
+            preflight.assert_not_called()
 
     def test_missing_provider_locked_user_and_unknown_engine_wait_for_explicit_off(self):
         locked = {'phase': 'NeedsUnlock', 'desiredOnKnown': False, 'desiredOn': None, 'engineActive': False}

@@ -1,8 +1,93 @@
 # Testing and release gates
 
+## Chat markup attachments
+
+On each supported Android API, the controller tests read synthetic HTML
+and SVG through FileProvider, reopen the encrypted outbox and verify
+opaque file bytes and sanitized names. Local IPC replies exercise the
+download client, digest checks and cleanup after a denied part or changed
+payload. These tests have no live account and do not operate the system
+file picker. The server access tests run in the control-plane repository.
+
 ## NetBird management checks on a restricted cellular network
 
-Engine API 2 adds a private, same-UID check. The controller binds the
+Engine API 3 also accepts one connected TCP socket for the reverse
+management check. The Android worker needs an explicit signed public
+IPv4 target, a fresh budget and the original network handle. It protects
+the socket from the VPN and binds it to that network before connecting.
+The host duplicates the descriptor and retains it until JNI leaves the
+worker. The linked peer checks the original management name over TLS
+and authenticates the management exchange without a second dial. The
+receipt expires with the session, route, lease or underlay.
+
+Nine required emulator outcomes cover the socket and host boundaries.
+Native CI requires five bridge and five peer cases both normally and
+under the race detector. Fixtures use synthetic sockets or local test
+peers. These checks exercise the components separately.
+
+## Cold start with a registered peer
+
+An enrolled keyless peer with the signed restricted plan can be rendered
+in a local hold. The controller validates both branches against the
+unchanged signed bytes. Only the private launch receives the hold marker
+and the expected identity digest. The native module locks the existing
+namespace and compares the manifest and configuration to this digest.
+It does not start the SDK, enroll, dial, or repair missing identity data.
+A hold cannot forward traffic to the overlay.
+
+Only the verified management checks may nominate a first path. Restricted
+cellular requires the approved VLESS leaf. Ordinary cellular and validated
+Wi-Fi require a protected connection to the explicit direct target.
+The checks keep their single-use, expiry and physical ownership rules.
+No path is restored from the previous process on trust.
+
+The gate adds one policy case, seven Android cases and eight native cases
+in both standard and race runs. Capability negotiation remains disabled
+while the complete signed launch and device rollout await validation.
+The ordinary direct and fixed VLESS modes keep their existing behavior.
+
+## Verified Wi-Fi return for an enrolled peer
+
+A validated Wi-Fi path, including a late Android validation, needs
+a native acknowledgement of its current network epoch. The existing
+mandatory HTTPS checks must all pass on the same activation and device
+session. The resulting observation can admit a separate management
+check for at most 30 seconds. No more than one observation is issued
+per minute. Failed and synthetic batches cannot grant access.
+
+For home Wi-Fi, a signed home proof must still be current and no home
+verification can be running. After confirmed retirement the original
+deadline may follow a new engine on exactly the same link. The
+replacement cannot extend the proof. Neither Wi-Fi mode can reuse
+a cellular vote.
+
+Nineteen required emulator outcomes cover the admission, evidence,
+network reports, expiry, descriptor transfer and restart boundaries.
+They do not replace radio tests or verify the initial activation.
+
+## Return from VLESS on ordinary cellular
+
+The controller requests a direct observation only when the current
+enrolled peer runs through VLESS. It requires two agreeing cellular
+measurements, an automatic mode, a fresh matching native report,
+a signed IPv4 target and an IPv4 route on the same physical network.
+An ordinary cellular report must omit the temporary mode deadline.
+The signed lease, decision and management response still expire.
+The identity can be reused only after confirmed retirement. The new
+engine inherits the remaining routing interval and needs fresh
+evidence for any later switch.
+
+The detector and return dialer read a socket option before calling
+Android VPN protection. This creates the kernel descriptor without
+connecting. A rejected or throwing protection callback closes the
+unconnected socket and cannot count as evidence of a restricted path.
+
+Fourteen emulator checks cover these conditions and use a loopback
+listener for descriptor transfer. A stale or cancelled call must
+discard any late host handle. This suite does not prove a live
+provider or a physical handover.
+
+Engine API 2 introduced a private, same-UID check. The controller binds the
 current automatic cellular decision, policy, peer namespace, direct owner
 and VLESS detour to a single request. A delayed worker must still meet
 the original probe budget. Native code verifies the actual route and
@@ -28,11 +113,44 @@ revocation. The tests drive the handoff directly with simulated observations.
 The ordinary service passes the exact launch stamp from render through bind.
 
 The client still declines policies with the restricted detour marker.
-Before enabling them, the controller must bind automatic detection to
-the live native owner, retain the exact handoff across a confirmed stop,
-and prove a safe return to Direct. A failed check, a cancelled transition
+An approved rollout and verification with a managed peer remain
+prerequisites for advertising the capability. A failed check, a cancelled transition
 or an uncertain stop cannot authorize another path. Verify the complete
 transition with a managed peer and independent network observations.
+
+## Explicit direct management target
+
+A signed managed NetBird plan may pair the restricted detour with
+`direct_return_ipv4`. This is a single public IPv4 address for a
+direct management check against the signed HTTPS origin on port 443.
+It does not change the management URL or authorize a DNS lookup.
+The field is absent by default. Without it a restricted connection
+cannot be switched to Direct by a positive observation.
+
+Both launch projections remove the permission. Tests check a changed
+origin, address substitution, aliases, a missing grant, local imports
+and unrelated nodes. The client still does not advertise the restricted
+capability. Live return probing and Wi-Fi recovery need separate tests.
+
+## Restricted-mode management scheduling
+
+The controller accepts an idle routing owner on the confirmed physical
+network, including metered cellular. The epoch and scope come from the
+engine. A configure command, a configuration hash or a previous owner
+cannot stand in for a fresh report. A routine grant covers one observation.
+Mandatory recovery, stale reports, a different account, a changed lease or
+a new path invalidate pending work.
+
+The controller freezes the corroborated decision before retiring the peer.
+It requires a confirmed exit and an unlocked identity before handing the
+same provisioned namespace to the new engine. The signed deadline and the
+physical network are checked again at dispatch and READY. No automatic
+direct fallback follows a failed probe.
+
+The emulator gate checks 16 routing, scheduling and lifecycle outcomes per
+API. The Go test also exercises 14 rejected peer states before any dial.
+The VLESS switch uses a synthetic enrolled peer in these tests. Negotiation
+of the capability stays disabled until the remaining paths are verified.
 
 ## Saving a reviewed DNS draft from the mobile editor
 
@@ -1153,6 +1271,17 @@ query ends the sample. There is no retry, warm-up or deadline extension.
 Distinct assertion lines identify the failed phase in sanitized CI output.
 The post-handover query still needs a fresh answer before the old TTL ends.
 
+### Explicit DNS dependencies
+
+Android validates declared resolver dependencies before import, assignment
+and rendering. A DNS transport may use a proxy whose own first hop needs
+resolution. Such a loop is rejected even when only the second member of a
+selector or URL test group is cyclic. DNS and outbound tags are separate.
+An explicit resolver overrides the route default. An IP address or a
+hostname handed to a remote carrier adds no local lookup. This check
+does not infer a bootstrap dependency from the default destination for
+application DNS queries. It does not add a resolver or contact the network.
+
 ### Recovery after two closed TLS handshakes
 
 The current mandatory internet check distinguishes two observed TLS EOFs
@@ -1164,8 +1293,19 @@ a matching reserve comparison. Admission is limited to a single signed
 HTTPS target and the acknowledged network owner. The failed batch remains
 visible. IPC freshness includes time asleep. The handler counts time awake
 from dispatch, allowing up to two seconds for delivery and four seconds
-for comparison. The next early check also respects minimum spacing and
-backoff. A Wi-Fi handover cannot schedule a competing early confirmation.
+for comparison. This applies on Wi-Fi handover and after a previously
+healthy path on either Wi-Fi or cellular loses both handshakes. The native
+owner may acknowledge admission after setting its comparison deadline.
+A first cellular handover keeps its original allowance. No confirmation
+can borrow a callback from another path or from a different type of
+check. Across a capability update on the same physical cellular path,
+only the protected deadline can follow an ordinary confirmation. A late
+comparison also fences the periodic tick. Only the first fresh,
+positive reply for the same batch, policy, network and pending callback can
+move that callback earlier. Four full seconds plus one millisecond for
+rounding remain after receipt. The five-second probe gap and independent
+health backoff still apply. Missing, negative or stale replies preserve the
+original deadline. No additional request or timer is allocated. A Wi-Fi handover cannot schedule a competing early confirmation.
 If the check would run at or after the ordinary tick it creates no extra
 wake. Only a fresh passing batch restores
 Online. A confirmation does not restart the VPN or replay application data.
@@ -1243,3 +1383,17 @@ AC12 still requires independent physical measurements. The build 202
 single-device rapid sequence recovered after 20 switches, but the longer
 campaign stopped during its first return to Wi-Fi after repeated TLS EOF.
 That failed series supplies no p95 and does not establish the cause of the EOF.
+
+## Delayed physical interface
+
+A callback may select a physical network before Android can return its
+interface index. Retry the same interface lookup with the existing backoff
+on both validated and initially unvalidated networks. An absent live read,
+a different transport or handle, a portal or a loss of validation blocks
+the start. Only callbacks can select a new path. A successful interface
+lookup still requires normal policy, VPN and health checks.
+
+The recovery tests cover the capability decision on Wi-Fi and cellular.
+The emulator exercises a delayed interface before and during bind, the
+unchanged restart budget and policy expiry during the wait. These fixtures
+do not determine why a particular emulator lost connectivity after reboot.

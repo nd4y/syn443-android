@@ -1,15 +1,17 @@
 package io.syn443.android.vpn
 
 import android.os.Binder
+import android.os.ParcelFileDescriptor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import io.syn443.decision.AdaptiveProbeBudget
 import io.syn443.decision.Decision
-import io.syn443.decision.NetworkMode
+import io.syn443.identity.ManagedOverlay
+import io.syn443.policy.RestrictedNetBirdPolicy
 
 /**
- * Controller-side check for the Direct to VLESS transition only. The owner
- * polls on its existing worker. This class never stops a peer or opens a socket.
+ * Controller-side check for either direction. Only a confirmed return from
+ * VLESS can use the signed direct socket. All IPC stays on the worker.
  * A permit is still unusable until the retiring host has verifiably exited.
  */
 internal class RestrictedManagementAdmission(
@@ -19,6 +21,7 @@ internal class RestrictedManagementAdmission(
     private val handoff: OverlayHandoff,
     private val current: () -> Owner?,
     private val elapsed: () -> Long,
+    private val directSocket: DirectManagementSocket? = null,
 ) : AutoCloseable {
     data class Owner(
         val host: IEngineHost,
@@ -51,7 +54,7 @@ internal class RestrictedManagementAdmission(
         val pinned = owner ?: return false
         return !closed.get() && now in observed until deadline && pinned == current() &&
             proof != null && detector.handoffProof(pinned.fence.scope, now) === proof &&
-            handoff.eligible(policy, material, detector, pinned.viaVless, pinned.fence) === proof
+            handoff.eligible(policy, material, detector, pinned.viaVless, pinned.fence) === proof && !closed.get()
     }
 
     /** The host also verifies the owner, network, lease, and actual worker start. */
@@ -64,26 +67,61 @@ internal class RestrictedManagementAdmission(
             grant.latestStartMs - grant.observedAtMs > AdaptiveProbeBudget.MAX_HANDOFF_MS) return false
         val plan = policy.restrictedNetBird ?: return false
         val bound = current() ?: return false
-        val (scope, choice) = bound.fence
+        val scope = bound.fence.scope
         val route = scope.route
         val detection = handoff.eligible(policy, material, detector, bound.viaVless, bound.fence) ?: return false
-        if (bound.viaVless || detection.mode != NetworkMode.CELLULAR_RESTRICTED ||
-            !RestrictedManagementHost.validRequest(plan.overlayTag, material.namespace, plan.restrictedDetour,
+        if (bound.viaVless) {
+            if (directSocket == null || plan.directReturnIPv4 == null) return false
+        } else if (!RestrictedManagementHost.validRequest(plan.overlayTag, material.namespace, plan.restrictedDetour,
                 bound.epoch, bound.nativeScope)) return false
         observed = now
-        deadline = minOf(now + 30_000L, scope.lease, choice.validUntil, detection.until)
+        deadline = bound.fence.deadline(detection, now + 30_000L)
         owner = bound
         proof = detection
         if (!valid(now)) return false
-        val remote = runCatching {
-            bound.host.beginRestrictedManagement(route.engine, binder, plan.overlayTag, material.namespace,
-                plan.restrictedDetour, bound.epoch, bound.nativeScope, deadline, grant.latestStartMs)
-        }.getOrNull() ?: return false
-        request.set(remote)
-        val after = elapsed()
-        if (!valid(after)) { close(); return false }
-        observed = after
-        return true
+        var admitted = false
+        try {
+            if (bound.viaVless) {
+                if (!beginDirect(bound, plan, grant)) return false
+            } else {
+                val remote = bound.host.beginRestrictedManagement(route.engine, binder, plan.overlayTag, material.namespace,
+                    plan.restrictedDetour, bound.epoch, bound.nativeScope, deadline, grant.latestStartMs) ?: return false
+                request.set(remote)
+            }
+            val after = elapsed()
+            if (!valid(after)) return false
+            observed = after
+            admitted = true
+            return true
+        } catch (_: Exception) {
+            return false
+        } finally {
+            // Even if the local dial lost its grant during IPC, a live remote
+            // may already have been returned. Drain it on this worker.
+            if (!admitted) close()
+        }
+    }
+
+    private fun beginDirect(bound: Owner, plan: RestrictedNetBirdPolicy, grant: AdaptiveStartAdmission.Result): Boolean {
+        val dial = directSocket ?: return false
+        val address = plan.directReturnIPv4 ?: return false
+        val scope = bound.fence.scope
+        if (ManagedOverlay.managementOrigin(material.binding.address.managementURL) != plan.managementOrigin ||
+            !RestrictedManagementHost.validDirectRequest(plan.overlayTag, material.namespace, plan.managementOrigin,
+                address, bound.epoch, bound.nativeScope)) return false
+        return dial.connect(plan, scope.handle, grant, deadline, { valid(elapsed()) }) { socket ->
+            val descriptor = ParcelFileDescriptor.fromSocket(socket) ?: return@connect false
+            descriptor.use {
+                val before = elapsed()
+                if (!it.fileDescriptor.valid() || !valid(before) ||
+                    elapsed() !in before..minOf(grant.latestStartMs, deadline - 1) || closed.get()) return@use false
+                val remote = bound.host.beginDirectReturn(scope.route.engine, binder, plan.overlayTag, material.namespace,
+                    plan.managementOrigin, address, bound.epoch, bound.nativeScope, deadline, grant.latestStartMs,
+                    it) ?: return@use false
+                request.set(remote)
+                true
+            }
+        }
     }
 
     @Synchronized fun poll(): Result {
@@ -97,12 +135,14 @@ internal class RestrictedManagementAdmission(
         observed = now
         if (status == 0) return Result.Pending
         if (status != 1) return refuse()
-        val path = OverlayHandoff.PathProof(checkNotNull(owner).fence, checkNotNull(proof),
-            checkNotNull(policy.restrictedNetBird).restrictedDetour, now, deadline)
+        val bound = checkNotNull(owner)
+        val plan = checkNotNull(policy.restrictedNetBird)
+        val target = if (bound.viaVless) plan.overlayTag else plan.restrictedDetour
+        val path = OverlayHandoff.PathProof(bound.fence, checkNotNull(proof), target, now, deadline)
         if (!closed.compareAndSet(false, true)) return refuse()
         release()
         if (current() != owner) return Result.Refused
-        val permit = handoff.prepare(policy, material, detector, false, path) ?: return Result.Refused
+        val permit = handoff.prepare(policy, material, detector, bound.viaVless, path) ?: return Result.Refused
         return Result.Ready(permit)
     }
 
@@ -111,8 +151,14 @@ internal class RestrictedManagementAdmission(
         return Result.Refused
     }
 
-    override fun close() {
+    /** Handler-safe logical cancellation. close() drains the remote on a worker. */
+    fun revoke() {
         closed.set(true)
+        directSocket?.cancel()
+    }
+
+    override fun close() {
+        revoke()
         release()
     }
 

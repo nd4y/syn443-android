@@ -225,6 +225,93 @@ class RouteSnapshotTest {
     private fun report(request:String,ok:Boolean,running:Boolean=false)=JSONObject().put("request",JSONObject(request).getString("request")).put("running",running).put("results",org.json.JSONArray()
         .put(JSONObject().put("id","route-1").put("complete",true).put("ok",ok).put("code",if(ok)"ok" else "dial_failed").put("elapsedMs",5).put("sampledElapsedMs",android.os.SystemClock.elapsedRealtime()).put("path",org.json.JSONArray().put("route-1")))
         .put(JSONObject().put("id","route-2").put("complete",true).put("ok",false).put("code","ssh_banner_mismatch").put("elapsedMs",8).put("sampledElapsedMs",android.os.SystemClock.elapsedRealtime()).put("path",org.json.JSONArray().put("route-2")))).toString()
+    private fun resourceOwner(): RouteScope {
+        val owner = scope.copy(config = java.util.UUID.randomUUID().toString())
+        val raw = JSONObject(config)
+        raw.getJSONArray("outbounds").getJSONObject(1).put("type", "netbird")
+        raw.getJSONArray("route_checks").getJSONObject(1).getJSONArray("checks")
+            .put(JSONObject().put("method", "tls").put("target", "https://private.example.invalid:443"))
+            .put(JSONObject().put("method", "tcp").put("target", "192.0.2.10:80"))
+        RouteSnapshot.configure(raw.toString(), owner.config)
+        RouteSnapshot.owner(owner)
+        return owner
+    }
+
+    @Test fun netBirdResourcePrefixBelongsToOneCurrentCompleteObservation() {
+        val owner = resourceOwner()
+        fun snapshot(scope: RouteScope = owner, ready: Boolean = true, now: Long = android.os.SystemClock.elapsedRealtime()) =
+            RouteSnapshot.readAt(true, ready, scope, now).getJSONArray("routes").getJSONObject(1)
+        fun completeChecks() = snapshot().getJSONArray("resourceChecks").let { checks ->
+            assertEquals(3, checks.length())
+            (0 until checks.length()).map { checks.getJSONObject(it).getString("state") }
+        }
+        try {
+            val request = requireNotNull(RouteSnapshot.request(owner, force = true))
+            val reply = JSONObject(report(request, true))
+            val row = reply.getJSONArray("results").getJSONObject(1)
+            row.put("code", "tls_failed").put("attemptedChecks", 2)
+            assertTrue(RouteSnapshot.update(owner, reply.toString()))
+            assertEquals(listOf("passed", "failed", "skipped"), completeChecks())
+            val details = snapshot().getJSONArray("resourceChecks")
+            assertEquals("tls", details.getJSONObject(1).getString("method"))
+            assertTrue((0 until details.length()).all { details.getJSONObject(it).length() == 2 })
+            assertFalse(details.toString().contains("private.example"))
+            assertFalse(details.toString().contains("192.0.2"))
+            // A caller cannot mutate the retained observation through the projection.
+            details.getJSONObject(1).put("state", "passed")
+            assertEquals("failed", completeChecks()[1])
+            assertFalse(snapshot(owner.copy(network = owner.network + 1)).has("resourceChecks"))
+            assertFalse(snapshot(owner.copy(config = "changed")).has("resourceChecks"))
+            assertFalse(snapshot(ready = false).has("resourceChecks"))
+            assertFalse(snapshot(now = row.getLong("sampledElapsedMs") +
+                io.syn443.recovery.RouteEvidence.DEFAULT_TTL_MS + 1).has("resourceChecks"))
+            val fresh = requireNotNull(RouteSnapshot.request(owner, force = true))
+            assertFalse(snapshot().has("resourceChecks"))
+            assertFalse(RouteSnapshot.update(owner, reply.toString()))
+            val success = JSONObject(report(fresh, true))
+            success.getJSONArray("results").getJSONObject(1).put("ok", true).put("code", "ok").put("attemptedChecks", 3)
+            assertTrue(RouteSnapshot.update(owner, success.toString()))
+            assertEquals(listOf("passed", "passed", "passed"), completeChecks())
+            val newOwner = owner.copy(activation = owner.activation + 1)
+            RouteSnapshot.owner(newOwner)
+            assertFalse(snapshot(newOwner).has("resourceChecks"))
+        } finally {
+            RouteSnapshot.owner(null)
+        }
+    }
+
+    @Test fun netBirdResourcePrefixRejectsContradictoryCountsMethodsAndPaths() {
+        val invalid = JSONObject(config)
+        invalid.getJSONArray("outbounds").getJSONObject(1).put("type", "netbird")
+        invalid.getJSONArray("route_checks").getJSONObject(1).getJSONArray("checks")
+            .put(JSONObject().put("method", "tls").put("target", "private.example.invalid:443"))
+        assertThrows(IllegalArgumentException::class.java) { RouteSnapshot.validate(invalid) }
+        val owner = resourceOwner()
+        fun discard(change: (JSONObject) -> Unit) {
+            val request = requireNotNull(RouteSnapshot.request(owner, force = true))
+            val result = JSONObject(report(request, true))
+            val rows = result.getJSONArray("results")
+            rows.getJSONObject(0).put("attemptedChecks", 1)
+            val row = rows.getJSONObject(1).put("attemptedChecks", 1)
+            change(row)
+            assertTrue(RouteSnapshot.update(owner, result.toString()))
+            val visible = RouteSnapshot.read(true, true, owner).getJSONArray("routes")
+            assertFalse(visible.getJSONObject(0).has("resourceChecks"))
+            assertFalse(visible.getJSONObject(1).has("resourceChecks"))
+        }
+        try {
+            discard { it.remove("attemptedChecks") }
+            for (n in listOf(0, -1, 4, "1", false, 1.5)) discard { it.put("attemptedChecks", n) }
+            discard { it.put("attemptedChecks", 2) } // SSH banner mismatch cannot be a TLS failure.
+            discard { it.put("ok", true).put("code", "ok") }
+            discard { it.put("complete", false).put("code", "cancelled") }
+            discard { it.put("path", org.json.JSONArray().put("route-1")) }
+            discard { it.put("path", org.json.JSONArray()) }
+        } finally {
+            RouteSnapshot.owner(null)
+        }
+    }
+
     @Test fun passiveOverlayHealthUsesOnlyCurrentAssignedRouteAndPreservesPendingChecks() {
         val owner = scope.copy(config = java.util.UUID.randomUUID().toString())
         val raw = JSONObject(config)

@@ -1,5 +1,31 @@
 # Implementation and acceptance snapshot
 
+## Android 249 acceptance
+
+[Android main 3eee9165](https://github.com/nd4y/syn443-android/actions/runs/51053644939)
+passed all eight jobs. Each emulator on API 29, 35 and 37.0 reported
+1,194 distinct successful tests without skips. The checks below use the
+names in the XML reports and the results from
+[Control Plane main 9f498ca](https://github.com/nd4y/syn443-control-plane/actions/runs/51056369276).
+
+| Case | JVM tests | Tests per API | What the runs confirmed |
+| --- | ---: | ---: | --- |
+| AC60 | 6 | 5 | A status code alone cannot select a route. A shared target failure does not penalize a proxy without an independent comparison. |
+| AC77 | 7 | 2 | A signed update recovers the required international route with an existing NAS outage. A new mandatory regression triggers one rollback. |
+| AC95 | 2 | 30 | Rotated video retains audio in bounded H.264/AAC output. Cancellation, encoder errors and low space discard incomplete files. |
+| AC96 | 3 | 5 | Logout, account changes and loss of operator access fence late uploads. The server rechecks authority before sending the message. |
+
+The [native tests](https://github.com/nd4y/syn443-android/actions/runs/51053644939/job/157632740160)
+verify the approved TLS target, exact response bytes and an empty HTTP 204
+response. SQL and browser tests cover capability enforcement and access
+revocation. The combined activation test uses simulated NAS and external
+responses. The video tests inject storage and encoder failures.
+
+The autonomous TUN failover scenario measured 94,912 ms, 93,799 ms and
+93,678 ms on the three emulator versions during a synthetic primary
+outage. Physical Wi-Fi and cellular recovery have a separate acceptance
+procedure and timing budget.
+
 ## Steady HTTPS after a handover in version 248
 
 The initial passive window now spans 45 seconds from the first confirmed

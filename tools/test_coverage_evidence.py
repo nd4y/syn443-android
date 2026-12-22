@@ -7,11 +7,116 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_restricted_owner_requires_native_confirmation_and_bounded_work(self):
+        self.assert_named_outcome_gate('RESTRICTED_OWNER_REQUIRED', [
+            ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing confirmed owner and probe scheduling outcomes')
+
+    def test_restricted_receipts_require_the_current_peer(self):
+        self.assert_named_outcome_gate('RESTRICTED_RECEIPTS_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing restricted peer receipt outcomes')
+
+    def test_restricted_read_requires_every_authorization_check(self):
+        self.assert_named_outcome_gate('RESTRICTED_AUTH_REQUIRED', [
+            ('identity', 10, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing bound restricted assignment outcomes')
+
+    def test_restricted_signature_requires_independent_opt_in(self):
+        self.assert_named_outcome_gate('RESTRICTED_POLICY_REQUIRED', [
+            ('policy', 4, 'core/policy/src/test/kotlin/io/syn443/policy'),
+        ], 'Missing restricted signed plan outcomes')
+
+    def test_restricted_inventory_requires_complete_verified_head(self):
+        self.assert_named_outcome_gate('RESTRICTED_INVENTORY_REQUIRED', [
+            ('identity', 7, 'core/identity/src/test/kotlin/io/syn443/identity'),
+        ], 'Missing approved extended inventory outcomes')
+
+    def test_latency_needs_both_filters_and_band(self):
+        self.assert_named_outcome_gate('LIVE_LATENCY_REQUIRED', [
+            ('jvm', 1, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing adaptive latency and hard filter outcomes')
+
+    def test_resume_rejects_digest_mismatch(self):
+        self.assert_named_outcome_gate('CHAT_RESUME_DIGEST_REQUIRED', [
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing resumed attachment digest outcomes')
+
+    def test_owner_review_guards_request_and_delivery(self):
+        self.assert_named_outcome_gate('OWNER_REVIEW_REQUIRED', [
+            ('identity', 1, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing restricted device review outcomes')
+
+    def test_chat_history_matches_only_its_own_pending_row(self):
+        self.assert_named_outcome_gate('CHAT_HISTORY_MATCH_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat history and retry outcomes')
+
+    def test_late_inventory_replies_cannot_consume_new_consent(self):
+        self.assert_named_outcome_gate('INVENTORY_REPLY_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing time-bound inventory replies outcomes')
+
+    def test_wifi_reserve_ack_needs_one_owned_confirmation(self):
+        self.assert_named_outcome_gate('WIFI_RESERVE_ACK_REQUIRED', [
+            ('recovery', 6, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing Wi-Fi reserve receipt outcomes')
+
+    def test_late_interface_keeps_the_selected_path(self):
+        self.assert_named_outcome_gate('UNDERLAY_RETRY_REQUIRED', [
+            ('recovery', 2, 'core/recovery/src/test/kotlin/io/syn443/recovery'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing delayed interface recovery outcomes')
+
+    def test_invitation_preserves_the_active_account(self):
+        self.assert_named_outcome_gate('INVITATION_ACCOUNT_REQUIRED', [
+            ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing active invitation boundary outcomes')
+
+    def test_resolver_paths_reject_cyclic_dependencies(self):
+        self.assert_named_outcome_gate('RESOLVER_DEPENDENCY_REQUIRED', [
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing explicit DNS dependency outcomes')
+
+    def test_resource_prefix_needs_the_same_observation(self):
+        self.assert_named_outcome_gate('NETBIRD_RESOURCE_PREFIX_REQUIRED', [
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing NetBird assigned resource prefix outcomes')
+
+    def test_held_peer_needs_an_authorized_first_path(self):
+        self.assert_named_outcome_gate('HELD_PEER_REQUIRED', [
+            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing held peer launch outcomes')
+
+    def test_wifi_return_requires_fresh_physical_and_management_evidence(self):
+        self.assert_named_outcome_gate('WIFI_RETURN_REQUIRED', [
+            ('emulator', 19, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing verified Wi-Fi management return outcomes')
+
+    def test_direct_return_controller_and_retirement(self):
+        self.assert_named_outcome_gate('CELLULAR_RETURN_REQUIRED', [
+            ('emulator', 14, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing direct return controller and retirement outcomes')
+
+    def test_direct_socket_and_host_validation(self):
+        self.assert_named_outcome_gate('DIRECT_PROBE_REQUIRED', [
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing direct socket and host outcomes')
+
     def test_overlay_exit_requires_all_owner_and_detector_boundaries(self):
         self.assert_named_outcome_gate('OVERLAY_EXIT_REQUIRED', [
             ('host', 4, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),
             ('emulator', 12, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing overlay exit outcomes')
+
+    def test_markup_download_needs_storage_and_partial_cleanup(self):
+        self.assert_named_outcome_gate('MARKUP_FILE_REQUIRED', [
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat attachment safety outcomes')
 
     def test_degraded_rollback_requires_signed_assignment_case(self):
         self.assert_named_outcome_gate('ASSIGNED_DEGRADED_REQUIRED', [
@@ -91,6 +196,12 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 8, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing managed NetBird handoff outcomes')
 
+    def test_direct_return_requires_explicit_authority_and_projection_boundaries(self):
+        self.assert_named_outcome_gate('DIRECT_RETURN_REQUIRED', [
+            ('policy', 6, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing explicit direct management target outcomes')
+
     def test_restricted_netbird_requires_signed_plan_and_graph_tests(self):
         self.assert_named_outcome_gate('RESTRICTED_NETBIRD_REQUIRED', [
             ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
@@ -132,6 +243,21 @@ class CoverageEvidenceTest(unittest.TestCase):
         self.assertEqual({mode for mode, _, _ in groups}, set(required))
         gate = compile(ast.Module(body=[declaration, guard], type_ignores=[]), str(source), 'exec')
         for mode, count, folder in groups:
+            # The mode selects one module, even when all tasks ran on the JVM.
+            # Check its actual XML input against the required source directory.
+            if folder.startswith('core/'):
+                module = folder.split('/src/', 1)[0]
+                branch, = [n for n in ast.walk(tree) if isinstance(n, ast.If)
+                           and isinstance(n.test, ast.Compare) and len(n.test.ops) == 1
+                           and isinstance(n.test.ops[0], ast.Eq)
+                           and isinstance(n.test.left, ast.Name) and n.test.left.id == 'mode'
+                           and isinstance(n.test.comparators[0], ast.Constant)
+                           and n.test.comparators[0].value == mode
+                           and any(isinstance(a, ast.Assign) and any(isinstance(t, ast.Name)
+                                   and t.id == 'paths' for t in a.targets) for a in n.body)]
+                self.assertIn(module + '/build/test-results/test',
+                              [node.value for stmt in branch.body for node in ast.walk(stmt)
+                               if isinstance(node, ast.Constant) and isinstance(node.value, str)])
             cases = set(required[mode]); self.assertEqual(count, len(cases)); self.assertEqual(count, len(required[mode]))
             for owner, method in cases:
                 path = root / folder / (owner.rsplit('.', 1)[1] + '.kt')
@@ -1333,9 +1459,9 @@ class CoverageEvidenceTest(unittest.TestCase):
                         any(isinstance(target, ast.Name) and target.id == 'OVERLAY_REPORT_REQUIRED' for target in node.targets)]
         required = ast.literal_eval(declaration.value)
         expected = {(owner, name) for owner, names in required.items() for name in names}
-        self.assertEqual(24, len(expected))
+        self.assertEqual(27, len(expected))
         self.assertEqual({'io.syn443.android.NetBirdProbeEvidenceTest': 4,
-                          'io.syn443.android.NetBirdReportTest': 6, 'io.syn443.android.NetBirdPagingUiTest': 5,
+                          'io.syn443.android.NetBirdReportTest': 8, 'io.syn443.android.NetBirdPagingUiTest': 6,
                           'io.syn443.android.HandoverContentionTest': 1, 'io.syn443.android.PeerStartGateTest': 7,
                           'io.syn443.android.NetBirdViewBridgeTest': 1}, {owner: len(names) for owner, names in required.items()})
         guard, = [node for node in tree.body if isinstance(node, ast.If) and node.lineno > declaration.lineno and

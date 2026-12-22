@@ -11,6 +11,31 @@ class PhysicalNetworkSelectionTest {
     private val wifi = PhysicalCandidate(30, PhysicalTransport.WIFI, validated = false, captive = false, metered = false)
     private val cellular = PhysicalCandidate(40, PhysicalTransport.CELLULAR, validated = true, captive = false, metered = true)
 
+    @Test fun liveReadDoesNotRequireAnUpgradeToValidated() {
+        for (initial in listOf(wifi, cellular.copy(validated = false))) {
+            val selected = checkNotNull(PhysicalNetworkSelection.choose(listOf(initial), null, false))
+            assertFalse(PhysicalNetworkSelection.permitsLiveRead(selected, initial, null))
+            assertTrue(PhysicalNetworkSelection.permitsLiveRead(selected, initial, initial))
+            assertTrue(PhysicalNetworkSelection.permitsLiveRead(selected, initial, initial.copy(validated = true)))
+        }
+    }
+
+    @Test fun liveReadCannotSelectAPathOrIgnoreLostValidation() {
+        for (initial in listOf(wifi.copy(validated = true), cellular)) {
+            val selected = initial.handle
+            fun allowed(live: PhysicalCandidate?) = PhysicalNetworkSelection.permitsLiveRead(selected, initial, live)
+            assertTrue(allowed(initial))
+            assertFalse(allowed(null))
+            assertFalse(allowed(initial.copy(handle = selected + 1)))
+            assertFalse(allowed(initial.copy(captive = true)))
+            assertFalse(allowed(initial.copy(validated = false)))
+            assertFalse(allowed(initial.copy(transport = PhysicalTransport.OTHER)))
+            assertFalse(PhysicalNetworkSelection.permitsLiveRead(selected, null, initial))
+            assertFalse(PhysicalNetworkSelection.permitsLiveRead(selected, initial.copy(captive = true), initial))
+            assertFalse(PhysicalNetworkSelection.permitsLiveRead(selected + 1, initial, initial))
+        }
+    }
+
     @Test fun validatedOrVerifiedPathSurvivesAnUnusableWifiAppearance() {
         for (newWifi in listOf(wifi, wifi.copy(captive = true))) {
             assertEquals(40L, PhysicalNetworkSelection.choose(listOf(newWifi, cellular), 40, false))

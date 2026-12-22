@@ -506,7 +506,12 @@ class VpnLifecycleTest {
         socket.getInputStream().bufferedReader().readLine()
     }
 
-    @Test fun retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid() {
+    @Test fun retainedTunStopsAndRestoresDnsAndIpv6ForAnotherUid() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val requireLockdown = arguments.containsKey("syn443RequireLockdown")
+        if (requireLockdown) require(arguments.getString("syn443RequireLockdown") == "true") {
+            "Omit syn443RequireLockdown for the ordinary run or pass exactly true"
+        }
         await { wifiPresent(requireValidated = true) }
         val resolver = DatagramSocket(0, InetAddresses.parseNumericAddress("127.0.0.1"))
         // Only presence bits leave the fixture: unrelated datagram, earlier
@@ -566,8 +571,11 @@ class VpnLifecycleTest {
                 assertEquals(generation, current.getLong("generation"))
                 assertTrue(current.getBoolean("desiredOn"))
                 val policy = current.getJSONObject("osPolicy")
-                assertTrue(policy.getBoolean("known"))
-                assertFalse(policy.getBoolean("lockdown"))
+                // Read the live service on both sides of every cross-UID sample,
+                // including the interval when only the controller owns the TUN.
+                assertTrue(policy.opt("known") == true)
+                assertTrue(policy.opt("lockdown") == requireLockdown)
+                if (requireLockdown) assertTrue(policy.opt("alwaysOn") == true)
                 assertEquals(tunnel, connectivity.activeNetwork)
                 assertTrue(wifiPresent(requireValidated = true))
                 assertEquals(expectedPid, pid())

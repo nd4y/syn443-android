@@ -141,7 +141,14 @@ internal class RestrictedManagementHost(
         private const val PREFIX = "managed-netbird/"
 
         fun validRequest(tag: String, namespace: String, detour: String, nativeEpoch: Long, scope: String): Boolean =
-            RestrictedNetBirdPolicy.isGraphTag(tag) && RestrictedNetBirdPolicy.isGraphTag(detour) && tag != detour &&
+            RestrictedNetBirdPolicy.isGraphTag(detour) && tag != detour && validPeer(tag, namespace, nativeEpoch, scope)
+
+        fun validDirectRequest(tag: String, namespace: String, origin: String, address: String, nativeEpoch: Long,
+                               scope: String): Boolean = validPeer(tag, namespace, nativeEpoch, scope) &&
+            RestrictedNetBirdPolicy.validDirectReturnTarget(origin, address)
+
+        private fun validPeer(tag: String, namespace: String, nativeEpoch: Long, scope: String): Boolean =
+            RestrictedNetBirdPolicy.isGraphTag(tag) &&
                 nativeEpoch in 1L..Decision.MAX_TIME && scopePattern.matches(scope) &&
                 namespace.length == PREFIX.length + 43 && namespace.startsWith(PREFIX) &&
                 runCatching { Policy.decode64(namespace.substring(PREFIX.length)).size == 32 }.getOrDefault(false)

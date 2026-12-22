@@ -51,7 +51,7 @@ class InstrumentationSplitTest(unittest.TestCase):
         self.assertIn((LIFECYCLE_CLASS, "repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"), observed)
-        self.assertIn((LIFECYCLE_CLASS, "retainedTunWithoutLockdownStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
+        self.assertIn((LIFECYCLE_CLASS, "retainedTunStopsAndRestoresDnsAndIpv6ForAnotherUid"), observed)
         self.assertIn((LIFECYCLE_CLASS, "unavailableNetBirdKeepsSplitDnsPrivateAndAssignedHttpReachableForAnotherUid"), observed)
         self.assertGreater(len(observed), 790)
 
@@ -140,6 +140,7 @@ class InstrumentationSplitTest(unittest.TestCase):
             self.assertEqual(['-e', key, LIFECYCLE_CLASS], command[-4:-1])
             self.assertEqual('io.syn443.android.test/io.syn443.android.EnrollmentDriver', command[-1])
             self.assertNotIn('log', command)
+            self.assertNotIn('syn443RequireLockdown', command)
 
     def test_each_phase_interruption_keeps_final_aggregate_absent_and_never_dispatches_a_retry(self):
         for stop in (1, 2):

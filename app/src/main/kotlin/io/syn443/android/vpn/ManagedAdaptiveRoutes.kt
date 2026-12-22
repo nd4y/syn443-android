@@ -13,6 +13,7 @@ import io.syn443.decision.ProbeVerdict
 import io.syn443.decision.RouteFrontier
 import io.syn443.decision.RouteHealthMemory
 import io.syn443.policy.Policy
+import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.RouteFailureCause
 import io.syn443.recovery.RouteScope
 import kotlinx.serialization.json.jsonObject
@@ -142,7 +143,25 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val selectedAt:Long,val until:Long)
     private val ingressFences=HashMap<IngressKey,Long>()
     var homeProofUntil=0L
+        set(value) {
+            if (value != field) restrictedAckAt = -1L
+            field = value
+        }
     var modeOverrideUntil=0L
+        set(value) {
+            if (value != field) restrictedAckAt = -1L
+            field = value
+        }
+    internal data class RestrictedProbeOwner(
+        val nativeEpoch: Long, val nativeScope: String, val modeUntilBootMs: Long,
+        val homeProofUntilBootMs: Long = 0L,
+    ) {
+        override fun toString() = "RestrictedProbeOwner([redacted])"
+    }
+    private var restrictedOwner: RestrictedProbeOwner? = null
+    private var restrictedAckAt = -1L
+    private class CompletedProbe(val request: String, val group: String, val hops: List<String>, val code: String)
+    private var completedProbe: CompletedProbe? = null
     private var mode=NetworkMode.WIFI
     private var policyScope=""
     private var nativeEpoch=0L
@@ -161,6 +180,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     private var policyRevision=0L
     private var boundPolicy:AdaptivePolicyBinding?=null
     private var boundPhysicalPathToken:PhysicalPathToken?=null
+    private var boundModeStamp:String?=null
     private var previousPolicyScope=""
     private var retireOwner=false
     private var lastCommandAt=Long.MIN_VALUE/2
@@ -170,7 +190,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     fun bind(scope:RouteScope,networkMode:NetworkMode,revision:Long) {
         require(revision>0)
         if(boundPolicy==null && routeScope==scope && mode==networkMode && policyRevision==revision)return
-        boundPolicy=null;boundPhysicalPathToken=null
+        boundPolicy=null;boundPhysicalPathToken=null;boundModeStamp=null
         reset(scope,networkMode,revision,null)
     }
     /** Pure lease renewal labels the same live execution; it is not a native
@@ -181,7 +201,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     /** The opaque token proves only continuity of the observed OS path inside
      * this live service. It carries no selection, route or network authority. */
     fun bind(scope:RouteScope,networkMode:NetworkMode,binding:AdaptivePolicyBinding,now:Long,
-        physicalPathToken:PhysicalPathToken?) {
+        physicalPathToken:PhysicalPathToken?, modeStamp:String?=null) {
         if(!advanceClock(now)) {publishSearch();return}
         if(now>=binding.leaseDeadlineElapsed) {retireOwner=true;publishSearch();return}
         val previous=boundPolicy
@@ -193,7 +213,14 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             physicalPathToken===boundPhysicalPathToken &&
             binding.revision>=policyRevision && binding.contentHash==previous.contentHash &&
             binding.semanticAuthority==previous.semanticAuthority) {
-            boundPolicy=binding;policyRevision=binding.revision
+            if (modeStamp != boundModeStamp || binding.revision != previous.revision ||
+                binding.leaseDeadlineElapsed != previous.leaseDeadlineElapsed ||
+                binding.cellularDetection?.contentHash != previous.cellularDetection?.contentHash ||
+                binding.restrictedNetBird?.restrictedDetour != previous.restrictedNetBird?.restrictedDetour ||
+                binding.restrictedNetBird?.managementOrigin != previous.restrictedNetBird?.managementOrigin ||
+                binding.restrictedNetBird?.directReturnIPv4 != previous.restrictedNetBird?.directReturnIPv4 ||
+                binding.restrictedNetBird?.overlayTag != previous.restrictedNetBird?.overlayTag) restrictedAckAt = -1L
+            boundPolicy=binding;policyRevision=binding.revision;boundModeStamp=modeStamp
             if(manualCheck?.revision?.let {it!=policyRevision}==true)publishSearch()
             return
         }
@@ -212,7 +239,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }
         val preserveFailures=compatibleFailures && oldScope!=null && scope.network>oldScope.network
         if(reset(scope,networkMode,binding.revision,binding.semanticAuthority,preserveFailures)) {
-            boundPolicy=binding;boundPhysicalPathToken=physicalPathToken
+            boundPolicy=binding;boundPhysicalPathToken=physicalPathToken;boundModeStamp=modeStamp
         }
     }
     private fun reset(scope:RouteScope,networkMode:NetworkMode,revision:Long,authority:String?,preserveFailures:Boolean=false):Boolean {
@@ -236,6 +263,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         stability.clear()
         ingressFences.clear()
         memory=nextMemory;pending=null;pendingAdmission=null;nativeReady=false;nativeScope="";observedNativeScope="";drainingSince=null
+        restrictedOwner=null;restrictedAckAt=-1L;completedProbe=null
         finishManual(manualCheck)
         groupCursor=0;cpuYields.clear()
         groups.values.forEach { it.prepareRecheck(lastNow, preserveFailures) }
@@ -357,6 +385,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
 
     fun report(raw: JSONObject, now: Long, dispatch: (String) -> Unit,
                onConfirmedFailure: (Long) -> Unit = {}, onReselection: (Long, NetworkMode) -> Unit) {
+        // A rejected frame must not leave an earlier acknowledgement usable.
+        restrictedAckAt = -1L
         try { reportCurrent(raw, now, dispatch, onConfirmedFailure, onReselection) } finally { publishSearch() }
     }
     /** A native scope change revokes selected paths even when Android's route
@@ -374,6 +404,8 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
     }
 
     private fun nativeOwnerChanged(now:Long) {
+        restrictedAckAt = -1L
+        completedProbe = null
         stability.clear()
         ingressFences.clear()
         drainingSince=pending?.startedAt ?: drainingSince ?: now
@@ -399,6 +431,96 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val hops=raw.optJSONArray("hops") ?: return false
         if(hops.length()!=0)return false
         return !raw.has("recheckHints") || raw.optJSONArray("recheckHints")?.length()==0
+    }
+
+    /** Native heartbeats repeat the last completed route command until the
+     * next start. Match that command without retaining its receipt or callbacks.
+     * Neither a selected route nor the local configure request proves ownership. */
+    private fun acknowledgeRestrictedOwner(raw: JSONObject, now: Long, completed: Pending? = null) {
+        val policy = boundPolicy ?: return
+        val plan = policy.restrictedNetBird ?: return
+        if (mode == NetworkMode.UNKNOWN) return
+        val code = raw.opt("code") as? String ?: return
+        if (completed != null) completedProbe = CompletedProbe(completed.request, completed.group, completed.path.hops, code)
+        val age = raw.opt("workAgeMs")
+        if (nativeRunning || !addressedOwnerLive(now) || raw.opt("policyScope") != policyScope ||
+            (age != 0 && age != 0L) || raw.opt("groupSelected") !is Boolean) return
+        // The native snapshot omits zero deadlines. Only HOME_WIFI carries
+        // homeProofUntilBootMs, and it must acknowledge this exact proof.
+        if (mode == NetworkMode.HOME_WIFI) {
+            if (policy.homeProof == null || homeProofUntil <= now || homeProofUntil > policy.leaseDeadlineElapsed ||
+                homeProofUntil - now > HomeWiFiMonitor.VALID_MS ||
+                safeInteger(raw, "homeProofUntilBootMs") != homeProofUntil) return
+        } else if (homeProofUntil != 0L || raw.has("homeProofUntilBootMs")) return
+        if (mode != NetworkMode.CELLULAR_RESTRICTED) {
+            if (plan.directReturnIPv4 == null || boundModeStamp.isNullOrBlank() ||
+                modeOverrideUntil != 0L || raw.has("modeUntilBootMs")) return
+        } else if (safeInteger(raw, "modeUntilBootMs") != modeOverrideUntil) return
+        val prior = restrictedOwner
+        // With the same policy and mode, Go derives the scope from the
+        // runtime nonce and epoch. Changing only one cannot identify an owner.
+        if (prior != null && (prior.nativeEpoch == nativeEpoch) != (prior.nativeScope == nativeScope)) return
+        val last = completedProbe
+        if (last == null) {
+            if (code != "idle" || !nativeResetReport(raw) || raw.opt("groupSelected") != false ||
+                raw.has("selectionToken") || raw.has("checkCompletedBootMs") || raw.has("checkCause")) return
+        } else {
+            // Go expires an old check_failed into probe_unavailable without a new request.
+            if (code != last.code && !(last.code == "check_failed" && code == "probe_unavailable")) return
+            val hops = raw.optJSONArray("hops") ?: return
+            if (raw.opt("request") != last.request || raw.opt("group") != last.group ||
+                hops.length() != last.hops.size || last.hops.indices.any { hops.opt(it) != last.hops[it] }) return
+            when (code) {
+                "selected" -> if (raw.opt("groupSelected") != true ||
+                    (raw.opt("receipt") as? String)?.matches(Regex("[a-f0-9]{64}")) != true) return
+                "cancelled", "discarded", "commit_rejected", "probe_unavailable", "check_failed", "exit_mismatch" ->
+                    if (raw.opt("receipt") != "") return
+                else -> return
+            }
+        }
+        restrictedOwner = RestrictedProbeOwner(nativeEpoch, nativeScope, modeOverrideUntil, homeProofUntil)
+        restrictedAckAt = now
+    }
+
+    /** Handler only. Return the native coordinates, never a config hash or
+     * policy scope. The caller separately rechecks the actual detector proof. */
+    internal fun restrictedProbeOwner(fence: OverlayHandoff.Fence, now: Long, viaVless: Boolean = false): RestrictedProbeOwner? {
+        val owner = restrictedOwner ?: return null
+        val policy = boundPolicy ?: return null
+        val plan = policy.restrictedNetBird ?: return null
+        val (scope, choice) = fence
+        val route = scope.route
+        val transport = when (mode) {
+            NetworkMode.CELLULAR, NetworkMode.CELLULAR_RESTRICTED -> PhysicalTransport.CELLULAR
+            NetworkMode.WIFI, NetworkMode.HOME_WIFI -> PhysicalTransport.WIFI
+            else -> return null
+        }
+        if (scope.transport != transport || scope.homeUntil != homeProofUntil ||
+            owner.homeProofUntilBootMs != homeProofUntil) return null
+        val validUntil = if (viaVless) {
+            if (mode == NetworkMode.CELLULAR_RESTRICTED || plan.directReturnIPv4 == null || modeOverrideUntil != 0L ||
+                choice.stamp != boundModeStamp) return null
+            if (mode == NetworkMode.HOME_WIFI && (policy.homeProof == null || homeProofUntil <= now)) return null
+            policy.leaseDeadlineElapsed
+        } else {
+            if (mode != NetworkMode.CELLULAR_RESTRICTED || modeOverrideUntil <= 0L) return null
+            modeOverrideUntil
+        }
+        if (restrictedAckAt < 0 || now !in lastNow..Decision.MAX_TIME || now - restrictedAckAt >= 30_000L ||
+            !addressedOwnerLive(now) || nativeRunning || pending != null || pendingAdmission != null || manualCheck != null ||
+            owner.nativeEpoch != nativeEpoch || owner.nativeScope != nativeScope ||
+            owner.modeUntilBootMs != modeOverrideUntil || modeOverrideUntil > policy.leaseDeadlineElapsed) return null
+        if (!scope.requireHandoffConfirmation || scope.physical !== boundPhysicalPathToken || scope.handle <= 0 ||
+            scope.policyAuthority != policy.semanticAuthority || scope.policyRevision != policy.revision ||
+            scope.lease != policy.leaseDeadlineElapsed || scope.boot != policy.boot ||
+            scope.grantHash != policy.cellularDetection?.contentHash || route != routeScope ||
+            route.config != policy.contentHash || route.intent <= 0 || route.network <= 0 ||
+            route.activation <= 0 || route.engine.isBlank()) return null
+        if (choice.effective != mode || choice.source != "automatic" || choice.stamp.isBlank() ||
+            choice.until != 0L || choice.validUntil != validUntil || !choice.validAt(now) ||
+            choice.scope != ManagedNetworkMode.Scope(route.intent, route.network, route.engine, route.config,
+                policy.semanticAuthority, policy.boot)) return null
+        return owner
     }
 
     // Only paths of the same live group reach here: one bound selector and check
@@ -471,7 +593,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         groups.values.filter {it.search==AdaptiveSearchState.WAITING_CONTEXT}.forEach {it.search=AdaptiveSearchState.SEARCH_INCOMPLETE}
         recheckHints(raw,now)
         expireAddressedManual()
-        val work=pending ?: return
+        val work=pending ?: run { acknowledgeRestrictedOwner(raw,now);return }
         if(now-work.startedAt>35_000) {retireOwner=true;return}
         if(epoch!=work.nativeEpoch || scope!=work.nativeScope)return
         if(nativeRunning)return
@@ -492,6 +614,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         if(work.action=="cancel") {
             if(code=="cancelled" && raw.opt("receipt")=="" && raw.opt("checkCode")=="") {
                 pending=null
+                acknowledgeRestrictedOwner(raw,now,work)
                 finishManual(work.manual,"cancelled")
                 markSearch(work.group,AdaptiveSearchState.SEARCH_INCOMPLETE)
             } else if(code in setOf("verified","check_failed","exit_mismatch","probe_unavailable") &&
@@ -527,7 +650,14 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         if(code=="verified" && work.action=="probe") {
             val receipt=raw.optString("receipt")
             if(!receipt.matches(Regex("[a-f0-9]{64}")))return
-            val elapsed=raw.optLong("probeMs",-1);if(elapsed !in 0..11999)return
+            // optLong coerces text and truncates fractions, including negative
+            // values near zero. Only integer timings can enter path history.
+            val elapsed = when (val timing = raw.opt("probeMs")) {
+                is Int -> timing.toLong()
+                is Long -> timing
+                else -> return
+            }
+            if (elapsed !in 0..11_999L) return
             work.latency=elapsed
             work.receipt=receipt
             // Earlier native reports have no completion stamp. Starting the request
@@ -551,16 +681,13 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             val comparing = active != null && !same && !recovering
             val interrupted = comparing && work.optional?.eligible() == false
             val activeFresh=now-group.measuredAt in 0..120_000
-            // Preserve legacy quality observations. Only a current automatic,
-            // typed probe may also count towards a confidence tie-break.
-            val timing = raw.opt("probeMs")
+            // Only a current automatic probe can count towards a confidence tie-break.
             val comparable = work.startedAt >= group.activationStarted && work.manual == null &&
-                (timing is Int || timing is Long) && !interrupted &&
-                (!comparing || activeFresh && !group.recheckFailed && !group.urgentRecheck)
+                !interrupted && (!comparing || activeFresh && !group.recheckFailed && !group.urgentRecheck)
             val sampled = if (comparable) stability.observeVerified(candidateKey, work.attempt, work.measuredAt, now, elapsed)
                 else stability.observe(candidateKey, work.attempt, work.measuredAt, now, ProbeVerdict.VERIFIED)
             val incumbent = active?.let { stability.quality(key(work.group, it), now) }
-            val faster=activeFresh && elapsed+15<group.latency && elapsed*5<=group.latency*4
+            val faster = activeFresh && Decision.improvesLatency(elapsed, group.latency)
             val commit=when {
                 active == null || same || recovering -> true
                 interrupted -> {
@@ -606,6 +733,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 // A manual recheck never changes the incumbent. A delayed commit
                 // can rotate its token but cannot refresh the old measurement.
                 pending=null
+                acknowledgeRestrictedOwner(raw,now,work)
                 group.selectionToken=safeInteger(raw,"selectionToken") ?: 0
                 group.hintSequence=0
                 return
@@ -644,7 +772,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 if(value<=0 || value !in work.startedAt..now || now-value>30_000)return
                 value
             } else 0L
-            if(staleManual) {pending=null;return}
+            if(staleManual) {pending=null;acknowledgeRestrictedOwner(raw,now,work);return}
             val ingressFailure=code=="check_failed" && raw.opt("checkCode")=="dial_failed" &&
                 raw.opt("receipt")=="" && !retryExpired && freshForActivation && now-checkedAt<30_000 &&
                 exactIngressFailure(raw.optJSONObject("ingressFailure"))
@@ -721,6 +849,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         if(work.frontierCandidate!=null && group.frontierCandidate===work.frontierCandidate)
             group.frontierCandidate=null
         pending=null
+        acknowledgeRestrictedOwner(raw,now,work)
         val checked=work.action=="commit" && code=="selected" ||
             work.action=="probe" && code in setOf("probe_unavailable","exit_mismatch","check_failed")
         finishManual(work.manual,if(checked && freshForActivation && !retryExpired)"finished" else "stale")
@@ -1014,6 +1143,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             next.retryUntil=until
             command.put("retryUntilBootMs",until)
         }
+        restrictedAckAt = -1L
         pending=next
         val handedOff=try {work.handoff(command,latest)}catch(_:Exception) {false}
         if(!handedOff) {

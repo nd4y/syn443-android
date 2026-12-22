@@ -32,6 +32,33 @@ class RestrictedOverlayRenderTest {
     private fun plan(node: JSONObject) = RestrictedNetBirdPolicy.parseOutbound(Canonical.parse(node.toString()).jsonObject)
     private fun canonical(node: JSONObject) = Canonical.encode(Canonical.parse(node.toString()))
 
+    @Test fun directReturnPermissionIsNeverProjectedIntoEitherSdkBranch() {
+        val ip = "8.8.4.4"
+        val node = mesh().put("direct_return_ipv4", ip)
+        val saved = node.toString()
+        val actual = plan(node)
+        assertEquals(ip, actual.directReturnIPv4)
+        assertEquals(origin, actual.managementOrigin)
+        for (vless in listOf(false, true)) {
+            val branch = RestrictedOverlayRender.Branch(actual, vless)
+            val value = branch.project(node)
+            assertFalse(value.has("direct_return_ipv4"))
+            assertFalse(value.toString().contains(ip))
+            assertEquals(origin, value.getString("management_url"))
+            assertEquals(if (vless) "Gateway_A" else "", value.optString("detour"))
+            for (other in listOf(mesh(), mesh().put("direct_return_ipv4", "1.1.1.1"),
+                JSONObject(saved).put("management_url", "https://other.example.invalid"))) {
+                val error = assertThrows(IllegalArgumentException::class.java) { branch.project(other) }
+                assertEquals("restricted_overlay_unavailable", error.message)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                RestrictedOverlayRender.Branch(plan(mesh()), vless).project(node)
+            }
+            assertFalse(branch.toString().contains(ip))
+        }
+        assertEquals(saved, node.toString())
+    }
+
     @Test fun handoffProjectionPreservesIdentityAndOnlyDirectKeepsItsIceTimeout() {
         for (seconds in listOf(null, 2, 30)) {
             val original = mesh()

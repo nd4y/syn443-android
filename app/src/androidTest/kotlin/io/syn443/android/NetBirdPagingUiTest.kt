@@ -76,6 +76,57 @@ class NetBirdPagingUiTest {
         } finally { compose.mainClock.autoAdvance = original }
     }
 
+    @Test fun multipleAssignedResourcesShowOnlyCurrentNumberedChecksWithoutCommands() {
+        val mixed = NetBirdReportFixture.resourceHealth("failed", "tcp" to "passed", "tls" to "failed",
+            "https_204" to "skipped")
+        val healthy = NetBirdReportFixture.resourceHealth("working", "tcp" to "passed", "tls" to "passed")
+        val routes = mutableStateOf(mixed)
+        val retired = mutableStateOf(false)
+        compose.setContent { MaterialTheme(colorScheme = darkColorScheme()) {
+            val overlay = NetBirdReportFixture.overlay(total = 1).put("phase", "Started")
+                .put("configuredInRunningProfile", true).put("connectionState", "DIRECT")
+                .put("snapshotAgeMs", if (retired.value) 25_001 else 0)
+            overlay.getJSONObject("peer_state").put("connection_unknown", false)
+                .put("sampled_at", java.time.Instant.now().toString()).put("ip", "192.0.2.1").put("ip_valid", true)
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(overlay, routeHealth = routes.value) { _, _ -> error("unexpected command") }
+            }
+        } }
+        val summary = compose.onNodeWithTag("netbird-assigned-target")
+        fun line(index: Int) = compose.onNodeWithTag("netbird-resource-check-$index")
+        summary.assertTextEquals("Назначенные ресурсы NetBird · проверка не пройдена")
+        line(0).assertTextEquals("1. Соединение TCP · проверка пройдена")
+        line(1).assertTextEquals("2. Соединение TLS · проверка не пройдена")
+        line(2).assertTextEquals("3. Ответ HTTPS 204 · проверка пропущена")
+        compose.onNodeWithTag("netbird-peer-0").assertTextContains("подключён", substring = true)
+        compose.runOnIdle { routes.value = healthy }
+        summary.assertTextEquals("Назначенные ресурсы NetBird · проверка пройдена")
+        line(1).assertTextEquals("2. Соединение TLS · проверка пройдена")
+        line(2).assertDoesNotExist()
+        compose.runOnIdle { retired.value = true }
+        summary.assertTextContains("нет свежей проверки", substring = true)
+        line(0).assertDoesNotExist()
+        line(1).assertDoesNotExist()
+        compose.runOnIdle {
+            retired.value = false
+            val malformed = JSONObject(healthy.toString())
+            malformed.getJSONArray("routes").getJSONObject(0).getJSONArray("resourceChecks")
+                .getJSONObject(1).put("target", "private.example.invalid")
+            routes.value = malformed
+        }
+        summary.assertTextContains("проверка пройдена", substring = true)
+        compose.onNodeWithText("private.example.invalid", substring = true).assertDoesNotExist()
+        line(0).assertDoesNotExist()
+        line(1).assertDoesNotExist()
+        compose.runOnIdle {
+            val legacy = JSONObject(healthy.toString())
+            legacy.getJSONArray("routes").getJSONObject(0).remove("resourceChecks")
+            routes.value = legacy
+        }
+        summary.assertTextEquals("Назначенная цель NetBird · проверка пройдена")
+        line(0).assertDoesNotExist()
+    }
+
     @Test fun onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands() = withRestoredClock {
         val value = mutableStateOf(NetBirdReportFixture.overlay())
         val commands = mutableListOf<Pair<String, String?>>()

@@ -49,6 +49,9 @@ TRANSPORT_REQUIRED.update(
     for case in ('valid', 'wrong-uuid'))
 
 REQUIRED = {
+    'TestUnderlayCloseCancelsPendingDial',
+    'TestUnderlayNetworkChangeCancelsPendingDial',
+    'TestUnderlayResetClosesConnectionsAndAllowsReconnect',
     'TestVLESSDetourRechecksTCPBeforeEachDial',
     'TestVLESSDetourRequiresTCPOnEveryLeaf',
     *('TestVLESSDetourRequiresTCPOnEveryLeaf/' + case for case in (

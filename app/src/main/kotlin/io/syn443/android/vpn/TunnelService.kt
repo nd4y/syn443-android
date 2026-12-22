@@ -106,6 +106,7 @@ class TunnelService : VpnService() {
     private val lateWifiValidation = LateWifiValidation()
     private val handoverRecoveryProbe = HandoverRecoveryProbe()
     private val finalTcpRecheck = FinalTcpRecheck()
+    private var reserveWake: FinalTcpRecheck.ReserveWake? = null
     private val networkApplyTiming = NetworkApplyTiming()
     private val networkApplyBarrier = NetworkApplyBarrier()
     private var retryHeavy = false
@@ -172,6 +173,63 @@ class TunnelService : VpnService() {
             requireHandoffConfirmation = policy.restrictedNetBird != null)
     }
 
+    private val wifiReturn = WifiReturnEvidence()
+
+    private fun CellularModeScope.homeKey() =
+        HomeProofScope(route, handle, policyRevision, policyAuthority, boot)
+
+    /** The ready path on either side of an intentional stop. Never infer home
+     * from the Wi-Fi name or from a successful public HTTPS response. */
+    private fun wifiReturnScope(policy: AdaptivePolicyBinding, previous: CellularModeScope? = null): CellularModeScope? {
+        if (policy.restrictedNetBird?.directReturnIPv4 == null ||
+            (previous == null && (!peerLaunch.canCheckDirect || replacement != null)) ||
+            runningHasSetup || runningOverlayMode != "keyless" || destroyed || retiring) return null
+        val grant = policy.cellularDetection ?: return null
+        val path = routeScope() ?: return null
+        val physical = physicalPathContinuity.currentToken ?: return null
+        val selected = network ?: return null
+        if (!ownsReadyEngine(path.intent) || !Recovery.current(store.checkpoint(), path.intent) ||
+            !WifiReturnBatch.usable(probeContext?.network, liveUnderlayCandidate(selected),
+                selectedLinkReport, path.network, selected.networkHandle)) return null
+        val until = previous?.homeUntil ?: minOf(homeWiFi.deadline(homeScope(policy)), policy.leaseDeadlineElapsed)
+        val result = CellularModeScope(path, physical, selected.networkHandle, policy.revision, policy.semanticAuthority,
+            grant.contentHash, policy.boot, policy.leaseDeadlineElapsed, requireHandoffConfirmation = true,
+            transport = PhysicalTransport.WIFI, homeUntil = until)
+        if (until != 0L && (policy.homeProof == null ||
+            !homeWiFi.pinnedForReturn((previous ?: result).homeKey(), until, result.lease))) return null
+        if (previous == null && until == 0L && policy.homeProof != null &&
+            !homeWiFi.ordinaryForReturn(result.homeKey())) return null
+        return result
+    }
+
+    private fun wifiBatch(state: RuntimePolicies.Snapshot): WifiReturnBatch? {
+        if (!peerLaunch.canCheckDirect || probeContext?.network?.transport != PhysicalTransport.WIFI ||
+            !state.enrolled || !state.managed || state.journal.phase != "committed" ||
+            state.journal.candidate != null || policyJob != null || !ready || host == null ||
+            (startNetworkEpoch != epoch && deliveredReadyNetworkEpoch != epoch)) return null
+        val ticket = state.ticket ?: return null
+        val policy = policies.adaptiveBinding(state.journal.active, state) ?: return null
+        val choice = modeReport ?: return null
+        val scope = wifiReturnScope(policy) ?: return null
+        val expected = if (scope.homeUntil > 0L) NetworkMode.HOME_WIFI else NetworkMode.WIFI
+        if (choice.effective != expected || choice.source != "automatic" || choice.until != 0L ||
+            !choice.validAt(SystemClock.elapsedRealtime()) || choice.validUntil != scope.lease ||
+            scope.route.activation != ticket.activation || scope.route.config != policy.contentHash ||
+            choice.scope != ManagedNetworkMode.Scope(scope.route.intent, scope.route.network, scope.route.engine,
+                policy.contentHash, policy.semanticAuthority, policy.boot)) return null
+        return WifiReturnBatch(OverlayHandoff.Fence(scope, choice), ticket)
+    }
+
+    private fun resumeOverlay(swap: RestrictedReplacement): Boolean {
+        val policy = adaptivePolicy() ?: return false
+        val before = swap.sourceScope
+        if (before.transport != PhysicalTransport.WIFI) return cellularScope(policy)?.let(swap::ready) == true
+        val next = wifiReturnScope(policy, before) ?: return false
+        if (!swap.ready(next)) return false
+        return before.homeUntil == 0L || homeWiFi.resumeAfterReturn(
+            before.homeKey(), next.homeKey(), before.homeUntil, before.lease)
+    }
+
     private fun detectedMode(policy: AdaptivePolicyBinding): NetworkMode? {
         val transport = probeContext?.network?.transport ?: return null
         if (transport == PhysicalTransport.WIFI && homeWiFi.deadline(homeScope(policy)) > 0)
@@ -183,7 +241,7 @@ class TunnelService : VpnService() {
 
     private fun modeView(policy: AdaptivePolicyBinding, starting:Boolean=false): ManagedNetworkMode.View? {
         val path = routeScope() ?: return null
-        val detected = detectedMode(policy) ?: return null
+        val detected = (if (starting) replacement?.targetMode else null) ?: detectedMode(policy) ?: return null
         if ((!starting && !ownsReadyEngine(path.intent)) || destroyed || retiring || !Recovery.current(store.checkpoint(), path.intent)) return null
         val scope = ManagedNetworkMode.Scope(path.intent, path.network, path.engine, policy.contentHash, policy.semanticAuthority, policy.boot)
         return modeChoices.observe(scope, policy.modeSelection, detected, SystemClock.elapsedRealtime(), policy.leaseDeadlineElapsed)
@@ -200,16 +258,130 @@ class TunnelService : VpnService() {
 
     private fun adaptiveMode() = adaptivePolicy()?.let { modeView(it)?.effective }
 
+    private val restrictedWorker = lazy { Executors.newSingleThreadExecutor() }
+    private val restrictedChecks = lazy {
+        RestrictedManagementScheduler(ControllerProbeBudget.get(this), restrictedWorker.value,
+            { delay, task -> handler.postDelayed({ task() }, delay) }, SystemClock::elapsedRealtime,
+            ::requiredProbePending)
+    }
+    private var replacement: RestrictedReplacement? = null
+    private var peerLaunch = ManagedPeerLaunch.ORDINARY
+
+    private fun cancelRestrictedCheck() {
+        if (restrictedChecks.isInitialized()) restrictedChecks.value.cancel()
+    }
+
+    private fun discardReplacement() {
+        replacement?.cancel()
+        replacement = null
+    }
+
+    // Unlike optional exploration, the signed check can run on metered LTE.
+    // It cannot compete with an outstanding required health check, control
+    // operation, queued network update or an active route measurement.
+    private fun tryRestrictedCheck(policy: AdaptivePolicyBinding, routes: ManagedAdaptiveRoutes) {
+        val plan = policy.restrictedNetBird ?: return
+        val source = peerLaunch
+        val choice = modeReport ?: return
+        val targetPath = source.candidate(choice, plan.directReturnIPv4 != null) ?: return
+        val returning = targetPath == ManagedPeerLaunch.Target.DIRECT
+        if (replacement != null ||
+            runningHasSetup || runningOverlayMode != "keyless" || requiredProbePending() ||
+            (deliveredReadyNetworkEpoch != epoch && startNetworkEpoch != epoch)) return
+        val wifi = probeContext?.network?.transport == PhysicalTransport.WIFI
+        if (wifi && !returning || !wifi && !cellularMode.isInitialized()) return
+        val detector: CellularHandoffEvidence = if (wifi) wifiReturn else cellularMode.value
+        fun observedScope() = if (wifi) wifiReturnScope(policy) else cellularScope(policy)
+        val scope = observedScope() ?: return
+        val address = OverlayHandoff.Fence(scope, choice)
+        val now = SystemClock.elapsedRealtime()
+        val target = when {
+            wifi && scope.homeUntil > 0L -> NetworkMode.HOME_WIFI
+            wifi -> NetworkMode.WIFI
+            returning -> NetworkMode.CELLULAR
+            else -> NetworkMode.CELLULAR_RESTRICTED
+        }
+        if (detector.handoffProof(scope, now)?.mode != target ||
+            routes.restrictedProbeOwner(address, now, returning) == null) return
+        val dispatch = dispatchReceipt ?: return
+        val owned = hostToken ?: return
+        val original = scope.route
+        val ticket = policies.read().ticket ?: return
+        val lease = LoginController.get(this).captureOverlayLease(original.engine, original.config) ?: return
+        val selected = network ?: return
+        // A cellular detector may itself have used only IPv6. The separately
+        // granted management check requires an actual IPv4 path on this link.
+        fun hasReturnPath(): Boolean {
+            val link = selectedLinkReport ?: return false
+            if (wifi) return WifiReturnBatch.usable(probeContext?.network, liveUnderlayCandidate(selected),
+                link, original.network, scope.handle)
+            return link.epoch == original.network && link.transport == PhysicalTransport.CELLULAR &&
+                link.families.ipv4Address && link.families.ipv4Default &&
+                liveUnderlayCandidate(selected)?.transport == PhysicalTransport.CELLULAR
+        }
+        if (returning && !hasReturnPath()) return
+        // This check survives a deliberate stop, when routeScope() no longer
+        // has a running token. Never infer continuity from the transport alone.
+        fun currentPath(): Boolean {
+            if (destroyed || epoch != original.network || physicalPathContinuity.currentToken !== scope.physical ||
+                network != selected || selected.networkHandle != scope.handle || !eligibleLiveUnderlay(selected) ||
+                (returning && !hasReturnPath()) ||
+                (wifi && scope.homeUntil > 0L && !homeWiFi.pinnedForReturn(scope.homeKey(), scope.homeUntil, scope.lease)) ||
+                !Recovery.current(store.checkpoint(), original.intent) || !lease.material.available()) return false
+            val state = policies.read()
+            if (!state.enrolled || !state.managed || state.ticket != ticket || state.journal.phase != "committed" ||
+                state.journal.candidate != null || state.journal.activationGeneration != original.activation) return false
+            val actual = policies.adaptiveBinding(state.journal.active, state) ?: return false
+            return actual.contentHash == original.config && actual.revision == scope.policyRevision &&
+                actual.semanticAuthority == scope.policyAuthority && actual.boot == scope.boot &&
+                actual.leaseDeadlineElapsed == scope.lease && actual.cellularDetection?.contentHash == scope.grantHash &&
+                actual.restrictedNetBird != null
+        }
+        fun liveOwner(): RestrictedManagementAdmission.Owner? {
+            if (peerLaunch != source || replacement != null || adaptiveRoutes !== routes ||
+                !Recovery.replacementReady(store.checkpoint(), System.currentTimeMillis()) ||
+                !currentPath() || !lease.current() || dispatchReceipt !== dispatch || hostToken !== owned ||
+                scope != observedScope() || modeReport != choice || (deliveredReadyNetworkEpoch != epoch && startNetworkEpoch != epoch)) return null
+            val native = routes.restrictedProbeOwner(address, SystemClock.elapsedRealtime(), returning) ?: return null
+            return RestrictedManagementAdmission.Owner(host ?: return null, address, native.nativeEpoch, native.nativeScope, returning)
+        }
+        val handoff = OverlayHandoff(SystemClock::elapsedRealtime, { address }, OverlayHandoff.Owner(
+            lease, dispatchOwner, dispatch, fence, owned, ticket, { policies.read().ticket }))
+        // The handler owns the live route, decision and consent checks. Only
+        // immutable captures and volatile snapshots are read by this worker.
+        val directSocket = if (!returning) null else DirectManagementSocket(selected, { socket ->
+            !destroyed && ready && !retiring && network == selected && epoch == original.network &&
+                boundGeneration == original.intent && token == original.engine && runningConfigHash == original.config &&
+                hasReturnPath() && protect(socket)
+        })
+        restrictedChecks.value.schedule(policy, lease.material, detector, handoff, ::liveOwner, directSocket) { permit ->
+            val swap = RestrictedReplacement(handoff, permit, lease.material, ::currentPath, SystemClock::elapsedRealtime)
+            // Keep a rollback slot, and charge the new engine as a heavy start.
+            if (Recovery.replacementReady(store.checkpoint(), System.currentTimeMillis()) && swap.beginStop())
+                retire(true, swap)
+            else swap.cancel()
+        }
+    }
+
     private fun requiredProbePending(): Boolean =
         healthJob != null || policyJob != null ||
             handler.hasCallbacks(earlyProbe) || handler.hasCallbacks(earlyHandoverProbe)
 
     private fun clearCellularMode() {
+        cancelRestrictedCheck()
         if (cellularMode.isInitialized()) cellularMode.value.observe(null)
+        wifiReturn.observe(null)
     }
 
     private fun updateCellularMode(policy: AdaptivePolicyBinding, view: ManagedNetworkMode.View, now: Long,
         detectorTick: Boolean): Long {
+        if (probeContext?.network?.transport == PhysicalTransport.WIFI && peerLaunch.canCheckDirect) {
+            if (cellularMode.isInitialized()) cellularMode.value.observe(null)
+            val wifi = if (view.source == "automatic") wifiReturnScope(policy) else null
+            wifiReturn.observe(wifi)
+            if (wifi == null) cancelRestrictedCheck()
+            return 0L
+        }
         val scope = if (view.source == "automatic") cellularScope(policy) else null
         val selected = network
         if (scope == null || selected == null || selected.networkHandle != scope.handle || !eligibleLiveUnderlay(selected)) {
@@ -299,7 +471,7 @@ class TunnelService : VpnService() {
         routes.homeProofUntil=if(mode==NetworkMode.HOME_WIFI && view.until>0) minOf(deadline,view.until) else deadline
         routes.modeOverrideUntil=if(mode!=NetworkMode.HOME_WIFI)maxOf(manualNativeDeadline, minOf(appliedDetectorExpiry, now+180_000L)) else 0L
         modeReport=view.withAutomaticCellularDeadline(appliedDetectorExpiry)
-        routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
+        routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken,view.stamp)
         if(force)routes.force()
         // Missing or stale battery information must not disable mandatory recovery.
         fun canExplore(): Boolean = runCatching {
@@ -336,7 +508,9 @@ class TunnelService : VpnService() {
             if(current() && SystemClock.elapsedRealtime() in 0L..latest && runtime!=null)
                 runCatching {runtime.checkRoutes(session,command)}.isSuccess else false
         }
-        if(routes.requiresRetirement())retire(true)
+        if(routes.requiresRetirement()) { retire(true); return }
+        if (restrictedChecks.isInitialized()) restrictedChecks.value.refresh()
+        if (detectorTick && policy.restrictedNetBird != null) tryRestrictedCheck(policy, routes)
     }
     private fun dueMixedTurn(context: MixedContext, now: Long, current: () -> Boolean): ManagedAdaptiveRoutes.MixedTurn? {
         // At least one shared five-second start slot between ordinary starts is
@@ -815,7 +989,7 @@ class TunnelService : VpnService() {
         LifecycleAccess.attach(this)
         // Satisfy every pending startForegroundService request even when a newer
         // Stop arrives before onStartCommand, or a network callback arrives first.
-        notifyForeground("Подключаемся")
+        notifyForeground("РџРѕРґРєР»СЋС‡Р°РµРјСЃСЏ")
         foreground = true
         store = StateStore.get(this)
         policies = RuntimePolicies(this)
@@ -848,7 +1022,7 @@ class TunnelService : VpnService() {
         store.update { it.put("alwaysOn", isAlwaysOn).put("lockdown", isLockdownEnabled) }
         // A later foreground start may be queued on the same instance after a
         // previous Stop removed its notification. Re-promote before inspecting intent.
-        if (!foreground) { notifyForeground("Подключаемся"); foreground = true }
+        if (!foreground) { notifyForeground("РџРѕРґРєР»СЋС‡Р°РµРјСЃСЏ"); foreground = true }
         if (intent?.action == STOP) store.update { store.put(it, Recovery.command(store.checkpoint(it), false)); OsIntentGate.command(this, it, false) }
         if (intent?.action == "fault-revoke" && io.syn443.android.BuildConfig.DEBUG &&
             android.os.Build.HARDWARE in setOf("ranchu", "goldfish")) {
@@ -911,12 +1085,12 @@ class TunnelService : VpnService() {
             if (!store.event(name, reason, epoch, generation ?: previous.optLong("generation"), decision, measurement = measurement)) return
         }
         val text = when (name) {
-            "Online" -> "Работает"
-            "NoNetwork" -> if(reason=="captive_portal") "Войдите в сеть Wi-Fi" else "Ожидание сети"
-            "Recovering" -> "Восстанавливаем соединение"
-            "NeedsPermission", "NeedsAction", "BlockedByPolicy" -> "Требуется действие пользователя"
-            "Degraded" -> "Частично работает"
-            else -> "Подключаемся"
+            "Online" -> "Р Р°Р±РѕС‚Р°РµС‚"
+            "NoNetwork" -> if(reason=="captive_portal") "Р’РѕР№РґРёС‚Рµ РІ СЃРµС‚СЊ Wi-Fi" else "РћР¶РёРґР°РЅРёРµ СЃРµС‚Рё"
+            "Recovering" -> "Р’РѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµРј СЃРѕРµРґРёРЅРµРЅРёРµ"
+            "NeedsPermission", "NeedsAction", "BlockedByPolicy" -> "РўСЂРµР±СѓРµС‚СЃСЏ РґРµР№СЃС‚РІРёРµ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ"
+            "Degraded" -> "Р§Р°СЃС‚РёС‡РЅРѕ СЂР°Р±РѕС‚Р°РµС‚"
+            else -> "РџРѕРґРєР»СЋС‡Р°РµРјСЃСЏ"
         }
         if (foreground && notificationText != text) notifyForeground(text)
     }
@@ -928,7 +1102,7 @@ class TunnelService : VpnService() {
         val stop = PendingIntent.getService(this, 2, Intent(this, TunnelService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         val notification = android.app.Notification.Builder(this, "vpn").setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("SYN443").setContentText(text).setContentIntent(open).setOngoing(true)
-            .addAction(android.app.Notification.Action.Builder(null, "Отключить", stop).build()).build()
+            .addAction(android.app.Notification.Action.Builder(null, "РћС‚РєР»СЋС‡РёС‚СЊ", stop).build()).build()
         startForeground(443, notification)
     }
     private fun refreshNetwork(linkEvent: Network? = null) {
@@ -936,6 +1110,8 @@ class TunnelService : VpnService() {
         if (retiring) {
             // Network callbacks still update the candidate map. Do not enter
             // the retiring host or attempt to replay an obsolete selection.
+            discardReplacement()
+            clearCellularMode()
             refreshAfterRetirement = true
             return
         }
@@ -968,6 +1144,16 @@ class TunnelService : VpnService() {
             }
             return
         }
+        cancelRestrictedCheck()
+        if (replacement != null) {
+            discardReplacement()
+            clearCellularMode()
+            if (dispatchReceipt != null) {
+                refreshAfterRetirement = true
+                retire(false)
+                return
+            }
+        }
         // Keep the existing serialized epoch boundary on the private
         // controller. Neither a frozen Binder nor a stale reply may authorize
         // publishing a new path. Only immutable owner references cross threads.
@@ -995,6 +1181,7 @@ class TunnelService : VpnService() {
         val previousContext = probeContext
         val pathChanged = PhysicalProbeContext.pathChanged(previousContext, context)
         var cellularWakeAt: Long? = null
+        var steadyCellularWakeAt: Long? = null
         val refreshValidated = refreshLateWifi(context, pathChanged)
         // Only replace a wake already requested on this same physical Wi-Fi.
         // A new link, lost validation or a different owner cannot inherit it.
@@ -1005,7 +1192,10 @@ class TunnelService : VpnService() {
         val inFlight = pendingReadyNetwork
         val keepInFlight = !pathChanged && inFlight != null && selected == inFlight.network &&
             networkApplyBarrier.advanceCapabilities(networkApplyOwner(SystemClock.elapsedRealtime()), epoch + 1)
-        val updateReadyNetwork = !keepInFlight && (pathChanged || refreshValidated || inFlight != null)
+        val acknowledgeWifi = peerLaunch.canCheckDirect && !pathChanged && context?.network?.validated == true &&
+            WifiReturnBatch.needsUpdate(previousContext, context, peerLaunch.canCheckDirect,
+                !runningHasSetup && runningOverlayMode == "keyless", adaptivePolicy()?.restrictedNetBird?.directReturnIPv4 != null)
+        val updateReadyNetwork = !keepInFlight && (pathChanged || refreshValidated || acknowledgeWifi || inFlight != null)
         if (!keepInFlight) clearReadyNetworkUpdate()
         homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
@@ -1040,8 +1230,14 @@ class TunnelService : VpnService() {
             policyJob?.cancel()
             healthJob?.cancel(); healthJob = null
             val replacingPendingWake = !updateReadyNetwork && !keepInFlight && handler.hasCallbacks(earlyHandoverProbe)
+            if (!updateReadyNetwork && !keepInFlight && !replacingPendingWake && handler.hasCallbacks(earlyProbe)) {
+                steadyCellularWakeAt = requiredHealthBackoff.cellularReserveWakeAt(
+                    previousContext, context, lastProbe, SystemClock.uptimeMillis(),
+                )
+            }
             handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
+            reserveWake = null
             if (pathChanged || refreshValidated) {
                 finalTcpRecheck.pathChanged()
                 requiredHealthBackoff.reset()
@@ -1076,7 +1272,9 @@ class TunnelService : VpnService() {
             if (updateReadyNetwork) queueReadyNetworkUpdate() else {
                 checkRoutes()
                 val wake = cellularWakeAt
+                val steadyWake = steadyCellularWakeAt
                 if (wake != null) handler.postAtTime(earlyHandoverProbe, wake)
+                else if (steadyWake != null) handler.postAtTime(earlyProbe, steadyWake)
                 else probe(replaceWifiWake = replaceWifiWake)
             }
         }
@@ -1181,10 +1379,10 @@ class TunnelService : VpnService() {
         index.takeIf { it > 0 }?.let { NativeUnderlay(name, it) }
     }.getOrNull()
 
-    private fun eligibleLiveUnderlay(selected: Network): Boolean {
-        val live = liveUnderlayCandidate(selected) ?: return false
-        return probeContext?.network?.validated != true || live.validated
-    }
+    private fun eligibleLiveUnderlay(selected: Network): Boolean =
+        PhysicalNetworkSelection.permitsLiveRead(
+            selected.networkHandle, probeContext?.network, liveUnderlayCandidate(selected),
+        )
 
     private fun clearReadyNetworkUpdate() {
         if (pendingReadyNetwork == null) return
@@ -1323,7 +1521,6 @@ class TunnelService : VpnService() {
             phase("NeedsAction", "explicit_resume_required", wait.generation)
             return@Runnable
         }
-        if (probeContext?.network?.validated != true) return@Runnable
         val fixture = if (wait.fixture) nativeUnderlayFixture() else ""
         val policyEligible = runCatching {
             fixture != "expired-policy" &&
@@ -1337,7 +1534,7 @@ class TunnelService : VpnService() {
             handler.post(tick)
             return@Runnable
         }
-        if (liveUnderlayCandidate(wait.network)?.validated != true) {
+        if (!eligibleLiveUnderlay(wait.network)) {
             // A snapshot can be temporarily missing too. Keep the path
             // fenced until its ordered loss/capability event or a valid read.
             scheduleUnderlayRecheck(wait)
@@ -1360,7 +1557,6 @@ class TunnelService : VpnService() {
     private fun currentNativeUnderlay(generation: Long): NativeUnderlay? {
         val selected = network ?: return null
         val mockMissing = nativeUnderlayFixture() == "missing-underlay"
-        val orderedValidated = probeContext?.network?.validated == true
         if (eligibleLiveUnderlay(selected)) {
             readNativeUnderlay(selected, mockMissing)?.let { return it }
         }
@@ -1369,7 +1565,9 @@ class TunnelService : VpnService() {
         val wait = underlayScope(generation) ?: UnderlayWait(selected, epoch, generation, mockMissing)
         underlayWait = wait
         wait.waiting = true
-        if (orderedValidated) scheduleUnderlayRecheck(wait)
+        // The initial selection also permits an unvalidated physical link.
+        // Its interface index may appear without another capabilities callback.
+        scheduleUnderlayRecheck(wait)
         if (mockMissing) store.updateCurrent(generation) { it.put("testMissingNativeUnderlayObserved", true) }
         phase("NoNetwork", "network_unavailable", generation)
         return null
@@ -1427,7 +1625,22 @@ class TunnelService : VpnService() {
             var summary: EffectiveConfig? = null
             var launchRoutes: NetBirdWifiRoutes? = null
             var launchStamp: OverlayRuntimeMaterial.Stamp? = null
-            val rendered = policies.render(raw, noBackupFilesDir, { launchRoutes = it }, { launchStamp = it }) { summary = it }
+            val transition = replacement
+            var held = false
+            val rendered = if (transition == null) {
+                policies.render(raw, noBackupFilesDir, { launchRoutes = it }, { launchStamp = it },
+                    held = { held = true }) { summary = it }
+            } else {
+                if (!Recovery.replacementReady(cp, System.currentTimeMillis())) {
+                    discardReplacement()
+                    clearCellularMode()
+                    phase("Recovering", "retry_scheduled")
+                    return
+                }
+                transition.render(checkNotNull(raw), noBackupFilesDir, { launchRoutes = it },
+                    { launchStamp = it }) { summary = it }
+            }
+            peerLaunch = ManagedPeerLaunch.rendered(held, transition?.targetVless)
             runningConfigHash = raw?.let { Policy.hash(it) }.orEmpty()
             runningHasSetup=policies.overlayHasSetup(runningConfigHash)
             runningOverlayMode=policies.overlayLaunchMode(runningConfigHash)
@@ -1458,7 +1671,9 @@ class TunnelService : VpnService() {
             adaptiveRoutes=ManagedAdaptiveRoutes.read(raw) {ControllerProbeBudget.get(this)}
             val routeSelection = adaptiveRoutes?.let {routes->
                 val policy=checkNotNull(adaptivePolicy())
-                routes.bind(checkNotNull(routeScope()),checkNotNull(modeView(policy,starting=true)).effective,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
+                val view = checkNotNull(modeView(policy, starting = true))
+                routes.bind(checkNotNull(routeScope()), view.effective, policy, SystemClock.elapsedRealtime(),
+                    physicalPathContinuity.currentToken, view.stamp)
                 routes.controlFrame()
             } ?: if (pendingLeaseDeadline > 0) RouteSnapshot.nativeSelectionPlan(runningConfigHash) else ""
             // Check the selected link before dispatch. A link change while
@@ -1480,6 +1695,10 @@ class TunnelService : VpnService() {
             bindingAt = SystemClock.uptimeMillis()
             if (!binding) failed("native_bind_failed") else phase("Connecting", "native_start", cp.generation)
         } catch (_: OverlayLaunchPending) {
+            if (replacement != null) {
+                discardReplacement()
+                clearCellularMode()
+            }
             if (dispatchReceipt != null) retire(false)
             phase("Recovering","overlay_credentials_pending",cp.generation)
         }
@@ -1496,6 +1715,10 @@ class TunnelService : VpnService() {
         // No bind or callback was created on this synchronous early-return path.
         check(dispatchOwner.dispatcherAborted(receipt) && dispatchOwner.release(receipt))
         if (dispatchReceipt === receipt) dispatchReceipt = null
+        if (replacement != null) {
+            discardReplacement()
+            clearCellularMode()
+        }
     }
     private var pendingConfig: PendingConfig? = null
     private var startingConfig: ReadyConfig? = null
@@ -1559,7 +1782,7 @@ class TunnelService : VpnService() {
                 if(appliedMode!=mode || appliedManualExpiry!=view.until) {adaptiveTick();return@post}
                 RouteSnapshot.owner(scope)
                 adaptiveRoutes?.let {routes->
-                    routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
+                    routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken,view.stamp)
                     routes.rejectAdmission(rejected,SystemClock.elapsedRealtime())
                     adaptiveTick()
                 }
@@ -1573,7 +1796,7 @@ class TunnelService : VpnService() {
                 if(appliedMode!=mode || appliedManualExpiry!=view.until) {adaptiveTick();return@post}
                 RouteSnapshot.owner(scope)
                 adaptiveRoutes?.let {routes->
-                    routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken)
+                    routes.bind(scope,mode,policy,SystemClock.elapsedRealtime(),physicalPathContinuity.currentToken,view.stamp)
                     routes.report(adaptive, SystemClock.elapsedRealtime(), { command ->
                         runCatching { host?.checkRoutes(session, command) }
                     }, onConfirmedFailure = { sampledAt ->
@@ -1653,7 +1876,19 @@ class TunnelService : VpnService() {
             if (Binder.getCallingUid() != Process.myUid()) return
             handler.post {
                 if (!ownsReadyEngine(generation) || token != session || pendingReadyNetwork != null) return@post
-                PolicyChecks.reserveAdmission(NetworkApplyTiming.Owner(session, generation, reportedEpoch), issuedAt, admitted)
+                val accepted = PolicyChecks.reserveAdmission(
+                    NetworkApplyTiming.Owner(session, generation, reportedEpoch), issuedAt, admitted,
+                ) ?: return@post
+                val waiting = reserveWake ?: return@post
+                reserveWake = null
+                val callback = if (waiting.isHandover) earlyHandoverProbe else earlyProbe
+                if (healthJob != null || internetHealthy || !handler.hasCallbacks(callback)) return@post
+                val pending = handoverRecoveryScope() ?: return@post
+                val current = runCatching { finalTcpOwner(policies.read(), 1, synthetic = false) }.getOrNull()
+                val earlier = waiting.earlier(accepted, current, pending, lastProbe, SystemClock.elapsedRealtime(),
+                    SystemClock.uptimeMillis(), requiredHealthBackoff, handoverRecoveryProbe.isPending(pending)) ?: return@post
+                handler.removeCallbacks(callback)
+                handler.postAtTime(callback, earlier)
             }
         }
         override fun networkApplied(session: String, generation: Long, reportedEpoch: Long, appliedAt: Long) {
@@ -1697,6 +1932,11 @@ class TunnelService : VpnService() {
                     val transition = fence.started(checkNotNull(hostToken), SystemClock.uptimeMillis())
                     if (transition.snapshot.phase == HostFence.Phase.RUNNING) {
                         ready = true; lastPulse = SystemClock.uptimeMillis()
+                        val swap = replacement
+                        if (swap != null) {
+                            if (!resumeOverlay(swap)) { retire(false); return@post }
+                            replacement = null
+                        }
                         ReadyConfig.publish(startingConfig)
                         if (epoch != startNetworkEpoch && network != null) queueReadyNetworkUpdate() else {
                             finalTcpRecheck.started(session, boundGeneration, startNetworkEpoch, epoch, network != null)
@@ -1840,6 +2080,7 @@ class TunnelService : VpnService() {
                 val config = checkNotNull(pendingConfig)
                 if (config.overlayStamp != null && !LoginController.get(this@TunnelService)
                         .overlayLaunchCurrent(session, runningConfigHash, config.overlayStamp)) return@effectCurrent
+                if (replacement?.dispatch() == false) return@effectCurrent
                 if (!dispatchOwner.dispatch(dispatch, checkNotNull(hostToken), generation, startNetworkEpoch, epoch)) return@effectCurrent
                 check(verifiedPid())
                 nativeOwnerFile.record(hostPid, checkNotNull(pidIdentity), generation)
@@ -1870,7 +2111,10 @@ class TunnelService : VpnService() {
             file.channel.tryLock()?.use { true } ?: false
         }
     }.getOrDefault(false)
-    private fun retire(heavy: Boolean) {
+    private fun retire(heavy: Boolean, swap: RestrictedReplacement? = null) {
+        cancelRestrictedCheck()
+        discardReplacement()
+        replacement = swap
         invalidatePeerStarts()
         peerStartDispatched = false
         dispatchReceipt?.let(dispatchOwner::revoke)
@@ -1880,9 +2124,11 @@ class TunnelService : VpnService() {
         lateWifiValidation.pathChanged(null, SystemClock.elapsedRealtime())
         networkObservations.values.forEach { it.initialWifiProbe.cancel() }
         finalTcpRecheck.pathChanged()
-        homeWiFi.observe(null);homeReport=null;lastHomeDeadline=0L
+        if (swap?.targetMode != NetworkMode.HOME_WIFI) homeWiFi.observe(null)
+        homeReport=null;lastHomeDeadline=0L
         modeChoices.clear();modeReport=null;appliedMode=null;appliedManualExpiry=0L;manualNativeDeadline=0L
-        clearCellularMode();appliedDetectorExpiry=0L
+        if (swap == null) clearCellularMode()
+        appliedDetectorExpiry=0L
         startingConfig = null
         updateOverlayRoutes(null)
         ReadyConfig.publish(null)
@@ -1891,6 +2137,7 @@ class TunnelService : VpnService() {
         healthJob?.cancel(); healthJob = null
         handler.removeCallbacks(earlyProbe)
         handler.removeCallbacks(earlyHandoverProbe)
+        reserveWake = null
         handoverRecoveryProbe.pathChanged(null)
         OverlaySnapshot.clear()
         RouteSnapshot.cancelled();RouteSnapshot.owner(null);internetHealthy=false
@@ -1944,6 +2191,10 @@ class TunnelService : VpnService() {
         }
         dispatchReceipt = null
         hostToken?.let { fence.confirmedExit(it, true, SystemClock.uptimeMillis()) }
+        if (replacement?.stopped() == false) {
+            discardReplacement()
+            clearCellularMode()
+        }
         runCatching {
             stopWindow?.release(SystemClock.uptimeMillis(), SystemClock.elapsedRealtime())?.let(SlowEngineStop::remember)
         }
@@ -2011,6 +2262,7 @@ class TunnelService : VpnService() {
         invalidatePeerStarts()
         // The detector and live checks share the serial coordinator. Cancel
         // its receipt wait or active sockets even if this check needs a gap.
+        cancelRestrictedCheck()
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         val gap = if (lastProbe > 0) healthProbeGap() else 0L
         val remaining = networkObservations[selected]?.initialWifiProbe?.remaining(SystemClock.elapsedRealtime(), gap) ?: gap
@@ -2028,12 +2280,14 @@ class TunnelService : VpnService() {
         val synthetic = io.syn443.android.BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish") && store.read().optBoolean("testHealth")
         val reportTicket = if(synthetic)null else policies.pendingActivationReport(reportHash)
         val targets=runCatching {policies.internetChecks(runningConfigHash,synthetic)}.getOrElse {
+            wifiReturn.observe(null)
             finalTcpRecheck.resetSeries()
             internetHealthy=false
             phase("BlockedByPolicy","health_policy_not_authorized",generation)
             return
         }
         handler.removeCallbacks(earlyHandoverProbe)
+        reserveWake = null
         val startedAt = SystemClock.uptimeMillis()
         if (earlyHandover) {
             if (!handoverRecoveryProbe.dispatched(checkNotNull(retryScope), startedAt, SystemClock.elapsedRealtime())) return
@@ -2055,6 +2309,11 @@ class TunnelService : VpnService() {
             }
             if (!confirmed) return
         }
+        // Only an existing real mandatory HTTPS batch may enable an
+        // additional management observation. Never launch a new health probe
+        // just to obtain a Wi-Fi vote, or reuse a result from a prior tick.
+        val wifiStart = if (synthetic) null else wifiBatch(initialPolicy)
+        wifiReturn.observe(wifiStart?.fence?.scope)
         val job = PolicyChecks(synthetic, retryClosedHandshake = !synthetic)
         healthJob = job
         lastProbe = startedAt
@@ -2084,10 +2343,12 @@ class TunnelService : VpnService() {
                 healthJob = null
                 if (destroyed || retiring || !ready || currentToken != token || currentEpoch != epoch ||
                     activation != policies.read().journal.activationGeneration || !Recovery.current(store.checkpoint(), generation)) {
+                    wifiReturn.observe(null)
                     finalTcpRecheck.resetSeries()
                     return@post
                 }
                 if(runCatching {policies.internetChecks(runningConfigHash,synthetic)==targets}.getOrDefault(false).not()) {
+                    wifiReturn.observe(null)
                     finalTcpRecheck.resetSeries()
                     internetHealthy=false
                     phase("BlockedByPolicy","health_policy_not_authorized",generation)
@@ -2147,6 +2408,14 @@ class TunnelService : VpnService() {
                     result.observations.singleOrNull()?.repeatedTlsEof == true)
                     PolicyCheckSnapshot.ReserveRequest(admitted, issuedAt) else null
                 PolicyChecks.recordInternet(result, generation, currentEpoch, activation, request)
+                if (wifiStart != null) {
+                    val live = if (host === currentHost && runningConfigHash == reportHash && network == selected)
+                        wifiBatch(policies.read()) else null
+                    val verified = ok && batchCompleted >= batchStarted && batchCompleted <= SystemClock.elapsedRealtime() &&
+                        wifiStart.confirms(live, synthetic, targets, result)
+                    wifiReturn.record(wifiStart.fence.scope, wifiStart.fence.choice.effective, batchStarted,
+                        SystemClock.elapsedRealtime(), verified)
+                }
                 if (!result.complete) {
                     handoverRecoveryProbe.discardAfterSuccess()
                     internetHealthy=false
@@ -2200,13 +2469,16 @@ class TunnelService : VpnService() {
                         handler.postDelayed(earlyHandoverProbe, healthProbeGap().coerceAtLeast(0L))
                     } else if (handoverRequested || confirmReserve) {
                         val now = SystemClock.uptimeMillis()
-                        val wake = if (wifiReserve) requiredHealthBackoff.protectWifiReserve(startedAt, now, issuedUptime)
-                            else requiredHealthBackoff.reserveWakeAt(startedAt, now, issuedUptime)
-                        if (handoverRequested) {
-                            if (wake == null) handoverRecoveryProbe.clearPending()
-                            else handler.postAtTime(earlyHandoverProbe, wake)
-                        } else if (wake != null && !handler.hasCallbacks(earlyProbe)) {
-                            handler.postAtTime(earlyProbe, wake)
+                        val transport = if (wifiReserve) PhysicalTransport.WIFI else PhysicalTransport.CELLULAR
+                        val wake = requiredHealthBackoff.scheduleReserve(startedAt, now, issuedUptime, transport)
+                        val callback = if (handoverRequested) earlyHandoverProbe else earlyProbe
+                        if (wake == null) {
+                            if (handoverRequested) handoverRecoveryProbe.clearPending()
+                        } else if ((handoverRequested || !handler.hasCallbacks(callback)) &&
+                            handler.postAtTime(callback, wake) && request != null && after != null && retryScope != null) {
+                            reserveWake = FinalTcpRecheck.ReserveWake(
+                                request, after, retryScope, startedAt, issuedUptime, wake, isHandover = handoverRequested,
+                            )
                         }
                     }
                     // A target/network failure is not evidence that the native process must restart.
@@ -2214,6 +2486,7 @@ class TunnelService : VpnService() {
             }
         }
         if (!accepted && healthJob === job) {
+            wifiReturn.observe(null)
             finalTcpRecheck.resetSeries()
             healthJob = null
             job.cancel()
@@ -2395,6 +2668,7 @@ class TunnelService : VpnService() {
         lastPolicyCheck = android.os.SystemClock.elapsedRealtime()
         invalidatePeerStarts()
         // Activation uses the same bounded process-wide probe pool.
+        cancelRestrictedCheck()
         if (cellularMode.isInitialized()) cellularMode.value.yieldToRequired()
         finalTcpRecheck.resetSeries()
         if (internetHealthy) { healthJob?.cancel(); healthJob = null }
@@ -2502,6 +2776,9 @@ class TunnelService : VpnService() {
         }
     }
     override fun onDestroy() {
+        discardReplacement()
+        cancelRestrictedCheck()
+        if (restrictedWorker.isInitialized()) restrictedWorker.value.shutdown()
         dispatchReceipt?.let(dispatchOwner::revoke)
         homeWiFi.observe(null); if(homeWorker.isInitialized())homeWorker.value.close()
         clearCellularMode()

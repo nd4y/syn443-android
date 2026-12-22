@@ -206,6 +206,99 @@ internal object TransportPaths {
         val onlyIPv4Tags: Set<String> = emptySet(),
     )
 
+    // Only declared bootstrap lookups are dependencies. The resolver for
+    // application queries (dns.final), an SNI, or the hostname passed to a
+    // remote carrier is not evidence of a local lookup.
+    private data class Endpoint(val resolver: Boolean, val tag: String)
+
+    private fun checkResolverDependencies(config: JSONObject, outbounds: Map<String, JSONObject>, servers: JSONArray) {
+        val edges = mutableMapOf<Endpoint, MutableSet<Endpoint>>()
+        fun path(tag: String) = Endpoint(false, tag)
+        fun dns(tag: String) = Endpoint(true, tag)
+        fun link(from: Endpoint, to: Endpoint) {
+            if (to.tag.isNotEmpty()) edges.getOrPut(from) { mutableSetOf() }.add(to)
+        }
+        fun resolver(node: JSONObject?, field: String): String {
+            if (node == null) return ""
+            node.canonical(field)
+            return when (val value = node.opt(field)) {
+                null -> ""
+                is String -> value
+                is JSONObject -> {
+                    value.canonical("server")
+                    value.text("server")
+                }
+                else -> error("invalid_domain_resolver")
+            }
+        }
+        val fallback = resolver(config.optJSONObject("route"), "default_domain_resolver")
+        fun needsName(host: String) = host.isNotEmpty() && !android.net.InetAddresses.isNumericAddress(host)
+        for ((tag, node) in outbounds) {
+            val from = path(tag)
+            val type = node.text("type")
+            if (type == "selector" || type == "urltest") {
+                for (member in node.list("outbounds")) link(from, path(member))
+                continue
+            }
+            val carrier = node.text("detour")
+            link(from, path(carrier))
+            if (type == "netbird") link(from, path(node.text("restricted_detour")))
+            if (type !in setOf("socks", "http", "ssh", "vless")) continue
+            val binding = resolver(node, "domain_resolver").ifEmpty { fallback }
+            if (carrier.isEmpty() && needsName(node.text("server"))) link(from, dns(binding))
+            val transport = node.optJSONObject("transport")
+            if (transport?.opt("type") == "xhttp") {
+                val download = transport.optJSONObject("download") ?: continue
+                val prefix = download.text("detour").ifEmpty { carrier }
+                link(from, path(prefix))
+                if (prefix.isEmpty() && needsName(download.text("server"))) link(from, dns(binding))
+            }
+        }
+        val declared = mutableSetOf<String>()
+        // Only an omitted DNS block receives the engine's local resolver.
+        if (!config.has("dns")) declared.add("physical-dns")
+        for (i in 0 until servers.length()) {
+            val server = servers.getJSONObject(i)
+            server.canonical("tag", "domain_resolver")
+            val tag = server.text("tag")
+            if (tag.isEmpty()) continue
+            require(declared.add(tag)) { "duplicate_dns_server" }
+            val from = dns(tag)
+            val carrier = server.text("detour")
+            link(from, path(carrier))
+            if (server.text("type") in setOf("udp", "tcp", "tls", "https", "quic", "h3") &&
+                needsName(server.text("server"))) {
+                val binding = resolver(server, "domain_resolver")
+                // A detour can resolve its remote target. Do not add the
+                // default local lookup to that path without an explicit binding.
+                link(from, dns(if (carrier.isEmpty() && binding.isEmpty()) fallback else binding))
+            }
+        }
+        // An imported DNS graph can be much deeper than a proxy chain.
+        // Iterative topological removal bounds work to vertices plus edges.
+        val incoming = mutableMapOf<Endpoint, Int>()
+        for ((from, targets) in edges) {
+            incoming.putIfAbsent(from, 0)
+            for (to in targets) {
+                if (to.resolver) require(to.tag in declared) { "missing_domain_resolver" }
+                incoming[to] = (incoming[to] ?: 0) + 1
+            }
+        }
+        val ready = java.util.ArrayDeque<Endpoint>()
+        for ((node, count) in incoming) if (count == 0) ready.add(node)
+        var visited = 0
+        while (ready.isNotEmpty()) {
+            val next = ready.removeFirst()
+            visited++
+            for (to in edges[next].orEmpty()) {
+                val remaining = incoming.getValue(to) - 1
+                incoming[to] = remaining
+                if (remaining == 0) ready.add(to)
+            }
+        }
+        require(visited == incoming.size) { "resolver_cycle" }
+    }
+
     fun validate(
         config: JSONObject,
         adaptive: AdaptiveRuntime? = null,
@@ -232,6 +325,9 @@ internal object TransportPaths {
             // The optional branch is exclusive with an ordinary detour. Count
             // its full span even when a caller is inspecting a direct network.
             val restricted = node.has("restricted_detour")
+            for (key in node.keys()) if (RestrictedNetBirdPolicy.isDirectReturnField(key)) {
+                require(restricted && key == "direct_return_ipv4") { "ambiguous_transport_field" }
+            }
             val detour = if (restricted) {
                 require(byTag.values.count { it.opt("type") == "netbird" } == 1) {
                     "one NetBird identity per native process"
@@ -338,9 +434,13 @@ internal object TransportPaths {
                 if (':' in host) require(path.ipv6Probe) { "urltest_ipv6_unavailable" }
             }
         }
+        config.canonical("dns", "route")
         val dns = config.optJSONObject("dns")
+        require(!config.has("dns") || dns != null) { "invalid_dns" }
         dns?.canonical("servers")
-        dns?.optJSONArray("servers")?.let { servers ->
+        val declaredServers = dns?.optJSONArray("servers")
+        require(dns?.has("servers") != true || declaredServers != null) { "invalid_dns_servers" }
+        declaredServers?.let { servers ->
             for (index in 0 until servers.length()) {
                 val server = servers.getJSONObject(index)
                 server.canonical("type", "detour", "server")
@@ -354,6 +454,7 @@ internal object TransportPaths {
                 if (':' in server.text("server")) require(path.ipv6) { "dns_ipv6_unavailable" }
             }
         }
+        checkResolverDependencies(config, byTag, declaredServers ?: JSONArray())
         // Only constrain explicit transport-specific routes. A general TCP-only
         // exit can still be used with UDP blocked by the engine.
         val route = config.optJSONObject("route")

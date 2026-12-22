@@ -123,6 +123,148 @@ class RequiredHealthBackoffTest {
         assertTrue(health.ready(20_200))
     }
 
+    @Test fun acknowledgedSteadyReserveKeepsCellularBackoffIndependent() {
+        val health = RequiredHealthBackoff()
+        val mobile = PhysicalTransport.CELLULAR
+        health.failed(11_000, 0.5)
+        assertEquals(17_000L, health.scheduleReserve(10_000, 11_050, 11_000, mobile))
+        assertFalse(health.ready(11_999))
+        assertFalse(health.ready(12_000))
+        val validated = link.copy(network = link.network.copy(validated = true))
+        val portal = validated.copy(network = validated.network.copy(captive = true))
+        assertEquals(17_000L, health.cellularReserveWakeAt(link, validated, 10_000, 12_000))
+        assertNull(health.cellularReserveWakeAt(link, portal, 10_000, 12_000))
+        assertNull(health.cellularReserveWakeAt(link, PhysicalProbeContext(validated.network, "other-link"), 10_000, 12_000))
+        assertNull(health.cellularReserveWakeAt(link, link, 10_000, 12_000))
+        assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_130, PhysicalTransport.WIFI))
+        assertEquals(15_131L, health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_130, mobile))
+        assertFalse(health.ready(12_000))
+        assertEquals(15_131L, health.cellularReserveWakeAt(link, validated, 10_000, 12_000))
+        assertFalse(health.ready(15_130))
+        assertTrue(health.ready(15_131))
+        assertNull(health.cellularReserveWakeAt(link, validated, 10_000, 15_131))
+        assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_140, mobile))
+        health.failed(19_000, 0.5)
+        assertFalse(health.ready(20_999))
+        assertTrue(health.ready(21_000))
+    }
+
+    @Test fun acknowledgedSteadyReserveCannotConsumeAnotherPath() {
+        val health = RequiredHealthBackoff()
+        val mobile = PhysicalTransport.CELLULAR
+        assertEquals(17_000L, health.scheduleReserve(10_000, 11_100, 11_000, mobile))
+        health.failed(11_120, 0.5)
+        assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_130, mobile))
+        assertEquals(17_500L, health.scheduleReserve(10_000, 11_500, 11_500, mobile))
+        assertEquals(18_000L, health.scheduleReserve(10_000, 12_000, 12_000, PhysicalTransport.WIFI))
+        assertNull(health.confirmReserveDelivery(10_000, 11_500, 17_500, 12_100, mobile))
+        assertFalse(health.ready(17_999))
+        assertEquals(17_500L, health.confirmReserveDelivery(10_000, 12_000, 18_000, 12_100, PhysicalTransport.WIFI))
+        assertFalse(health.ready(17_499))
+        assertTrue(health.ready(17_500))
+        for (transport in listOf(mobile, PhysicalTransport.WIFI)) {
+            val fresh = RequiredHealthBackoff()
+            assertNull(fresh.scheduleReserve(10_000, 14_550, 14_500, transport))
+            assertFalse(fresh.ready(20_499))
+            assertTrue(fresh.ready(20_500))
+            val delayed = RequiredHealthBackoff()
+            assertNull(delayed.scheduleReserve(10_000, 20_100, 14_800, transport))
+            assertFalse(delayed.ready(20_799))
+            assertTrue(delayed.ready(20_800))
+        }
+    }
+
+    @Test fun wifiReserveAckShortensOnlyOneMatchingWake() {
+        val health = RequiredHealthBackoff()
+        val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
+        assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_400))
+        assertEquals(17_000L, health.scheduleReserve(10_000, 11_300, 11_000))
+        assertNull(health.confirmReserveDelivery(9_999, 11_000, 17_000, 11_400))
+        assertNull(health.confirmReserveDelivery(10_000, 11_001, 17_000, 11_400))
+        assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_001, 11_400))
+        assertFalse(health.ready(16_999))
+        assertEquals(15_401L, health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_400))
+        assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_401))
+        assertNull(health.confirmReserveDelivery(10_000, 11_000, 15_401, 11_401))
+        assertEquals(15_401L, health.capabilityWakeAt(wifi, true, 10_000, 12_000))
+        assertFalse(health.ready(15_400))
+        assertTrue(health.ready(15_401))
+    }
+
+    @Test fun wifiReserveAckPreservesProbeGapAndIndependentBackoff() {
+        val health = RequiredHealthBackoff()
+        assertEquals(16_200L, health.scheduleReserve(10_000, 10_200, 10_200))
+        assertEquals(15_000L, health.confirmReserveDelivery(10_000, 10_200, 16_200, 10_200))
+        assertFalse(health.ready(14_999))
+        assertTrue(health.ready(15_000))
+
+        health.reset()
+        repeat(3) { health.failed(12_000, 1.0) }
+        assertEquals(18_000L, health.scheduleReserve(10_000, 12_000, 12_000))
+        assertEquals(16_800L, health.confirmReserveDelivery(10_000, 12_000, 18_000, 12_010))
+        assertFalse(health.ready(16_799))
+        assertTrue(health.ready(16_800))
+        // The fourth failure still carries its full eight-second delay.
+        health.failed(16_800, 0.5)
+        assertEquals(24_800L, health.scheduleReserve(16_000, 16_800, 16_800))
+        assertNull(health.confirmReserveDelivery(16_000, 16_800, 24_800, 16_810))
+        assertFalse(health.ready(24_799))
+        assertTrue(health.ready(24_800))
+    }
+
+    @Test fun wifiReserveAckRejectsStaleAndOverflowingTimes() {
+        for (now in listOf(Long.MIN_VALUE, 10_999L, 12_999L, 13_000L, 13_001L, 17_000L, Long.MAX_VALUE)) {
+            val health = RequiredHealthBackoff()
+            assertEquals(17_000L, health.scheduleReserve(10_000, 11_000, 11_000))
+            assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_000, now))
+            assertFalse(health.ready(16_999))
+            assertTrue(health.ready(17_000))
+        }
+        val health = RequiredHealthBackoff()
+        assertEquals(17_000L, health.scheduleReserve(10_000, 11_000, 11_000))
+        assertEquals(16_999L, health.confirmReserveDelivery(10_000, 11_000, 17_000, 12_998))
+
+        val start = Long.MAX_VALUE - 10_000
+        val sent = Long.MAX_VALUE - 6_001
+        health.reset()
+        assertEquals(Long.MAX_VALUE - 1, health.scheduleReserve(start, sent, sent))
+        assertNull(health.confirmReserveDelivery(start, sent, Long.MAX_VALUE - 1, sent + 2_000))
+        assertFalse(health.ready(Long.MAX_VALUE - 2))
+        assertTrue(health.ready(Long.MAX_VALUE - 1))
+        health.reset()
+        assertNull(health.scheduleReserve(start + 1, sent, sent))
+        assertNull(health.confirmReserveDelivery(start + 1, sent, Long.MAX_VALUE - 1, sent))
+    }
+
+    @Test fun wifiReserveAckCannotReviveReplacedProtection() {
+        val health = RequiredHealthBackoff()
+        fun protect() = assertEquals(17_000L, health.scheduleReserve(10_000, 11_000, 11_000))
+        fun stale() = assertNull(health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_900))
+        protect()
+        health.reset()
+        stale()
+        assertTrue(health.ready(11_900))
+        protect()
+        health.failed(11_100, 0.5)
+        stale()
+        assertFalse(health.ready(12_099))
+        assertTrue(health.ready(12_100))
+        protect()
+        assertEquals(17_500L, health.scheduleReserve(10_100, 11_500, 11_500))
+        stale()
+        assertEquals(17_000L, health.confirmReserveDelivery(10_100, 11_500, 17_500, 11_901))
+        assertFalse(health.ready(16_999))
+        health.reset()
+        protect()
+        assertNull(health.scheduleReserve(10_000, 11_400, 11_500))
+        stale()
+        assertFalse(health.ready(16_999))
+        health.reset()
+        assertNull(health.scheduleReserve(10_000, 14_000, 14_000))
+        assertNull(health.confirmReserveDelivery(10_000, 14_000, 20_000, 14_000))
+        assertFalse(health.ready(19_999))
+    }
+
     @Test fun firstWifiReserveKeepsOneHandoverAttemptUntilComparisonEnds() {
         val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)
         val probe = HandoverRecoveryProbe()
@@ -131,7 +273,7 @@ class RequiredHealthBackoffTest {
         health.failed(10_250, 0.5)
         // Elapsed time includes a minute of suspend. The handler runs on uptime.
         assertTrue(probe.request(wifi, 10_250, closedHandshake = true, elapsedMs = 70_250))
-        val due = checkNotNull(health.protectWifiReserve(10_000, 10_300, 10_200))
+        val due = checkNotNull(health.scheduleReserve(10_000, 10_300, 10_200))
         assertEquals(16_200L, due)
         assertFalse(health.ready(15_000))
         assertFalse(health.ready(due - 1))
@@ -154,7 +296,7 @@ class RequiredHealthBackoffTest {
         probe.pathChanged(wifi)
         health.failed(10_250, 0.5)
         assertTrue(probe.request(wifi, 10_250, closedHandshake = true))
-        assertEquals(16_200L, health.protectWifiReserve(10_000, 10_300, 10_200))
+        assertEquals(16_200L, health.scheduleReserve(10_000, 10_300, 10_200))
         probe.advanceEpoch(next)
         assertFalse(probe.dispatched(wifi, 15_000))
         assertFalse(probe.isPending(next))
@@ -169,20 +311,20 @@ class RequiredHealthBackoffTest {
 
         // No earlier slot. Neither a replacement nor delayed handling can move
         // the periodic deadline or shorten an independently longer backoff.
-        assertNull(health.protectWifiReserve(10_000, 14_500, 14_000))
+        assertNull(health.scheduleReserve(10_000, 14_500, 14_000))
         assertNull(health.capabilityWakeAt(final, true, 10_000, 15_000))
         assertFalse(health.ready(19_999))
         assertTrue(health.ready(20_000))
         repeat(4) { health.failed(12_200, 0.5) }
-        assertNull(health.protectWifiReserve(10_000, 13_000, 12_200))
+        assertNull(health.scheduleReserve(10_000, 13_000, 12_200))
         assertFalse(health.ready(20_199))
         assertTrue(health.ready(20_200))
 
         health.reset()
-        assertNull(health.protectWifiReserve(10_000, 10_300, 70_200))
-        assertNull(health.protectWifiReserve(10_000, 70_300, 10_200))
-        assertNull(health.protectWifiReserve(10_000, 10_300, 9_999))
-        assertNull(health.protectWifiReserve(Long.MAX_VALUE - 1, Long.MAX_VALUE, Long.MAX_VALUE))
+        assertNull(health.scheduleReserve(10_000, 10_300, 70_200))
+        assertNull(health.scheduleReserve(10_000, 70_300, 10_200))
+        assertNull(health.scheduleReserve(10_000, 10_300, 9_999))
+        assertNull(health.scheduleReserve(Long.MAX_VALUE - 1, Long.MAX_VALUE, Long.MAX_VALUE))
         assertTrue(health.ready(10_300))
     }
 

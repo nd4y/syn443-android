@@ -29,7 +29,7 @@ func liveDirectIdentity(owner *Outbound) controlIdentity {
 	defer owner.mu.RUnlock()
 	opts := owner.options
 	client := reflect.ValueOf(owner.client)
-	if owner.closed || !owner.ready || client.Kind() != reflect.Pointer || client.IsNil() ||
+	if opts.HoldForPath || opts.HoldIdentityEvidence != "" || owner.closed || !owner.ready || client.Kind() != reflect.Pointer || client.IsNil() ||
 		opts.ConnectionMode != "direct" || opts.Detour != "" || opts.ManagedNamespace == "" || opts.CredentialPending || opts.RecoverExisting ||
 		opts.SetupKey != "" || !managedDigest(owner.identityEvidence) {
 		return controlIdentity{}
@@ -45,6 +45,9 @@ type restrictedReadiness struct {
 	ticket           *ControlReadiness
 	consuming        bool // guarded by Deferred.mu
 	epoch            uint64
+	held             bool
+	origin           string
+	revoked          <-chan struct{}
 	detour, selected string
 	leaf             reflect.Value
 	sampled          time.Time
@@ -77,8 +80,16 @@ func (p *restrictedReadiness) current(d *Deferred, detour string) bool {
 	}
 	selected, leaf := managementLeaf(p.owner.manager, detour)
 	age := time.Since(p.sampled)
-	if _, err := p.owner.getClient(); err != nil || selected == "" || selected != p.selected || reflect.ValueOf(leaf) != p.leaf ||
+	if selected == "" || selected != p.selected || reflect.ValueOf(leaf) != p.leaf ||
 		age < 0 || age >= 30*time.Second {
+		return false
+	}
+	if p.held {
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		return p.liveLocked(d)
+	}
+	if _, err := p.owner.getClient(); err != nil {
 		return false
 	}
 	return d.reportEpochReady(p.owner, p.epoch)
@@ -107,8 +118,19 @@ func (d *Deferred) probeRestrictedManagement(ctx context.Context, namespace, det
 // consumption. d.mu is held, only a non-blocking local identity read is allowed.
 func (p *restrictedReadiness) liveLocked(d *Deferred) bool {
 	if d.current != p.owner || d.reportEpoch != p.epoch || d.reportUpdates != 0 ||
-		d.options.ManagedNamespace != p.identity.namespace || d.ctx.Err() != nil ||
-		p.identity != liveDirectIdentity(p.owner) {
+		d.options.ManagedNamespace != p.identity.namespace || d.ctx.Err() != nil || d.options.HoldForPath != p.held {
+		return false
+	}
+	select {
+	case <-p.revoked:
+		return false
+	default:
+	}
+	if p.held {
+		if p.identity != d.heldPathLocked(p.identity.namespace, p.origin, p.detour) {
+			return false
+		}
+	} else if d.options.HoldIdentityEvidence != "" || p.identity != liveDirectIdentity(p.owner) {
 		return false
 	}
 	age := time.Since(p.sampled)
@@ -151,13 +173,20 @@ func (d *Deferred) observeRestrictedControl(parent context.Context, detour strin
 		d.mu.Unlock()
 		return nil
 	}
-	d.controlReady = nil
-	identity := liveDirectIdentity(owner)
+	d.controlReady, d.returnReady = nil, nil
+	held, origin := d.options.HoldForPath, owner.options.ManagementURL
+	var identity controlIdentity
+	if held {
+		identity = d.heldPathLocked(d.options.ManagedNamespace, origin, detour)
+	} else if d.options.HoldIdentityEvidence == "" {
+		identity = liveDirectIdentity(owner)
+	}
 	if identity.namespace == "" || identity.namespace != d.options.ManagedNamespace {
 		d.mu.Unlock()
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	started := time.Now()
+	ctx, cancel := context.WithDeadline(parent, started.Add(managementProbeTimeout))
 	d.probeCancel = cancel
 	d.mu.Unlock()
 	stop := context.AfterFunc(d.ctx, cancel)
@@ -173,8 +202,12 @@ func (d *Deferred) observeRestrictedControl(parent context.Context, detour strin
 		return nil
 	}
 	proof := &restrictedReadiness{owner: owner, identity: identity, epoch: epoch, detour: detour, selected: selected,
-		leaf: reflect.ValueOf(leaf), sampled: time.Now()}
-	if !probe(ctx, owner.options.ManagementURL, singDialer{leaf}) || !proof.current(d, detour) || ctx.Err() != nil {
+		held: held, origin: origin, revoked: parent.Done(), leaf: reflect.ValueOf(leaf), sampled: started}
+	var dial tcpDialer = singDialer{leaf}
+	if held {
+		dial = &heldManagementDialer{deferred: d, proof: proof, leaf: singDialer{leaf}}
+	}
+	if !probe(ctx, origin, dial) || !proof.current(d, detour) || ctx.Err() != nil {
 		return nil
 	}
 	d.mu.Lock()

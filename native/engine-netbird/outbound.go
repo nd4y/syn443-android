@@ -55,6 +55,7 @@ type Outbound struct {
 	releaseIdentity           func()
 	releaseProcess            func()
 	identityEvidence          string
+	held                      *heldPeerBinding
 	startup                   startupTrace
 }
 
@@ -99,6 +100,13 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 	if options.RecoverExisting && (options.CredentialPending || options.ManagedNamespace == "" || options.SetupKey != "") {
 		return nil, errManagedIdentity
 	}
+	if options.HoldForPath {
+		if !validHeldOptions(options) {
+			return nil, errManagedIdentity
+		}
+	} else if options.HoldIdentityEvidence != "" {
+		return nil, errManagedIdentity
+	}
 	manager := service.FromContext[adapter.OutboundManager](ctx)
 	if manager == nil {
 		return nil, errors.New("netbird outbound manager is unavailable")
@@ -111,7 +119,7 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 }
 
 func (o *Outbound) Start(stage adapter.StartStage) error {
-	if o.options.CredentialPending {
+	if o.options.CredentialPending || o.options.HoldForPath || o.options.HoldIdentityEvidence != "" {
 		return errManagedIdentity
 	}
 	if stage != adapter.StartStateStarted {
@@ -264,7 +272,7 @@ func (o *Outbound) getClient() (peerClient, error) {
 	if o.closed {
 		return nil, net.ErrClosed
 	}
-	if !o.ready || o.client == nil {
+	if o.options.HoldForPath || !o.ready || o.client == nil {
 		return nil, errors.New("netbird is not connected")
 	}
 	return o.client, nil

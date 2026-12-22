@@ -52,9 +52,7 @@ class CellularDetectionPolicy private constructor(
             val bytes = numericAddress(address)
             require(publicAddress(bytes))
             val host = text("hostname")
-            val labels = host.split('.')
-            require(host.length <= 253 && labels.size >= 2 && labels.all(label::matches) &&
-                !host.endsWith(".localhost") && labels.last().any { it !in '0'..'9' })
+            requireHostname(host)
             val port = (value["port"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
             require(port != null && port in 1..65535)
             val path = text("path")
@@ -68,6 +66,17 @@ class CellularDetectionPolicy private constructor(
                 require(decoded.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(decoded) == it)
             } else null
             return Endpoint(address, host, port, path, pin, bytes)
+        }
+
+        internal fun requireHostname(host: String) {
+            require(host.length <= 253)
+            val labels = host.split('.')
+            require(labels.size >= 2 && labels.all(label::matches) &&
+                !host.endsWith(".localhost") && labels.last().any { it !in '0'..'9' })
+        }
+
+        internal fun requirePublicIPv4(text: String) {
+            require(publicAddress(ipv4(text)))
         }
 
         private fun ipv4(text: String): ByteArray {

@@ -31,6 +31,44 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
             is Long -> value
             else -> null
         }
+        private val senderId = Regex("[A-Za-z0-9_-]{43}")
+
+        /** A matching history row changes only the presentation. A send receipt
+         * must still pass the current attempt and generation checks in confirm. */
+        internal fun matchesHistory(id: String, saved: JSONObject, message: JSONObject, selfOwner: String): Boolean {
+            if (message.opt("clientId") != id || message.opt("sender") != selfOwner ||
+                !senderId.matches(selfOwner) || !delivery(saved).dispatched) return false
+            val role = message.opt("senderRole")
+            if (role != "user" && role != "admin") return false
+            if ((wireInteger(message.opt("createdAt")) ?: -1L) !in 0L..9_007_199_254_740_991L ||
+                (wireInteger(message.opt("sequence")) ?: 0L) !in 1L..9_007_199_254_740_991L) return false
+            val uploads = saved.getJSONObject(LOCAL).getJSONArray("uploads")
+            val ids = List(uploads.length()) { uploads.getString(it) }
+            return matchesReceipt(id, ids, message, saved)
+        }
+
+        // The server orders attachments by ID, independently of the draft order.
+        private fun matchesReceipt(id: String, uploaded: List<String>, receipt: JSONObject, saved: JSONObject): Boolean {
+            val local = saved.getJSONArray("files")
+            val remote = receipt.optJSONArray("attachments") ?: return false
+            val messageId = receipt.opt("id") as? String ?: return false
+            if (!wireId.matches(messageId) || (wireInteger(receipt.opt("sequence")) ?: 0L) <= 0L ||
+                receipt.opt("clientId") != id || receipt.opt("conversation") != saved.getString("conversation") ||
+                receipt.opt("text") != saved.getString("text") || remote.length() != local.length() ||
+                uploaded.size != local.length() || uploaded.toSet().size != uploaded.size || uploaded.any { !wireId.matches(it) })
+                return false
+            val remaining = uploaded.withIndex().associate { it.value to local.getJSONObject(it.index) }.toMutableMap()
+            for (i in 0 until remote.length()) {
+                val file = remote.optJSONObject(i) ?: return false
+                val remoteId = file.opt("id") as? String ?: return false
+                val expected = remaining.remove(remoteId) ?: return false
+                if (wireInteger(file.opt("size")) != expected.getLong("size") ||
+                    listOf("sha256", "name", "mime", "kind").any { field -> file.opt(field) != expected.getString(field) })
+                    return false
+            }
+            return true
+        }
+
         fun erase(context:Context,namespace:String="support-chat") {
             require(namespace=="support-chat" || namespace.matches(Regex("test-[a-z0-9-]{1,40}")))
             try {
@@ -252,23 +290,7 @@ class ChatOutbox(context:Context,private val generation:Long,private val namespa
     }
 
     private fun verifyAndDelete(id: String, uploaded: List<String>, receipt: JSONObject, saved: JSONObject) {
-        val local=saved.getJSONArray("files")
-        val remote=receipt.optJSONArray("attachments") ?: throw ChatFailure("INVALID_REPLY")
-        val messageId=receipt.opt("id") as? String
-        if(messageId==null || !wireId.matches(messageId) || (wireInteger(receipt.opt("sequence")) ?: 0L)<=0L ||
-            receipt.opt("clientId")!=id || receipt.opt("conversation")!=saved.getString("conversation") ||
-            receipt.opt("text")!=saved.getString("text") || remote.length()!=local.length() ||
-            uploaded.size!=local.length() || uploaded.toSet().size!=uploaded.size || uploaded.any { !wireId.matches(it) })
-            throw ChatFailure("INVALID_REPLY")
-        val remaining=uploaded.withIndex().associate { it.value to local.getJSONObject(it.index) }.toMutableMap()
-        for(i in 0 until remote.length()) {
-            val file=remote.optJSONObject(i) ?: throw ChatFailure("INVALID_REPLY")
-            val remoteId=file.opt("id") as? String ?: throw ChatFailure("INVALID_REPLY")
-            val expected=remaining.remove(remoteId) ?: throw ChatFailure("INVALID_REPLY")
-            if(wireInteger(file.opt("size"))!=expected.getLong("size") ||
-                listOf("sha256","name","mime","kind").any { field -> file.opt(field)!=expected.getString(field) })
-                throw ChatFailure("INVALID_REPLY")
-        }
+        if (!matchesReceipt(id, uploaded, receipt, saved)) throw ChatFailure("INVALID_REPLY")
         deleteSaved(id, saved)
     }
     internal fun removeDraft(id: String) = db.transaction {

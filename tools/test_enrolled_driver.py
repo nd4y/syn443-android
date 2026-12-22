@@ -791,7 +791,7 @@ class SignedPolicyReadinessTest(unittest.TestCase):
                 server.assert_not_called()
 
     def test_wifi_reassociation_requires_disposable_emulator_and_new_app_uid_observation(self):
-        def fixture(states, scan, saved=b""):
+        def fixture(states, scan, saved=b"", sdk=35):
             observations = iter(states)
             elapsed = [0.0]
             def advance(seconds):
@@ -799,7 +799,7 @@ class SignedPolicyReadinessTest(unittest.TestCase):
             def respond(*args, **kwargs):
                 if args == ("emu","avd","name"): return b"syn443-ci\nOK"
                 if args == ("shell","getprop","ro.hardware"): return b"ranchu"
-                if args == ("shell","getprop","ro.build.version.sdk"): return b"35"
+                if args == ("shell","getprop","ro.build.version.sdk"): return str(sdk).encode('ascii')
                 if args[:3] == ("shell","am","instrument"):
                     return b"INSTRUMENTATION_RESULT: wifiEligibility="+next(observations)+b"\nINSTRUMENTATION_CODE: -1"
                 if args == ("shell","cmd","wifi","list-scan-results"): return scan
@@ -810,6 +810,14 @@ class SignedPolicyReadinessTest(unittest.TestCase):
             return [c.args for c in adb.call_args_list]
         no_change = fixture([b"eligible"], b"")
         self.assertFalse(any("svc" in c or "cmd" in c for c in no_change))
+        # API 29 cannot use cmd wifi connect-network. Require an independent
+        # app-UID observation after the single toggle, even with the stock AP.
+        legacy = fixture([b"missing", b"missing", b"unvalidated", b"eligible"], b"AndroidWifi", sdk=29)
+        self.assertEqual([c for c in legacy if "svc" in c or "cmd" in c],
+                         [("shell","svc","wifi","disable"), ("shell","svc","wifi","enable")])
+        self.assertEqual(4, sum(c[:3] == ("shell","am","instrument") for c in legacy))
+        with self.assertRaisesRegex(AssertionError, "defaultSeen=False, connectionAttempts=0"):
+            fixture([b"missing"] * 60, b"AndroidWifi", sdk=29)
         recovered = fixture([b"missing",b"unvalidated",b"eligible"], b"AndroidWifi")
         self.assertIn(("shell","cmd","wifi","connect-network","AndroidWifi","open"), recovered)
         self.assertFalse(any("connect-network" in c for c in fixture([b"unvalidated",b"eligible"], b"unrelated")))

@@ -122,6 +122,12 @@ object Decision {
     internal fun latencyBand(latencyMs: Long) = latencyMs / 25
     internal fun confidenceClass(samples: Long) = when { samples >= 10 -> 0; samples >= 5 -> 1; else -> 2 }
 
+    /** A latency-only switch needs a better rank band as well as both hold-down margins. */
+    fun improvesLatency(candidateMs: Long, activeMs: Long): Boolean =
+        candidateMs in 0..600_000L && activeMs in 0..600_000L &&
+            latencyBand(candidateMs) < latencyBand(activeMs) &&
+            candidateMs + 15 < activeMs && candidateMs * 5 <= activeMs * 4
+
     private fun rank(r: Request, c: Candidate): List<Long> {
         val stability = stabilityClass(c.samples, c.trailingSuccesses, c.failures, c.optionalDegraded)
         val energy = maxOf(
