@@ -1035,6 +1035,16 @@ OVERLAY_EXIT_REQUIRED = {
 if mode in OVERLAY_EXIT_REQUIRED:
     assert set(OVERLAY_EXIT_REQUIRED[mode]) <= set(identities), 'Missing overlay exit outcomes'
 
+MARKUP_FILE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatStorageTest', 'chatMarkupImportsStayOpaqueAndPathFreeAcrossEncryptedReopen'),
+        ('io.syn443.android.ChatIpcTest', 'chatMarkupDownloadsUseOnlyAttachmentIdAndVerifiedBytes'),
+        ('io.syn443.android.ChatIpcTest', 'chatDeniedOrCorruptMarkupDownloadsErasePartialFiles'),
+    ],
+}
+if mode in MARKUP_FILE_REQUIRED:
+    assert set(MARKUP_FILE_REQUIRED[mode]) <= set(identities), 'Missing chat attachment safety outcomes'
+
 ASSIGNED_DEGRADED_REQUIRED = {
     'emulator': [
         ('io.syn443.android.LoginControllerTest', 'signedOfflineNasRecoversNonRuAndNewRegressionRollsBackOnlyOnce'),

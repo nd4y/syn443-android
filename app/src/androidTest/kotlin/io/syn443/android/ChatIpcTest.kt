@@ -1,9 +1,15 @@
 package io.syn443.android
 
+import android.content.ContentResolver
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Bundle
 import android.os.Process
 import android.util.Base64
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.net.Uri
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,6 +27,119 @@ class ChatIpcTest {
     private fun part(bytes: ByteArray) = JSONObject().put("upload", ChatLimits.id()).put("part", 0)
         .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)).put("sha256", ChatLimits.hash(bytes))
     private fun done(body: String) = ChatIpc.result(JSONObject().put("state", "done").put("body", body))
+
+    // Keep the real ChatClient, mailbox and file writer. Only the controller's
+    // replies are local to the test, with no provider registration or account.
+    private fun downloadClient(context: Context, attachment: String, reply: (Int) -> Bundle): ChatClient {
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                               selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? = error("no queries")
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = error("no inserts")
+            override fun getType(uri: Uri): String? = error("no type resolution")
+            override fun update(uri: Uri, values: ContentValues?, selection: String?,
+                                selectionArgs: Array<out String>?): Int = error("no updates")
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = error("no deletes")
+            private var ticket: String? = null
+            private var index = -1
+
+            override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+                when (method) {
+                    "chat-start" -> {
+                        assertNull(ticket)
+                        ticket = requireNotNull(arg)
+                        val request = ChatIpc.readStart(requireNotNull(extras))
+                        assertEquals(generation, request.generation)
+                        assertEquals("download", request.action)
+                        val body = JSONObject(request.body)
+                        assertEquals(setOf("attachment", "part"), body.keys().asSequence().toSet())
+                        assertEquals(attachment, body.getString("attachment"))
+                        index = body.getInt("part")
+                        return Bundle().apply { putBoolean("ok", true) }
+                    }
+                    "chat-result" -> {
+                        assertEquals(ticket, arg)
+                        assertEquals(generation, requireNotNull(extras).getLong("generation"))
+                        return reply(index)
+                    }
+                    "chat-cancel" -> {
+                        assertEquals(ticket, arg)
+                        ticket = null
+                        return Bundle()
+                    }
+                    else -> error("unexpected chat operation")
+                }
+            }
+        }
+        // Attach only to the local object. Do not register a provider or
+        // resolve the application's real account on any API level.
+        provider.attachInfo(context, ProviderInfo().apply { authority = "io.syn443.control" })
+        val resolver = ContentResolver.wrap(provider)
+        return ChatClient(object : ContextWrapper(context) {
+            override fun getContentResolver() = resolver
+        }, generation)
+    }
+
+    private fun downloadPart(bytes: ByteArray) = done(JSONObject()
+        .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        .put("sha256", ChatLimits.hash(bytes)).toString())
+
+    @Test fun chatMarkupDownloadsUseOnlyAttachmentIdAndVerifiedBytes() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for ((name, content) in listOf(
+            "../untrusted.html" to "<html><script>/* synthetic */</script></html>",
+            "sub\\image\u202E.svg" to "<svg xmlns=\"http://www.w3.org/2000/svg\"><title>synthetic</title></svg>",
+        )) {
+            val id = ChatLimits.id()
+            val bytes = content.toByteArray()
+            val file = JSONObject().put("id", id).put("name", name)
+                .put("size", bytes.size).put("sha256", ChatLimits.hash(bytes))
+            assertEquals("attachment.bin", attachmentDisplayName(file))
+            val parts = mutableListOf<Int>()
+            val client = downloadClient(context, id) { part -> parts += part; downloadPart(bytes) }
+            val target = ChatScratch.download(context.cacheDir)
+            try {
+                ChatTransfer.download(client, file, target) {}
+                assertEquals(listOf(0), parts)
+                assertEquals(context.cacheDir, target.parentFile)
+                assertTrue(target.extension.isEmpty())
+                assertTrue(bytes.contentEquals(target.readBytes()))
+            } finally { target.delete() }
+        }
+    }
+
+    @Test fun chatDeniedOrCorruptMarkupDownloadsErasePartialFiles() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val head = "<html>".padEnd(ChatLimits.chunk).toByteArray()
+        val tail = "</html>".toByteArray()
+        for (denied in listOf(true, false)) {
+            val id = ChatLimits.id()
+            val file = JSONObject().put("id", id).put("name", "../fixture.html")
+                .put("size", head.size + tail.size).put("sha256", ChatLimits.hash(head + tail))
+            val target = ChatScratch.download(context.cacheDir)
+            val parts = mutableListOf<Int>()
+            val client = downloadClient(context, id) { index ->
+                parts += index
+                when {
+                    index == 0 -> downloadPart(head)
+                    denied -> ChatIpc.result(JSONObject().put("state", "failed").put("reason", "ACCESS_DENIED"))
+                    // This part has a valid individual digest, but changes the complete file.
+                    else -> downloadPart("</HTML>".toByteArray())
+                }
+            }
+            try {
+                var verifiedParts = 0
+                val failure = runCatching {
+                    ChatTransfer.download(client, file, target) { verifiedParts++ }
+                }.exceptionOrNull()
+                assertEquals(listOf(0, 1), parts)
+                assertEquals(if (denied) 1 else 2, verifiedParts)
+                if (denied) assertEquals("ACCESS_DENIED", (failure as? ChatFailure)?.code)
+                else assertTrue(failure is IllegalArgumentException)
+                assertFalse(target.exists())
+            } finally { target.delete() }
+        }
+    }
 
     @Test fun fullSlashHeavyPartCrossesRealControllerBinderBothWays() {
         val bytes = ByteArray(ChatLimits.chunk) { -1 }

@@ -1,5 +1,14 @@
 # Testing and release gates
 
+## Chat markup attachments
+
+On each supported Android API, the controller tests read synthetic HTML
+and SVG through FileProvider, reopen the encrypted outbox and verify
+opaque file bytes and sanitized names. Local IPC replies exercise the
+download client, digest checks and cleanup after a denied part or changed
+payload. These tests have no live account and do not operate the system
+file picker. The server access tests run in the control-plane repository.
+
 ## NetBird management checks on a restricted cellular network
 
 Engine API 2 adds a private, same-UID check. The controller binds the
