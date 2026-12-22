@@ -15,6 +15,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing approved archive or explicit path cases')
 
+    def test_confirmed_route_requires_selector_and_native_acknowledgement(self):
+        self.assert_named_outcome_gate('MEASURED_CHAIN_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing selected route and actual exit cases')
+
     def test_archive_delivery_requires_transport_http_and_foreground_outcomes(self):
         self.assert_named_outcome_gate('ARCHIVE_DELIVERY_REQUIRED', [
             ('identity', 12, 'core/identity/src/test/kotlin/io/syn443/identity'),

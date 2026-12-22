@@ -1517,3 +1517,16 @@ binary limits, nonce challenge handling, authorization refresh, and receipt
 binding in the identity JVM suite. Require each named transport, HTTP, owner and
 screen test to have a real passing outcome. Hosted tests use synthetic data.
 No rollout of remote collection or production operator grants is implied.
+
+## Measured route order
+
+Exercise an ordinary chain and an adaptive path independently. The route
+card and manual lookup must show the same entry-to-exit order for a fresh
+successful check. A selector identifies a choice and is never a proxy hop.
+An adaptive commit by itself cannot prove which socket another check used.
+For a selector reaching an adaptive group, require the dialled connection
+to match that exact selection and the current owner. Only the ordered
+profile IDs may reach the UI. An older selection, changed group, additional
+proxy wrapper, unverified measurement or ambiguous dial must withhold this
+attribution. The check outcome and routing decisions remain independent.
+The exit node and a country confirmed by an HTTPS check are separate facts.

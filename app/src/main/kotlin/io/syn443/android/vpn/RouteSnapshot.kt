@@ -172,6 +172,7 @@ object RouteSnapshot {
         timings = timings - static
         codes = codes - static
         measuredPaths = measuredPaths - static
+        measuredDials = measuredDials - static
         checkPlans = checkPlans - static
         mixedStarts = emptyMap()
     }
@@ -195,6 +196,8 @@ object RouteSnapshot {
     private val ipv4Literal=Regex("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}")
     private val ipv6Literal=Regex("[0-9a-fA-F:.]{2,45}")
     private var measuredPaths=emptyMap<String,JSONArray>()
+    private var selectedDials = emptyMap<String, AdaptiveDialCommit>()
+    private var measuredDials = emptyMap<String, Pair<String, AdaptiveDialCommit>>()
     private var checkPlans=emptyMap<String,JSONObject>()
     private val codesAllowed=setOf("ok","outbound_unavailable","cancelled","dial_failed","unsupported","ssh_banner_mismatch","tls_failed","request_failed","response_failed","http_response_mismatch","exit_evidence_invalid","exit_ip_mismatch","exit_country_mismatch","path_changed","check_timeout","probe_unavailable")
     private val completedProbeFailures=setOf("dial_failed","ssh_banner_mismatch","tls_failed","request_failed","response_failed","http_response_mismatch","check_timeout")
@@ -311,6 +314,8 @@ object RouteSnapshot {
 
     @Synchronized fun invalidate() {
         overlayProgress = null
+        selectedDials = emptyMap()
+        measuredDials = emptyMap()
         current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();selectedHistory=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
         completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null;addressedKey=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
@@ -320,12 +325,18 @@ object RouteSnapshot {
     @Synchronized fun owner(scope:RouteScope?){if(live!=scope){invalidate();live=scope}}
     /** Coordinator-prepared diagnostics only; never route evidence. */
     @Synchronized internal fun adaptiveSearch(scope:RouteScope,states:Map<String,AdaptiveSearchState>,
-        dependencies:Map<String,IngressDependencyCooldown> = emptyMap()) {
+        dependencies:Map<String,IngressDependencyCooldown> = emptyMap(),
+        selected:Map<String,AdaptiveDialCommit> = emptyMap()) {
         if(scope!=live || states.size>16 || dependencies.size>16)return
         // Copy only configured adaptive rows. No graph IDs, paths, receipts or
         // native scopes are exposed by this additive diagnostic projection.
         searchScope=scope
         searches=rows.filter {it.type=="syn443-adaptive"}.mapNotNull {row->states[row.tag]?.let {row.id to it}}.toMap()
+        selectedDials = rows.mapNotNull { row ->
+            if (searches[row.id] != AdaptiveSearchState.VERIFIED) return@mapNotNull null
+            selected[row.tag]?.let { row.id to it }
+        }.toMap()
+        measuredDials = measuredDials.filterValues { (id, dial) -> selectedDials[id]?.matches(dial) == true }
         ingressDependencies=rows.filter {it.type=="syn443-adaptive"}.mapNotNull {row->dependencies[row.tag]?.let {row.id to it}}.toMap()
     }
 
@@ -337,6 +348,8 @@ object RouteSnapshot {
         ingressDependencies=ingressDependencies.filterKeys { id -> rows.none { it.id==id && it.tag in tags } }
         val ids=rows.filter {it.type=="syn443-adaptive" && it.tag in tags}.map {it.id}.toSet()
         if(adaptiveManual?.id?.let { it in ids }==true)adaptiveManual=null
+        selectedDials = selectedDials - ids
+        measuredDials = measuredDials.filterValues { it.first !in ids }
         selectedHistory = selectedHistory - ids
         observations=observations-ids;codes=codes-ids;timings=timings-ids;receipts=receipts-ids
         measuredPaths=measuredPaths-ids;checkPlans=checkPlans-ids;durations=durations-ids
@@ -548,6 +561,20 @@ object RouteSnapshot {
         completedReceipt=""
         return wire
     }
+    // Retain only the already acknowledged selection. Raw dial metadata never leaves this method.
+    private fun witnessedDial(scope: RouteScope, id: String, path: JSONArray, result: JSONObject): Pair<String, AdaptiveDialCommit>? {
+        if (scope != live || scope.config != revision || searchScope != scope || path.length() !in 2..64 ||
+            path.opt(0) != id || mixedRows.none { it.id == id }) return null
+        val ids = (0 until path.length()).map { path.opt(it) as? String ?: return null }
+        if (ids.distinct().size != ids.size || ids.dropLast(1).any { parent ->
+            rows.none { it.id == parent && it.type == "selector" }
+        }) return null
+        val terminal = ids.last()
+        val commit = selectedDials[terminal] ?: return null
+        if (!commit.witnessedBy(result.optJSONObject("adaptiveDial"))) return null
+        return terminal to commit
+    }
+
     @Synchronized fun update(scope:RouteScope,raw:String):Boolean {
         if(raw.length>16_384 || current!=scope || pending.isEmpty())return false
         val value=JSONObject(raw)
@@ -568,6 +595,7 @@ object RouteSnapshot {
         val measuredInRequest = mutableSetOf<String>()
         var nextObservations=observations;var nextCodes=codes;var nextTimings=timings;var nextReceipts=receipts;var nextPaths=measuredPaths;var nextPlans=checkPlans
         val nextDurations = durations.toMutableMap()
+        val nextDials = measuredDials.toMutableMap()
         var nextProgress = overlayProgress
         for(i in 0 until results.length()) {
             val r=results.getJSONObject(i);val id=r.getString("id");val nativeCode=r.getString("code")
@@ -605,8 +633,19 @@ object RouteSnapshot {
                     val measured = (0 until path.length()).map { path.getString(it) }
                     nextDurations[id] = RouteProbeDurations.append(durations[id], measured, pending, sampled, r.getLong("elapsedMs"))
                 } else nextDurations.remove(id)
+                nextDials.remove(id)
                 nextPaths=if(complete)nextPaths+(id to path) else nextPaths-id
                 nextPlans=if(diagnostic!=null)nextPlans+(id to diagnostic) else nextPlans-id
+            }
+            // The runner withholds socket attribution in partial heartbeats. Attach it only
+            // on the final report and only to exactly the observation retained above.
+            if (!running && ok && r.has("adaptiveDial")) {
+                val retained = nextObservations[id]
+                if (retained != null && retained.complete && retained.ok && retained.scope == scope &&
+                    retained.elapsedMs == sampled && nextCodes[id] == code && nextReceipts[id] == pending &&
+                    nextTimings[id] == r.getLong("elapsedMs") && nextPaths[id]?.toString() == path.toString()) {
+                    witnessedDial(scope, id, path, r)?.let { nextDials[id] = it }
+                }
             }
             if (row.type == "netbird" && !running) {
                 // A repeated heartbeat cannot attribute a different terminal
@@ -619,6 +658,7 @@ object RouteSnapshot {
             }
         }
         durations=nextDurations
+        measuredDials = nextDials
         overlayProgress=nextProgress
         observations=nextObservations;codes=nextCodes;timings=nextTimings;receipts=nextReceipts;measuredPaths=nextPaths;checkPlans=nextPlans
         if(addressed) {
@@ -638,6 +678,7 @@ object RouteSnapshot {
         timings = timings - id
         durations = durations - id
         measuredPaths = measuredPaths - id
+        measuredDials = measuredDials - id
         checkPlans = checkPlans - id
         receipts = receipts - id
     }
@@ -811,6 +852,13 @@ object RouteSnapshot {
                     }
                     if (currentSnapshot && state == RouteState.WORKING && row.id !in queued) {
                         durations[row.id]?.summary(now)?.let { value.put("durationDistribution", it) }
+                        if (scope != null && searchScope == scope) measuredDials[row.id]?.let { (terminal, dial) ->
+                            if (searches[terminal] == AdaptiveSearchState.VERIFIED && terminal !in queued &&
+                                selectedDials[terminal]?.matches(dial) == true && dial.sameHops(measuredPaths[terminal]) &&
+                                RouteEvidence.classify(on, ready, scope, observations[terminal], false, now) == RouteState.WORKING) {
+                                value.put("measuredAdaptiveHops", JSONArray(dial.hops))
+                            }
+                        }
                         if (sample != null && (measuredPaths[row.id]?.length() ?: 0) > 0) {
                             val remaining = RouteEvidence.DEFAULT_TTL_MS - (now - sample.elapsedMs)
                             if (remaining > 0) row.confirmedExitClass()?.let { exitClass ->

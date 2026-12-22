@@ -504,6 +504,86 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun onlySameDialCommitCanIdentifyTheSelectedGroupExit() {
+        val root = JSONObject(config(choices = 1))
+        root.getJSONArray("outbounds").put(JSONObject().put("tag", "direct").put("type", "direct"))
+            .put(JSONObject().put("tag", "chooser").put("type", "selector").put("default", "managed-00")
+                .put("outbounds", JSONArray().put("managed-00").put("direct")))
+        val checks = root.getJSONArray("route_checks")
+        checks.put(JSONObject().put("outbound", "chooser").put("required", false)
+            .put("checks", checks.getJSONObject(0).getJSONArray("checks")))
+        val raw = root.toString()
+        EngineConfig.validateAssigned(raw)
+        Harness(raw).use { h ->
+            val at = android.os.SystemClock.elapsedRealtime()
+            h.ready(at)
+            val probe = checkNotNull(h.tick(at))
+            assertEquals("commit", h.measured(probe, at, 10).getString("command"))
+            h.report(h.result(probe, "selected", 10, selected = true).put("selectionToken", 57L), at)
+            val hops = hopsOf(probe)
+            fun receipt() = JSONObject().put("schemaVersion", 1).put("scope", h.nativeScope)
+                .put("group", probe.getString("group")).put("selectionToken", 57L).put("hops", JSONArray(hops))
+            fun view(now: Long = android.os.SystemClock.elapsedRealtime()) =
+                RouteSnapshot.readAt(true, true, h.scope, now).getJSONArray("routes").getJSONObject(2)
+            fun sample(dial: JSONObject?, path: List<String> = listOf("route-3", "route-1"), divergent: Boolean = false): JSONObject {
+                val frame = JSONObject(checkNotNull(RouteSnapshot.request(h.scope, only = "route-3", force = true)))
+                val result = JSONObject().put("id", "route-3").put("complete", true).put("ok", true)
+                    .put("code", "ok").put("elapsedMs", 1).put("sampledElapsedMs", android.os.SystemClock.elapsedRealtime())
+                    .put("path", JSONArray(path))
+                if (dial != null) result.put("adaptiveDial", dial)
+                val partial = JSONObject(result.toString()).also { it.remove("adaptiveDial") }
+                if (divergent) partial.put("elapsedMs", 2)
+                val report = JSONObject().put("request", frame.getString("request")).put("running", true)
+                    .put("results", JSONArray().put(partial))
+                assertTrue(RouteSnapshot.update(h.scope, report.toString()))
+                assertFalse(view().has("measuredAdaptiveHops"))
+                report.put("running", false).put("results", JSONArray().put(result))
+                assertTrue(RouteSnapshot.update(h.scope, report.toString()))
+                return view().also {
+                    assertEquals("working", it.getString("state"))
+                    assertFalse(it.toString().contains(h.nativeScope))
+                    assertFalse(it.has("adaptiveDial") || it.has("selectionToken"))
+                }
+            }
+            assertFalse(sample(null).has("measuredAdaptiveHops"))
+            assertFalse(sample(receipt(), divergent = true).has("measuredAdaptiveHops"))
+            val shown = sample(receipt()).getJSONArray("measuredAdaptiveHops")
+            assertEquals(hops, List(shown.length()) { shown.getString(it) })
+            assertFalse(view(at + io.syn443.recovery.RouteEvidence.DEFAULT_TTL_MS + 1L).has("measuredAdaptiveHops"))
+            for (bad in listOf(
+                receipt().put("scope", Policy.hash("stale-owner")), receipt().put("group", "other"),
+                receipt().put("selectionToken", 56), receipt().put("selectionToken", "57"),
+                receipt().put("hops", JSONArray().put("foreign")), receipt().put("unapproved", "metadata"),
+                receipt().put("schemaVersion", 2), null,
+            )) assertFalse(sample(bad).has("measuredAdaptiveHops"))
+            for (path in listOf(
+                listOf("route-3", "route-2", "route-1"), listOf("route-3", "route-3", "route-1"),
+                listOf("route-1"), listOf("route-3", "route-2"),
+            )) assertFalse(sample(receipt(), path).has("measuredAdaptiveHops"))
+            assertTrue(sample(receipt()).has("measuredAdaptiveHops"))
+            RouteSnapshot.adaptiveOwnerChanged(h.scope, setOf("managed-00"))
+            assertFalse(view().has("measuredAdaptiveHops"))
+            assertEquals("working", view().getString("state"))
+        }
+    }
+
+    @Test fun adaptiveDialIdentityRequiresBoundedDistinctHopsAndExactSelection() {
+        val scope = Policy.hash("owner")
+        fun dial(hops: List<String>, token: Long = 19L) =
+            io.syn443.android.vpn.AdaptiveDialCommit.from("group", scope, token, hops)
+        val ids = mutableListOf("a", "b", "c", "d")
+        val commit = checkNotNull(dial(ids))
+        ids.clear()
+        assertEquals(listOf("a", "b", "c", "d"), commit.hops)
+        assertTrue(commit.matches(checkNotNull(dial(commit.hops))))
+        assertFalse(commit.matches(checkNotNull(dial(commit.hops, 20L))))
+        assertFalse(commit.matches(checkNotNull(dial(commit.hops.reversed()))))
+        for (bad in listOf(emptyList(), listOf("a", "a"), listOf("https://example.invalid"), commit.hops + "e"))
+            assertNull(dial(bad))
+        for (token in listOf(0L, -1L, 9_007_199_254_740_992L)) assertNull(dial(commit.hops, token))
+        assertFalse(commit.toString().contains(scope))
+    }
+
     @Test fun healthyStaticDirectCannotReplaceAnUnavailableManagedProxyOrChain() {
         val root = JSONObject(competingExitConfig(shared = false))
         root.getJSONArray("outbounds").put(JSONObject().put("type", "direct").put("tag", "static"))

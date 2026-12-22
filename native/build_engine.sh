@@ -116,6 +116,10 @@ check_body_responses() {
     done
 }
 check_selector_sessions() {
+    for test in TestRouteAdaptiveDialAttestsOnlyObservedSelectorChain TestRouteAdaptiveDialRejectsStaleAndSubstitutedStreams TestRouteAdaptiveDialWithdrawsEvidenceOnReselectionAndExpiry TestRouteAdaptiveDialPreservesLegacyWireBudget; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     local identity=TestEngineCompatibilityIdentity
     for test in "$identity" "$identity"/{current,api,orchestrator,proxy,netbird,lock,duplicate}; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and

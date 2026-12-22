@@ -137,7 +137,10 @@ class RouteCheckPlanTest {
             .put("expected_exit_class", "NON_RU"))
         plan.put("gates", JSONArray().put("b")).put("stages", JSONArray().put(JSONObject().put("leaf", "a")))
         val scope = configure(value)
-        fun snapshot(at: Long) = JSONObject().put("routeHealth", RouteSnapshot.readAt(true, true, scope, at))
+        // Match RouteSnapshot.view's owner-bound revision while advancing only the observation clock.
+        fun snapshot(at: Long) = JSONObject().put("desiredOn", true).put("engineActive", true)
+            .put("configRevision", scope.config)
+            .put("routeHealth", RouteSnapshot.readAt(true, true, scope, at).put("measurementRevision", scope.config))
         val pending = JSONObject(requireNotNull(RouteSnapshot.request(scope)))
         val skipped = JSONObject(report(pending))
         assertTrue(RouteSnapshot.update(scope, skipped.toString()))

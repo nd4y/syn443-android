@@ -66,7 +66,8 @@ type privatePath struct {
 	once                 sync.Once
 	closeErr             error
 	uncertainConstructor bool
-	firstHop             string // immutable assigned profile identity, not a target address
+	firstHop             string   // immutable assigned profile identity, not a target address
+	hops                 []string // entry to exit, same owned IDs used to construct the adapters
 }
 
 func (p *privatePath) String() string   { return "PrivatePath([redacted])" }
@@ -90,6 +91,7 @@ func buildPrivatePathBudgeted(parent context.Context, hops []string, create func
 		service.RegistryFromContext(parent) == nil || service.FromContext[adapter.OutboundManager](parent) == nil {
 		return nil, nil, errPrivatePath
 	}
+	hops = append([]string(nil), hops...)
 	seen := map[string]bool{}
 	for _, id := range hops {
 		if !privateHopID.MatchString(id) || seen[id] {
@@ -105,7 +107,7 @@ func buildPrivatePathBudgeted(parent context.Context, hops []string, create func
 	child, cancel := context.WithCancel(service.ExtendContext(parent))
 	manager := &privatePathRegistry{nodes: map[string]adapter.Outbound{}}
 	child = service.ContextWith[adapter.OutboundManager](child, manager)
-	owned := &privatePath{ctx: child, cancel: cancel, registry: manager, firstHop: hops[0]}
+	owned := &privatePath{ctx: child, cancel: cancel, registry: manager, firstHop: hops[0], hops: hops}
 	allowed := func() bool { return child.Err() == nil && (withinBudget == nil || withinBudget()) }
 	constructing := false
 	defer func() {

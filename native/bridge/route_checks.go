@@ -53,15 +53,16 @@ type routeSelectionPlan struct {
 	Paths    []routePlan `json:"paths"`
 }
 type routeResult struct {
-	ID               string   `json:"id"`
-	Complete         bool     `json:"complete"`
-	OK               bool     `json:"ok"`
-	Code             string   `json:"code"`
-	Cause            string   `json:"cause,omitempty"`
-	ElapsedMS        int64    `json:"elapsedMs"`
-	SampledElapsedMS int64    `json:"sampledElapsedMs"`
-	Path             []string `json:"path"`
-	AttemptedChecks  int      `json:"attemptedChecks,omitempty"`
+	ID               string             `json:"id"`
+	Complete         bool               `json:"complete"`
+	OK               bool               `json:"ok"`
+	Code             string             `json:"code"`
+	Cause            string             `json:"cause,omitempty"`
+	ElapsedMS        int64              `json:"elapsedMs"`
+	SampledElapsedMS int64              `json:"sampledElapsedMs"`
+	Path             []string           `json:"path"`
+	AttemptedChecks  int                `json:"attemptedChecks,omitempty"`
+	AdaptiveDial     *routeAdaptiveDial `json:"adaptiveDial,omitempty"`
 	outbound         string
 	selectionProof   bool
 	CheckPlan        *routeCheckPlanReport `json:"checkPlan,omitempty"`
@@ -202,6 +203,20 @@ func (r *routeRunner) snapshot() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	report := r.report
+	hasAdaptive := slices.ContainsFunc(report.Results, func(row routeResult) bool { return row.AdaptiveDial != nil })
+	if hasAdaptive {
+		report.Results = slices.Clone(report.Results)
+		for i, row := range report.Results {
+			if row.AdaptiveDial != nil {
+				if !r.currentAdaptiveDial(row) {
+					r.report.Results[i].AdaptiveDial = nil
+					report.Results[i].AdaptiveDial = nil
+				} else if report.Running {
+					report.Results[i].AdaptiveDial = nil
+				}
+			}
+		}
+	}
 	if slices.ContainsFunc(report.Results, func(row routeResult) bool { return row.AttemptedChecks > 0 }) &&
 		(report.Running || r.ctx == nil || r.ctx.Err() != nil || !r.allowed()) {
 		report.Results = slices.Clone(report.Results)
@@ -210,6 +225,14 @@ func (r *routeRunner) snapshot() string {
 		}
 	}
 	b, _ := json.Marshal(report)
+	// Never push an existing Android snapshot past its wire limit for
+	// optional attribution. Preserve the original report in its entirety.
+	if hasAdaptive && len(b) > 16_384 {
+		for i := range report.Results {
+			report.Results[i].AdaptiveDial = nil
+		}
+		b, _ = json.Marshal(report)
+	}
 	return string(b)
 }
 func (r *routeRunner) stop() {
@@ -592,6 +615,7 @@ func (r *routeRunner) startPlans(q routeRequest, assigned *AssignedRouteCheck) b
 				if !routeBudgetCurrent(ctx) {
 					for i := range r.report.Results {
 						r.report.Results[i].AttemptedChecks = 0
+						r.report.Results[i].AdaptiveDial = nil
 					}
 				}
 			} else if assigned.current() && ctx.Err() == nil && assigned.report.CheckPlan != nil {
@@ -680,6 +704,11 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 			r.ctx == nil || r.ctx.Err() != nil || r.ownerEpoch.Load() != owner) {
 			result.AttemptedChecks = 0
 		}
+		if result.AdaptiveDial != nil && (!result.OK || !result.Complete || result.Code != "ok" ||
+			result.SampledElapsedMS < profileStarted || result.SampledElapsedMS == math.MaxInt64 ||
+			r.ctx == nil || r.ctx.Err() != nil || r.ownerEpoch.Load() != owner) {
+			result.AdaptiveDial = nil
+		}
 	}()
 	if programErr != nil {
 		result.OK, result.Complete, result.Code = false, false, "unsupported"
@@ -744,6 +773,8 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		return
 	}
 	pathChanged := false
+	pin := r.adaptivePin(p.Outbound, result.Path, expectedChoices)
+	attested := 0
 	observePath := func() {
 		if !pathChanged {
 			path, concrete := r.path(p.Outbound, nil)
@@ -757,7 +788,18 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 			return nil, errLeaseExpired
 		}
 		observePath()
+		var adaptive *routeAdaptiveWitness
+		if pin != nil {
+			c, adaptive = pin.witness(c)
+		}
 		conn, err := outbound.DialContext(c, n, a)
+		if pin != nil {
+			if err == nil && pin.confirmed(adaptive, conn) {
+				attested++
+			} else {
+				pin = nil
+			}
+		}
 		observePath()
 		if err != nil {
 			return nil, err
@@ -807,6 +849,11 @@ func (r *routeRunner) runPlan(ctx context.Context, p routePlan) (result routeRes
 		if result.OK {
 			result.OK, result.Complete, result.Code = false, false, "probe_unavailable"
 		}
+	} else if pin != nil && result.OK && result.Complete && attempted > 0 && attested == len(p.Checks) &&
+		attempted == len(p.Checks) && result.Path[0] == p.ID && pin.current() {
+		// Copy the bounded identifiers only. No private owner or flow escapes.
+		dial := pin.dial
+		result.AdaptiveDial = &dial
 	} else if node := r.nodes[p.Outbound]; fixed && result.Complete && len(p.Checks) > 1 &&
 		node.Kind == netbird.Type && node.ID == p.ID {
 		// The prefix includes the first definitive failure. This is diagnostic

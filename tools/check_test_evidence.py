@@ -1049,6 +1049,15 @@ ARCHIVE_AND_EXIT_REQUIRED = {'emulator': [('io.syn443.android.ManagedAdaptiveRou
 if mode in ARCHIVE_AND_EXIT_REQUIRED:
     assert set(ARCHIVE_AND_EXIT_REQUIRED[mode]) <= set(identities), 'Missing approved archive or explicit path cases'
 
+MEASURED_CHAIN_REQUIRED = {'emulator': [('io.syn443.android.VerifiedRoutePathTest', 'selectedGroupsShowOnlyEntryToExitAndLoseProofAfterOwnerChange'),
+              ('io.syn443.android.VerifiedRoutePathTest', 'adaptivePathRequiresVerifiedCurrentMeasurementAndHidesUnsafeValues'),
+              ('io.syn443.android.VerifiedRoutePathTest', 'mixedRouteNeverBorrowsAnIndependentAdaptiveCommit'),
+              ('io.syn443.android.VerifiedRoutePathTest', 'sameDialAdaptiveGroupRequiresOnlySelectorsAndOneTerminalAdaptiveNode'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'onlySameDialCommitCanIdentifyTheSelectedGroupExit'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'adaptiveDialIdentityRequiresBoundedDistinctHopsAndExactSelection')]}
+if mode in MEASURED_CHAIN_REQUIRED:
+    assert set(MEASURED_CHAIN_REQUIRED[mode]) <= set(identities), 'Missing selected route and actual exit cases'
+
 ARCHIVE_DELIVERY_REQUIRED = {
     'identity': [
         ('io.syn443.identity.SupportArchiveTransportTest', 'archiveTransportBindsExactBodyAndFreshAuthorityOnEveryNonceRetry'),

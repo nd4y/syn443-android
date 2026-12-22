@@ -254,7 +254,11 @@ func (o *privateAdaptiveOutbound) DialContext(ctx context.Context, network strin
 	if err != nil {
 		return nil, errPrivatePath
 	}
-	return h.dialTCP(o.group, ctx, network, destination)
+	conn, err := h.dialTCP(o.group, ctx, network, destination)
+	if witness, _ := ctx.Value(routeAdaptiveDialKey{}).(*routeAdaptiveWitness); witness != nil {
+		witness.observe(o, conn, err)
+	}
+	return conn, err
 }
 
 func (*privateAdaptiveOutbound) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {

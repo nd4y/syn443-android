@@ -319,8 +319,16 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
             val until = ingressFences[key] ?: return@mapNotNull null
             IngressDependencyCooldown.create(lastNow, until)?.let { wire.groupTags().getValue(id) to it }
         }.toMap()
+        val selected = if (waiting) emptyMap() else order.mapNotNull { id ->
+            val group = groups.getValue(id)
+            val current = group.current ?: return@mapNotNull null
+            if (group.search != AdaptiveSearchState.VERIFIED) return@mapNotNull null
+            AdaptiveDialCommit.from(id, nativeScope, group.selectionToken, current.hops)?.let {
+                wire.groupTags().getValue(id) to it
+            }
+        }.toMap()
         RouteSnapshot.adaptiveSearch(scope,order.associate {id->wire.groupTags().getValue(id) to
-            if(waiting)AdaptiveSearchState.WAITING_CONTEXT else groups.getValue(id).search}, dependencies)
+            if(waiting)AdaptiveSearchState.WAITING_CONTEXT else groups.getValue(id).search}, dependencies, selected)
         // A callback-owned ticket can be cancelled only through its addressed job.
         val request=manualCheck?.takeUnless {waiting || it.onFinish!=null}
         val work=pending?.takeIf {request!=null && it.manual===request}
