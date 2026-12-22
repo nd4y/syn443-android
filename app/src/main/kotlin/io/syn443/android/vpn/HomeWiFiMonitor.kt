@@ -60,6 +60,28 @@ internal class HomeWiFiMonitor(private val elapsed: () -> Long) {
         }
     }
 
+    /** During an intentional peer replacement there must be no outstanding
+     * home handshake. The proof follows only a confirmed engine exit and cannot
+     * gain time, become a fresh observation, or outlive the signed lease. */
+    fun ordinaryForReturn(current: HomeProofScope): Boolean =
+        worker == null && current == scope && deadline(current) == 0L
+
+    fun pinnedForReturn(previous: HomeProofScope, expectedUntil: Long, lease: Long): Boolean {
+        val now = elapsed()
+        return now >= 0 && worker == null && previous == scope && now < expectedUntil &&
+            expectedUntil == minOf(validUntil, lease)
+    }
+
+    fun resumeAfterReturn(previous: HomeProofScope, next: HomeProofScope, expectedUntil: Long, lease: Long): Boolean {
+        if (!pinnedForReturn(previous, expectedUntil, lease) || next.path.engine.isBlank() ||
+            next.path.engine == previous.path.engine ||
+            previous.copy(path = previous.path.copy(engine = next.path.engine)) != next) return false
+        scope = next
+        validUntil = expectedUntil
+        nextAt = minOf(nextAt, expectedUntil)
+        return true
+    }
+
     fun deadline(current: HomeProofScope?): Long =
         if (current != null && current == scope && elapsed() < validUntil) validUntil else 0L
 

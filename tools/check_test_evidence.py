@@ -1050,6 +1050,32 @@ RESTRICTED_OWNER_REQUIRED = {
 if mode in RESTRICTED_OWNER_REQUIRED:
     assert set(RESTRICTED_OWNER_REQUIRED[mode]) <= set(identities), 'Missing confirmed owner and probe scheduling outcomes'
 
+WIFI_RETURN_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnWifiOwnerRequiresExactTransportAndUntimedReport'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnHomeWifiOwnerRequiresSignedCurrentProof'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnHomeWifiOwnerRetiresPreviousAcknowledgement'),
+        ('io.syn443.android.WifiReturnAdmissionTest', 'bothWifiModesRequireDirectReceiptAndConfirmedExit'),
+        ('io.syn443.android.WifiReturnAdmissionTest', 'wifiCannotBorrowMissingStaleOrCellularEvidence'),
+        ('io.syn443.android.WifiReturnAdmissionTest', 'wifiLossAndHomeExpiryRetirePendingDirectReceipt'),
+        ('io.syn443.android.WifiReturnAdmissionTest', 'wifiReadyCannotResumeOnAnotherLinkOrLease'),
+        ('io.syn443.android.WifiReturnEvidenceTest', 'oneBatchCreatesOneBoundedGrantWithoutRenewals'),
+        ('io.syn443.android.WifiReturnEvidenceTest', 'failedDelayedOrReplayedBatchesCannotAuthorizeReturn'),
+        ('io.syn443.android.WifiReturnEvidenceTest', 'homeDeadlineAndModeMustMatchExactly'),
+        ('io.syn443.android.WifiReturnEvidenceTest', 'lossAndPathOrPolicyChangesRevokeTheOriginalProof'),
+        ('io.syn443.android.WifiReturnEvidenceTest', 'freezePinsOnlyTheCurrentBatchAcrossConfirmedExit'),
+        ('io.syn443.android.WifiReturnEvidenceTest', 'cellularAndWifiEvidenceCannotCrossTransports'),
+        ('io.syn443.android.WifiReturnEvidenceTest', 'cellularDetectorRejectsWifiBeforeSchedulingOrCharging'),
+        ('io.syn443.android.WifiReturnBatchTest', 'onlyTheSelectedValidatedIpv4LinkCanReturn'),
+        ('io.syn443.android.WifiReturnBatchTest', 'newlyValidatedWifiNeedsAnAckOnlyForOptedInDetouredPeer'),
+        ('io.syn443.android.WifiReturnBatchTest', 'batchCannotCrossEpochLoginOrManualChoice'),
+        ('io.syn443.android.WifiReturnBatchTest', 'homeReceiptFollowsOnlyTheNewEngineWithoutExtendingItsLifetime'),
+        ('io.syn443.android.WifiReturnBatchTest', 'homeRefreshOrFailedRevalidationPreventsAnOwnerTransfer'),
+    ],
+}
+if mode in WIFI_RETURN_REQUIRED:
+    assert set(WIFI_RETURN_REQUIRED[mode]) <= set(identities), 'Missing verified Wi-Fi management return outcomes'
+
 CELLULAR_RETURN_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ManagedAdaptiveRoutesTest', 'directReturnOwnerRequiresFreshAutomaticCellularReport'),

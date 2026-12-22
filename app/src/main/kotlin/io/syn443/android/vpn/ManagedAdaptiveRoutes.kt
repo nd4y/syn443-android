@@ -13,6 +13,7 @@ import io.syn443.decision.ProbeVerdict
 import io.syn443.decision.RouteFrontier
 import io.syn443.decision.RouteHealthMemory
 import io.syn443.policy.Policy
+import io.syn443.recovery.PhysicalTransport
 import io.syn443.recovery.RouteFailureCause
 import io.syn443.recovery.RouteScope
 import kotlinx.serialization.json.jsonObject
@@ -142,6 +143,10 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val selectedAt:Long,val until:Long)
     private val ingressFences=HashMap<IngressKey,Long>()
     var homeProofUntil=0L
+        set(value) {
+            if (value != field) restrictedAckAt = -1L
+            field = value
+        }
     var modeOverrideUntil=0L
         set(value) {
             if (value != field) restrictedAckAt = -1L
@@ -149,6 +154,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         }
     internal data class RestrictedProbeOwner(
         val nativeEpoch: Long, val nativeScope: String, val modeUntilBootMs: Long,
+        val homeProofUntilBootMs: Long = 0L,
     ) {
         override fun toString() = "RestrictedProbeOwner([redacted])"
     }
@@ -431,17 +437,22 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
      * next start. Match that command without retaining its receipt or callbacks.
      * Neither a selected route nor the local configure request proves ownership. */
     private fun acknowledgeRestrictedOwner(raw: JSONObject, now: Long, completed: Pending? = null) {
-        val plan = boundPolicy?.restrictedNetBird ?: return
-        if (mode != NetworkMode.CELLULAR_RESTRICTED && mode != NetworkMode.CELLULAR) return
+        val policy = boundPolicy ?: return
+        val plan = policy.restrictedNetBird ?: return
+        if (mode == NetworkMode.UNKNOWN) return
         val code = raw.opt("code") as? String ?: return
         if (completed != null) completedProbe = CompletedProbe(completed.request, completed.group, completed.path.hops, code)
         val age = raw.opt("workAgeMs")
         if (nativeRunning || !addressedOwnerLive(now) || raw.opt("policyScope") != policyScope ||
-            raw.has("homeProofUntilBootMs") ||
             (age != 0 && age != 0L) || raw.opt("groupSelected") !is Boolean) return
-        // Go omits modeUntilBootMs when the automatic cellular mode has no
-        // temporary grant. Even an explicit zero or null is a different report.
-        if (mode == NetworkMode.CELLULAR) {
+        // The native snapshot omits zero deadlines. Only HOME_WIFI carries
+        // homeProofUntilBootMs, and it must acknowledge this exact proof.
+        if (mode == NetworkMode.HOME_WIFI) {
+            if (policy.homeProof == null || homeProofUntil <= now || homeProofUntil > policy.leaseDeadlineElapsed ||
+                homeProofUntil - now > HomeWiFiMonitor.VALID_MS ||
+                safeInteger(raw, "homeProofUntilBootMs") != homeProofUntil) return
+        } else if (homeProofUntil != 0L || raw.has("homeProofUntilBootMs")) return
+        if (mode != NetworkMode.CELLULAR_RESTRICTED) {
             if (plan.directReturnIPv4 == null || boundModeStamp.isNullOrBlank() ||
                 modeOverrideUntil != 0L || raw.has("modeUntilBootMs")) return
         } else if (safeInteger(raw, "modeUntilBootMs") != modeOverrideUntil) return
@@ -467,7 +478,7 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
                 else -> return
             }
         }
-        restrictedOwner = RestrictedProbeOwner(nativeEpoch, nativeScope, modeOverrideUntil)
+        restrictedOwner = RestrictedProbeOwner(nativeEpoch, nativeScope, modeOverrideUntil, homeProofUntil)
         restrictedAckAt = now
     }
 
@@ -479,9 +490,17 @@ internal class ManagedAdaptiveRoutes private constructor(private val wire:Adapti
         val plan = policy.restrictedNetBird ?: return null
         val (scope, choice) = fence
         val route = scope.route
+        val transport = when (mode) {
+            NetworkMode.CELLULAR, NetworkMode.CELLULAR_RESTRICTED -> PhysicalTransport.CELLULAR
+            NetworkMode.WIFI, NetworkMode.HOME_WIFI -> PhysicalTransport.WIFI
+            else -> return null
+        }
+        if (scope.transport != transport || scope.homeUntil != homeProofUntil ||
+            owner.homeProofUntilBootMs != homeProofUntil) return null
         val validUntil = if (viaVless) {
-            if (mode != NetworkMode.CELLULAR || plan.directReturnIPv4 == null || modeOverrideUntil != 0L ||
+            if (mode == NetworkMode.CELLULAR_RESTRICTED || plan.directReturnIPv4 == null || modeOverrideUntil != 0L ||
                 choice.stamp != boundModeStamp) return null
+            if (mode == NetworkMode.HOME_WIFI && (policy.homeProof == null || homeProofUntil <= now)) return null
             policy.leaseDeadlineElapsed
         } else {
             if (mode != NetworkMode.CELLULAR_RESTRICTED || modeOverrideUntil <= 0L) return null
