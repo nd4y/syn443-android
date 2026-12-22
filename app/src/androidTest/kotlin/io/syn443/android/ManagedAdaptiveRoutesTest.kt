@@ -11,6 +11,7 @@ import io.syn443.android.vpn.adaptiveNetworkMode
 import io.syn443.android.vpn.allowOptionalRouteProbe
 import io.syn443.decision.Decision
 import io.syn443.decision.NetworkMode
+import io.syn443.policy.HomeWiFiProof
 import io.syn443.policy.Policy
 import io.syn443.recovery.RouteScope
 import io.syn443.recovery.PhysicalTransport
@@ -642,18 +643,26 @@ class ManagedAdaptiveRoutesTest {
     }
 
     private fun restrictedProbe(viaVless: Boolean = false, allowReturn: Boolean = viaVless,
+                                wifiMode: NetworkMode? = null, includeHome: Boolean = wifiMode == NetworkMode.HOME_WIFI,
                                 block: Harness.(OverlayHandoff.Fence, AdaptivePolicyBinding) -> Unit) {
         val overlay = OverlayHandoffTest.Fixture(restricted = !viaVless, allowReturn = allowReturn)
+        val home = if (!includeHome) null else JSONObject().put("hostname", "proof.example.invalid")
+            .put("address", listOf(10, 51, 1, 6).joinToString(".")).put("port", 443)
+            .put("spkiSha256", "A".repeat(43))
         // Include a metered cellular route so this fixture can also drive
         // a complete adaptive command alongside the management probe.
         val raw = JSONObject(overlay.raw).put("adaptive_routes", JSONObject(config(choices = 1))
-            .getJSONObject("adaptive_routes")).toString()
+            .getJSONObject("adaptive_routes")).apply { if (home != null) put("home_proof", home) }.toString()
         Harness(raw).use { h ->
-            val scope = overlay.scope.copy(route = h.scope, requireHandoffConfirmation = true)
+            val scope = overlay.scope.copy(route = h.scope, requireHandoffConfirmation = true,
+                transport = if (wifiMode == null) PhysicalTransport.CELLULAR else PhysicalTransport.WIFI,
+                homeUntil = if (wifiMode == NetworkMode.HOME_WIFI) 120_000L else 0L)
             val policy = AdaptivePolicyBinding(scope.policyRevision, h.scope.config, scope.policyAuthority,
-                scope.lease, scope.boot, cellularDetection = overlay.grantPlan, restrictedNetBird = overlay.plan)
-            val choice = overlay.choice.copy(scope = overlay.choice.scope.copy(engine = h.scope.engine,
+                scope.lease, scope.boot, homeProof = home?.let { HomeWiFiProof.parse(Policy.json.parseToJsonElement(it.toString())) },
+                cellularDetection = overlay.grantPlan, restrictedNetBird = overlay.plan)
+            val choice = overlay.choice.copy(effective = wifiMode ?: overlay.mode, scope = overlay.choice.scope.copy(engine = h.scope.engine,
                 contentHash = h.scope.config)).withAutomaticCellularDeadline(overlay.proof.detection.until)
+            h.controller.homeProofUntil = scope.homeUntil
             h.controller.modeOverrideUntil = if (viaVless) 0L else choice.validUntil
             h.controller.bind(h.scope, choice.effective, policy, overlay.clock, scope.physical, choice.stamp)
             h.epoch = 3L
@@ -731,8 +740,14 @@ class ManagedAdaptiveRoutesTest {
             report(modeReport(), 32_000)
             assertNotNull(controller.restrictedProbeOwner(fence, 32_000))
             assertNull(controller.restrictedProbeOwner(fence, 32_000, viaVless = true))
+            assertNull(controller.restrictedProbeOwner(fence.copy(scope = fence.scope.copy(transport = PhysicalTransport.WIFI)), 32_000))
         }
         restrictedProbe(viaVless = true) { fence, policy ->
+            report(status(), 32_000)
+            assertNotNull(controller.restrictedProbeOwner(fence, 32_000, viaVless = true))
+            assertNull(controller.restrictedProbeOwner(fence.copy(scope = fence.scope.copy(transport = PhysicalTransport.WIFI)),
+                32_000, viaVless = true))
+            // These views still refer to the original cellular path.
             for (mode in listOf(NetworkMode.WIFI, NetworkMode.HOME_WIFI)) {
                 val view = fence.choice.copy(effective = mode)
                 controller.bind(scope, mode, policy, 32_000, fence.scope.physical, view.stamp)
@@ -746,6 +761,112 @@ class ManagedAdaptiveRoutesTest {
             }
         }
     }
+
+    @Test fun directReturnWifiOwnerRequiresExactTransportAndUntimedReport() {
+        restrictedProbe(viaVless = true, wifiMode = NetworkMode.WIFI) { fence, _ ->
+            var now = 32_000L
+            fun owner(address: OverlayHandoff.Fence = fence) = controller.restrictedProbeOwner(address, now, viaVless = true)
+            assertNull(owner())
+            report(status(), now)
+            val first = checkNotNull(owner())
+            assertEquals(0L, first.modeUntilBootMs)
+            assertEquals(0L, first.homeProofUntilBootMs)
+            assertNull(controller.restrictedProbeOwner(fence, now))
+            for (path in listOf(fence.scope.copy(transport = PhysicalTransport.CELLULAR),
+                fence.scope.copy(transport = PhysicalTransport.OTHER), fence.scope.copy(homeUntil = now + 1),
+                fence.scope.copy(physical = PhysicalPathToken()), fence.scope.copy(lease = fence.scope.lease - 1),
+                fence.scope.copy(grantHash = Policy.hash("different-grant")))) {
+                assertNull(owner(fence.copy(scope = path)))
+            }
+            for (view in listOf(fence.choice.copy(source = "assigned"), fence.choice.copy(source = "manual"),
+                fence.choice.copy(stamp = "stale"), fence.choice.copy(effective = NetworkMode.CELLULAR),
+                fence.choice.copy(validUntil = fence.scope.lease - 1))) {
+                assertNull(owner(fence.copy(choice = view)))
+            }
+            for (field in listOf("modeUntilBootMs", "homeProofUntilBootMs")) {
+                for (value in listOf(0L, JSONObject.NULL, 100_000L)) {
+                    report(status().put(field, value), ++now)
+                    assertNull(owner())
+                    report(status(), ++now)
+                    assertEquals(first, owner())
+                }
+            }
+            now += 30_000L
+            assertNull(owner())
+        }
+        restrictedProbe(viaVless = true, allowReturn = false, wifiMode = NetworkMode.WIFI) { fence, _ ->
+            report(status(), 32_000)
+            assertNull(controller.restrictedProbeOwner(fence, 32_000, viaVless = true))
+        }
+    }
+
+    @Test fun directReturnHomeWifiOwnerRequiresSignedCurrentProof() {
+        restrictedProbe(viaVless = true, wifiMode = NetworkMode.HOME_WIFI, includeHome = false) { fence, _ ->
+            report(status().put("homeProofUntilBootMs", fence.scope.homeUntil), 32_000)
+            assertNull(controller.restrictedProbeOwner(fence, 32_000, viaVless = true))
+        }
+        restrictedProbe(viaVless = true, wifiMode = NetworkMode.HOME_WIFI) { fence, _ ->
+            val until = fence.scope.homeUntil
+            var now = 32_000L
+            fun owner(address: OverlayHandoff.Fence = fence) = controller.restrictedProbeOwner(address, now, viaVless = true)
+            fun homeReport() = status().put("homeProofUntilBootMs", until)
+            report(status(), now)
+            assertNull(owner())
+            assertEquals(until, commands.single().getLong("homeProofUntilBootMs"))
+            report(homeReport(), ++now)
+            val first = checkNotNull(owner())
+            assertEquals(until, first.homeProofUntilBootMs)
+            assertEquals(0L, first.modeUntilBootMs)
+            assertNull(controller.restrictedProbeOwner(fence, now))
+            assertNull(owner(fence.copy(scope = fence.scope.copy(homeUntil = until - 1))))
+            assertNull(owner(fence.copy(scope = fence.scope.copy(transport = PhysicalTransport.CELLULAR))))
+            assertNull(owner(fence.copy(choice = fence.choice.copy(effective = NetworkMode.WIFI))))
+            assertNull(owner(fence.copy(choice = fence.choice.copy(stamp = "retired"))))
+            for (invalid in listOf(status(), homeReport().put("homeProofUntilBootMs", JSONObject.NULL),
+                homeReport().put("homeProofUntilBootMs", until.toString()), homeReport().put("homeProofUntilBootMs", until - 1),
+                homeReport().put("modeUntilBootMs", 0), homeReport().put("modeUntilBootMs", until))) {
+                report(invalid, ++now)
+                assertNull(owner())
+                report(homeReport(), ++now)
+                assertEquals(first, owner())
+            }
+            now = until - 1
+            report(homeReport(), now)
+            assertEquals(first, owner())
+            now = until
+            assertNull(owner())
+            controller.homeProofUntil = fence.scope.lease + 1
+            now++
+            report(status().put("homeProofUntilBootMs", controller.homeProofUntil), now)
+            assertNull(owner(fence.copy(scope = fence.scope.copy(homeUntil = controller.homeProofUntil))))
+        }
+    }
+
+    @Test fun directReturnHomeWifiOwnerRetiresPreviousAcknowledgement() =
+        restrictedProbe(viaVless = true, wifiMode = NetworkMode.HOME_WIFI) { fence, _ ->
+            val original = fence.scope.homeUntil
+            val next = fence.copy(scope = fence.scope.copy(homeUntil = original + 10_000L))
+            fun owner(address: OverlayHandoff.Fence, now: Long) = controller.restrictedProbeOwner(address, now, viaVless = true)
+            val oldFrame = status().put("homeProofUntilBootMs", original)
+            report(oldFrame, 32_000)
+            val first = checkNotNull(owner(fence, 32_000))
+            controller.homeProofUntil = 0L
+            controller.homeProofUntil = original
+            assertNull(owner(fence, 32_000))
+            controller.homeProofUntil = next.scope.homeUntil
+            assertNull(owner(fence, 32_100))
+            assertNull(owner(next, 32_100))
+            report(oldFrame, 32_200)
+            assertNull(owner(next, 32_200))
+            report(status().put("homeProofUntilBootMs", next.scope.homeUntil), 32_300)
+            assertNull(owner(fence, 32_300))
+            val renewed = checkNotNull(owner(next, 32_300))
+            assertEquals(first.nativeEpoch, renewed.nativeEpoch)
+            assertEquals(first.nativeScope, renewed.nativeScope)
+            assertEquals(next.scope.homeUntil, renewed.homeProofUntilBootMs)
+            report(oldFrame, 32_400)
+            assertNull(owner(next, 32_400))
+        }
 
     @Test fun directReturnOwnerWaitsForRouteCompletionAndNewEpoch() = restrictedProbe(viaVless = true) { fence, _ ->
         fun owner(now: Long) = controller.restrictedProbeOwner(fence, now, viaVless = true)

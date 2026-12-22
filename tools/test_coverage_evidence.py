@@ -12,6 +12,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing confirmed owner and probe scheduling outcomes')
 
+    def test_wifi_return_requires_fresh_physical_and_management_evidence(self):
+        self.assert_named_outcome_gate('WIFI_RETURN_REQUIRED', [
+            ('emulator', 19, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing verified Wi-Fi management return outcomes')
+
     def test_direct_return_controller_and_retirement(self):
         self.assert_named_outcome_gate('CELLULAR_RETURN_REQUIRED', [
             ('emulator', 14, 'app/src/androidTest/kotlin/io/syn443/android'),

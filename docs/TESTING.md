@@ -16,6 +16,26 @@ Native CI requires five bridge and five peer cases both normally and
 under the race detector. Fixtures use synthetic sockets or local test
 peers. These checks exercise the components separately.
 
+## Verified Wi-Fi return for an enrolled peer
+
+A validated Wi-Fi path, including a late Android validation, needs
+a native acknowledgement of its current network epoch. The existing
+mandatory HTTPS checks must all pass on the same activation and device
+session. The resulting observation can admit a separate management
+check for at most 30 seconds. No more than one observation is issued
+per minute. Failed and synthetic batches cannot grant access.
+
+For home Wi-Fi, a signed home proof must still be current and no home
+verification can be running. After confirmed retirement the original
+deadline may follow a new engine on exactly the same link. The
+replacement cannot extend the proof. Neither Wi-Fi mode can reuse
+a cellular vote.
+
+Nineteen required emulator outcomes cover the admission, evidence,
+network reports, expiry, descriptor transfer and restart boundaries.
+They do not replace radio tests. Negotiation remains disabled pending
+cold-start handling and end-to-end verification.
+
 ## Return from VLESS on ordinary cellular
 
 The controller requests a direct observation only when the current
@@ -36,7 +56,7 @@ unconnected socket and cannot count as evidence of a restricted path.
 Fourteen emulator checks cover these conditions and use a loopback
 listener for descriptor transfer. A stale or cancelled call must
 discard any late host handle. This suite does not prove a live
-provider or a return on Wi-Fi.
+provider or a physical handover.
 
 Engine API 2 introduced a private, same-UID check. The controller binds the
 current automatic cellular decision, policy, peer namespace, direct owner
@@ -64,8 +84,8 @@ revocation. The tests drive the handoff directly with simulated observations.
 The ordinary service passes the exact launch stamp from render through bind.
 
 The client still declines policies with the restricted detour marker.
-Initial startup, the Wi-Fi return path and verification with a managed
-peer remain prerequisites for advertising the capability. A failed check, a cancelled transition
+Initial startup and verification with a managed peer remain
+prerequisites for advertising the capability. A failed check, a cancelled transition
 or an uncertain stop cannot authorize another path. Verify the complete
 transition with a managed peer and independent network observations.
 

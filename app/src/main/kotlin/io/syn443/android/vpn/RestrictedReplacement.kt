@@ -1,6 +1,7 @@
 package io.syn443.android.vpn
 
 import io.syn443.android.support.EffectiveConfig
+import io.syn443.decision.NetworkMode
 import java.io.File
 
 /** Controller handler only. The old engine's running address stops being
@@ -14,6 +15,8 @@ internal class RestrictedReplacement(
     private val elapsed: () -> Long,
 ) {
     val targetVless: Boolean get() = permit.targetVless
+    val targetMode: NetworkMode get() = permit.targetMode
+    val sourceScope: CellularModeScope get() = permit.sourceScope
 
     private enum class Phase { OFFERED, DRAINING, RELEASED, RENDERING, RENDERED, DISPATCHED, FINISHED }
     private var phase = Phase.OFFERED

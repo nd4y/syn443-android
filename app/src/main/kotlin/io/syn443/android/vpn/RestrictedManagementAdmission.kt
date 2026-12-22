@@ -6,7 +6,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import io.syn443.decision.AdaptiveProbeBudget
 import io.syn443.decision.Decision
-import io.syn443.decision.NetworkMode
 import io.syn443.identity.ManagedOverlay
 import io.syn443.policy.RestrictedNetBirdPolicy
 
@@ -68,16 +67,15 @@ internal class RestrictedManagementAdmission(
             grant.latestStartMs - grant.observedAtMs > AdaptiveProbeBudget.MAX_HANDOFF_MS) return false
         val plan = policy.restrictedNetBird ?: return false
         val bound = current() ?: return false
-        val (scope, choice) = bound.fence
+        val scope = bound.fence.scope
         val route = scope.route
         val detection = handoff.eligible(policy, material, detector, bound.viaVless, bound.fence) ?: return false
         if (bound.viaVless) {
-            if (detection.mode != NetworkMode.CELLULAR || directSocket == null || plan.directReturnIPv4 == null) return false
-        } else if (detection.mode != NetworkMode.CELLULAR_RESTRICTED ||
-            !RestrictedManagementHost.validRequest(plan.overlayTag, material.namespace, plan.restrictedDetour,
+            if (directSocket == null || plan.directReturnIPv4 == null) return false
+        } else if (!RestrictedManagementHost.validRequest(plan.overlayTag, material.namespace, plan.restrictedDetour,
                 bound.epoch, bound.nativeScope)) return false
         observed = now
-        deadline = minOf(now + 30_000L, scope.lease, choice.validUntil, detection.until)
+        deadline = bound.fence.deadline(detection, now + 30_000L)
         owner = bound
         proof = detection
         if (!valid(now)) return false

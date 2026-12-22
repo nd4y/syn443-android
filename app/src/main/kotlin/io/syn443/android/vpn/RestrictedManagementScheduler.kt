@@ -1,7 +1,6 @@
 package io.syn443.android.vpn
 
 import io.syn443.decision.Decision
-import io.syn443.decision.NetworkMode
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -50,8 +49,9 @@ internal class RestrictedManagementScheduler(
         val address = current() ?: return false
         if (address.viaVless && directSocket == null) return false
         val proof = handoff.eligible(policy, material, detector, address.viaVless, address.fence) ?: return false
-        val expected = if (address.viaVless) NetworkMode.CELLULAR else NetworkMode.CELLULAR_RESTRICTED
-        if (proof.mode != expected || spent === proof) return false
+        // eligible binds the previous owner to the transport and exact evidence
+        // source. A Wi-Fi result can authorize a direct return only.
+        if (spent === proof) return false
         val request = RestrictedManagementAdmission(policy, material, detector, handoff, {
             // The handler may have renewed a decision for the same network
             // while this worker was queued. The charge belongs to this vote.
