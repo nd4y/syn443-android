@@ -543,21 +543,81 @@ class LoginControllerTest {
         } catch(e:Throwable) {failure=e;throw e}
         finally {try {f.cleanup()} catch(e:Throwable) {if(failure==null)throw e else failure.addSuppressed(e)}}
     }
+    private fun signed(value:Any,root:TrustAnchor,key:java.security.KeyPair,type:String):String {
+        val document=when(value) {
+            is ServiceDescriptor->Canonical.json.encodeToString(value)
+            is RootTransition->Canonical.json.encodeToString(value)
+            else->error("unsupported synthetic signed object")
+        }
+        val header="""{"alg":"ES256","kid":"${root.id}","typ":"$type"}"""
+        val input=Identity.encode(header.toByteArray(Charsets.US_ASCII))+"."+
+            Identity.encode(Canonical.encode(Canonical.parse(document)).toByteArray(Charsets.UTF_8))
+        val signature=Signature.getInstance("SHA256withECDSA").run {initSign(key.private);update(input.toByteArray(Charsets.US_ASCII));sign()}
+        return input+"."+Identity.encode(Identity.derToRaw(signature))
+    }
+
+    @Test fun activeAccountRejectsInvitationsBeforeChangingItsSessionPolicyOrKeys() {
+        val offline=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
+        val anchor=TrustAnchor("synthetic-invite-root",Base64.getEncoder().encodeToString(offline.public.encoded),1)
+        fixture(testTrustAnchor=anchor) {f->
+            val device=f.server.bootstrap
+            val now=System.currentTimeMillis()/1000
+            val meta=AdminBootstrap("https://admin-id.example.invalid/realms/control",AdminBootstrap.CLIENT_ID,
+                AdminBootstrap.AUDIENCE,"https://admin-api.example.invalid",AdminBootstrap.ASSURANCE_ACR)
+            val descriptor=ServiceDescriptor(1,"syn443-client-bootstrap",1,1,device.serviceId,device.issuer,
+                device.clientId,device.apiOrigin,device.roots,now,now,now+3600,adminBootstrap=meta)
+            val manifest=signed(descriptor,anchor,offline,"syn443-bootstrap+jws")
+            val code=Identity.random()
+            fun link(origin:String)= "syn443://enroll/v1?"+Identity.form(linkedMapOf(
+                "service" to device.serviceId,"origin" to origin,"code" to code,"bootstrap" to manifest))
+            val valid=link(device.apiOrigin)
+            val trust=BootstrapTrustStore(context,f.namespace+"-trust",anchor)
+            // The unmodified invitation is valid for this installation, including its admin metadata.
+            assertEquals(device,trust.preview(valid).bootstrap())
+            f.server.policyReady=true
+            f.controller.callback(f.begin());f.idle()
+            val ticket=f.controller.assignmentTicket()
+            assertTrue(f.controller.beginAssignment(ticket,emptyList()));f.idle()
+            assertTrue(f.controller.finishAssignment(ticket,listOf(true),true));f.idle()
+            val owner=f.journal.snapshot()
+            assertEquals(LoginPhase.POLICY_CACHED,owner.phase)
+            val assignment=checkNotNull(f.journal.readAssignment(owner))
+            assertEquals("committed",assignment.journal.phase)
+            assertNotNull(assignment.journal.active)
+            val protectedBody=f.journal.readProtected(owner)
+            val session=checkNotNull(LoginPayload.decode(protectedBody,owner).session).session
+            assertTrue(session==f.server.sessions.getValue(owner.thumbprint))
+            val publicKey=DeviceKey.open(owner.keyAlias).publicKey.encoded
+            fun signingKeys()=java.util.Collections.list(java.security.KeyStore.getInstance("AndroidKeyStore")
+                .apply {load(null)}.aliases()).filter {it.startsWith("syn443-dpop-") || it.startsWith("syn443-admin-dpop-")}.toSet()
+            val keys=signingKeys()
+            assertTrue(owner.keyAlias in keys)
+            val paths=f.server.paths.toList()
+            assertNull(f.controller.adminDiscoveryContext())
+            for (incoming in listOf(valid,valid+"&role=admin",link("https://foreign.example.invalid"),
+                valid.replaceFirst("syn443:","other:"),valid)) {
+                val id=UUID.randomUUID().toString().replace("-","")
+                assertFalse(f.controller.previewInvitation(id,incoming))
+                assertEquals("gone",f.controller.invitationPreview(id).getString("state"))
+                for (manual in listOf(true,false)) {
+                    assertThrows(IllegalStateException::class.java) {f.controller.startInvitation(id,manual)}
+                }
+                f.idle()
+                assertEquals(owner,f.journal.snapshot())
+                assertTrue(protectedBody==f.journal.readProtected(owner))
+                assertEquals(assignment,f.journal.readAssignment(owner))
+                assertNull(f.controller.adminDiscoveryContext())
+                assertTrue(keys==signingKeys())
+                assertArrayEquals(publicKey,DeviceKey.open(owner.keyAlias).publicKey.encoded)
+                assertEquals(paths,f.server.paths)
+                assertTrue(f.server.sessions.size==1 && session==f.server.sessions[owner.thumbprint])
+            }
+        }
+    }
+
     @Test fun signedAdminDiscoveryContextPreservesDeviceIdentityAndFencesTrustAndReauthentication() {
         val offline=KeyPairGenerator.getInstance("EC").apply {initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
         val anchor=TrustAnchor("synthetic-admin-context-root",Base64.getEncoder().encodeToString(offline.public.encoded),1)
-        fun signed(value:Any,root:TrustAnchor,key:java.security.KeyPair,type:String):String {
-            val document=when(value) {
-                is ServiceDescriptor->Canonical.json.encodeToString(value)
-                is RootTransition->Canonical.json.encodeToString(value)
-                else->error("unsupported synthetic signed object")
-            }
-            val header="""{"alg":"ES256","kid":"${root.id}","typ":"$type"}"""
-            val input=Identity.encode(header.toByteArray(Charsets.US_ASCII))+"."+
-                Identity.encode(Canonical.encode(Canonical.parse(document)).toByteArray(Charsets.UTF_8))
-            val signature=Signature.getInstance("SHA256withECDSA").run {initSign(key.private);update(input.toByteArray(Charsets.US_ASCII));sign()}
-            return input+"."+Identity.encode(Identity.derToRaw(signature))
-        }
         fixture(testTrustAnchor=anchor) {f->
             val store=BootstrapTrustStore(context,f.namespace+"-trust",anchor)
             val meta=AdminBootstrap("https://admin-id.example.invalid/realms/control",AdminBootstrap.CLIENT_ID,

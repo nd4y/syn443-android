@@ -198,7 +198,10 @@ class BootstrapTrustTest {
 
     @Test fun invitationParserRejectsSubstitutionDuplicatesAndInvalidUtf8() {
         val raw=link()
+        assertEquals(descriptor(),BootstrapTrust.authenticate(raw,anchor,ServiceFloor(),now).descriptor)
         for(bad in listOf(raw+"&code=other",raw+"&%63ode=other",raw+"&extra=x",raw+"#fragment",raw.replace("/v1?","/v2?"),
+            raw+"&role=admin",raw+"&%72ole=admin",raw.replaceFirst("syn443:","other:"),
+            link(origin="https://foreign.example.invalid"),
             raw.replace("syn443://enroll","syn443://other"),raw.replace("syn443:","SYN443:"),raw.replace("service-a","service-b"),
             link(code="invalid"),"x".repeat(BootstrapTrust.MAX_LINK+1),raw.replace("service=service-a","service=%FF"),raw+"&unknown=%G0")) {
             fail {BootstrapTrust.authenticate(bad,anchor,ServiceFloor(),now)}
