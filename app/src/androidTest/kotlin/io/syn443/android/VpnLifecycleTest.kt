@@ -1,6 +1,10 @@
 package io.syn443.android
 
 import android.app.ActivityManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.NetworkCapabilities
@@ -9,6 +13,8 @@ import android.net.wifi.WifiManager
 import androidx.core.net.toUri
 import android.net.VpnService
 import android.os.Build
+import android.os.IBinder
+import android.os.Process as AndroidProcess
 import android.util.Base64
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -147,7 +153,7 @@ class VpnLifecycleTest {
             observed.optBoolean("engineStateKnown") && observed.opt("engineActive")==false && pid()==null && resetReady()
     }
     private fun pid() = context.getSystemService(ActivityManager::class.java).runningAppProcesses
-        ?.firstOrNull { it.processName == "${context.packageName}:engine" }?.pid
+        ?.firstOrNull { it.uid == AndroidProcess.myUid() && it.processName == "${context.packageName}:engine" }?.pid
     private fun wifiPresent(requireValidated: Boolean = false): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         return connectivity.allNetworks.any {
@@ -256,7 +262,7 @@ class VpnLifecycleTest {
         val wifi = runCatching { wifiPresent() }.getOrNull()?.toString() ?: "unknown"
         val engine = runCatching {
             context.getSystemService(ActivityManager::class.java).runningAppProcesses
-                ?.any { it.processName == "${context.packageName}:engine" }
+                ?.any { it.uid == AndroidProcess.myUid() && it.processName == "${context.packageName}:engine" }
         }.getOrNull()?.toString() ?: "unknown"
         val reset = runCatching { resetReady() }.getOrNull()?.toString() ?: "unknown"
         val fixture = fixtureWifiStage?.let { ", fixtureWifi=$it" }.orEmpty()
@@ -394,8 +400,42 @@ class VpnLifecycleTest {
         step { fixtureFailure.get()?.let { throw AssertionError("Unexpected loopback fixture failure", it) } }
         if (previous == null) failure?.let { throw it }
     }
+    private fun verifyEarlyEngineRetiresWithoutHost() {
+        assertNull(pid())
+        val component = ComponentName(context, "io.syn443.android.EarlyEngineProbeService")
+        val connected = AtomicReference<IBinder?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                if (name == component) connected.compareAndSet(null, service)
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        val died = AtomicBoolean(false)
+        val death = IBinder.DeathRecipient { died.set(true) }
+        assertTrue(context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE))
+        val remote = try {
+            await(10_000) { connected.get()?.isBinderAlive == true && pid() != null }
+            val enginePid = checkNotNull(pid())
+            assertTrue(enginePid > 0 && enginePid != AndroidProcess.myPid())
+            checkNotNull(connected.get()).also {
+                it.linkToDeath(death, 0)
+                assertTrue(it.isBinderAlive)
+            }
+        } finally {
+            // Keeping BIND_AUTO_CREATE would let Android restart the process after death.
+            context.unbindService(connection)
+        }
+        try {
+            await(10_000) { died.get() && !remote.isBinderAlive && stoppedForFixture() }
+        } finally {
+            if (remote.isBinderAlive) remote.unlinkToDeath(death, 0)
+        }
+    }
+
     @Test fun resetReadinessIsReadOnlyAndCannotAuthorizeAnActiveOwner() {
         val off=status();assertTrue(resetReady());assertEquals(off.getLong("generation"),status().getLong("generation"))
+        verifyEarlyEngineRetiresWithoutHost()
+        assertEquals(off.getLong("generation"), status().getLong("generation"))
         connect();val active=status();assertFalse(resetReady())
         assertFalse(context.contentResolver.call(uri,"test-reset",null,null)!!.getBoolean("ok"))
         val unchanged=status();assertEquals(active.getLong("generation"),unchanged.getLong("generation"))

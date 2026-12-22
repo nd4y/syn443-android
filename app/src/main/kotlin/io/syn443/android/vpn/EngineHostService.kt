@@ -11,6 +11,7 @@ import android.os.SystemClock
 import bridge.Bridge
 import bridge.Runtime
 import bridge.Protector
+import io.syn443.host.NativeLaunchGuard
 import io.syn443.host.RouteReportWindow
 import java.io.File
 import java.io.RandomAccessFile
@@ -177,7 +178,25 @@ class EngineHostService : Service() {
         if (observer != null) runCatching { observer.networkApplied(update.session, update.generation, update.epoch, appliedAt) }
     }
 
-    override fun onCreate() { super.onCreate(); workerThread.start(); worker = Handler(workerThread.looper) }
+    private lateinit var launch: NativeLaunchGuard
+    private var attachedToLaunch = false
+    private var retirementRequested = false
+    private fun retireUnstarted() {
+        if (launch.expireBeforeStart(this)) Process.killProcess(Process.myPid())
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        launch = checkNotNull((application as TelemetryWorkApplication).engineLaunch)
+        attachedToLaunch = launch.attach(this)
+        if (attachedToLaunch) {
+            // The controller allows a 15 s startup and a 3 s stop window.
+            // Never rely solely on its callback to reap an abandoned bind.
+            Handler(mainLooper).postDelayed({ retireUnstarted() }, 18_000L)
+        }
+        workerThread.start()
+        worker = Handler(workerThread.looper)
+    }
     private val binder = object : IEngineHost.Stub() {
         override fun pid() = Process.myPid()
         override fun invalidateAdaptiveContext(session:String):Long {
@@ -201,7 +220,11 @@ class EngineHostService : Service() {
         }
         override fun start(fd: ParcelFileDescriptor, config: String, routeSelection: String, session: String, name: String, index: Int, leaseDeadline: Long, initialGeneration: Long, initialEpoch: Long, platform: IPlatform) {
             synchronized(controlLock) {
-                if (token != null) { fd.close(); platform.event(session, FAILED); return }
+                if (token != null || !launch.acceptStart(this@EngineHostService)) {
+                    fd.close()
+                    platform.event(session, FAILED)
+                    return
+                }
                 token = session; callback = platform; desiredLease = leaseDeadline
             }
             if (io.syn443.android.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == Process.myUid() &&
@@ -574,11 +597,22 @@ class EngineHostService : Service() {
         runCatching { tun?.close() }; runCatching { lock?.release() }; runCatching { lockFile?.close() }
         Process.killProcess(Process.myPid())
     }
-    override fun onUnbind(intent: Intent): Boolean {
-        // An orphan never keeps ownership indefinitely if its supervisor dies.
-        Handler(mainLooper).postDelayed({ finishHost() }, 3_000)
+    private fun retireDetachedHost() {
+        if (!attachedToLaunch || retirementRequested) return
+        retirementRequested = true
+        retireUnstarted()
+        // A Binder start can win its claim immediately before it publishes
+        // the session token. Bound teardown even in that narrow interval.
+        Handler(mainLooper).postDelayed({ finishHost() }, 3_000L)
         token?.let { binder.stop(it) }
+    }
+    override fun onUnbind(intent: Intent): Boolean {
+        retireDetachedHost()
         return false
+    }
+    override fun onDestroy() {
+        retireDetachedHost()
+        super.onDestroy()
     }
     companion object { const val READY = 1; const val FAILED = 2; const val PULSE = 3; const val INVALID = 4; const val LEASE_RESTART = 5 }
 }

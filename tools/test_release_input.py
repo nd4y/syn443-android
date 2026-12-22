@@ -55,6 +55,7 @@ class ReleaseInputTests(unittest.TestCase):
         app = self.manifest.find("application")
         for component, attributes in (
                 ("service", {"name": ".HostProbeService"}),
+                ("service", {"name": ".EarlyEngineProbeService"}),
                 ("provider", {"name": ".Fixture", "authorities": "extra;io.syn443.chat.fixture"})):
             node = ET.SubElement(app, component, {ANDROID+k: v for k,v in attributes.items()})
             with self.assertRaises(ValueError):

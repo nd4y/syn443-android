@@ -843,7 +843,8 @@ class ControlProvider : ContentProvider() {
                     // and no budget-reset command is replayed while Stop is settling.
                     val ready=store.serialized {
                         val value=store.read()
-                        !store.checkpoint(value).desiredOn && !value.optBoolean("engineActive")
+                        !store.checkpoint(value).desiredOn && !value.optBoolean("engineActive") &&
+                            LifecycleAccess.controllerDetached()
                     }
                     return Bundle().apply {putBoolean("ok",true);putBoolean("ready",ready)}
                 }

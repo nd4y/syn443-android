@@ -14,10 +14,26 @@ import androidx.work.multiprocess.RemoteListenableWorker
 import androidx.work.multiprocess.RemoteWorkerService
 import androidx.work.multiprocess.RemoteWorkManager
 import androidx.work.workDataOf
+import io.syn443.host.NativeLaunchGuard
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withTimeoutOrNull
 
 class TelemetryWorkApplication : Application(), Configuration.Provider {
+    internal var engineLaunch: NativeLaunchGuard? = null
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        if (Application.getProcessName() != packageName + ":engine") return
+        // AUTO_CREATE may have forked the process when the controller cancels
+        // its binding. Android owes no onUnbind if the service never ran.
+        val launch = NativeLaunchGuard()
+        engineLaunch = launch
+        android.os.Handler(mainLooper).postDelayed({
+            if (launch.expireUnattached()) android.os.Process.killProcess(android.os.Process.myPid())
+        }, 3_000L)
+    }
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setDefaultProcessName(packageName).build()
 }

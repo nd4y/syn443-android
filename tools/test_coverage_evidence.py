@@ -48,7 +48,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_native_owner_requires_frozen_prelock_and_receipt_outcomes(self):
         self.assert_named_outcome_gate('NATIVE_OWNER_REQUIRED', [
-            ('host', 13, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),
+            ('host', 18, 'core/host-lifecycle/src/test/kotlin/io/syn443/host'),
             ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing native ownership recovery outcomes')
 

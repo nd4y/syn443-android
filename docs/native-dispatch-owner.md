@@ -1,5 +1,26 @@
 # Pending native dispatch ownership
 
+## An engine process with no TUN
+
+Android can start the dedicated engine process and cancel the binding
+before the service receives a callback. The process can then remain cached
+without a dispatch record. The supervisor still requires both process exit
+and release of the identity lock before issuing a new TUN.
+
+Only the engine process arms a launch deadline. Its application gives the
+service three seconds to attach. The exact service instance then has the
+controller startup and stop windows (15 plus 3 seconds) to accept a TUN.
+Cancellation, timeout and the first accepted start compete for a single
+transition. An expiry can terminate only the process running that guard.
+Once a start wins, ordinary host retirement owns teardown. A controller
+that has already stopped cannot bind again on a late network callback.
+
+The debug-only process fixture starts the engine process without creating
+the engine host. The lifecycle test observes Binder death, process absence,
+unchanged intent generation and a subsequent real VPN connection. The
+release manifest check rejects this fixture. Five JVM cases cover the
+single transition, competing calls and stale service references.
+
 `NativeDispatchOwner` supplies an in-process `DispatchReceipt` for the ordinary
 VPN supervisor. It reserves pending work before restart-budget admission and
 binding, follows the exact `HostFence.Token`, and transfers before oneway Binder

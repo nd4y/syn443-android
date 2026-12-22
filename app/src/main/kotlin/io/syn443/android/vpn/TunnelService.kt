@@ -1368,7 +1368,10 @@ class TunnelService : VpnService() {
     }
     private fun reconcile() {
         firstPolicyWakeAt = 0L
-        if (destroyed) return
+        // A persisted Connect can race a final callback on the service that
+        // just called stopSelf. Only the instance that accepted a foreground
+        // start can initiate a bind. Its replacement will resample the path.
+        if (destroyed || latestStartId == 0 || !foreground) return
         val now = System.currentTimeMillis()
         val cp = store.adjustCheckpoint { Recovery.normalizeClock(it, now) }
         if (!cp.desiredOn) return
