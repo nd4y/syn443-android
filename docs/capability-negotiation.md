@@ -94,3 +94,24 @@ body-dependent policy can run. Credentials remain usable. An older APK can
 reject the new snapshot even after a compatible assignment replaces the
 body-dependent one. Verify rollback compatibility before any downgrade.
 Deploy compatible Control Plane readers and migrate the database first.
+
+## Extended NetBird inventory
+
+The identity module has a separate explicit negotiation for an already
+enrolled device. Only the capability endpoint receives both extended
+inventory and HTTPS body acceptance headers. The server must return
+`22/19`. These limits apply to the inventory and its version, while a
+signed policy still requires at most 16 capabilities.
+
+The proposal preserves the approved set and adds support for cellular
+detection, direct NetBird, VLESS transport and restricted fallback to the
+18-name inventory. Repeated attempts against the same authenticated head
+derive the same request bytes. A queued proposal is pending. A successful
+write requires a fresh authenticated read confirming the expected version,
+authority, capability names and digest. An old schema cannot authorize a
+smaller replacement.
+
+This operation is isolated from normal startup, recovery and enrollment.
+Its result alone cannot initiate a direct probe, enroll a peer, opt in to
+restricted policy delivery or start a tunnel. Existing enrollment request
+bytes and the original key remain unchanged.

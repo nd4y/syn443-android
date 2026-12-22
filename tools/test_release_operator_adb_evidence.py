@@ -10,7 +10,8 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from run_release_operator_consent import (
-    InstallerOperator, assert_shell_writes_denied, content_reply_class, denied, open_unconsented_release, package_provider_class,
+    ControlError, InstallerOperator, assert_shell_writes_denied, await_grant, content_reply_class, denied,
+    open_unconsented_release, package_provider_class,
     operator_screen_class, operator_ui_class, operator_ui_failure, press, verify_static_operator_transport,
 )
 
@@ -255,6 +256,7 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
         for label, anchor, activity, down in (
                 ("Диагностический архив", "Чат с администратором", b".MainActivity", False),
                 ("Разрешить на 15 минут", "Собрать архив", b"io.syn443.android.support.DiagnosticsActivity", True),
+                ("Отозвать доступ", "Доступ разрешён на ограниченное время.", b".support.DiagnosticsActivity", True),
                 ("Отозвать доступ", "Статус для поддержки", b".support.DiagnosticsActivity", False)):
             focus = self.operator_focus(activity)
             visible = self.operator_tree(label)
@@ -274,6 +276,108 @@ class ReleaseOperatorAdbEvidenceTest(unittest.TestCase):
                 self.assertEqual(gestures[0][2], "swipe")
                 self.assertEqual(int(gestures[0][4]) > int(gestures[0][6]), down)
                 tapped.assert_called_once_with(visible[0][0])
+
+    def test_consent_reveals_clipped_button_and_waits_for_a_stable_label_before_one_tap(self):
+        label = "Разрешить на 15 минут"
+        focus = self.operator_focus(b".support.DiagnosticsActivity")
+        for edge, forward in (("[40,1780][650,1800]", True), ("[40,60][650,84]", False)):
+            clipped = self.operator_tree(label, edge)
+            moving = self.operator_tree(label)
+            moving[0][0][0].set("bounds", "[80,410][440,450]")
+            stable = self.operator_tree(label)
+            stable[0][0][0].set("bounds", "[80,460][440,510]")
+            with self.subTest(edge=edge), patch("run_release_operator_consent.adb", side_effect=[
+                    b"Physical size: 1080x1920", focus, b"", focus, focus, focus]) as shell, \
+                    patch("run_release_operator_consent.tree", side_effect=[clipped, moving, stable, stable]) as observe, \
+                    patch("run_release_operator_consent.tap") as tapped, patch("run_release_operator_consent.time.sleep"):
+                press(label)
+                self.assertEqual(observe.call_count, 4)
+                gestures = [c.args for c in shell.call_args_list if c.args[:2] == ("shell", "input")]
+                self.assertEqual(len(gestures), 1)
+                self.assertEqual(gestures[0][2], "swipe")
+                self.assertEqual(int(gestures[0][4]) > int(gestures[0][6]), forward)
+                tapped.assert_called_once_with(stable[0][0][0])
+
+    def test_consent_never_touches_conflicting_actions_or_unowned_hit_areas(self):
+        label = "Разрешить на 15 минут"
+        for conflict in ("Отозвать доступ", "Проверить доступ", "Доступ разрешён на ограниченное время.",
+                         "Не удалось проверить доступ.", "overlap", "outside", "scroll_button", "mixed"):
+            root = self.operator_tree(label)
+            if conflict == "outside":
+                root[0][0][0].set("bounds", "[60,530][400,570]")
+            elif conflict == "scroll_button":
+                root[0].set("clickable", "true")
+            elif conflict == "mixed":
+                ET.SubElement(root[0], "node", package="foreign.opaque")
+            else:
+                ET.SubElement(root[0], "node", package="io.syn443.android", text=conflict,
+                              clickable="true" if conflict == "overlap" else "false", bounds="[40,400][650,520]")
+            with self.subTest(conflict=conflict), patch("run_release_operator_consent.tree", return_value=root), \
+                    patch("run_release_operator_consent.adb", return_value=b"Physical size: 1080x1920") as shell, \
+                    patch("run_release_operator_consent.tap") as tapped, patch("run_release_operator_consent.time.sleep"), \
+                    patch("run_release_operator_consent.operator_ui_failure", return_value={}), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(AssertionError, "did not appear"):
+                    press(label)
+                tapped.assert_not_called()
+                shell.assert_called_once_with("shell", "wm", "size")
+
+    def test_consent_timeout_reports_only_closed_observations_without_replaying_input(self):
+        denial = reply(b"Result: Bundle[{ok=false, error=local_consent_required}]\n")
+        focused = self.operator_focus(b".support.DiagnosticsActivity") + b"opaque-capture-marker\n"
+        for enabled, retained, label, action, observed in (
+                (True, False, "Разрешить на 15 минут", "grant", "grant"),
+                (True, False, "Отозвать доступ", "grant", "revoke"),
+                (True, False, "Разрешить на 15 минут", "grant", "disabled_or_hidden"),
+                (True, False, "Проверить доступ", "grant", "unavailable"),
+                (False, False, "Отозвать доступ", "revoke", "revoke"),
+                (True, True, "Проверить доступ", "retained", "inspect")):
+            client = InstallerOperator("emulator-5554", 12, local_read=True)
+            root = self.operator_tree(label)
+            root[0].set("content-desc", "opaque-capture-marker")
+            if observed == "disabled_or_hidden":
+                root[0][0].set("enabled", "false")
+            observation = AssertionError("opaque-capture-marker") if observed == "unavailable" else root
+            output = io.StringIO()
+            with self.subTest(action=action, observed=observed), \
+                    patch("run_release_operator_consent.subprocess.run", side_effect=[
+                        denial if enabled else successful_read(STOPPED), reply(focused), reply(b"mWakefulness=Awake\n"),
+                        reply(b"device\n"), reply(PACKAGE_DUMP)]) as run, \
+                    patch("run_release_operator_consent.tree", side_effect=[observation]) as read, \
+                    patch("run_release_operator_consent.time.monotonic", side_effect=[0, 0, 12]), \
+                    patch("run_release_operator_consent.time.sleep"), patch("run_release_operator_consent.adb") as shell, \
+                    patch("run_release_operator_consent.tap") as tap, redirect_stdout(output):
+                with self.assertRaisesRegex(AssertionError, "^Release did not acknowledge the local consent change$"):
+                    await_grant(client, enabled, after_foreign_uid=retained)
+            self.assertEqual(run.call_count, 5)
+            self.assertEqual(sum("content" in c.args[0] for c in run.call_args_list), 1)
+            read.assert_called_once_with()
+            shell.assert_not_called()
+            tap.assert_not_called()
+            data = json.loads(output.getvalue().removeprefix("Release operator consent evidence "))
+            self.assertEqual(data, {
+                "check": action, "consentControl": observed,
+                "lastStatus": "local_consent_required" if enabled else "read_allowed",
+                "currentScreen": {"focus": "app_diagnostics", "keyguard": None, "wakefulness": "awake"},
+                "provider": {"adbOnlineAtReadback": True, "releaseProvider": "registered",
+                             "contentReply": {"exitOk": True, "bundleMarker": True, "response": "bundle"}},
+            })
+
+    def test_consent_status_alone_acknowledges_and_transport_failures_are_not_retried(self):
+        client = InstallerOperator("emulator-5554", 12, local_read=True)
+        denied_read = reply(b"Result: Bundle[{ok=false, error=local_consent_required}]\n")
+        with patch("run_release_operator_consent.subprocess.run", side_effect=[
+                denied_read, successful_read(STOPPED), successful_read(STOPPED), denied_read,
+                reply(stderr=b"error: device offline", returncode=1)]) as run, \
+                patch("run_release_operator_consent.time.sleep"), patch("run_release_operator_consent.tree") as read, \
+                patch("run_release_operator_consent.tap") as tap, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(await_grant(client, True), STOPPED)
+            self.assertIsNone(await_grant(client, False))
+            with self.assertRaises(ControlError):
+                await_grant(client, True)
+            self.assertEqual(run.call_count, 5)
+            read.assert_not_called()
+            tap.assert_not_called()
+            self.assertEqual(output.getvalue(), "")
 
     def test_unavailable_diagnostic_reads_remain_unknown_without_a_retry(self):
         with patch("run_release_operator_consent.subprocess.run", side_effect=[

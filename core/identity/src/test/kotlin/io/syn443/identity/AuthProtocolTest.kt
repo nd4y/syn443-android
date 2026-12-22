@@ -539,6 +539,198 @@ class AuthProtocolTest {
         }
     }
 
+    private fun extendedHead(names: List<String>, revision: Long): Reply =
+        json(text = inventoryWire(names, revision), extra = mapOf("x-syn443-device-capability-schema" to "22/19"))
+
+    private fun restrictedReceipt(body: ByteArray, state: String, revision: Long = 0): Reply {
+        val input = Identity.objectJSON(Policy.utf8(body))
+        val hash = Identity.hash(Canonical.encode(input.getValue("capabilities")).toByteArray(Charsets.UTF_8))
+        return json(text = Canonical.encode(buildJsonObject {
+            put("requestId", input.getValue("requestId"))
+            put("state", state)
+            put("version", revision)
+            put("hash", if (state == "approved") hash else "")
+            if (state == "rejected") put("error", "capability_denied")
+        }))
+    }
+
+    @Test fun restrictedInventoryRequiresTheExactExtendedHeadAndKeepsLegacyNegotiationSeparate() {
+        val full = fullDeviceInventory()
+        val original = IdentityOperation.supportedCapabilities
+        for ((names, version) in listOf(original to 0L, (full - Policy.NETBIRD_RESTRICTED) to 18L)) {
+            val f = Fixture()
+            val current = f.current()
+            val before = CapabilityNegotiation.inventory(inventoryWire(names, version), "22/19")
+            val device = "device/${current.authority}/${current.keyThumbprint}/${current.session.deviceId}/${current.session.generation}"
+            val expected = checkNotNull(CapabilityNegotiation.restrictedOperation(device, before))
+            val methods = mutableListOf<String>()
+            f.handler = { method, url, headers, body, _, limit ->
+                methods += method
+                assertEquals(b.apiOrigin + "/v1/device/capabilities", url)
+                assertEquals(8192, limit)
+                assertEquals("DPoP " + current.session.accessToken, headers["Authorization"])
+                assertEquals(mapOf("X-SYN443-Accept-HTTPS-Body" to "1", "X-SYN443-Accept-Extended-Capabilities" to "1"),
+                    headers.filterKeys { it.startsWith("X-SYN443-") })
+                val claims = Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+                assertEquals(method, claims.getValue("htm").jsonPrimitive.content)
+                assertEquals(url, claims.getValue("htu").jsonPrimitive.content)
+                if (method == "POST") {
+                    assertEquals("application/json", headers["Content-Type"])
+                    assertEquals(expected.body, Policy.utf8(checkNotNull(body)))
+                    assertEquals(Identity.hash(body), claims.getValue("req_hash").jsonPrimitive.content)
+                    val input = Identity.objectJSON(Policy.utf8(body))
+                    assertEquals(before.hash, input.getValue("previousHash").jsonPrimitive.content)
+                    assertEquals(full, input.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content })
+                    restrictedReceipt(body, "approved", version + 1)
+                } else {
+                    assertNull(body)
+                    assertFalse("req_hash" in claims)
+                    if (methods.size == 1) extendedHead(names, version) else extendedHead(full, version + 1)
+                }
+            }
+            val approved = f.client.negotiateRestrictedInventory(current, IdentityScope())
+            assertEquals(listOf("GET", "POST", "GET"), methods)
+            assertEquals(expected.expectedVersion, approved.version)
+            assertEquals(expected.proposedHash, approved.hash)
+            assertEquals(before.authorityHash, approved.authorityHash)
+            assertEquals(full, approved.capabilities)
+            assertEquals(approved, f.client.negotiateRestrictedInventory(current, IdentityScope()))
+            assertEquals(listOf("GET", "POST", "GET", "GET"), methods)
+            f.handler = { method, _, headers, _, _, _ ->
+                assertEquals("GET", method)
+                assertFalse("X-SYN443-Accept-Extended-Capabilities" in headers)
+                json(text = inventoryWire(original, 0), extra = mapOf("x-syn443-device-capability-schema" to "19/16"))
+            }
+            assertEquals(original.sorted(), f.client.negotiateCapabilities(current, original, IdentityScope()))
+            assertEquals(18, IdentityOperation.supportedCapabilities.size)
+        }
+    }
+
+    @Test fun restrictedInventoryProposalBindsDeviceGenerationAndRetriesIdenticalBytes() {
+        val f = Fixture()
+        val bodies = mutableListOf<String>()
+        val challenge = Identity.hash("synthetic-challenge".toByteArray())
+        val current = f.current()
+        val rotated = f.current(session(generation = 1))
+        val other = f.current(session(device = Identity.hash("other-device".toByteArray())))
+        for (owner in listOf(current, current, rotated, other)) {
+            var posts = 0
+            f.handler = { method, _, headers, body, _, _ ->
+                if (method == "GET") extendedHead(IdentityOperation.supportedCapabilities, 0) else {
+                    assertEquals("1", headers["X-SYN443-Accept-Extended-Capabilities"])
+                    assertEquals("1", headers["X-SYN443-Accept-HTTPS-Body"])
+                    val claims = Identity.objectJSON(Policy.utf8(Policy.decode64(headers.getValue("DPoP").split('.')[1])))
+                    assertEquals(if (posts == 0) owner.session.nonce else challenge, claims.getValue("nonce").jsonPrimitive.content)
+                    bodies += Policy.utf8(checkNotNull(body))
+                    if (++posts == 1) json(401, """{"code":"use_dpop_nonce"}""", mapOf("dpop-nonce" to challenge))
+                    else restrictedReceipt(body, if (owner == other) "rejected" else "queued")
+                }
+            }
+            error(if (owner == other) AuthFailure.CONFLICT else AuthFailure.PENDING) {
+                f.client.negotiateRestrictedInventory(owner, IdentityScope())
+            }
+            assertEquals(2, posts)
+            assertEquals(bodies.last(), bodies[bodies.lastIndex - 1])
+        }
+        assertEquals(12, f.requests.size)
+        assertEquals(bodies[0], bodies[2])
+        assertEquals(3, bodies.map { Identity.objectJSON(it).getValue("requestId") }.distinct().size)
+    }
+
+    @Test fun restrictedInventoryNeverDowngradesOrAcceptsAnUnconfirmedHead() {
+        val original = IdentityOperation.supportedCapabilities
+        val full = fullDeviceInventory()
+        val schema = "x-syn443-device-capability-schema"
+        val first = extendedHead(original, 0)
+        val confirmed = extendedHead(full, 1)
+        val after = CapabilityNegotiation.inventory(inventoryWire(full, 1), "22/19")
+        fun substitute(field: String): Reply = confirmed.copy(body = inventoryWire(full, 1)
+            .replace(field, Identity.hash("foreign".toByteArray())).toByteArray())
+        fun attempt(start: Reply, last: Reply, expected: Int, receipt: ((ByteArray) -> Reply)? = null) {
+            val f = Fixture()
+            f.handler = { method, _, _, body, _, _ ->
+                when (f.requests.size) {
+                    1 -> start
+                    2 -> {
+                        assertEquals("POST", method)
+                        val request = checkNotNull(body)
+                        receipt?.invoke(request) ?: restrictedReceipt(request, "approved", 1)
+                    }
+                    3 -> last
+                    else -> throw AssertionError("unexpected negotiation retry")
+                }
+            }
+            error(AuthFailure.INVALID_REPLY) { f.client.negotiateRestrictedInventory(f.current(), IdentityScope()) }
+            assertEquals(expected, f.requests.size)
+        }
+        for (values in listOf(emptyList(), listOf("19/16"), listOf("18/15"), listOf("22/19", "22/19"), listOf("23/20"))) {
+            attempt(first.copy(headers = first.headers + (schema to values)), confirmed, 1)
+            attempt(first, confirmed.copy(headers = confirmed.headers + (schema to values)), 3)
+        }
+        attempt(extendedHead(original + "unknown.feature", 1), confirmed, 1)
+        attempt(first, confirmed, 2) { restrictedReceipt(it, "approved", 2) }
+        attempt(first, confirmed, 2) {
+            val receipt = restrictedReceipt(it, "approved", 1)
+            receipt.copy(headers = receipt.headers + (schema to listOf("19/16")))
+        }
+        for (unconfirmed in listOf(first, extendedHead(full, 2), extendedHead(full - Policy.NETBIRD_RESTRICTED, 1),
+            substitute(after.authorityHash), substitute(after.hash), extendedHead(full - "netbird.direct" + "unknown.feature", 1))) {
+            attempt(first, unconfirmed, 3)
+        }
+    }
+
+    @Test fun restrictedInventoryChecksSessionCancellationAndExpiryAtEveryWrite() {
+        val f = Fixture()
+        val current = f.current()
+        val other = Identity.hash("foreign-owner".toByteArray())
+        for (invalid in listOf(current.copy(keyThumbprint = other), current.copy(authority = other),
+            f.current(session(device = "../foreign")), f.current(session(generation = -1)))) {
+            error(AuthFailure.INVALID_REPLY) { f.client.negotiateRestrictedInventory(invalid, IdentityScope()) }
+        }
+        error(AuthFailure.REAUTHENTICATE) {
+            f.client.negotiateRestrictedInventory(f.current(session().copy(accessUntilMs = now + 1_000)), IdentityScope())
+        }
+        error(AuthFailure.CANCELLED) { f.client.negotiateRestrictedInventory(current, IdentityScope().also { it.cancel() }) }
+        assertTrue(f.requests.isEmpty())
+        for (step in 1..3) for (cancel in listOf(false, true)) {
+            val trial = Fixture()
+            val owner = trial.current(session().copy(accessUntilMs = now + 1_500))
+            val scope = IdentityScope()
+            trial.handler = { _, _, _, body, child, _ ->
+                if (trial.requests.size == step) {
+                    if (cancel) scope.cancel() else {
+                        trial.elapsed += 500
+                        child.checkDispatch()
+                        fail("expired dispatch")
+                    }
+                }
+                when (trial.requests.size) {
+                    1 -> extendedHead(IdentityOperation.supportedCapabilities, 0)
+                    2 -> restrictedReceipt(checkNotNull(body), "approved", 1)
+                    else -> extendedHead(fullDeviceInventory(), 1)
+                }
+            }
+            error(if (cancel) AuthFailure.CANCELLED else AuthFailure.REAUTHENTICATE) {
+                trial.client.negotiateRestrictedInventory(owner, scope)
+            }
+            assertEquals(step, trial.requests.size)
+        }
+        // A valid write does not preserve authorization across a delayed reply.
+        val short = f.current(session().copy(accessUntilMs = now + 1_500))
+        f.handler = { _, _, _, body, _, _ ->
+            when (f.requests.size) {
+                1 -> extendedHead(IdentityOperation.supportedCapabilities, 0)
+                2 -> restrictedReceipt(checkNotNull(body), "approved", 1)
+                else -> {
+                    f.elapsed += 500
+                    extendedHead(fullDeviceInventory(), 1)
+                }
+            }
+        }
+        error(AuthFailure.REAUTHENTICATE) { f.client.negotiateRestrictedInventory(short, IdentityScope()) }
+        assertEquals(3, f.requests.size)
+    }
+
     @Test fun httpsBodyOptInAndProposalsRespectServerSchemaAndDetectorApproval() {
         val current = IdentityOperation.supportedCapabilities
         val xmux = IdentityOperation.xmuxCapabilities

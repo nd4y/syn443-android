@@ -510,7 +510,13 @@ class OverlayHandoffTest {
             drain()
             val approved = checkNotNull(permit)
             assertTrue(f.stop(approved))
-            assertTrue(f.render(approved).contains(f.material.namespace))
+            // JSON escaping can hide the slash. A path can also contain the
+            // namespace without assigning it to the managed peer.
+            val nodes = JSONObject(f.render(approved)).getJSONArray("outbounds")
+            val peer = (0 until nodes.length()).map(nodes::getJSONObject).single { it.getString("type") == "netbird" }
+            assertEquals("Mesh", peer.getString("tag"))
+            assertEquals(f.material.namespace, peer.getString("managed_namespace"))
+            assertEquals("Exit", peer.getString("detour"))
             assertEquals(listOf("begin", "probe", "consume", "cancel", "release"), probe.calls)
             assertEquals(1, grants)
         }

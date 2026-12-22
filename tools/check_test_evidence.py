@@ -1051,6 +1051,20 @@ RESTRICTED_OWNER_REQUIRED = {
 if mode in RESTRICTED_OWNER_REQUIRED:
     assert set(RESTRICTED_OWNER_REQUIRED[mode]) <= set(identities), 'Missing confirmed owner and probe scheduling outcomes'
 
+RESTRICTED_INVENTORY_REQUIRED = {
+    'jvm': [
+        ('io.syn443.identity.CapabilityNegotiationTest', 'restrictedInventoryExtendsOnlyApprovedSubsetsThroughRevisionNineteen'),
+        ('io.syn443.identity.CapabilityNegotiationTest', 'restrictedOperationBindsCanonicalBytesToScopeAuthorityAndPreviousApproval'),
+        ('io.syn443.identity.CapabilityNegotiationTest', 'restrictedOperationRejectsLossInvalidHistoryAndLegacyWidening'),
+        ('io.syn443.identity.AuthProtocolTest', 'restrictedInventoryRequiresTheExactExtendedHeadAndKeepsLegacyNegotiationSeparate'),
+        ('io.syn443.identity.AuthProtocolTest', 'restrictedInventoryProposalBindsDeviceGenerationAndRetriesIdenticalBytes'),
+        ('io.syn443.identity.AuthProtocolTest', 'restrictedInventoryNeverDowngradesOrAcceptsAnUnconfirmedHead'),
+        ('io.syn443.identity.AuthProtocolTest', 'restrictedInventoryChecksSessionCancellationAndExpiryAtEveryWrite'),
+    ],
+}
+if mode in RESTRICTED_INVENTORY_REQUIRED:
+    assert set(RESTRICTED_INVENTORY_REQUIRED[mode]) <= set(identities), 'Missing approved extended inventory outcomes'
+
 HELD_PEER_REQUIRED = {
     'emulator': [
         ('io.syn443.android.HeldOverlayRenderTest', 'heldLaunchLocalizesOnlyTheExactKeylessVlessPeer'),

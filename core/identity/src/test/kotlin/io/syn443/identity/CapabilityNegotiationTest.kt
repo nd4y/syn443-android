@@ -113,6 +113,105 @@ class CapabilityNegotiationTest {
         fail { CapabilityNegotiation.operation("device/scope", partial, declared) }
     }
 
+    private val fullInventory = (IdentityOperation.supportedCapabilities + listOf(
+        "network.cellular-detection.v1", "netbird.direct", "netbird.vless", "netbird.restricted.v1"
+    )).sorted()
+
+    // The server hashes the compact JSON array of sorted ASCII names.
+    private fun inventoryHash(names: List<String>) = Identity.hash(
+        names.sorted().joinToString(",", "[", "]") { "\"$it\"" }.toByteArray(Charsets.UTF_8)
+    )
+    private fun inventory(names: List<String>, revision: Long) =
+        CapabilityNegotiation.inventory(raw(names, revision, inventoryHash(names)), "22/19")
+
+    @Test fun restrictedInventoryExtendsOnlyApprovedSubsetsThroughRevisionNineteen() {
+        assertEquals(22, fullInventory.distinct().size)
+        assertEquals(fullInventory, CapabilityNegotiation.restrictedInventory)
+        val legacy = IdentityOperation.legacyEnrollmentCapabilities
+        val xmux = IdentityOperation.xmuxCapabilities
+        val declared = IdentityOperation.supportedCapabilities
+        val detector = CapabilityNegotiation.CELLULAR_DETECTION
+        val original = listOf(base, legacy, xmux, xmux + detector, declared,
+            legacy + "route.https-body.v1" + "netbird.direct")
+        val increments = (declared - base.toSet()) + listOf(detector, "netbird.direct", "netbird.vless", "netbird.restricted.v1")
+        val heads = original.map { it to 0L } + increments.indices.map { index ->
+            (base + increments.take(index + 1)) to (index + 1L)
+        }
+        for ((names, revision) in heads) {
+            val before = inventory(names.reversed(), revision)
+            val op = CapabilityNegotiation.restrictedOperation("device/scope", before)
+            if (names.size == 22) {
+                assertEquals(19L, revision)
+                assertNull(op)
+                continue
+            }
+            requireNotNull(op)
+            assertEquals(revision + 1L, op.expectedVersion)
+            val after = inventory(fullInventory, op.expectedVersion)
+            assertEquals(after.hash, op.proposedHash)
+            assertNull(CapabilityNegotiation.restrictedOperation("device/scope", after))
+            val reply = Canonical.encode(buildJsonObject {
+                put("state", "approved"); put("requestId", op.requestId)
+                put("version", after.version); put("hash", after.hash)
+            })
+            assertEquals(CapabilityRequestState.APPROVED, CapabilityNegotiation.response(reply, op))
+        }
+    }
+
+    @Test fun restrictedOperationBindsCanonicalBytesToScopeAuthorityAndPreviousApproval() {
+        val scope = "device/authority/thumbprint/device-1/2"
+        val before = inventory(fullInventory - "netbird.restricted.v1", 18)
+        val op = requireNotNull(CapabilityNegotiation.restrictedOperation(scope, before))
+        val proposed = inventoryHash(fullInventory)
+        val request = Identity.hash(Canonical.encode(buildJsonObject {
+            put("kind", "capability-operation-v1"); put("scope", scope); put("authority", before.authorityHash)
+            put("previous", before.hash); put("proposed", proposed)
+        }).toByteArray(Charsets.UTF_8))
+        val body = Canonical.encode(buildJsonObject {
+            put("requestId", request); put("previousHash", before.hash)
+            put("capabilities", JsonArray(fullInventory.map(::JsonPrimitive)))
+        })
+        assertEquals(CapabilityOperation(request, body, proposed, 19L), op)
+        assertEquals(op, CapabilityNegotiation.restrictedOperation(scope, before.copy(capabilities = before.capabilities.reversed())))
+        fun id(context: String, head: CapabilitySnapshot) =
+            requireNotNull(CapabilityNegotiation.restrictedOperation(context, head)).requestId
+        assertNotEquals(request, id("$scope/other", before))
+        val changed = before.copy(authorityHash = Identity.hash("other-authority".toByteArray()))
+        assertNotEquals(request, id(scope, changed))
+        assertNotEquals(request, id(scope, inventory(fullInventory - "netbird.direct", 18)))
+        assertFalse(op.toString().contains(body))
+    }
+
+    @Test fun restrictedOperationRejectsLossInvalidHistoryAndLegacyWidening() {
+        val scope = "device/scope"
+        val approved = inventory(fullInventory, 19)
+        val partial = fullInventory - "netbird.restricted.v1"
+        val prior = inventory(partial, 18)
+        val original = inventory(IdentityOperation.supportedCapabilities, 0)
+        val detector = inventory(IdentityOperation.supportedCapabilities + CapabilityNegotiation.CELLULAR_DETECTION, 1)
+        for (names in listOf(fullInventory + "unknown", partial + "unknown",
+            partial + partial.first(), fullInventory - base.first(), base + "bad name")) {
+            val forged = original.copy(capabilities = names, hash = inventoryHash(names), version = 1)
+            fail { CapabilityNegotiation.restrictedOperation(scope, forged) }
+        }
+        for (bad in listOf(approved.copy(version = 20), approved.copy(version = -1), prior.copy(version = 19),
+            detector.copy(version = 0),
+            approved.copy(hash = prior.hash), prior.copy(hash = approved.hash), approved.copy(authorityHash = "B".repeat(43)),
+            approved.copy(authorityHash = ""), original.copy(version = Long.MAX_VALUE))) {
+            fail { CapabilityNegotiation.restrictedOperation(scope, bad) }
+        }
+        for (bad in listOf("", "bad scope", "x".repeat(513))) {
+            fail { CapabilityNegotiation.restrictedOperation(bad, approved) }
+        }
+        fail { CapabilityNegotiation.canonical(fullInventory) }
+        fail { CapabilityNegotiation.hash(fullInventory) }
+        fail { CapabilityNegotiation.declaration(fullInventory) }
+        fail { CapabilityNegotiation.operation(scope, original, fullInventory) }
+        fail { CapabilityNegotiation.operation(scope, approved, IdentityOperation.supportedCapabilities) }
+        fail { CapabilityNegotiation.snapshot(raw(fullInventory, 1, approved.hash)) }
+        fail { CapabilityNegotiation.inventory(raw(fullInventory, 1, approved.hash), "19/16") }
+    }
+
     @Test fun newEnrollmentUsesLegacyWireAndKeepsPersistedXmuxBodiesExact() {
         val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
             .generateKeyPair().public as ECPublicKey
