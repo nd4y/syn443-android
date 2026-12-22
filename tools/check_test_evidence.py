@@ -1029,6 +1029,19 @@ MIXED_PRIORITY_REQUIRED = {
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
 
+DEVICE_UNLINK_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'lostUnlinkReplyIsNotConfirmationAndAnotherOwnerSeesNoCleanup'),
+        ('io.syn443.android.AccountExitControlsTest', 'unlinkSeparatesLocalRemovalRegistrationAndExternalAccess'),
+        ('io.syn443.android.LoginControllerTest', 'actualControllerRegistersOnceAcrossRestartAndRevokesBeforeDeletingItsKey'),
+        ('io.syn443.android.LoginControllerTest', 'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'),
+        ('io.syn443.android.LoginControllerTest', 'cancelledCommittedEnrollmentCannotReturnAndFreshOwnerLoginCleansItsOrphan'),
+        ('io.syn443.android.AccountExitControlsTest', 'registeredExitCanBeDismissedAndStaleConfirmationDisappears'),
+    ],
+}
+if mode in DEVICE_UNLINK_REQUIRED:
+    assert set(DEVICE_UNLINK_REQUIRED[mode]) <= set(identities), 'Missing device unlink evidence'
+
 RESTRICTED_OWNER_REQUIRED = {
     'emulator': [
         ('io.syn443.android.RestrictedReplacementTest', 'replacementCannotMoveTheVoteAcrossAnUnrelatedNetworkOrLease'),

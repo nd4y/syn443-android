@@ -7,6 +7,11 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_device_unlink_must_not_claim_external_revocation(self):
+        self.assert_named_outcome_gate('DEVICE_UNLINK_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing device unlink evidence')
+
     def test_restricted_owner_requires_native_confirmation_and_bounded_work(self):
         self.assert_named_outcome_gate('RESTRICTED_OWNER_REQUIRED', [
             ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),

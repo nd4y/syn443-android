@@ -498,7 +498,11 @@ class ControlProvider : ContentProvider() {
                 "auth-invite-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg))}
                 "auth-service-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg),false)}
                 "auth-trust-rotation" -> {require(caller==Process.myUid());LoginController.get(context).rotateBootstrap(requireNotNull(arg))}
-                "auth-status" -> return Bundle().apply {putBoolean("ok",true);putString("json",LoginController.get(context).status().toString())}
+                "auth-status" -> {
+                    val login=LoginController.get(context)
+                    val result=if(caller==Process.myUid())login.accountStatus() else login.status()
+                    return Bundle().apply {putBoolean("ok",true);putString("json",result.toString())}
+                }
                 "auth-telemetry" -> {
                     require(caller==Process.myUid())
                     val parts=requireNotNull(arg).split(':',limit=3)

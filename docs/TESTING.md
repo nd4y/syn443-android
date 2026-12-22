@@ -1456,3 +1456,16 @@ The recovery tests cover the capability decision on Wi-Fi and cellular.
 The emulator exercises a delayed interface before and during bind, the
 unchanged restart budget and policy expiry during the wait. These fixtures
 do not determine why a particular emulator lost connectivity after reboot.
+
+## Registration and local sign-out
+
+Each Android image must provide the six instrumentation outcomes in
+`DEVICE_UNLINK_REQUIRED`. Exercise a confirmed device revoke, a lost reply,
+a new owner arriving with an older cleanup request still pending, and a
+returning owner. Signing out removes local keys. Only a successful revoke
+response proves server registration withdrawal. An acknowledgement for a
+later owner cleanup request does not attest to the outcome for a specific
+peer. Neither result confirms that a provider disabled a proxy or that the
+broker removed a NetBird peer. Keep these observations in app memory for the
+current generation. Do not infer prior registration from an empty session
+after restart, or expose the result via the debugging interface.

@@ -103,6 +103,7 @@ class LoginControllerTest {
         val cellularPolicyReads = mutableListOf<Boolean>()
         @Volatile var holdEnrollment=false
         @Volatile var holdRevoke=false
+        @Volatile var dropRevokeReply=false
         @Volatile var policyReady=false
         @Volatile var panelGrant=false
         @Volatile var panelStatus=200
@@ -448,7 +449,9 @@ class LoginControllerTest {
             if(url.endsWith("/device/revoke")) {
                 revokeEntered.countDown()
                 if(holdRevoke)check(releaseRevoke.await(10,TimeUnit.SECONDS))
-                activeKeys.remove(thumb);return reply(204,"")
+                activeKeys.remove(thumb)
+                if(dropRevokeReply) {dropRevokeReply=false;throw DeliveryException(DeliveryFailure.TRANSPORT)}
+                return reply(204,"")
             }
             error("unexpected synthetic endpoint")
         }
@@ -2807,6 +2810,66 @@ class LoginControllerTest {
         f.controller.cancel();f.idle()
         assertTrue(f.server.activeKeys.isEmpty());assertTrue(f.journal.snapshot().tombstones.isEmpty())
         assertThrows(IllegalStateException::class.java) {DeviceKey.open(s.keyAlias)}
+        val out=f.controller.accountStatus()
+        assertEquals("SIGNED_OUT",out.getString("phase"))
+        assertEquals("REVOKED",out.getString("unlinkResult"))
+        assertEquals(0,out.getInt("cleanupPending"))
+        assertFalse(f.controller.status().has("unlinkResult"))
+        assertFalse(f.controller.loginReadStatus().has("unlinkResult"))
+        f.restart()
+        assertEquals(out.getLong("generation"),f.controller.accountStatus().getLong("generation"))
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
+    }
+    @Test fun lostUnlinkReplyIsNotConfirmationAndAnotherOwnerSeesNoCleanup() = fixture {f->
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
+        f.controller.callback(f.begin());f.idle()
+        val first=f.journal.snapshot()
+        f.server.holdRevoke=true
+        f.server.dropRevokeReply=true
+        assertTrue(f.controller.cancelReviewed(first.generation,first.revision) {})
+        try {
+            assertTrue(f.server.revokeEntered.await(10,TimeUnit.SECONDS))
+            val retiring=f.controller.accountStatus()
+            assertEquals("RETIRING",retiring.getString("phase"))
+            assertFalse(retiring.has("unlinkResult"))
+        } finally {
+            f.server.holdRevoke=false
+            f.server.releaseRevoke.countDown()
+        }
+        f.idle()
+        assertTrue(f.server.activeKeys.isEmpty())
+        val out=f.controller.accountStatus()
+        assertEquals("SIGNED_OUT",out.getString("phase"))
+        assertEquals("LOCAL_ONLY",out.getString("unlinkResult"))
+        assertEquals(1,out.getInt("cleanupPending"))
+        assertFalse(out.toString().contains(first.ownerTag))
+        assertFalse(out.toString().contains(first.thumbprint))
+
+        f.server.subject="synthetic-other-owner"
+        val callback=f.begin()
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
+        assertEquals(0,f.controller.status().getInt("cleanupPending"))
+        f.controller.callback(callback);f.idle()
+        val second=f.journal.snapshot()
+        assertEquals(LoginPhase.PROVISIONING,second.phase)
+        assertNotEquals(first.ownerTag,second.ownerTag)
+        assertTrue(second.tombstones==listOf(RegistrationTombstone(first.ownerTag,first.thumbprint)))
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
+        assertEquals(0,f.controller.accountStatus().getInt("cleanupPending"))
+        assertFalse(f.server.paths.contains("/v1/identity/devices/revoke"))
+        f.controller.cancel();f.idle()
+        assertEquals("REVOKED",f.controller.accountStatus().getString("unlinkResult"))
+        assertEquals(0,f.controller.status().getInt("cleanupPending"))
+        assertTrue(f.journal.snapshot().tombstones==second.tombstones)
+        f.restart()
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
+        assertEquals(0,f.controller.status().getInt("cleanupPending"))
+        f.begin()
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
+        f.controller.cancel();f.idle()
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
+        f.restart()
+        assertFalse(f.controller.accountStatus().has("unlinkResult"))
     }
     @Test fun expiredPublicationReceiptRequiresReauthenticationInsteadOfPermanentProvisioning()=fixture {f->
         f.server.policyStatus=409;f.server.policyProblem="reauthentication_required"
@@ -3535,6 +3598,8 @@ class LoginControllerTest {
         assertEquals(1,f.server.refreshBodies.size);assertEquals(1,f.server.enrollBodies.size)
         assertEquals(setOf(s.thumbprint),f.server.activeKeys)
         assertTrue(out.tombstones.any {it.ownerTag==s.ownerTag && it.thumbprint==s.thumbprint})
+        assertEquals("LOCAL_ONLY",f.controller.accountStatus().getString("unlinkResult"))
+        assertEquals(1,f.controller.accountStatus().getInt("cleanupPending"))
         assertFalse(File(context.noBackupFilesDir,"login/${f.namespace}/protected.bin").exists())
     }
     @Test fun assignedLeaseRenewalPersistsWithoutNewActivationAndRetainsDeviceIdentityAcrossRestart() = fixture {f->
@@ -3900,11 +3965,15 @@ class LoginControllerTest {
         assertFalse(File(context.noBackupFilesDir,"login/${f.namespace}/protected.bin").exists())
         f.server.holdEnrollment=false;f.server.release.countDown();f.idle()
         assertEquals(LoginPhase.SIGNED_OUT,f.journal.snapshot().phase);assertEquals(1,f.journal.snapshot().tombstones.size)
+        assertEquals("LOCAL_ONLY",f.controller.accountStatus().getString("unlinkResult"))
         assertThrows(IllegalStateException::class.java) {DeviceKey.open(old.keyAlias)}
         f.controller.callback(f.begin());f.idle()
         assertEquals(LoginPhase.PROVISIONING,f.journal.snapshot().phase);assertTrue(f.journal.snapshot().tombstones.isEmpty())
         assertEquals(1,f.server.activeKeys.size)
         val cleanup=f.server.paths.indexOf("/v1/identity/devices/revoke");assertTrue(cleanup>0 && cleanup<f.server.paths.lastIndexOf("/v1/devices/enroll"))
+        assertEquals("CLEANUP_ACKNOWLEDGED",f.controller.accountStatus().getString("unlinkResult"))
+        assertEquals(0,f.controller.status().getInt("cleanupPending"))
+        assertFalse(f.controller.status().has("unlinkResult"))
     }
     @Test fun expiredFirstBrowserLinkCanRenewOnceWithoutRetiringItsKey() {
         val at=AtomicLong(-1)

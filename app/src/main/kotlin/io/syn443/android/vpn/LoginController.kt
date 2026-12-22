@@ -94,6 +94,11 @@ class LoginController private constructor(private val context:android.app.Applic
     @Volatile private var workerEpoch= -1L
     @Volatile private var workingAlias=""
     @Volatile private var cancelledGeneration= -1L
+    // Only the live controller witnessed these replies. An empty tombstone
+    // list after recovery cannot prove that a device revoke succeeded.
+    private enum class UnlinkResult { UNKNOWN, LOCAL_ONLY, REVOKED, CLEANUP_ACKNOWLEDGED }
+    private data class UnlinkObservation(val generation:Long, val result:UnlinkResult, val pendingCleanup:Boolean=false)
+    @Volatile private var unlinkObservation:UnlinkObservation?=null
     private var activeScope:IdentityScope?=null
     private val http=BoundedHttp()
     private val worker=ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,ArrayBlockingQueue(1),
@@ -1169,8 +1174,23 @@ class LoginController private constructor(private val context:android.app.Applic
         }
     }
 
-    fun status():JSONObject = runCatching {
+    fun status():JSONObject = status(includeUnlink=false)
+    internal fun accountStatus():JSONObject = status(includeUnlink=true)
+    private fun status(includeUnlink:Boolean):JSONObject = runCatching {
         val s=journal.snapshot()
+        val observation=unlinkObservation?.takeIf { it.generation==s.generation }
+        val unlink=when {
+            observation?.result==UnlinkResult.CLEANUP_ACKNOWLEDGED -> observation.result.takeIf {
+                s.phase in setOf(LoginPhase.PROVISIONING,LoginPhase.POLICY_CACHED,LoginPhase.REFRESHING) && s.ownerTag.isNotEmpty()
+            }
+            s.phase==LoginPhase.SIGNED_OUT -> observation?.result
+            else -> null
+        }
+        val pending=when {
+            s.ownerTag.isNotEmpty() && s.phase!=LoginPhase.INVITING -> s.tombstones.count { it.ownerTag==s.ownerTag }
+            unlink==UnlinkResult.LOCAL_ONLY && observation?.pendingCleanup==true -> 1
+            else -> 0
+        }
         val stale=refreshReplayExpired(s)
         val linkCurrent=browserCurrent(s)
         val telemetry=telemetryFor(s)
@@ -1186,7 +1206,12 @@ class LoginController private constructor(private val context:android.app.Applic
             .put("telemetryAvailable",telemetry!=null)
             .put("telemetryEnabled",telemetryScope?.let {runCatching {telemetryCapture.consent(it)!=null}.getOrDefault(false)}==true)
             .put("inviteState",if(s.phase==LoginPhase.INVITING)inviteState else "").put("pairCode",if(s.phase==LoginPhase.INVITING)invitePair else "")
-            .put("cleanupPending",s.tombstones.size).put("assignedPolicy",assignedRuntime.status(s))
+            .put("assignedPolicy",assignedRuntime.status(s))
+            .also { result ->
+                val current=(pending>0 || includeUnlink && unlink!=null) && journal.isCurrent(s) && observation===unlinkObservation
+                result.put("cleanupPending",if(current)pending else 0)
+                if(current && includeUnlink && unlink!=null)result.put("unlinkResult",unlink.name)
+            }
     }.getOrElse {JSONObject().put("phase","BLOCKED").put("reason","LOGIN_STORE_UNAVAILABLE")
         .put("busy",pendingCommands.get()>0)}
     fun previewInvitation(id:String,raw:String):Boolean {
@@ -1207,7 +1232,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val entry=synchronized(commands) {
             val preview=checkNotNull(invitePreview);require(preview.id==id && preview.until>=elapsed() && preview.result!=null)
             require(journal.snapshot().phase==LoginPhase.SIGNED_OUT && pendingCommands.get()==0)
-            commandEpoch++;invitePreview=null;preview
+            commandEpoch++;unlinkObservation=null;invitePreview=null;preview
         }
         submit {
             val verified=bootstrapTrust.accept(entry.raw);val standard=verified.bootstrap()
@@ -1249,12 +1274,17 @@ class LoginController private constructor(private val context:android.app.Applic
                 val out=setup.startWrite()
                 try {out.write(bytes);setup.finishWrite(out)} catch(e:Exception) {setup.failWrite(out);throw e}
                 require(Identity.bootstrapAuthority(bootstrap())==Identity.bootstrapAuthority(b));configured=true
+                unlinkObservation=null
             }}
         }
     }
     fun recover() {submit {
         configured=runCatching {bootstrap();true}.getOrDefault(false)
         val s=journal.snapshot()
+        if(s.generation>0 && s.phase==LoginPhase.RETIRING)synchronized(commands) {
+            current(s)
+            if(unlinkObservation==null)unlinkObservation=UnlinkObservation(s.generation,UnlinkResult.UNKNOWN)
+        }
         when(s.phase) {
             LoginPhase.SIGNED_OUT->Unit
             LoginPhase.RETIRING->retire(s)
@@ -1266,6 +1296,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val epoch=synchronized(commands) {
             val s=journal.snapshot()
             require(s.phase==LoginPhase.SIGNED_OUT && s.generation==expectedGeneration && pendingCommands.get()==0)
+            unlinkObservation=null
             ++commandEpoch
         }
         submit {
@@ -1593,7 +1624,11 @@ class LoginController private constructor(private val context:android.app.Applic
                 val next=LoginRecovery.beginCleanup(s,s.generation,boot(),elapsed())
                 if(next!=s)s=commit(s,next)
                 val op=checkNotNull(s.operation);protocol.cleanup(op,user,scope)
-                s=commit(s,LoginRecovery.cleanupAcknowledged(s,s.generation,op.body))
+                synchronized(commands) {
+                    s=commit(s,LoginRecovery.cleanupAcknowledged(s,s.generation,op.body))
+                    if(s.tombstones.none { it.ownerTag==s.ownerTag })
+                        unlinkObservation=UnlinkObservation(s.generation,UnlinkResult.CLEANUP_ACKNOWLEDGED)
+                }
             }
         }
         val public=DeviceKey.open(s.keyAlias).publicKey
@@ -2944,6 +2979,9 @@ class LoginController private constructor(private val context:android.app.Applic
             if(s.keyAlias.isNotEmpty())submit {noVpn();DeviceKey.deleteOwned(s.keyAlias);eraseTechnicalTelemetryOnRetirement();throw LoginStorageException(LoginStorageFailure.UNAVAILABLE)}
             throw e
         } finally {activeScope?.cancel()}
+        if(retiring.generation!=s.generation) {
+            unlinkObservation=if(s.maybeRegistered)UnlinkObservation(retiring.generation,UnlinkResult.LOCAL_ONLY,pendingCleanup=true) else null
+        }
         if(retiring.phase==LoginPhase.RETIRING)submit {retire(retiring,previous)}
         retiring
     }
@@ -2991,7 +3029,10 @@ class LoginController private constructor(private val context:android.app.Applic
                     exchange(s.generation,previous.second.bootstrap,true),::boot,::elapsed)
                 protocol.revoke(IdentityOperation.revoke(),session,scope)
                 val tomb=RegistrationTombstone(previous.first.ownerTag,previous.first.thumbprint)
-                s=commit(s,LoginRecovery.serverRevoked(s,s.generation,tomb))
+                synchronized(commands) {
+                    s=commit(s,LoginRecovery.serverRevoked(s,s.generation,tomb))
+                    unlinkObservation=UnlinkObservation(s.generation,UnlinkResult.REVOKED)
+                }
             } catch(_:Exception) {
                 // Unknown/offline results retain the public tombstone for a fresh owner login.
             } finally {scope.cancel();synchronized(commands) {if(activeScope===scope)activeScope=null}}
@@ -3007,7 +3048,11 @@ class LoginController private constructor(private val context:android.app.Applic
                 val claimed=pendingInvite.reply?:protocol.claim(pendingInvite.claim,time,scope)
                 protocol.abandon(InvitationOperation.mutation("abandon",claimed.state.id),claimed,time,scope)
                 val tomb=RegistrationTombstone(previous.first.ownerTag,previous.first.thumbprint)
-                if(tomb in s.tombstones)s=commit(s,LoginRecovery.serverRevoked(s,s.generation,tomb))
+                if(tomb in s.tombstones)synchronized(commands) {
+                    s=commit(s,LoginRecovery.serverRevoked(s,s.generation,tomb))
+                    // Abandoning an invitation is not proof of a device revoke.
+                    unlinkObservation=UnlinkObservation(s.generation,UnlinkResult.LOCAL_ONLY)
+                }
             }catch(_:Exception){ /* Unknown server outcome keeps a registration tombstone when needed. */ }
             finally {scope.cancel();synchronized(commands){if(activeScope===scope)activeScope=null}}
         }

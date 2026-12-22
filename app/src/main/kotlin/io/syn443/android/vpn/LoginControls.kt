@@ -35,6 +35,7 @@ import org.json.JSONObject
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
     var panelForeground by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     var foregroundVisit by remember {mutableLongStateOf(0L)}
+    var statusVisit by remember {mutableLongStateOf(-1L)}
     DisposableEffect(lifecycle) {
         val observer=LifecycleEventObserver {_,event->
             if (event == Lifecycle.Event.ON_PAUSE) foregroundVisit++
@@ -48,8 +49,10 @@ import org.json.JSONObject
     }
     LaunchedEffect(visible) {
         if(visible)while(true) {
+            val visit=foregroundVisit
             val result=command("auth-status")
             status=runCatching {JSONObject(result?.getString("json")?:"{}")} .getOrDefault(JSONObject())
+            statusVisit=visit
             val awaitingPermit=needsForegroundRenewal(status.optString("phase"),status.optString("reason"),status.optJSONObject("assignedPolicy"))
             if((awaitingPermit || status.optString("phase") in setOf("PROVISIONING","INVITING","ENROLLING")) && !status.optBoolean("busy") &&
                 lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -177,7 +180,9 @@ import org.json.JSONObject
                 message=if(accepted) "" else "Не удалось подтвердить выход. Проверьте текущее состояние и повторите попытку."
             }
         }
-        if(status.optInt("cleanupPending")>0)Text("Очистка регистрации на сервере продолжится после нового входа в тот же аккаунт.")
+        if(visible && statusVisit==foregroundVisit && launchGeneration==null) {
+            AccountUnlinkStatus(phase,status.optString("unlinkResult"),status.optInt("cleanupPending")>0)
+        }
         val panelToolbar=MaterialTheme.colorScheme.surface.toArgb()
         val panelNavigation=MaterialTheme.colorScheme.background.toArgb()
         AdminPanelEntry(phase in setOf("POLICY_CACHED","REFRESHING"),status.optBoolean("controlPanelAvailable"),
@@ -209,6 +214,30 @@ import org.json.JSONObject
 }
 
 @Composable
+internal fun AccountUnlinkStatus(phase:String, result:String, cleanupPending:Boolean) {
+    val signedOut=phase=="SIGNED_OUT"
+    val registration=when {
+        signedOut && result=="UNKNOWN" -> {
+            Text("После перезапуска статус отзыва регистрации на сервере неизвестен.")
+            return
+        }
+        signedOut && result=="REVOKED" -> "Сервер SYN443 подтвердил отзыв регистрации устройства."
+        signedOut && result=="LOCAL_ONLY" -> "Подтверждение отзыва регистрации от сервера SYN443 не получено."
+        phase in setOf("PROVISIONING","POLICY_CACHED","REFRESHING") && result=="CLEANUP_ACKNOWLEDGED" ->
+            "Сервер SYN443 подтвердил обработку запроса на удаление прежней регистрации."
+        else -> {
+            if(phase=="CLEANUP" && cleanupPending)Text("Проверяем прежнюю регистрацию на сервере SYN443.")
+            return
+        }
+    }
+    if(signedOut)Text("Вы вышли. Сессия и ключи этой привязки удалены с телефона.")
+    Text(registration)
+    if(signedOut && result=="LOCAL_ONLY" && cleanupPending)
+        Text("При следующем входе через Keycloak в тот же аккаунт SYN443 запросит очистку прежней регистрации.")
+    Text("Отзыв профилей прокси у провайдера не подтверждён.\nУдаление узла NetBird не подтверждено.")
+}
+
+@Composable
 internal fun AccountExitControls(
     visible:Boolean, phase:String, generation:Long, revision:Long, registrationMayExist:Boolean, onExit:()->Unit
 ) {
@@ -221,7 +250,7 @@ internal fun AccountExitControls(
     if (reviewing) AlertDialog(
         onDismissRequest={reviewing=false},
         title={Text("Отвязать это устройство?")},
-        text={Text("VPN отключится. SYN443 удалит с телефона сессию и ключи этой привязки. Чтобы подключиться снова, потребуется зарегистрировать устройство.")},
+        text={Text("VPN отключится. SYN443 удалит с телефона сессию и ключи этой привязки. Для нового подключения потребуется регистрация. Отзыв регистрации не гарантирует отключения профилей прокси или узла NetBird у провайдеров.")},
         confirmButton={ TextButton(onClick={reviewing=false; onExit()}, modifier=Modifier.testTag("auth-confirm-unlink")) {
             Text("Отвязать устройство")
         } },
