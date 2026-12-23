@@ -1,5 +1,47 @@
 # Implementation and acceptance snapshot
 
+## Browser sign-in and network recovery
+
+On [Android main e07b93fb](https://github.com/nd4y/syn443-android/actions/runs/51252756329),
+the eight identity tests in `MOBILE_OIDC_REQUIRED` checked PKCE S256, the
+registered callback, state, nonce, issuer, audience and signed tokens. Two
+additional tests on each of API 29, 35 and 37.0 checked controller restart
+and single-use error callbacks. The app delegates sign-in to the system
+browser. The public-client request and exchange contain no client secret.
+An existing physical installation completed browser sign-in with the same
+device key and received a newer signed policy. This covers AUTH-01.
+
+AC12 remains open. Two separate runs on one physical installation of version
+279 each included 50 full cycles. The clock starts when the physical path is
+eligible and stops at the first confirmed HTTPS 204 through the VPN. Each
+direction uses the nearest rank over all 50 observations, including retries.
+
+| Run | Direction | Responses | p95 | Maximum | Above 15 s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | To Wi-Fi | 50/50 | 13.218 s | 22.750 s | 2 |
+| 1 | To cellular | 50/50 | 13.688 s | 18.219 s | 2 |
+| 2 | To Wi-Fi | 50/50 | 11.000 s | 12.937 s | 0 |
+| 2 | To cellular | 50/50 | 12.875 s | 24.313 s | 1 |
+
+The first cellular TLS exchange failed on four transitions in run 1 and
+two in run 2. The two later failures followed successful internal checks
+with no TLS retry. The observations do not establish the cause. An earlier
+attempt stopped when roaming changed both Wi-Fi and the policy revision.
+It is outside these two fixed-policy cohorts. A separate rapid series
+verified twenty network changes and one final payload. Qualification on
+another physical device and under sustained concurrent load remains open.
+
+For AC21, both retained-TUN tests verified synthetic DNS and IPv6 traffic
+from another UID across native process loss, with lockdown on and off.
+They cannot observe other packets leaving a physical interface. For AC37,
+the process log and telemetry checks complement the replacement-key tests on
+[Control Plane main da61aeb9](https://github.com/nd4y/syn443-control-plane/actions/runs/51235941405).
+Physical camera interception and a two-owner rebind remain open.
+
+The newer tests for AC20, AC87 and NB-06 cover a proxy change inside one
+TUN, a reader held across controller death, and expiry of live peer facts
+on screen. These require separate CI evidence for the changed code.
+
 ## Invitation, routing and support chat acceptance
 
 [Android main e07b93fb](https://github.com/nd4y/syn443-android/actions/runs/51252756329)

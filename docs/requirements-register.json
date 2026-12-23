@@ -248,7 +248,7 @@
     {
       "id": "AUTH-01",
       "text": "Основной вход - OIDC Authorization Code + PKCE S256 через системный браузер/Custom Tabs. В APK нет клиентского секрета и формы, перехватывающей пароль Keycloak. Проверяются state, nonce, issuer, audience, подписи и точные redirect URI. [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252), [Keycloak OIDC](https://www.keycloak.org/securing-apps/oidc-layers).",
-      "status": "partial",
+      "status": "verified",
       "evidence": [
         "docs/enrollment-pilot.md",
         "docs/identity-lifecycle.md",
@@ -281,10 +281,10 @@
         "docs/implementation-status.md#evidence-index-and-register-semantics",
         "docs/capability-negotiation.md",
         "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
-        "core/identity/src/test/kotlin/io/syn443/identity/IdentityTest.kt"
+        "core/identity/src/test/kotlin/io/syn443/identity/IdentityTest.kt",
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
       ],
-      "implementationScope": "The browser flow uses a public client, exact redirect and PKCE S256. Identity fixtures check the authorization query, code exchange form, DPoP binding and independent token validation.",
-      "remainingScope": "Confirm the expanded assertions in Actions and reconcile the browser, callback and physical Keycloak evidence on the accepted build."
+      "implementationScope": "The browser flow uses a public client, exact redirect and PKCE S256. Identity fixtures check the authorization query, code exchange form, DPoP binding and independent token validation. Android main e07b93fb passed all eight identity checks and the two browser-recovery scenarios on every supported emulator. A physical browser sign-in preserved the existing binding and delivered a new signed policy."
     },
     {
       "id": "AUTH-02",
@@ -905,9 +905,10 @@
         "native/engine-netbird/diagnostics.go",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdPresentation.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/NetBirdControls.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/NetBirdProbeEvidenceTest.kt",
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
       ],
-      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Paging a report does not start a probe. A native interface update retires cached connection and diagnostic evidence for the surviving outbound.",
+      "implementationScope": "Direct-first SDK and strict VLESS detour, local identity and bounded peer probes. UI and ADB distinguish a running profile without NetBird from a configured or unobserved connection. Reports preserve known connection facts, unknown fields, peer counts and partial coverage. The UI shows ICE types, handshake and byte counts when supplied, separates the assigned target from ICMP, dates the last job and limits reply totals to the displayed page. Paging a report does not start a probe. A native interface update retires cached connection and diagnostic evidence for the surviving outbound. The UI expires live peer state when its owner or the 25-second sample window is lost. Historical diagnostics remain visible. The expiry timer does not issue a probe.",
       "remainingScope": "Managed peer credentials/retirement, DNS conflicts and full cellular matrix. Live ICE, handshake, counters and assigned-resource availability under real handover, large-roster checks, plus exact Actions/main/phone acceptance remain open. A bounded report fix is not a tunnel crash RCA."
     },
     {
@@ -3507,10 +3508,11 @@
         "docs/implementation-status.md#single-device-364-measurements-and-rapid-switches",
         "docs/implementation-status.md#physical-handover-in-version-190",
         "docs/TESTING.md#returning-to-a-primary-after-tls-failures",
-        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries"
+        "docs/implementation-status.md#verified-requirements-and-acceptance-boundaries",
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
       ],
-      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows. Version 190 completed four more series on a single client and two rapid sequences. One of the four ordinary series missed both targets. All transitions remain in the summary. A later single-device run on version 227 recovered initially but failed a follow-up HTTPS handshake on cellular. Older series cannot qualify this version.",
-      "remainingScope": "Recheck steady traffic and directional p95 on the corrected build. Complete the two-device ordinary and rapid-switch campaign, including crash, ANR and deadlock review."
+      "implementationScope": "PR #357 and PR #364 record separate single-device cohorts, each with 50 recoveries per direction and a separate series of 20 rapid switches. Both directional p95 values met the 15-second target in each measured cohort. The evidence identifies the measured APKs and their separate hosted workflows. Version 190 completed four more series on a single client and two rapid sequences. One of the four ordinary series missed both targets. All transitions remain in the summary. A later single-device run on version 227 recovered initially but failed a follow-up HTTPS handshake on cellular. Older series cannot qualify this version. Two independent 50-cycle runs measured the first confirmed payload on version 279. Both met the p95 target per direction. Some initial TLS exchanges failed and required another attempt.",
+      "remainingScope": "Qualify a second physical device and repeat the ordinary, rapid and sustained-load campaigns on the release candidate. Account for initial TLS failures, tail latency, crashes, ANRs and deadlocks."
     },
     {
       "id": "AC13",
@@ -3636,9 +3638,11 @@
         "native/bridge/socks_udp_wire_test.go",
         "native/build_engine.sh",
         "docs/implementation-status.md#bidirectional-tcp-and-udp-switches",
-        "native/bridge/switch_recovery_wire_test.go"
+        "native/bridge/switch_recovery_wire_test.go",
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery",
+        "app/src/androidTest/kotlin/io/syn443/android/SecondUidSwitchFixture.kt"
       ],
-      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit. Concurrent streams and datagrams use sequence IDs, independent target counters, explicit refusal of a closed exit and recovery via a selected reserve. Real handover under sustained load remains open.",
+      "implementationScope": "Loopback fixtures test the selector in both directions with live TCP streams and UDP associations, echo verification, proxy and target counters and refusal of the selected exit. Concurrent streams and datagrams use sequence IDs, independent target counters, explicit refusal of a closed exit and recovery via a selected reserve. Real handover under sustained load remains open. An additional test uses two loopback SOCKS5 exits and sends numbered frame pairs from a second UID through the same TUN across A-B-A. It requires explicit accounting at both exits and at the client.",
       "remainingScope": "Run the same accounting under sustained concurrent TUN load on actual networks. Include interruptions during physical handover and failed recovery."
     },
     {
@@ -3651,10 +3655,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/VpnLifecycleTest.kt",
         "app/src/main/kotlin/io/syn443/android/vpn/TunnelService.kt",
         "tools/check_test_evidence.py",
-        "tools/test_coverage_evidence.py"
+        "tools/test_coverage_evidence.py",
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
       ],
-      "implementationScope": "A mandatory emulator scenario checks traffic from a separate application UID before, during and after termination of the native engine. With lockdown off, the controller keeps its dual-stack TUN while the fixture delays the next native interface lookup. Synthetic UDP DNS A and AAAA queries and IPv6 TCP requests require matching server observations before and after recovery. The held window requires timeouts and no matching server observations.",
-      "remainingScope": "Hosted and physical acceptance, lockdown on, other failure policies and independent packet observation on a confirmed dual-stack underlay remain open. The test does not establish physical IPv6 connectivity, absence of all direct leaks, platform resolver behavior or protection after the controller itself dies."
+      "implementationScope": "A mandatory emulator scenario checks traffic from a separate application UID before, during and after termination of the native engine. With lockdown off, the controller keeps its dual-stack TUN while the fixture delays the next native interface lookup. Synthetic UDP DNS A and AAAA queries and IPv6 TCP requests require matching server observations before and after recovery. The held window requires timeouts and no matching server observations. Both the standard and Always-on lockdown fixtures passed on API 29, 35 and 37.0 in Android main e07b93fb.",
+      "remainingScope": "Physical acceptance, other failure policies and independent packet observation on a confirmed dual-stack underlay remain open. The test does not establish physical IPv6 connectivity, absence of all direct leaks, platform resolver behavior or protection after the controller itself dies."
     },
     {
       "id": "AC22",
@@ -3864,10 +3869,11 @@
         "app/src/androidTest/kotlin/io/syn443/android/InvitationControllerTest.kt",
         "core/identity/src/test/kotlin/io/syn443/identity/InvitationProtocolTest.kt",
         "app/src/androidTest/kotlin/io/syn443/android/StructuredJournalCodecTest.kt",
-        "app/src/androidTest/kotlin/io/syn443/android/TechnicalTelemetryDiskTest.kt"
+        "app/src/androidTest/kotlin/io/syn443/android/TechnicalTelemetryDiskTest.kt",
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
       ],
-      "implementationScope": "The controller rejects substituted status fields and late completions. The event writer and queued telemetry have separate redaction tests.",
-      "remainingScope": "Check the process log, camera interception and real enrollment with two owners of distinct keys."
+      "implementationScope": "The controller rejects substituted status fields and late completions. The event writer and queued telemetry have separate redaction tests. On Android main e07b93fb, the process log and uploaded telemetry passed separate checks. Control Plane main da61aeb9 verified revocation and independent replacement with distinct signing keys.",
+      "remainingScope": "Check camera interception and real enrollment with two owners of distinct keys."
     },
     {
       "id": "AC38",
@@ -4509,10 +4515,11 @@
       "status": "partial",
       "evidence": [
         "docs/m1-vpn.md",
-        "docs/implementation-status.md"
+        "docs/implementation-status.md",
+        "docs/implementation-status.md#browser-sign-in-and-network-recovery"
       ],
       "specRow": " Смерть UI, native crash, полный native hang с неработающим control loop, смерть VpnService и контроллера в разных фазах | Сохранённое намерение восстановлено при допустимом ОС запуске, полный hang обнаружен без ложного health; доказаны смерть/освобождение FD/locks, нет двух TUN/identity owners/повторного enrollment; потеря TUN/разрыв измерены, отсутствие доказанного освобождения блокирует новый start |",
-      "implementationScope": "Deterministic/native/Android tests and scoped USB Xperia Wi-Fi/OS evidence in the pinned snapshot.",
+      "implementationScope": "Deterministic/native/Android tests and scoped USB Xperia Wi-Fi/OS evidence in the pinned snapshot. The home screen reads account and VPN status through scoped unstable provider clients. A frozen-owner test holds one reader across controller death and requires a fresh reader to see the committed Stop before a second Stop.",
       "remainingScope": "Complete normative scenario including cellular, physical OS matrix, energy/endurance and all specified boundaries; no full acceptance claim."
     },
     {
