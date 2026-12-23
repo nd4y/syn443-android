@@ -1568,6 +1568,36 @@ class VpnLifecycleTest {
         return checkNotNull(confirmed)
     }
 
+    @Test fun secondUidAccountsConcurrentTcpUdpAcrossBothSwitches() {
+        SecondUidSwitchFixture().use { fixture ->
+            val config = fixture.config(server.localPort)
+            call("import", Base64.encodeToString(config.toByteArray(), Base64.NO_WRAP))
+            connect()
+            awaitOwnedDefaultRoutes()
+            val owner = checkNotNull(pid())
+            val generation = status().getLong("generation")
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            val tunnel = checkNotNull(connectivity.activeNetwork)
+            val epoch = awaitHandoverBaseline(owner, generation, fixture.token(0))
+            for (leg in 0..2) {
+                val token = fixture.token(leg)
+                val method = if (leg < 2) "switchCut" else "switchRecovered"
+                val expected = if (leg < 2) "cut" else "recovered"
+                val output = shell("content call --uri content://io.syn443.android.test.traffic --method $method --arg $token")
+                    .toString(Charsets.UTF_8)
+                fixture.verify(leg)
+                val receipt = Regex("""\bresult=""" + token + "_" + expected + """\b""")
+                assertTrue("Unexpected second UID result on leg $leg", receipt.containsMatchIn(output))
+                assertEquals(owner, pid())
+                assertEquals(tunnel, connectivity.activeNetwork)
+                val observed = status()
+                assertEquals(generation, observed.getLong("generation"))
+                assertEquals(epoch, observed.getLong("networkEpoch"))
+                assertTrue(ownsDefaultRoutes())
+            }
+        }
+    }
+
     @Test fun nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent() {
         verifyHandoverEpochChangeDuringReady()
         assertEquals("enabled", shell("cmd connectivity airplane-mode").toString(Charsets.UTF_8).trim())
