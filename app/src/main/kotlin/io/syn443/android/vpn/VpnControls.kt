@@ -451,7 +451,8 @@ internal fun VpnStatusSummary(status: JSONObject, available: Boolean?, accountPo
         phase in setOf("Online", "Degraded", "Recovering")) {
         val overlay = status.optJSONObject("netbird")
         if (overlay?.opt("configuredInRunningProfile") == true) {
-            val summary = OverlayProviderHealth.netBirdState(overlay)
+            val summary = if (overlay.opt("phase") == "Started" && netBirdPeerExpired(overlay, System.currentTimeMillis()))
+                NetBirdConnectionState.UNKNOWN else OverlayProviderHealth.netBirdState(overlay)
             Text(summary.label, Modifier.testTag("vpn-netbird-summary").semantics { liveRegion = LiveRegionMode.Polite })
         }
     }

@@ -253,12 +253,15 @@ internal object NetBirdPresentation {
             val row = values.opt(index) as? JSONObject
             val known = if (diagnostics) setOf("queued", "checking", "reply", "no_reply", "cancelled", "invalid_target", "limit", "not_sent")
                 else setOf("connected", "connecting", "disconnected")
-            val state = (row?.opt("state") as? String)?.takeIf { it in known } ?: "неизвестно"
+            // Keep the roster and job history when live facts expire. A current
+            // sample can confirm a connection with an unknown ICE path.
+            val state = (row?.opt("state") as? String)?.takeIf { (diagnostics || paths != null) && it in known }
+                ?: "неизвестно"
             val rtt = if (state == "reply") count(row, "rtt_ms")?.takeIf { it <= 12_000 }?.toLong() else null
             val ip = if (row?.has("ip_valid") == true && bool(row, "ip_valid") != true) null else text(row?.opt("ip"), 64)?.takeIf { it.isNotEmpty() }
             val path = paths?.getOrNull(index) ?: NetBirdPeerPath.UNKNOWN
             fun ice(field: String) = if (path == NetBirdPeerPath.P2P) text(row?.opt(field), 5) else null
-            val statsAvailable = !diagnostics &&
+            val statsAvailable = !diagnostics && paths != null &&
                 (owner?.has("stats_unavailable") != true || bool(owner, "stats_unavailable") == false) &&
                 (row?.has("stats_valid") != true || bool(row, "stats_valid") == true)
             val stats = row.takeIf { statsAvailable }
@@ -289,6 +292,17 @@ internal object NetBirdPresentation {
         runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
     }
 
+    // Both the controller receipt and the SDK sample must still be current.
+    // The last millisecond of the freshness window is inclusive.
+    internal fun peerLifetimeMs(overlay: JSONObject, nowWallMs: Long): Long {
+        val age = boundedLong(overlay, "snapshotAgeMs") ?: return 0
+        val sampled = sampledAt(overlay.optJSONObject("peer_state")) ?: return 0
+        val limit = NetBirdConnectionState.FRESH_MS
+        val elapsed = nowWallMs - sampled
+        if (age > limit || sampled > nowWallMs || elapsed !in 0..limit) return 0
+        return limit + 1 - maxOf(age, elapsed)
+    }
+
     private fun finishTime(job: JSONObject?, nowWallMs: Long): Instant? {
         if (job == null || job.opt("state") !in setOf("completed", "partial", "cancelled", "no_peers", "unavailable"))
             return null
@@ -301,7 +315,7 @@ internal object NetBirdPresentation {
         return timestamp("finished")?.takeIf { it >= started }
     }
 
-    fun read(overlay: JSONObject, nowWallMs: Long = System.currentTimeMillis()): Report {
+    fun read(overlay: JSONObject, nowWallMs: Long = System.currentTimeMillis(), peerExpired: Boolean = false): Report {
         val state = overlay.opt("peer_state") as? JSONObject
         val connectionUnknown = state?.has("connection_unknown") == true && bool(state, "connection_unknown") != false
         val diagnostics = overlay.opt("diagnostics") as? JSONObject
@@ -310,10 +324,9 @@ internal object NetBirdPresentation {
         val mode = (modeRaw as? String)?.takeIf { it in setOf("direct", "vless") }?.takeUnless {
             state?.has("mode") == true && state.opt("mode") != it
         }
-        val age = when (val raw = overlay.opt("snapshotAgeMs")) { is Int -> raw.toLong(); is Long -> raw; else -> null }
-        val sampled = sampledAt(state)
-        val recent = age != null && age in 0..25_000
-        val stale = !recent || sampled == null || sampled > nowWallMs || nowWallMs - sampled !in 0..25_000
+        val age = boundedLong(overlay, "snapshotAgeMs")
+        val recent = age != null && age <= NetBirdConnectionState.FRESH_MS
+        val stale = peerExpired || peerLifetimeMs(overlay, nowWallMs) == 0L
         val phase = text(overlay.opt("phase"), 48)?.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]{0,47}")) } ?: "неизвестно"
         val scoped = overlay.has("configuredInRunningProfile") || overlay.has("connectionState")
         val activeSample = !stale && !connectionUnknown && bool(overlay, "active") == true && bool(state, "active") == true
@@ -355,8 +368,8 @@ internal object NetBirdPresentation {
             text(state.opt("selected_proxy"), 96)?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
         } else null
         return Report(bool(overlay, "active"), phase, mode, currentProxy,
-            if (connectionUnknown) null else bool(state, "management_connected"),
-            if (connectionUnknown) null else bool(state, "signal_connected"),
+            if (currentTransport) bool(state, "management_connected") else null,
+            if (currentTransport) bool(state, "signal_connected") else null,
             !connectionUnknown && bool(overlay, "active") == true && bool(state, "active") == true, stale, reason, failure, peers, results,
             (diagnostics?.opt("state") as? String)?.takeIf { it in setOf("preparing", "no_peers", "running", "completed", "partial", "cancelled", "unavailable") } ?: "unknown",
             progress, if (diagnostics?.opt("state") == "stale") true else bool(diagnostics, "stale"),

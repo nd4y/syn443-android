@@ -24,6 +24,23 @@ private data class NetBirdViewRequest(val id: String, val page: Int) {
     override fun toString() = "NetBirdViewRequest([redacted])"
 }
 
+// A status read can stall while the last report is on screen. Schedule one
+// local expiry per sample, without polling the provider or changing its JSON.
+@Composable
+internal fun netBirdPeerExpired(overlay: JSONObject, nowWallMs: Long): Boolean {
+    val remaining = NetBirdPresentation.peerLifetimeMs(overlay, nowWallMs)
+    val age = overlay.opt("snapshotAgeMs")
+    val sampled = overlay.optJSONObject("peer_state")?.opt("sampled_at")
+    var expired by remember(overlay, age, sampled) { mutableStateOf(remaining == 0L) }
+    if (!expired && remaining > 0) {
+        LaunchedEffect(overlay, age, sampled) {
+            delay(remaining)
+            expired = true
+        }
+    }
+    return expired || remaining == 0L
+}
+
 /** Cached status and explicit bounded view commands only. Paging never starts
  * diagnostics or reads the provider SDK from the UI. */
 @Composable
@@ -39,7 +56,8 @@ internal fun NetBirdControls(
         return
     }
     val now = System.currentTimeMillis()
-    val model = NetBirdPresentation.read(overlay, now)
+    val expired = netBirdPeerExpired(overlay, now)
+    val model = NetBirdPresentation.read(overlay, now, peerExpired = expired)
     val resources = NetBirdPresentation.resources(routeHealth)
     var peerPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var diagnosticPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
@@ -78,7 +96,7 @@ internal fun NetBirdControls(
         Text("Серверы relay · ${model.relayStatus ?: "н/д"}", Modifier.testTag("netbird-relay"))
         if (overlay.opt("configuredInRunningProfile") == true) {
             val health = OverlayProviderHealth.details("netbird", now) {
-                OverlayProviderHealth.Sample(overlay, resources.target)
+                if (expired) null else OverlayProviderHealth.Sample(overlay, resources.target)
             }
             OverlayHealthSummary(health, resources)
         } else {
