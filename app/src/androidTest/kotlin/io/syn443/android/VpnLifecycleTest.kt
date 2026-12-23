@@ -1142,6 +1142,9 @@ class VpnLifecycleTest {
                 // Hold the same reader as the visible UI across the fault, even
                 // if neither of its periodic polls happens to overlap Stop.
                 checkNotNull(context.contentResolver.withControllerReader { reader ->
+                    val account = checkNotNull(reader.accountStatus())
+                    assertTrue(account.getBoolean("ok"))
+                    assertTrue(JSONObject(checkNotNull(account.getString("json"))).has("phase"))
                     val before = checkNotNull(reader.status())
                     assertEquals(generation, before.getLong("generation"))
                     assertTrue(before.getBoolean("desiredOn"))
