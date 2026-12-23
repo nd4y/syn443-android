@@ -130,7 +130,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_packaged_entry_refusal_needs_the_installed_engine(self):
         self.assert_named_outcome_gate('PACKAGED_SHARED_ENTRY_REQUIRED', [
-            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing packaged ingress recovery')
 
     def test_mesh_resolvers_wifi_and_manual_enrollment(self):

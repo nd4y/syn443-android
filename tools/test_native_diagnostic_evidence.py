@@ -158,7 +158,8 @@ class NativeDiagnosticEvidenceTest(unittest.TestCase):
         self.assertIn('TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof', PATH_REQUIRED)
         self.assertIn('TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof', PATH_REQUIRED)
         self.assertIn('TestPrivateDNSWitnessFollowsOnlyDecisiveFailures', PATH_REQUIRED)
-        self.assertEqual(63, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
+        self.assertIn('TestPrivateDNSRcodeRequiresTypedFailure', PATH_REQUIRED)
+        self.assertEqual(64, verify(self.rows(PATH_REQUIRED, package='io.syn443/bridge'), PATH_REQUIRED, 'io.syn443/bridge'))
         for rows in [self.rows(PATH_REQUIRED), self.rows(sorted(PATH_REQUIRED)[:-1], package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='skip', package='io.syn443/bridge'),
                      self.rows(PATH_REQUIRED, terminal='fail', package='io.syn443/bridge')]:

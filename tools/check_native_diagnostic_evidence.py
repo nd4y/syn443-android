@@ -94,6 +94,7 @@ REQUIRED = {
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
 }
 PATH_REQUIRED = {
+    'TestPrivateDNSRcodeRequiresTypedFailure',
     'TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof',
     'TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof',
     'TestPrivateDNSWitnessFollowsOnlyDecisiveFailures',

@@ -1300,6 +1300,8 @@ if mode in INVITATION_ACCOUNT_REQUIRED:
 
 PACKAGED_SHARED_ENTRY_REQUIRED = {
     'emulator': [
+        ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedDnsFailureRecoversBothGroupsWithoutPathPenalty'),
+        ('io.syn443.android.ManagedFailoverTest', 'sharedDnsFailureNeverQuarantinesPathsWithoutAVerifiedComparator'),
         ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty'),
         ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedSshResponseRecoversWithoutExitPenalty'),
         ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedSshBannerFailureKeepsVerifiedRecoveryWithoutPathPenalty'),

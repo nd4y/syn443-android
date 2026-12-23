@@ -1010,6 +1010,96 @@ class OnlineUpgradeTest(unittest.TestCase):
             self.assertNotIn('connect', self.steps)
 
 
+class EnrolledForceStopTest(unittest.TestCase):
+    def exercise(self, fault=''):
+        key = ('bound', 'device')
+        fixture = SimpleNamespace(registrations=1, sessions={key[0]: {'deviceId': key[1]}}, revision=2,
+                                  policy_requests=1, envelopes={(key[0], 2): b'two'})
+        proxy = SimpleNamespace(progress=1)
+        stage = 'online'
+        auth = dict(generation=14, phase='POLICY_CACHED')
+        status = dict(generation=7, desiredOn=True, phase='Online', engineStateKnown=True, engineActive=True,
+                      intentBoot=5, resumeRequired=False, configRevision='config',
+                      policy=dict(managed=True, source='account', activeRevision=2, phase='committed'))
+        events = []
+
+        def adb(*args):
+            nonlocal stage
+            if args == ('emu', 'avd', 'name'):
+                return b'syn443-ci\nOK\n'
+            if args == ('shell', 'getprop', 'ro.hardware'):
+                return b'ranchu'
+            if args == ('shell', 'getprop', 'ro.build.version.sdk'):
+                return b'35'
+            if args == ('shell', 'am', 'force-stop', PACKAGE):
+                self.assertEqual(stage, 'online')
+                stage = 'stopped'
+            elif args == ('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity'):
+                self.assertEqual(stage, 'stopped')
+                stage = 'paused'
+                status.update(resumeRequired=True, phase='NeedsAction', reason='explicit_resume_required', engineActive=False)
+                if fault == 'auth':
+                    auth['generation'] += 1
+                if fault == 'new-device':
+                    fixture.sessions[key[0]]['deviceId'] = 'other'
+                if fault == 'key':
+                    fixture.sessions = {'replacement': {'deviceId': key[1]}}
+                if fault == 'registration':
+                    fixture.registrations += 1
+            else:
+                self.fail('Unexpected ADB operation')
+            events.append(stage)
+
+        def owners(*, ready=False):
+            if stage == 'online':
+                return '11', '12', b'3'
+            if stage == 'stopped':
+                return ('', '', None) if fault != 'restart' else ('21', '', None)
+            if stage == 'paused':
+                return '21', '', None if fault != 'orphan' else b'3'
+            return '21', '22', b'4' if fault != 'old-owner' else b'3'
+
+        def call(operation):
+            nonlocal stage
+            self.assertNotEqual(stage, 'stopped')
+            if operation == 'status':
+                return copy.deepcopy(status)
+            if operation == 'auth-status':
+                return auth.copy()
+            if operation == 'connect':
+                self.assertEqual(stage, 'paused')
+                stage = 'connected'
+                status.update(generation=8, engineActive=True, phase='Online', resumeRequired=False)
+                proxy.progress += 1
+                events.append('connected')
+                return status.copy()
+            self.assertEqual(operation, 'policy-refresh')
+            self.assertEqual(fixture.revision, 3)
+            fixture.policy_requests += 1
+            if fault != 'unsigned':
+                fixture.envelopes[(key[0], 3)] = b'three'
+            status['policy']['activeRevision'] = 3
+            events.append('refresh')
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'))
+            stack.enter_context(patch.object(driver.time, 'sleep'))
+            for name, fn in [('adb', adb), ('call', call), ('_upgrade_owners', owners),
+                             ('await_condition', lambda predicate, timeout: self.assertTrue(predicate())),
+                             ('exchange_through_proxy', lambda _: events.append('traffic'))]:
+                stack.enter_context(patch.object(driver, name, side_effect=fn))
+            driver.check_enrolled_force_stop(fixture, proxy, 14, key)
+        self.assertEqual(events, ['stopped', 'paused', 'connected', 'refresh', 'traffic'])
+
+    def test_enrolled_stop_defers_provider_and_resumes_once(self):
+        self.exercise()
+
+    def test_enrolled_stop_requires_same_binding_explicit_connect_and_fresh_policy(self):
+        for fault in ['auth', 'new-device', 'key', 'registration', 'restart', 'orphan', 'old-owner', 'unsigned']:
+            with self.subTest(fault=fault), self.assertRaises(AssertionError):
+                self.exercise(fault)
+
+
 class FreshInstallReadinessTest(unittest.TestCase):
     def test_startup_polls_only_reads_and_uses_one_final_signed_out_snapshot(self):
         with patch('run_vpn_process_faults.time.sleep'), patch('run_enrolled_vpn.vpn_stopped', return_value=True), patch('run_enrolled_vpn.call') as invoke:

@@ -47,6 +47,12 @@ class ManagedFailoverTest {
         assertSharedTargetFailure(engine)
     }
 
+    @Test fun sharedDnsFailureNeverQuarantinesPathsWithoutAVerifiedComparator() {
+        for (cause in listOf("dns_not_found", "dns_timeout", "dns_failed")) {
+            assertSharedTargetFailure(JSONObject(config), dnsCause = cause)
+        }
+    }
+
     @Test fun bodyProofBindsEverySelectorMemberAndRedactsDiagnostics() {
         val engine = JSONObject(config)
         val rows = engine.getJSONArray("route_checks")
@@ -75,7 +81,7 @@ class ManagedFailoverTest {
         }
     }
 
-    private fun assertSharedTargetFailure(engine: JSONObject, digest: String? = null) {
+    private fun assertSharedTargetFailure(engine: JSONObject, digest: String? = null, dnsCause: String? = null) {
         val raw = engine.toString()
         EngineConfig.validate(raw)
         val scope = RouteScope(10, 20, 30, "synthetic-shared-check-target", Policy.hash(raw))
@@ -98,8 +104,13 @@ class ManagedFailoverTest {
             }
             val now = SystemClock.elapsedRealtime()
             fun result(id: String, passed: Boolean, path: List<String>) = JSONObject().put("id", id)
-                .put("complete", true).put("ok", passed).put("code", if (passed) "ok" else "http_response_mismatch")
+                .put("complete", true).put("ok", passed)
+                .put("code", if (passed) "ok" else if (dnsCause != null) "dial_failed" else "http_response_mismatch")
                 .put("elapsedMs", 20).put("sampledElapsedMs", now).put("path", JSONArray(path))
+                .also { row ->
+                    // Once DNS recovers, only the primary refuses the connection.
+                    if (dnsCause != null && !passed) row.put("cause", if (reservePassed) "connection_refused" else dnsCause)
+                }
             val reply = JSONObject().put("request", request.getString("request")).put("running", false)
                 .put("results", JSONArray(listOf(
                     result("route-1", false, listOf("route-1")),
@@ -113,7 +124,7 @@ class ManagedFailoverTest {
                 batch(reservePassed = false)
                 assertNull(RouteSnapshot.failoverAdvice(scope, trackReserveFailures = true, algorithm = algorithm))
                 assertFalse(RouteSnapshot.confirmingFailover(scope))
-                val health = RouteSnapshot.read(true, true, scope)
+                val health = RouteSnapshot.readAt(true, true, scope, SystemClock.elapsedRealtime(), includeIngressDependencies = true)
                 if (digest != null) {
                     assertFalse(health.toString().contains(digest))
                     assertFalse(health.toString().contains("probe.example.invalid"))
@@ -121,7 +132,18 @@ class ManagedFailoverTest {
                 }
                 assertFalse(health.getBoolean("requiredReady"))
                 val routes = health.getJSONArray("routes")
-                assertEquals("http_response_mismatch", routes.getJSONObject(2).getString("reason"))
+                if (dnsCause == null) {
+                    assertEquals("http_response_mismatch", routes.getJSONObject(2).getString("reason"))
+                } else {
+                    assertFalse(health.toString().contains("home.example.invalid"))
+                    for (index in 0..2) {
+                        val row = routes.getJSONObject(index)
+                        assertEquals("failed", row.getString("state"))
+                        assertEquals("dial_failed", row.getString("reason"))
+                        assertEquals(dnsCause, row.getString("cause"))
+                        assertFalse(row.has("ingressDependency"))
+                    }
+                }
                 for (index in 0..1) assertFalse(routes.getJSONObject(index).has("selectionState"))
             }
             repeat(algorithm.confirmations - 1) {

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
+	boxdns "github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -873,27 +874,47 @@ func probeRouteWithClock(parent context.Context, dial routeDial, c routeCheck, r
 	return probeRouteWithDetail(parent, dial, c, roots, clock, nil)
 }
 
+// Both fresh and cached lookups in sing-box return a typed DNS response
+// code. A proxy may resolve at dial or defer it until the first TLS write.
+func routeDNSFailureCause(err error) string {
+	var dns *net.DNSError
+	if errors.As(err, &dns) && dns != nil {
+		switch {
+		case dns.IsTimeout:
+			return "dns_timeout"
+		case dns.IsNotFound:
+			return "dns_not_found"
+		default:
+			return "dns_failed"
+		}
+	}
+	var code boxdns.RcodeError
+	if errors.As(err, &code) && code > 0 && code <= 0xfff {
+		if code == boxdns.RcodeNameError {
+			return "dns_not_found"
+		}
+		return "dns_failed"
+	}
+	return ""
+}
+
 // Report only typed causes observed by the dialer or the destination TLS check.
 // Error text may contain addresses, hostnames and credentials.
 func setRouteFailureCause(cause *string, stage string, err error) {
 	if cause == nil {
 		return
 	}
-	var dns *net.DNSError
+	if stage == "dial_failed" {
+		if value := routeDNSFailureCause(err); value != "" {
+			*cause = value
+			return
+		}
+	}
 	var timeout net.Error
 	var host x509.HostnameError
 	var authority x509.UnknownAuthorityError
 	var invalid x509.CertificateInvalidError
 	switch {
-	case stage == "dial_failed" && errors.As(err, &dns):
-		switch {
-		case dns.IsTimeout:
-			*cause = "dns_timeout"
-		case dns.IsNotFound:
-			*cause = "dns_not_found"
-		default:
-			*cause = "dns_failed"
-		}
 	case stage == "dial_failed" && errors.Is(err, syscall.ECONNREFUSED):
 		*cause = "connection_refused"
 	case stage == "tls_failed" && errors.As(err, &host):
@@ -1029,12 +1050,13 @@ func probeRouteWithDetail(parent context.Context, dial routeDial, c routeCheck, 
 		// A lazy proxy can perform its DNS lookup on the first TLS write.
 		// A typed resolver failure at that boundary is still a dial failure,
 		// not evidence of a failed TLS peer or certificate.
-		var dns *net.DNSError
-		if errors.As(err, &dns) {
+		if value := routeDNSFailureCause(err); value != "" {
 			if ctx.Err() != nil {
 				return "check_timeout", false
 			}
-			setRouteFailureCause(cause, "dial_failed", err)
+			if cause != nil {
+				*cause = value
+			}
 			return "dial_failed", true
 		}
 		setRouteFailureCause(cause, "tls_failed", err)

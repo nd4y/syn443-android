@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sagernet/sing-box/adapter"
+	boxdns "github.com/sagernet/sing-box/dns"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -69,7 +70,11 @@ func (d *privateDNSFaultOutbound) DialContext(ctx context.Context, network strin
 		case 5:
 			d.now.Add(31_000)
 			return nil, &net.DNSError{Err: "private-fixture-text", IsTimeout: true}
-		case 6, 7, 8, 9, 10:
+		case 11:
+			return nil, fmt.Errorf("private-resolver: %w", boxdns.RcodeNameError)
+		case 12:
+			return nil, boxdns.RcodeRefused
+		case 6, 7, 8, 9, 10, 13, 14:
 			fault := d.fault.Load()
 			conn, err := d.Outbound.DialContext(ctx, network, M.ParseSocksaddr(d.address))
 			if err != nil {
@@ -81,6 +86,10 @@ func (d *privateDNSFaultOutbound) DialContext(ctx context.Context, network strin
 				failure = errors.New("dns_timeout private-resolver private-fixture-text")
 			case 9:
 				failure = &net.DNSError{Err: "private-fixture-text", Name: "private-fixture.invalid", IsNotFound: true}
+			case 13:
+				failure = fmt.Errorf("private-resolver: %w", boxdns.RcodeNameError)
+			case 14:
+				failure = boxdns.RcodeRefused
 			case 10:
 				failure = &net.DNSError{Err: "private-fixture-text", Server: "private-resolver"}
 			}
@@ -178,7 +187,7 @@ func TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof(t *testin
 					code, cause string
 				}{
 					{6, "dial_failed", "dns_timeout"}, {9, "dial_failed", "dns_not_found"}, {10, "dial_failed", "dns_failed"},
-					{8, "tls_failed", ""},
+					{8, "tls_failed", ""}, {13, "dial_failed", "dns_not_found"}, {14, "dial_failed", "dns_failed"},
 				} {
 					fixture.fault.Store(tc.fault)
 					now.Add(1)
@@ -207,10 +216,30 @@ func TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof(t *testin
 				if report := awaitPrivateAdaptiveOwner(t, owner); report.Code != "probe_unavailable" || report.CheckCause != "" || report.Receipt != "" || report.GroupSelected {
 					t.Fatal("late TLS handshake published DNS attribution or selection")
 				}
-				if fixture.dispatched.Load() != 5 || fixture.lazyWrites.Load() != 5 || fixture.entry.calls.Load() != 5 || fixture.exit.calls.Load() != 5 {
+				if fixture.dispatched.Load() != 7 || fixture.lazyWrites.Load() != 7 || fixture.entry.calls.Load() != 7 || fixture.exit.calls.Load() != 7 {
 					t.Fatal("TLS/DNS failure created an additional dispatch or write")
 				}
 			})
+		}
+	}
+}
+
+func TestPrivateDNSRcodeRequiresTypedFailure(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{boxdns.RcodeNameError, "dns_not_found"},
+		{fmt.Errorf("private-fixture: %w", boxdns.RcodeError(2)), "dns_failed"},
+		{boxdns.RcodeRefused, "dns_failed"},
+		{boxdns.RcodeSuccess, ""},
+		{boxdns.RcodeError(-1), ""},
+		{boxdns.RcodeError(4096), ""},
+		{errors.New("NXDOMAIN"), ""},
+		{errors.New("private-resolver: REFUSED"), ""},
+	} {
+		if got := routeDNSFailureCause(tc.err); got != tc.want {
+			t.Fatalf("unexpected attribution %q, want %q", got, tc.want)
 		}
 	}
 }
@@ -269,7 +298,7 @@ func TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof(t *t
 			for _, tc := range []struct {
 				fault int32
 				cause string
-			}{{1, "dns_not_found"}, {2, "dns_timeout"}, {3, "dns_failed"}, {4, ""}, {6, "dns_timeout"}} {
+			}{{1, "dns_not_found"}, {2, "dns_timeout"}, {3, "dns_failed"}, {4, ""}, {6, "dns_timeout"}, {11, "dns_not_found"}, {12, "dns_failed"}} {
 				fault.Store(tc.fault)
 				now.Add(1)
 				request := fmt.Sprintf("dns-%d", tc.fault)
@@ -305,7 +334,7 @@ func TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof(t *t
 			if report := awaitPrivateAdaptiveOwner(t, owner); report.Code != "probe_unavailable" || report.CheckCause != "" || report.Receipt != "" {
 				t.Fatal("deadline-expired adapter outcome published DNS attribution")
 			}
-			if dispatched.Load() != 9 {
+			if dispatched.Load() != 11 {
 				t.Fatal("DNS observation created an unapproved additional check")
 			}
 			privateAdaptiveEcho(t, flow, "dns-failure-only-preserves-existing-flow")

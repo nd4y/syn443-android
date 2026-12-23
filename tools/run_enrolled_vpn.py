@@ -559,6 +559,75 @@ def check_online_upgrade(fixture, proxy, auth_generation, receipt):
     print('Online upgrade recovery: ' + outcome, flush=True)
 
 
+def check_enrolled_force_stop(fixture, proxy, auth_generation, expected_binding):
+    """Only follows the successful Online upgrade on the disposable API 35 AVD."""
+    if (not __debug__ or os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
+            or adb('emu', 'avd', 'name').splitlines() != [b'syn443-ci', b'OK']
+            or adb('shell', 'getprop', 'ro.hardware').strip() not in (b'ranchu', b'goldfish')
+            or adb('shell', 'getprop', 'ro.build.version.sdk').strip() != b'35'):
+        raise ValueError('Enrolled stop requires the disposable API 35 CI emulator')
+
+    def check_binding():
+        assert fixture.registrations == 1
+        assert [(thumb, session['deviceId']) for thumb, session in fixture.sessions.copy().items()] == [expected_binding]
+        auth = call('auth-status')
+        assert auth['generation'] == auth_generation and auth['phase'] == 'POLICY_CACHED'
+
+    check_binding()
+    thumb, _ = expected_binding
+    before = call('status')
+    assert before['desiredOn'] is True and committed_online(before, 2)
+    assert (thumb, 2) in fixture.envelopes and (thumb, 3) not in fixture.envelopes
+    previous = _upgrade_owners(ready=True)
+    adb('shell', 'am', 'force-stop', PACKAGE)
+    # Do not read a provider until the explicit foreground launch. That
+    # lookup can start a process and invalidate the stopped observation.
+    for _ in range(3):
+        time.sleep(1)
+        assert _upgrade_owners() == ('', '', None)
+    adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+
+    def paused():
+        state = call('status')
+        _, engine, tunnel = _upgrade_owners()
+        assert not engine and not tunnel and state.get('engineActive') is not True
+        assert state['generation'] == before['generation'] and state['desiredOn'] is True
+        assert state['intentBoot'] == before['intentBoot'] and state['configRevision'] == before['configRevision']
+        return (state.get('resumeRequired') is True and state.get('reason') == 'explicit_resume_required'
+                and state['phase'] == 'NeedsAction' and state.get('engineStateKnown') is True
+                and state['engineActive'] is False and state['policy'].get('activeRevision') == 2)
+
+    await_condition(paused, 35)
+    check_binding()
+    time.sleep(2)
+    assert paused()
+    progress = proxy.progress
+    generation = before['generation'] + 1
+    assert call('connect')['generation'] == generation
+
+    def online(revision):
+        state = call('status')
+        assert state['generation'] == generation and state['desiredOn'] is True
+        assert state['configRevision'] == before['configRevision']
+        return (state.get('resumeRequired') is False and state.get('engineStateKnown') is True
+                and state['policy'].get('managed') is True and state['policy'].get('source') == 'account'
+                and committed_online(state, revision))
+
+    await_condition(lambda: proxy.progress > progress and online(2), 120)
+    new = _upgrade_owners(ready=True)
+    assert all(old != current for old, current in zip(previous, new))
+    check_binding()
+    requests = fixture.policy_requests
+    fixture.revision = 3
+    call('policy-refresh')
+    await_condition(lambda: fixture.policy_requests > requests and (thumb, 3) in fixture.envelopes and online(3), 90)
+    exchange_through_proxy(proxy)
+    check_binding()
+    assert online(3) and _upgrade_owners(ready=True)[0] == new[0]
+    print('Enrolled forced stop and explicit recovery: verified', flush=True)
+
+
 def check_enrolled_upgrade(fixture, proxy, auth_generation, system_installer=False, historical=False, root_rotation=False,
                            compatibility_rollback=False):
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
@@ -2164,7 +2233,9 @@ def main():
                     assert vpn_stopped() and call('status')['generation']==stopped
                     assert fixture.registrations==1 and call('auth-status')['generation']==generation
                 elif name=='enrolledOnlineUpgradePreservesIntentBindingAndSingleOwner':
+                    (expected_binding,) = [(thumb, s['deviceId']) for thumb, s in fixture.sessions.copy().items()]
                     check_online_upgrade(fixture, proxy, generation, online_receipt)
+                    check_enrolled_force_stop(fixture, proxy, generation, expected_binding)
                 elif name in ('enrolledVersionUpgradeRetainsBindingPolicyAndRealTun','enrolledSystemInstallerCancelKeepsBoundPolicy','enrolledHistoricalUpgradeKeepsOriginalBindingAndPayload',
                               'enrolledApkRootRotationRetainsBindingAndRejectsRetiredInvitation','enrolledSameVersionRollbackKeepsOriginalBindingAndClassicPayload'):
                     check_enrolled_upgrade(fixture, proxy, generation, system_installer=installer_only, historical=historical,

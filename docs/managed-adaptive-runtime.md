@@ -247,6 +247,13 @@ the category before it discards the original error. The report contains
 no resolver address, destination or exception text. In a multi-step check,
 only the leaf that determined the failure can supply this cause.
 
+Both Go resolver errors and sing-box DNS response codes are recognized.
+NXDOMAIN maps to `dns_not_found`. SERVFAIL, REFUSED and other valid
+nonzero DNS failures map to `dns_failed`. This applies during the initial
+dial and when resolution is deferred to the first TLS write. Text resembling
+an error code cannot establish a DNS failure. A late response cannot turn a
+cancelled or expired check into a new observation.
+
 A fresh DNS failure permits checking another authorized path within the
 existing budget. A switch still requires a successful binding to that path.
 The switch does not turn the original DNS observation into a failed proxy

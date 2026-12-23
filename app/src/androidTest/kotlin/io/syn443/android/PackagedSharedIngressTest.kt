@@ -22,7 +22,6 @@ import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -32,39 +31,89 @@ import org.junit.Test
 class PackagedSharedIngressTest {
     private fun now() = SystemClock.elapsedRealtime()
 
-    private fun config(ports: List<Int>): String {
+    private enum class Failure { INGRESS, RESPONSE, DNS }
+
+    private fun config(ports: List<Int>, sharedDns: Boolean): String {
         fun encode(value: String) = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(Canonical.encode(Canonical.parse(value)).toByteArray())
         val catalogue = (0..4).joinToString(",", "{", "}") { i ->
-            """"hop-0$i":{"server":"127.0.0.1","server_port":${ports[i]},"tag":"hop-0$i","type":"http"}"""
+            val server = if (sharedDns && (i == 0 || i == 3)) "entry$i.example.invalid" else "127.0.0.1"
+            """"hop-0$i":{"server":"$server","server_port":${ports[i]},"tag":"hop-0$i","type":"http"}"""
         }
         val modes = JSONArray(NetworkMode.policyModes.map { it.name })
         val hops = (0..4).joinToString(",") { i ->
             """{"id":"hop-0$i","entryModes":$modes,"exitClass":"INTERNAL","features":["TCP","IPV4"]}"""
         }
-        // Two different exits behind the same entry. Both groups also have
-        // an independent path. A sibling behind the failed root is ineligible.
+        // The DNS case starts on independent entries. The ordered choices are
+        // 00 -> 01 then 03 -> 04, and 03 -> 04 then 00 -> 02, respectively.
+        val firstExits = if (sharedDns) """["hop-01"]""" else """["hop-01","hop-02"]"""
+        val sibling = if (sharedDns) "c" else "alt"
+        val secondChoices = if (sharedDns) """["b","c"]""" else """["alt","b"]"""
         val graph = """{"schemaVersion":1,"hops":[$hops],"edges":[
             {"from":"hop-00","to":"hop-01","features":["TCP","IPV4"]},
             {"from":"hop-00","to":"hop-02","features":["TCP","IPV4"]},
             {"from":"hop-03","to":"hop-04","features":["TCP","IPV4"]}],
             "templates":[
-            {"id":"a","slots":[["hop-00"],["hop-01","hop-02"]]},
-            {"id":"alt","slots":[["hop-00"],["hop-02"]]},
+            {"id":"a","slots":[["hop-00"],$firstExits]},
+            {"id":"$sibling","slots":[["hop-00"],["hop-02"]]},
             {"id":"b","slots":[["hop-03"],["hop-04"]]}],
             "groups":[
             {"id":"group-00","intent":"INTERNAL","features":["TCP","IPV4"],"templates":["a","b"]},
-            {"id":"group-01","intent":"INTERNAL","features":["TCP","IPV4"],"templates":["alt","b"]}]}"""
+            {"id":"group-01","intent":"INTERNAL","features":["TCP","IPV4"],"templates":$secondChoices}]}"""
         val check = """{"method":"ssh_banner","target":"127.0.0.1:${ports[5]}"}"""
+        val routing = if (sharedDns) """"dns":{"servers":[{"type":"local","tag":"physical"}],
+            "strategy":"ipv4_only","disable_cache":true,"final":"physical"},
+            "route":{"final":"managed-01","default_domain_resolver":"physical"}"""
+            else """"route":{"final":"managed-01"}"""
         return """{"outbounds":[
             {"type":"syn443-adaptive","tag":"managed-00","group":"group-00"},
             {"type":"syn443-adaptive","tag":"managed-01","group":"group-01"}],
-            "route":{"final":"managed-01"},
+            $routing,
             "route_checks":[
             {"outbound":"managed-00","required":true,"checks":[$check]},
             {"outbound":"managed-01","required":true,"checks":[$check]}],
             "adaptive_routes":{"schemaVersion":1,"graphB64":"${encode(graph)}","catalogueB64":"${encode(catalogue)}",
             "groups":{"group-00":"managed-00","group-01":"managed-01"}}}"""
+    }
+
+    /** One exact IN/A question per admitted check. No sockets, forwarding or
+     * platform resolver. Unsolicited and repeated calls fail even if JNI retries. */
+    private class LocalDns {
+        private var expected: Pair<Int, Boolean>? = null
+        private var rejected = false
+
+        @Synchronized fun expect(entry: Int, negative: Boolean) {
+            assertComplete()
+            require(entry == 0 || entry == 3)
+            expected = entry to negative
+        }
+
+        @Synchronized fun answer(query: ByteArray): ByteArray {
+            val request = expected
+            expected = null
+            if (request == null || query.size < 12) return reject()
+            val (entry, negative) = request
+            val question = byteArrayOf(6) + "entry$entry".toByteArray(Charsets.US_ASCII) +
+                byteArrayOf(7) + "example".toByteArray(Charsets.US_ASCII) +
+                byteArrayOf(7) + "invalid".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 0, 1, 0, 1)
+            val id = query.copyOfRange(0, 2)
+            val header = byteArrayOf(1, 0, 0, 1, 0, 0, 0, 0, 0, 0)
+            if (!query.contentEquals(id + header + question)) return reject()
+            val reply = id + byteArrayOf(0x81.toByte(), if (negative) 0x83.toByte() else 0x80.toByte(),
+                0, 1, 0, (if (negative) 0 else 1).toByte(), 0, 0, 0, 0) + question
+            if (negative) return reply // NXDOMAIN
+            return reply + byteArrayOf(0xc0.toByte(), 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 127, 0, 0, 1)
+        }
+
+        private fun reject(): ByteArray {
+            rejected = true
+            return byteArrayOf()
+        }
+
+        @Synchronized fun assertComplete() {
+            assertFalse("unexpected DNS query", rejected)
+            assertNull("missing DNS query", expected)
+        }
     }
 
     /** One bounded request per hop. All listeners are bound before JNI starts.
@@ -156,24 +205,23 @@ class PackagedSharedIngressTest {
         }
     }
 
-    @Test fun packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty() = runScenario(false)
+    @Test fun packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty() = runScenario(Failure.INGRESS)
 
-    @Test fun packagedSharedSshResponseRecoversWithoutExitPenalty() = runScenario(true)
+    @Test fun packagedSharedSshResponseRecoversWithoutExitPenalty() = runScenario(Failure.RESPONSE)
 
-    private fun runScenario(sharedResponse: Boolean) {
+    @Test fun packagedSharedDnsFailureRecoversBothGroupsWithoutPathPenalty() = runScenario(Failure.DNS)
+
+    private fun runScenario(failure: Failure) {
         Wire().use { wire ->
-            val raw = config(wire.bind())
+            val raw = config(wire.bind(), failure == Failure.DNS)
             EngineConfig.validateAssigned(raw)
             val scope = RouteScope(1, 2, 3, "packaged-ingress", Policy.hash(raw))
             val routes = checkNotNull(ManagedAdaptiveRoutes.read(raw))
-            val dns = AtomicBoolean()
+            val dns = LocalDns()
             val protector = object : Protector {
                 override fun protect(socket: Int) { check(socket >= 0) }
                 override fun physicalInterfaces() = "[]"
-                override fun exchangeDNS(query: ByteArray): ByteArray {
-                    dns.set(true)
-                    return byteArrayOf()
-                }
+                override fun exchangeDNS(query: ByteArray) = dns.answer(query)
             }
             try {
                 RouteSnapshot.configure(raw, scope.config)
@@ -184,13 +232,13 @@ class PackagedSharedIngressTest {
                     val core = Bridge.newRuntime(local.toString(), routes.controlFrame(), fd.fd, protector, "lo", 1, now() + 90_000)
                     try {
                         core.start()
-                        exercise(wire, scope, routes, core, sharedResponse)
+                        exercise(wire, scope, routes, core, failure, dns)
                     } finally {
                         core.close()
                     }
                 }
                 wire.assertQuiet()
-                assertFalse(dns.get())
+                dns.assertComplete()
             } finally {
                 RouteSnapshot.owner(null)
                 RouteSnapshot.configure(null, "")
@@ -198,7 +246,8 @@ class PackagedSharedIngressTest {
         }
     }
 
-    private fun exercise(wire: Wire, scope: RouteScope, routes: ManagedAdaptiveRoutes, core: bridge.Runtime, sharedResponse: Boolean) {
+    private fun exercise(wire: Wire, scope: RouteScope, routes: ManagedAdaptiveRoutes, core: bridge.Runtime,
+                         failure: Failure, dns: LocalDns) {
         val deadline = now() + 55_000
         val commands = ArrayDeque<String>()
         val failures = mutableListOf<Long>()
@@ -252,9 +301,12 @@ class PackagedSharedIngressTest {
         }
         fun select(group: String, entry: Int, exit: Int) {
             val offered = start(group, entry, exit)
+            if (failure == Failure.DNS) dns.expect(entry, negative = false)
             wire.deliver(entry, exit) {
                 val started = issue("start")
                 val proof = completed(started)
+                dns.assertComplete()
+                assertFalse(proof.has("checkCause"))
                 assertEquals("verified", proof.getString("code"))
                 assertTrue(proof.getString("receipt").isNotEmpty())
                 consume(proof)
@@ -274,12 +326,74 @@ class PackagedSharedIngressTest {
             RouteSnapshot.readAt(true, true, scope, now(), includeIngressDependencies = dependencies)
 
         consume(JSONObject(core.adaptiveStatus()))
-        select("group-01", 0, 2)
+        if (failure == Failure.DNS) select("group-01", 3, 4) else select("group-01", 0, 2)
         select("group-00", 0, 1)
         assertTrue(view().getBoolean("requiredReady"))
         wire.assertQuiet()
         assertTrue(routes.requestGroupCheck(scope, "managed-00"))
-        if (sharedResponse) {
+        if (failure == Failure.DNS) {
+            fun row(tag: String): JSONObject {
+                val rows = view(true).getJSONArray("routes")
+                return (0 until rows.length()).map { rows.getJSONObject(it) }.single { it.getString("label") == tag }
+            }
+            fun failDns(group: String, entry: Int, exit: Int): Long {
+                start(group, entry, exit)
+                dns.expect(entry, negative = true)
+                val failed = completed(issue("start"))
+                dns.assertComplete()
+                assertEquals("check_failed", failed.getString("code"))
+                assertEquals("dial_failed", failed.getString("checkCode"))
+                assertEquals("dns_not_found", failed.getString("checkCause"))
+                assertTrue(failed.getBoolean("groupSelected"))
+                assertEquals("", failed.getString("receipt"))
+                assertFalse(failed.has("ingressFailure"))
+                assertFalse(failed.toString().contains("example.invalid"))
+                wire.assertQuiet()
+                if (group == "group-00") {
+                    // Let the real five-second start budget elapse before the
+                    // controller receives the first failure. The other group's
+                    // forced check is then due before either recovery probe.
+                    SystemClock.sleep(5_000)
+                    assertTrue(routes.requestGroupCheck(scope, "managed-01"))
+                }
+                consume(failed)
+                assertTrue(commands.isEmpty())
+                assertFalse(view().getBoolean("requiredReady"))
+                assertFalse(view(true).toString().contains("example.invalid"))
+                assertFalse(view(true).toString().contains("ingressDependency"))
+                assertTrue(failures.isEmpty())
+                return failed.getLong("checkCompletedBootMs")
+            }
+            fun assertDnsFailure(tag: String) {
+                val failed = row(tag)
+                assertEquals("failed", failed.getString("state"))
+                assertEquals("dial_failed", failed.getString("reason"))
+                assertEquals("dns_not_found", failed.getString("cause"))
+            }
+            val failedAt = failDns("group-00", 0, 1)
+            assertDnsFailure("managed-00")
+            assertEquals("working", row("managed-01").getString("state"))
+            failDns("group-01", 3, 4)
+            assertDnsFailure("managed-00")
+            assertDnsFailure("managed-01")
+            select("group-00", 3, 4)
+            assertFalse(view().getBoolean("requiredReady"))
+            assertDnsFailure("managed-01")
+            select("group-01", 0, 2)
+            assertTrue(now() - failedAt in 0L until 30_000L)
+            assertTrue(view().getBoolean("requiredReady"))
+            assertTrue(failures.isEmpty())
+            for ((tag, expected) in mapOf("managed-00" to listOf("hop-03", "hop-04"),
+                    "managed-01" to listOf("hop-00", "hop-02"))) {
+                val recovered = row(tag)
+                assertEquals("working", recovered.getString("state"))
+                assertEquals(JSONArray(expected).toString(), recovered.getJSONArray("measuredPath").toString())
+                assertFalse(recovered.has("cause"))
+                assertFalse(recovered.has("ingressDependency"))
+            }
+            return
+        }
+        if (failure == Failure.RESPONSE) {
             // Preserve both CONNECT hops. Only the final server changes
             // its answer during the incumbent and first alternative checks.
             val failedAt = now()
@@ -325,10 +439,10 @@ class PackagedSharedIngressTest {
         assertTrue(refused.getBoolean("groupSelected"))
         assertEquals("", refused.getString("receipt"))
         assertFalse(refused.toString().contains("127.0.0.1"))
-        val failure = refused.getJSONObject("ingressFailure")
-        assertEquals(1, failure.getInt("schemaVersion"))
-        assertEquals(0, failure.getInt("hopIndex"))
-        assertEquals("tcp_refused", failure.getString("kind"))
+        val refusal = refused.getJSONObject("ingressFailure")
+        assertEquals(1, refusal.getInt("schemaVersion"))
+        assertEquals(0, refusal.getInt("hopIndex"))
+        assertEquals("tcp_refused", refusal.getString("kind"))
         consume(refused)
         assertTrue(commands.isEmpty())
         wire.assertQuiet()
