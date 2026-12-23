@@ -197,6 +197,22 @@ class NetBirdWifiRoutesTest {
         }
         val local = logical("and", cidr("192.0.2.0/24").put("network", "tcp")).put("outbound", "local")
         assertTrue(checkNotNull(render(local, mesh)).overlaps(lan()))
+        val tcp = JSONObject().put("network", "tcp")
+        val stream = logical("and", prefix, tcp)
+        val datagram = rule("192.0.2.0/24").put("network", "udp")
+        val reject = logical("and", prefix, tcp).put("action", "reject").apply { remove("outbound") }
+        for (earlier in listOf(local, rule("192.0.2.0/24", "local").put("network", "tcp"), reject)) {
+            assertFalse(checkNotNull(render(earlier, stream)).overlaps(lan()))
+            assertTrue(checkNotNull(render(earlier, datagram)).overlaps(lan()))
+            assertTrue(checkNotNull(render(earlier, mesh)).overlaps(lan()))
+            assertTrue(checkNotNull(render(stream, earlier)).overlaps(lan()))
+        }
+        val partial = logical("and", prefix, tcp, port).put("outbound", "local")
+        assertTrue(checkNotNull(render(partial, stream)).overlaps(lan()))
+        val localUdp = rule("192.0.2.0/25", "local").put("network", "udp")
+        val remaining = checkNotNull(render(local, localUdp, mesh))
+        assertFalse(remaining.overlaps(lan("192.0.2.41", 32)))
+        assertTrue(remaining.overlaps(lan("192.0.2.160", 32)))
     }
 
     @Test fun conditionalMeshRejectsMalformedValuesAndSharesBudget() {

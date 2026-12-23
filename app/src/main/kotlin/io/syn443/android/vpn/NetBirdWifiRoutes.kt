@@ -29,7 +29,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
     companion object {
         private const val MAX_VALUES = 4096
         private const val MAX_DEPTH = 16
-        private val simple = setOf("type", "invert", "ip_version", "ip_cidr", "action", "outbound")
+        private val simple = setOf("type", "invert", "ip_version", "ip_cidr", "network", "action", "outbound")
         private val logicalKeys = setOf("type", "mode", "rules", "invert", "action", "outbound")
         private val childKeys = setOf("type", "invert", "ip_version", "ip_cidr", "network")
         private val conditionKeys = setOf("port", "domain", "domain_suffix")
@@ -188,11 +188,11 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                     branches.add(logical(child, budget, mesh, depth + 1) ?: return null)
                     continue
                 }
-                // Never let a conditional direct or reject rule shield a later
-                // mesh destination. Every OR branch must supply its own ranges.
-                if (!mesh && child.has("network")) return null
+                // A protocol alone can shield a later rule for that protocol.
+                // A port or domain never covers every flow to a prefix.
                 val selected = selectedNetworks(child, budget) ?: return null
-                if (mesh && mode == "and" && !child.has("ip_cidr")) {
+                if (mode == "and" && !child.has("ip_cidr")) {
+                    if (!mesh && conditionKeys.any(child::has)) return null
                     if (!condition(child, budget)) return null
                     allowed = allowed.intersect(selected)
                     continue
@@ -242,7 +242,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
         fun configured(config: JSONObject, overlayTags: Set<String>): NetBirdWifiRoutes? {
             if (overlayTags.isEmpty()) return null
             val rules = config.optJSONObject("route")?.optJSONArray("rules") ?: return null
-            val edges = mutableListOf<Edge>()
+            val edges = networks.associateWith { mutableListOf<Edge>() }
             val budget = Budget()
             for (index in 0 until rules.length()) {
                 val rule = rules.optJSONObject(index) ?: continue
@@ -255,12 +255,15 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 if (rule.opt("type") == "logical") {
                     val ranges = logical(rule, budget, mesh)
                     if (budget.remaining < 0) return null
-                    ranges?.values?.distinct()?.forEach { group -> group.forEach { edges.claim(it, mesh) } }
+                    ranges?.forEach { (network, group) ->
+                        group.forEach { edges.getValue(network).claim(it, mesh) }
+                    }
                     continue
                 }
                 if (!mesh && rule.keys().asSequence().any { it !in simple }) continue
                 val values = rule.opt("ip_cidr") ?: continue
-                if (rule.has("network") && selectedNetworks(rule, budget) == null) {
+                val selected = selectedNetworks(rule, budget)
+                if (selected == null) {
                     if (budget.remaining < 0) return null
                     continue
                 }
@@ -270,11 +273,16 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 for (i in 0 until count) {
                     val raw = (array?.opt(i) ?: values) as? String ?: continue
                     val range = literal(raw) ?: continue
-                    edges.claim(range, mesh)
+                    selected.forEach { edges.getValue(it).claim(range, mesh) }
                 }
             }
-            if (edges.none { it.mesh }) return null
-            // Sweep once at render time. Long also represents 2^32, the
+            if (edges.values.none { group -> group.any { it.mesh } }) return null
+            // Honor first-match priority per protocol before taking the union.
+            return NetBirdWifiRoutes(combine(edges.values.map(::unshadowed), 1))
+        }
+
+        private fun unshadowed(edges: MutableList<Edge>): List<LongRange> {
+            // Sweep at render time. Long also represents 2^32, the
             // exclusive upper bound of a /0 or of the last IPv4 host.
             edges.sortBy { it.position }
             val active = TreeMap<Int, Boolean>()
@@ -287,7 +295,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 if (edge.add) active[edge.priority] = edge.mesh else active.remove(edge.priority)
                 previous = edge.position
             }
-            return NetBirdWifiRoutes(destinations)
+            return destinations
         }
     }
 }
