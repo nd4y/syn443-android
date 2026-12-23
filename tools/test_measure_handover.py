@@ -89,6 +89,24 @@ class TimedCampaignTest(unittest.TestCase):
     def milestones():
         return dict(dnsMs=1, tcpMs=1, tlsMs=1, ttfbMs=1, totalMs=1)
 
+    def policy_device(self, change=None):
+        phone = Device()
+
+        def sample(state):
+            state["policy"]["activationGeneration"] = 1
+            row = dict(index=0, outcome="PASS", failure="never-emit-this")
+            batch = dict(sampledElapsedMs=0, intentGeneration=state["generation"],
+                         networkEpoch=state["networkEpoch"], activationGeneration=1,
+                         checks=[row], detail="never-emit-this")
+            state["internetChecks"] = dict(schemaVersion=1, current=True, ageMs=0,
+                                           lastBatch=batch, detail="never-emit-this")
+            if change:
+                change(state, state["internetChecks"], batch, row)
+
+        phone.on_sample = sample
+        phone.probe_timed = lambda: (phone.probe(), self.milestones())
+        return phone
+
     def test_curl_stage_details_do_not_start_a_second_probe_or_move_the_slo(self):
         phone = Device()
         def owned():
@@ -118,7 +136,16 @@ class TimedCampaignTest(unittest.TestCase):
         self.assertNotIn("transportTimings", ordinary)
 
     def test_failed_first_handshake_and_successful_retry_share_the_same_start(self):
-        phone = Device()
+        ages = iter((0, 17, 30_000, 18))
+
+        def snapshot(state, checks, batch, row):
+            if state["physicalLink"]["transport"] == "CELLULAR":
+                checks["ageMs"] = next(ages)
+                if checks["ageMs"] == 0:
+                    row.update(handshakeRetried=True, firstHandshakeFailure="EOF")
+
+        phone = self.policy_device(snapshot)
+
         def probe():
             reply = phone.probe()
             if phone.attempts == 2:
@@ -133,11 +160,124 @@ class TimedCampaignTest(unittest.TestCase):
         self.assertEqual(first["first"]["curlExit"], 35)
         self.assertIsNone(first["first"]["tlsMs"])
         self.assertNotIn("validatedMs", first["first"])
+        self.assertEqual(first["first"]["policyChecksBefore"], dict(ageMs=0, checks=[
+            dict(outcome="PASS", handshakeRetried=True, firstHandshakeFailure="EOF")]))
+        self.assertEqual(first["last"]["policyChecksBefore"], dict(ageMs=30_000, checks=[
+            dict(outcome="PASS", handshakeRetried=False, firstHandshakeFailure=None)]))
+        self.assertEqual(first["last"]["curlExit"], 0)
+        self.assertNotIn("never-emit-this", str(report) + str(phone.events))
         self.assertEqual(first["last"]["startMs"], 651)
         self.assertEqual(first["last"]["responseMs"], 652)
         self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
         self.assertEqual(report["rejectedProbes"][0]["elapsedMs"], 1)
         self.assertEqual(report["rows"][0]["elapsedMs"], 652)
+
+    def test_policy_checks_before_only_publish_bounded_categories_with_timings(self):
+        outcomes = ("PASS", "FAIL", "UNAVAILABLE", "CANCELLED", "DEADLINE", "PASS", "PASS", "PASS")
+        reasons = ("EOF", "TIMEOUT", "TRANSPORT")
+
+        def snapshot(state, checks, batch, row):
+            batch["checks"] = [dict(row, index=i, outcome=value) for i, value in enumerate(outcomes)]
+            for i, reason in enumerate(reasons):
+                batch["checks"][i].update(handshakeRetried=True, firstHandshakeFailure=reason)
+            batch["checks"][3]["handshakeRetried"] = True
+            batch["checks"][4]["handshakeRetried"] = False
+
+        phone = self.policy_device(snapshot)
+        report = self.campaign(phone)
+        self.assertTrue(report["sloPassed"])
+        self.assertEqual(phone.attempts, 3)
+        expected = [dict(outcome=value, handshakeRetried=i < 4,
+                         firstHandshakeFailure=reasons[i] if i < 3 else None)
+                    for i, value in enumerate(outcomes)]
+        for trace in report["transportTimings"]:
+            for attempt in ("first", "last"):
+                published = trace[attempt]["policyChecksBefore"]
+                self.assertEqual(published, dict(ageMs=0, checks=expected))
+                for item in published["checks"]:
+                    self.assertIs(type(item["handshakeRetried"]), bool)
+        self.assertNotIn("never-emit-this", str(report) + str(phone.events))
+        self.assertNotIn("policyChecksBefore", str(phone.events))
+        ordinary = self.policy_device(snapshot)
+        self.assertEqual(ordinary.run(), Device().run())
+        self.assertNotIn("never-emit-this", str(ordinary.events))
+        self.assertNotIn("policyChecksBefore", str(ordinary.events))
+
+    def test_malformed_policy_checks_before_are_omitted_without_changing_recovery(self):
+        plain = Device()
+        plain.probe_timed = lambda: (plain.probe(), self.milestones())
+        expected = self.campaign(plain)
+        valid = dict(index=0, outcome="PASS")
+        cases = (
+            ("status", "internetChecks", (None, [], {})),
+            ("policy", "activationGeneration", (None, True, 1.0)),
+            ("snapshot", "schemaVersion", (None, True, 1.0, 2)),
+            ("snapshot", "current", (False, 1, "true")),
+            ("snapshot", "ageMs", (None, False, 0.0, -1, 30_001)),
+            ("snapshot", "lastBatch", (None, [], {})),
+            ("batch", "sampledElapsedMs", (None, False, 0.0, -1, 1 << 53)),
+            ("batch", "intentGeneration", (None, 2.0, 3)),
+            ("batch", "networkEpoch", (None, 0, 8)),
+            ("batch", "activationGeneration", (None, True, 1.0, 2)),
+            ("batch", "checks", (None, {}, [], [valid, None], [valid, valid],
+                                 [valid, dict(valid, index=2)], [dict(valid, index=i) for i in range(9)])),
+            ("row", "index", (None, False, 0.0, 1)),
+            ("row", "outcome", (None, [], "pass", "never-emit-this")),
+            ("row", "handshakeRetried", (None, 1, "true")),
+            ("row", "firstHandshakeFailure", ("EOF",)),
+            ("no_retry", "firstHandshakeFailure", ("TIMEOUT",)),
+            ("retry", "firstHandshakeFailure", (None, [], "never-emit-this")),
+        )
+        for where, field, invalid in cases:
+            for i, value in enumerate(invalid):
+                with self.subTest(where=where, field=field, case=i):
+                    def corrupt(state, checks, batch, row):
+                        if where in ("retry", "no_retry"):
+                            row["handshakeRetried"] = where == "retry"
+                        target = dict(status=state, policy=state["policy"], snapshot=checks,
+                                      batch=batch, row=row, retry=row, no_retry=row)[where]
+                        target[field] = value
+
+                    phone = self.policy_device(corrupt)
+                    self.assertEqual(self.campaign(phone), expected)
+                    self.assertEqual(phone.events, plain.events)
+                    self.assertEqual(phone.attempts, 3)
+
+    def test_policy_checks_before_require_stable_activation_network_readiness_and_tun(self):
+        for change in ("activation", "epoch", "ready", "net_id", "underlay_id"):
+            with self.subTest(change=change):
+                # Only invalidate the status immediately after the first request.
+                # The next attempt must be able to start on the same network.
+                invalidate = True
+
+                def sample(state, checks, batch, row):
+                    nonlocal invalidate
+                    if phone.attempts != 2 or not invalidate:
+                        return
+                    invalidate = False
+                    if change == "activation":
+                        state["policy"]["activationGeneration"] = batch["activationGeneration"] = 2
+                    if change == "ready":
+                        state["engineActive"] = False
+
+                def switch(device, reply):
+                    if device.attempts == 2 and change in ("epoch", "net_id", "underlay_id"):
+                        setattr(device, change, getattr(device, change) + 1)
+
+                phone = self.policy_device(sample)
+                phone.on_request = switch
+                report = self.campaign(phone)
+                self.assertTrue(report["sloPassed"])
+                trace = report["transportTimings"][0]
+                self.assertNotIn("policyChecksBefore", trace["first"])
+                if change == "activation":
+                    self.assertNotIn("policyChecksBefore", trace["last"])
+                    self.assertEqual(trace["attempts"], 1)
+                    self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 1)
+                else:
+                    self.assertIn("policyChecksBefore", trace["last"])
+                    self.assertEqual(trace["attempts"], 2)
+                    self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
 
     def test_bad_series_cannot_publish_free_text_or_be_retried_as_a_success(self):
         for change in (dict(tcpMs=True), dict(dnsMs=0), dict(dnsMs=2), dict(totalMs=10001), dict(tlsMs=None),

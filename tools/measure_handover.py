@@ -62,6 +62,47 @@ def _transport_trace(outcome, milestones, start_ms, response_ms):
     return trace
 
 
+def _prior_checks(before, after):
+    """Project only a fresh, correlated status sample. Never copy raw device fields."""
+    def counter(n):
+        return type(n) is int and 0 <= n <= MAX_INT
+
+    sample = before.get("internetChecks")
+    if (type(sample) is not dict or sample.get("current") is not True
+            or not counter(sample.get("schemaVersion")) or sample["schemaVersion"] != 1
+            or not counter(sample.get("ageMs")) or sample["ageMs"] > 30_000):
+        return None
+    batch = sample.get("lastBatch")
+    if type(batch) is not dict or not counter(batch.get("sampledElapsedMs")):
+        return None
+    for name, source, current in (
+        ("intentGeneration", before["generation"], after["generation"]),
+        ("networkEpoch", before["networkEpoch"], after["networkEpoch"]),
+        ("activationGeneration", before["policy"].get("activationGeneration"),
+         after["policy"].get("activationGeneration")),
+    ):
+        if (not all(counter(v) for v in (source, current, batch.get(name)))
+                or not source == current == batch[name]):
+            return None
+    checks = batch.get("checks")
+    if type(checks) is not list or not 1 <= len(checks) <= 8:
+        return None
+    projected = []
+    for index, row in enumerate(checks):
+        if type(row) is not dict or not counter(row.get("index")) or row["index"] != index:
+            return None
+        outcome = row.get("outcome")
+        retried = row.get("handshakeRetried", False)
+        failure = row.get("firstHandshakeFailure")
+        if (outcome not in ("PASS", "FAIL", "UNAVAILABLE", "CANCELLED", "DEADLINE")
+                or type(retried) is not bool
+                or "firstHandshakeFailure" in row and
+                (not retried or failure not in ("EOF", "TIMEOUT", "TRANSPORT"))):
+            return None
+        projected.append(dict(outcome=outcome, handshakeRetried=retried, firstHandshakeFailure=failure))
+    return dict(ageMs=sample["ageMs"], checks=projected)
+
+
 def observe(reader, *, cycles, first_target, revision, expected_config,
             emit, clock=time.monotonic_ns, sleep=time.sleep, timings=False):
     # Declare the whole denominator before USB access. Do not collect only
@@ -156,6 +197,13 @@ def observe(reader, *, cycles, first_target, revision, expected_config,
                 response_ms = elapsed(clock, start)
             end_owner = reader.owned_for(target)
             after, auth = checked_controls()
+            # Preserve check history even on a rejected curl attempt. This
+            # diagnostic never grants credit or triggers a new device read.
+            if (trace is not None and end_owner is not None and end_owner.identity == owner.identity
+                    and ready(after, **guard)):
+                checks = _prior_checks(before, after)
+                if checks is not None:
+                    trace["policyChecksBefore"] = checks
             if end_owner is None or end_owner.identity != owner.identity:
                 reject("owner_changed", response_ms)
             elif not confirm_probe(before=before, after=after, auth=auth, tun_before=owner.tun,

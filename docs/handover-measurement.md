@@ -93,7 +93,8 @@ run or CI result leaves that physical acceptance open.
 
 ## Optional transport timings
 
-Pass `--timings` to record extra numeric diagnostics on the same HTTPS request.
+Pass `--timings` to record transport timings and correlate the request with
+the most recent policy checks already available in the device status.
 The switch plan declares this before the campaign. The initial probe checks that
 curl can supply these timings before the first switch. The baseline is excluded
 from both transition timings and percentiles.
@@ -109,8 +110,20 @@ an earlier attempt returned a valid timing frame.
 Within each request, dnsMs, tcpMs, tlsMs, ttfbMs and totalMs are cumulative
 curl milestones from the start of that request, rounded up to milliseconds.
 Null marks an unreached stage. Do not add the milestones together or infer a
-root cause from a timeout alone. Only numeric HTTP and curl codes are copied.
+root cause from a timeout alone. HTTP and curl errors use numeric codes.
 The report omits addresses, names, identities, probe contents and raw errors.
 Invalid timing output fails the campaign. There is no second, unmeasured probe
 to replace an error. The deadlines, sample count and nearest-rank method remain
 the same with or without this option.
+
+The optional `policyChecksBefore` field describes the last in-app check
+batch seen before that attempt. It contains its age in milliseconds and up
+to eight ordered outcomes. Each includes a TLS handshake retry flag and,
+when available, the category of the first failed handshake. A policy check
+can succeed after retry even when the separate HTTPS request fails.
+
+The observer requires a current batch no older than 30 seconds, matching
+intent, network and policy activation generations, the same tunnel owner
+and a ready status on both sides of the request. Missing, stale or malformed
+evidence leaves this field absent. Correlation does not identify a server
+or establish the cause of an HTTPS failure. No additional probe runs.
