@@ -388,10 +388,8 @@ class Device:
             raise ControlError("adb_unavailable", 3) from err
         if len(result.stdout) > 262_144 or len(result.stderr) > 32_768:
             raise ControlError("reply_too_large", 5)
-        strict = (self.receipt or self.local_read or operation.startswith("support-bundle-")
-                  or operation in CONFIG or operation in ROUTE_JOBS or operation in ("logs", "netbird-view"))
         try:
-            output = result.stdout.decode("utf-8", errors="strict" if strict else "replace")
+            output = result.stdout.decode("utf-8")
         except UnicodeDecodeError as err:
             raise ControlError("invalid_reply", 5) from err
         if result.returncode != 0 or "Result: Bundle[" not in output:
@@ -421,8 +419,8 @@ class Device:
         else:
             raise ControlError("invalid_reply", 5)
         try:
-            options = {"object_pairs_hook": unique_pairs, "parse_float": finite_float} if strict else {}
-            data = json.loads(raw, parse_constant=invalid_constant, **options)
+            data = json.loads(raw, object_pairs_hook=unique_pairs,
+                              parse_constant=invalid_constant, parse_float=finite_float)
         except (ValueError, RecursionError) as err:
             raise ControlError("invalid_reply", 5) from err
         if not isinstance(data, dict):

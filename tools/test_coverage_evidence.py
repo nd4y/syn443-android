@@ -338,7 +338,7 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_adaptive_ipv6_requires_exact_runtime_and_device_cases(self):
         self.assert_named_outcome_gate('ADAPTIVE_ADDRESS_FAMILY_REQUIRED', [
             ('jvm', 1, 'core/decision/src/test/kotlin/io/syn443/decision'),
-            ('emulator', 7, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing adaptive address family outcomes')
 
     def test_https_proofs_require_every_named_health_policy_identity_and_device_case(self):

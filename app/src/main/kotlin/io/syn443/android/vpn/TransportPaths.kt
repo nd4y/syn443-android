@@ -1,5 +1,6 @@
 package io.syn443.android.vpn
 
+import android.net.InetAddresses
 import io.syn443.decision.AdaptiveRuntime
 import io.syn443.decision.PathFeature
 import io.syn443.policy.RestrictedNetBirdPolicy
@@ -40,6 +41,71 @@ internal object TransportPaths {
     private fun JSONObject.canonical(vararg fields: String) {
         for (key in keys()) require(fields.none { key != it && key.equals(it, ignoreCase = true) }) {
             "ambiguous_transport_field"
+        }
+    }
+
+    private val dnsLabel = Regex("[a-zA-Z0-9_-]{1,63}")
+
+    // UDPTest sends an A question to a literal server, which can itself be IPv6.
+    // Do not look up a name or silently replace an invalid question with the SDK default.
+    private fun udpProbeNeedsIPv6(target: String): Boolean {
+        val invalid = "invalid_urltest_udp_target"
+        val uri = requireNotNull(runCatching { URI(target) }.getOrNull()) { invalid }
+        val host = requireNotNull(uri.host) { invalid }.removeSurrounding("[", "]")
+        val ipv6 = ':' in host
+        require(uri.scheme == "udp" && uri.rawUserInfo == null && uri.rawFragment == null &&
+            (uri.rawPath == "" || uri.rawPath == "/") && uri.rawAuthority.startsWith("[") == ipv6 &&
+            !uri.rawAuthority.endsWith(":") && (uri.port == -1 || uri.port in 1..65535) &&
+            '%' !in uri.rawAuthority) { invalid }
+        val address = requireNotNull(runCatching { InetAddresses.parseNumericAddress(host) }.getOrNull()) { invalid }
+        require((ipv6 || host == address.hostAddress) && !address.isAnyLocalAddress && !address.isMulticastAddress) { invalid }
+        uri.rawQuery?.let { query ->
+            require(query.startsWith("name=")) { invalid }
+            val name = requireNotNull(uri.query) { invalid }.removePrefix("name=")
+            require(name.length in 1..253 && name.removeSuffix(".").split('.').all(dnsLabel::matches)) { invalid }
+        }
+        // Android can collapse an IPv4-mapped literal to an Inet4Address.
+        return ipv6
+    }
+
+    // Network() decides whether the engine schedules a probe. An advertised
+    // socket can still be unusable through the selected detour.
+    private data class UdpProbe(val guaranteed: Boolean, val supported: Boolean, val ipv6: Boolean)
+
+    private fun validateUdpProbes(nodes: Map<String, JSONObject>, paths: Map<String, Path>) {
+        val networks = mutableMapOf<String, UdpProbe>()
+        val members = mutableMapOf<String, UdpProbe>()
+        val skipped = UdpProbe(guaranteed = false, supported = true, ipv6 = true)
+        fun choices(branches: List<UdpProbe>) = UdpProbe(branches.all { it.guaranteed },
+            branches.all { it.supported }, branches.all { it.ipv6 })
+        fun network(tag: String): UdpProbe = networks.getOrPut(tag) {
+            val node = nodes.getValue(tag)
+            val type = node.text("type")
+            val path = paths.getValue(tag)
+            when {
+                type == "selector" -> choices(node.list("outbounds").map(::network))
+                type == "http" || type == "ssh" || type == "syn443-adaptive" -> skipped
+                (type == "socks" || type == "vless") && node.list("network").let { it.isNotEmpty() && "udp" !in it } ->
+                    skipped
+                else -> UdpProbe(true, path.udp, path.ipv6Probe)
+            }
+        }
+        // RealTag unwraps one group to Now(). A selector delegates Network()
+        // to its choice, whereas a URLTest advertises both networks itself.
+        fun member(tag: String): UdpProbe = members.getOrPut(tag) {
+            val node = nodes.getValue(tag)
+            if (node.text("type") == "urltest") choices(node.list("outbounds").map(::network))
+            else network(tag)
+        }
+        for (group in nodes.values) {
+            if (group.text("type") != "urltest") continue
+            val target = group.opt("udp_url") ?: ""
+            require(target is String) { "invalid_urltest_udp_target" }
+            if (target.isEmpty()) continue
+            val ipv6 = udpProbeNeedsIPv6(target)
+            val probes = group.list("outbounds").map(::member)
+            require(probes.any { it.guaranteed } && probes.all { it.supported }) { "urltest_udp_unavailable" }
+            if (ipv6) require(probes.all { it.ipv6 }) { "urltest_ipv6_unavailable" }
         }
     }
 
@@ -447,7 +513,7 @@ internal object TransportPaths {
         // A direct alias inside a group may resolve to an incompatible prefix.
         for ((tag, node) in byTag) {
             if (node.text("type") != "urltest") continue
-            node.canonical("url")
+            node.canonical("url", "udp_url")
             val path = cache.getValue(tag)
             require(path.tcp) { "urltest_tcp_unavailable" }
             val target = node.text("url")
@@ -459,6 +525,7 @@ internal object TransportPaths {
                 if (':' in host) require(path.ipv6Probe) { "urltest_ipv6_unavailable" }
             }
         }
+        validateUdpProbes(byTag, cache)
         config.canonical("dns", "route")
         val dns = config.optJSONObject("dns")
         require(!config.has("dns") || dns != null) { "invalid_dns" }
