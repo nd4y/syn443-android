@@ -24,13 +24,11 @@ private data class NetBirdViewRequest(val id: String, val page: Int) {
     override fun toString() = "NetBirdViewRequest([redacted])"
 }
 
-// A status read can stall while the last report is on screen. Schedule one
-// local expiry per sample, without polling the provider or changing its JSON.
+// Keep the receipt deadline independent of any SDK sample on the same report.
+// Recomposition must not extend either deadline or request a new observation.
 @Composable
-internal fun netBirdPeerExpired(overlay: JSONObject, nowWallMs: Long): Boolean {
-    val remaining = NetBirdPresentation.peerLifetimeMs(overlay, nowWallMs)
+private fun netBirdExpired(overlay: JSONObject, remaining: Long, sampled: Any? = null): Boolean {
     val age = overlay.opt("snapshotAgeMs")
-    val sampled = overlay.optJSONObject("peer_state")?.opt("sampled_at")
     var expired by remember(overlay, age, sampled) { mutableStateOf(remaining == 0L) }
     if (!expired && remaining > 0) {
         LaunchedEffect(overlay, age, sampled) {
@@ -40,6 +38,11 @@ internal fun netBirdPeerExpired(overlay: JSONObject, nowWallMs: Long): Boolean {
     }
     return expired || remaining == 0L
 }
+
+@Composable
+internal fun netBirdPeerExpired(overlay: JSONObject, nowWallMs: Long): Boolean =
+    netBirdExpired(overlay, NetBirdPresentation.peerLifetimeMs(overlay, nowWallMs),
+        overlay.optJSONObject("peer_state")?.opt("sampled_at"))
 
 /** Cached status and explicit bounded view commands only. Paging never starts
  * diagnostics or reads the provider SDK from the UI. */
@@ -56,8 +59,9 @@ internal fun NetBirdControls(
         return
     }
     val now = System.currentTimeMillis()
-    val expired = netBirdPeerExpired(overlay, now)
-    val model = NetBirdPresentation.read(overlay, now, peerExpired = expired)
+    val snapshotExpired = netBirdExpired(overlay, NetBirdPresentation.snapshotLifetimeMs(overlay))
+    val expired = snapshotExpired || netBirdPeerExpired(overlay, now)
+    val model = NetBirdPresentation.read(overlay, now, peerExpired = expired, snapshotExpired = snapshotExpired)
     val resources = NetBirdPresentation.resources(routeHealth)
     var peerPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var diagnosticPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }

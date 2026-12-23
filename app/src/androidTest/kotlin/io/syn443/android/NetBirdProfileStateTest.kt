@@ -365,6 +365,7 @@ class NetBirdProfileStateTest {
         val peer = compose.onNodeWithTag("netbird-peer-0")
         val history = compose.onNodeWithTag("netbird-result-0")
         val summary = compose.onNodeWithTag("overlay-peer-path")
+        val counts = compose.onNodeWithTag("netbird-probe-counts")
         transport.assertTextContains("Через VLESS: edge-a")
         relay.assertTextContains("Серверы relay · подключено 1 из 2")
         peer.assertTextContains("подключён · relay", substring = true)
@@ -389,6 +390,7 @@ class NetBirdProfileStateTest {
             repeat(3) { compose.mainClock.advanceTimeByFrame() }
             transport.assertTextContains("Через VLESS: edge-c")
             summary.assertTextContains("есть подключённые пиры · relay", substring = true)
+            counts.assertTextContains("Ответили 1", substring = true)
             compose.mainClock.advanceTimeBy(1_100)
             repeat(3) { compose.mainClock.advanceTimeByFrame() }
             transport.assertTextContains("Через VLESS: ожидание")
@@ -396,10 +398,14 @@ class NetBirdProfileStateTest {
             summary.assertTextContains("Пиры · путь неизвестен")
             peer.assertTextContains("состояние неизвестно · путь н/д", substring = true)
             history.assertTextContains("есть ответ · 7 мс", substring = true)
+            counts.assertDoesNotExist()
+            compose.onNodeWithTag("netbird-check-history").assertTextContains("Нет свежего отчёта о проверке")
             assertEquals("connected", row(sample.value).getString("state"))
             compose.runOnIdle { sample.value = live("edge-d", 1) }
             repeat(3) { compose.mainClock.advanceTimeByFrame() }
             peer.assertTextContains("подключён · relay", substring = true)
+            counts.assertTextContains("Ответили 1", substring = true)
+            compose.onNodeWithTag("netbird-check-history").assertDoesNotExist()
         } finally {
             compose.mainClock.autoAdvance = previous
         }
