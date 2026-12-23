@@ -1452,6 +1452,8 @@ if mode in OVERLAY_EXIT_REQUIRED:
 
 CHAT_LIFECYCLE_REQUIRED = {
     'emulator': [
+        ('io.syn443.android.ChatOfflineQueueTest', 'coldOfflineChatShowsOnlyPendingCountAndRestoresItDuringBackoff'),
+        ('io.syn443.android.ChatOfflineQueueTest', 'changedOrDeniedSessionCannotRevealOrDispatchOfflineDrafts'),
         ('io.syn443.android.ChatUiTest', 'supportChatRecreationRetainsPollThrottleAndAutomaticSendDelay'),
         ('io.syn443.android.ChatUiTest', 'supportChatGenerationChangeRejectsOldRetriesAndLateCompletions'),
         ('io.syn443.android.ChatUiTest', 'supportChatResumesAfterRepeatedBackgroundTransitions'),

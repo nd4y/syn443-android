@@ -97,7 +97,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_chat_lifecycle_requires_current_generation_and_background_recovery(self):
         self.assert_named_outcome_gate('CHAT_LIFECYCLE_REQUIRED', [
-            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing chat lifecycle outcomes')
 
     def test_chat_history_matches_only_its_own_pending_row(self):

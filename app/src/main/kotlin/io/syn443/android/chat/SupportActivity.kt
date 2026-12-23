@@ -62,7 +62,9 @@ class SupportActivity:ComponentActivity() {
         // Install the root during onCreate. Cache preparation must not attach a
         // new Compose root later, after the resumed window has begun drawing.
         setContent {Syn443Theme {Surface(Modifier.fillMaxSize()) {
-            if(prepared)SupportChat(incidentRequested, chatRetries) { incidentRequested = false }
+            if(prepared)SupportChat(incidentRequested, chatRetries, { ChatOutbox(this@SupportActivity, it) }) {
+                incidentRequested = false
+            }
             else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
                 Text("Подготовка чата",Modifier.testTag("chat-preparing"))
             }
@@ -109,7 +111,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     currentCoroutineContext().ensureActive()
 }
 
-@Composable private fun SupportChat(incidentRequested: Boolean, retries: ChatRetryModel, closeIncident: () -> Unit) {
+@Composable internal fun SupportChat(
+    incidentRequested: Boolean, retries: ChatRetryModel, openOutbox: (Long) -> ChatOutbox, closeIncident: () -> Unit,
+) {
     val context=LocalContext.current;val scope=rememberCoroutineScope();val mutex=chatQueue
     val lifecycle=(context as LifecycleOwner).lifecycle
     var visible by remember {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
@@ -130,6 +134,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     var outgoing by remember { mutableStateOf<ChatSend?>(null) }
     var savingDraft by remember { mutableStateOf(false) }
     var pending by remember {mutableStateOf(emptyList<Pair<String,JSONObject>>())}
+    // Before self, the account may be an operator with drafts in several
+    // conversations. Retain only the count until a dialog is authorized.
+    var unconfirmed by remember { mutableStateOf<Int?>(null) }
     var text by remember { mutableStateOf(TextFieldValue()) }
     var files by remember {mutableStateOf(emptyList<JSONObject>())}
     var status by remember {mutableStateOf("Подключение к поддержке")}
@@ -174,7 +181,10 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     DisposableEffect(lifecycle,operations) {
         val observer=LifecycleEventObserver {_,_->
             visible=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if(!visible)operations.cancel()
+            if(!visible) {
+                unconfirmed = null
+                operations.cancel()
+            }
         }
         lifecycle.addObserver(observer);onDispose {lifecycle.removeObserver(observer);operations.close()}
     }
@@ -356,12 +366,14 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                 val gate = retries.forGeneration(next,
                     available = login.optString("phase") in setOf("PROVISIONING","POLICY_CACHED","REFRESHING"))
                 if(gate == null) {
+                    unconfirmed = null
                     generation= -1;client=null;store=null;selfOwner="";selectConversation("");inbox=ChatInboxWindow();admin=false
                     schedule=null;connectionProblem=false;manualRefresh=false
                     status="Для чата войдите в SYN443 на главном экране."
                 } else {
                     val opening = schedule !== gate
                     if(opening) {
+                        unconfirmed = null
                         selectConversation("");inbox=ChatInboxWindow();admin=false;selfOwner=""
                         client=null;store=null;generation=next;schedule=gate;manualRefresh=false
                         connectionProblem = gate.problem != null
@@ -374,33 +386,49 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
                     }
                     val ticket=gate.begin(android.os.SystemClock.elapsedRealtime(),manualRefresh)
                     manualRefresh=false
-                    if(ticket!=null || opening) {
+                    val restoreCount = store != null && selfOwner.isEmpty() && unconfirmed == null &&
+                        gate.problem != ChatRefreshGate.Result.AUTHORITY_REQUIRED
+                    if(ticket!=null || opening || restoreCount) {
                         refreshRunning=true
                         try {
                             if(client==null || store==null) {
-                                val opened=withContext(NonCancellable+Dispatchers.IO) {ChatOutbox(context,next)}
+                                val opened=withContext(NonCancellable+Dispatchers.IO) {openOutbox(next)}
                                 try {currentCoroutineContext().ensureActive()}
                                 catch(e:CancellationException) {withContext(NonCancellable+Dispatchers.IO) {opened.close()};throw e}
                                 store=opened;client=ChatClient(context,next)
                             }
-                            // Keep the generation-bound queue visible while the server is unavailable.
+                            // Recheck the login after the encrypted store has opened. A previous
+                            // session's count or content must not follow an account switch.
                             val local = withContext(Dispatchers.IO) { requireNotNull(store).drafts() }
+                            if (selfOwner.isEmpty()) {
+                                if (currentSession() != next) throw ChatFailure("ACCOUNT_CHANGED")
+                                if (gate.problem != ChatRefreshGate.Result.AUTHORITY_REQUIRED) {
+                                    // Unaddressed incidents already have their own local notice.
+                                    unconfirmed = local.count { it.second.optString("conversation").isNotEmpty() }
+                                }
+                            }
                             unaddressed = local.filter { it.second.opt("incident") == true && it.second.opt("conversation") == "" }.map { it.first }
                             pending=currentDrafts(local)
                             // Restore the local queue during backoff without polling or dispatching.
                             if (ticket == null) return@withLock
                             val own=requireNotNull(client).objectCall("self")
+                            if (selfOwner.isEmpty() && currentSession() != next) throw ChatFailure("ACCOUNT_CHANGED")
                             val permittedAdmin=own.getBoolean("admin")
-                            if(admin && !permittedAdmin) {selectConversation("");inbox=ChatInboxWindow()}
-                            admin=permittedAdmin
+                            if(admin && !permittedAdmin) {admin=false;selectConversation("");inbox=ChatInboxWindow()}
                             val ownConversation = own.getJSONObject("conversation")
                             val ownId = ownConversation.getString("id")
-                            selfOwner = (ownConversation.opt("owner") as? String)?.takeIf { it.isNotBlank() }
+                            val readSeq = if (!permittedAdmin || conversation == ownId) ownConversation.getLong("readSeq") else 0L
+                            val verifiedOwner = (ownConversation.opt("owner") as? String)?.takeIf { it.isNotBlank() }
                                 ?: throw ChatFailure("INVALID_REPLY")
                             withContext(Dispatchers.IO) { requireNotNull(store).bindOwnIncidents(own) }
+                            if (selfOwner.isEmpty() && currentSession() != next) throw ChatFailure("ACCOUNT_CHANGED")
+                            admin=permittedAdmin
+                            selfOwner = verifiedOwner
+                            unconfirmed = null
                             unaddressed = emptyList()
                             if(!admin && conversation != ownId)selectConversation(ownId)
-                            if (conversation == ownId) dialog?.reads?.observe(ownConversation.getLong("readSeq"))
+                            pending = currentDrafts(local)
+                            if (conversation == ownId) dialog?.reads?.observe(readSeq)
                             if(admin && conversation.isEmpty() && !inbox.historical) refreshInbox(false)
                             refresh()
                             val eligible=withContext(Dispatchers.IO) {requireNotNull(store).drafts()}.filter { (_, draft) ->
@@ -426,6 +454,8 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
             }} catch(e:CancellationException) {throw e}
             catch(e:Exception) {
                 if(io.syn443.android.BuildConfig.DEBUG)android.util.Log.w("SYN443Chat","refresh_failed/"+chatCode(e))
+                if (unconfirmed != null && (refreshResult(e) == ChatRefreshGate.Result.AUTHORITY_REQUIRED ||
+                        currentSession() != generation)) unconfirmed = null
                 connectionProblem=true;status=chatError(e,pending.isNotEmpty())
                 schedule?.deferAutomatic(android.os.SystemClock.elapsedRealtime())
             }
@@ -467,6 +497,9 @@ internal suspend fun persistChatDraft(save: () -> Unit, consume: suspend () -> U
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Text("Чат с администратором",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.testTag("chat-title"))
         ChatSendStatus(status, savingDraft)
+        if (visible && selfOwner.isEmpty() && (unconfirmed ?: 0) > 0) {
+            Text("Сообщений без подтверждения отправки: $unconfirmed", Modifier.testTag("chat-unconfirmed-count"))
+        }
         if (incidentNotice.isNotEmpty()) Text(incidentNotice, Modifier.testTag("incident-queued"))
         for (id in unaddressed) {
             if (!incidentNotice.contains("SYN-" + id.take(12)))
