@@ -144,9 +144,13 @@ class NetBirdWifiRoutesTest {
         val domain = JSONObject().put("type", "default").put("invert", false)
             .put("domain", JSONArray().put("files.example.invalid").put("sync.example.invalid"))
         val suffix = JSONObject().put("domain_suffix", ".example.invalid")
+        val tcp = JSONObject().put("network", "tcp")
+        val udp = JSONObject().put("network", JSONArray().put("udp"))
+        val combined = JSONObject().put("network", JSONArray().put("udp").put("tcp"))
+            .put("port", 443).put("domain_suffix", ".example.invalid")
         val candidates = nested("or", cidr("192.0.2.0/24"), cidr("198.51.100.7"))
         val limit = cidr("192.0.2.128/26")
-        for (guard in listOf(port, domain, suffix, JSONObject().put("port", 443))) {
+        for (guard in listOf(port, domain, suffix, JSONObject().put("port", 443), tcp, udp, combined)) {
             val group = logical("and", guard, candidates, limit).put("outbound", "pool")
             val routes = checkNotNull(render(group))
             assertFalse(routes.overlaps(lan("192.0.2.127", 32)))
@@ -160,6 +164,19 @@ class NetBirdWifiRoutesTest {
         assertTrue(checkNotNull(render(bounded)).overlaps(lan()))
         assertTrue(checkNotNull(render(bounded)).overlaps(lan("198.51.100.7", 32)))
         assertNull(render(logical("and", limit, port, cidr("192.0.2.0/25"))))
+        assertTrue(checkNotNull(render(rule("192.0.2.0/24").put("network", "tcp"))).overlaps(lan()))
+        assertTrue(checkNotNull(render(logical("and", cidr("192.0.2.0/24"), tcp))).overlaps(lan()))
+        assertNull(render(logical("and", limit, tcp, udp)))
+
+        // Keep a network on the CIDR itself scoped to its own OR branch.
+        val split = nested("or", cidr("192.0.2.0/24").put("network", "udp"),
+            cidr("198.51.100.7").put("network", JSONArray().put("tcp")))
+        val stream = checkNotNull(render(logical("and", split, tcp, domain)))
+        assertFalse(stream.overlaps(lan()))
+        assertTrue(stream.overlaps(lan("198.51.100.7", 32)))
+        val packets = checkNotNull(render(logical("and", split, udp, port)))
+        assertTrue(packets.overlaps(lan()))
+        assertFalse(packets.overlaps(lan("198.51.100.7", 32)))
     }
 
     @Test fun conditionalRulesNeverInventRangesOrHideLaterMesh() {
@@ -167,7 +184,8 @@ class NetBirdWifiRoutesTest {
         val port = JSONObject().put("port", 443)
         val domain = JSONObject().put("domain", "files.example.invalid")
         val mesh = rule("192.0.2.0/24")
-        for (condition in listOf(port, domain)) {
+        for (condition in listOf(port, domain, JSONObject().put("network", "tcp"),
+            JSONObject().put("network", "udp").put("port", 443))) {
             assertNull(render(logical("or", prefix, condition)))
             assertNull(render(logical("and", prefix, nested("or", prefix, condition))))
             assertNull(render(logical("or", prefix, nested("and", port, domain))))
@@ -177,6 +195,8 @@ class NetBirdWifiRoutesTest {
             assertTrue(checkNotNull(render(direct, mesh)).overlaps(lan()))
             assertTrue(checkNotNull(render(reject, mesh)).overlaps(lan()))
         }
+        val local = logical("and", cidr("192.0.2.0/24").put("network", "tcp")).put("outbound", "local")
+        assertTrue(checkNotNull(render(local, mesh)).overlaps(lan()))
     }
 
     @Test fun conditionalMeshRejectsMalformedValuesAndSharesBudget() {
@@ -184,6 +204,7 @@ class NetBirdWifiRoutesTest {
         val prefix = cidr("192.0.2.0/24")
         fun port(value: Any) = JSONObject().put("port", value)
         fun domain(value: Any) = JSONObject().put("domain", value)
+        fun network(value: Any) = JSONObject().put("network", value)
         val ports = JSONArray((1..32).toList())
         val domains = JSONArray((1..64).map { "node$it.example.invalid" })
         assertTrue(checkNotNull(project(logical("and", prefix, port(ports), domain(domains)))).overlaps(lan()))
@@ -194,12 +215,27 @@ class NetBirdWifiRoutesTest {
             domain(JSONArray().put("files.example.invalid").put(JSONObject.NULL)),
             JSONObject().put("domain_suffix", "."), port(443).put("invert", true),
             port(443).put("action", "reject"), domain("files.example.invalid").put("outbound", "local"),
-            port(443).put("type", "logical"), port(443).put("other", true), port(443).put("ip_cidr", "192.0.2.1")
+            port(443).put("type", "logical"), port(443).put("other", true), port(443).put("ip_cidr", "192.0.2.1"),
+            network("tcp").put("port", 0), network("udp").put("domain", "bad..name"), network("tcp").put("invert", true)
         )) assertNull(project(logical("and", prefix, bad)))
+        for (bad in listOf("", "TCP", " udp", "icmp", false, 1, JSONObject.NULL, JSONArray(),
+            JSONArray().put("tcp").put("tcp"), JSONArray().put("tcp").put("udp").put("udp"),
+            JSONArray().put("udp").put(JSONObject.NULL), JSONArray().put("tcp").put("icmp"))) {
+            assertNull(project(rule("192.0.2.0/24").put("network", bad)))
+            assertNull(project(logical("and", prefix, network(bad).put("port", 443))))
+            assertNull(project(logical("or", prefix, cidr("198.51.100.1").put("network", bad))))
+        }
         val many = JSONArray()
-        repeat(4093) { many.put("192.0.2.1") }
-        val group = logical("and", cidr(many), port(443), domain("files.example.invalid"))
+        repeat(4091) { many.put("192.0.2.1") }
+        val both = network(JSONArray().put("tcp").put("udp")).put("port", 443).put("domain", "files.example.invalid")
+        val filtered = logical("and", cidr(many), both)
         val other = rule("198.51.100.1", "local")
+        assertTrue(checkNotNull(project(other, filtered)).overlaps(lan()))
+        many.put("192.0.2.2")
+        assertNull(project(other, filtered))
+        assertNull(project(filtered, other))
+        many.put("192.0.2.1")
+        val group = logical("and", cidr(many), port(443), domain("files.example.invalid"))
         assertTrue(checkNotNull(project(other, group)).overlaps(lan()))
         many.put("192.0.2.2")
         assertNull(project(other, group))
