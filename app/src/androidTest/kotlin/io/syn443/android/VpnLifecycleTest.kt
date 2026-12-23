@@ -13,12 +13,14 @@ import android.net.wifi.WifiManager
 import androidx.core.net.toUri
 import android.net.VpnService
 import android.os.Build
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Process as AndroidProcess
 import android.util.Base64
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import io.syn443.android.acceptance.TunnelTrafficProvider
+import io.syn443.android.vpn.withControllerReader
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -1051,11 +1053,13 @@ class VpnLifecycleTest {
         val generation: Long, val original: Int, val frozen: Int, val marker: java.io.File, val pending: JSONObject,
     )
 
+    private fun readControllerStatus() = checkNotNull(context.contentResolver.withControllerReader { it.status() })
+
     private fun withFrozenTunOwner(exercise: FrozenTunOwner.() -> Unit) {
         fun stopped(id: Int) = runCatching {
             java.io.File("/proc/$id/stat").readText().substringAfterLast(") ").startsWith("T ")
         }.getOrDefault(false)
-        val generation = status().getLong("generation") + 1
+        val generation = readControllerStatus().getLong("generation") + 1
         val original = checkNotNull(controller())
         val marker = java.io.File(context.cacheDir, "test-prelock-tun-$generation")
         check(marker.createNewFile())
@@ -1084,7 +1088,7 @@ class VpnLifecycleTest {
             java.io.RandomAccessFile(java.io.File(context.noBackupFilesDir, "engine-owner.lock"), "rw").use {
                 checkNotNull(it.channel.tryLock()).release()
             }
-            val pending = status()
+            val pending = readControllerStatus()
             assertEquals(generation, pending.getLong("generation"))
             assertTrue(pending.getBoolean("desiredOn"))
             assertEquals(1L, marker.length())
@@ -1127,7 +1131,7 @@ class VpnLifecycleTest {
                 assertTrue("Another engine after Stop", pid()?.let { it == frozen } != false)
                 assertEquals(0, tunnels.get())
             }
-            fun persistedOff(expected: Long): JSONObject = status().also {
+            fun persistedOff(expected: Long): JSONObject = readControllerStatus().also {
                 assertEquals(expected, it.getLong("generation"))
                 assertFalse(it.getBoolean("desiredOn"))
                 assertEquals("Off", it.getString("phase"))
@@ -1135,13 +1139,21 @@ class VpnLifecycleTest {
             }
             check(fault.createNewFile())
             try {
-                // The provider dies after committing Stop. Its reply is deliberately
-                // disposable. Check the receipt and process exit before reopening it.
-                shell("content call --uri content://io.syn443.control --method disconnect")
-                await {
-                    noReplacement()
-                    fault.length() == 1L && controller() != original && !java.io.File("/proc/$original").exists()
-                }
+                // Hold the same reader as the visible UI across the fault, even
+                // if neither of its periodic polls happens to overlap Stop.
+                checkNotNull(context.contentResolver.withControllerReader { reader ->
+                    val before = checkNotNull(reader.status())
+                    assertEquals(generation, before.getLong("generation"))
+                    assertTrue(before.getBoolean("desiredOn"))
+                    assertEquals(original, controller())
+                    // The provider dies after committing Stop. Its reply is disposable.
+                    shell("content call --uri content://io.syn443.control --method disconnect")
+                    await {
+                        noReplacement()
+                        fault.length() == 1L && controller() != original && !java.io.File("/proc/$original").exists()
+                    }
+                    assertThrows(DeadObjectException::class.java) { reader.status() }
+                })
                 // Read before repeating Stop so a second command cannot hide a lost write.
                 persistedOff(generation + 1)
                 val replacement = checkNotNull(controller())

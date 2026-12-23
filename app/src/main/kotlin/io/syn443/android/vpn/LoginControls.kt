@@ -50,7 +50,9 @@ import org.json.JSONObject
     LaunchedEffect(visible) {
         if(visible)while(true) {
             val visit=foregroundVisit
-            val result=command("auth-status")
+            val result=withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.withControllerReader { it.accountStatus() } }.getOrNull()
+            }
             status=runCatching {JSONObject(result?.getString("json")?:"{}")} .getOrDefault(JSONObject())
             statusVisit=visit
             val awaitingPermit=needsForegroundRenewal(status.optString("phase"),status.optString("reason"),status.optJSONObject("assignedPolicy"))

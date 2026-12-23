@@ -3,6 +3,8 @@ package io.syn443.android.vpn
 import android.app.Activity
 import android.app.KeyguardManager
 import android.Manifest
+import android.content.ContentProviderClient
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -46,6 +48,16 @@ import org.json.JSONObject
 private val controlUri = "content://io.syn443.control".toUri()
 private fun Bundle.vpnStatusObject(): JSONObject? =
     getString("json")?.takeIf { getBoolean("ok") }?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+// A stable provider reference can take the UI down with :controller. Scope an
+// unstable client to one observation. A failed poll never replays a command.
+internal class ControllerReader(private val client: ContentProviderClient) {
+    fun status(extras: Bundle? = null) = client.call("status", null, extras)?.vpnStatusObject()
+    fun accountStatus() = client.call("auth-status", null, null)
+}
+
+internal fun <T> ContentResolver.withControllerReader(read: (ControllerReader) -> T): T? =
+    acquireUnstableContentProviderClient(controlUri)?.use { read(ControllerReader(it)) }
 
 @Composable
 fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> Unit = {}) {
@@ -102,7 +114,7 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
             putBoolean("includeSlowEngineStop", true)
             putBoolean("retryRouteFailureHistory", retryHistory)
         } else null
-        context.contentResolver.call(controlUri, "status", null, extras)?.vpnStatusObject()
+        context.contentResolver.withControllerReader { it.status(extras) }
     }.getOrNull()
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) message = "Уведомления VPN отключены в Android"
