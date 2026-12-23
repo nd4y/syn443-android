@@ -5,7 +5,7 @@ package io.syn443.android.vpn
  * APK signatures and the separate binary inventory establish artifact integrity.
  */
 internal object EngineCompatibility {
-    private const val EXPECTED = "syn443/3/1/1/1/d7bd31834f5cdf16b51eebf01ff6e27ad418d68ece458aea6c535c54b47eea0d"
+    private const val EXPECTED = "syn443/3/1/1/1/92cd5fd6ef0936c371a520f4514b57acca705cbf4ccf6cdc9331375b95ba9438"
 
     fun accepts(identity: String?): Boolean = identity == EXPECTED
 
