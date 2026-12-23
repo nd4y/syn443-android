@@ -110,7 +110,7 @@ check_body_responses() {
         jq -es --arg name "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done
-    for test in TestHTTPSResponseCannotOutrunContextDeadline TestHTTPS204RequiresEmptyUnencodedResponseAndBoundedHeaders TestHTTPS204TailReadKeepsOriginalDeadline TestHTTPSBodyWireStrictAndProgramEquality TestHTTPSBodyUsesSelectedTrustedTLSAndExactBytes TestHTTPSBodyRejectsInvalidFramingAndBounds TestHTTPSBodyRejectsCancelledOrLateEvidence; do
+    for test in TestHTTPSResponseCannotOutrunContextDeadline TestHTTPS204RequiresEmptyUnencodedResponseAndBoundedHeaders TestHTTPS204TailReadKeepsOriginalDeadline TestHTTPSBodyWireStrictAndProgramEquality TestHTTPSBodyUsesSelectedTrustedTLSAndExactBytes TestHTTPSBodyRejectsInvalidFramingAndBounds TestHTTPSBodyRejectsCancelledOrLateEvidence TestRequiredRouteStatusCannotBorrowProofAtNativePreflight; do
         jq -es --arg name "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $name and .Action != "output") | .Action] == ["run","pass"]' "$1"
     done

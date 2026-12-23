@@ -2,6 +2,7 @@ package io.syn443.android
 
 import android.os.SystemClock
 import io.syn443.android.vpn.EngineConfig
+import io.syn443.android.vpn.ManagedFailoverPlan
 import io.syn443.android.vpn.RouteSnapshot
 import io.syn443.decision.FailoverAlgorithm
 import io.syn443.policy.Policy
@@ -157,7 +158,8 @@ class ManagedFailoverTest {
         for ((verb, status) in listOf("GET" to 200, "HEAD" to 200, "GET" to 302)) {
             for (other in listOf(emptyList<JSONObject>(), listOf(tcp), listOf(tls), listOf(tcp, tls))) {
                 val engine = statusSelector(verb, status, *other.toTypedArray())
-                RouteSnapshot.validate(engine)
+                assertThrows(IllegalArgumentException::class.java) { RouteSnapshot.validate(engine) }
+                assertThrows(IllegalArgumentException::class.java) { ManagedFailoverPlan.read(engine) }
                 assertThrows(IllegalArgumentException::class.java) { EngineConfig.validate(engine.toString()) }
             }
             EngineConfig.validate(statusSelector(verb, status, tcp, tls, body).toString())

@@ -201,8 +201,8 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_status_alone_cannot_prove_automatic_route_selection(self):
         self.assert_named_outcome_gate('STATUS_SELECTION_PROOF_REQUIRED', [
-            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
-            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('policy', 6, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing independent status selection outcomes')
 
     def test_route_stability_window_requires_history_selection_and_projection_outcomes(self):
@@ -1110,7 +1110,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         admission = compile(ast.fix_missing_locations(ast.Module(body=guard.body[:3], type_ignores=[])), '<check-plan-admission>', 'exec')
         for mode, floor, folder, classes in [
             ('policy', 31, 'core/policy/src/test/kotlin/io/syn443/policy', {'RouteCheckProfileTest': 12, 'RouteCheckPlanPolicyTest': 5}),
-            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 18}),
+            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 19}),
         ]:
             expected = set()
             for classname, count in classes.items():

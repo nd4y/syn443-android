@@ -51,14 +51,16 @@ class RouteCheckProfile private constructor(
     fun methods(): Set<String> = leaves.map { it.method }.toSet()
     /** Every leaf can be dialed, even when another alternative could satisfy its stage. */
     fun hasIPv6Target(): Boolean = leaves.any { it.ipv6Target }
+    fun hasSelectionProof(): Boolean {
+        if (leaves.none { it.method == "https_status" }) return true
+        // Monotone stages: even granting all weak observations at once
+        // must not satisfy a required route or an automatic selector.
+        val weak = leaves.filterNot { it.method in applicationProof }.map { it.id }.toSet()
+        return !supportsPositiveReport(weak)
+    }
     fun requireIntent(intent: String) {
         require(intent in setOf("RU", "NON_RU", "INTERNAL"))
-        if (leaves.any { it.method == "https_status" }) {
-            // Monotone stages: even granting all weak observations at once
-            // must not satisfy a selector without independent application proof.
-            val weak = leaves.filterNot { it.method in applicationProof }.map { it.id }.toSet()
-            require(!supportsPositiveReport(weak)) { "status_requires_independent_check" }
-        }
+        require(hasSelectionProof()) { "status_requires_independent_check" }
         val countries = leaves.filter { it.method == "https_exit_country" }
         require(countries.all { intent != "INTERNAL" && it.exit == intent && it.id in gates })
         require(intent == "INTERNAL" || countries.any { it.id in gates && it.exit == intent })
@@ -73,10 +75,11 @@ class RouteCheckProfile private constructor(
         private val applicationProof = setOf("https_204", "https_body", "https_exit_ip", "https_exit_country", "ssh_banner")
 
         /** Ordered checks are conjunctive. Standalone endpoint diagnostics remain independent. */
+        fun hasSelectionProof(checks: Collection<String>): Boolean =
+            "https_status" !in checks || checks.any { it in applicationProof }
+
         fun requireSelectionProof(checks: Collection<String>) {
-            require("https_status" !in checks || checks.any { it in applicationProof }) {
-                "status_requires_independent_check"
-            }
+            require(hasSelectionProof(checks)) { "status_requires_independent_check" }
         }
         private fun obj(value: JsonElement, keys: Set<String>): JsonObject =
             (value as? JsonObject).also { require(it != null && it.keys == keys) }!!
@@ -211,7 +214,12 @@ object RouteCheckProfiles {
         fun hasMethod(method: String): Boolean = method in names
         override fun toString(): String = "RouteCheckInspection([redacted])"
     }
-    fun inspectEngine(raw: String): Inspection {
+    fun inspectEngine(raw: String): Inspection = inspect(raw, admission = true)
+
+    /** Only for restoring diagnostic rows. The caller must withhold readiness for weak rows. */
+    fun inspectSnapshotStructure(raw: String) { inspect(raw, admission = false) }
+
+    private fun inspect(raw: String, admission: Boolean): Inspection {
         require(raw.toByteArray(Charsets.UTF_8).size <= 262144)
         val field = extract(raw) ?: return Inspection(0, emptySet())
         val rows = Canonical.parse(field) as? JsonArray ?: error("invalid_check_profile")
@@ -221,6 +229,7 @@ object RouteCheckProfiles {
         for (value in rows) {
             val row = value as? JsonObject ?: continue // Legacy admission remains EngineConfig's responsibility.
             require(row.keys.none { it.equals("profile", ignoreCase = true) && it != "profile" })
+            val needsProof = admission && row["required"] == JsonPrimitive(true)
             if ("profile" in row) {
                 require(row.keys == setOf("outbound", "required", "profile"))
                 val outbound = row["outbound"] as? JsonPrimitive
@@ -228,13 +237,19 @@ object RouteCheckProfiles {
                 val required = row["required"] as? JsonPrimitive
                 require(required != null && !required.isString && required.content in setOf("true", "false"))
                 val profile = RouteCheckProfile.decode(row.getValue("profile").toString())
+                if (needsProof) require(profile.hasSelectionProof()) { "status_requires_independent_check" }
                 profiles++; methods.addAll(profile.methods())
-            } else for (check in row["checks"] as? JsonArray ?: JsonArray(emptyList())) {
-                val method = ((check as? JsonObject)?.get("method") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                if (method == "https_status") RouteCheckProfile.validateHTTPSStatus(check)
-                if (method == "https_body") RouteCheckProfile.validateHTTPSBody(check)
-                else if (check is JsonObject) require(check.keys.none { it.equals("expected_body_sha256", ignoreCase = true) })
-                if (method != null) methods.add(method)
+            } else {
+                val rowMethods = mutableSetOf<String>()
+                for (check in row["checks"] as? JsonArray ?: JsonArray(emptyList())) {
+                    val method = ((check as? JsonObject)?.get("method") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    if (method == "https_status") RouteCheckProfile.validateHTTPSStatus(check)
+                    if (method == "https_body") RouteCheckProfile.validateHTTPSBody(check)
+                    else if (check is JsonObject) require(check.keys.none { it.equals("expected_body_sha256", ignoreCase = true) })
+                    if (method != null) rowMethods.add(method)
+                }
+                if (needsProof) RouteCheckProfile.requireSelectionProof(rowMethods)
+                methods.addAll(rowMethods)
             }
         }
         if (profiles > 0) {

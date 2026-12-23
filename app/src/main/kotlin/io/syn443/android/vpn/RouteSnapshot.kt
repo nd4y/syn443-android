@@ -40,7 +40,7 @@ object RouteSnapshot {
     internal class AdaptiveTarget
     private data class Row(val id: String,val tag: String,val type: String,val required: Boolean,val checks: JSONArray,val profile: RouteCheckProfile?,
                            val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean,
-                           val selectorMembers: Set<String>) {
+                           val selectorMembers: Set<String>, val canConfirm: Boolean) {
         val adaptiveTarget = if (required && type == "syn443-adaptive") AdaptiveTarget() else null
     }
     // The native runner stops at the first unsuccessful check. A route-level
@@ -212,7 +212,12 @@ object RouteSnapshot {
 
     fun validate(config: JSONObject) = validate(config, null)
     internal fun validate(config: JSONObject, paths: TransportPaths.Capabilities?) {
-        if(!config.has("route_checks"))return
+        require(inspectRows(config, paths).isEmpty()) { "status_requires_independent_check" }
+    }
+    /** Keep old rows visible after an upgrade, without accepting them for activation. */
+    private fun inspectRows(config: JSONObject, paths: TransportPaths.Capabilities?): Set<String> {
+        if(!config.has("route_checks"))return emptySet()
+        val unproven = mutableSetOf<String>()
         // configure() can restore a snapshot independently of EngineConfig.
         // Every current method opens a TCP stream, including TLS and SSH banner checks.
         val capabilities by lazy(LazyThreadSafetyMode.NONE) { paths ?: TransportPaths.validate(config) }
@@ -229,9 +234,11 @@ object RouteSnapshot {
             require(tag in tags && seen.add(tag))
             require(tag in capabilities.tcpTags) { "check_tcp_unavailable" }
             if(item.has("required")) require(item.get("required") is Boolean)
+            val required = item.optBoolean("required")
             val profile = RouteCheckPlans.profile(item)
             if (profile != null) {
                 if (profile.hasIPv6Target()) require(tag in capabilities.ipv6Tags) { "check_ipv6_unavailable" }
+                if (required && !profile.hasSelectionProof()) unproven += tag
                 continue
             }
             val checks=item.getJSONArray("checks");require(checks.length() in 1..4)
@@ -263,14 +270,17 @@ object RouteSnapshot {
                 if(method=="https_exit_country")require((uri.rawPath.isNullOrEmpty() || uri.rawPath=="/") && uri.rawQuery==null &&
                     target.all {it.code in 33..126} && '\\' !in target && '#' !in target && !uri.rawAuthority.endsWith(":"))
             }
+            if (required && !RouteCheckProfile.hasSelectionProof(
+                    (0 until checks.length()).map { checks.getJSONObject(it).getString("method") })) unproven += tag
         }
         RouteCheckPlans.requireConcrete(config)
+        return unproven
     }
     @Synchronized fun configure(raw:String?, hash:String) {
         val config=JSONObject(raw ?: """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}""")
-        if(raw!=null && RouteCheckPlans.requiresStrictInspection(config))io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
+        if(raw!=null && RouteCheckPlans.requiresStrictInspection(config))io.syn443.policy.RouteCheckProfiles.inspectSnapshotStructure(raw)
         if(revision==hash && rows.isNotEmpty()) return
-        validate(config)
+        val unproven = inspectRows(config, null)
         failover=ManagedFailoverPlan.read(config)
         val outbounds=config.getJSONArray("outbounds")
         val tags=(0 until outbounds.length()).associate {outbounds.getJSONObject(it).getString("tag") to "route-${it+1}"}
@@ -301,7 +311,7 @@ object RouteSnapshot {
             } else emptySet()
             Row(checkNotNull(tags[tag]),tag,o.getString("type"),p?.optBoolean("required")==true,checks,profile,chain,
                 (0 until rules.length()).count {rules.optJSONObject(it)?.optString("outbound")==tag} + if(route?.optString("final")==tag) 1 else 0,
-                assignedCheckEligible, selectorMembers)
+                assignedCheckEligible, selectorMembers, tag !in unproven)
         }
         mixedRows = if (config.has("adaptive_routes")) rows.filter { it.type != "syn443-adaptive" && it.configured() } else emptyList()
         revision=hash;invalidate()
@@ -412,7 +422,7 @@ object RouteSnapshot {
         val row=rows.singleOrNull {it.tag==tag && it.type=="syn443-adaptive"} ?: return
         val projection=row.profile?.let {RouteCheckPlans.projection(checkPlan,it,if(ok)"TRUE" else if(code=="probe_unavailable")"UNKNOWN" else "FALSE")}
         // A selected path alone cannot confirm the current signed V2 predicates.
-        if (ok && row.profile != null && projection == null) {
+        if (ok && (!row.canConfirm || row.profile != null && projection == null)) {
             selectedHistory = selectedHistory - row.id
             recordMissingResult(row.id, scope, measuredAt, "probe_unavailable")
             return
@@ -619,8 +629,9 @@ object RouteSnapshot {
                 RouteCheckPlans.projection(r.optJSONObject("checkPlan"),it,
                     if(nativeOK)"TRUE" else if(nativeComplete)"FALSE" else "UNKNOWN")
             }
-            // Named profiles require the exact positive predicate evidence.
-            val inconsistentSuccess=nativeOK && profile!=null && diagnostic==null
+            // A pre-upgrade status-only row cannot promote a matching HTTP
+            // code. A named profile must also prove its exact predicates.
+            val inconsistentSuccess=nativeOK && (!row.canConfirm || profile!=null && diagnostic==null)
             val complete=nativeComplete && !inconsistentSuccess
             if(addressed && !complete)continue
             measuredInRequest += id
@@ -642,7 +653,7 @@ object RouteSnapshot {
                 } else nextDurations.remove(id)
                 nextDials.remove(id)
                 nextPaths=if(complete)nextPaths+(id to path) else nextPaths-id
-                nextPlans=if(diagnostic!=null)nextPlans+(id to diagnostic) else nextPlans-id
+                nextPlans=if(diagnostic!=null && !inconsistentSuccess)nextPlans+(id to diagnostic) else nextPlans-id
             }
             // The runner withholds socket attribution in partial heartbeats. Attach it only
             // on the final report and only to exactly the observation retained above.

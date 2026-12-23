@@ -362,9 +362,9 @@ class PolicyTest {
         val digest = Policy.hash("synthetic body")
         val body = """{"method":"https_body","target":"https://probe.example.invalid/","expected_body_sha256":"$digest"}"""
         val status = """{"method":"https_status","target":"https://probe.example.invalid/","http_method":"HEAD","expected_status":200}"""
-        fun candidate(checks: String, vararg caps: String): Payload {
+        fun candidate(checks: String, vararg caps: String, required: Boolean = true): Payload {
             val engine = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},
-                "route_checks":[{"outbound":"direct","required":true,$checks}]}"""
+                "route_checks":[{"outbound":"direct","required":$required,$checks}]}"""
             val base = payload()
             return base.copy(schemaVersion = 2, keyThumbprint = enc(ByteArray(32) { 7 }),
                 requiredCapabilities = base.requiredCapabilities + listOf("policy.keybound.v2", "route.health.v1") + caps,
@@ -375,7 +375,8 @@ class PolicyTest {
             "leaves":[{"id":"service","check":$body}],"gates":["service"],"stages":[]}""",
             Policy.ROUTE_CHECK_PLAN, Policy.ROUTE_HTTPS_BODY)
         val both = candidate(""""checks":[$body,$status]""", Policy.ROUTE_HTTPS_BODY, Policy.ROUTE_HTTPS_STATUS)
-        val onlyStatus = candidate(""""checks":[$status]""", Policy.ROUTE_HTTPS_STATUS)
+        invalid { verify(sign(candidate(""""checks":[$status]""", Policy.ROUTE_HTTPS_STATUS))) }
+        val onlyStatus = candidate(""""checks":[$status]""", Policy.ROUTE_HTTPS_STATUS, required = false)
         for (valid in listOf(proof, named, both, onlyStatus)) {
             assertEquals(valid, verify(sign(valid)).payload)
             val caps = valid.requiredCapabilities
