@@ -143,6 +143,28 @@ func TestPrivateCatalogueXHTTPXMUXCarriesPayloadThroughDeclaredChain(t *testing.
 	}
 }
 
+// Wrap only the final cleanup. The normal path still owns cancellation,
+// ordering, and all failures. Never print transport or credential text.
+type observedHopClose struct {
+	adapter.Outbound
+	t     *testing.T
+	index int
+}
+
+func (c observedHopClose) Close() error {
+	defer func() {
+		if value := recover(); value != nil {
+			c.t.Errorf("panic closing private hop %d", c.index)
+			panic(value)
+		}
+	}()
+	err := c.Outbound.(io.Closer).Close()
+	if err != nil {
+		c.t.Errorf("error closing private hop %d (already closed: %t)", c.index, errors.Is(err, net.ErrClosed))
+	}
+	return err
+}
+
 func TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP(t *testing.T) {
 	for _, scenario := range []string{"valid", "wrong-host", "wrong-uuid"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -207,6 +229,11 @@ func TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP(t *testing.T) {
 				t.Fatal("four-hop path construction failed", err)
 			}
 			t.Cleanup(func() {
+				for i, node := range path.owned {
+					if _, ok := node.(io.Closer); ok {
+						path.owned[i] = observedHopClose{Outbound: node, t: t, index: i}
+					}
+				}
 				if err := path.Close(); err != nil {
 					t.Error(err)
 				}

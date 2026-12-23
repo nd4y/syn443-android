@@ -7350,7 +7350,7 @@ diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
  			}
  			outbound.hostKey = append(outbound.hostKey, key)
  		}
-@@ -121,81 +125,202 @@
+@@ -121,81 +125,216 @@
  	return version
  }
  
@@ -7368,6 +7368,19 @@ diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
 -
 -	conn, err := s.dialer.DialContext(s.ctx, N.NetworkTCP, s.serverAddr)
 -	if err != nil {
++// Cancellation, the SSH reader and the runtime can race to retire the
++// same transport. Preserve the first close result for every owner.
++type sshTransportConn struct {
++	net.Conn
++	closeTransport func() error
++}
++
++func ownSSHTransport(conn net.Conn) net.Conn {
++	return &sshTransportConn{Conn: conn, closeTransport: sync.OnceValue(conn.Close)}
++}
++
++func (c *sshTransportConn) Close() error { return c.closeTransport() }
++
 +type clientAttempt struct {
 +	done   chan struct{}
 +	cancel context.CancelFunc
@@ -7475,6 +7488,7 @@ diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
 +	if err != nil {
 +		return nil, nil, err
 +	}
++	conn = ownSSHTransport(conn)
 +	// NewClientConn does not accept a context. Closing the raw stream also
 +	// interrupts a blocked version exchange on transports without deadlines.
 +	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -7603,7 +7617,7 @@ diff --git a/protocol/ssh/outbound_syn443_test.go b/protocol/ssh/outbound_syn443
 new file mode 100644
 --- /dev/null
 +++ b/protocol/ssh/outbound_syn443_test.go
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,316 @@
 +package ssh
 +
 +import (
@@ -7622,6 +7636,43 @@ new file mode 100644
 +	"golang.org/x/crypto/ssh"
 +)
 +
++type syn443CountingSSHStream struct {
++	net.Conn
++	calls atomic.Int32
++	err   error
++}
++
++func (s *syn443CountingSSHStream) Close() error {
++	if s.calls.Add(1) != 1 {
++		return net.ErrClosed
++	}
++	return s.err
++}
++
++func TestSYN443SSHTransportHasOneCloseResult(t *testing.T) {
++	for _, want := range []error{nil, errors.New("synthetic transport failure")} {
++		raw := &syn443CountingSSHStream{err: want}
++		conn := ownSSHTransport(raw)
++		s := &Outbound{clientConn: conn}
++		start, results := make(chan struct{}), make(chan error, 3)
++		for _, action := range []func() error{conn.Close, s.Close, conn.Close} {
++			go func() {
++				<-start
++				results <- action()
++			}()
++		}
++		close(start)
++		for range 3 {
++			if err := <-results; !errors.Is(err, want) {
++				t.Fatal("transport retirement did not preserve its first result")
++			}
++		}
++		if raw.calls.Load() != 1 {
++			t.Fatal("transport retired more than once")
++		}
++	}
++}
++
 +type syn443SSHDialer struct {
 +	N.Dialer
 +	dial func(context.Context) (net.Conn, error)
@@ -7632,9 +7683,15 @@ new file mode 100644
 +}
 +
 +type syn443SSHBlocked struct {
++	closes *atomic.Int32
 +	net.Conn
 +	once    sync.Once
 +	writing chan struct{}
++}
++
++func (c *syn443SSHBlocked) Close() error {
++	c.closes.Add(1)
++	return c.Conn.Close()
 +}
 +
 +func (c *syn443SSHBlocked) Write(data []byte) (int, error) {
@@ -7663,6 +7720,7 @@ new file mode 100644
 +			caller, cancel := context.WithCancel(bound)
 +			defer cancel()
 +			client, server := net.Pipe()
++			var closes atomic.Int32
 +			defer server.Close()
 +			defer client.Close()
 +			entered := make(chan struct{})
@@ -7677,7 +7735,7 @@ new file mode 100644
 +					return nil, ctx.Err()
 +				}
 +				// No server read. Even the SSH version write must be interruptible.
-+				return &syn443SSHBlocked{Conn: client, writing: entered}, nil
++				return &syn443SSHBlocked{Conn: client, writing: entered, closes: &closes}, nil
 +			}}}
 +			defer s.Close()
 +			run := func(ctx context.Context) <-chan error {
@@ -7732,6 +7790,9 @@ new file mode 100644
 +				cancel()
 +			}
 +			wait(first, want)
++			if mode != "dial" && closes.Load() != 1 {
++				t.Fatal("handshake cancellation must close the raw stream exactly once")
++			}
 +			if dials.Load() != 1 {
 +				t.Fatal("duplicate SSH transport")
 +			}

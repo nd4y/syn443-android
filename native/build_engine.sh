@@ -214,7 +214,7 @@ if [ "${SYN443_RACE:-0}" = 1 ]; then
     python3 "$root/tools/check_native_protocol_evidence.py" "$work/native-patched-race-tests.jsonl" --nested-grpc
     jq -es '[.[] | select(.Package == "github.com/sagernet/sing-box/transport/v2rayxhttp" and
       .Test == "TestSYN443CancelledDownloadWakesMissingUpload" and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
-    for test in TestSYN443SSHHandshakeCancellation TestSYN443SSHClientLifecycle; do
+    for test in TestSYN443SSHHandshakeCancellation TestSYN443SSHClientLifecycle TestSYN443SSHTransportHasOneCloseResult; do
       jq -es --arg test "$test" '[.[] | select(.Package == "github.com/sagernet/sing-box/protocol/ssh" and
         .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$work/native-patched-race-tests.jsonl"
     done
