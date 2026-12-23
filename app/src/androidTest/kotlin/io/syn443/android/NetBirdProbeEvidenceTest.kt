@@ -56,11 +56,34 @@ class NetBirdProbeEvidenceTest {
         val job = source.getJSONObject("diagnostics").put("has_more", true)
         assertNotNull(read(source).probePage)
         assertTrue(read(source).hasMore)
+        assertEquals(1L, NetBirdPresentation.snapshotLifetimeMs(source))
+        val elapsed = NetBirdPresentation.read(source, now, snapshotExpired = true)
+        assertNull(elapsed.probePage)
+        assertNotNull(elapsed.diagnosticWarning)
+        assertFalse(elapsed.hasMore)
+        assertFalse(elapsed.canDiagnose)
+        assertTrue(elapsed.stale)
+        assertEquals("reply", elapsed.diagnostics.rows.first().state)
+        assertEquals(7L, elapsed.diagnostics.rows.first().rttMs)
+        val oldSdk = JSONObject(source.toString())
+        val peers = oldSdk.getJSONObject("peer_state")
+        peers.put("sampled_at", Instant.ofEpochMilli(now - 25_001).toString())
+        for (missing in listOf(false, true)) {
+            if (missing) peers.remove("sampled_at")
+            val currentJob = read(oldSdk)
+            assertTrue(currentJob.stale)
+            assertNull(currentJob.diagnosticWarning)
+            assertNotNull(currentJob.probePage)
+            assertTrue(currentJob.hasMore)
+            assertTrue(currentJob.canDiagnose)
+        }
         for (bad in listOf(25_001L, -1, "1", true, JSONObject.NULL)) {
             val report = read(source.put("snapshotAgeMs", bad))
+            assertEquals(0L, NetBirdPresentation.snapshotLifetimeMs(source))
             assertNull(report.probePage)
             assertNotNull(report.diagnosticWarning)
             assertFalse(report.hasMore)
+            assertFalse(report.canDiagnose)
         }
         source.put("snapshotAgeMs", 0)
         for (bad in listOf(true, "false", 0, JSONObject.NULL)) {
@@ -70,6 +93,13 @@ class NetBirdProbeEvidenceTest {
         }
         job.put("stale", false).put("state", "running")
         assertNotNull(read(source).probePage)
+        val running = JSONObject(source.toString())
+        val id = "a".repeat(32)
+        running.getJSONObject("diagnostics").put("job_id", id)
+        val delayed = NetBirdPresentation.read(running, now, snapshotExpired = true)
+        assertNull(delayed.probePage)
+        assertEquals("Статус не подтверждён", delayed.diagnosticLabel)
+        assertEquals(id, delayed.cancellableJob)
         job.put("state", "completed")
         assertNull(read(source).probePage)
         job.put("state", "partial")
@@ -140,5 +170,32 @@ class NetBirdProbeEvidenceTest {
         compose.onNodeWithTag("netbird-diagnostic-state").assertTextContains("Статус не подтверждён", substring = true)
         compose.onNodeWithTag("netbird-result-2").assertTextContains("состояние проверки неизвестно", substring = true)
         compose.onNodeWithTag("netbird-icmp-note").assertTextContains("не означает", substring = true)
+
+        // A missing SDK sample cannot expire a fresh job or prevent the
+        // controller's independent deadline from firing while polling stalls.
+        val snapshot = mixed().put("snapshotAgeMs", 24_000)
+        snapshot.getJSONObject("peer_state").remove("sampled_at")
+        snapshot.getJSONObject("diagnostics").put("has_more", true)
+            .put("started", "2020-01-01T00:00:00Z").put("finished", "2020-01-01T00:00:01Z")
+        val previous = compose.mainClock.autoAdvance
+        try {
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { current.value = snapshot }
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            val continuation = compose.onNodeWithTag("netbird-continue")
+            counts.assertTextContains("Ответили 1", substring = true)
+            continuation.assertExists()
+            compose.onNodeWithTag("netbird-check-history").assertDoesNotExist()
+            compose.mainClock.advanceTimeBy(1_100)
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            counts.assertDoesNotExist()
+            continuation.assertDoesNotExist()
+            compose.onNodeWithTag("netbird-check-history").assertTextEquals("Нет свежего отчёта о проверке")
+            compose.onNodeWithTag("netbird-result-0").assertTextContains("есть ответ · 7 мс", substring = true)
+            finish.assertTextContains("Проверка окончена", substring = true)
+            assertEquals(24_000, snapshot.getInt("snapshotAgeMs"))
+        } finally {
+            compose.mainClock.autoAdvance = previous
+        }
     }
 }

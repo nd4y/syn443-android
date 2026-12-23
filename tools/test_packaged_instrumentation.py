@@ -13,6 +13,7 @@ import subprocess
 from build_manifest import APKS, apk_record
 from instrumentation_timing import HostReceiptTiming
 from run_packaged_instrumentation import (
+    LIFECYCLE_COUNT,
     LARGE_TEXT_CLASS, LARGE_TEXT_CODES, LARGE_TEXT_METHODS, LARGE_TEXT_STAGES,
     RESOURCE_UI_IDENTITY, resource_ui_checkpoint, VIDEO_UI_IDENTITY, VIDEO_UI_STAGES,
     VPN_LIFECYCLE_CLASS, VPN_PHASES, VPN_REASONS, vpn_lifecycle_snapshot,
@@ -59,7 +60,7 @@ class LockdownProbeTest(unittest.TestCase):
         source = self.root / 'app/src/androidTest/kotlin/io/syn443/android'
         source.mkdir(parents=True)
         self.lifecycle = source / 'VpnLifecycleTest.kt'
-        methods = [AC21_IDENTITY[1]] + ['case' + str(i) for i in range(26)]
+        methods = [AC21_IDENTITY[1]] + ['case' + str(i) for i in range(LIFECYCLE_COUNT - 1)]
         self.lifecycle.write_text('package io.syn443.android\nclass VpnLifecycleTest {\n' +
                                   '\n'.join('@Test fun ' + method + '() {}' for method in methods) + '\n}\n')
         (source / 'ExampleTest.kt').write_text('package io.syn443.android\nclass ExampleTest { @Test fun ordinary() {} }')

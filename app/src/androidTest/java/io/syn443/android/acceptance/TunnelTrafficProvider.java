@@ -35,6 +35,7 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -57,7 +58,9 @@ public final class TunnelTrafficProvider extends ContentProvider {
         boolean split = "splitDns".equals(method);
         boolean signed = "signed-probe".equals(method);
         boolean display = "enrollmentDisplay".equals(method);
-        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !display)
+        boolean cut = "switchCut".equals(method);
+        boolean switching = cut || "switchRecovered".equals(method);
+        if (Binder.getCallingUid() != 2000 || (!"sample".equals(method) && !"ready".equals(method) && !handover && !split && !signed && !display && !switching)
                 || (extras != null && !extras.isEmpty())
                 || arg == null || !arg.matches(signed ? "[a-f0-9]{32}" : "[a-f0-9]{16}")
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
@@ -100,6 +103,14 @@ public final class TunnelTrafficProvider extends ContentProvider {
             connectivity = context.getSystemService(ConnectivityManager.class);
             stage = "before";
             vpn = requireTunnel(connectivity);
+            if (switching) {
+                stage = "switch";
+                switchTraffic(arg, cut);
+                stage = "after";
+                if (!vpn.equals(requireTunnel(connectivity))) throw new IOException();
+                result.putString("result", arg + (cut ? "_cut" : "_recovered"));
+                return result;
+            }
             if (signed) {
                 if (SystemClock.elapsedRealtime() >= deadline) {
                     result.putString("result", "invalid_timeout_before");
@@ -286,6 +297,78 @@ public final class TunnelTrafficProvider extends ContentProvider {
             // operation with SocketException instead of SocketTimeoutException.
             if (SystemClock.elapsedRealtime() >= deadline) return "invalid_timeout_" + stage;
             return "invalid_" + stage;
+        }
+    }
+
+    public static final int SWITCH_FRAMES = 8;
+
+    // The TUN can still have a live UDP association after the app closes
+    // its socket. Use three distinct source ports for the A-B-A sequence.
+    private static int lastPort, earlierPort;
+
+    private static synchronized DatagramSocket nextSwitchSocket() throws IOException {
+        for (int i = 0; i < 8; i++) {
+            DatagramSocket socket = new DatagramSocket();
+            int port = socket.getLocalPort();
+            if (port != lastPort && port != earlierPort) {
+                earlierPort = lastPort;
+                lastPort = port;
+                return socket;
+            }
+            socket.close();
+        }
+        throw new IOException("Could not allocate a fresh UDP source port");
+    }
+
+    // Send both frames before either read. The two proxy handlers rendezvous
+    // for every sequence, including the pair deliberately lost on a switch.
+    private static void switchTraffic(String token, boolean cut) throws IOException {
+        InetSocketAddress target = new InetSocketAddress(InetAddresses.parseNumericAddress("203.0.113.44"), 8443);
+        long deadline = SystemClock.elapsedRealtime() + 25_000L;
+        try (Socket tcp = new Socket(); DatagramSocket udp = nextSwitchSocket()) {
+            ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+            try {
+                timer.schedule(() -> {
+                    udp.close();
+                    try { tcp.close(); } catch (IOException ignored) { }
+                }, signedRemaining(deadline), TimeUnit.MILLISECONDS);
+                tcp.connect(target, signedRemaining(deadline));
+                DataInputStream input = new DataInputStream(tcp.getInputStream());
+                for (int seq = 0; seq < SWITCH_FRAMES; seq++) {
+                    byte[] frame = (token + seq).getBytes(StandardCharsets.US_ASCII);
+                    tcp.getOutputStream().write(frame);
+                    udp.send(new DatagramPacket(frame, frame.length, target));
+                    tcp.setSoTimeout(signedRemaining(deadline));
+                    DatagramPacket reply = new DatagramPacket(new byte[frame.length + 1], frame.length + 1);
+                    if (cut && seq == SWITCH_FRAMES - 1) {
+                        try {
+                            if (input.read() != -1) throw new IOException();
+                        } catch (SocketException reset) {
+                            if (tcp.isClosed()) throw reset;
+                        }
+                        udp.setSoTimeout(Math.min(TIMEOUT_MS, signedRemaining(deadline)));
+                        try {
+                            udp.receive(reply);
+                            throw new IOException();
+                        } catch (SocketTimeoutException expected) {
+                            signedRemaining(deadline);
+                            return;
+                        }
+                    }
+                    byte[] echoed = new byte[frame.length];
+                    input.readFully(echoed);
+                    udp.setSoTimeout(signedRemaining(deadline));
+                    udp.receive(reply);
+                    if (!Arrays.equals(echoed, frame) || !target.equals(reply.getSocketAddress())
+                            || reply.getLength() != frame.length
+                            || !Arrays.equals(Arrays.copyOf(reply.getData(), reply.getLength()), frame)) {
+                        throw new IOException();
+                    }
+                }
+                signedRemaining(deadline);
+            } finally {
+                timer.shutdownNow();
+            }
         }
     }
 

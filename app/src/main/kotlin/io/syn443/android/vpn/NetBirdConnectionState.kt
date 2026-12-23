@@ -17,7 +17,7 @@ internal enum class NetBirdConnectionState(val label: String) {
     CONTROL("NetBird · управление и сигнализация доступны");
 
     companion object {
-        private const val FRESH_MS = 25_000L
+        internal const val FRESH_MS = 25_000L
 
         fun from(report: JSONObject, receivedAge: Long, nowWall: Long,
                  boundaryWall: Long, boundaryAge: Long): NetBirdConnectionState {

@@ -1,6 +1,8 @@
 package io.syn443.android.vpn
 
+import android.content.ContentResolver
 import android.content.Intent
+import android.os.Bundle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
@@ -24,7 +26,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-@Composable fun LoginControls(vpnStopped:Boolean) {
+@Composable fun LoginControls(vpnStopped:Boolean) = LoginControls(vpnStopped) { resolver ->
+    resolver.withControllerReader { it.accountStatus() }
+}
+
+@Composable internal fun LoginControls(vpnStopped: Boolean, readAccount: (ContentResolver) -> Bundle?) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val uri=remember {"content://io.syn443.control".toUri()}
     var status by remember {mutableStateOf(JSONObject())}
@@ -50,7 +56,9 @@ import org.json.JSONObject
     LaunchedEffect(visible) {
         if(visible)while(true) {
             val visit=foregroundVisit
-            val result=command("auth-status")
+            val result=withContext(Dispatchers.IO) {
+                runCatching { readAccount(context.contentResolver) }.getOrNull()
+            }
             status=runCatching {JSONObject(result?.getString("json")?:"{}")} .getOrDefault(JSONObject())
             statusVisit=visit
             val awaitingPermit=needsForegroundRenewal(status.optString("phase"),status.optString("reason"),status.optJSONObject("assignedPolicy"))

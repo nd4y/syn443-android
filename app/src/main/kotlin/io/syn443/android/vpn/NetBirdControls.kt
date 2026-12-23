@@ -24,6 +24,26 @@ private data class NetBirdViewRequest(val id: String, val page: Int) {
     override fun toString() = "NetBirdViewRequest([redacted])"
 }
 
+// Keep the receipt deadline independent of any SDK sample on the same report.
+// Recomposition must not extend either deadline or request a new observation.
+@Composable
+private fun netBirdExpired(overlay: JSONObject, remaining: Long, sampled: Any? = null): Boolean {
+    val age = overlay.opt("snapshotAgeMs")
+    var expired by remember(overlay, age, sampled) { mutableStateOf(remaining == 0L) }
+    if (!expired && remaining > 0) {
+        LaunchedEffect(overlay, age, sampled) {
+            delay(remaining)
+            expired = true
+        }
+    }
+    return expired || remaining == 0L
+}
+
+@Composable
+internal fun netBirdPeerExpired(overlay: JSONObject, nowWallMs: Long): Boolean =
+    netBirdExpired(overlay, NetBirdPresentation.peerLifetimeMs(overlay, nowWallMs),
+        overlay.optJSONObject("peer_state")?.opt("sampled_at"))
+
 /** Cached status and explicit bounded view commands only. Paging never starts
  * diagnostics or reads the provider SDK from the UI. */
 @Composable
@@ -39,7 +59,9 @@ internal fun NetBirdControls(
         return
     }
     val now = System.currentTimeMillis()
-    val model = NetBirdPresentation.read(overlay, now)
+    val snapshotExpired = netBirdExpired(overlay, NetBirdPresentation.snapshotLifetimeMs(overlay))
+    val expired = snapshotExpired || netBirdPeerExpired(overlay, now)
+    val model = NetBirdPresentation.read(overlay, now, peerExpired = expired, snapshotExpired = snapshotExpired)
     val resources = NetBirdPresentation.resources(routeHealth)
     var peerPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
     var diagnosticPending by remember { mutableStateOf<NetBirdViewRequest?>(null) }
@@ -78,7 +100,7 @@ internal fun NetBirdControls(
         Text("Серверы relay · ${model.relayStatus ?: "н/д"}", Modifier.testTag("netbird-relay"))
         if (overlay.opt("configuredInRunningProfile") == true) {
             val health = OverlayProviderHealth.details("netbird", now) {
-                OverlayProviderHealth.Sample(overlay, resources.target)
+                if (expired) null else OverlayProviderHealth.Sample(overlay, resources.target)
             }
             OverlayHealthSummary(health, resources)
         } else {

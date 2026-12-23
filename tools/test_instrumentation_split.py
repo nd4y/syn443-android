@@ -14,7 +14,7 @@ from run_packaged_instrumentation import (
 
 
 OTHER = ('io.syn443.android.ExampleTest', 'ordinaryCase')
-LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(27)}
+LIFECYCLE = {(LIFECYCLE_CLASS, 'case' + str(i)) for i in range(28)}
 ADMIN_CLASSES = ('io.syn443.android.LoginControllerTest', 'io.syn443.android.AdminEditorUiTest',
                  'io.syn443.android.AdminOperationRouteTest')
 ADMIN_LOGIN = {(owner, method) for owner in ADMIN_CLASSES for method in ('firstCase', 'secondCase')}
@@ -59,7 +59,8 @@ def all_sources(root, missing=None):
 class InstrumentationSplitTest(unittest.TestCase):
     def test_current_source_inventory_covers_every_identity_and_exact_lifecycle_class(self):
         observed = source_inventory(Path(__file__).resolve().parents[1])
-        self.assertEqual(27, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertEqual(28, sum(owner == LIFECYCLE_CLASS for owner, _ in observed))
+        self.assertIn((LIFECYCLE_CLASS, "secondUidAccountsConcurrentTcpUdpAcrossBothSwitches"), observed)
         self.assertIn((LIFECYCLE_CLASS, "repeatedStopAfterControllerDeathRetiresFrozenTunOwnerWithoutRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "controllerDeathBeforeIdentityLockRetiresFrozenTunOwnerBeforeRestart"), observed)
         self.assertIn((LIFECYCLE_CLASS, "nativeNetworkAcknowledgementRestoresTrafficWithoutDiagnosticConsent"), observed)

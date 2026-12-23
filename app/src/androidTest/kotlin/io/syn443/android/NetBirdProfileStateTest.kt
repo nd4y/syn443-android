@@ -272,17 +272,43 @@ class NetBirdProfileStateTest {
         fun read(overlay: JSONObject, age: Long = 0) =
             NetBirdPresentation.read(overlay, NetBirdReportFixture.NOW + age)
         fun withdrawn(overlay: JSONObject, age: Long = 0) {
+            row(overlay).put("stats_valid", true).put("bytes_tx", 12).put("bytes_rx", 34)
+                .put("last_handshake", Instant.ofEpochMilli(NetBirdReportFixture.NOW - 1_000).toString())
             val report = read(overlay, age)
             assertNull(report.proxy)
             assertNull(report.relayStatus)
             assertFalse(report.transport.contains("edge-a"))
-            assertEquals(1, report.peers.rows.size)
-            assertEquals(1, report.diagnostics.rows.size)
+            assertNull(report.management)
+            assertNull(report.signal)
+            val peer = report.peers.rows.single()
+            assertEquals("неизвестно", peer.state)
+            assertEquals("путь н/д", peer.peerPath)
+            assertNotNull(peer.fqdn)
+            assertNotNull(peer.ip)
+            assertNull(peer.sent)
+            assertNull(peer.received)
+            assertNull(peer.handshake)
+            assertEquals("reply", report.diagnostics.rows.single().state)
+            assertEquals(7L, report.diagnostics.rows.single().rttMs)
         }
         val boundary = selectedUpstream().put("snapshotAgeMs", 25_000)
         assertEquals("edge-a", read(boundary, 25_000).proxy)
         assertEquals("подключено 1 из 2", read(boundary, 25_000).relayStatus)
+        assertEquals("connected", read(boundary, 25_000).peers.rows.single().state)
+        val now = NetBirdReportFixture.NOW
+        assertEquals(1L, NetBirdPresentation.peerLifetimeMs(boundary, now))
+        assertEquals(1L, NetBirdPresentation.peerLifetimeMs(fresh(), now + 25_000))
+        assertEquals(0L, NetBirdPresentation.peerLifetimeMs(boundary, now + 25_001))
+        assertEquals(0L, NetBirdPresentation.peerLifetimeMs(fresh(), now - 1))
         withdrawn(boundary, 25_001)
+        val oldJob = selectedUpstream().put("connectionState", "UNKNOWN")
+        val finished = Instant.ofEpochMilli(now - 60_000)
+        oldJob.getJSONObject("diagnostics").put("stale", true)
+            .put("started", finished.minusSeconds(1).toString()).put("finished", finished.toString())
+        withdrawn(oldJob)
+        assertEquals(finished, read(oldJob).finishedAt)
+        assertNull(read(oldJob).probePage)
+        assertNotNull(read(oldJob).diagnosticWarning)
         withdrawn(selectedUpstream(), -1)
         withdrawn(selectedUpstream().put("snapshotAgeMs", 25_001))
         withdrawn(selectedUpstream().put("active", false))
@@ -294,8 +320,18 @@ class NetBirdProfileStateTest {
         withdrawn(selectedUpstream().also { it.remove("connectionState") })
         withdrawn(selectedUpstream().also { it.remove("configuredInRunningProfile") })
         withdrawn(selectedUpstream().also { it.getJSONObject("peer_state").put("signal_connected", false) })
+        for (state in listOf("connecting", "disconnected")) {
+            val sample = fresh().also { row(it).put("state", state) }
+            assertEquals(state, read(sample).peers.rows.single().state)
+            withdrawn(sample.put("connectionState", "UNKNOWN"))
+        }
+        val noControl = fresh().put("connectionState", "NO_CONTROL")
+        noControl.getJSONObject("peer_state").put("management_connected", false).put("signal_connected", false)
+        assertEquals("connected", read(noControl).peers.rows.single().state)
+        assertEquals(false, read(noControl).management)
         val incomplete = selectedUpstream().also { row(it).remove("local_ice") }
         assertEquals("путь н/д", read(incomplete).peers.rows.single().peerPath)
+        assertEquals("connected", read(incomplete).peers.rows.single().state)
         assertEquals("edge-a", read(incomplete).proxy)
         assertEquals("подключено 1 из 2", read(incomplete).relayStatus)
         val direct = fresh()
@@ -316,6 +352,7 @@ class NetBirdProfileStateTest {
     @Test fun upstreamAndRelayWithdrawAndRecoverOnScreen() {
         fun live(proxy: String, connected: Int) = selectedUpstream(proxy, connected).also {
             it.getJSONObject("peer_state").put("sampled_at", Instant.now().toString())
+            row(it).put("stats_valid", true).put("bytes_tx", 12).put("bytes_rx", 34)
         }
         val sample = mutableStateOf(live("edge-a", 1))
         compose.setContent {
@@ -325,14 +362,53 @@ class NetBirdProfileStateTest {
         }
         val transport = compose.onNodeWithTag("netbird-transport")
         val relay = compose.onNodeWithTag("netbird-relay")
+        val peer = compose.onNodeWithTag("netbird-peer-0")
+        val history = compose.onNodeWithTag("netbird-result-0")
+        val summary = compose.onNodeWithTag("overlay-peer-path")
+        val counts = compose.onNodeWithTag("netbird-probe-counts")
         transport.assertTextContains("Через VLESS: edge-a")
         relay.assertTextContains("Серверы relay · подключено 1 из 2")
+        peer.assertTextContains("подключён · relay", substring = true)
         compose.runOnIdle { sample.value = JSONObject(sample.value.toString()).put("connectionState", "UNKNOWN") }
         transport.assertTextContains("Через VLESS: ожидание")
         relay.assertTextContains("Серверы relay · н/д")
+        peer.assertTextContains("состояние неизвестно · путь н/д", substring = true)
+            .assertTextContains("Отправлено н/д Б · получено н/д Б", substring = true)
+        history.assertTextContains("есть ответ · 7 мс", substring = true)
         compose.runOnIdle { sample.value = live("edge-b", 2) }
         transport.assertTextContains("Через VLESS: edge-b")
         relay.assertTextContains("Серверы relay · подключено 2 из 2")
+        peer.assertTextContains("подключён · relay", substring = true)
+            .assertTextContains("Отправлено 12 Б · получено 34 Б", substring = true)
+
+        // Leave the same status on screen across its receipt deadline. Neither
+        // a provider read nor another composition from the parent is needed.
+        val previous = compose.mainClock.autoAdvance
+        try {
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { sample.value = live("edge-c", 1).put("snapshotAgeMs", 24_000) }
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            transport.assertTextContains("Через VLESS: edge-c")
+            summary.assertTextContains("есть подключённые пиры · relay", substring = true)
+            counts.assertTextContains("Ответили 1", substring = true)
+            compose.mainClock.advanceTimeBy(1_100)
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            transport.assertTextContains("Через VLESS: ожидание")
+            relay.assertTextContains("Серверы relay · н/д")
+            summary.assertTextContains("Пиры · путь неизвестен")
+            peer.assertTextContains("состояние неизвестно · путь н/д", substring = true)
+            history.assertTextContains("есть ответ · 7 мс", substring = true)
+            counts.assertDoesNotExist()
+            compose.onNodeWithTag("netbird-check-history").assertTextContains("Нет свежего отчёта о проверке")
+            assertEquals("connected", row(sample.value).getString("state"))
+            compose.runOnIdle { sample.value = live("edge-d", 1) }
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            peer.assertTextContains("подключён · relay", substring = true)
+            counts.assertTextContains("Ответили 1", substring = true)
+            compose.onNodeWithTag("netbird-check-history").assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = previous
+        }
     }
 
     @Test fun peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay() {
@@ -493,6 +569,13 @@ class NetBirdProfileStateTest {
         overlay.assertTextContains("NetBird · сервер управления недоступен")
         compose.runOnIdle { snapshot.value = status(true, "VLESS") }
         overlay.assertTextContains("NetBird через VLESS · управление и сигнализация доступны")
+        fun live(age: Long) = status(true, "DIRECT").put("netbird", fresh().put("snapshotAgeMs", age).also {
+            it.getJSONObject("peer_state").put("sampled_at", Instant.now().toString())
+        })
+        compose.runOnIdle { snapshot.value = live(25_001) }
+        overlay.assertTextContains("NetBird · ждём свежие данные")
+        compose.runOnIdle { snapshot.value = live(0) }
+        overlay.assertTextContains("NetBird напрямую · управление и сигнализация доступны")
         compose.runOnIdle { snapshot.value = status(true, "future-state") }
         overlay.assertTextContains("NetBird · ждём свежие данные")
         compose.runOnIdle { snapshot.value = status(false, "DIRECT") }

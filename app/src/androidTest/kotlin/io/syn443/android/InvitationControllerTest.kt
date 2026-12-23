@@ -273,6 +273,7 @@ class InvitationControllerTest {
         }
         provider.attachInfo(context,ProviderInfo().apply {authority="io.syn443.control"})
         val isolated=ContentResolver.wrap(provider)
+        val observations=java.util.concurrent.atomic.AtomicInteger()
         runComposeUiTest {
             setContent {
                 val host=LocalContext.current
@@ -281,7 +282,18 @@ class InvitationControllerTest {
                         override fun getContentResolver()=isolated
                     }
                 }
-                CompositionLocalProvider(LocalContext provides local) {MaterialTheme {LoginControls(vpnStopped=true)}}
+                // A wrapped in-process resolver supports call(), but cannot
+                // acquire a remote provider client. Keep both polling and
+                // commands on this same isolated provider.
+                CompositionLocalProvider(LocalContext provides local) {
+                    MaterialTheme {
+                        LoginControls(vpnStopped=true) { resolver ->
+                            check(resolver === isolated)
+                            resolver.call(Uri.parse("content://io.syn443.control"),"auth-status",null,null)
+                                .also { observations.incrementAndGet() }
+                        }
+                    }
+                }
             }
             fun screen(text:String) {
                 waitUntil(timeoutMillis=15_000) {
@@ -307,6 +319,7 @@ class InvitationControllerTest {
             screen("Ожидается подтверждение администратора")
             onNodeWithTag("invite-pair-code").assertTextContains(server.state.pairCode,substring=true)
         }
+        assertTrue("Each observed state needs an account read", observations.get() >= 3)
         assertEquals(listOf(first.generation,first.generation),retries.toList())
         assertEquals(listOf(claim,claim,claim),server.claimRequests.toList())
         assertTrue(unexpected.isEmpty())
