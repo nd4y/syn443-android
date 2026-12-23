@@ -103,6 +103,12 @@ refused request. Exit 2 signals invalid arguments, 3 transport failure,
 interruption. A transport timeout or an interrupt can follow a successful
 write. Neither triggers a second write.
 
+Both output formats require an unambiguous UTF-8 JSON object from the
+device. Duplicate keys, invalid bytes and numbers that overflow to infinity
+produce `invalid_reply` with exit 5. The CLI omits the original response and
+does not repeat the command. For a write, check the device state before
+deciding whether to try again.
+
 ## Addressed route checks in debug builds
 
 First check for `route-job-start` in debug capabilities. Choose an

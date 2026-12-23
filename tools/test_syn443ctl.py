@@ -687,13 +687,49 @@ class CommandReceiptTest(unittest.TestCase):
             self.assertEqual(self.invoke("vpn-start", status=130, receipt=False), [])
             self.assertEqual(call.call_count, 1)
 
+    def invoke_debug_wire(self, raw, *, receipt, json_first, status):
+        content = b"json=" + raw + b", ok=true" if json_first else b"ok=true, json=" + raw
+        wire = b"Result: Bundle[{" + content + b"}]\n"
+        with patch("syn443ctl.subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire, b"")) as run, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            item, = self.invoke("vpn-stop", receipt=receipt, status=status)
+        run.assert_called_once()
+        self.assertEqual(errors.getvalue(), "")
+        return item
+
     def test_ambiguous_or_nonfinite_debug_acknowledgements_are_never_replayed(self):
-        for raw in (b'{"generation":1,"generation":2}', b'{"value":1e999}', b'{"value":"\xff"}'):
-            wire = b"Result: Bundle[{ok=true, json=" + raw + b"}]\n"
-            with patch("syn443ctl.subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire, b"")) as run:
-                item, = self.invoke("vpn-stop", status=5)
-                self.assertEqual((item["state"], item["error"]), ("unknown", "invalid_reply"))
-                self.assertEqual(run.call_count, 1)
+        invalid = (
+            b'{"generation":1,"generation":2}',
+            rb'{"rows":[{"generation":1,"\u0067eneration":2}]}',
+            b'{"value":"\xff"}',
+            b'{"rows":[{"value":"\xc3("}]}',
+            b'{"value":1e999}',
+            b'{"rows":[{"value":-1e999}]}',
+            b'{"value":NaN}',
+            b'{"rows":[Infinity,-Infinity]}',
+        )
+        for receipt in (False, True):
+            expected = dict(schemaVersion=2 if receipt else 1, operation="vpn-stop", error="invalid_reply")
+            if receipt:
+                expected.update(state="unknown", revision=None)
+            for json_first in (False, True):
+                for i, raw in enumerate(invalid):
+                    with self.subTest(receipt=receipt, json_first=json_first, case=i):
+                        item = self.invoke_debug_wire(raw, receipt=receipt, json_first=json_first, status=5)
+                        self.assertEqual(item, expected)
+
+    def test_finite_debug_acknowledgements_keep_both_response_schemas(self):
+        raw = (b'{"generation":2,"label":"\xe2\x9c\x93","rows":'
+               b'[{"value":1.7976931348623157e308},{"value":-3.5e-12}]}')
+        result = dict(generation=2, label="\u2713", rows=[dict(value=1.7976931348623157e308), dict(value=-3.5e-12)])
+        for receipt in (False, True):
+            expected = dict(schemaVersion=2 if receipt else 1, operation="vpn-stop", result=result)
+            if receipt:
+                expected.update(state="accepted", revision=None)
+            for json_first in (False, True):
+                with self.subTest(receipt=receipt, json_first=json_first):
+                    item = self.invoke_debug_wire(raw, receipt=receipt, json_first=json_first, status=0)
+                    self.assertEqual(item, expected)
 
     def test_follow_preserves_projection_and_reports_interrupt_once(self):
         snapshot = {"events": [], "configRevision": "ad" * 32, "jobId": "bc" * 16}
