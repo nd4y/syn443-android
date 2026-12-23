@@ -1306,14 +1306,51 @@ class ChatDeliveryDriverTest(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.simulate(fault)
 
-    def simulate(self, fault):
+    def test_chat_return_needs_two_consecutive_ready_reads_in_one_epoch(self):
+        for observations in (('unvalidated', 'ready', 'ready'), ('ready', 'new_epoch', 'ready'),
+                             ('ready', 'unavailable', 'ready', 'ready'),
+                             ('ready', 'failed_check', 'ready', 'ready')):
+            with self.subTest(observations=observations):
+                self.simulate('none', observations)
+
+    def test_chat_return_rejects_unconfirmed_wifi_and_stale_or_foreign_checks_before_payload(self):
+        for last, reason in (
+                ('new_epoch', 'waiting_for_confirmation'), ('unavailable', 'control_unavailable'),
+                ('recovering', 'not_committed_online'), ('cellular', 'no_wifi'),
+                ('unvalidated', 'unvalidated_wifi'), ('no_address', 'incomplete_ipv4'),
+                ('no_default', 'incomplete_ipv4'), ('no_health', 'no_current_check'),
+                ('not_current', 'no_current_check'), ('negative_age', 'stale_check'),
+                ('expired', 'stale_check'), ('wrong_epoch', 'wrong_check_owner'),
+                ('wrong_intent', 'wrong_check_owner'), ('wrong_policy', 'wrong_check_owner'),
+                ('empty_checks', 'check_not_passed'), ('failed_check', 'check_not_passed')):
+            with self.subTest(last=last):
+                self.simulate('none', ('ready', last), timeout_reason=reason)
+
+    def test_chat_return_never_polls_past_multiple_process_owners(self):
+        for process in ('engine', 'controller'):
+            with self.subTest(process=process):
+                self.simulate('ambiguous_' + process, ('ready',) * 3)
+
+    def test_chat_return_does_not_retry_failed_payload_or_restore_chat(self):
+        self.simulate('payload')
+
+    def test_chat_return_rechecks_epoch_and_health_immediately_after_payload(self):
+        for fault in ('post_epoch', 'post_check', 'post_unavailable'):
+            with self.subTest(fault=fault):
+                self.simulate(fault)
+
+    def simulate(self, fault, observations=('ready', 'ready'), *, timeout_reason=None):
+        wifi = dict(transport='WIFI', androidValidated=True, ipv4Address=True, ipv4Default=True)
         state = {'generation': 1, 'desiredOn': True, 'configRevision': 4, 'networkEpoch': 20,
-                 'physicalLink': {'transport': 'WIFI'}, 'phase': 'Online', 'engineActive': True,
+                 'physicalLink': wifi, 'phase': 'Online', 'engineActive': True,
                  'policy': {'activationGeneration': 2, 'phase': 'committed', 'activeRevision': 1}}
         surface = ['main']
         radio = [True]
         delivered = []
         restored = []
+        reads = []
+        post_reads = []
+        payload_error = AssertionError('payload failed')
         proxy = SimpleNamespace(progress=10)
         session = {'deviceId': 'synthetic'}
         scenario = SimpleNamespace(requests=4, dropped=driver.threading.Event(), history=driver.threading.Event())
@@ -1323,7 +1360,53 @@ class ChatDeliveryDriverTest(unittest.TestCase):
             if method == 'auth-status':
                 return {'generation': 3}
             self.assertEqual(method, 'status')
-            return copy.deepcopy(state)
+            current = copy.deepcopy(state)
+            if 'internetChecks' not in current or restored:
+                return current
+            if len(delivered) == 2:
+                post_reads.append(True)
+                if fault == 'post_unavailable':
+                    raise ControlUnavailable('private-fixture')
+                return current
+            step = observations[len(reads)]
+            reads.append(step)
+            link = current['physicalLink']
+            health = current['internetChecks']
+            batch = health['lastBatch']
+            if step == 'new_epoch':
+                current['networkEpoch'] = state['networkEpoch'] = 23
+                batch['networkEpoch'] = state['internetChecks']['lastBatch']['networkEpoch'] = 23
+            elif step == 'unavailable':
+                raise ControlUnavailable('private-fixture')
+            elif step == 'recovering':
+                current['phase'] = 'Recovering'
+            elif step == 'cellular':
+                link['transport'] = 'CELLULAR'
+            elif step == 'unvalidated':
+                link['androidValidated'] = False
+            elif step == 'no_address':
+                del link['ipv4Address']
+            elif step == 'no_default':
+                link['ipv4Default'] = False
+            elif step == 'no_health':
+                del current['internetChecks']
+            elif step == 'not_current':
+                health['current'] = False
+            elif step in ('negative_age', 'expired'):
+                health['ageMs'] = -1 if step == 'negative_age' else 30_001
+            elif step == 'wrong_epoch':
+                batch['networkEpoch'] -= 1
+            elif step == 'wrong_intent':
+                batch['intentGeneration'] += 1
+            elif step == 'wrong_policy':
+                batch['activationGeneration'] += 1
+            elif step == 'empty_checks':
+                batch['checks'].clear()
+            elif step == 'failed_check':
+                batch['checks'].append(dict(outcome='FAIL', failure='private-fixture'))
+            else:
+                self.assertEqual('ready', step)
+            return current
 
         def adb(*args):
             if args[1:4] == ('cmd', 'connectivity', 'airplane-mode'):
@@ -1339,7 +1422,11 @@ class ChatDeliveryDriverTest(unittest.TestCase):
                     if fault == 'budget':
                         state['heavyWallMs'] = [42]
                 else:
-                    state.update(phase='Online', physicalLink={'transport': 'WIFI'}, networkEpoch=21 if fault == 'epoch' else 22)
+                    state.update(phase='Online', physicalLink=wifi, networkEpoch=21 if fault == 'epoch' else 22)
+                    # Both observations can refer to the very same successful batch.
+                    batch = dict(networkEpoch=state['networkEpoch'], intentGeneration=1, activationGeneration=2,
+                                 sampledElapsedMs=500, checks=[dict(outcome='PASS')])
+                    state['internetChecks'] = dict(current=True, ageMs=100, lastBatch=batch)
                     if fault == 'policy':
                         state['policy']['activationGeneration'] += 1
                     if fault != 'progress':
@@ -1362,6 +1449,7 @@ class ChatDeliveryDriverTest(unittest.TestCase):
 
         def restore():
             self.assertEqual(['Online', 'Online'], delivered)
+            self.assertEqual([True], post_reads)
             self.assertTrue(radio[0])
             self.assertEqual('home', surface[0])
             restored.append(True)
@@ -1371,6 +1459,8 @@ class ChatDeliveryDriverTest(unittest.TestCase):
                 session['deviceId'] = 'another'
 
         def pid(suffix):
+            if fault == 'ambiguous_' + suffix[1:] and len(reads) == 1:
+                raise ControlUnavailable('private-fixture')
             return 'rotated' if fault == suffix[1:] and not radio[0] else suffix
 
         def verify():
@@ -1382,18 +1472,73 @@ class ChatDeliveryDriverTest(unittest.TestCase):
             if fault == 'poll':
                 scenario.requests += 1
 
+        def poll(predicate, timeout):
+            for _ in range(len(observations) if timeout == 90 else 1):
+                try:
+                    if predicate():
+                        return
+                except ControlUnavailable:
+                    pass
+            raise driver.RecoveryTimeout('fixture deadline')
+
+        def exchange(_):
+            delivered.append(state['phase'])
+            if len(delivered) == 2:
+                self.assertEqual(list(observations), reads)
+                if fault == 'payload':
+                    raise payload_error
+                if fault == 'post_epoch':
+                    state['networkEpoch'] = state['internetChecks']['lastBatch']['networkEpoch'] = 23
+                if fault == 'post_check':
+                    state['internetChecks']['current'] = False
+
+        def surface_now():
+            if len(delivered) == 2 and not restored:
+                self.assertEqual([True], post_reads)
+            return surface[0]
+
         with patch.multiple(driver, time=SimpleNamespace(sleep=wait), _require_diagnostic_avd=lambda: None,
                             adb=adb, call=call, pid=pid,
-                            _chat_surface=lambda: surface[0], _show_chat=show, _chat_received=lambda: fault != 'history',
-                            await_condition=lambda predicate, timeout: self.assertTrue(predicate()),
-                            exchange_through_proxy=lambda _: delivered.append(state['phase'])):
-            if fault == 'none':
+                            _chat_surface=surface_now, _show_chat=show, _chat_received=lambda: fault != 'history',
+                            await_condition=poll, exchange_through_proxy=exchange):
+            if timeout_reason:
+                with self.assertRaises(driver.RecoveryTimeout) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertEqual('Chat Wi-Fi recovery timed out: ' + timeout_reason, str(error.exception))
+                self.assertEqual(['Online'], delivered)
+                self.assertFalse(restored)
+            elif fault == 'payload':
+                with self.assertRaises(AssertionError) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertIs(payload_error, error.exception)
+                self.assertEqual(['Online', 'Online'], delivered)
+                self.assertFalse(restored)
+            elif fault.startswith('ambiguous_'):
+                with self.assertRaises(AssertionError) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertEqual('Chat Wi-Fi recovery failed: ambiguous_process_owner', str(error.exception))
+                self.assertEqual(['ready'], reads)
+                self.assertEqual(['Online'], delivered)
+                self.assertFalse(restored)
+            elif fault.startswith('post_'):
+                with self.assertRaises(AssertionError) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                reason = {'post_epoch': 'epoch_changed', 'post_check': 'no_current_check',
+                          'post_unavailable': 'control_unavailable'}[fault]
+                self.assertEqual('Chat Wi-Fi recovery failed: ' + reason, str(error.exception))
+                self.assertEqual([True], post_reads)
+                self.assertEqual(['Online', 'Online'], delivered)
+                self.assertFalse(restored)
+            elif fault == 'none':
                 driver.enrolled_chat_recovery(fixture, proxy, 3)
                 self.assertEqual(['Online'] * 3, delivered)
                 self.assertEqual('main', surface[0])
             else:
                 with self.assertRaises(AssertionError):
                     driver.enrolled_chat_recovery(fixture, proxy, 3)
+                if fault in ('controller', 'engine', 'policy', 'epoch', 'progress', 'budget', 'intent', 'poll'):
+                    self.assertEqual(['Online'], delivered)
+                    self.assertFalse(restored)
             self.assertTrue(radio[0])
 
     def test_enrolled_chat_requires_the_exact_outcome(self):

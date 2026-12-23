@@ -1684,6 +1684,40 @@ def _chat_received():
                                               'Удалить попытку', 'Удалить локальную попытку')))
 
 
+def _chat_wifi_observation(state, lost_epoch, progressed):
+    """Return only fixed categories. A proxy write alone cannot attest client receipt."""
+    if not committed_online(state, 1):
+        return 'not_committed_online'
+    epoch = state.get('networkEpoch')
+    if type(epoch) is not int or epoch <= lost_epoch:
+        return 'old_epoch'
+    link = state.get('physicalLink')
+    if not isinstance(link, dict) or link.get('transport') != 'WIFI':
+        return 'no_wifi'
+    if link.get('androidValidated') is not True:
+        return 'unvalidated_wifi'
+    if link.get('ipv4Address') is not True or link.get('ipv4Default') is not True:
+        return 'incomplete_ipv4'
+    if not progressed:
+        return 'no_proxy_progress'
+    health = state.get('internetChecks')
+    if not isinstance(health, dict) or health.get('current') is not True:
+        return 'no_current_check'
+    age = health.get('ageMs')
+    if type(age) is not int or not 0 <= age <= 30_000:  # PolicyCheckSnapshot.read
+        return 'stale_check'
+    batch = health.get('lastBatch')
+    if (not isinstance(batch, dict) or batch.get('networkEpoch') != epoch or
+            batch.get('intentGeneration') != state['generation'] or
+            batch.get('activationGeneration') != state['policy']['activationGeneration']):
+        return 'wrong_check_owner'
+    checks = batch.get('checks')
+    if not isinstance(checks, list) or not checks or not all(
+            isinstance(check, dict) and check.get('outcome') == 'PASS' for check in checks):
+        return 'check_not_passed'
+    return 'ready'
+
+
 def enrolled_chat_recovery(fixture, proxy, generation):
     """Keep the real TUN while an interrupted outbox transfer crosses background and Wi-Fi loss."""
     _require_diagnostic_avd()
@@ -1703,7 +1737,12 @@ def enrolled_chat_recovery(fixture, proxy, generation):
         assert state['configRevision'] == before['configRevision']
         assert state.get('heavyWallMs', []) == before.get('heavyWallMs', [])
         assert state['policy']['activationGeneration'] == before['policy']['activationGeneration']
-        assert pid(':engine') == engine and pid(':controller') == controller
+        # A missing control reply can be polled. Multiple process owners are a
+        # continuity failure even when the next pidof would find a single PID.
+        try:
+            assert pid(':engine') == engine and pid(':controller') == controller
+        except ControlUnavailable:
+            raise AssertionError('Chat Wi-Fi recovery failed: ambiguous_process_owner') from None
         return state
 
     _show_chat()
@@ -1728,13 +1767,41 @@ def enrolled_chat_recovery(fixture, proxy, generation):
     finally:
         adb('shell', 'svc', 'wifi', 'enable')
 
-    def recovered():
-        state = same_vpn()
-        return (committed_online(state, 1) and state['networkEpoch'] > lost['networkEpoch']
-                and (state.get('physicalLink') or {}).get('transport') == 'WIFI' and proxy.progress > progress)
+    # Two consecutive status reads may attest the same current batch. Never
+    # wait for another periodic probe or replay the application request.
+    ready_epoch = None
+    observation = 'unobserved'
 
-    await_condition(recovered, 90)
+    def recovered():
+        nonlocal ready_epoch, observation
+        previous = ready_epoch
+        ready_epoch = None
+        observation = 'control_unavailable'
+        state = same_vpn()
+        observation = _chat_wifi_observation(state, lost['networkEpoch'], proxy.progress > progress)
+        if observation != 'ready':
+            return False
+        ready_epoch = state['networkEpoch']
+        if ready_epoch != previous:
+            observation = 'waiting_for_confirmation'
+            return False
+        return True
+
+    def require_recovered(expected_epoch):
+        try:
+            state = same_vpn()
+        except ControlUnavailable:
+            raise AssertionError('Chat Wi-Fi recovery failed: control_unavailable') from None
+        assert state.get('networkEpoch') == expected_epoch, 'Chat Wi-Fi recovery failed: epoch_changed'
+        outcome = _chat_wifi_observation(state, lost['networkEpoch'], proxy.progress > progress)
+        assert outcome == 'ready', 'Chat Wi-Fi recovery failed: ' + outcome
+
+    try:
+        await_condition(recovered, 90)
+    except RecoveryTimeout:
+        raise RecoveryTimeout('Chat Wi-Fi recovery timed out: ' + observation) from None
     exchange_through_proxy(proxy)
+    require_recovered(ready_epoch)
     # adb reverse is independent of the radio. The fixture must remain offline
     # until after the VPN delivers fresh traffic over the new Wi-Fi network.
     assert _chat_surface() == 'home' and not scenario.history.is_set() and scenario.requests == baseline
@@ -1745,7 +1812,8 @@ def enrolled_chat_recovery(fixture, proxy, generation):
     assert scenario.history.wait(120), 'Chat queue failed to recover automatically'
     await_condition(_chat_received, 30)
     scenario.verify()
-    assert recovered() and fixture.registrations == 1 and call('auth-status')['generation'] == generation
+    require_recovered(ready_epoch)
+    assert fixture.registrations == 1 and call('auth-status')['generation'] == generation
     session, = fixture.sessions.values()
     assert session['deviceId'] == device
     exchange_through_proxy(proxy)

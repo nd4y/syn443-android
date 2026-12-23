@@ -140,6 +140,29 @@ class ProtectedUpgradeTest(unittest.TestCase):
                 self.assertEqual(invoked.call_count, len(statuses))
                 self.assertEqual([p.args[0] for p in pause.call_args_list], [1, 2][:len(statuses)-1])
 
+    def test_payload_never_retries_or_logs_a_failed_exchange(self):
+        proxy = SimpleNamespace()
+        for delivered, expected, failure in (
+            (False, 'command=1, proxy received=False, HTTP status=absent',
+             subprocess.CalledProcessError(1, 'hidden', output=b'private fixture error')),
+            (True, 'command=1, proxy received=True, HTTP status=204',
+             subprocess.CalledProcessError(1, 'hidden', output=b'HTTP/1.1 204 No Content\r\nprivate')),
+            (True, 'command=timeout, proxy received=True, HTTP status=absent',
+             subprocess.TimeoutExpired('hidden', 12, output=b'private bytes')),
+        ):
+            def broken(*args, **kwargs):
+                if delivered:
+                    proxy.payload_received.set()
+                raise failure
+
+            with self.subTest(expected=expected), patch('run_route_lifecycle.adb', side_effect=broken) as adb:
+                with self.assertRaises(AssertionError) as raised:
+                    exchange_through_proxy(proxy)
+                self.assertEqual('Application payload: ' + expected, str(raised.exception))
+                self.assertTrue(raised.exception.__suppress_context__)
+                adb.assert_called_once()
+                self.assertIsNone(proxy.payload_received)
+
     def test_payload_requires_both_its_own_fixture_event_and_http_response(self):
         for expected, seen, response, passes in (
             (204, True, b"HTTP/1.1 204 No Content", True),
