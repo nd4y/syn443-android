@@ -617,6 +617,103 @@ class TransportPathsTest {
         graphDenied(root, "ambiguous_transport_field")
     }
 
+    @Test fun automaticUdpProbeRequiresCompatibleEffectiveExit() {
+        val target = "udp://[2001:db8::53]:53?name=probe.example.invalid."
+        val auto = group("auto", "entry", "ssh").put("type", "urltest")
+        val legacy = hop("legacy", "socks").put("version", "4a")
+        val exit = hop("exit", "vless", "entry")
+        val pool = group("pool", "entry", "exit").put("default", "exit")
+        val root = config(auto, hop("entry", "http"), hop("ssh", "ssh"), legacy, exit, pool,
+            hop("bad-alias", "direct", "entry"), hop("alias", "direct", "exit"),
+            hop("socks", "socks", "entry"), hop("dual", "socks"), hop("mesh", "netbird"))
+        fun members(vararg tags: String) { auto.put("outbounds", JSONArray(tags.toList())) }
+        valid(root)
+        auto.put("udp_url", "")
+        valid(root)
+        auto.put("udp_url", target)
+        denied(root, "urltest_udp_unavailable")
+        val ordinary = root.toString()
+        assertEquals("urltest_udp_unavailable", assertThrows(IllegalArgumentException::class.java) {
+            EngineConfig.validateAssigned(ordinary)
+        }.message)
+        assertEquals("urltest_udp_unavailable", assertThrows(IllegalArgumentException::class.java) {
+            EngineConfig.render(ordinary, java.io.File("/synthetic/state"))
+        }.message)
+
+        // Native URLTest skips explicitly TCP-only members. VLESS still
+        // carries UDP over HTTP CONNECT, including via a direct alias.
+        members("entry", "ssh", "exit")
+        valid(root)
+        exit.put("network", "tcp")
+        denied(root, "urltest_udp_unavailable")
+        members("dual", "exit")
+        valid(root)
+        exit.put("network", JSONArray().put("udp").put("tcp"))
+        members("alias")
+        valid(root)
+
+        // These advertise UDP but cannot carry the datagram. An additional
+        // healthy member cannot make those scheduled checks compatible.
+        for (bad in listOf("legacy", "bad-alias", "socks")) {
+            members("exit", bad)
+            denied(root, "urltest_udp_unavailable")
+        }
+        legacy.put("network", "tcp")
+        members("legacy", "exit")
+        valid(root)
+        members("mesh", "exit")
+        denied(root, "urltest_ipv6_unavailable")
+        auto.put("udp_url", "udp://[::ffff:192.0.2.53]")
+        denied(root, "urltest_ipv6_unavailable")
+        auto.put("udp_url", "udp://192.0.2.53")
+        valid(root)
+
+        // A mutable group cannot rely on its default or borrow a different
+        // group's UDP choice. Check every possible current member.
+        auto.put("udp_url", target)
+        for (type in listOf("selector", "urltest")) {
+            if (type == "urltest") pool.remove("default")
+            pool.put("type", type).put("outbounds", JSONArray().put("entry").put("exit"))
+            members("pool")
+            denied(root, "urltest_udp_unavailable")
+            members("pool", "dual")
+            valid(root)
+            pool.put("outbounds", JSONArray().put("mesh").put("exit"))
+            denied(root, "urltest_ipv6_unavailable")
+            pool.put("outbounds", JSONArray().put("alias").put("exit"))
+            members("pool")
+            valid(root)
+        }
+    }
+
+    @Test fun automaticUdpProbeValidatesLiteralServerPortAndQuestion() {
+        val auto = group("auto", "exit").put("type", "urltest")
+        val root = config(hop("exit", "direct"), auto)
+        val label = "a".repeat(63)
+        val maxName = "$label.$label.$label." + "b".repeat(61)
+        for (target in listOf("udp://192.0.2.53", "udp://192.0.2.53:1/", "udp://[::1]:65535",
+            "udp://[::ffff:192.0.2.53]/?name=probe.example.invalid.", "udp://[2001:db8::53]?name=probe",
+            "udp://192.0.2.53?name=$maxName", "udp://192.0.2.53?name=test%2Einvalid")) {
+            auto.put("udp_url", target)
+            valid(root)
+        }
+        for (target in listOf("tcp://192.0.2.53", "udp://resolver.example.invalid", "udp:///192.0.2.53",
+            "udp://user@192.0.2.53", "udp://192.0.2.53/#", "udp://192.0.2.53/dns", "udp://[::1]:",
+            "udp://192.0.2.053", "udp://[192.0.2.53]", "udp://192.0.2.53?name=test%00invalid",
+            "udp://192.0.2.53:0", "udp://[::1]:65536", "udp://[fe80::1%25test]", "udp://2001:db8::1",
+            "udp://0.0.0.0", "udp://[::]", "udp://224.0.0.1", "udp://[ff02::1]", "udp://192.0.2.53?name=",
+            "udp://192.0.2.53?name=$maxName.", "udp://192.0.2.53?name=${label}x.invalid",
+            "udp://192.0.2.53?name=test..invalid", "udp://192.0.2.53?name=.invalid",
+            "udp://192.0.2.53?name=one&name=two", "udp://192.0.2.53?other=two",
+            "udp://192.0.2.53?name=test%2Finvalid", 53, JSONObject.NULL)) {
+            auto.put("udp_url", target)
+            denied(root, "invalid_urltest_udp_target")
+        }
+        auto.remove("udp_url")
+        auto.put("UDP_URL", "udp://192.0.2.53")
+        denied(root, "ambiguous_transport_field")
+    }
+
     private fun probesNeedTcpPayloadAtEveryExit() {
         val vless = hop("packets", "vless").put("network", "udp")
             .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))

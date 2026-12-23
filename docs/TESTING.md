@@ -1,5 +1,19 @@
 # Testing and release gates
 
+## Automatic UDP checks in URLTest groups
+
+Android checks the configured UDP destination and the effective group exits
+before starting the tunnel. A successful TCP check alone cannot show that
+the configured DNS probe can run. A group may still include TCP-only members
+if it has a usable UDP path.
+
+The ordinary and race-enabled native suites send an A question to an IPv6
+loopback resolver through HTTP CONNECT and VLESS over TLS. A successful test
+requires exactly one connection at each hop and one DNS question. Invalid
+HTTP credentials must stop at the first hop. An invalid VLESS identity must
+reach both hops without reaching the resolver. This exercises IPv6 at the
+exit, independently of the physical carrier's IP version.
+
 ## Engine class boundary
 
 Both Android build variants collect the production classes from the app

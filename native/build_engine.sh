@@ -130,6 +130,11 @@ check_selector_sessions() {
         .Action != "output") | .Action] == ["run","pass"]' "$1"
     local udp_trace=TestUDPSelectorProxyTraceRejectsEqualCountSubstitution
     local udp_answer=TestURLTestUDPDNSAnswer
+    local udp_chain=TestURLTestUDPDNSOverIPv6ThroughHTTPToVLESS
+    for test in "$udp_chain" "$udp_chain"/{valid,wrong-entry-auth,wrong-uuid}; do
+        jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
+            .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
+    done
     for test in "$udp_answer" "$udp_answer"/{direct,cname_chain,duplicate_alias,aaaa_only,txt_only,unrelated_a,wrong_class,missing_target,additional_only,cycle,conflicting_aliases,alias_and_a,wrong_opcode,truncated}; do
         jq -es --arg test "$test" '[.[] | select(.Package == "io.syn443/bridge" and
             .Test == $test and .Action != "output") | .Action] == ["run","pass"]' "$1"
