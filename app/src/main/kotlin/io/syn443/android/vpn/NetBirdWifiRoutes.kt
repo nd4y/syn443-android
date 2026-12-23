@@ -29,10 +29,11 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
     companion object {
         private const val MAX_VALUES = 4096
         private const val MAX_DEPTH = 16
-        private val simple = setOf("type", "invert", "ip_version", "ip_cidr", "action", "outbound")
+        private val simple = setOf("type", "invert", "ip_version", "ip_cidr", "network", "action", "outbound")
         private val logicalKeys = setOf("type", "mode", "rules", "invert", "action", "outbound")
-        private val childKeys = setOf("type", "invert", "ip_version", "ip_cidr")
+        private val childKeys = setOf("type", "invert", "ip_version", "ip_cidr", "network")
         private val conditionKeys = setOf("port", "domain", "domain_suffix")
+        private val networks = setOf("tcp", "udp")
         private val domainLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
         private val terminal = setOf("", "route", "reject")
 
@@ -123,13 +124,27 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
             return result
         }
 
-        // Only a separate AND child can narrow the traffic without contributing
-        // addresses. A domain in the same leaf as a CIDR can be an alternative.
+        // Network intersects the address predicate even in the same leaf.
+        private fun selectedNetworks(child: JSONObject, budget: Budget): Set<String>? {
+            val raw = child.opt("network") ?: return networks
+            val array = raw as? JSONArray
+            val count = array?.length() ?: 1
+            if (count !in 1..networks.size || !budget.take(count)) return null
+            val result = mutableSetOf<String>()
+            for (i in 0 until count) {
+                val name = (array?.opt(i) ?: raw) as? String ?: return null
+                if (name !in networks || !result.add(name)) return null
+            }
+            return result
+        }
+
+        // A domain in the same leaf as a CIDR can be an alternative. Only
+        // separate AND children may specify these additional conditions.
         private fun condition(child: JSONObject, budget: Budget): Boolean {
-            if (child.keys().asSequence().any { it !in conditionKeys && it != "type" && it != "invert" } ||
+            if (child.keys().asSequence().any { it !in conditionKeys && it != "network" && it != "type" && it != "invert" } ||
                 (child.has("type") && child.opt("type") != "default") ||
                 (child.has("invert") && child.opt("invert") != false)) return false
-            var found = false
+            var found = child.has("network")
             for (key in conditionKeys) {
                 val values = child.opt(key) ?: continue
                 val array = values as? JSONArray
@@ -157,36 +172,51 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
         // Match TransportPaths' depth bound. Only the outer rule owns an
         // action. Unsupported children invalidate the whole expression before
         // it can shadow later routes. No expansion into combinations of leaves.
-        private fun logical(rule: JSONObject, budget: Budget, mesh: Boolean, depth: Int = 0): List<LongRange>? {
+        private fun logical(rule: JSONObject, budget: Budget, mesh: Boolean, depth: Int = 0): Map<String, List<LongRange>>? {
             if (depth >= MAX_DEPTH || rule.keys().asSequence().any { it !in logicalKeys } ||
                 (depth > 0 && (rule.has("action") || rule.has("outbound"))) ||
                 (rule.has("invert") && rule.opt("invert") != false)) return null
             val children = rule.optJSONArray("rules") ?: return null
             val mode = rule.opt("mode")
-            var required = when (mode) {
-                "or" -> 1
-                "and" -> children.length()
-                else -> return null
-            }
+            if (mode != "and" && mode != "or") return null
             if (children.length() !in 1..MAX_VALUES) return null
-            val events = mutableListOf<Edge>()
+            val branches = mutableListOf<Map<String, List<LongRange>>>()
+            var allowed = networks
             for (childIndex in 0 until children.length()) {
                 val child = children.optJSONObject(childIndex) ?: return null
-                // Never let a conditional direct or reject rule shield a later
-                // mesh destination. Every OR branch must supply its own ranges.
-                if (mesh && mode == "and" && conditionKeys.any(child::has)) {
-                    if (!condition(child, budget)) return null
-                    required--
+                if (child.opt("type") == "logical") {
+                    branches.add(logical(child, budget, mesh, depth + 1) ?: return null)
                     continue
                 }
-                val ranges = if (child.opt("type") == "logical") logical(child, budget, mesh, depth + 1)
-                    else leaf(child, budget)
-                for (range in ranges ?: return null) {
+                // A protocol alone can shield a later rule for that protocol.
+                // A port or domain never covers every flow to a prefix.
+                val selected = selectedNetworks(child, budget) ?: return null
+                if (mode == "and" && !child.has("ip_cidr")) {
+                    if (!mesh && conditionKeys.any(child::has)) return null
+                    if (!condition(child, budget)) return null
+                    allowed = allowed.intersect(selected)
+                    continue
+                }
+                val ranges = leaf(child, budget) ?: return null
+                branches.add(selected.associateWith { ranges })
+            }
+            if (branches.isEmpty()) return null
+            // Preserve the network of each range through nested expressions.
+            // An outer TCP guard must not pick up a UDP-only branch of an OR.
+            val required = if (mode == "and") branches.size else 1
+            return allowed.associateWith { network ->
+                combine(branches.map { it[network].orEmpty() }, required)
+            }
+        }
+
+        private fun combine(branches: List<List<LongRange>>, required: Int): List<LongRange> {
+            val events = mutableListOf<Edge>()
+            for ((childIndex, ranges) in branches.withIndex()) {
+                for (range in ranges) {
                     events.add(Edge(range.first, childIndex, false, true))
                     events.add(Edge(range.last + 1, childIndex, false, false))
                 }
             }
-            if (required == 0) return null
             // Overlapping prefixes within one child still count as one vote
             // in an AND. Avoid pairwise intersections for large prefix sets.
             events.sortBy { it.position }
@@ -212,7 +242,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
         fun configured(config: JSONObject, overlayTags: Set<String>): NetBirdWifiRoutes? {
             if (overlayTags.isEmpty()) return null
             val rules = config.optJSONObject("route")?.optJSONArray("rules") ?: return null
-            val edges = mutableListOf<Edge>()
+            val edges = networks.associateWith { mutableListOf<Edge>() }
             val budget = Budget()
             for (index in 0 until rules.length()) {
                 val rule = rules.optJSONObject(index) ?: continue
@@ -225,22 +255,34 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 if (rule.opt("type") == "logical") {
                     val ranges = logical(rule, budget, mesh)
                     if (budget.remaining < 0) return null
-                    ranges?.forEach { edges.claim(it, mesh) }
+                    ranges?.forEach { (network, group) ->
+                        group.forEach { edges.getValue(network).claim(it, mesh) }
+                    }
                     continue
                 }
                 if (!mesh && rule.keys().asSequence().any { it !in simple }) continue
                 val values = rule.opt("ip_cidr") ?: continue
+                val selected = selectedNetworks(rule, budget)
+                if (selected == null) {
+                    if (budget.remaining < 0) return null
+                    continue
+                }
                 val array = values as? JSONArray
                 val count = array?.length() ?: 1
                 if (!budget.take(count)) return null
                 for (i in 0 until count) {
                     val raw = (array?.opt(i) ?: values) as? String ?: continue
                     val range = literal(raw) ?: continue
-                    edges.claim(range, mesh)
+                    selected.forEach { edges.getValue(it).claim(range, mesh) }
                 }
             }
-            if (edges.none { it.mesh }) return null
-            // Sweep once at render time. Long also represents 2^32, the
+            if (edges.values.none { group -> group.any { it.mesh } }) return null
+            // Honor first-match priority per protocol before taking the union.
+            return NetBirdWifiRoutes(combine(edges.values.map(::unshadowed), 1))
+        }
+
+        private fun unshadowed(edges: MutableList<Edge>): List<LongRange> {
+            // Sweep at render time. Long also represents 2^32, the
             // exclusive upper bound of a /0 or of the last IPv4 host.
             edges.sortBy { it.position }
             val active = TreeMap<Int, Boolean>()
@@ -253,7 +295,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 if (edge.add) active[edge.priority] = edge.mesh else active.remove(edge.priority)
                 previous = edge.position
             }
-            return NetBirdWifiRoutes(destinations)
+            return destinations
         }
     }
 }
