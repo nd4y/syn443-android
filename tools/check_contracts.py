@@ -182,3 +182,21 @@ receipt, terminal = result["responses"]["200"]["content"]["application/json"]["s
 assert receipt == {"$ref": "support-status.schema.json#/$defs/receipt"}
 assert terminal["properties"]["state"] == {"const": "completed"}
 print("Support status v1: Android device paths, DPoP, closed replies and byte limits verified")
+
+# Device revocation is a separate, ID-only operator read. It must never
+# silently return the complete inventory of an inactive device.
+_rev = json.loads((root / "contracts/v1/control-openapi.json").read_bytes())["components"]["schemas"]
+_read, = [a for a in _rev["Action"]["oneOf"]
+          if a["properties"]["action"].get("const") == "configuration.revocation.get"]
+_payload = _read["properties"]["payload"]
+assert _read["additionalProperties"] is False and _payload["additionalProperties"] is False
+assert _payload["required"] == ["id"] and set(_payload["properties"]) == {"id"}
+assert _payload["properties"]["id"]["pattern"] == "^[A-Za-z0-9_-]{1,64}$"
+_result = _rev["ConfigurationRevocationStatus"]
+_fields = {"device", "controlAccess", "netbirdPeer", "proxyRevocation", "observedAtMs"}
+assert _result["additionalProperties"] is False and set(_result["required"]) == set(_result["properties"]) == _fields
+assert _result["properties"]["controlAccess"]["enum"] == ["active", "revoked"]
+assert _result["properties"]["netbirdPeer"]["enum"] == [
+    "untracked", "never_issued", "managed", "pending", "blocked", "confirmed"]
+assert _result["properties"]["proxyRevocation"]["const"] == "unsupported"
+print("Scoped five-field revocation status contract verified")

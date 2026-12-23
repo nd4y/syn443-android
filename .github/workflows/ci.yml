@@ -156,7 +156,8 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - run: bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:decision:test :core:decision:jacocoTestReport :core:host-lifecycle:check :core:host-lifecycle:jacocoTestReport :core:recovery:test :core:policy:test :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest :core:policy:localTrialInteropTest :core:observability:check :core:health:check :core:identity:check :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+      - run: bash tools/prepare-operation-wire-conformance.sh ./gradlew :core:decision:test :core:decision:jacocoTestReport :core:host-lifecycle:check :core:host-lifecycle:jacocoTestReport :core:recovery:test :core:policy:test :core:policy:measurementScopeInteropTest :core:policy:supportStatusInteropTest :core:policy:localTrialInteropTest :core:observability:check :core:health:check :core:identity:check :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:collectDebugEngineBoundary --stacktrace
+      - run: python3 tools/check_engine_class_boundary.py debug
       - run: python3 tools/check_test_evidence.py jvm
       - run: python3 tools/check_test_evidence.py host
       - run: python3 tools/check_test_evidence.py recovery
@@ -220,6 +221,11 @@ jobs:
             echo "The separate-UID ADB fixture belongs only to the Android test APK."
             exit 1
           fi
+      - name: Require a single packaged VPN service in the debug app
+        run: |
+          set -euo pipefail
+          apkanalyzer manifest print app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/debug-manifest.xml"
+          python3 tools/release_input.py --check-vpn-service "$RUNNER_TEMP/debug-manifest.xml"
       - name: Scan APK payloads
         run: |
           python3 tools/check_apk_assets.py
@@ -252,7 +258,8 @@ jobs:
           SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleRelease --stacktrace
+          ./gradlew :app:assembleRelease :app:collectReleaseEngineBoundary --stacktrace
+          python3 tools/check_engine_class_boundary.py release
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           stage="$RUNNER_TEMP/syn443-release-input"
           mkdir "$stage"
@@ -368,7 +375,19 @@ jobs:
           script: |
             bash tools/run_installer_acceptance.sh
             bash tools/run_root_rotation_acceptance.sh
+            bash tools/run_installer_acceptance.sh --online-upgrade
+            python3 tools/check_online_upgrade.py
             python3 tools/finish_installer_emulator.py
+      - name: Check the isolated Online upgrade outcome
+        run: |
+          python3 tools/check_public_data.py "$RUNNER_TEMP/upgrade-fixture/online-success.xml"
+          bash tools/scan_secrets.sh "$RUNNER_TEMP/upgrade-fixture/online-success.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: syn443-online-upgrade-outcome
+          path: ${{ runner.temp }}/upgrade-fixture/online-success.xml
+          if-no-files-found: error
+          retention-days: 7
       - name: Scan only the allowlisted root migration outcome
         run: |
           python3 tools/check_public_data.py "$RUNNER_TEMP/syn443-root-rotation-private/public-tests.xml"
@@ -401,7 +420,8 @@ jobs:
     # Includes the unshortened first 15-minute WorkManager interval.
     # API 37 uploaded 1,042 results before a 90-minute cancellation. Allow runner cleanup after upload.
     # API 35 reached 80 minutes after support status but before the final enrolled checks.
-    timeout-minutes: ${{ matrix.api == '37.0' && 110 || matrix.api == 35 && 100 || 80 }}
+    # Reserve a dedicated 600 seconds for the three slower login and admin classes.
+    timeout-minutes: ${{ matrix.api == '37.0' && 120 || matrix.api == 35 && 110 || 90 }}
     strategy:
       fail-fast: false
       matrix:

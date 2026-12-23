@@ -701,7 +701,9 @@ class PackagedInstrumentationTest(unittest.TestCase):
         runner = (root / 'tools/run_packaged_instrumentation.py').read_text(encoding='utf-8')
         self.assertIn("choices=(1200, 1500), default=1200", runner)
         self.assertIn('collect_instrumentation(command, timeout=seconds, timing=timing)', runner)
-        self.assertIn('args.timeout_seconds, expected - lifecycle)', runner)
+        self.assertIn('args.timeout_seconds, ordinary)', runner)
+        self.assertIn('ADMIN_LOGIN_SECONDS, admin_login)', runner)
+        self.assertIn('LIFECYCLE_SECONDS, lifecycle)', runner)
 
     def test_kotlin_lambda_reports_only_the_current_source_line(self):
         for function in ("ExampleTest.secondCase$lambda$12", "ExampleTest.secondCase$lambda-12",

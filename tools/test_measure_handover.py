@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from handover_probe import confirm_probe
-from handover_usb import OwnedTun
+from handover_usb import OwnedTun, UsbReader
 from measure_handover import main, observe
 
 
@@ -78,6 +78,149 @@ class Device:
     def run(self):
         return observe(self, cycles=1, first_target="CELLULAR", revision=7, expected_config=CONFIG,
                        emit=self.emit, clock=lambda: self.ns, sleep=self.sleep)
+
+
+class TimedCampaignTest(unittest.TestCase):
+    def campaign(self, phone):
+        return observe(phone, cycles=1, first_target="CELLULAR", revision=7, expected_config=CONFIG,
+                       emit=phone.emit, clock=lambda: phone.ns, sleep=phone.sleep, timings=True)
+
+    @staticmethod
+    def milestones():
+        return dict(dnsMs=1, tcpMs=1, tlsMs=1, ttfbMs=1, totalMs=1)
+
+    def test_curl_stage_details_do_not_start_a_second_probe_or_move_the_slo(self):
+        phone = Device()
+        def owned():
+            if phone.attempts == 1:
+                phone.sleep(.2)
+            if phone.attempts == 2 and phone.transport == "CELLULAR":
+                phone.sleep(16)
+            return Device.owned(phone)
+
+        phone.owned = owned
+        phone.probe_timed = lambda: (phone.probe(), self.milestones())
+        report = self.campaign(phone)
+        self.assertEqual(phone.attempts, 3)
+        self.assertTrue(report["sloPassed"])
+        self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 201)
+        self.assertTrue(phone.events[0]["transportTimings"])
+        self.assertEqual(len(report["transportTimings"]), 2)
+        first = report["transportTimings"][0]
+        self.assertEqual(first["firstReadyMs"], 0)
+        self.assertEqual(first["firstOwnedMs"], 200)
+        self.assertEqual(first["first"], first["last"])
+        self.assertEqual(first["last"], dict(self.milestones(), startMs=200, responseMs=201,
+                                             validatedMs=16_201, curlExit=0, httpStatus=204))
+        self.assertNotIn("remote_ip", str(report))
+        self.assertNotIn(CONFIG, str(report))
+        ordinary = Device().run()
+        self.assertNotIn("transportTimings", ordinary)
+
+    def test_failed_first_handshake_and_successful_retry_share_the_same_start(self):
+        phone = Device()
+        def probe():
+            reply = phone.probe()
+            if phone.attempts == 2:
+                reply.update(curl_exit=35, http_status=0, tls_verify=-1)
+                return reply, dict(self.milestones(), tlsMs=None, ttfbMs=None)
+            return reply, self.milestones()
+
+        phone.probe_timed = probe
+        report = self.campaign(phone)
+        first, last = report["transportTimings"]
+        self.assertEqual((first["attempts"], last["attempts"]), (2, 1))
+        self.assertEqual(first["first"]["curlExit"], 35)
+        self.assertIsNone(first["first"]["tlsMs"])
+        self.assertNotIn("validatedMs", first["first"])
+        self.assertEqual(first["last"]["startMs"], 651)
+        self.assertEqual(first["last"]["responseMs"], 652)
+        self.assertEqual(report["directions"]["CELLULAR"]["p95Ms"], 652)
+        self.assertEqual(report["rejectedProbes"][0]["elapsedMs"], 1)
+        self.assertEqual(report["rows"][0]["elapsedMs"], 652)
+
+    def test_bad_series_cannot_publish_free_text_or_be_retried_as_a_success(self):
+        for change in (dict(tcpMs=True), dict(dnsMs=0), dict(dnsMs=2), dict(totalMs=10001), dict(tlsMs=None),
+                       dict(totalMs=None), dict(unexpected="never-emit-this")):
+            with self.subTest(keys=list(change)):
+                phone = Device()
+                def malformed_transition():
+                    reply = phone.probe()
+                    return reply, dict(self.milestones(), **(change if phone.attempts > 1 else {}))
+
+                phone.probe_timed = malformed_transition
+                report = self.campaign(phone)
+                self.assertFalse(report["sloPassed"])
+                self.assertIsNone(report["directions"]["CELLULAR"]["p95Ms"])
+                self.assertEqual(report["directions"]["WIFI"]["not_started"], 1)
+                self.assertEqual(phone.attempts, 2)
+                self.assertIsNone(report["transportTimings"][0]["first"])
+                self.assertNotIn("never-emit-this", str(report) + str(phone.events))
+
+    def test_broken_retry_does_not_relabel_the_first_handshake_as_the_last(self):
+        for raises in (False, True):
+            with self.subTest(raises=raises):
+                phone = Device()
+                def retry():
+                    reply = phone.probe()
+                    if phone.attempts == 2:
+                        reply.update(curl_exit=35, http_status=0, tls_verify=-1)
+                        return reply, dict(self.milestones(), tlsMs=None, ttfbMs=None)
+                    if phone.attempts == 3:
+                        if raises:
+                            raise ValueError("never-emit-this")
+                        return reply, dict(self.milestones(), totalMs=False)
+                    return reply, self.milestones()
+
+                phone.probe_timed = retry
+                report = self.campaign(phone)
+                trace, = report["transportTimings"]
+                self.assertEqual(trace["attempts"], 2)
+                self.assertEqual(trace["first"]["curlExit"], 35)
+                self.assertIsNone(trace["last"])
+                self.assertEqual(report["rows"][0]["outcome"], "failed")
+                self.assertFalse(report["sloPassed"])
+                self.assertNotIn("never-emit-this", str(report))
+
+    def test_unsupported_curl_fails_before_requesting_any_switch(self):
+        phone = Device()
+        phone.probe_timed = lambda: (phone.probe(), {})
+        report = self.campaign(phone)
+        self.assertEqual(phone.attempts, 1)
+        self.assertEqual(len(phone.events), 1)
+        self.assertEqual(report["stage"], "baseline")
+        self.assertEqual(report["transportTimings"], [])
+        self.assertFalse(report["sloPassed"])
+
+    def test_usb_timed_frame_reaches_observer_without_address_or_extra_request(self):
+        phone = Device()
+        with patch("handover_usb.usb_transport", return_value=4):
+            usb = UsbReader("fixture")
+        def frame(*_args, **_kwargs):
+            reply = phone.probe()
+            return ("0" * 16 + "|dns=0.000001|tcp=0.000123|tls=0.000424|ttfb=0.000760|"
+                    "total=0.000999|" + reply["remote_ip"] + "/204/0/0")
+
+        phone.probe_timed = usb.probe_timed
+        with patch("handover_usb.secrets.token_hex", return_value="0" * 16), \
+                patch("handover_usb._run", side_effect=frame) as run:
+            report = self.campaign(phone)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(phone.attempts, 3)
+        self.assertTrue(report["sloPassed"])
+        self.assertEqual(len(report["transportTimings"]), 2)
+        self.assertEqual(report["transportTimings"][0]["last"]["dnsMs"], 1)
+        self.assertNotIn(str(IPv4Address(0x08080808)), str(report))
+
+    def test_timeout_has_no_fabricated_owned_connection_or_curl_milestones(self):
+        phone = Device()
+        phone.probe_timed = lambda: (phone.probe(), self.milestones())
+        phone.owned_for = lambda target: phone.owned() if target == "WIFI" else None
+        report = self.campaign(phone)
+        self.assertEqual(phone.attempts, 1)
+        self.assertEqual(report["rows"][0]["outcome"], "timeout")
+        self.assertEqual(report["transportTimings"], [dict(index=1, transport="CELLULAR", firstReadyMs=0,
+                                                           firstOwnedMs=None, attempts=0, first=None, last=None)])
 
 
 class CampaignTest(unittest.TestCase):

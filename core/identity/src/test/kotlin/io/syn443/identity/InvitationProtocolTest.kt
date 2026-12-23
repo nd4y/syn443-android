@@ -161,5 +161,49 @@ class InvitationProtocolTest {
         f.handler={_,_,_,_->f.json("{}").copy(headers=mapOf("content-type" to listOf("text/html")))};error(AuthFailure.INVALID_REPLY){f.client.time(IdentityScope())}
         f.handler={_,_,_,_->f.json("""{"revoked":false}""")};error(AuthFailure.INVALID_REPLY){f.client.abandon(InvitationOperation.mutation("abandon",f.state.id),InvitationReply(f.state,f.time),f.time,IdentityScope())}
         f.handler={_,_,_,_->f.json("""{"session":{},"ownerTag":"wrong"}""")};error(AuthFailure.INVALID_REPLY){f.client.complete(InvitationOperation.mutation("complete",f.ready.id),InvitationReply(f.ready,f.time),f.time,IdentityScope())}
+
+        // A late server reply or transport cause can echo the invitation. Neither
+        // belongs in the abandonment request or in the caller's failure details.
+        val code=Identity.objectJSON(f.operation.body).getValue("code").jsonPrimitive.content
+        val link="syn443://enroll/v1?service=fixture&origin=https%3A%2F%2Fapi.example.invalid&code=$code&bootstrap=x.y.z"
+        val note="synthetic-abandon-"+Identity.random()
+        val reflected=Canonical.encode(buildJsonObject {put("error",note);put("link",link);put("code",code)})
+        val previous=InvitationReply(f.state,f.time)
+        val abandon=InvitationOperation.mutation("abandon",f.state.id)
+        fun clean(text:String) {
+            for(marker in listOf(code,"syn443://enroll/",note,f.state.nonce))assertFalse(text.contains(marker))
+        }
+        for(value in listOf(BootstrapTrust.parse(link),f.operation,InvitationPending(f.operation,f.time,previous),
+            previous,previous.state,abandon,f.json(reflected)))clean(value.toString())
+        for(reason in listOf(AuthFailure.ACCESS_DENIED,AuthFailure.INVALID_REPLY,AuthFailure.TRANSPORT,AuthFailure.CANCELLED)) {
+            val pending=IdentityScope()
+            var sent=false
+            f.handler={method,url,_,body->
+                assertEquals("POST",method)
+                assertTrue(url==f.bootstrap.apiOrigin+abandon.path)
+                val wire=checkNotNull(body).decodeToString()
+                clean(wire)
+                val fields=Identity.objectJSON(wire)
+                assertEquals(setOf("id","requestId"),fields.keys)
+                assertTrue(fields.getValue("id").jsonPrimitive.content==previous.state.id)
+                assertFalse(sent)
+                sent=true
+                when(reason) {
+                    AuthFailure.ACCESS_DENIED->f.json(reflected,403)
+                    AuthFailure.TRANSPORT->throw DeliveryException(DeliveryFailure.DNS).apply {initCause(IllegalStateException(reflected))}
+                    AuthFailure.CANCELLED->{pending.cancel();f.json(reflected)}
+                    else->f.json(reflected)
+                }
+            }
+            try {
+                f.client.abandon(abandon,previous,f.time,pending)
+                fail("untrusted abandonment acknowledged")
+            }catch(e:AuthException){
+                assertEquals(reason,e.reason)
+                assertTrue(e.message==reason.name && e.cause==null)
+                clean(e.stackTraceToString())
+            }
+            assertTrue(sent)
+        }
     }
 }

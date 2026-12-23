@@ -16,6 +16,7 @@ import io.syn443.policy.Payload
 import io.syn443.policy.Policy
 import io.syn443.policy.RouteCheckProfile
 import io.syn443.policy.Verified
+import io.syn443.recovery.RouteActivation
 import io.syn443.recovery.RouteScope
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
@@ -137,7 +138,10 @@ class RouteCheckPlanTest {
             .put("expected_exit_class", "NON_RU"))
         plan.put("gates", JSONArray().put("b")).put("stages", JSONArray().put(JSONObject().put("leaf", "a")))
         val scope = configure(value)
-        fun snapshot(at: Long) = JSONObject().put("routeHealth", RouteSnapshot.readAt(true, true, scope, at))
+        // Match RouteSnapshot.view's owner-bound revision while advancing only the observation clock.
+        fun snapshot(at: Long) = JSONObject().put("desiredOn", true).put("engineActive", true)
+            .put("configRevision", scope.config)
+            .put("routeHealth", RouteSnapshot.readAt(true, true, scope, at).put("measurementRevision", scope.config))
         val pending = JSONObject(requireNotNull(RouteSnapshot.request(scope)))
         val skipped = JSONObject(report(pending))
         assertTrue(RouteSnapshot.update(scope, skipped.toString()))
@@ -276,6 +280,55 @@ class RouteCheckPlanTest {
         second.put("target", "https://[2001:db8::1]/")
         node.put("version", "5")
         EngineConfig.validateAssigned(value.toString())
+    }
+
+    @Test fun requiredStatusCannotActivateOrRestoreWorkingWithoutApplicationProof() {
+        val proof = JSONObject().put("method", "https_204").put("target", "https://proof.example.invalid/")
+        for (code in listOf(200, 302)) for (named in listOf(false, true)) {
+            val status = JSONObject().put("method", "https_status").put("target", "https://service.example.invalid/")
+                .put("http_method", "GET").put("expected_status", code)
+            for ((required, strong) in listOf(true to false, false to false, true to true)) {
+                val value = config()
+                val route = row(value).put("required", required)
+                if (named) {
+                    val profile = route.getJSONObject("profile")
+                    val leaves = profile.getJSONArray("leaves")
+                    leaves.getJSONObject(0).put("check", status)
+                    leaves.getJSONObject(1).put("check", proof)
+                    if (strong) profile.put("stages", JSONArray("""[{"all":[{"leaf":"a"},{"leaf":"b"}]}]"""))
+                } else {
+                    value.getJSONArray("outbounds").put(0, JSONObject().put("type", "direct").put("tag", "entry"))
+                    route.remove("profile")
+                    route.put("checks", JSONArray().put(status).also { if (strong) it.put(proof) })
+                }
+                val allowed = !required || strong
+                val raw = value.toString()
+                if (allowed) EngineConfig.validateAssigned(raw) else {
+                    assertThrows(IllegalArgumentException::class.java) { EngineConfig.validate(raw) }
+                    assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(raw) }
+                }
+
+                // A pre-upgrade snapshot can still receive a positive native diagnostic.
+                val scope = RouteScope(1, 2, 3, "restored-static", Policy.hash(raw))
+                RouteSnapshot.configure(raw, scope.config)
+                RouteSnapshot.owner(scope)
+                val request = JSONObject(checkNotNull(RouteSnapshot.request(scope, force = true)))
+                val result = JSONObject(report(request, plan = if (strong) completedPlan(1) else diagnostic()))
+                if (!named) result.getJSONArray("results").getJSONObject(0).remove("checkPlan")
+                assertTrue(RouteSnapshot.update(scope, result.toString()))
+                val snapshot = RouteSnapshot.read(true, true, scope)
+                val entry = snapshot.getJSONArray("routes").getJSONObject(0)
+                assertEquals(if (allowed) "working" else "incomplete", entry.getString("state"))
+                assertEquals(allowed, snapshot.getBoolean("requiredReady"))
+                assertEquals(if (allowed) RouteActivation.READY else RouteActivation.WAIT, RouteSnapshot.activation(scope))
+                if (named) assertEquals(if (allowed) "TRUE" else "UNKNOWN", entry.getJSONObject("checkPlan").getString("outcome"))
+                if (!allowed) {
+                    assertEquals("probe_unavailable", entry.getString("reason"))
+                    assertEquals(0, entry.getJSONArray("measuredPath").length())
+                    assertTrue(entry.isNull("latencyMs"))
+                }
+            }
+        }
     }
 
     @Test fun countrySuccessCannotValidateAReportWithAnUnmetRequiredStage() {

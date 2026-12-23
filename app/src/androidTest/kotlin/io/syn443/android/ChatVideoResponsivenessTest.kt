@@ -2,6 +2,7 @@
 package io.syn443.android
 
 import android.content.Context
+import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
@@ -21,14 +22,17 @@ import io.syn443.android.chat.ChatCancelOperation
 import io.syn443.android.chat.ChatComposer
 import io.syn443.android.chat.ChatMedia
 import io.syn443.android.chat.ChatOperationOwner
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class ChatVideoResponsivenessTest {
@@ -40,7 +44,8 @@ class ChatVideoResponsivenessTest {
         val original = input.readBytes()
         val before = chatMediaScratch(context)
         val started = CountDownLatch(1)
-        val release = CountDownLatch(1)
+        val looperAdvanced = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
         val attempt = AtomicReference<Job>()
         val current = AtomicReference<ChatOperationOwner>()
         val progressLooper = AtomicReference<Looper>()
@@ -72,10 +77,14 @@ class ChatVideoResponsivenessTest {
                                         encoderLooper.set(Looper.myLooper())
                                         assertNotSame(Looper.getMainLooper(), Looper.myLooper())
                                         transformer.start(item, output.path)
-                                        // Keep startup pending until the UI actually cancels. No sleep
-                                        // or race against the speed of the device's video encoder.
+                                        // Hold the export call open, never Media3's application looper.
+                                        // Only suspend the caller so the encoder can still post callbacks.
+                                        val handler = Handler(requireNotNull(Looper.myLooper()))
+                                        check(handler.post { looperAdvanced.countDown() })
                                         started.countDown()
-                                        check(release.await(60, TimeUnit.SECONDS))
+                                        withContext(NonCancellable) {
+                                            withTimeout(60_000) { release.await() }
+                                        }
                                     }.use { prepared++ }
                                 }
                             }, pickDocument = {}, send = { sent = true })
@@ -86,7 +95,7 @@ class ChatVideoResponsivenessTest {
             stage = "pick"
             compose.onNodeWithText("Фото / видео").performClick()
             stage = "startup"
-            compose.waitUntil(30_000) { started.count == 0L }
+            compose.waitUntil(30_000) { started.count == 0L && looperAdvanced.count == 0L }
             stage = "threads"
             assertSame(Looper.getMainLooper(), progressLooper.get())
             assertNotNull(encoderLooper.get())
@@ -102,7 +111,7 @@ class ChatVideoResponsivenessTest {
             stage = "blocked"
             assertFalse(job.isCompleted)
             compose.onNodeWithText("Фото / видео").assertIsNotEnabled()
-            release.countDown()
+            release.complete(Unit)
             stage = "release"
             compose.waitUntil(30_000) { job.isCompleted && current.get()?.busy == false }
             stage = "enabled"
@@ -119,7 +128,7 @@ class ChatVideoResponsivenessTest {
         } catch (problem: AssertionError) {
             throw AssertionError("SYN443_VIDEO_STAGE $stage", problem)
         } finally {
-            release.countDown()
+            release.complete(Unit)
             input.delete()
         }
     }

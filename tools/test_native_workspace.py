@@ -168,7 +168,15 @@ class NativeWorkspaceTest(unittest.TestCase):
         self.assertIn('cmp "$root/native/bridge/go.mod" "$work/bridge/go.mod"', script)
         self.assertIn('cmp "$root/native/bridge/go.sum" "$work/bridge/go.sum"', script)
         self.assertEqual(script.splitlines().count('require_bridge_lock'), 3)
-        self.assertIn('\nrequire_bridge_lock\ngomobile bind -target=', script)
-        self.assertIn('\nrequire_bridge_lock\nrequire_clean_source', script)
+        verify_sources = 'python3 "$root/tools/check_local_engine_sources.py"'
+        self.assertEqual(script.splitlines().count(verify_sources), 3)
+        self.assertIn('\nrequire_bridge_lock\ngofmt -w ./*.go\n' + verify_sources + '\n', script)
+        self.assertIn('\nrequire_bridge_lock\n' + verify_sources + '\ngomobile bind -target=', script)
+        self.assertIn('\nrequire_bridge_lock\n' + verify_sources + '\nrequire_clean_source\n', script)
+        after_bind = script.split('gomobile bind -target=', 1)[1]
+        prune = ('test -d "$work/bridge/build" && test ! -L "$work/bridge/build" || exit 1\n'
+                 'rmdir -- "$work/bridge/build/arm64" "$work/bridge/build/amd64" "$work/bridge/build"\n')
+        self.assertIn(prune + 'require_bridge_lock\n' + verify_sources, after_bind)
+        self.assertEqual(1, script.count('rmdir -- "$work/bridge/build/'))
         self.assertNotIn('cp go.mod go.sum "$root', script)
         self.assertLess(script.index('gomobile bind -target='), script.rindex('require_clean_source'))

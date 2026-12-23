@@ -261,6 +261,80 @@ class NetBirdProfileStateTest {
         assertEquals("unknown", detailed(mixed).getString("peerPath"))
     }
 
+    private fun selectedUpstream(proxy: String = "edge-a", connected: Int = 1) = fresh().also { overlay ->
+        overlay.put("mode", "vless").put("connectionState", "VLESS")
+        overlay.getJSONObject("peer_state").put("mode", "vless").put("selected_proxy", proxy)
+            .put("proxy_group", "auto").put("relay_servers", 2).put("relay_connected", connected)
+        row(overlay).put("relayed", true).put("local_ice", "").put("remote_ice", "")
+    }
+
+    @Test fun currentUpstreamAndRelayRequireMatchingProfileEvidence() {
+        fun read(overlay: JSONObject, age: Long = 0) =
+            NetBirdPresentation.read(overlay, NetBirdReportFixture.NOW + age)
+        fun withdrawn(overlay: JSONObject, age: Long = 0) {
+            val report = read(overlay, age)
+            assertNull(report.proxy)
+            assertNull(report.relayStatus)
+            assertFalse(report.transport.contains("edge-a"))
+            assertEquals(1, report.peers.rows.size)
+            assertEquals(1, report.diagnostics.rows.size)
+        }
+        val boundary = selectedUpstream().put("snapshotAgeMs", 25_000)
+        assertEquals("edge-a", read(boundary, 25_000).proxy)
+        assertEquals("подключено 1 из 2", read(boundary, 25_000).relayStatus)
+        withdrawn(boundary, 25_001)
+        withdrawn(selectedUpstream(), -1)
+        withdrawn(selectedUpstream().put("snapshotAgeMs", 25_001))
+        withdrawn(selectedUpstream().put("active", false))
+        withdrawn(selectedUpstream().put("phase", "Recovering").put("connectionState", "RECOVERING"))
+        withdrawn(selectedUpstream().put("connectionState", "UNKNOWN"))
+        withdrawn(selectedUpstream().put("connectionState", "DIRECT"))
+        withdrawn(selectedUpstream().put("configuredInRunningProfile", JSONObject.NULL))
+        withdrawn(selectedUpstream().put("configuredInRunningProfile", false))
+        withdrawn(selectedUpstream().also { it.remove("connectionState") })
+        withdrawn(selectedUpstream().also { it.remove("configuredInRunningProfile") })
+        withdrawn(selectedUpstream().also { it.getJSONObject("peer_state").put("signal_connected", false) })
+        val incomplete = selectedUpstream().also { row(it).remove("local_ice") }
+        assertEquals("путь н/д", read(incomplete).peers.rows.single().peerPath)
+        assertEquals("edge-a", read(incomplete).proxy)
+        assertEquals("подключено 1 из 2", read(incomplete).relayStatus)
+        val direct = fresh()
+        val state = direct.getJSONObject("peer_state").put("relay_servers", 2).put("relay_connected", 0)
+        assertEquals("подключено 0 из 2", read(direct).relayStatus)
+        withdrawn(direct, 25_001)
+        state.put("selected_proxy", "edge-a")
+        withdrawn(direct)
+        val legacy = selectedUpstream().put("phase", "Connected").apply {
+            remove("configuredInRunningProfile")
+            remove("connectionState")
+        }
+        assertEquals("edge-a", read(legacy).proxy)
+        assertEquals("подключено 1 из 2", read(legacy).relayStatus)
+        withdrawn(legacy, 25_001)
+    }
+
+    @Test fun upstreamAndRelayWithdrawAndRecoverOnScreen() {
+        fun live(proxy: String, connected: Int) = selectedUpstream(proxy, connected).also {
+            it.getJSONObject("peer_state").put("sampled_at", Instant.now().toString())
+        }
+        val sample = mutableStateOf(live("edge-a", 1))
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                NetBirdControls(sample.value) { _, _ -> error("unexpected command") }
+            }
+        }
+        val transport = compose.onNodeWithTag("netbird-transport")
+        val relay = compose.onNodeWithTag("netbird-relay")
+        transport.assertTextContains("Через VLESS: edge-a")
+        relay.assertTextContains("Серверы relay · подключено 1 из 2")
+        compose.runOnIdle { sample.value = JSONObject(sample.value.toString()).put("connectionState", "UNKNOWN") }
+        transport.assertTextContains("Через VLESS: ожидание")
+        relay.assertTextContains("Серверы relay · н/д")
+        compose.runOnIdle { sample.value = live("edge-b", 2) }
+        transport.assertTextContains("Через VLESS: edge-b")
+        relay.assertTextContains("Серверы relay · подключено 2 из 2")
+    }
+
     @Test fun peerScreenWithdrawsContradictoryPathAndRestoresConfirmedRelay() {
         fun live(mode: String, relay: Boolean = false) = fresh().also { value ->
             value.put("mode", mode).put("connectionState", if (mode == "vless") "VLESS" else "DIRECT")

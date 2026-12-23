@@ -36,6 +36,9 @@ import org.json.JSONObject
         routeHeading()
         val health=status.optJSONObject("routeHealth")
         val routes=health?.optJSONArray("routes")
+        val revision = if (status.opt("desiredOn") == true && status.opt("engineActive") == true)
+            status.opt("configRevision") as? String else null
+        val measurements = RouteMeasurements(health, revision)
         val manual=health?.optJSONObject("adaptiveManual")
         health?.optJSONObject("decisionShadow")?.let { comparison ->
             val result=when(comparison.optString("outcome")) {
@@ -52,7 +55,9 @@ import org.json.JSONObject
         if(routes!=null)for(i in 0 until routes.length()) {
             val row=routes.getJSONObject(i)
             val state=row.getString("state")
-            Text("${row.getString("id")}: ${row.getString("label")} (${row.getString("type")})",Modifier.testTag("route-${i+1}-title"))
+            val measured = measurements.measurement(row)
+            val label = RouteMeasurements.alias(row)?.let { " · $it" }.orEmpty()
+            Text("Конфигурация · route-${i+1}$label (${row.getString("type")})",Modifier.testTag("route-${i+1}-title"))
             Text(when(state) {
                 "working"->"Проверка назначенной цели успешна"
                 "failed"->"Проверка назначенной цели не прошла"
@@ -65,7 +70,8 @@ import org.json.JSONObject
             },Modifier.testTag("route-${i+1}-state"))
             row.optJSONObject("search")?.let {search->
                 Text(when(search.optString("state")) {
-                    "VERIFIED"->"Выбранный маршрут подтверждён свежей проверкой"
+                    "VERIFIED"->if (measured != null) "Выбранный маршрут подтверждён свежей проверкой"
+                        else "Выбранный путь не подтверждён"
                     "SEARCHING"->"Поиск маршрута продолжается"
                     "BUDGET_WAIT"->"Поиск временно приостановлен и продолжится автоматически"
                     "WAITING_CONTEXT"->"Поиск ожидает подключения к сети и VPN"
@@ -109,7 +115,7 @@ import org.json.JSONObject
                 val duration = if (row.isNull("latencyMs")) "длительность неизвестна" else "длительность ${row.getLong("latencyMs")} мс"
                 Text("Возраст проверки ${age} с · $duration", Modifier.testTag("route-${i+1}-timing"))
             }
-            row.optJSONObject("verifiedExit")?.let { evidence ->
+            if (measured != null) row.optJSONObject("verifiedExit")?.let { evidence ->
                 val location = when (evidence.optString("class")) {
                     "RU" -> "Россия"
                     "NON_RU" -> "вне России"
@@ -128,15 +134,12 @@ import org.json.JSONObject
                     Modifier.testTag("route-${i+1}-distribution"),
                 )
             }
-            val path=row.optJSONArray("measuredPath")
-            if (path != null && path.length() > 0) {
-                val title = when (state) {
-                    "working" -> "Проверенный путь"
-                    "failed", "incomplete" -> "Путь последней попытки"
-                    else -> "Путь предыдущей проверки"
-                }
-                Text(title + " · " + (0 until path.length()).joinToString(" → ") { path.getString(it) },
-                    Modifier.testTag("route-${i+1}-path"))
+            if (state == "working" || (row.optJSONArray("measuredPath")?.length() ?: 0) > 0) {
+                Text(measured ?: when (state) {
+                    "stale" -> "Проверка устарела · выход не подтверждён"
+                    "failed", "incomplete" -> "Последняя попытка не подтвердила путь и выход"
+                    else -> "Путь и узел выхода не подтверждены"
+                }, Modifier.testTag("route-${i+1}-path"))
             }
             val reason=row.optString("reason")
             if(reason !in setOf("ok","not_checked")){

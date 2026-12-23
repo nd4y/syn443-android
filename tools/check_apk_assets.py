@@ -6,6 +6,8 @@ import re
 import sys
 import zipfile
 
+from engine_notices import notice_bytes
+
 # OkHttp Android 5.5.1, verified against the published AAR and the matching
 # Square tag, okhttp/src/androidMain/assets/PublicSuffixDatabase.list.
 CHAT_VIDEO_FIXTURES = ('chat-fixture.mp4', 'chat-square.mp4', 'chat-rotated.mp4')
@@ -15,8 +17,11 @@ TEST_SUFFIX_SHA256 = 'c75ab827afd7ffff59a51b14729c25dbfc3b45237eb40ccf02bec7b7d4
 
 def expected_assets(root):
     base = root / 'app/src/main/assets'
-    result = {'assets/' + str(p.relative_to(base)).replace('\\', '/'): p.read_bytes()
-              for p in base.rglob('*') if p.is_file()}
+    result = notice_bytes(root)
+    for path in base.rglob('*'):
+        relative = path.relative_to(base)
+        if relative.parts[0] != 'licenses' and path.is_file():
+            result['assets/' + relative.as_posix()] = path.read_bytes()
     result['assets/decision-vectors.json'] = (root / 'contracts/v1/decision-vectors.json').read_bytes()
     sources = json.loads((root / 'native/engine-lock.json').read_bytes())['sources']
     builds = {'schemaVersion': 1, 'singBoxRevision': sources['sing-box']['revision'],

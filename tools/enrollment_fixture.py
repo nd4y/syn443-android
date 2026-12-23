@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from policy_fixture import OPENSSL, Publisher, b64
 from support_status_fixture import OFFER_PATH, RESULT_PATH
 from support_reconnect_fixture import OFFER_PATH as RECONNECT_OFFER_PATH, RESULT_PATH as RECONNECT_RESULT_PATH
+from chat_recovery_fixture import DROP_REPLY, PART_LIMIT, PART_PATH, PublishedHistory
 
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':')).encode()
 def digest(value):return b64(hashlib.sha256(value).digest())
@@ -153,6 +154,7 @@ class Fixture:
         self.support_status_requests = {OFFER_PATH: 0, RESULT_PATH: 0}
         self.support_reconnect = None
         self.support_reconnect_requests = {RECONNECT_OFFER_PATH: 0, RECONNECT_RESULT_PATH: 0}
+        self.chat_recovery = None
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
     def close(self):
         self.server.shutdown();self.server.server_close();self.thread.join(timeout=3)
@@ -266,6 +268,9 @@ class Fixture:
                     accessUntilMs=self._access_deadline(now),generation=generation,nonce=secrets.token_urlsafe(32))
                 return 200,session,{}
         assert token==session['accessToken']
+        if parsed.path.startswith('/v1/chat/'):
+            assert self.chat_recovery is not None and path == parsed.path
+            return self.chat_recovery.request(method, path, headers, body, thumb, session)
         if parsed.path in (RECONNECT_OFFER_PATH, RECONNECT_RESULT_PATH):
             assert self.support_reconnect is not None and not parsed.query
             return self.support_reconnect.request(method, path, headers, body, thumb, session)
@@ -402,16 +407,29 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):self.respond()
     def respond(self):
         try:
-            count=int(self.headers.get('Content-Length','0'));assert 0<=count<=16384
+            if self.path.startswith('/v1/chat/') and self.server.fixture.chat_recovery is not None:
+                self.server.fixture.chat_recovery.requests += 1
+            limit = PART_LIMIT if (self.command == 'POST' and self.path == PART_PATH and
+                                   self.server.fixture.chat_recovery is not None) else 16384
+            count=int(self.headers.get('Content-Length','0'));assert 0<=count<=limit
             body=self.rfile.read(count) if self.command=='POST' else None
             status,value,headers=self.server.fixture.request(self.command,self.path,self.headers,body)
         except Exception:status,value,headers=400,{'code':'fixture_request_rejected'},{}
+        if value is DROP_REPLY:
+            # Part zero is durable for this trial. Close without any HTTP
+            # response, even when reverse forwarding survives Wi-Fi loss.
+            self.close_connection = True
+            self.server.fixture.chat_recovery.dropped.set()
+            return
         payload=b'' if value is None else value.encode() if isinstance(value,str) else canonical(value)
         self.send_response(status);self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(payload)))
         for key,header in headers.items():self.send_header(key,header)
         if 'Content-Type' not in headers:self.send_header('Content-Type','application/json')
         self.end_headers()
         written = self.wfile.write(payload)
+        if isinstance(value, PublishedHistory) and written == len(payload):
+            self.wfile.flush()
+            self.server.fixture.chat_recovery.history.set()
         if isinstance(value, _PolicyExample):
             if written != len(payload):
                 raise OSError('Incomplete policy example write')

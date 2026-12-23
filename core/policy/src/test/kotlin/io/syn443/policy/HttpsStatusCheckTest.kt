@@ -16,7 +16,7 @@ class HttpsStatusCheckTest {
         assertEquals(3, valid.size)
         assertEquals(12, invalid.size)
         for (check in valid) {
-            val engine = """{"route_checks":[{"outbound":"direct","required":true,"checks":[$check]}]}"""
+            val engine = """{"route_checks":[{"outbound":"direct","required":false,"checks":[$check]}]}"""
             assertTrue(RouteCheckProfiles.inspectEngine(engine).hasMethod("https_status"))
             val parsed = RouteCheckProfile.decode(profile(check))
             val leaf = Canonical.parse(parsed.wireJson()).jsonObject.getValue("leaves").jsonArray.single()
@@ -26,7 +26,7 @@ class HttpsStatusCheckTest {
         for (check in invalid) {
             assertTrue(runCatching { RouteCheckProfile.decode(profile(check)) }.isFailure)
             if (check.jsonObject["method"]?.jsonPrimitive?.content == "https_status") {
-                val engine = """{"route_checks":[{"outbound":"direct","required":true,"checks":[$check]}]}"""
+                val engine = """{"route_checks":[{"outbound":"direct","required":false,"checks":[$check]}]}"""
                 assertTrue(runCatching { RouteCheckProfiles.inspectEngine(engine) }.isFailure)
             }
         }

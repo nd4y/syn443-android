@@ -2,12 +2,14 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -359,9 +361,16 @@ func privateSafeTCPDial(node adapter.Outbound, ctx context.Context, network stri
 	}
 	conn, err = node.DialContext(ctx, network, dst)
 	if observation != nil {
-		observation.observeIngress(err)
-		if conn == nil && err != nil {
-			observation.observeDNS(err)
+		// The SOCKS4 adapter can refuse a family before reaching the peer.
+		// A retry in this same probe cannot turn that into network evidence.
+		if errors.Is(err, C.ErrSOCKS4AddressFamily) {
+			observation.localRefusal.Store(true)
+		}
+		if !observation.localRefusal.Load() {
+			observation.observeIngress(err)
+			if conn == nil && err != nil {
+				observation.observeDNS(err)
+			}
 		}
 		observation.validConn.Store(conn != nil)
 		observation.returnedError.Store(err != nil)

@@ -105,6 +105,15 @@ package replacement. The synthetic PIN is confined to disposable emulators and
 is never set on a physical phone. Existing process/revocation/enrollment scenarios
 remain mandatory. Minimum138 outcomes on each API29/35/37; recovery JVM minimum14.
 
+The API 35 Online upgrade scenario also force-stops the enrolled app after
+the second signed revision. It samples process and TUN ownership without
+waking the provider, opens the UI and requires explicit resumption. After
+one Connect, it requires a new TUN, the same enrollment and the third
+signed revision followed by a successful request. The independent second
+VPN scenario tests revocation before and after returning the emulator
+permission. The harness controls AppOps on the disposable emulator, so it
+does not exercise the Android consent dialog.
+
 The persisted engine-active flag is a recovery checkpoint. Status reports false
 when no live controller service and no owned engine process exist, and unknown
 when an orphan process or unavailable OS process inventory prevents a current

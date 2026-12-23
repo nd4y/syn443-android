@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.jar binary
 *.png binary
+# Unified diff context uses a leading space before the original Go tab.
+native/patches/sing-box.patch whitespace=-space-before-tab

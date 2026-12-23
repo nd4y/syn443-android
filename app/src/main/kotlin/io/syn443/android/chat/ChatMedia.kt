@@ -92,7 +92,7 @@ object ChatMedia {
 
     internal suspend fun prepare(
         context: Context, uri: Uri, compress: Boolean, progress: (String) -> Unit,
-        startExport: (Transformer, EditedMediaItem, File) -> Unit,
+        startExport: suspend (Transformer, EditedMediaItem, File) -> Unit,
     ): PreparedMedia {
         require(uri.scheme=="content")
         val raw=ChatScratch.input(context.cacheDir)
@@ -173,6 +173,8 @@ object ChatMedia {
                                 FrameDropEffect.createDefaultFrameDropEffect(30f)))).build()
                         ensureActive()
                         startExport(transformer, edited, output)
+                        // Cancellation may have arrived during synchronous codec startup.
+                        ensureActive()
                         withContext(caller) { progress("Сжатие видео: 0%") }
                         val holder = ProgressHolder()
                         var reported = 0

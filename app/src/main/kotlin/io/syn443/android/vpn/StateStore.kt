@@ -102,6 +102,8 @@ class StateStore private constructor(private val application: Application) {
             return instance ?: StateStore(context.applicationContext as Application).also { instance = it }
         }
     }
+    // Process memory only. Neither boot nor service recreation grants a new attempt.
+    internal val wifiStarts = FirstWifiConfirmation.Commands()
     private val directory = application.noBackupFilesDir
     private val policyStore = RuntimePolicies(application)
     private val state = AtomicFile(File(directory, "vpn-intent.json"))

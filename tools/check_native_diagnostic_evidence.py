@@ -4,6 +4,12 @@ from pathlib import Path
 import sys
 
 TRANSPORT_REQUIRED = {
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP',
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/valid',
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/wrong-host',
+    'TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP/wrong-uuid',
+    'TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH',
+    'TestRegisteredSOCKS5AuthenticatedUDPAssociation',
     'TestRegisteredXHTTPClientServerMatrix',
     'TestRegisteredXHTTPBlockedUDPDoesNotRetryOnTCP',
     'TestRegisteredSSHPasswordHostKeyAndActualChannelPayload',
@@ -16,6 +22,10 @@ TRANSPORT_REQUIRED = {
     'TestRegisteredDNSAAAAThroughXHTTP',
     'TestRegisteredDNSAAAAThroughH3XHTTP',
 }
+TRANSPORT_REQUIRED.update('TestRegisteredHTTPSAndSOCKS5EntryToXHTTPAndSSH/' + case for case in (
+    'valid', 'wrong-root', 'wrong-name', 'wrong-connect-password', 'wrong-socks-password'))
+TRANSPORT_REQUIRED.update('TestRegisteredSOCKS5AuthenticatedUDPAssociation/' + case for case in (
+    'valid', 'wrong-user', 'wrong-password'))
 _XHTTP_MODES = ('auto', 'packet-up', 'stream-up', 'stream-one')
 TRANSPORT_REQUIRED.update(
     f'TestRegisteredXHTTPClientServerMatrix/{version}/{client}/{server}'
@@ -48,6 +58,16 @@ TRANSPORT_REQUIRED.update(
     for transport in ('udp', 'tcp', 'tls', 'https', 'quic', 'h3')
     for case in ('valid', 'wrong-uuid'))
 
+TRANSPORT_REQUIRED.update(
+    f'{group}/{transport}/wrong-trust-root'
+    for group in ('TestRegisteredDNSAAAAThroughXHTTP', 'TestRegisteredDNSAAAAThroughH3XHTTP')
+    for transport in ('tls', 'https', 'quic', 'h3'))
+TRANSPORT_REQUIRED.add('TestRegisteredXHTTPModeDatagrams')
+TRANSPORT_REQUIRED.update(
+    f'TestRegisteredXHTTPModeDatagrams/{version}/{mode}/{transport}'
+    for version in ('h2', 'h3') for mode in ('packet-up', 'stream-up', 'auto')
+    for transport in ('udp6', 'udp', 'tcp', 'tls', 'https', 'quic', 'h3'))
+
 REQUIRED = {
     'TestUnderlayCloseCancelsPendingDial',
     'TestUnderlayNetworkChangeCancelsPendingDial',
@@ -74,6 +94,7 @@ REQUIRED = {
     'TestDiagnosticPeerTimeoutCannotPublishLateSDKSuccess',
 }
 PATH_REQUIRED = {
+    'TestPrivateDNSRcodeRequiresTypedFailure',
     'TestPrivateAdmittedDNSFailureKeepsFiniteCauseWithoutRootRefusalOrProof',
     'TestPrivateLazyTLSHandshakeDNSFailureKeepsFiniteCauseWithoutProof',
     'TestPrivateDNSWitnessFollowsOnlyDecisiveFailures',

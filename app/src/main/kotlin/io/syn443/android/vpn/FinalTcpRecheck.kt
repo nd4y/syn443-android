@@ -148,7 +148,11 @@ internal class FinalTcpRecheck {
     fun admit(
         before: Owner?, after: Owner?, startedAt: Long, batch: Batch, elapsedMs: Long,
         reserveProof: String = "", previouslyHealthy: Boolean = false, firstResponseProof: String = "",
+        initialWifiRetry: Boolean = false,
     ): NetworkApplyTiming.Owner? {
+        // The early startup retry can restore HTTPS, but cannot accelerate a
+        // native comparison. Keep the original failure for the ordinary tick.
+        if (initialWifiRetry && batch.observations.any { it.outcome == Outcome.FAIL }) return null
         val success = verified
         verified = null
         confirmation = null

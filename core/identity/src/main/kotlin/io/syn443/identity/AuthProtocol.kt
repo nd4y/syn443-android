@@ -5,6 +5,7 @@ import io.syn443.policy.Policy
 import io.syn443.policy.Verified
 import io.syn443.policy.VerifiedDiagnosticWindow
 import io.syn443.policy.VerifiedMeasurementScope
+import io.syn443.policy.VerifiedSupportArchivePermit
 import io.syn443.policy.VerifiedSupportReconnectPermit
 import io.syn443.policy.VerifiedSupportStatusPermit
 import kotlinx.serialization.Serializable
@@ -35,11 +36,11 @@ class IdentityScope {
     private val cancelled=AtomicBoolean()
     private val current=AtomicReference<BoundedHttp.Scope?>()
     fun cancel() {cancelled.set(true);current.get()?.cancel()}
+    internal fun ensureActive() { if (cancelled.get()) throw DeliveryException(DeliveryFailure.CANCELLED) }
     internal fun <T> request(checkDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null,
         block:(BoundedHttp.Scope)->T):T {
-        fun active() {if(cancelled.get())throw DeliveryException(DeliveryFailure.CANCELLED)}
-        active();val child=BoundedHttp.Scope(checkDispatch, onFirstWrite);check(current.compareAndSet(null,child))
-        try {active();return block(child).also {active()}}
+        ensureActive();val child=BoundedHttp.Scope(checkDispatch, onFirstWrite);check(current.compareAndSet(null,child))
+        try {ensureActive();return block(child).also {ensureActive()}}
         finally {child.cancel();current.compareAndSet(child,null)}
     }
 }
@@ -241,12 +242,15 @@ private fun opaque(raw:String):Boolean=raw.matches(Regex("[A-Za-z0-9_-]{43}")) &
 class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exchange:IdentityExchange,
     private val boot:()->Int,private val elapsed:()->Long) {
     private val bootstrap=bootstrap.copy(roots=bootstrap.roots.toMap())
+    private val archiveSession = AtomicReference<SupportArchiveSession?>()
     init {this.bootstrap.validate()}
     val thumbprint:String get()=Identity.thumbprint(key.publicKey)
     internal val authority:String=Identity.bootstrapAuthority(this.bootstrap)
     private fun request(scope:IdentityScope,method:String,url:String,headers:Map<String,String>,body:ByteArray?,maxBody:Int,
-        checkDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null):Reply =
+        checkDispatch: (() -> Unit)? = null, onFirstWrite: (() -> Unit)? = null,
+        archiveRemainingMs: (() -> Long)? = null):Reply =
         scope.request(checkDispatch, onFirstWrite) { child ->
+            child.archiveRemainingMs = archiveRemainingMs
             child.checkDispatch()
             exchange.request(method,url,headers,body,child,maxBody).also {
                 // An alternate exchange must cross the same boundary before even a nonce reply.
@@ -347,6 +351,7 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         inventoryDispatch: (() -> Unit)? = null, restrictedPolicyDispatch: (() -> Unit)? = null,
         onFirstWrite: (() -> Unit)? = null):Delivered {
         require(token.length in 24..16_384 && token.all {it.code in 33..126})
+        check(!SupportArchiveDelivery.path(path))
         check((path == "/v1/device/session/refresh") == (enrollmentRefreshUntilMs != null))
         if (onFirstWrite != null) check(enrollmentRefreshUntilMs != null && body != null)
         check((SupportStatusDelivery.path(path) || SupportReconnectDelivery.path(path)) ==
@@ -909,6 +914,111 @@ class AuthProtocol(bootstrap:Bootstrap,private val key:ProofKey,private val exch
         require(result.reply.single("content-type")?.substringBefore(';')?.trim()?.lowercase()=="application/json")
         Policy.utf8(result.reply.body).also {Canonical.parse(it)}
     }
+    /**
+     * One foreground dialogue owns its dedicated scope, physical exchange and live dispatch fence.
+     * The controller closes this scope on foreground loss, logout, policy or network replacement.
+     * The fence must check the same owner, policy generation, route and current login on every call.
+     */
+    fun supportArchiveOffer(current: SessionReply, scope: IdentityScope,
+                            dispatchFence: (Int, Long) -> Unit): SupportArchiveOffer? = checked {
+        val started = elapsed()
+        val session = SupportArchiveSession(current, scope, archiveSession, started, boot, elapsed) { floor ->
+            val window = supportReconnectWindow(current, floor, dispatchFence)
+            require(window.upperMs < current.session.refreshUntilMs)
+            window
+        }
+        archiveSession.getAndSet(session)?.close()
+        var retained = false
+        try {
+            val response = archivePost(session, SupportArchiveDelivery.OFFER_PATH)
+            if (response.status == 204) return@checked null
+            val now = session.admit()
+            val permit = VerifiedSupportArchivePermit.verifyOffer(Policy.utf8(response.body), bootstrap.roots,
+                checkNotNull(session.authority), now.lowerMs, now.upperMs, "POST", SupportArchiveDelivery.OFFER_PATH)
+            session.attach(permit)
+            SupportArchiveOffer(session, bootstrap.apiOrigin).also { retained = true }
+        } finally {
+            if (!retained) session.close()
+        }
+    }
+
+    /** The reviewed submission is consumed even on transport failure. No hidden retry after a lost reply. */
+    fun supportArchiveUpload(current: SessionReply, submission: SupportArchiveSubmission): SupportArchiveReceipt = checked {
+        val offer = submission.offer
+        val session = offer.session
+        try {
+            require(session === archiveSession.get() && session.current == current)
+            val upload = offer.consume(submission)
+            val approval = upload.declaration(session.admit().upperMs)
+            try {
+                val frame = upload.body(approval, session.admit().upperMs)
+                val receipt = try {
+                    archivePost(session, SupportArchiveDelivery.UPLOAD_PATH, frame)
+                } finally {
+                    frame.fill(0)
+                }
+                val accepted = upload.acceptedAt(approval, receipt.body, session.admit().upperMs)
+                session.admit()
+                SupportArchiveReceipt(accepted)
+            } finally {
+                approval.fill(0)
+            }
+        } finally {
+            offer.close()
+        }
+    }
+
+    // The generic nonce loop cannot re-authorize a second POST. Only the two leaf operations
+    // obtain authority here. Their authority call itself can receive at most one nonce challenge.
+    private fun archivePost(session: SupportArchiveSession, path: String, frame: ByteArray? = null): Reply {
+        val binary = path == SupportArchiveDelivery.UPLOAD_PATH
+        require(SupportArchiveDelivery.path(path) && binary == (frame != null))
+        val device = session.current.session
+        require(device.accessToken.length in 24..16_384 && device.accessToken.all { it.code in 33..126 })
+        val url = bootstrap.apiOrigin + path
+        val limit = if (binary) SupportArchiveDelivery.MAX_UPLOAD_BYTES else 2
+        val maximum = if (path == SupportArchiveDelivery.OFFER_PATH) SupportArchiveDelivery.MAX_OFFER_BYTES
+            else SupportArchiveDelivery.MAX_DOCUMENT_BYTES
+        for (attempt in 0..1) {
+            session.admit()
+            if (path != SupportArchiveDelivery.AUTHORITY_PATH) {
+                val reply = archivePost(session, SupportArchiveDelivery.AUTHORITY_PATH)
+                session.bind(SupportArchiveDelivery.authority(reply.body, session.current))
+            }
+            val body = frame?.copyOf() ?: "{}".toByteArray(Charsets.US_ASCII)
+            val start = elapsed()
+            val response = try {
+                val proof = Identity.proof(key.publicKey, key::sign, "POST", url, session.time.proofSecond(boot(), start),
+                    device.accessToken, session.nonce, body, limit)
+                val headers = mapOf("Authorization" to "DPoP ${device.accessToken}", "DPoP" to proof,
+                    "Content-Type" to if (binary) SupportArchiveDelivery.CONTENT_TYPE else "application/json")
+                request(session.scope, "POST", url, headers, body, maximum,
+                    checkDispatch = { checked { session.admit() } }, onFirstWrite = {},
+                    archiveRemainingMs = { checked { session.remainingMs() } })
+            } finally {
+                body.fill(0)
+            }
+            session.admit()
+            require(response.body.size <= maximum)
+            if (response.status == 401 && attempt == 0 &&
+                json(response) == JsonObject(mapOf("code" to JsonPrimitive("use_dpop_nonce")))) {
+                session.nonce = challenge(response)
+                continue
+            }
+            if (response.status == 409 && json(response)["code"]?.text() == "reauthentication_required")
+                throw AuthException(AuthFailure.REAUTHENTICATE)
+            if (path == SupportArchiveDelivery.OFFER_PATH && response.status == 204) require(response.body.isEmpty())
+            else {
+                status(response, 200)
+                require(response.single("content-type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
+            }
+            session.time = observed(response, start, session.time)
+            session.admit()
+            return response
+        }
+        throw AuthException(AuthFailure.REAUTHENTICATE)
+    }
+
     /** Explicit foreground one-shot only. The caller fence is checked at both real HTTP writes. */
     fun supportStatusOffer(current:SessionReply,scope:IdentityScope,dispatchFence:(Int,Long)->Unit):SupportStatusOffer?=checked {
         fun guard() = checked {

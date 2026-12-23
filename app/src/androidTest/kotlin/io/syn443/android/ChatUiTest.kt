@@ -26,7 +26,9 @@ import androidx.test.runner.lifecycle.Stage
 import androidx.core.net.toUri
 import android.content.Intent
 import android.os.SystemClock
+import io.syn443.android.chat.ChatRetryModel
 import io.syn443.android.chat.SupportActivity
+import io.syn443.identity.ChatRefreshGate.Result
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.UUID
@@ -34,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 
@@ -125,6 +128,82 @@ class ChatUiTest {
             assertReady()
         }
     }
+    @Test fun supportChatRecreationRetainsPollThrottleAndAutomaticSendDelay() {
+        assertReady()
+        val scenario = compose.activityRule.scenario
+        val before = vpnIntent()
+        // Synthetic generation and monotonic timestamps exercise the activity's
+        // actual owner. They never enter the login provider or a chat request.
+        val generation = 9_007_199_254_740_990L
+        lateinit var original: ChatRetryModel.Schedule
+        scenario.onActivity { activity ->
+            original = requireNotNull(activity.chatRetries.forGeneration(generation))
+            val ticket = requireNotNull(original.begin(1_000))
+            assertTrue(original.complete(ticket, Result.THROTTLED, 1_001))
+        }
+        scenario.recreate()
+        assertReady()
+        scenario.onActivity { activity ->
+            val resumed = requireNotNull(activity.chatRetries.forGeneration(generation))
+            assertSame(original, resumed)
+            assertNull(activity.chatRetries.forGeneration(generation, available = false))
+            assertSame(original, activity.chatRetries.forGeneration(generation))
+            assertEquals(Result.THROTTLED, resumed.problem)
+            assertNull(resumed.begin(61_000))
+            assertFalse(resumed.manualReady(61_000))
+            assertNull(resumed.begin(61_000, manual = true))
+            assertFalse(resumed.tryAutomatic(61_000))
+            assertTrue(resumed.manualReady(61_001))
+            val ticket = requireNotNull(resumed.begin(61_001))
+            assertTrue(resumed.tryAutomatic(61_001))
+            assertTrue(resumed.complete(ticket, Result.SUCCESS, 61_002))
+        }
+        scenario.recreate()
+        assertReady()
+        scenario.onActivity { activity ->
+            val resumed = requireNotNull(activity.chatRetries.forGeneration(generation))
+            assertSame(original, resumed)
+            assertNull(resumed.problem)
+            assertNull(resumed.begin(71_001))
+            val ticket = requireNotNull(resumed.begin(71_002))
+            assertFalse(resumed.tryAutomatic(91_000))
+            assertTrue(resumed.tryAutomatic(91_001))
+            assertTrue(resumed.complete(ticket, Result.SUCCESS, 91_002))
+        }
+        assertEquals(before, vpnIntent())
+    }
+
+    @Test fun supportChatGenerationChangeRejectsOldRetriesAndLateCompletions() {
+        assertReady()
+        compose.activityRule.scenario.onActivity { activity ->
+            val retries = activity.chatRetries
+            val generation = 9_007_199_254_740_990L
+            val previous = requireNotNull(retries.forGeneration(generation))
+            val first = requireNotNull(previous.begin(1_000))
+            assertTrue(previous.complete(first, Result.AUTHORITY_REQUIRED, 1_001))
+            assertNull(previous.begin(601_001))
+            val manual = requireNotNull(previous.begin(601_002, manual = true))
+            previous.deferAutomatic(601_003)
+            assertNull(retries.forGeneration(generation + 1, available = false))
+            assertFalse(previous.complete(manual, Result.SUCCESS, 601_004))
+            val current = requireNotNull(retries.forGeneration(generation + 1))
+            assertNull(retries.forGeneration(generation))
+            assertNull(retries.forGeneration(-1))
+            assertNull(retries.forGeneration(Long.MAX_VALUE))
+            assertSame(current, retries.forGeneration(generation + 1))
+            assertTrue(current.manualReady(601_004))
+            val ticket = requireNotNull(current.begin(601_004))
+            assertFalse(previous.complete(manual, Result.THROTTLED, 601_005))
+            previous.deferAutomatic(601_005)
+            assertFalse(previous.tryAutomatic(701_005))
+            assertFalse(previous.manualReady(701_005))
+            assertNull(previous.begin(701_005, manual = true))
+            assertNull(current.problem)
+            assertTrue(current.tryAutomatic(601_006))
+            assertTrue(current.complete(ticket, Result.SUCCESS, 601_007))
+        }
+    }
+
     @Test fun supportChatResumesAfterRepeatedBackgroundTransitions() {
         assertReady()
         val instrumentation=InstrumentationRegistry.getInstrumentation()

@@ -14,6 +14,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import io.syn443.identity.SupportStatusSnapshot
+import io.syn443.policy.Canonical
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-private enum class StatusView(val wire: String? = null) {
+internal enum class StatusView(val wire: String? = null) {
     IDLE, PENDING("pending"), OFFER("offer"), PREPARING("preparing"), PREVIEW("preview"),
     SENDING("sending"), COMPLETED("completed"), NO_OFFER("no_offer"), UNAVAILABLE("unavailable"),
     DELIVERY_UNKNOWN;
@@ -272,16 +273,19 @@ private fun SupportStatusSummary(status: SupportStatusSnapshot) {
 
 internal suspend fun supportStatusCall(context: Context, method: String, owner: DiagnosticWindowScreenOwner): JSONObject =
     withContext(Dispatchers.IO) {
-        val cancel = method == "support-status-cancel" || method == "support-reconnect-cancel"
+        val cancel = method == "support-status-cancel" || method == "support-reconnect-cancel" || method == "support-archive-cancel"
         check(cancel || owner.foreground.get())
         val extras = Bundle().apply { putBinder("owner", owner.token) }
         fun call() = checkNotNull(context.contentResolver.call("content://io.syn443.control".toUri(), method, owner.id, extras))
-        val reply = if (method == "support-status-start" || method == "support-reconnect-start") owner.startSend().use { read ->
+        val opening = method == "support-status-start" || method == "support-reconnect-start" || method == "support-archive-start"
+        val reply = if (opening) owner.startSend().use { read ->
             extras.putParcelable("foreground", read)
             call()
         } else call()
         check(reply.getBoolean("ok"))
         val json = checkNotNull(reply.getString("json"))
         require(json.toByteArray(Charsets.UTF_8).size <= 1024)
+        // Android JSONObject alone silently accepts duplicate fields and trailing input.
+        if (method.startsWith("support-archive-")) Canonical.parse(json)
         JSONObject(json)
     }

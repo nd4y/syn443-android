@@ -9,6 +9,11 @@ outbox stores ciphertext in a no-backup SQLite database, with Keystore keys scop
 to the login generation. Each queued send keeps its message/upload IDs across
 retries. Uploads use 256 KiB parts, SHA-256 verification and atomic publication;
 the file limit is 25 MiB (shown as 25 MB), with up to four attachments per message.
+When chat opens offline, the app shows the number of unconfirmed sends in
+the current login's encrypted queue. It withholds recipients, text, files
+and retry actions until the server confirms the account and conversation.
+Unaddressed incident notices keep their own indicator. Reopening during
+backoff can restore the count without sending messages or polling early.
 Only visible chat polls the server. Leaving the screen cancels the current UI
 operation; an unacknowledged send can be retried with the same ID.
 

@@ -68,6 +68,20 @@ class TechnicalTelemetryDiskTest {
             assertEquals(2L,through)
             assertEquals("online",entries.single().event.code)
             assertNull(entries.single().event.path)
+            // A claim code also fits the wire format of a path ID. Compare the
+            // actual upload bodies before and after adding untrusted fields.
+            val clean=checkNotNull(TechnicalTelemetry.Snapshot(1,owner,entries).peek(owner)).body()
+            val code=Identity.random()
+            val link="syn443://enroll/v1?service=fixture&origin=https%3A%2F%2Fapi.example.invalid&code=$code&bootstrap=x.y.z"
+            val note="synthetic-abandon-"+Identity.random()
+            rows.getJSONObject(1).put("path",code).put("link",link).put("code",note)
+                .put("message","$note $link").put("invitationCode",code)
+            val observed=capture.sample(JSONObject().put("events",rows),consent,52).first
+            val body=checkNotNull(TechnicalTelemetry.Snapshot(1,owner,observed).peek(owner)).body()
+            assertTrue(clean.contentEquals(body))
+            val wire=body.decodeToString()
+            assertEquals("online",JSONObject(wire).getJSONArray("events").getJSONObject(0).getString("code"))
+            for(marker in listOf(code,"syn443://enroll/",note))assertFalse(wire.contains(marker))
             assertTrue(capture.recorded(consent,through))
             assertTrue(capture.sample(JSONObject().put("events",rows),checkNotNull(capture.consent(owner)),52).first.isEmpty())
             capture.disable()

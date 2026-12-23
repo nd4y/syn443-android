@@ -2,6 +2,9 @@
 import xml.etree.ElementTree as ET
 
 IDENTITY_CLASSES = {'io.syn443.identity.' + name for name in (
+    'RemoteArchiveUpload', 'RemoteArchiveUpload.Companion', 'RemoteSupportArchive', 'RemoteSupportArchive.Companion', 'RemoteArchiveProjection',
+    'SupportArchiveDelivery', 'SupportArchiveSession', 'SupportArchiveOffer', 'SupportArchivePreview',
+    'SupportArchiveSubmission', 'SupportArchiveReceipt', 'PendingArchiveBody',
     'ChatRefreshGate', 'Identity', 'Bootstrap', 'Pending', 'BoundedHttp', 'BoundedHttpKt', 'BoundedHttp.Scope',
     'AdminDiscovery', 'AdminDiscoveryGuard', 'AdminProtocol.Companion',
     'AdminControl', 'AdminControl.Read', 'AdminActivation', 'AdminDeviceSummary', 'AdminDevicePage', 'AdminDeviceConfiguration', 'AdminRuntimeReport', 'AdminDeviceRuntime', 'AdminControlJson', 'AdminControlJson.Reader',

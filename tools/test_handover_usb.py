@@ -9,6 +9,9 @@ from handover_usb import OwnedTun, UsbReader
 
 
 SERIAL = "FIXTUREUSB"
+MARKER = "1234567890abcdef"
+TIMED = (MARKER + "|dns=0.000001|tcp=0.001001|tls=0.001999|ttfb=0.100000|total=0.100001|"
+         "192.0.2.10/204/0/0")
 DEVICES = "List of devices attached\nFIXTUREUSB device product:mock transport_id:42"
 PM = "pm list packages -U --user 0 io.syn443.android"
 CONTROL = "content call --uri content://io.syn443.control --method "
@@ -415,6 +418,83 @@ class UsbTest(unittest.TestCase):
         self.answers["curl"] = subprocess.TimeoutExpired("private-text", 15)
         with self.assertRaisesRegex(ValueError, "^adb$"):
             usb.probe()
+
+    @patch("handover_usb.secrets.token_hex", return_value=MARKER)
+    def test_timed_probe_uses_one_checked_request_and_rounds_cumulative_milestones(self, marker):
+        usb = UsbReader(SERIAL)
+        self.answers["curl"] = TIMED
+        self.adb.reset_mock()
+        outcome, times = usb.probe_timed()
+        self.adb.assert_called_once()
+        marker.assert_called_once_with(8)
+        self.assertEqual(self.adb.call_args.kwargs["timeout"], 15)
+        self.assertEqual(self.curl, [
+            'uid=$(id -u) && [ "$uid" = 2000 ] || exit 125; '
+            "curl -q -4 --silent --noproxy '*' --proto =https --max-redirs 0 "
+            "--connect-timeout 5 --max-time 9 --output /dev/null "
+            "--write-out '" + MARKER + "|dns=%{time_namelookup}|tcp=%{time_connect}|tls=%{time_appconnect}|"
+            "ttfb=%{time_starttransfer}|total=%{time_total}|%{remote_ip}/%{http_code}/%{ssl_verify_result}' "
+            'https://www.gstatic.com/generate_204; printf "/%s" "$?"'])
+        self.assertEqual(outcome, dict(remote_ip="192.0.2.10", http_status=204, tls_verify=0, curl_exit=0))
+        self.assertEqual(times, dict(dnsMs=1, tcpMs=2, tlsMs=2, ttfbMs=100, totalMs=101))
+        self.assertTrue(all(type(value) is int for value in times.values()))
+        self.answers["curl"] = TIMED.replace("0.100001", "10.000000").replace("/204/", "/302/")
+        redirect, times = usb.probe_timed()
+        self.assertEqual(redirect["http_status"], 302)
+        self.assertEqual(times["totalMs"], 10_000)
+
+    @patch("handover_usb.secrets.token_hex", return_value=MARKER)
+    def test_timed_probe_preserves_failures_and_omits_unreached_stages(self, _):
+        usb = UsbReader(SERIAL)
+        for exit_code, verified, progress in ((6, 0, 0), (7, 0, 1), (35, 0, 2), (60, 20, 2), (28, 0, 3)):
+            with self.subTest(exit_code=exit_code):
+                address = "192.0.2.10" if progress >= 2 else ""
+                values = ["0.001000", "0.002000", "0.003000"][:progress] + ["0.000000"] * (4 - progress)
+                frame = MARKER + "|" + "|".join(k + "=" + v for k, v in zip(("dns", "tcp", "tls", "ttfb"), values))
+                reply = frame + f"|total=5.000001|{address}/000/{verified}/{exit_code}"
+                self.answers["curl"] = (0, reply.encode(), b"private-text")
+                outcome, times = usb.probe_timed()
+                self.assertEqual(outcome, dict(remote_ip=address, http_status=0, tls_verify=verified, curl_exit=exit_code))
+                self.assertEqual(times, dict(dnsMs=1 if progress else None, tcpMs=2 if progress >= 2 else None,
+                                             tlsMs=3 if progress >= 3 else None, ttfbMs=None, totalMs=5001))
+        self.assertEqual(len(self.curl), 5)
+
+    @patch("handover_usb.secrets.token_hex", return_value=MARKER)
+    def test_timed_probe_rejects_contaminated_or_nonmonotone_frames(self, _):
+        usb = UsbReader(SERIAL)
+        bad = [TIMED + "\n", " " + TIMED, TIMED * 2, TIMED + " " * 300, TIMED.replace("|", "\0", 1),
+               TIMED.replace("dns=", "tcp="), TIMED.replace("tcp=", "dns=0.000001|tcp="),
+               TIMED.replace("tls=0.001999|", ""), TIMED.replace("0.001999", "0.001000"),
+               TIMED.replace("0.100001", "0.099999"), TIMED.replace("0.100001", "10.000001"),
+               TIMED.replace("0.001001", "0.000000").replace("/204/0/0", "/000/0/28"),
+               TIMED.replace("0.100000", "0.000000"), TIMED.replace("192.0.2.10", "999.0.0.1"),
+               TIMED.replace("/204/0/0", "/000/0/0"), TIMED.replace("/204/0/0", "/000/0/256"),
+               TIMED.replace("/204/0/0", "/204/0/00"), TIMED.replace("/204/0/0", "/000/invalid/35"),
+               TIMED.replace("192.0.2.10/204/0/0", "/28"), TIMED + "|private-text"]
+        for token in ("", "0", "1.00", "-0.000001", "+0.000001", "00.000001", "0.0000001",
+                      "1e-6", "0,000001", "NaN", "inf", "%{time_namelookup}", "private-text"):
+            bad.append(TIMED.replace("0.000001", token))
+        for i, frame in enumerate(bad):
+            with self.subTest(index=i):
+                self.answers["curl"] = frame
+                with self.assertRaisesRegex(ValueError, "^probe$"):
+                    usb.probe_timed()
+
+    def test_timed_probe_rejects_substitution_uid_and_transport_errors(self):
+        usb = UsbReader(SERIAL)
+        self.answers["curl"] = TIMED
+        with patch("handover_usb.secrets.token_hex", side_effect=[MARKER, "a" * 16]):
+            usb.probe_timed()
+            with self.assertRaisesRegex(ValueError, "^probe$"):
+                usb.probe_timed()
+        for exit_code, reason in ((125, "probe_uid"), (1, "adb"), (255, "adb")):
+            self.answers["curl"] = (exit_code, TIMED.encode(), b"private-text")
+            with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                usb.probe_timed()
+        self.answers["curl"] = subprocess.TimeoutExpired("private-text", 15)
+        with self.assertRaisesRegex(ValueError, "^adb$"):
+            usb.probe_timed()
+        self.assertEqual(len(self.curl), 6)
 
 
 if __name__ == "__main__":

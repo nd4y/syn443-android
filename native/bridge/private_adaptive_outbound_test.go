@@ -23,6 +23,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/direct"
+	"github.com/sagernet/sing-box/protocol/group"
 	proxyhttp "github.com/sagernet/sing-box/protocol/http"
 	"github.com/sagernet/sing-box/protocol/socks"
 	M "github.com/sagernet/sing/common/metadata"
@@ -33,6 +34,7 @@ func privateAdaptiveOutboundContext(t *testing.T) context.Context {
 	t.Helper()
 	or := outbound.NewRegistry()
 	direct.RegisterOutbound(or)
+	group.RegisterSelector(or)
 	proxyhttp.RegisterOutbound(or)
 	socks.RegisterOutbound(or)
 	registerPrivateAdaptiveOutbound(or)

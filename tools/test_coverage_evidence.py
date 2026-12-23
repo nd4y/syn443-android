@@ -7,6 +7,52 @@ from coverage_evidence import ADAPTIVE_BUDGET_CLASSES, IDENTITY_CLASSES, OWNER_H
 
 
 class CoverageEvidenceTest(unittest.TestCase):
+    def test_remote_projection_and_explicit_path_gates_require_the_correct_modules(self):
+        self.assert_named_outcome_gate('ARCHIVE_AND_EXIT_REQUIRED', [
+            ('identity', 8, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('jvm', 2, 'core/decision/src/test/kotlin/io/syn443/decision'),
+            ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing approved archive or explicit path cases')
+
+    def test_confirmed_route_requires_selector_and_native_acknowledgement(self):
+        self.assert_named_outcome_gate('MEASURED_CHAIN_REQUIRED', [
+            ('emulator', 8, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing selected route and actual exit cases')
+
+    def test_archive_delivery_requires_transport_http_and_foreground_outcomes(self):
+        self.assert_named_outcome_gate('ARCHIVE_DELIVERY_REQUIRED', [
+            ('identity', 12, 'core/identity/src/test/kotlin/io/syn443/identity'),
+            ('emulator', 9, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing foreground archive delivery outcomes')
+
+    def test_archive_delivery_requires_each_identity_class_at_ninety_percent(self):
+        root = Path(__file__).resolve().parent.parent
+        gradle = (root / 'core/identity/build.gradle.kts').read_text(encoding='utf-8')
+        required = {'io.syn443.identity.' + name for name in (
+            'SupportArchiveDelivery', 'SupportArchiveSession', 'SupportArchiveOffer', 'SupportArchivePreview',
+            'SupportArchiveSubmission', 'SupportArchiveReceipt', 'PendingArchiveBody',
+        )}
+        self.assertTrue(required <= IDENTITY_CLASSES)
+        for name in required:
+            self.assertIn(f'"{name}"', gradle)
+
+        def row(name, covered=90):
+            return (f'<class name="{name.replace(".", "/")}">'
+                    f'<counter type="LINE" covered="{covered}" missed="{100 - covered}"/></class>')
+
+        verify_classes(self.report('<report>' + ''.join(map(row, sorted(required))) + '</report>'), required)
+        for name in sorted(required):
+            others = ''.join(row(other, 100) for other in sorted(required - {name}))
+            for changed in ('', row(name, 89)):
+                with self.subTest(name=name, changed=changed), self.assertRaises(AssertionError):
+                    verify_classes(self.report('<report>' + others + changed + '</report>'), required)
+
+    def test_device_unlink_must_not_claim_external_revocation(self):
+        self.assert_named_outcome_gate('DEVICE_UNLINK_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing device unlink evidence')
+
     def test_restricted_owner_requires_native_confirmation_and_bounded_work(self):
         self.assert_named_outcome_gate('RESTRICTED_OWNER_REQUIRED', [
             ('emulator', 16, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -49,6 +95,11 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('emulator', 10, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing restricted device review outcomes')
 
+    def test_chat_lifecycle_requires_current_generation_and_background_recovery(self):
+        self.assert_named_outcome_gate('CHAT_LIFECYCLE_REQUIRED', [
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing chat lifecycle outcomes')
+
     def test_chat_history_matches_only_its_own_pending_row(self):
         self.assert_named_outcome_gate('CHAT_HISTORY_MATCH_REQUIRED', [
             ('emulator', 2, 'app/src/androidTest/kotlin/io/syn443/android'),
@@ -76,6 +127,16 @@ class CoverageEvidenceTest(unittest.TestCase):
             ('identity', 3, 'core/identity/src/test/kotlin/io/syn443/identity'),
             ('emulator', 1, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing active invitation boundary outcomes')
+
+    def test_packaged_entry_refusal_needs_the_installed_engine(self):
+        self.assert_named_outcome_gate('PACKAGED_SHARED_ENTRY_REQUIRED', [
+            ('emulator', 6, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing packaged ingress recovery')
+
+    def test_mesh_resolvers_wifi_and_manual_enrollment(self):
+        self.assert_named_outcome_gate('MESH_AND_ENROLLMENT_REQUIRED', [
+            ('emulator', 11, 'app/src/androidTest/kotlin/io/syn443/android'),
+        ], 'Missing mesh and manual enrollment outcomes')
 
     def test_resolver_paths_reject_cyclic_dependencies(self):
         self.assert_named_outcome_gate('RESOLVER_DEPENDENCY_REQUIRED', [
@@ -115,7 +176,7 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_markup_download_needs_storage_and_partial_cleanup(self):
         self.assert_named_outcome_gate('MARKUP_FILE_REQUIRED', [
-            ('emulator', 3, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing chat attachment safety outcomes')
 
     def test_degraded_rollback_requires_signed_assignment_case(self):
@@ -140,8 +201,8 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def test_status_alone_cannot_prove_automatic_route_selection(self):
         self.assert_named_outcome_gate('STATUS_SELECTION_PROOF_REQUIRED', [
-            ('policy', 5, 'core/policy/src/test/kotlin/io/syn443/policy'),
-            ('emulator', 4, 'app/src/androidTest/kotlin/io/syn443/android'),
+            ('policy', 6, 'core/policy/src/test/kotlin/io/syn443/policy'),
+            ('emulator', 5, 'app/src/androidTest/kotlin/io/syn443/android'),
         ], 'Missing independent status selection outcomes')
 
     def test_route_stability_window_requires_history_selection_and_projection_outcomes(self):
@@ -1049,7 +1110,7 @@ class CoverageEvidenceTest(unittest.TestCase):
         admission = compile(ast.fix_missing_locations(ast.Module(body=guard.body[:3], type_ignores=[])), '<check-plan-admission>', 'exec')
         for mode, floor, folder, classes in [
             ('policy', 31, 'core/policy/src/test/kotlin/io/syn443/policy', {'RouteCheckProfileTest': 12, 'RouteCheckPlanPolicyTest': 5}),
-            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 18}),
+            ('emulator', 562, 'app/src/androidTest/kotlin/io/syn443/android', {'RouteCheckPlanTest': 19}),
         ]:
             expected = set()
             for classname, count in classes.items():

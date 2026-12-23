@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestPrivateCatalogueOwnsNormalizedProfilesAndRuntimeFactory(t *testing.T) {
@@ -138,6 +140,130 @@ func TestPrivateCatalogueXHTTPXMUXCarriesPayloadThroughDeclaredChain(t *testing.
 	}
 	if entry.calls.Load() == 0 || target.calls.Load() != 1 {
 		t.Fatal("XHTTP XMUX bypassed a declared hop or duplicated the payload")
+	}
+}
+
+// Wrap only the final cleanup. The normal path still owns cancellation,
+// ordering, and all failures. Never print transport or credential text.
+type observedHopClose struct {
+	adapter.Outbound
+	t     *testing.T
+	index int
+}
+
+func (c observedHopClose) Close() error {
+	defer func() {
+		if value := recover(); value != nil {
+			c.t.Errorf("panic closing private hop %d", c.index)
+			panic(value)
+		}
+	}()
+	err := c.Outbound.(io.Closer).Close()
+	if err != nil {
+		c.t.Errorf("error closing private hop %d (already closed: %t)", c.index, errors.Is(err, net.ErrClosed))
+	}
+	return err
+}
+
+func TestPrivateCatalogueHTTPToSOCKSToSSHToXHTTP(t *testing.T) {
+	for _, scenario := range []string{"valid", "wrong-host", "wrong-uuid"} {
+		t.Run(scenario, func(t *testing.T) {
+			// Run the final counts after the private path and all loopback
+			// listeners have closed, including their accepted connections.
+			var verify func()
+			t.Cleanup(func() {
+				if verify != nil {
+					verify()
+				}
+			})
+			target := listenWire(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
+			exit, _ := vlessWire(t, "xhttp-h2")
+			endpoint := net.JoinHostPort(exit["server"].(string), strconv.Itoa(exit["server_port"].(int)))
+			ingress := listenWire(t, func(c net.Conn) { relayWire(c, c, endpoint) })
+			exit["server_port"] = ingress.listener.Addr().(*net.TCPAddr).Port
+
+			// Each server accepts only its immediate successor. A bad SSH
+			// host pin must stop the client before it sends a password.
+			auth := newWireCredentials(t)
+			server, pin := sshForwardWire(t, ingress.listener.Addr().String(), &ssh.ServerConfig{
+				PasswordCallback: func(peer ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+					if !auth.observe(t, peer.User(), string(password)) {
+						return nil, errors.New("denied")
+					}
+					return nil, nil
+				},
+			})
+			switch scenario {
+			case "wrong-host":
+				other, _ := sshKeyWire(t, "")
+				pin = string(ssh.MarshalAuthorizedKey(other))
+			case "wrong-uuid":
+				exit["uuid"] = wireUUID(t)
+			}
+			sshNode := server.node("ssh", "third")
+			sshNode["user"], sshNode["password"], sshNode["host_key"] = auth.sentUser, auth.sentPassword, []string{pin}
+			socks := socksWire(t, server.listener.Addr().String())
+			entry := httpWire(t, socks.listener.Addr().String(), "", "")
+
+			// No profile carries a detour. The catalogue must derive all
+			// three dependencies from the ordered path alone.
+			instance, parent := wireNetworkBox(t, nil, []map[string]any{{"type": "direct", "tag": "existing"}}, nil)
+			profiles := make(map[string]json.RawMessage, 4)
+			for _, node := range []map[string]any{entry.node("http", "first"), socks.node("socks", "second"), sshNode, exit} {
+				raw, err := json.Marshal(node)
+				if err != nil {
+					t.Fatal(err)
+				}
+				profiles[node["tag"].(string)] = raw
+			}
+			catalogue, err := newPrivatePathCatalogue(parent, instance.Router(), profiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hops := []string{"first", "second", "third", "exit"}
+			path, retained, err := buildPrivatePath(catalogue.ctx, hops, catalogue.create)
+			if retained != nil {
+				t.Cleanup(func() { _ = retained.Close() })
+			}
+			if err != nil || retained != nil || path == nil {
+				t.Fatal("four-hop path construction failed", err)
+			}
+			t.Cleanup(func() {
+				for i, node := range path.owned {
+					if _, ok := node.(io.Closer); ok {
+						path.owned[i] = observedHopClose{Outbound: node, t: t, index: i}
+					}
+				}
+				if err := path.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			if len(path.owned) != len(hops) {
+				t.Fatal("incomplete private path")
+			}
+			verify = func() {
+				if entry.calls.Load() != 1 || socks.calls.Load() != 1 || server.calls.Load() != 1 {
+					t.Error("HTTP, SOCKS or SSH was bypassed or duplicated")
+				}
+				var forwarded, delivered int32
+				if scenario != "wrong-host" {
+					forwarded = 1
+				}
+				if scenario == "valid" {
+					delivered = 1
+				}
+				if auth.attempts.Load() != forwarded || auth.accepted.Load() != forwarded || ingress.calls.Load() != forwarded {
+					t.Error("unexpected SSH authentication or XHTTP connection")
+				}
+				if target.calls.Load() != delivered {
+					t.Error("unexpected TCP delivery beyond VLESS")
+				}
+			}
+			err = payloadWire(t, path.owned[len(hops)-1], target.listener.Addr().String())
+			if (err == nil) != (scenario == "valid") {
+				t.Fatal("unexpected four-hop TCP payload result", err)
+			}
+		})
 	}
 }
 

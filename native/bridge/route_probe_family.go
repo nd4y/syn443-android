@@ -194,6 +194,14 @@ func (cfg *routeProbeConfig) admit(wire *privateAdaptiveWire) bool {
 		if !exits.permits(row.Outbound, row.Checks, row.Profile) {
 			return false
 		}
+		// Required rows gate readiness even without an automatic selector.
+		// A status match alone could be an unrelated captive portal response.
+		if row.Required {
+			program, err := newRouteCheckProgram(row.Checks, row.Profile)
+			if err != nil || program.statusAloneCanPass() {
+				return false
+			}
+		}
 	}
 	cfg.exits = exits
 	return true

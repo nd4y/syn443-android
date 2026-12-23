@@ -504,6 +504,220 @@ class ManagedAdaptiveRoutesTest {
         }
     }
 
+    @Test fun onlySameDialCommitCanIdentifyTheSelectedGroupExit() {
+        val root = JSONObject(config(choices = 1))
+        root.getJSONArray("outbounds").put(JSONObject().put("tag", "direct").put("type", "direct"))
+            .put(JSONObject().put("tag", "chooser").put("type", "selector").put("default", "managed-00")
+                .put("outbounds", JSONArray().put("managed-00").put("direct")))
+        val checks = root.getJSONArray("route_checks")
+        checks.put(JSONObject().put("outbound", "chooser").put("required", false)
+            .put("checks", checks.getJSONObject(0).getJSONArray("checks")))
+        val raw = root.toString()
+        EngineConfig.validateAssigned(raw)
+        Harness(raw).use { h ->
+            val at = android.os.SystemClock.elapsedRealtime()
+            h.ready(at)
+            val probe = checkNotNull(h.tick(at))
+            assertEquals("commit", h.measured(probe, at, 10).getString("command"))
+            h.report(h.result(probe, "selected", 10, selected = true).put("selectionToken", 57L), at)
+            val hops = hopsOf(probe)
+            fun receipt() = JSONObject().put("schemaVersion", 1).put("scope", h.nativeScope)
+                .put("group", probe.getString("group")).put("selectionToken", 57L).put("hops", JSONArray(hops))
+            fun view(now: Long = android.os.SystemClock.elapsedRealtime()) =
+                RouteSnapshot.readAt(true, true, h.scope, now).getJSONArray("routes").getJSONObject(2)
+            fun sample(dial: JSONObject?, path: List<String> = listOf("route-3", "route-1"), divergent: Boolean = false): JSONObject {
+                val frame = JSONObject(checkNotNull(RouteSnapshot.request(h.scope, only = "route-3", force = true)))
+                val result = JSONObject().put("id", "route-3").put("complete", true).put("ok", true)
+                    .put("code", "ok").put("elapsedMs", 1).put("sampledElapsedMs", android.os.SystemClock.elapsedRealtime())
+                    .put("path", JSONArray(path))
+                if (dial != null) result.put("adaptiveDial", dial)
+                val partial = JSONObject(result.toString()).also { it.remove("adaptiveDial") }
+                if (divergent) partial.put("elapsedMs", 2)
+                val report = JSONObject().put("request", frame.getString("request")).put("running", true)
+                    .put("results", JSONArray().put(partial))
+                assertTrue(RouteSnapshot.update(h.scope, report.toString()))
+                assertFalse(view().has("measuredAdaptiveHops"))
+                report.put("running", false).put("results", JSONArray().put(result))
+                assertTrue(RouteSnapshot.update(h.scope, report.toString()))
+                return view().also {
+                    assertEquals("working", it.getString("state"))
+                    assertFalse(it.toString().contains(h.nativeScope))
+                    assertFalse(it.has("adaptiveDial") || it.has("selectionToken"))
+                }
+            }
+            assertFalse(sample(null).has("measuredAdaptiveHops"))
+            assertFalse(sample(receipt(), divergent = true).has("measuredAdaptiveHops"))
+            val shown = sample(receipt()).getJSONArray("measuredAdaptiveHops")
+            assertEquals(hops, List(shown.length()) { shown.getString(it) })
+            assertFalse(view(at + io.syn443.recovery.RouteEvidence.DEFAULT_TTL_MS + 1L).has("measuredAdaptiveHops"))
+            for (bad in listOf(
+                receipt().put("scope", Policy.hash("stale-owner")), receipt().put("group", "other"),
+                receipt().put("selectionToken", 56), receipt().put("selectionToken", "57"),
+                receipt().put("hops", JSONArray().put("foreign")), receipt().put("unapproved", "metadata"),
+                receipt().put("schemaVersion", 2), null,
+            )) assertFalse(sample(bad).has("measuredAdaptiveHops"))
+            for (path in listOf(
+                listOf("route-3", "route-2", "route-1"), listOf("route-3", "route-3", "route-1"),
+                listOf("route-1"), listOf("route-3", "route-2"),
+            )) assertFalse(sample(receipt(), path).has("measuredAdaptiveHops"))
+            assertTrue(sample(receipt()).has("measuredAdaptiveHops"))
+            RouteSnapshot.adaptiveOwnerChanged(h.scope, setOf("managed-00"))
+            assertFalse(view().has("measuredAdaptiveHops"))
+            assertEquals("working", view().getString("state"))
+        }
+    }
+
+    @Test fun selectorDialWitnessRequiresEveryDeclaredMemberOfThePath() {
+        val root = JSONObject(config(groupCount = 2, choices = 1))
+        val outbounds = root.getJSONArray("outbounds")
+        val checks = root.getJSONArray("route_checks")
+        outbounds.put(JSONObject().put("tag", "direct").put("type", "direct"))
+        fun selector(tag: String, child: String) {
+            outbounds.put(JSONObject().put("tag", tag).put("type", "selector").put("default", child)
+                .put("outbounds", JSONArray().put(child).put("direct")))
+            checks.put(JSONObject().put("outbound", tag).put("required", false)
+                .put("checks", checks.getJSONObject(0).getJSONArray("checks")))
+        }
+        selector("leaf", "managed-01")       // route-4 -> route-2
+        selector("sibling", "managed-01")    // route-5 -> route-2
+        selector("outer", "leaf")            // route-6 -> route-4
+        selector("unrelated", "managed-00")  // route-7 -> route-1
+        val raw = root.toString()
+        EngineConfig.validateAssigned(raw)
+        Harness(raw).use { h ->
+            val at = android.os.SystemClock.elapsedRealtime()
+            h.ready(at)
+            val probe = checkNotNull(h.tick(at))
+            assertEquals("group-01", probe.getString("group"))
+            assertEquals("commit", h.measured(probe, at, 10).getString("command"))
+            h.report(h.result(probe, "selected", 10, selected = true).put("selectionToken", 57L), at)
+            val hops = JSONArray(hopsOf(probe))
+            val receipt = JSONObject().put("schemaVersion", 1).put("scope", h.nativeScope)
+                .put("group", probe.getString("group")).put("selectionToken", 57L).put("hops", hops)
+            fun sample(vararg ids: Int): JSONObject {
+                val path = ids.map { "route-$it" }
+                val request = JSONObject(checkNotNull(RouteSnapshot.request(h.scope, only = path.first(), force = true)))
+                val result = JSONObject().put("id", path.first()).put("complete", true).put("ok", true)
+                    .put("code", "ok").put("elapsedMs", 1).put("sampledElapsedMs", android.os.SystemClock.elapsedRealtime())
+                    .put("path", JSONArray(path)).put("adaptiveDial", receipt)
+                val report = JSONObject().put("request", request.getString("request")).put("running", false)
+                    .put("results", JSONArray().put(result))
+                assertTrue(RouteSnapshot.update(h.scope, report.toString()))
+                return RouteSnapshot.readAt(true, true, h.scope, android.os.SystemClock.elapsedRealtime())
+                    .getJSONArray("routes").getJSONObject(ids.first() - 1).also {
+                        assertEquals("working", it.getString("state"))
+                        assertFalse(it.has("adaptiveDial") || it.has("selectionToken"))
+                    }
+            }
+            assertEquals(hops.toString(), sample(4, 2).getJSONArray("measuredAdaptiveHops").toString())
+            assertFalse(sample(7, 2).has("measuredAdaptiveHops")) // different adaptive group
+            assertEquals(hops.toString(), sample(6, 4, 2).getJSONArray("measuredAdaptiveHops").toString())
+            assertFalse(sample(6, 2).has("measuredAdaptiveHops")) // skipped selector
+            assertFalse(sample(6, 5, 2).has("measuredAdaptiveHops")) // valid sibling with the same terminal
+            assertFalse(sample(6, 4, 5, 2).has("measuredAdaptiveHops")) // only the middle edge is invalid
+            assertEquals(hops.toString(), sample(6, 4, 2).getJSONArray("measuredAdaptiveHops").toString())
+        }
+    }
+
+    @Test fun aRepeatedOrOlderSelectionCannotConfirmTheSamePathAgain() {
+        Harness(config(choices = 1)).use { h ->
+            val policy = AdaptivePolicyBinding(4, h.scope.config, Policy.hash("synthetic-policy-authority"), 150_000, 1)
+            h.controller.bind(h.scope, NetworkMode.WIFI, policy, 1_000)
+            h.ready(1_000)
+            fun commit(at: Long, token: Long, expected: Long?) {
+                if (at > 1_000) assertTrue(h.controller.requestGroupCheck(h.scope, "managed-00"))
+                val probe = checkNotNull(h.tick(at))
+                assertEquals("commit", h.measured(probe, at, 10).getString("command"))
+                h.report(h.result(probe, "selected", 10, selected = true).put("selectionToken", token), at)
+                assertEquals(listOfNotNull(expected), h.controller.advisoryCandidates(h.scope, 4, at).map { it.selection })
+                // Losing correlation does not reject the newly verified route.
+                assertTrue(h.view().getBoolean("requiredReady"))
+            }
+            commit(1_000, 57, 57)
+            commit(11_000, 57, null)
+            commit(21_000, 56, null)
+            commit(31_000, 57, null)
+            commit(41_000, 58, 58)
+        }
+    }
+
+    @Test fun adaptiveDialIdentityRequiresBoundedDistinctHopsAndExactSelection() {
+        val scope = Policy.hash("owner")
+        fun dial(hops: List<String>, token: Long = 19L) =
+            io.syn443.android.vpn.AdaptiveDialCommit.from("group", scope, token, hops)
+        val ids = mutableListOf("a", "b", "c", "d")
+        val commit = checkNotNull(dial(ids))
+        ids.clear()
+        assertEquals(listOf("a", "b", "c", "d"), commit.hops)
+        assertTrue(commit.matches(checkNotNull(dial(commit.hops))))
+        assertFalse(commit.matches(checkNotNull(dial(commit.hops, 20L))))
+        assertFalse(commit.matches(checkNotNull(dial(commit.hops.reversed()))))
+        for (bad in listOf(emptyList(), listOf("a", "a"), listOf("https://example.invalid"), commit.hops + "e"))
+            assertNull(dial(bad))
+        for (token in listOf(0L, -1L, 9_007_199_254_740_992L)) assertNull(dial(commit.hops, token))
+        assertFalse(commit.toString().contains(scope))
+    }
+
+    @Test fun healthyStaticDirectCannotReplaceAnUnavailableManagedProxyOrChain() {
+        val root = JSONObject(competingExitConfig(shared = false))
+        root.getJSONArray("outbounds").put(JSONObject().put("type", "direct").put("tag", "static"))
+        val checks = root.getJSONArray("route_checks")
+        checks.put(JSONObject().put("outbound", "static").put("required", true)
+            .put("checks", checks.getJSONObject(0).getJSONArray("checks")))
+        val raw = root.toString()
+        EngineConfig.validateAssigned(raw)
+        for (chainWorks in listOf(false, true)) Harness(raw).use { h ->
+            // A separate static check reached the same destination in 1 ms.
+            val started = android.os.SystemClock.elapsedRealtime()
+            val direct = checkNotNull(RouteSnapshot.nextMixedCheck(h.scope, null, started))
+            val check = JSONObject(checkNotNull(RouteSnapshot.startMixedCheck(h.scope, direct, started)))
+            assertEquals("static", check.getJSONArray("routes").getJSONObject(0).getString("outbound"))
+            val at = android.os.SystemClock.elapsedRealtime()
+            val sample = JSONObject().put("id", direct.id).put("complete", true).put("ok", true)
+                .put("code", "ok").put("elapsedMs", 1).put("sampledElapsedMs", at)
+                .put("path", JSONArray().put(direct.id))
+            assertTrue(RouteSnapshot.update(h.scope, JSONObject().put("request", check.getString("request"))
+                .put("running", false).put("results", JSONArray().put(sample)).toString()))
+            h.ready(at)
+            assertEquals("working", h.view().getJSONArray("routes").getJSONObject(1).getString("state"))
+            assertFalse(h.view().getBoolean("requiredReady"))
+            val single = checkNotNull(h.tick(at))
+            assertEquals(listOf("hop-02"), hopsOf(single))
+            h.report(h.result(single, "probe_unavailable"), at)
+            val chain = checkNotNull(h.tick(at + 5_000))
+            assertEquals(listOf("hop-00", "hop-01"), hopsOf(chain))
+            val count = h.commands.size
+            for (forged in listOf(JSONArray(), JSONArray().put("static"), JSONArray().put(direct.id))) {
+                h.report(h.result(chain, "verified", 1).put("hops", forged), at + 5_000)
+                h.report(h.result(chain, "selected", 1, selected = true).put("hops", forged), at + 5_000)
+                assertEquals(count, h.commands.size)
+                assertFalse(h.view().getBoolean("requiredReady"))
+            }
+            if (chainWorks) h.selected(chain, at + 5_000, 500)
+            else h.report(h.result(chain, "probe_unavailable"), at + 5_000)
+            val view = h.view()
+            assertEquals(chainWorks, view.getBoolean("requiredReady"))
+            assertEquals(if (chainWorks) 1 else 0, h.commands.count { it.getString("command") == "commit" })
+            val measured = view.getJSONArray("routes").getJSONObject(0).getJSONArray("measuredPath")
+            assertEquals(if (chainWorks) hopsOf(chain) else emptyList<String>(), List(measured.length()) { measured.getString(it) })
+        }
+    }
+
+    @Test fun adaptiveCatalogueCannotExpressAZeroHopOrDisguisedDirectRoute() {
+        val base = competingExitConfig(shared = false)
+        EngineConfig.validateAssigned(base)
+        for (field in listOf("graphB64", "catalogueB64")) {
+            val root = JSONObject(base)
+            val wire = root.getJSONObject("adaptive_routes")
+            val data = JSONObject(String(Base64.getUrlDecoder().decode(wire.getString(field)), Charsets.UTF_8))
+            if (field == "graphB64") data.getJSONArray("templates").getJSONObject(0).put("slots", JSONArray())
+            else data.getJSONObject("hop-02").put("type", "direct")
+            wire.put(field, b64(canonical(data)))
+            assertThrows(IllegalArgumentException::class.java) { EngineConfig.validateAssigned(root.toString()) }
+            assertThrows(IllegalArgumentException::class.java) { ManagedAdaptiveRoutes.read(root.toString()) }
+        }
+    }
+
     @Test fun lowerLatencyThroughAnExtraProxyDoesNotDisplaceAHealthySharedExit() {
         Harness(competingExitConfig(shared = true)).use { h ->
             val primary = prepareHealthy(h, 200)
@@ -2015,6 +2229,18 @@ class ManagedAdaptiveRoutesTest {
         return raw.toString()
     }
 
+    private fun sshTargetConfig(named: Boolean = false): String {
+        val raw = JSONObject(config(choices = 3))
+        val row = raw.getJSONArray("route_checks").getJSONObject(0)
+        val check = row.getJSONArray("checks").getJSONObject(0)
+            .put("method", "ssh_banner").put("target", "common-target.example.invalid:22")
+        if (named) {
+            row.remove("checks")
+            row.put("profile", targetProfile(check))
+        }
+        return raw.toString().also { EngineConfig.validate(it) }
+    }
+
     private fun exitTargetConfig(country: Boolean, named: Boolean = false, choices: Int = 3): String {
         val raw = JSONObject(ManagedAdaptiveRoutesFairnessTest().config(choices = choices, publicExit = country))
         val row = raw.getJSONArray("route_checks").getJSONObject(0)
@@ -2129,6 +2355,27 @@ class ManagedAdaptiveRoutesTest {
         compareTargetFailures(body.toString(), "http_response_mismatch", "http_response_mismatch", shared = true)
         compareTargetFailures(targetConfig(mixed = true), "http_response_mismatch", "http_response_mismatch",
             shared = true, mixed = true)
+    }
+
+    @Test fun sharedSshBannerFailureKeepsVerifiedRecoveryWithoutPathPenalty() {
+        val code = "ssh_banner_mismatch"
+        for (named in listOf(false, true)) {
+            compareTargetFailures(sshTargetConfig(named), code, code, shared = true, named = named)
+        }
+    }
+
+    @Test fun sharedSshBannerFailureRequiresOneMatchingTargetAndCause() {
+        val code = "ssh_banner_mismatch"
+        compareTargetFailures(targetConfig(), code, code, shared = false)
+        compareTargetFailures(sshTargetConfig(), code, "check_timeout", shared = false)
+        val multiple = JSONObject(sshTargetConfig())
+        multiple.getJSONArray("route_checks").getJSONObject(0).getJSONArray("checks")
+            .put(JSONObject().put("method", "ssh_banner").put("target", "other.example.invalid:22"))
+        compareTargetFailures(multiple.toString(), code, code, shared = false)
+        val named = sshTargetConfig(named = true)
+        for (plan in listOf(null, targetReport(code).put("revision", 4), targetReport("dial_failed"))) {
+            compareTargetFailures(named, code, code, shared = false, named = true, secondPlan = plan)
+        }
     }
 
     @Test fun sharedExitServiceFailureKeepsVerifiedRecoveryWithoutPathPenalty() {

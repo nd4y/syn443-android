@@ -465,15 +465,15 @@ class RouteSearchStatusTest {
         val display = mutableStateOf(snapshot(freshAt))
         compose.setContent { MaterialTheme { RouteControls(display.value) { _, _ -> error("read-only screen") } } }
         compose.onNodeWithTag("route-1-timing").assertTextEquals("Возраст проверки 0 с · длительность 0 мс")
-        compose.onNodeWithTag("route-1-path").assertTextEquals("Проверенный путь · synthetic-hop")
+        compose.onNodeWithTag("route-1-path").assertTextEquals("Путь и узел выхода не подтверждены")
         compose.runOnIdle { display.value = snapshot(freshAt + 125_000) }
-        compose.onNodeWithTag("route-1-path").assertTextEquals("Путь предыдущей проверки · synthetic-hop")
+        compose.onNodeWithTag("route-1-path").assertTextEquals("Проверка устарела · выход не подтверждён")
         compose.runOnIdle {
             RouteSnapshot.adaptive(scope, "managed-00", false, "exit_mismatch", null, listOf("synthetic-next"))
             display.value = snapshot(SystemClock.elapsedRealtime())
         }
         compose.onNodeWithTag("route-1-timing").assertTextEquals("Возраст проверки 0 с · длительность неизвестна")
-        compose.onNodeWithTag("route-1-path").assertTextEquals("Путь последней попытки · synthetic-next")
+        compose.onNodeWithTag("route-1-path").assertTextEquals("Последняя попытка не подтвердила путь и выход")
         compose.onNodeWithTag("route-1-reason").assertTextEquals("Выход не соответствует назначенной проверке")
     }
     @Test fun finiteSearchLabelsNeverClaimNoRoutesAndRecompositionDispatchesNothing() {
@@ -486,7 +486,7 @@ class RouteSearchStatusTest {
             "SEARCHING" to "Поиск маршрута продолжается",
             "BUDGET_WAIT" to "Поиск временно приостановлен и продолжится автоматически",
             "SEARCH_INCOMPLETE" to "Поиск ещё не завершён",
-            "VERIFIED" to "Выбранный маршрут подтверждён свежей проверкой",
+            "VERIFIED" to "Выбранный путь не подтверждён",
             "unknown-future-state" to "Поиск ещё не завершён")
         for((state,label) in labels) {
             compose.runOnIdle {

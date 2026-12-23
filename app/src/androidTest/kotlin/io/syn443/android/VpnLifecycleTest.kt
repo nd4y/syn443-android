@@ -437,9 +437,18 @@ class VpnLifecycleTest {
     }
 
     @Test fun resetReadinessIsReadOnlyAndCannotAuthorizeAnActiveOwner() {
-        val off=status();assertTrue(resetReady());assertEquals(off.getLong("generation"),status().getLong("generation"))
+        // Stop may already be durable when a queued service reconciliation
+        // briefly attaches to the controller. Observe its retirement without
+        // repeating Stop, resetting state or admitting a generation change.
+        val generation = status().getLong("generation")
+        await(stage = "setup_stop") {
+            val observed = status()
+            assertEquals(generation, observed.getLong("generation"))
+            stoppedForFixture(observed)
+        }
+        assertEquals(generation, status().getLong("generation"))
         verifyEarlyEngineRetiresWithoutHost()
-        assertEquals(off.getLong("generation"), status().getLong("generation"))
+        assertEquals(generation, status().getLong("generation"))
         connect();val active=status();assertFalse(resetReady())
         assertFalse(context.contentResolver.call(uri,"test-reset",null,null)!!.getBoolean("ok"))
         val unchanged=status();assertEquals(active.getLong("generation"),unchanged.getLong("generation"))

@@ -4,7 +4,48 @@ import json
 import threading
 import time
 import xml.etree.ElementTree as ET
-from run_vpn_process_faults import ROOT,PACKAGE,Server,Proxy,adb,call,pid,await_condition, vpn_stopped
+from run_vpn_process_faults import ROOT,PACKAGE,Server,ControlUnavailable,adb,call,pid,await_condition,vpn_stopped
+from run_route_lifecycle import RouteProxy,connect_with_fresh_health,exchange_through_proxy
+from syn443ctl import ControlError,Device
+
+
+def observe_revoked(revoked,proxy,progress,seconds):
+    """Require a continuous window of known Off samples. Never retry a command."""
+    since=None
+    def stopped():
+        nonlocal since
+        try:
+            native=pid(':engine',timeout=5)
+        except ControlUnavailable as error:
+            raise AssertionError('Multiple native owners before explicit Connect') from error
+        assert not native,'Native owner returned before explicit Connect'
+        assert proxy.progress==progress,'Unexpected VPN traffic before explicit Connect'
+        try:
+            state=call('status',timeout=5)
+        except ControlUnavailable:
+            since=None
+            return False
+        assert state['phase']=='Off' and state['desiredOn'] is False,'Revoked VPN resumed without Connect'
+        assert state['generation']==revoked['generation'],'Revoked intent generation changed'
+        assert state['configRevision']==revoked['configRevision'],'Revocation changed the configuration'
+        assert state['heavyWallMs']==revoked['heavyWallMs'],'Revoked VPN spent restart budget'
+        assert state.get('engineActive') is not True,'Revoked VPN became active'
+        if state.get('engineStateKnown') is not True or state.get('engineActive') is not False:
+            since=None
+            return False
+        now=time.monotonic()
+        if since is None:since=now
+        return now-since>=seconds
+    await_condition(stopped,20)
+
+
+def require_resume_rejected(device):
+    try:
+        device.call('vpn-resume')
+    except ControlError as error:
+        if error.code!='command_rejected':raise
+    else:
+        raise AssertionError('Resume accepted after VPN revocation without a new Connect')
 
 
 def finalize_evidence(suite,case,out,actions):
@@ -30,9 +71,11 @@ def main():
     suite=ET.Element('testsuite',name='SYN443 competing VPN owner')
     out=ROOT/'app/build/outputs/androidTest-results/external/TEST-vpn-competing.xml'
     case=ET.SubElement(suite,'testcase',classname='io.syn443.android.CompetingVpnTest',name='competingVpnOwnsTunAndRevokesOriginalWithoutRetryFight')
-    proxy=Server(('127.0.0.1',0),Proxy);port=str(proxy.server_address[1])
+    proxy=Server(('127.0.0.1',0),RouteProxy);port=str(proxy.server_address[1])
+    proxy.health_ok=True
     threading.Thread(target=proxy.serve_forever,daemon=True).start()
     reverse_owned=False
+    permission_withheld=False
     def peer_state():return adb('shell','run-as',peer,'sh','-c',"'cat no_backup/competing-vpn-state 2>/dev/null || true'").strip()
     def peer_stop():
         # The Activity dispatches once after resume. Observe the actual service
@@ -59,12 +102,29 @@ def main():
         time.sleep(5)
         persisted=call('status');assert not pid(':engine') and not persisted['desiredOn'] and persisted['generation']==revoked['generation']
         assert persisted['heavyWallMs']==revoked['heavyWallMs']
+        # The platform may retain preauthorization after the competing VPN
+        # exits. Make its absence explicit on this disposable emulator.
+        device=Device(adb('get-serialno').decode().strip(),15)
+        permission_withheld=True
+        adb('shell','appops','set',PACKAGE,'ACTIVATE_VPN','ignore')
+        progress=proxy.progress
         peer_stop()
-        await_condition(lambda:adb('shell','run-as',peer,'sh','-c',"'cat no_backup/competing-vpn-state 2>/dev/null || true'").strip()==b'off',20)
+        observe_revoked(revoked,proxy,progress,5)
+        require_resume_rejected(device)
+        # Permission alone is not a new intent. Even a resume callback must
+        # fail until the operator deliberately creates the next generation.
         adb('shell','appops','set',PACKAGE,'ACTIVATE_VPN','allow')
-        progress=proxy.progress;call('connect')
-        await_condition(lambda:call('status')['phase']=='Online' and pid(':engine') not in ('',old) and proxy.progress>progress,150)
-        assert call('status')['generation']>revoked['generation']
+        permission_withheld=False
+        require_resume_rejected(device)
+        observe_revoked(revoked,proxy,progress,3)
+        connect_with_fresh_health(proxy,revoked)
+        native=pid(':engine')
+        assert native not in ('',old),'Explicit Connect did not acquire a fresh owner'
+        exchange_through_proxy(proxy)
+        resumed=call('status')
+        assert resumed['generation']==revoked['generation']+1 and resumed['desiredOn'] is True
+        assert resumed['phase']=='Online' and resumed['engineActive'] is True and pid(':engine')==native
+        assert resumed['configRevision']==before['configRevision']
         print(case.get('name')+': passed',flush=True)
     except Exception as error:
         ET.SubElement(case,'failure',message=type(error).__name__).text=str(error);raise
@@ -72,6 +132,7 @@ def main():
         actions=[('peer-stop',peer_stop),('client-stop',lambda:call('disconnect')),
                  ('health-restore',lambda:call('test-health','production-https')),
                  ('client-off',lambda:await_condition(vpn_stopped,30))]
+        if permission_withheld:actions.append(('permission-restore',lambda:adb('shell','appops','set',PACKAGE,'ACTIVATE_VPN','allow')))
         if reverse_owned:actions.append(('reverse-remove',lambda:adb('reverse','--remove','tcp:'+port)))
         actions.extend([('proxy-shutdown',proxy.shutdown),('proxy-close',proxy.server_close)])
         finalize_evidence(suite,case,out,actions)

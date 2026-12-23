@@ -160,10 +160,30 @@ object Identity {
         }
         val r=integer(); val s=integer();require(offset==der.size); return fixed(r)+fixed(s)
     }
+    // Both signing and transport use this exact path after https() has excluded
+    // queries, fragments, encoded paths and normalization aliases.
+    internal fun archiveRequestLimit(method: String, path: String, body: ByteArray?): Int? {
+        if (!SupportArchiveDelivery.path(path)) return null
+        require(method == "POST" && body != null)
+        return when (path) {
+            SupportArchiveDelivery.UPLOAD_PATH -> {
+                // 24-byte header, nonempty confirmation and manifest, and at least an empty ZIP.
+                require(body.size in 48..RemoteArchiveUpload.MAX_BYTES)
+                RemoteArchiveUpload.MAX_BYTES
+            }
+            SupportArchiveDelivery.AUTHORITY_PATH, SupportArchiveDelivery.OFFER_PATH -> {
+                require(body.contentEquals("{}".toByteArray(Charsets.US_ASCII)))
+                2
+            }
+            else -> throw IllegalArgumentException()
+        }
+    }
     fun proof(key: ECPublicKey, sign: (ByteArray)->ByteArray, method: String, uri: String, nowSeconds: Long,
         token: String = "", nonce: String = "", body: ByteArray? = null, maxBody:Int=8192): String {
         val url=https(uri)
-        val limit=if(method=="POST")DeviceSubscription.resultLimit(url.path) ?: 360_448 else 360_448
+        val archiveLimit = archiveRequestLimit(method, url.rawPath, body)
+        if (archiveLimit != null) require(token.isNotBlank() && nonce.isNotBlank())
+        val limit=archiveLimit ?: if(method=="POST")DeviceSubscription.resultLimit(url.path) ?: 360_448 else 360_448
         require(maxBody in 1..limit && method in setOf("GET","POST") && nowSeconds>0 && nonce.length<=256 && token.length<=16_384 && (body?.size?:0)<=maxBody)
         val header=buildJsonObject { put("alg","ES256"); put("jwk",jwk(key)); put("typ","dpop+jwt") }
         val claims=buildJsonObject { put("htm",method); put("htu",uri); put("iat",nowSeconds); put("jti",random())

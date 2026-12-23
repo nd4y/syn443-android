@@ -140,7 +140,7 @@ class VerifiedLocalTrialPermit private constructor(
 
         // Validate even unused roots, including the public point. Some EC providers
         // accept an off-curve uncompressed point when decoding SubjectPublicKeyInfo.
-        private fun checkedRoots(roots: Map<String, String>): Map<String, String> {
+        internal fun checkedRoots(roots: Map<String, String>): Map<String, String> {
             require(roots.size in 1..8)
             val expected = AlgorithmParameters.getInstance("EC").run {
                 init(ECGenParameterSpec("secp256r1"))

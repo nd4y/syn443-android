@@ -1439,7 +1439,7 @@ index 0000000..8f2d0e6
 +	}
 +}
 diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
-index 730040f..ecc27ec 100644
+index 730040f..f13c6da 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
 @@ -39,6 +39,8 @@ type URLTest struct {
@@ -1576,7 +1576,7 @@ index 730040f..ecc27ec 100644
  	}
  	s.logger.ErrorContext(ctx, err)
 -	s.group.history.DeleteURLTestHistory(outbound.Tag())
-+	s.group.forgetFailedDial(ctx, generation, N.NetworkName(network), RealTag(outbound))
++	s.group.forgetFailedDial(ctx, generation, N.NetworkName(network), RealTag(outbound), err)
  	return nil, err
  }
  
@@ -1607,7 +1607,7 @@ index 730040f..ecc27ec 100644
  	}
  	s.logger.ErrorContext(ctx, err)
 -	s.group.history.DeleteURLTestHistory(outbound.Tag())
-+	s.group.forgetFailedDial(ctx, generation, N.NetworkUDP, RealTag(outbound))
++	s.group.forgetFailedDial(ctx, generation, N.NetworkUDP, RealTag(outbound), err)
  	return nil, err
  }
  
@@ -1917,22 +1917,24 @@ index 730040f..ecc27ec 100644
  }
 diff --git a/protocol/group/urltest_selection.go b/protocol/group/urltest_selection.go
 new file mode 100644
-index 0000000..e23faf3
+index 0000000..0037261
 --- /dev/null
 +++ b/protocol/group/urltest_selection.go
-@@ -0,0 +1,503 @@
+@@ -0,0 +1,508 @@
 +package group
 +
 +import (
 +	"context"
 +	"crypto/sha256"
 +	"encoding/hex"
++	"errors"
 +	"net"
 +	"slices"
 +	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
 +	E "github.com/sagernet/sing/common/exceptions"
 +	N "github.com/sagernet/sing/common/network"
 +)
@@ -2115,7 +2117,10 @@ index 0000000..e23faf3
 +// A late failure from the old network or a closed box must not delete health
 +// learned by the current network/box from shared storage. Caller cancellation
 +// is also not evidence that a member is unavailable.
-+func (g *URLTestGroup) forgetFailedDial(ctx context.Context, generation uint64, network, tag string) {
++func (g *URLTestGroup) forgetFailedDial(ctx context.Context, generation uint64, network, tag string, err error) {
++	if errors.Is(err, C.ErrSOCKS4AddressFamily) {
++		return
++	}
 +	g.selectionAccess.Lock()
 +	defer g.selectionAccess.Unlock()
 +	if ctx.Err() != nil || g.probeCtx.Err() != nil || generation != g.generation.Load() {
@@ -3165,10 +3170,10 @@ index 0000000..f9a2b97
 +}
 diff --git a/protocol/group/urltest_selection_test.go b/protocol/group/urltest_selection_test.go
 new file mode 100644
-index 0000000..3021b36
+index 0000000..28b366e
 --- /dev/null
 +++ b/protocol/group/urltest_selection_test.go
-@@ -0,0 +1,1496 @@
+@@ -0,0 +1,1521 @@
 +package group
 +
 +import (
@@ -3191,6 +3196,7 @@ index 0000000..3021b36
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/adapter/outbound"
 +	"github.com/sagernet/sing-box/common/interrupt"
++	C "github.com/sagernet/sing-box/constant"
 +	"github.com/sagernet/sing-box/log"
 +	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
@@ -3629,6 +3635,30 @@ index 0000000..3021b36
 +	<-done
 +	if g.history.LoadURLTestHistory("a") == nil {
 +		t.Fatal("closed box erased the new box's member health")
++	}
++}
++
++func TestURLTestUnsupportedSOCKS4DestinationKeepsHealth(t *testing.T) {
++	for _, tc := range []struct {
++		err  error
++		keep bool
++	}{
++		{C.ErrSOCKS4AddressFamily, true},
++		{errors.Join(C.ErrSOCKS4AddressFamily), true},
++		{errors.New(C.ErrSOCKS4AddressFamily.Error()), false},
++	} {
++		g := newHealthGroup(t, func(context.Context) (net.Conn, error) { return nil, tc.err })
++		when := time.Now()
++		g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: when, Delay: 10})
++		s := &URLTest{group: g, logger: log.NewNOPFactory().NewLogger("test")}
++		conn, err := s.DialContext(t.Context(), N.NetworkTCP, M.Socksaddr{})
++		if err != tc.err || conn != nil {
++			t.Fatal("dial result changed")
++		}
++		h := g.history.LoadURLTestHistory("a")
++		if tc.keep != (h != nil) || h != nil && (!h.Time.Equal(when) || h.Delay != 10) {
++			t.Fatal("local refusal and network errors must affect health differently")
++		}
 +	}
 +}
 +
@@ -7320,7 +7350,7 @@ diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
  			}
  			outbound.hostKey = append(outbound.hostKey, key)
  		}
-@@ -121,81 +125,202 @@
+@@ -121,81 +125,216 @@
  	return version
  }
  
@@ -7338,6 +7368,19 @@ diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
 -
 -	conn, err := s.dialer.DialContext(s.ctx, N.NetworkTCP, s.serverAddr)
 -	if err != nil {
++// Cancellation, the SSH reader and the runtime can race to retire the
++// same transport. Preserve the first close result for every owner.
++type sshTransportConn struct {
++	net.Conn
++	closeTransport func() error
++}
++
++func ownSSHTransport(conn net.Conn) net.Conn {
++	return &sshTransportConn{Conn: conn, closeTransport: sync.OnceValue(conn.Close)}
++}
++
++func (c *sshTransportConn) Close() error { return c.closeTransport() }
++
 +type clientAttempt struct {
 +	done   chan struct{}
 +	cancel context.CancelFunc
@@ -7445,6 +7488,7 @@ diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
 +	if err != nil {
 +		return nil, nil, err
 +	}
++	conn = ownSSHTransport(conn)
 +	// NewClientConn does not accept a context. Closing the raw stream also
 +	// interrupts a blocked version exchange on transports without deadlines.
 +	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -7573,7 +7617,7 @@ diff --git a/protocol/ssh/outbound_syn443_test.go b/protocol/ssh/outbound_syn443
 new file mode 100644
 --- /dev/null
 +++ b/protocol/ssh/outbound_syn443_test.go
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,316 @@
 +package ssh
 +
 +import (
@@ -7592,6 +7636,43 @@ new file mode 100644
 +	"golang.org/x/crypto/ssh"
 +)
 +
++type syn443CountingSSHStream struct {
++	net.Conn
++	calls atomic.Int32
++	err   error
++}
++
++func (s *syn443CountingSSHStream) Close() error {
++	if s.calls.Add(1) != 1 {
++		return net.ErrClosed
++	}
++	return s.err
++}
++
++func TestSYN443SSHTransportHasOneCloseResult(t *testing.T) {
++	for _, want := range []error{nil, errors.New("synthetic transport failure")} {
++		raw := &syn443CountingSSHStream{err: want}
++		conn := ownSSHTransport(raw)
++		s := &Outbound{clientConn: conn}
++		start, results := make(chan struct{}), make(chan error, 3)
++		for _, action := range []func() error{conn.Close, s.Close, conn.Close} {
++			go func() {
++				<-start
++				results <- action()
++			}()
++		}
++		close(start)
++		for range 3 {
++			if err := <-results; !errors.Is(err, want) {
++				t.Fatal("transport retirement did not preserve its first result")
++			}
++		}
++		if raw.calls.Load() != 1 {
++			t.Fatal("transport retired more than once")
++		}
++	}
++}
++
 +type syn443SSHDialer struct {
 +	N.Dialer
 +	dial func(context.Context) (net.Conn, error)
@@ -7602,9 +7683,15 @@ new file mode 100644
 +}
 +
 +type syn443SSHBlocked struct {
++	closes *atomic.Int32
 +	net.Conn
 +	once    sync.Once
 +	writing chan struct{}
++}
++
++func (c *syn443SSHBlocked) Close() error {
++	c.closes.Add(1)
++	return c.Conn.Close()
 +}
 +
 +func (c *syn443SSHBlocked) Write(data []byte) (int, error) {
@@ -7633,6 +7720,7 @@ new file mode 100644
 +			caller, cancel := context.WithCancel(bound)
 +			defer cancel()
 +			client, server := net.Pipe()
++			var closes atomic.Int32
 +			defer server.Close()
 +			defer client.Close()
 +			entered := make(chan struct{})
@@ -7647,7 +7735,7 @@ new file mode 100644
 +					return nil, ctx.Err()
 +				}
 +				// No server read. Even the SSH version write must be interruptible.
-+				return &syn443SSHBlocked{Conn: client, writing: entered}, nil
++				return &syn443SSHBlocked{Conn: client, writing: entered, closes: &closes}, nil
 +			}}}
 +			defer s.Close()
 +			run := func(ctx context.Context) <-chan error {
@@ -7702,6 +7790,9 @@ new file mode 100644
 +				cancel()
 +			}
 +			wait(first, want)
++			if mode != "dial" && closes.Load() != 1 {
++				t.Fatal("handshake cancellation must close the raw stream exactly once")
++			}
 +			if dials.Load() != 1 {
 +				t.Fatal("duplicate SSH transport")
 +			}
@@ -7843,3 +7934,128 @@ new file mode 100644
 +		t.Fatal("host pin accepted or returned remote data")
 +	}
 +}
+diff --git a/constant/socks4_family.go b/constant/socks4_family.go
+new file mode 100644
+index 0000000..c897a6d
+--- /dev/null
++++ b/constant/socks4_family.go
+@@ -0,0 +1,6 @@
++package constant
++
++import "errors"
++
++// ErrSOCKS4AddressFamily is a local capability decision, not a failed dial.
++var ErrSOCKS4AddressFamily = errors.New("SOCKS4 does not support an IPv6 destination")
+diff --git a/protocol/socks/family.go b/protocol/socks/family.go
+new file mode 100644
+index 0000000..2986c89
+--- /dev/null
++++ b/protocol/socks/family.go
+@@ -0,0 +1,37 @@
++package socks
++
++import (
++	"net/netip"
++
++	C "github.com/sagernet/sing-box/constant"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++// Enforce the family on this hop's destination, never on the proxy server.
++// Leave SOCKS4a names intact so the remote side can resolve them.
++func (h *Outbound) checkFamily(destination *M.Socksaddr) error {
++	if !h.ipv4Only || !destination.Addr.IsValid() {
++		return nil
++	}
++	address := destination.Addr.Unmap()
++	if !address.Is4() {
++		return C.ErrSOCKS4AddressFamily
++	}
++	destination.Addr = address
++	return nil
++}
++
++// The resolver can return cached, shared slices. Preserve its order and
++// ownership. An IPv6-only response must not fall through to a system lookup.
++func socks4Addresses(addresses []netip.Addr) ([]netip.Addr, error) {
++	filtered := make([]netip.Addr, 0, len(addresses))
++	for _, ip := range addresses {
++		if v4 := ip.Unmap(); v4.Is4() {
++			filtered = append(filtered, v4)
++		}
++	}
++	if len(filtered) == 0 {
++		return nil, C.ErrSOCKS4AddressFamily
++	}
++	return filtered, nil
++}
+diff --git a/protocol/socks/family_test.go b/protocol/socks/family_test.go
+new file mode 100644
+index 0000000..5ff217e
+--- /dev/null
++++ b/protocol/socks/family_test.go
+@@ -0,0 +1,26 @@
++package socks
++
++import (
++	"net/netip"
++	"slices"
++	"testing"
++
++	C "github.com/sagernet/sing-box/constant"
++)
++
++func TestSOCKS4AddressSelection(t *testing.T) {
++	v6 := netip.MustParseAddr("2001:db8::1")
++	v4 := netip.MustParseAddr("192.0.2.1")
++	mapped := netip.MustParseAddr("::ffff:192.0.2.2")
++	source := []netip.Addr{v6, mapped, v4, v6}
++	before := slices.Clone(source)
++	got, err := socks4Addresses(source)
++	if err != nil || !slices.Equal(got, []netip.Addr{mapped.Unmap(), v4}) || !slices.Equal(source, before) {
++		t.Fatal("SOCKS4 changed the resolver result or lost IPv4 order")
++	}
++	for _, answers := range [][]netip.Addr{nil, {v6}, {{}, v6}} {
++		if got, err := socks4Addresses(answers); got != nil || err != C.ErrSOCKS4AddressFamily {
++			t.Fatal("no IPv4 answer must stop before a dial")
++		}
++	}
++}
+diff --git a/protocol/socks/outbound.go b/protocol/socks/outbound.go
+index 344c798..25b6f31 100644
+--- a/protocol/socks/outbound.go
++++ b/protocol/socks/outbound.go
+@@ -34,2 +34,3 @@
+ 	resolve   bool
++	ipv4Only  bool
+ 	uotClient *uot.Client
+@@ -58,2 +59,3 @@
+ 		resolve:   version == socks.Version4,
++		ipv4Only:  version == socks.Version4 || version == socks.Version4A,
+ 	}
+@@ -70,2 +72,5 @@
+ func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	if err := h.checkFamily(&destination); err != nil {
++		return nil, err
++	}
+ 	ctx, metadata := adapter.ExtendContext(ctx)
+@@ -90,2 +95,6 @@
+ 		}
++		destinationAddresses, err = socks4Addresses(destinationAddresses)
++		if err != nil {
++			return nil, err
++		}
+ 		return N.DialSerial(ctx, h.client, network, destination, destinationAddresses)
+@@ -96,2 +105,5 @@
+ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	if err := h.checkFamily(&destination); err != nil {
++		return nil, err
++	}
+ 	ctx, metadata := adapter.ExtendContext(ctx)
+@@ -108,2 +120,6 @@
+ 		}
++		destinationAddresses, err = socks4Addresses(destinationAddresses)
++		if err != nil {
++			return nil, err
++		}
+ 		packetConn, _, err := N.ListenSerial(ctx, h.client, destination, destinationAddresses)

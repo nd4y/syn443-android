@@ -231,6 +231,8 @@ if mode=="recovery":
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
+        "initialWifiSharesTheExistingTransportCooldown",
+        "initialWifiDoesNotStealPendingOrSuccessfulHandover",
         "firstCellularResponsePreflightRequiresAnUnusedCurrentPath",
         "wifiFollowUpAlignsExistingTickWithoutAddingAnAttempt",
         "wifiTickUsesOnlyAnUnspentCurrentWindow",
@@ -289,6 +291,10 @@ if mode=="jvm":
         "targetFailureAndWrongScopeDoNotCountTowardFailover",
         "staleOrDifferentCheckGroupCannotAuthorizeReplacement",
         "stabilityThenEnergyTakePriorityOverLatency",
+        "reserveRankUsesLatencyBandsAndStableIdInEitherOrder",
+        "reserveRankCapsStabilityBeforeEnergyLatencyAndConfidence",
+        "confidenceExpiresAtTheContinuityBoundary",
+        "newNetworkEpochStartsWithoutReserveHistory",
         "evidenceFromAnotherExitCannotAuthorizeAReplacementOrAdvanceFailureCount",
         "optionalReserveIsDeferredOnlyAfterIndependentFailuresAgainstHealthyComparator",
         "diagnosticCooldownDoesNotMoveTheAdmissionClockOrOpenTheFence",
@@ -354,7 +360,14 @@ if mode=="emulator":
         "overlayHealthRejectsStaleConflictingAndIncompleteEvidenceAtPageAndTimeLimits",
         "overlayHealthRechecksReadyOwnerGenerationEpochAndRevision",
         "overlayHealthSummaryLimitsClaimsToCurrentPageAndClearsRetiredPeers",
+        "currentUpstreamAndRelayRequireMatchingProfileEvidence",
+        "upstreamAndRelayWithdrawAndRecoverOnScreen",
     )} <= set(identities), "Missing NetBird profile-presence outcomes"
+    assert {
+        ("io.syn443.android.TransportPathsTest", "xhttpModesUseNativeWhitespaceAndKeepOriginalValues"),
+        ("io.syn443.android.TransportPathsTest", "xhttpRejectsInvalidUploadAndDownloadModesBeforeImport"),
+        ("io.syn443.android.AdaptiveEngineConfigTest", "adaptiveXhttpModesMatchTheNativeParserWithoutChangingTheCatalogue"),
+    } <= set(identities), "Missing XHTTP import validation outcomes"
     assert {("io.syn443.android.PhysicalLinkDetailsTest", name) for name in (
         "familyFactsExcludeLinkLocalAndKeepAddressAndDefaultRouteSeparate",
         "lostPhysicalLinkRemovesFamilyFactsFromVisibleDiagnostics",
@@ -705,6 +718,10 @@ if mode=="emulator":
         "rejectsClockAndOwnerBoundaries",
     )} <= set(identities), "Missing late Wi-Fi validation fences"
     assert {("io.syn443.android.FinalTcpRecheckTest", name) for name in (
+        "firstWifiOnlyBindsOneExplicitFreshStart",
+        "firstWifiRetryRequiresOneVerifiedHttpsTimeout",
+        "firstWifiRetryRequiresCurrentOwnerAndUnexpiredBudget",
+        "firstWifiRetryCannotAccelerateNativeReserve",
         "startupProofCannotOvertakeANewerPathOrAuthorizeStaleWork",
         "reserveProofOnlyNamesOneExactRequiredHttpsCheck",
         "onlyAFreshSuccessfulRequiredResponseCanArmEarlyStreams",
@@ -1008,12 +1025,14 @@ STATUS_SELECTION_PROOF_REQUIRED = {
         ('io.syn443.policy.RouteSelectionProofTest', 'quorumMustForceAtLeastOneStrongObservationWithoutRequiringASingleFixedLeaf'),
         ('io.syn443.policy.RouteSelectionProofTest', 'mandatoryEvidenceQualifiesAllAlternativesWithoutBypassingCountryIntent'),
         ('io.syn443.policy.RouteSelectionProofTest', 'depthFourAlternativeCannotHideAWeakBranch'),
+        ('io.syn443.policy.RouteSelectionProofTest', 'requiredRowsCannotBorrowProofFromAnotherOutbound'),
     ],
     'emulator': [
         ('io.syn443.android.ManagedFailoverTest', 'statusOnlyCannotAuthorizeFailoverWithoutIndependentProof'),
         ('io.syn443.android.ManagedFailoverTest', 'failoverMembersMustMatchSelectorHTTPMethodAndStatus'),
         ('io.syn443.android.ManagedAdaptiveRoutesTest', 'statusOnlyCannotAuthorizeAdaptiveSelection'),
         ('io.syn443.android.ManagedAdaptiveRoutesTest', 'namedStatusAlternativeCannotBypassMandatoryAdaptiveProof'),
+        ('io.syn443.android.RouteCheckPlanTest', 'requiredStatusCannotActivateOrRestoreWorkingWithoutApplicationProof'),
     ],
 }
 if mode in STATUS_SELECTION_PROOF_REQUIRED:
@@ -1028,6 +1047,80 @@ MIXED_PRIORITY_REQUIRED = {
 }
 if mode in MIXED_PRIORITY_REQUIRED:
     assert set(MIXED_PRIORITY_REQUIRED[mode]) <= set(identities), 'Missing mixed route priority outcomes'
+
+ARCHIVE_AND_EXIT_REQUIRED = {'emulator': [('io.syn443.android.ManagedAdaptiveRoutesTest', 'healthyStaticDirectCannotReplaceAnUnavailableManagedProxyOrChain'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'adaptiveCatalogueCannotExpressAZeroHopOrDisguisedDirectRoute')],
+ 'jvm': [('io.syn443.decision.DecisionTest', 'explicitPathMetricsRankByHistoryEnergyLatencyConfidenceThenId'),
+         ('io.syn443.decision.DecisionTest', 'cheapDirectMetricsCannotOverridePolicyEvidenceOrExit')],
+ 'policy': [('io.syn443.policy.SupportArchivePermitTest', 'archivePolicyVerifiesSharedVectorsAndRedactsAuthority'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archiveOfferRequiresExactPostRouteAndCanonicalEnvelope'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archivePermitRejectsWrongRootsSignaturesAndCrossPurpose'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archivePermitRequiresFreshExactDeviceAuthority'),
+            ('io.syn443.policy.SupportArchivePermitTest', 'archivePermitEnforcesOriginalCommandAndConservativeDeadline')],
+ 'identity': [('io.syn443.identity.RemoteSupportArchiveTest', 'allFiveProjectionsRoundTripWithExactManifestAndOwnedBytes'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'hiddenNestedFieldFailsWithFreshCrcManifestAndArchiveHashes'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'unsupportedMembersAndAlteredZipStructureFailClosed'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'closedProjectionRejectsUnexpectedTypesAndContradictoryCounts'),
+              ('io.syn443.identity.RemoteSupportArchiveTest', 'boundedInputsRejectAmbiguousJsonAndPreserveNoFailureDetails'),
+              ('io.syn443.identity.RemoteArchiveUploadTest', 'sharedFrameIsExactButEmptyWireExampleIsNotAnApprovedArchive'),
+              ('io.syn443.identity.RemoteArchiveUploadTest', 'androidArchiveIsByteExactAndReusesOnlyTheReviewedDeclaration'),
+              ('io.syn443.identity.RemoteArchiveUploadTest', 'receiptIsBoundToBodyAndOriginalTrustedWindowOnEveryRetry')]}
+if mode in ARCHIVE_AND_EXIT_REQUIRED:
+    assert set(ARCHIVE_AND_EXIT_REQUIRED[mode]) <= set(identities), 'Missing approved archive or explicit path cases'
+
+MEASURED_CHAIN_REQUIRED = {'emulator': [('io.syn443.android.VerifiedRoutePathTest', 'selectedGroupsShowOnlyEntryToExitAndLoseProofAfterOwnerChange'),
+              ('io.syn443.android.VerifiedRoutePathTest', 'adaptivePathRequiresVerifiedCurrentMeasurementAndHidesUnsafeValues'),
+              ('io.syn443.android.VerifiedRoutePathTest', 'mixedRouteNeverBorrowsAnIndependentAdaptiveCommit'),
+              ('io.syn443.android.VerifiedRoutePathTest', 'sameDialAdaptiveGroupRequiresOnlySelectorsAndOneTerminalAdaptiveNode'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'onlySameDialCommitCanIdentifyTheSelectedGroupExit'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'selectorDialWitnessRequiresEveryDeclaredMemberOfThePath'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'aRepeatedOrOlderSelectionCannotConfirmTheSamePathAgain'),
+              ('io.syn443.android.ManagedAdaptiveRoutesTest', 'adaptiveDialIdentityRequiresBoundedDistinctHopsAndExactSelection')]}
+if mode in MEASURED_CHAIN_REQUIRED:
+    assert set(MEASURED_CHAIN_REQUIRED[mode]) <= set(identities), 'Missing selected route and actual exit cases'
+
+ARCHIVE_DELIVERY_REQUIRED = {
+    'identity': [
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveTransportBindsExactBodyAndFreshAuthorityOnEveryNonceRetry'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveAuthorityRejectsMalformedForeignAndExpiredReplies'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveOfferRejectsMissingOrMalformedAuthorityAndPermit'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveSubmissionRequiresOneCurrentReviewedPreview'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveUploadFencesRevokedAuthorityAndSessionBeforeEveryWrite'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveUploadRejectsExpiredLostOrUncorrelatedReceipt'),
+        ('io.syn443.identity.SupportArchiveTransportTest', 'archiveOwnerLossCancellationAndPolicyChangesRetireTheReview'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveProofBindsBinaryOnlyToAuthenticatedExactPost'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveTransportRejectsInvalidScopeTypeAndBoundsBeforeDns'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archivePrivateCopyHasOneWriterAndIsErasedEvenOnFailure'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveTlsPreservesMaximumUploadAndBoundsTheReceipt'),
+        ('io.syn443.identity.SupportArchiveHttpTest', 'archiveTlsCancellationAndLostRoutePreventDispatch'),
+    ],
+    'emulator': [
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveNeedsExplicitLookupPreparationReviewAndSend'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveRejectsHiddenFieldsAndChangedBytesBeforeSend'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveDiscardsPreparedBytesAndLateReplyOnPause'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveCancelAndExpiryPreventSubmission'),
+        ('io.syn443.android.SupportArchivePanelTest', 'archiveMissingReceiptDoesNotRetry'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archiveOwnerCannotReuseStatusOrReconnectRights'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archivePreviewContainsOnlyDeclaredVersionAndHealthFields'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archiveDispatchRejectsPhysicalChangeOrLostOwner'),
+        ('io.syn443.android.SupportArchiveForegroundTest', 'archiveBodyBudgetAppliesOnlyToItsExactPosts'),
+    ],
+}
+if mode in ARCHIVE_DELIVERY_REQUIRED:
+    assert set(ARCHIVE_DELIVERY_REQUIRED[mode]) <= set(identities), 'Missing foreground archive delivery outcomes'
+
+DEVICE_UNLINK_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.LoginControllerTest', 'lostUnlinkReplyIsNotConfirmationAndAnotherOwnerSeesNoCleanup'),
+        ('io.syn443.android.AccountExitControlsTest', 'unlinkSeparatesLocalRemovalRegistrationAndExternalAccess'),
+        ('io.syn443.android.LoginControllerTest', 'actualControllerRegistersOnceAcrossRestartAndRevokesBeforeDeletingItsKey'),
+        ('io.syn443.android.LoginControllerTest', 'lostLogoutRefreshKeepsRecoveryTombstoneWithoutRestoringSecretsOrRetryingEnrollment'),
+        ('io.syn443.android.LoginControllerTest', 'cancelledCommittedEnrollmentCannotReturnAndFreshOwnerLoginCleansItsOrphan'),
+        ('io.syn443.android.AccountExitControlsTest', 'registeredExitCanBeDismissedAndStaleConfirmationDisappears'),
+    ],
+}
+if mode in DEVICE_UNLINK_REQUIRED:
+    assert set(DEVICE_UNLINK_REQUIRED[mode]) <= set(identities), 'Missing device unlink evidence'
 
 RESTRICTED_OWNER_REQUIRED = {
     'emulator': [
@@ -1205,6 +1298,37 @@ INVITATION_ACCOUNT_REQUIRED = {
 if mode in INVITATION_ACCOUNT_REQUIRED:
     assert set(INVITATION_ACCOUNT_REQUIRED[mode]) <= set(identities), 'Missing active invitation boundary outcomes'
 
+PACKAGED_SHARED_ENTRY_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedDnsFailureRecoversBothGroupsWithoutPathPenalty'),
+        ('io.syn443.android.ManagedFailoverTest', 'sharedDnsFailureNeverQuarantinesPathsWithoutAVerifiedComparator'),
+        ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedIngressRefusalRecoversBothGroupsWithoutExitPenalty'),
+        ('io.syn443.android.PackagedSharedIngressTest', 'packagedSharedSshResponseRecoversWithoutExitPenalty'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedSshBannerFailureKeepsVerifiedRecoveryWithoutPathPenalty'),
+        ('io.syn443.android.ManagedAdaptiveRoutesTest', 'sharedSshBannerFailureRequiresOneMatchingTargetAndCause'),
+    ],
+}
+if mode in PACKAGED_SHARED_ENTRY_REQUIRED:
+    assert set(PACKAGED_SHARED_ENTRY_REQUIRED[mode]) <= set(identities), 'Missing packaged ingress recovery'
+
+MESH_AND_ENROLLMENT_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ResolverDependencyTest', 'netBirdResolverRejectsExplicitAndInheritedBootstrapCycles'),
+        ('io.syn443.android.ResolverDependencyTest', 'netBirdResolverRequiresTheExactPeer'),
+        ('io.syn443.android.ResolverDependencyTest', 'netBirdResolverKeepsNumericIndependentAndApplicationDnsValid'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'nestedLogicalDestinationsIntersectBeforeApplyingRoutePriority'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'mixedAddressGuardsKeepOnlyProvenIpv4Destinations'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'nestedUnsupportedOrOverBudgetGroupsNeverClaimAPrefix'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'meshAndUsesExplicitCidrsWithPortAndDomainConditions'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'conditionalRulesNeverInventRangesOrHideLaterMesh'),
+        ('io.syn443.android.NetBirdWifiRoutesTest', 'conditionalMeshRejectsMalformedValuesAndSharesBudget'),
+        ('io.syn443.android.InvitationControllerTest', 'manualEnrollmentScreenRetriesTransportAndServiceFailureWithTheOriginalKey'),
+        ('io.syn443.android.InvitationControllerTest', 'abandonedInvitationCannotBindOrCompleteWithItsReplacementKey'),
+    ],
+}
+if mode in MESH_AND_ENROLLMENT_REQUIRED:
+    assert set(MESH_AND_ENROLLMENT_REQUIRED[mode]) <= set(identities), 'Missing mesh and manual enrollment outcomes'
+
 RESOLVER_DEPENDENCY_REQUIRED = {
     'emulator': [
         ('io.syn443.android.ResolverDependencyTest', 'explicitResolversRejectSelfAndMutualDnsCycles'),
@@ -1328,8 +1452,23 @@ OVERLAY_EXIT_REQUIRED = {
 if mode in OVERLAY_EXIT_REQUIRED:
     assert set(OVERLAY_EXIT_REQUIRED[mode]) <= set(identities), 'Missing overlay exit outcomes'
 
+CHAT_LIFECYCLE_REQUIRED = {
+    'emulator': [
+        ('io.syn443.android.ChatOfflineQueueTest', 'coldOfflineChatShowsOnlyPendingCountAndRestoresItDuringBackoff'),
+        ('io.syn443.android.ChatOfflineQueueTest', 'changedOrDeniedSessionCannotRevealOrDispatchOfflineDrafts'),
+        ('io.syn443.android.ChatUiTest', 'supportChatRecreationRetainsPollThrottleAndAutomaticSendDelay'),
+        ('io.syn443.android.ChatUiTest', 'supportChatGenerationChangeRejectsOldRetriesAndLateCompletions'),
+        ('io.syn443.android.ChatUiTest', 'supportChatResumesAfterRepeatedBackgroundTransitions'),
+    ],
+}
+if mode in CHAT_LIFECYCLE_REQUIRED:
+    assert set(CHAT_LIFECYCLE_REQUIRED[mode]) <= set(identities), 'Missing chat lifecycle outcomes'
+if mode == 'emulator':
+    assert ('io.syn443.android.EnrolledVpn', 'enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn') in identities, 'Missing interrupted chat delivery outcome'
+
 MARKUP_FILE_REQUIRED = {
     'emulator': [
+        ('io.syn443.android.ChatReadReceiptsTest', 'chatUntrustedHistoryStaysLiteralUntilAnExplicitSave'),
         ('io.syn443.android.ChatStorageTest', 'chatMarkupImportsStayOpaqueAndPathFreeAcrossEncryptedReopen'),
         ('io.syn443.android.ChatIpcTest', 'chatMarkupDownloadsUseOnlyAttachmentIdAndVerifiedBytes'),
         ('io.syn443.android.ChatIpcTest', 'chatDeniedOrCorruptMarkupDownloadsErasePartialFiles'),
@@ -2292,10 +2431,11 @@ CHECK_PLAN_REQUIRED = {'policy': [('io.syn443.policy.RouteCheckProfileTest', 'co
               ('io.syn443.android.RouteCheckPlanTest',
                'adaptiveProjectionWaitsForExactSelectedReceiptOwnsValuesAndClearsOnRebind'),
               ('io.syn443.android.RouteCheckPlanTest', 'assignedReferenceMapsOnlyCurrentOpaqueRouteWithoutMutatingHealth'),
+              ('io.syn443.android.RouteCheckPlanTest', 'requiredStatusCannotActivateOrRestoreWorkingWithoutApplicationProof'),
               ('io.syn443.android.RouteCheckPlanTest', 'assignedReferenceDeniesAdaptiveLegacyAndUdpOnlySnapshots')]}
 if mode in CHECK_PLAN_REQUIRED:
     required = set(CHECK_PLAN_REQUIRED[mode])
-    assert len(required) == len(CHECK_PLAN_REQUIRED[mode]) == {'policy': 17, 'emulator': 18}[mode]
+    assert len(required) == len(CHECK_PLAN_REQUIRED[mode]) == {'policy': 17, 'emulator': 19}[mode]
     assert required <= set(identities), "Missing exact closed check-plan, policy or passive projection outcomes"
     for classname in {classname for classname, _ in required}:
         folder = "core/policy/src/test/kotlin/io/syn443/policy" if mode == "policy" else "app/src/androidTest/kotlin/io/syn443/android"

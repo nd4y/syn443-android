@@ -7,6 +7,8 @@ import subprocess
 
 from check_native import BRIDGE, GO_ARCH, LOCAL_MODULES, check_local_modules
 from check_native_workspace import check_sing_source
+from check_local_engine_sources import tracked_digest, verify as verify_local_sources
+from engine_notices import notice_attributes
 
 
 def digest(path):
@@ -25,6 +27,8 @@ def properties(values):
 def source_versions(native, lock):
     """Version each embedded module by its own inputs, independently of the APK version."""
     check_sing_source(lock["sources"].get("sing"), native / "bridge/go.mod")
+    if {"bridge", "engine-netbird", "routegraph"}.intersection(lock["sources"]):
+        raise ValueError("Local engine module cannot be replaced by an upstream pin")
     versions = {}
     for directory in ["bridge", *LOCAL_MODULES.values()]:
         work = native / "build" / directory
@@ -56,6 +60,7 @@ def source_versions(native, lock):
                 tracked = native / directory / n
                 if tracked.is_file():
                     details["tracked-" + n] = digest(tracked)
+            details["trackedSourceSha256"] = tracked_digest(native, directory)
             if directory == "bridge":
                 for name in ("go.mod", "go.sum"):
                     if name not in inputs or inputs[name] != details.get("tracked-" + name):
@@ -85,7 +90,7 @@ def component(module, row, sources):
             **({"properties": properties(attrs)} if attrs else {})}
 
 
-def documents(inventory, sources, commit, aar_hash, go_version):
+def documents(inventory, sources, commit, aar_hash, go_version, notices):
     if set(inventory) != set(GO_ARCH) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Incomplete engine provenance")
     for abi, record in sorted(inventory.items()):
@@ -98,6 +103,7 @@ def documents(inventory, sources, commit, aar_hash, go_version):
             "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "metadata": {"component": bridge, "properties": properties({
                 "source": commit, "abi": abi, "aarSha256": aar_hash, "go": go_version,
+                **notices,
             })},
             "components": components,
         }
@@ -107,9 +113,11 @@ def write_sbom(root: Path, aar: Path, inventory: dict, destination: Path):
     native = root / "native"
     lock = json.loads((native / "engine-lock.json").read_bytes())
     commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+    verify_local_sources(root)
+    notices = notice_attributes(root)
     sources = source_versions(native, lock)
     destination.mkdir(parents=True, exist_ok=False)
-    for abi, doc in documents(inventory, sources, commit, digest(aar), lock["go"]):
+    for abi, doc in documents(inventory, sources, commit, digest(aar), lock["go"], notices):
         with (destination / (abi + ".cdx.json")).open("x", encoding="utf-8") as stream:
             json.dump(doc, stream, sort_keys=True, indent=2)
             stream.write("\n")

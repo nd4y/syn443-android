@@ -446,25 +446,34 @@ class ControlProvider : ContentProvider() {
                 "chat-cancel" -> {require(caller==Process.myUid());LoginController.get(context).chatCancel(requireNotNull(arg))}
                 "support-status-start", "support-status-status", "support-status-preview",
                 "support-status-submit", "support-status-cancel", "support-reconnect-start", "support-reconnect-status",
-                "support-reconnect-acknowledge", "support-reconnect-dismiss", "support-reconnect-cancel" -> {
-                    val kind = if (method.startsWith("support-reconnect-")) ForegroundSupportKind.RECONNECT
-                        else ForegroundSupportKind.STATUS
-                    val opening = method == "support-status-start" || method == "support-reconnect-start"
+                "support-reconnect-acknowledge", "support-reconnect-dismiss", "support-reconnect-cancel",
+                "support-archive-start", "support-archive-status", "support-archive-preview",
+                "support-archive-submit", "support-archive-cancel" -> {
+                    val kind = when {
+                        method.startsWith("support-reconnect-") -> ForegroundSupportKind.RECONNECT
+                        method.startsWith("support-archive-") -> ForegroundSupportKind.ARCHIVE
+                        else -> ForegroundSupportKind.STATUS
+                    }
+                    val opening = method == "support-status-start" || method == "support-reconnect-start" ||
+                        method == "support-archive-start"
                     require(caller == Process.myUid() && extras != null &&
                         extras.keySet() == (if (opening) setOf("owner", "foreground") else setOf("owner")))
                     val id = requireNotNull(arg).also { require(it.matches(Regex("[0-9a-f]{32}"))) }
                     val owner = requireNotNull(extras.getBinder("owner"))
                     val controller = LoginController.get(context)
                     val result = when (method) {
-                        "support-status-start", "support-reconnect-start" -> controller.startSupportStatus(id, owner,
+                        "support-status-start", "support-reconnect-start", "support-archive-start" ->
+                            controller.startSupportStatus(id, owner,
                             checkNotNull(BundleCompat.getParcelable(extras, "foreground", ParcelFileDescriptor::class.java)), kind)
+                        "support-archive-preview" -> controller.supportStatusAction(id, owner, send = false, archive = true)
+                        "support-archive-submit" -> controller.supportStatusAction(id, owner, send = true, archive = true)
                         "support-status-preview" -> controller.supportStatusAction(id, owner, send = false)
                         "support-status-submit" -> controller.supportStatusAction(id, owner, send = true)
                         "support-reconnect-acknowledge" -> controller.supportStatusAction(id, owner, send = true,
                             disposition = io.syn443.identity.SupportReconnectDisposition.ACKNOWLEDGED)
                         "support-reconnect-dismiss" -> controller.supportStatusAction(id, owner, send = true,
                             disposition = io.syn443.identity.SupportReconnectDisposition.DISMISSED)
-                        "support-status-cancel", "support-reconnect-cancel" -> {
+                        "support-status-cancel", "support-reconnect-cancel", "support-archive-cancel" -> {
                             controller.cancelSupportStatus(id, owner, kind)
                             supportStatusState(SupportStatusStage.UNAVAILABLE)
                         }
@@ -498,7 +507,11 @@ class ControlProvider : ContentProvider() {
                 "auth-invite-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg))}
                 "auth-service-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg),false)}
                 "auth-trust-rotation" -> {require(caller==Process.myUid());LoginController.get(context).rotateBootstrap(requireNotNull(arg))}
-                "auth-status" -> return Bundle().apply {putBoolean("ok",true);putString("json",LoginController.get(context).status().toString())}
+                "auth-status" -> {
+                    val login=LoginController.get(context)
+                    val result=if(caller==Process.myUid())login.accountStatus() else login.status()
+                    return Bundle().apply {putBoolean("ok",true);putString("json",result.toString())}
+                }
                 "auth-telemetry" -> {
                     require(caller==Process.myUid())
                     val parts=requireNotNull(arg).split(':',limit=3)
@@ -701,6 +714,7 @@ class ControlProvider : ContentProvider() {
                                 if (method == "connect-renewed") it.put("permitOnlyConnect", true) else it.remove("permitOnlyConnect")
                                 it.put("phase", if (on) "Connecting" else "Off")
                             }
+                            store.wifiStarts.command(current, accepted, android.os.SystemClock.elapsedRealtime())
                             acceptedGeneration = accepted.generation
                             explicitConnectGeneration = if (on) acceptedGeneration else -1L
                         }

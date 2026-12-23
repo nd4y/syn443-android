@@ -6,6 +6,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HandoverRecoveryProbeTest {
+    @Test fun initialWifiSharesTheExistingTransportCooldown() {
+        val wifi = HandoverRecoveryProbe.Scope(1, 4, PhysicalTransport.WIFI)
+        val cellular = wifi.copy(transport = PhysicalTransport.CELLULAR)
+        val budget = HandoverRecoveryProbe()
+        assertFalse(budget.claimInitialWifi(wifi.copy(generation = 0), 1))
+        assertFalse(budget.claimInitialWifi(wifi.copy(epoch = 0), 1))
+        assertFalse(budget.claimInitialWifi(cellular, 1))
+        assertFalse(budget.claimInitialWifi(wifi, -1))
+        assertTrue(budget.claimInitialWifi(wifi, 1_000))
+        assertFalse(budget.isPending(wifi))
+        assertFalse(budget.claimInitialWifi(wifi.copy(generation = 2), 30_999))
+        budget.pathChanged(cellular)
+        assertTrue(budget.request(cellular, 2_000))
+        assertTrue(budget.dispatched(cellular, 2_000, 2_000))
+        budget.pathChanged(wifi)
+        assertFalse(budget.request(wifi, 30_999))
+        budget.pathChanged(wifi)
+        assertTrue(budget.request(wifi, 31_000))
+        assertTrue(budget.dispatched(wifi, 31_000, 31_000))
+        budget.pathChanged(null)
+        assertFalse(budget.claimInitialWifi(wifi, 60_999))
+        assertTrue(budget.claimInitialWifi(wifi, 61_000))
+    }
+
+    @Test fun initialWifiDoesNotStealPendingOrSuccessfulHandover() {
+        val wifi = HandoverRecoveryProbe.Scope(1, 4, PhysicalTransport.WIFI)
+        val budget = HandoverRecoveryProbe()
+        budget.pathChanged(wifi)
+        assertFalse(budget.claimInitialWifi(wifi, 1_000))
+        budget.succeeded(wifi, true, 2_000)
+        assertFalse(budget.claimInitialWifi(wifi, 2_100))
+        assertTrue(budget.request(wifi, 2_500, closedHandshake = true))
+        assertFalse(budget.claimInitialWifi(wifi, 2_600))
+        assertTrue(budget.dispatched(wifi, 7_500, 7_500))
+        val fresh = HandoverRecoveryProbe()
+        assertTrue(fresh.claimInitialWifi(wifi, 10_000))
+        fresh.succeeded(wifi, true, 11_000)
+        assertFalse(fresh.request(wifi, 12_000, closedHandshake = true))
+    }
+
     @Test fun wifiFollowUpAlignsExistingTickWithoutAddingAnAttempt() {
         val wifi = HandoverRecoveryProbe.Scope(3, 9, PhysicalTransport.WIFI)
         fun firstSuccess() = HandoverRecoveryProbe().also {

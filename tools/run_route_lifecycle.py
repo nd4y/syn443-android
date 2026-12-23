@@ -95,7 +95,18 @@ def exchange_through_proxy(proxy, destination="203.0.113.10", *, expected_status
         command = (r"(printf 'GET /syn443-payload HTTP/1.1\r\nHost: fixture.invalid\r\n"
                    r"Connection: close\r\n\r\n'; sleep 3) | run-as " + PACKAGE +
                    f" toybox nc -w 5 {destination} 80")
-        response = adb('shell', '-T', command, timeout=12)
+        try:
+            response = adb('shell', '-T', command, timeout=12)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            # Keep failed first attempts, even if the server received the payload
+            # or the client printed a partial HTTP response. Never log its bytes.
+            output = error.output if isinstance(error.output, bytes) else b''
+            status = re.match(rb'HTTP/1\.1 ([0-9]{3}) ', output)
+            code = getattr(error, 'returncode', None)
+            result = str(code) if type(code) is int else 'timeout'
+            raise AssertionError('Application payload: command=%s, proxy received=%s, HTTP status=%s' %
+                                 (result, proxy.payload_received.is_set(),
+                                  status[1].decode() if status else 'absent')) from None
         confirmed = proxy.payload_received.wait(1)
         status = re.match(rb'HTTP/1\.1 ([0-9]{3}) ', response)
         if not confirmed or status is None or int(status[1]) != expected_status:

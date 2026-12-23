@@ -47,6 +47,30 @@ class RouteSelectionProofTest {
         assertFalse(tcp.supportsPositiveReport(emptySet()))
     }
 
+    @Test fun requiredRowsCannotBorrowProofFromAnotherOutbound() {
+        val other = """{"outbound":"other","required":true,"checks":[${checks.getValue("body")}]}"""
+        fun inspect(plan: String, required: Boolean) {
+            val row = """{"outbound":"direct","required":$required,$plan}"""
+            RouteCheckProfiles.inspectEngine("""{"route_checks":[$other,$row]}""")
+        }
+        fun ordered(vararg ids: String) = """"checks":[${ids.joinToString(",") { checks.getValue(it) }}]"""
+        fun named(ids: List<String>, condition: String) = """"profile":${profile(ids, condition).wireJson()}"""
+        for (id in listOf("status", "redirect", "code")) {
+            val pair = listOf(id, "body")
+            val children = """[{"leaf":"$id"},{"leaf":"body"}]"""
+            val weak = listOf(ordered(id), ordered(id, "tcp", "tls"), named(pair, """{"any":$children}"""),
+                named(pair + "tcp", """{"quorum":{"k":2,"of":[{"leaf":"$id"},{"leaf":"tcp"},{"leaf":"body"}]}}"""))
+            for (plan in weak) {
+                inspect(plan, false)
+                assertThrows(IllegalArgumentException::class.java) { inspect(plan, true) }
+            }
+            inspect(ordered(id, "empty"), true)
+            inspect(named(pair, """{"all":$children}"""), true)
+            inspect(named(pair + "banner",
+                """{"quorum":{"k":2,"of":[{"leaf":"$id"},{"leaf":"body"},{"leaf":"banner"}]}}"""), true)
+        }
+    }
+
     @Test fun optionalEvidenceCannotQualifyStatusButAnIndependentRequiredStageCan() {
         val choice = """{"any":[{"leaf":"status"},{"leaf":"body"}]}"""
         diagnosticOnly(profile(listOf("status", "body"), choice), "status")

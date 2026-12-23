@@ -148,13 +148,12 @@ adb -e install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 # An enabled Wi-Fi switch is not evidence of a connected, usable underlay.
 # Observe it from the app UID before the long instrumentation matrix starts.
 python3 tools/run_enrolled_vpn.py --prepare-wifi
-# Keep the original non-lifecycle budget. API37's 791-case run entered the
-# lifecycle class at1249s and exhausted1500s after18 of22 methods; the active
-# method had only6s of host-observed receipts. Isolate all 23 methods with 600s
-# inside the 80/110-minute workflow job, plus 120s wrapper cleanup.
+# API 37 observed 442 s across the login and two admin classes alone.
+# Keep the original main and VPN lifecycle deadlines. The three classes share
+# one additional 600 s invocation. Allow 120 s for wrapper overhead and cleanup.
 instrumentation_seconds=1200
 if [ "$emulator_sdk" = 37 ]; then instrumentation_seconds=1500; fi
-if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 600 + 120))s" \
+if ! timeout --signal=TERM --kill-after=20s "$((instrumentation_seconds + 600 + 600 + 120))s" \
     python3 tools/run_packaged_instrumentation.py run --timeout-seconds "$instrumentation_seconds"; then
   python3 tools/print_emulator_reports.py || true
   exit 1

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -197,25 +198,36 @@ func httpWire(t *testing.T, destination, username, password string) *wireFixture
 		relayWire(conn, reader, destination)
 	})
 }
+func socksMethodWire(conn net.Conn, method byte) bool {
+	var start [2]byte
+	if _, err := io.ReadFull(conn, start[:]); err != nil || start[0] != 5 || start[1] < 1 {
+		return false
+	}
+	methods := make([]byte, int(start[1]))
+	if _, err := io.ReadFull(conn, methods); err != nil {
+		return false
+	}
+	if !bytes.Contains(methods, []byte{method}) {
+		_, _ = conn.Write([]byte{5, 255})
+		return false
+	}
+	_, err := conn.Write([]byte{5, method})
+	return err == nil
+}
+
+func anonymousSOCKSWire(conn net.Conn) bool { return socksMethodWire(conn, 0) }
+
 func socksWire(t *testing.T, destination string) *wireFixture {
+	t.Helper()
+	return socksConnectWire(t, destination, anonymousSOCKSWire)
+}
+
+func socksConnectWire(t *testing.T, destination string, greet func(net.Conn) bool) *wireFixture {
+	t.Helper()
 	return listenWire(t, func(conn net.Conn) {
-		var start [2]byte
-		if _, err := io.ReadFull(conn, start[:]); err != nil || start[0] != 5 || start[1] < 1 {
+		if !greet(conn) {
 			return
 		}
-		methods := make([]byte, int(start[1]))
-		if _, err := io.ReadFull(conn, methods); err != nil {
-			return
-		}
-		found := false
-		for _, v := range methods {
-			found = found || v == 0
-		}
-		if !found {
-			_, _ = conn.Write([]byte{5, 255})
-			return
-		}
-		_, _ = conn.Write([]byte{5, 0})
 		var header [4]byte
 		if _, err := io.ReadFull(conn, header[:]); err != nil || header[0] != 5 || header[1] != 1 || header[2] != 0 || header[3] != 1 {
 			return

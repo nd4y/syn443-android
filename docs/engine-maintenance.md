@@ -34,7 +34,22 @@ SHA-256 and the AAR digest against the [build manifest](../tools/build_manifest.
 The bridge must use the reviewed module files unchanged. CI compares their
 bytes before tests, before and after binding, and again while producing the
 inventory. Update dependencies separately in the source change when needed.
-These inventories cover JNI, not the whole Android application.
+These inventories cover the JNI libraries.
+
+Validate the three local trees with
+[check_local_engine_sources.py](../tools/check_local_engine_sources.py)
+after preparing them, on both sides of the binding step and when producing
+the inventory. The checker compares the file set and its contents with
+the Git revision and accounts for the build's two formatting passes and
+three test fixtures. The separate `syn443:trackedSourceSha256` property
+covers the original production sources and module files of each local
+module. The packaging job recomputes it independently from the checkout.
+
+The metadata in both inventories records the eight APK notice paths and
+their SHA-256 digests. The packaging job compares these with the original
+files and checks the exact bytes in both Android variants. These entries
+identify the shared notice set. They do not assign a license to a local
+module or imply the notices are packaged in the AAR itself.
 
 The [inventory generator](../tools/native_sbom.py) computes a separate
 source version for each embedded module. For upstream sources the version

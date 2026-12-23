@@ -5,6 +5,7 @@ import android.net.LinkProperties
 import android.net.RouteInfo
 import android.os.Build
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.TreeMap
 import org.json.JSONArray
@@ -26,10 +27,13 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
     }
 
     companion object {
-        private const val MAX_PREFIXES = 4096
+        private const val MAX_VALUES = 4096
+        private const val MAX_DEPTH = 16
         private val simple = setOf("type", "invert", "ip_version", "ip_cidr", "action", "outbound")
         private val logicalKeys = setOf("type", "mode", "rules", "invert", "action", "outbound")
         private val childKeys = setOf("type", "invert", "ip_version", "ip_cidr")
+        private val conditionKeys = setOf("port", "domain", "domain_suffix")
+        private val domainLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
         private val terminal = setOf("", "route", "reject")
 
         private fun prefix(address: InetAddress?, bits: Int): LongRange? {
@@ -58,10 +62,17 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
             return NetBirdWifiRoutes(intervals.toList())
         }
 
+        private fun prefixLength(raw: String, width: Int): Int? {
+            if ('/' !in raw) return width
+            val length = raw.substringAfter('/')
+            // In particular, a signed "-0" must never become a default route.
+            return length.toIntOrNull()?.takeIf { it in 0..width && it.toString() == length }
+        }
+
         private fun literal(raw: String): LongRange? {
             if (raw.length !in 1..18 || ':' in raw) return null
             val host = raw.substringBefore('/')
-            val bits = raw.substringAfter('/', "32").toIntOrNull() ?: return null
+            val bits = prefixLength(raw, 32) ?: return null
             val address = try { InetAddresses.parseNumericAddress(host) } catch (_: IllegalArgumentException) { return null }
             return prefix(address, bits)
         }
@@ -74,43 +85,113 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
             add(Edge(range.last + 1, rank, mesh, false))
         }
 
-        // Only combine plain address predicates. In particular, a port or an
-        // inverted child must never hide another rule's overlap. Build the
-        // entire group before exposing any of it to the outer priority sweep.
-        private fun logical(rule: JSONObject, mesh: Boolean, remaining: Int, edges: MutableList<Edge>): Int {
-            if (rule.keys().asSequence().any { it !in logicalKeys }) return remaining
-            val children = rule.optJSONArray("rules") ?: return remaining
-            val required = when (rule.opt("mode")) {
-                "or" -> 1
-                "and" -> children.length()
-                else -> return remaining
+        private class Budget {
+            var remaining = MAX_VALUES
+                private set
+
+            fun take(count: Int): Boolean {
+                remaining -= count
+                return remaining >= 0
             }
-            if (children.length() == 0) return remaining
-            var left = remaining
-            val events = mutableListOf<Edge>()
-            for (childIndex in 0 until children.length()) {
-                val child = children.optJSONObject(childIndex) ?: return left
-                if (child.keys().asSequence().any { it !in childKeys } ||
-                    (child.has("type") && child.opt("type") != "default") ||
-                    (child.has("invert") && child.opt("invert") != false) ||
-                    (child.has("ip_version") && child.opt("ip_version") != 4)) return left
-                val values = child.opt("ip_cidr") ?: return left
+        }
+
+        // A valid IPv6 predicate has an empty IPv4 projection. A malformed
+        // address, on the other hand, must invalidate the entire group.
+        private fun ipv6(raw: String): Boolean {
+            if (raw.length !in 2..49 || '%' in raw) return false
+            if (prefixLength(raw, 128) == null) return false
+            return try { InetAddresses.parseNumericAddress(raw.substringBefore('/')) is Inet6Address }
+            catch (_: IllegalArgumentException) { false }
+        }
+
+        private fun leaf(child: JSONObject, budget: Budget): List<LongRange>? {
+            if (child.keys().asSequence().any { it !in childKeys } ||
+                (child.has("type") && child.opt("type") != "default") ||
+                (child.has("invert") && child.opt("invert") != false) ||
+                (child.has("ip_version") && child.opt("ip_version") != 4)) return null
+            val values = child.opt("ip_cidr") ?: return null
+            val array = values as? JSONArray
+            val count = array?.length() ?: 1
+            if (count == 0 || !budget.take(count)) return null
+            val result = mutableListOf<LongRange>()
+            for (i in 0 until count) {
+                val raw = (array?.opt(i) ?: values) as? String ?: return null
+                if (':' in raw) {
+                    if (!ipv6(raw)) return null
+                } else result.add(literal(raw) ?: return null)
+            }
+            return result
+        }
+
+        // Only a separate AND child can narrow the traffic without contributing
+        // addresses. A domain in the same leaf as a CIDR can be an alternative.
+        private fun condition(child: JSONObject, budget: Budget): Boolean {
+            if (child.keys().asSequence().any { it !in conditionKeys && it != "type" && it != "invert" } ||
+                (child.has("type") && child.opt("type") != "default") ||
+                (child.has("invert") && child.opt("invert") != false)) return false
+            var found = false
+            for (key in conditionKeys) {
+                val values = child.opt(key) ?: continue
                 val array = values as? JSONArray
                 val count = array?.length() ?: 1
-                if (count == 0) return left
-                if (count > left) return -1
-                left -= count
+                val limit = if (key == "port") 32 else 64
+                if (count !in 1..limit || !budget.take(count)) return false
+                val seen = mutableSetOf<Any>()
                 for (i in 0 until count) {
-                    val raw = (array?.opt(i) ?: values) as? String ?: return left
-                    val range = literal(raw) ?: return left
-                    events.add(Edge(range.first, childIndex, mesh, true))
-                    events.add(Edge(range.last + 1, childIndex, mesh, false))
+                    val value = array?.opt(i) ?: values
+                    if (!seen.add(value)) return false
+                    if (key == "port") {
+                        if (value !is Int || value !in 1..65535) return false
+                    } else {
+                        if (value !is String || value.length > 254) return false
+                        val host = if (key == "domain_suffix") value.removePrefix(".") else value
+                        if (host.length !in 1..253 || !host.split('.').all(domainLabel::matches) ||
+                            InetAddresses.isNumericAddress(host)) return false
+                    }
+                }
+                found = true
+            }
+            return found
+        }
+
+        // Match TransportPaths' depth bound. Only the outer rule owns an
+        // action. Unsupported children invalidate the whole expression before
+        // it can shadow later routes. No expansion into combinations of leaves.
+        private fun logical(rule: JSONObject, budget: Budget, mesh: Boolean, depth: Int = 0): List<LongRange>? {
+            if (depth >= MAX_DEPTH || rule.keys().asSequence().any { it !in logicalKeys } ||
+                (depth > 0 && (rule.has("action") || rule.has("outbound"))) ||
+                (rule.has("invert") && rule.opt("invert") != false)) return null
+            val children = rule.optJSONArray("rules") ?: return null
+            val mode = rule.opt("mode")
+            var required = when (mode) {
+                "or" -> 1
+                "and" -> children.length()
+                else -> return null
+            }
+            if (children.length() !in 1..MAX_VALUES) return null
+            val events = mutableListOf<Edge>()
+            for (childIndex in 0 until children.length()) {
+                val child = children.optJSONObject(childIndex) ?: return null
+                // Never let a conditional direct or reject rule shield a later
+                // mesh destination. Every OR branch must supply its own ranges.
+                if (mesh && mode == "and" && conditionKeys.any(child::has)) {
+                    if (!condition(child, budget)) return null
+                    required--
+                    continue
+                }
+                val ranges = if (child.opt("type") == "logical") logical(child, budget, mesh, depth + 1)
+                    else leaf(child, budget)
+                for (range in ranges ?: return null) {
+                    events.add(Edge(range.first, childIndex, false, true))
+                    events.add(Edge(range.last + 1, childIndex, false, false))
                 }
             }
+            if (required == 0) return null
             // Overlapping prefixes within one child still count as one vote
             // in an AND. Avoid pairwise intersections for large prefix sets.
             events.sortBy { it.position }
             val active = mutableMapOf<Int, Int>()
+            val result = mutableListOf<LongRange>()
             var start: Long? = null
             for (event in events) {
                 val count = (active[event.priority] ?: 0) + if (event.add) 1 else -1
@@ -118,11 +199,11 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 if (active.size >= required) {
                     if (start == null) start = event.position
                 } else if (start != null) {
-                    if (start < event.position) edges.claim(start until event.position, mesh)
+                    if (start < event.position) result.add(start until event.position)
                     start = null
                 }
             }
-            return left
+            return result
         }
 
         /** Use only explicit destinations from the validated transport graph.
@@ -132,7 +213,7 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
             if (overlayTags.isEmpty()) return null
             val rules = config.optJSONObject("route")?.optJSONArray("rules") ?: return null
             val edges = mutableListOf<Edge>()
-            var remaining = MAX_PREFIXES
+            val budget = Budget()
             for (index in 0 until rules.length()) {
                 val rule = rules.optJSONObject(index) ?: continue
                 val action = rule.optString("action")
@@ -142,16 +223,16 @@ internal class NetBirdWifiRoutes private constructor(private val ranges: List<Lo
                 if (tag.isNullOrEmpty() && action != "reject") continue
                 val mesh = action != "reject" && tag != null && tag in overlayTags
                 if (rule.opt("type") == "logical") {
-                    remaining = logical(rule, mesh, remaining, edges)
-                    if (remaining < 0) return null
+                    val ranges = logical(rule, budget, mesh)
+                    if (budget.remaining < 0) return null
+                    ranges?.forEach { edges.claim(it, mesh) }
                     continue
                 }
                 if (!mesh && rule.keys().asSequence().any { it !in simple }) continue
                 val values = rule.opt("ip_cidr") ?: continue
                 val array = values as? JSONArray
                 val count = array?.length() ?: 1
-                if (count > remaining) return null
-                remaining -= count
+                if (!budget.take(count)) return null
                 for (i in 0 until count) {
                     val raw = (array?.opt(i) ?: values) as? String ?: continue
                     val range = literal(raw) ?: continue

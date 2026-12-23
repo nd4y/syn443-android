@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class SupportStatusVpnIntent(val generation: Long, val desiredOn: Boolean)
 
-internal enum class ForegroundSupportKind { STATUS, RECONNECT }
+internal enum class ForegroundSupportKind { STATUS, RECONNECT, ARCHIVE }
 
 internal enum class SupportStatusStage(val wire: String) {
     PENDING("pending"), OFFER("offer"), PREPARING("preparing"), PREVIEW("preview"),
@@ -61,6 +61,7 @@ internal class SupportStatusForeground(
     var physical: PhysicalIdentityRoute? = null
     var offer: SupportStatusOffer? = null
     var reconnectOffer: SupportReconnectOffer? = null
+    var archive: SupportArchiveReview? = null
     var sessionUntil = 0L
     var result: SupportStatusResult? = null
     var snapshot: SupportStatusSnapshot? = null
@@ -103,12 +104,18 @@ internal class SupportStatusForeground(
     fun clearPayload() {
         offer = null
         reconnectOffer = null
+        if (archive != null) {
+            archive?.close()
+            archive = null
+            transport = null
+        }
         result = null
         snapshot = null
         captured = null
     }
 
     fun offerExpiryMs(): Long? = offer?.permit?.expiresAtMs ?: reconnectOffer?.permit?.expiresAtMs
+        ?: archive?.offer?.permit?.expiresAtMs
 
     fun view(remainingMs: Long = 0): JSONObject = supportStatusState(stage).apply {
         if (stage == SupportStatusStage.OFFER || stage == SupportStatusStage.PREVIEW) {
@@ -116,7 +123,9 @@ internal class SupportStatusForeground(
             put("recipient", "control_plane").put("expiresAtMs", checkNotNull(offerExpiryMs()))
                 .put("remainingMs", remainingMs)
         }
-        if (stage == SupportStatusStage.PREVIEW) {
+        if (stage == SupportStatusStage.PREVIEW && kind == ForegroundSupportKind.ARCHIVE) {
+            checkNotNull(archive).appendPreview(this)
+        } else if (stage == SupportStatusStage.PREVIEW) {
             val time = checkNotNull(captured)
             put("capturedAfterMs", time.lowerMs).put("capturedBeforeMs", time.upperMs)
             put("snapshot", checkNotNull(snapshot).reviewFields())

@@ -39,7 +39,8 @@ object RouteSnapshot {
     // copying targets, expected bodies or signed profiles into route memory.
     internal class AdaptiveTarget
     private data class Row(val id: String,val tag: String,val type: String,val required: Boolean,val checks: JSONArray,val profile: RouteCheckProfile?,
-                           val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean) {
+                           val chain: List<String>,val rules: Int,val assignedCheckEligible: Boolean,
+                           val selectorMembers: Set<String>, val canConfirm: Boolean) {
         val adaptiveTarget = if (required && type == "syn443-adaptive") AdaptiveTarget() else null
     }
     // The native runner stops at the first unsuccessful check. A route-level
@@ -172,6 +173,7 @@ object RouteSnapshot {
         timings = timings - static
         codes = codes - static
         measuredPaths = measuredPaths - static
+        measuredDials = measuredDials - static
         checkPlans = checkPlans - static
         mixedStarts = emptyMap()
     }
@@ -195,6 +197,8 @@ object RouteSnapshot {
     private val ipv4Literal=Regex("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}")
     private val ipv6Literal=Regex("[0-9a-fA-F:.]{2,45}")
     private var measuredPaths=emptyMap<String,JSONArray>()
+    private var selectedDials = emptyMap<String, AdaptiveDialCommit>()
+    private var measuredDials = emptyMap<String, Pair<String, AdaptiveDialCommit>>()
     private var checkPlans=emptyMap<String,JSONObject>()
     private val codesAllowed=setOf("ok","outbound_unavailable","cancelled","dial_failed","unsupported","ssh_banner_mismatch","tls_failed","request_failed","response_failed","http_response_mismatch","exit_evidence_invalid","exit_ip_mismatch","exit_country_mismatch","path_changed","check_timeout","probe_unavailable")
     private val completedProbeFailures=setOf("dial_failed","ssh_banner_mismatch","tls_failed","request_failed","response_failed","http_response_mismatch","check_timeout")
@@ -208,7 +212,12 @@ object RouteSnapshot {
 
     fun validate(config: JSONObject) = validate(config, null)
     internal fun validate(config: JSONObject, paths: TransportPaths.Capabilities?) {
-        if(!config.has("route_checks"))return
+        require(inspectRows(config, paths).isEmpty()) { "status_requires_independent_check" }
+    }
+    /** Keep old rows visible after an upgrade, without accepting them for activation. */
+    private fun inspectRows(config: JSONObject, paths: TransportPaths.Capabilities?): Set<String> {
+        if(!config.has("route_checks"))return emptySet()
+        val unproven = mutableSetOf<String>()
         // configure() can restore a snapshot independently of EngineConfig.
         // Every current method opens a TCP stream, including TLS and SSH banner checks.
         val capabilities by lazy(LazyThreadSafetyMode.NONE) { paths ?: TransportPaths.validate(config) }
@@ -225,9 +234,11 @@ object RouteSnapshot {
             require(tag in tags && seen.add(tag))
             require(tag in capabilities.tcpTags) { "check_tcp_unavailable" }
             if(item.has("required")) require(item.get("required") is Boolean)
+            val required = item.optBoolean("required")
             val profile = RouteCheckPlans.profile(item)
             if (profile != null) {
                 if (profile.hasIPv6Target()) require(tag in capabilities.ipv6Tags) { "check_ipv6_unavailable" }
+                if (required && !profile.hasSelectionProof()) unproven += tag
                 continue
             }
             val checks=item.getJSONArray("checks");require(checks.length() in 1..4)
@@ -259,14 +270,17 @@ object RouteSnapshot {
                 if(method=="https_exit_country")require((uri.rawPath.isNullOrEmpty() || uri.rawPath=="/") && uri.rawQuery==null &&
                     target.all {it.code in 33..126} && '\\' !in target && '#' !in target && !uri.rawAuthority.endsWith(":"))
             }
+            if (required && !RouteCheckProfile.hasSelectionProof(
+                    (0 until checks.length()).map { checks.getJSONObject(it).getString("method") })) unproven += tag
         }
         RouteCheckPlans.requireConcrete(config)
+        return unproven
     }
     @Synchronized fun configure(raw:String?, hash:String) {
         val config=JSONObject(raw ?: """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}""")
-        if(raw!=null && RouteCheckPlans.requiresStrictInspection(config))io.syn443.policy.RouteCheckProfiles.inspectEngine(raw)
+        if(raw!=null && RouteCheckPlans.requiresStrictInspection(config))io.syn443.policy.RouteCheckProfiles.inspectSnapshotStructure(raw)
         if(revision==hash && rows.isNotEmpty()) return
-        validate(config)
+        val unproven = inspectRows(config, null)
         failover=ManagedFailoverPlan.read(config)
         val outbounds=config.getJSONArray("outbounds")
         val tags=(0 until outbounds.length()).associate {outbounds.getJSONObject(it).getString("tag") to "route-${it+1}"}
@@ -291,9 +305,13 @@ object RouteSnapshot {
                 }
                 val next=cursor.optString("detour");cursor=(0 until outbounds.length()).map {outbounds.getJSONObject(it)}.firstOrNull {it.optString("tag")==next}
             }
+            val selectorMembers = if (config.has("adaptive_routes") && o.opt("type") == "selector") {
+                val members = o.getJSONArray("outbounds")
+                (0 until members.length()).map { checkNotNull(tags[members.getString(it)]) }.toSet()
+            } else emptySet()
             Row(checkNotNull(tags[tag]),tag,o.getString("type"),p?.optBoolean("required")==true,checks,profile,chain,
                 (0 until rules.length()).count {rules.optJSONObject(it)?.optString("outbound")==tag} + if(route?.optString("final")==tag) 1 else 0,
-                assignedCheckEligible)
+                assignedCheckEligible, selectorMembers, tag !in unproven)
         }
         mixedRows = if (config.has("adaptive_routes")) rows.filter { it.type != "syn443-adaptive" && it.configured() } else emptyList()
         revision=hash;invalidate()
@@ -311,6 +329,8 @@ object RouteSnapshot {
 
     @Synchronized fun invalidate() {
         overlayProgress = null
+        selectedDials = emptyMap()
+        measuredDials = emptyMap()
         current=null;validatedBatch=null;pending="";queued=emptySet();observations=emptyMap();searchScope=null;searches=emptyMap();selectedHistory=emptyMap();ingressDependencies=emptyMap();codes=emptyMap();timings=emptyMap();durations=emptyMap();receipts=emptyMap();measuredPaths=emptyMap();checkPlans=emptyMap();lastStarted=-60_000;mixedStarts=emptyMap();activationAttempt=null
         completedReceipt="";requestedMeasurement=null;reserveRecovery=null;failoverAdmission=null;activeFailoverProgram=null;failoverShadow=null;batchSequence=0;confirmingFailure=false;skippedMeteredReserves=false;manualContext=null;adaptiveManual=null;addressedKey=null}
     @Synchronized fun due(intervalMs:Long=60_000):Boolean {
@@ -320,12 +340,18 @@ object RouteSnapshot {
     @Synchronized fun owner(scope:RouteScope?){if(live!=scope){invalidate();live=scope}}
     /** Coordinator-prepared diagnostics only; never route evidence. */
     @Synchronized internal fun adaptiveSearch(scope:RouteScope,states:Map<String,AdaptiveSearchState>,
-        dependencies:Map<String,IngressDependencyCooldown> = emptyMap()) {
+        dependencies:Map<String,IngressDependencyCooldown> = emptyMap(),
+        selected:Map<String,AdaptiveDialCommit> = emptyMap()) {
         if(scope!=live || states.size>16 || dependencies.size>16)return
         // Copy only configured adaptive rows. No graph IDs, paths, receipts or
         // native scopes are exposed by this additive diagnostic projection.
         searchScope=scope
         searches=rows.filter {it.type=="syn443-adaptive"}.mapNotNull {row->states[row.tag]?.let {row.id to it}}.toMap()
+        selectedDials = rows.mapNotNull { row ->
+            if (searches[row.id] != AdaptiveSearchState.VERIFIED) return@mapNotNull null
+            selected[row.tag]?.let { row.id to it }
+        }.toMap()
+        measuredDials = measuredDials.filterValues { (id, dial) -> selectedDials[id]?.matches(dial) == true }
         ingressDependencies=rows.filter {it.type=="syn443-adaptive"}.mapNotNull {row->dependencies[row.tag]?.let {row.id to it}}.toMap()
     }
 
@@ -337,6 +363,8 @@ object RouteSnapshot {
         ingressDependencies=ingressDependencies.filterKeys { id -> rows.none { it.id==id && it.tag in tags } }
         val ids=rows.filter {it.type=="syn443-adaptive" && it.tag in tags}.map {it.id}.toSet()
         if(adaptiveManual?.id?.let { it in ids }==true)adaptiveManual=null
+        selectedDials = selectedDials - ids
+        measuredDials = measuredDials.filterValues { it.first !in ids }
         selectedHistory = selectedHistory - ids
         observations=observations-ids;codes=codes-ids;timings=timings-ids;receipts=receipts-ids
         measuredPaths=measuredPaths-ids;checkPlans=checkPlans-ids;durations=durations-ids
@@ -369,6 +397,7 @@ object RouteSnapshot {
         val httpCheck = method == "https_204" || method == "https_status" || method == "https_body"
         val compatible = when (code) {
             "tls_failed" -> method in tlsMethods
+            "ssh_banner_mismatch" -> method == "ssh_banner"
             "response_failed" -> httpCheck || exitCheck
             "http_response_mismatch" -> httpCheck
             // Invalid exit evidence can implicate the service. A valid but
@@ -393,7 +422,7 @@ object RouteSnapshot {
         val row=rows.singleOrNull {it.tag==tag && it.type=="syn443-adaptive"} ?: return
         val projection=row.profile?.let {RouteCheckPlans.projection(checkPlan,it,if(ok)"TRUE" else if(code=="probe_unavailable")"UNKNOWN" else "FALSE")}
         // A selected path alone cannot confirm the current signed V2 predicates.
-        if (ok && row.profile != null && projection == null) {
+        if (ok && (!row.canConfirm || row.profile != null && projection == null)) {
             selectedHistory = selectedHistory - row.id
             recordMissingResult(row.id, scope, measuredAt, "probe_unavailable")
             return
@@ -548,6 +577,21 @@ object RouteSnapshot {
         completedReceipt=""
         return wire
     }
+    // Retain only the already acknowledged selection. Raw dial metadata never leaves this method.
+    private fun witnessedDial(scope: RouteScope, id: String, path: JSONArray, result: JSONObject): Pair<String, AdaptiveDialCommit>? {
+        if (scope != live || scope.config != revision || searchScope != scope || path.length() !in 2..64 ||
+            path.opt(0) != id || mixedRows.none { it.id == id }) return null
+        val ids = (0 until path.length()).map { path.opt(it) as? String ?: return null }
+        // A valid terminal receipt cannot prove an edge missing from its parent selector.
+        if (ids.distinct().size != ids.size || ids.zipWithNext().any { (parent, child) ->
+            rows.none { it.id == parent && it.type == "selector" && child in it.selectorMembers }
+        }) return null
+        val terminal = ids.last()
+        val commit = selectedDials[terminal] ?: return null
+        if (!commit.witnessedBy(result.optJSONObject("adaptiveDial"))) return null
+        return terminal to commit
+    }
+
     @Synchronized fun update(scope:RouteScope,raw:String):Boolean {
         if(raw.length>16_384 || current!=scope || pending.isEmpty())return false
         val value=JSONObject(raw)
@@ -568,6 +612,7 @@ object RouteSnapshot {
         val measuredInRequest = mutableSetOf<String>()
         var nextObservations=observations;var nextCodes=codes;var nextTimings=timings;var nextReceipts=receipts;var nextPaths=measuredPaths;var nextPlans=checkPlans
         val nextDurations = durations.toMutableMap()
+        val nextDials = measuredDials.toMutableMap()
         var nextProgress = overlayProgress
         for(i in 0 until results.length()) {
             val r=results.getJSONObject(i);val id=r.getString("id");val nativeCode=r.getString("code")
@@ -584,8 +629,9 @@ object RouteSnapshot {
                 RouteCheckPlans.projection(r.optJSONObject("checkPlan"),it,
                     if(nativeOK)"TRUE" else if(nativeComplete)"FALSE" else "UNKNOWN")
             }
-            // Named profiles require the exact positive predicate evidence.
-            val inconsistentSuccess=nativeOK && profile!=null && diagnostic==null
+            // A pre-upgrade status-only row cannot promote a matching HTTP
+            // code. A named profile must also prove its exact predicates.
+            val inconsistentSuccess=nativeOK && (!row.canConfirm || profile!=null && diagnostic==null)
             val complete=nativeComplete && !inconsistentSuccess
             if(addressed && !complete)continue
             measuredInRequest += id
@@ -605,8 +651,19 @@ object RouteSnapshot {
                     val measured = (0 until path.length()).map { path.getString(it) }
                     nextDurations[id] = RouteProbeDurations.append(durations[id], measured, pending, sampled, r.getLong("elapsedMs"))
                 } else nextDurations.remove(id)
+                nextDials.remove(id)
                 nextPaths=if(complete)nextPaths+(id to path) else nextPaths-id
-                nextPlans=if(diagnostic!=null)nextPlans+(id to diagnostic) else nextPlans-id
+                nextPlans=if(diagnostic!=null && !inconsistentSuccess)nextPlans+(id to diagnostic) else nextPlans-id
+            }
+            // The runner withholds socket attribution in partial heartbeats. Attach it only
+            // on the final report and only to exactly the observation retained above.
+            if (!running && ok && r.has("adaptiveDial")) {
+                val retained = nextObservations[id]
+                if (retained != null && retained.complete && retained.ok && retained.scope == scope &&
+                    retained.elapsedMs == sampled && nextCodes[id] == code && nextReceipts[id] == pending &&
+                    nextTimings[id] == r.getLong("elapsedMs") && nextPaths[id]?.toString() == path.toString()) {
+                    witnessedDial(scope, id, path, r)?.let { nextDials[id] = it }
+                }
             }
             if (row.type == "netbird" && !running) {
                 // A repeated heartbeat cannot attribute a different terminal
@@ -619,6 +676,7 @@ object RouteSnapshot {
             }
         }
         durations=nextDurations
+        measuredDials = nextDials
         overlayProgress=nextProgress
         observations=nextObservations;codes=nextCodes;timings=nextTimings;receipts=nextReceipts;measuredPaths=nextPaths;checkPlans=nextPlans
         if(addressed) {
@@ -638,6 +696,7 @@ object RouteSnapshot {
         timings = timings - id
         durations = durations - id
         measuredPaths = measuredPaths - id
+        measuredDials = measuredDials - id
         checkPlans = checkPlans - id
         receipts = receipts - id
     }
@@ -794,11 +853,16 @@ object RouteSnapshot {
             val sample = observations[row.id]?.takeIf { sameOwner && it.scope == scope }
             val checking = activeOwner && row.id in queued
             val state=if(scope==null) {if(on) RouteState.UNAVAILABLE else RouteState.OFF} else RouteEvidence.classify(on,ready,scope,sample,checking,now)
+            // Retain the measured hop IDs under this owner. Each reader gets its own mutable array.
+            val path = JSONArray()
+            if (sample != null) measuredPaths[row.id]?.let { retained ->
+                for (i in 0 until retained.length()) path.put(retained.get(i))
+            }
             JSONObject().put("id",row.id).put("label",row.tag.take(80)).put("type",row.type).put("required",row.required).put("state",state.name.lowercase(java.util.Locale.ROOT))
                 .put("configured",row.configured()).put("chain",JSONArray(row.chain)).put("routingRules",row.rules)
                 .put("individualCheck",currentSnapshot && row.individuallyCheckable())
                 .put("checkPending",checking)
-                .put("measuredPath",if(sample!=null)measuredPaths[row.id] ?: JSONArray() else JSONArray())
+                .put("measuredPath",path)
                 .put("reason",if(sample!=null)codes[row.id] ?: "not_checked" else "not_checked")
                 .put("ageMs",if(sample!=null && now>=sample.elapsedMs)now-sample.elapsedMs else JSONObject.NULL)
                 .put("latencyMs",if(sample!=null)timings[row.id] ?: JSONObject.NULL else JSONObject.NULL)
@@ -811,6 +875,13 @@ object RouteSnapshot {
                     }
                     if (currentSnapshot && state == RouteState.WORKING && row.id !in queued) {
                         durations[row.id]?.summary(now)?.let { value.put("durationDistribution", it) }
+                        if (scope != null && searchScope == scope) measuredDials[row.id]?.let { (terminal, dial) ->
+                            if (searches[terminal] == AdaptiveSearchState.VERIFIED && terminal !in queued &&
+                                selectedDials[terminal]?.matches(dial) == true && dial.sameHops(measuredPaths[terminal]) &&
+                                RouteEvidence.classify(on, ready, scope, observations[terminal], false, now) == RouteState.WORKING) {
+                                value.put("measuredAdaptiveHops", JSONArray(dial.hops))
+                            }
+                        }
                         if (sample != null && (measuredPaths[row.id]?.length() ?: 0) > 0) {
                             val remaining = RouteEvidence.DEFAULT_TTL_MS - (now - sample.elapsedMs)
                             if (remaining > 0) row.confirmedExitClass()?.let { exitClass ->

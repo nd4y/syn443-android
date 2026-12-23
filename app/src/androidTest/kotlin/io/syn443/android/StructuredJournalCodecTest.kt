@@ -79,11 +79,17 @@ class StructuredJournalCodecTest {
         val raw = StructuredJournalCodec.encode(frame())
         val text = raw.toString(Charsets.UTF_8)
         val secret = "synthetic-private-material"
+        val code = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { it.toByte() })
+        val link = "syn443://enroll/v1?service=fixture&origin=https%3A%2F%2Fapi.example.invalid&code=$code&bootstrap=x.y.z"
+        val note = "synthetic-abandon-" + java.util.UUID.randomUUID()
         val malformed = mutableListOf(
             changed(raw) { it.put("path", secret) },
             changed(raw) { it.remove("committed") },
             changed(raw) { it.put("SchemaVersion", it.remove("schemaVersion")) },
             changed(raw) { row(it).put("message", secret) },
+            changed(raw) { row(it).put("link", link) },
+            changed(raw) { row(it).getJSONObject("detail").put("code", code) },
+            changed(raw) { row(it).getJSONObject("detail").put("error", "$note $link") },
             changed(raw) { row(it).getJSONObject("detail").put("headers", JSONObject().put("authorization", secret)) },
             changed(raw) { row(it).getJSONObject("detail").put("code", secret) },
             changed(raw) { row(it).getJSONObject("detail").put("phase", secret) },
@@ -110,12 +116,18 @@ class StructuredJournalCodecTest {
         )
         malformed += changed(raw) { row(it).getJSONObject("detail").put("code", "x".repeat(65)) }
         malformed.forEach { candidate -> rejected { StructuredJournalCodec.decode(candidate) } }
-        val sanitized = event(1, EventDetail.Lifecycle(EventPhase.RECOVERING, EventCode.fromWire(secret)))
-        val sanitizedFrame = StructuredJournalCodec.decode(StructuredJournalCodec.encode(JournalFrame(frame().committed, listOf(sanitized))))
-        val projection = StructuredJournalCodec.projectedLine(sanitizedFrame.events.single()).toString(Charsets.UTF_8)
-        assertFalse(projection.contains(secret))
-        assertEquals("redacted", JSONObject(projection).getString("code"))
-        assertNull(EventPhase.fromWire(secret))
+        for (input in listOf(secret, code, link, "$note $link")) {
+            val sanitized = event(1, EventDetail.Lifecycle(EventPhase.RECOVERING, EventCode.fromWire(input)))
+            val encoded = StructuredJournalCodec.encode(JournalFrame(frame().committed, listOf(sanitized)))
+            val decoded = StructuredJournalCodec.decode(encoded)
+            val projection = StructuredJournalCodec.projectedLine(decoded.events.single()).decodeToString()
+            for (marker in listOf(secret, code, "syn443://enroll/", note)) {
+                assertFalse(encoded.decodeToString().contains(marker))
+                assertFalse(projection.contains(marker))
+            }
+            assertEquals("redacted", JSONObject(projection).getString("code"))
+            assertNull(EventPhase.fromWire(input))
+        }
     }
 
     @Test fun registeredRefreshArchiveContainsOnlyClosedLocalEvidence() {

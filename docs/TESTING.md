@@ -1,10 +1,60 @@
 # Testing and release gates
 
+## Engine class boundary
+
+Both Android build variants collect the production classes from the app
+project before D8. The check also reads the compiled main classes from
+every declared core module. A clean, variant-specific staging directory
+prevents debug-only classes from satisfying the release check. Missing
+inputs, duplicate files and incomplete module coverage fail the job.
+
+Only the Android engine host service and its nested classes may refer to
+the gomobile packages. Typed class references, method signatures, generic
+signatures and annotations count. Text literals do not. This static check
+cannot detect dynamically constructed reflective lookups and does not
+prove runtime connectivity or feature availability.
+
+## Mesh bootstrap and manual enrollment
+
+A NetBird DNS server refers to one peer by its outbound tag. The resolver
+graph follows that dependency through the upstream transport and rejects
+a circular bootstrap before rendering. Tests cover explicit, inherited and
+transitive resolvers, a wrong peer, a numeric first hop and independent DNS.
+An application DNS default alone does not bootstrap a proxy hostname.
+
+The manual enrollment screen runs with a test provider and the normal
+invitation controller. A lost reply and HTTP 503 preserve the original
+claim and device key. Two explicit retries reach pending approval without
+opening a browser. The fixture holds automatic polling to isolate each tap.
+These checks run on disposable emulators.
+
+## Interrupted chat delivery
+
+On a disposable Android emulator the test APK seeds a two-part synthetic
+attachment in the normal encrypted queue. The enrolled VPN starts before
+the chat opens. A loopback server accepts part zero and drops the response.
+The driver backgrounds the app and disables emulator Wi-Fi in airplane mode.
+An explicit server outage also covers the reverse ADB connection, which
+would otherwise remain available when the physical network disappears.
+
+The driver requires a new network epoch and an HTTP 204 through the proxy
+before restoring the chat service. The engine and controller PIDs, VPN
+intent, restart budget, assignment and registration must survive. The
+foreground chat must query upload status, finish only the missing part,
+send once and show one message with a save action. The server compares
+both parts and the complete digest. Only the outcome goes into JUnit.
+Separate Compose cases cover activity recreation during a retry delay
+and invalidation of stale attempts when the login generation changes.
+The activity owns only in-memory retry timing and error categories.
+Process death and real device radio performance are separate checks.
+
 ## Chat markup attachments
 
 On each supported Android API, the controller tests read synthetic HTML
 and SVG through FileProvider, reopen the encrypted outbox and verify
-opaque file bytes and sanitized names. Local IPC replies exercise the
+opaque file bytes and sanitized names. Compose renders untrusted markup
+as literal text. A tap on it cannot launch a URL or download a file. The
+save button selects the original attachment. Local IPC replies exercise the
 download client, digest checks and cleanup after a denied part or changed
 payload. These tests have no live account and do not operate the system
 file picker. The server access tests run in the control-plane repository.
@@ -708,7 +758,13 @@ The [enrolled native VPN](enrolled-vpn.md) adds three controller cases for authe
 
 [Health attribution](health-attribution.md) raises the required health JVM minimum to21. It tests frozen timeout stages, queued timeout and queued cancellation without mislabeling local capacity as a network failure. Cold-start physical attribution remains separate.
 
-Support chat adds encrypted SQL, account fencing, 25 MiB chunks, real photo/video compression and cancellation checks. The minimum is 110 outcomes on every emulator API. API37 excludes only the crashing virtual `c2.goldfish.h264.decoder`; a mandatory selection test preserves the remaining codec order, and the same successful 1080p-to-720p H264/AAC compression assertions still run. Physical codec behavior requires separate device evidence. Test-fixture cleanup removes AtomicFile sidecars and preserves the original failure if cleanup also fails. A lost refresh response must resume its exact persisted operation through chat without a manual login or controller restart; a stale generation cannot admit that request. An obsolete boot or expired three-minute retry window still requires reauthentication before any chat request.
+Support chat adds encrypted SQL, account fencing, 25 MiB chunks, real photo/video compression and cancellation checks. The minimum is 110 outcomes on every emulator API. API37 excludes only the crashing virtual `c2.goldfish.h264.decoder`; a mandatory selection test preserves the remaining codec order, and the same successful 1080p-to-720p H264/AAC compression assertions still run. Physical codec behavior requires separate device evidence. The composer cancellation
+case starts a real export, suspends the return from startup and requires a handler
+callback on the same worker before the UI cancels. Blocking that thread would
+also block Media3's callbacks. The composer stays busy until the startup barrier
+is released. The test then checks that no draft or send escaped cancellation,
+the input is unchanged and temporary files are gone. A separate test cancels
+a real export on its first progress notification. Test-fixture cleanup removes AtomicFile sidecars and preserves the original failure if cleanup also fails. A lost refresh response must resume its exact persisted operation through chat without a manual login or controller restart; a stale generation cannot admit that request. An obsolete boot or expired three-minute retry window still requires reauthentication before any chat request.
 
 A publisher requiring a fresh authentication receipt must end provisioning with NEEDS_REAUTH. The TLS-authenticated API error409/reauthentication_required is distinct from an idempotency conflict; malformed JSON remains invalid. Identity minimum:80 actual JVM methods. Reauthentication must keep the same Keystore key, owner and server device, fence previous browser/activation results, survive interrupted protected-state replacement and reject account or device substitution. Fresh signed policy must retain the prior epoch and rollback floor even after an expired time anchor.
 
@@ -1151,15 +1207,17 @@ private destinations stay unchanged.
 An explicit prefix can point at NetBird directly or through a selector.
 Earlier unconditional CIDR routes can cover all or part of a later prefix.
 A conditional route through another outbound cannot exclude every app and
-port. The warning indicates possible overlap, not the actual selected exit.
-The projected input is bounded to 4096 explicit prefixes. Absence of a
-warning cannot certify disjoint routes. A single layer of AND or OR may
-combine plain IPv4 destination predicates. Overlap within one child
-counts once in an AND. All children share the same prefix limit with
-ordinary rules. Unsupported groups are skipped as a whole so partial
-matches cannot mask later mesh destinations. Dynamic SDK routes,
-domain-only, inverted, nested and mixed predicates and IPv6 remain outside
-this comparison.
+port. The warning indicates possible overlap. Absence of a warning cannot
+certify disjoint routes. Nested AND and OR rules can combine explicit
+address ranges. Overlap within one child counts once in an AND. An IPv6
+range contributes no IPv4 addresses. A mesh AND can limit traffic to a
+port, domain or domain suffix in a separate child. The warning uses the
+intersection of its explicit CIDRs. Each OR branch still needs explicit
+ranges. The comparison never resolves names. Each condition accepts up
+to 32 distinct ports and 64 distinct names per domain field. The limit
+of 4096 values covers these conditions and all projected prefixes.
+Unsupported groups are skipped as a whole. Dynamic SDK routes, inverted
+predicates and local IPv6 conflicts remain outside this comparison.
 
 The emulator gate requires NetBirdWifiRoutesTest and the Wi-Fi warning case
 in PhysicalLinkDetailsTest. They cover priority, adjacent subnets, the
@@ -1188,7 +1246,7 @@ questions from an earlier phase, respectively, before and during the sample
 call. No names, addresses or challenge values are exported. The fixture
 keeps its original deadline and sends each question only once.
 
-The native transport matrix requires 124 Go run/pass pairs in each of the
+The native transport matrix requires 189 Go run/pass pairs in each of the
 ordinary and race streams. It covers XHTTP client/server modes on h2 and h3,
 blocked UDP, IPv6 TCP and UDP payloads over VLESS and loopback AAAA lookups.
 The DNS transports are UDP, TCP, TLS, HTTPS, QUIC and HTTP/3. Each runs inside
@@ -1200,7 +1258,15 @@ DNS question reaches the resolver. Question counts are checked again after
 shutdown to catch late retries.
 
 SSH cases cover password authentication, a four-hop key route, server pins,
-invalid settings, TCP forwarding and explicit UDP refusal. DNS over SSH
+invalid settings, TCP forwarding and explicit UDP refusal. The private
+catalogue builds an HTTP CONNECT → SOCKS → SSH → VLESS/XHTTP path from
+four ordered profiles with no preconfigured detours. A TCP echo verifies
+the h2 stream-one exit. A wrong SSH host key must prevent password
+submission and the XHTTP connection. With a wrong VLESS UUID, SSH
+authenticates and forwards to XHTTP but the echo target receives no
+connection. Each listener counts accepted connections through shutdown.
+
+DNS over SSH
 uses TCP, TLS and HTTPS. An invalid SSH pin prevents the resolver handshake.
 An untrusted resolver certificate permits a ClientHello but no DNS question.
 The outer links use IPv4 loopback. Provider and physical carrier acceptance
@@ -1220,6 +1286,15 @@ this check before starting the SDK.
 The guard applies only when every reachable default exit is IPv4-only. It
 does not change signed policy bytes, remove working IPv6 paths from mixed
 groups or establish reachability on a physical network.
+
+At dial time a selected SOCKS4 or SOCKS4a hop refuses IPv6 locally. This
+decision applies to the destination of that specific hop. SOCKS4 keeps
+ordered IPv4 answers from the managed resolver. SOCKS4a still forwards
+names for remote resolution. The wire tests require zero connections to
+the proxy and the target on refusal, positive payloads through both IPv4
+variants and SOCKS5 IPv6, and a SOCKS4a remote name. A local refusal must
+leave URL test history intact and cannot complete a failed route probe.
+A real dial error with the same message must still count as a failure.
 
 Every selectable branch is visited. Route depth counts proxy hops separately
 from selector nesting. A TCP entry can carry a VLESS datagram inside h2.
@@ -1397,3 +1472,81 @@ The recovery tests cover the capability decision on Wi-Fi and cellular.
 The emulator exercises a delayed interface before and during bind, the
 unchanged restart budget and policy expiry during the wait. These fixtures
 do not determine why a particular emulator lost connectivity after reboot.
+
+## Registration and local sign-out
+
+Each Android image must provide the six instrumentation outcomes in
+`DEVICE_UNLINK_REQUIRED`. Exercise a confirmed device revoke, a lost reply,
+a new owner arriving with an older cleanup request still pending, and a
+returning owner. Signing out removes local keys. Only a successful revoke
+response proves server registration withdrawal. An acknowledgement for a
+later owner cleanup request does not attest to the outcome for a specific
+peer. Neither result confirms that a provider disabled a proxy or that the
+broker removed a NetBird peer. Keep these observations in app memory for the
+current generation. Do not infer prior registration from an empty session
+after restart, or expose the result via the debugging interface.
+
+## Diagnostic archive and explicit route selection
+
+The Android JVM suite checks the signed archive offer against current authority,
+the exact reviewed ZIP, the binary header and the original acceptance window.
+The shared Android vector contains one synthetic health component. Its exact ZIP
+and manifest must also pass the server verifier. The empty framing vector alone
+cannot pass the content check. An unknown nested field must be rejected even
+when the sender recomputes all hashes. Tests model the data formats only.
+No automatic collection or remote archive request is enabled by these checks.
+The ordinary offline bundle remains a different format. An actual upload still
+requires a current independently established authority, foreground review,
+authenticated transport and a matching receipt.
+
+The decision comparator may receive an explicitly eligible direct path.
+The managed adaptive proxy catalogue only admits one to four proxy hops.
+Test both boundaries independently. A fast static direct probe must never
+replace the required evidence for an unavailable chain.
+
+## Instrumentation time budgets
+
+Run the login controller, admin editor and operation route tests in one
+separate instrumentation process with a shared 600 second limit. The original
+main and VPN lifecycle deadlines remain independent. Require the exact union
+of the three disjoint result sets, including every source method in its
+expected class. An incomplete phase fails the run. The host job has room
+for the extra process on all three API levels. Actual device deadlines do
+not change.
+
+## In-app support archive review
+
+The device must have a current online assignment and an authenticated session.
+Use the support screen on a validated, unmetered Wi-Fi route. A foreground
+lookup requests the device's current authority before reading a signed offer.
+A disabled endpoint or expired authority cannot grant permission. The preview
+button prepares versions.json and health.json in memory, alongside a manifest.
+Verify the displayed values, byte count and SHA-256 against the canonical ZIP.
+Only a separate confirmation may submit that same artifact. The operator
+cannot use a command to start collection or to bypass either action.
+
+Exercise cancellation before collection, after preview, and on each dispatch
+edge. Also replace the physical network, owner, policy and login. Any such
+change invalidates the review. Check that an interrupted upload with no receipt
+is never reported as successful or silently retried. Verify exact JSON and
+binary limits, nonce challenge handling, authorization refresh, and receipt
+binding in the identity JVM suite. Require each named transport, HTTP, owner and
+screen test to have a real passing outcome. Hosted tests use synthetic data.
+No rollout of remote collection or production operator grants is implied.
+
+## Measured route order
+
+Exercise an ordinary chain and an adaptive path independently. The route
+card and manual lookup must show the same entry-to-exit order for a fresh
+successful check. A selector identifies a choice and is never a proxy hop.
+An adaptive commit by itself cannot prove which socket another check used.
+For a selector reaching an adaptive group, require the dialled connection
+to match that exact selection and the current owner. Require every adjacent
+pair to be a declared selector edge. Exercise a sibling with the same terminal,
+a skipped selector and duplicate or decreasing native selection tokens on
+a recheck of the identical path. Only a newer selection can confirm a new
+dial for that group under the same owner. Only the ordered
+profile IDs may reach the UI. An older selection, changed group, additional
+proxy wrapper, unverified measurement or ambiguous dial must withhold this
+attribution. The check outcome and routing decisions remain independent.
+The exit node and a country confirmed by an HTTPS check are separate facts.

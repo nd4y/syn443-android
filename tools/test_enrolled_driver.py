@@ -6,7 +6,9 @@ import json
 import os
 import subprocess
 import xml.etree.ElementTree as ET
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -842,6 +844,262 @@ class SignedPolicyReadinessTest(unittest.TestCase):
         self.assertFalse(committed_online(dict(ready, engineActive=False), 2))
 
 
+class OnlineUpgradeTest(unittest.TestCase):
+    ci = {'GITHUB_ACTIONS': 'true', 'SYN443_CI_AVD': 'syn443-ci'}
+    emulator = [b'syn443-ci\nOK\n', b'ranchu\n', b'35\n']
+
+    def test_online_upgrade_rejects_non_ci_or_wrong_avd_before_setup(self):
+        for env, responses in [({}, []), (dict(self.ci, SYN443_CI_AVD='other'), []),
+                               (self.ci, [b'other\nOK\n']), (self.ci, self.emulator[:1] + [b'physical']),
+                               (self.ci, self.emulator[:2] + [b'34'])]:
+            with self.subTest(env=env, responses=responses), patch.dict(os.environ, env, clear=True), \
+                    patch.object(driver.sys, 'argv', ['driver', '--online-upgrade']), \
+                    patch.object(driver, 'adb', side_effect=responses) as adb, patch.object(driver, 'Server') as server:
+                with self.assertRaises(ValueError):
+                    driver.main()
+                self.assertEqual(adb.call_count, len(responses))
+                server.assert_not_called()
+
+    def test_online_upgrade_requires_the_exact_increment_and_recorded_apk_pair(self):
+        with TemporaryDirectory() as root, patch.dict(os.environ, dict(self.ci, RUNNER_TEMP=root)):
+            directory = Path(root) / 'upgrade-fixture'
+            directory.mkdir()
+            (Path(root) / 'base-debug.apk').write_bytes(b'base')
+            (directory / 'new-debug.apk').write_bytes(b'candidate')
+            receipt = dict(previous=10, following=11, baseSha256=hashlib.sha256(b'base').hexdigest(),
+                           candidate=dict(bytes=9, sha256=hashlib.sha256(b'candidate').hexdigest()))
+            for change in [{}, {'following': 10}, {'following': 12}, {'sameVersionRollback': True},
+                           {'baseSha256': 'wrong'}, {'candidate': {}}, {'previous': True}]:
+                (directory / 'upgrade.json').write_text(json.dumps(dict(receipt, **change)), encoding='utf-8')
+                with self.subTest(change=change), patch.object(driver, 'adb', side_effect=self.emulator + [b' versionCode=10\n']):
+                    if change:
+                        with self.assertRaises(ValueError):
+                            driver.online_upgrade_fixture()
+                    else:
+                        self.assertEqual(driver.online_upgrade_fixture(), receipt)
+
+    def test_duplicate_process_or_tunnel_sample_is_terminal_even_inside_a_poll(self):
+        link = b'1: lo: <UP>\n2: tun0: <UP,POINTOPOINT>\n'
+        for pids, data in [([ControlUnavailable()], link), (['11', ControlUnavailable()], link),
+                           (['11', '12'], link + b'3: tun1: <UP>\n'), (['11', '12'], b'')]:
+            with patch.object(driver, 'pid', side_effect=pids), patch.object(driver, 'adb', return_value=data):
+                with self.assertRaises(AssertionError):
+                    driver._upgrade_owners()
+        original = ('11', '12', b'2')
+        with patch.object(driver, '_upgrade_owners', side_effect=[original, AssertionError('concurrent owner')]):
+            with self.assertRaisesRegex(AssertionError, 'concurrent owner'):
+                with driver._watch_upgrade_owners(original):
+                    pass
+
+    def upgrade(self, mode='automatic', fault=None):
+        self.steps = []
+        fixture = SimpleNamespace(sessions={'key': {'deviceId': 'device'}}, registrations=1, revision=1,
+                                  policy_requests=1, envelopes={('key', 1): b'one'})
+        proxy = SimpleNamespace(progress=1)
+        status = dict(generation=7, desiredOn=True, phase='Online', engineStateKnown=True, engineActive=True,
+                      intentBoot=5, resumeRequired=False, configRevision='config', eventSequence=3,
+                      events=[dict(phase='Online', sequence=3, intentGeneration=7)],
+                      policy=dict(managed=True, source='account', activeRevision=1, phase='committed'))
+        auth = dict(generation=14, phase='POLICY_CACHED')
+
+        def adb(*args, **kwargs):
+            if args[:2] == ('install', '-r'):
+                self.steps.append('install')
+                if fault == 'install-ack':
+                    raise subprocess.TimeoutExpired('install', 120)
+                if mode == 'automatic':
+                    proxy.progress += 1
+                    if fault != 'stale':
+                        status['events'].append(dict(phase='Online', sequence=4, intentGeneration=7))
+                else:
+                    status.update(engineActive=False, resumeRequired=mode == 'marker')
+                    if mode == 'restricted':
+                        status.update(phase='NeedsAction', reason='os_start_restricted')
+                if fault == 'key':
+                    fixture.sessions = {'new': {'deviceId': 'device'}}
+                if fault == 'device':
+                    fixture.sessions['key']['deviceId'] = 'other'
+                if fault == 'registration':
+                    fixture.registrations += 1
+                if fault == 'auth':
+                    auth['generation'] += 1
+                if fault == 'intent':
+                    status['desiredOn'] = False
+                if fault == 'generation':
+                    status['generation'] += 1
+                if fault == 'permission':
+                    status.update(phase='NeedsPermission', reason='vpn_permission_required')
+                return b'Success\n'
+            if args == ('shell', 'run-as', PACKAGE, 'cat', 'no_backup/vpn-intent.json'):
+                self.steps.append('passive')
+                return json.dumps(status).encode()
+            if args == ('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity'):
+                self.steps.append('open')
+                status.update(resumeRequired=True, phase='NeedsAction', reason='explicit_resume_required')
+                return b''
+            self.fail('Unexpected emulator operation')
+
+        def control(method):
+            if 'install' in self.steps and 'passive' not in self.steps:
+                self.fail('Provider initialized before passive observation')
+            if method == 'status':
+                return copy.deepcopy(status)
+            if method == 'auth-status':
+                return auth
+            self.steps.append(method)
+            if method == 'connect':
+                if fault == 'connect-ack':
+                    raise ControlUnavailable()
+                status.update(generation=8, resumeRequired=False, engineActive=True, phase='Online')
+                return dict(generation=8)
+            if method == 'policy-refresh':
+                if fault != 'unsigned':
+                    fixture.policy_requests += 1
+                fixture.envelopes['other' if fault == 'foreign' else 'key', fixture.revision] = b'two'
+                status['policy']['activeRevision'] = fixture.revision
+                return {}
+            self.fail('Unexpected provider command')
+
+        def owners(**kwargs):
+            if 'install' not in self.steps or fault == 'old-owner':
+                return ('11', '12', b'2')
+            if not status['engineActive'] and fault != 'premature':
+                return ('21', '', None)
+            return ('21', '22', b'3')
+
+        def traffic(_):
+            self.steps.append('traffic')
+            if fault == 'traffic' and 'install' in self.steps:
+                raise AssertionError('No application reply')
+
+        with ExitStack() as stack:
+            for name, effect in [('adb', adb), ('call', control), ('installed_version', [10, 11]),
+                                 ('installed_uid', [1, 2 if fault == 'uid' else 1, 1]),
+                                 ('_upgrade_owners', owners), ('exchange_through_proxy', traffic),
+                                 ('await_condition', lambda predicate, timeout: self.assertTrue(predicate()))]:
+                stack.enter_context(patch.object(driver, name, side_effect=effect))
+            stack.enter_context(patch.object(driver, '_watch_upgrade_owners', return_value=nullcontext()))
+            stack.enter_context(patch.object(driver, 'upgrade_directory', return_value=Path('private')))
+            output = stack.enter_context(patch('sys.stdout', new_callable=io.StringIO))
+            driver.check_online_upgrade(fixture, proxy, 14, {'previous': 10, 'following': 11})
+            return output.getvalue()
+
+    def test_recovered_online_generation_uses_no_ui_or_connect_and_refreshes_with_the_same_key(self):
+        self.assertEqual(self.upgrade(), 'Online upgrade recovery: automatic\n')
+        self.assertEqual(self.steps, ['traffic', 'install', 'passive', 'traffic', 'policy-refresh', 'traffic'])
+
+    def test_explicit_connect_only_after_missing_marker_or_os_restriction_without_engine(self):
+        for mode in ['marker', 'restricted']:
+            self.assertEqual(self.upgrade(mode), 'Online upgrade recovery: explicit\n')
+            self.assertEqual(self.steps, ['traffic', 'install', 'passive', 'open', 'connect', 'traffic', 'policy-refresh', 'traffic'])
+            with self.assertRaises(AssertionError):
+                self.upgrade(mode, 'premature')
+            self.assertNotIn('connect', self.steps)
+
+    def test_missing_acknowledgements_never_repeat_install_or_connect(self):
+        for command, error in [('install', subprocess.TimeoutExpired), ('connect', ControlUnavailable)]:
+            with self.assertRaises(error):
+                self.upgrade('marker', command + '-ack')
+            self.assertEqual(self.steps.count(command), 1)
+
+    def test_stale_or_changed_evidence_and_missing_traffic_are_not_repaired_by_connect(self):
+        for fault in ['stale', 'old-owner', 'permission', 'uid', 'key', 'device', 'auth', 'registration',
+                      'intent', 'generation', 'unsigned', 'foreign', 'traffic']:
+            with self.subTest(fault=fault), self.assertRaises(AssertionError):
+                self.upgrade(fault=fault)
+            self.assertNotIn('connect', self.steps)
+
+
+class EnrolledForceStopTest(unittest.TestCase):
+    def exercise(self, fault=''):
+        key = ('bound', 'device')
+        fixture = SimpleNamespace(registrations=1, sessions={key[0]: {'deviceId': key[1]}}, revision=2,
+                                  policy_requests=1, envelopes={(key[0], 2): b'two'})
+        proxy = SimpleNamespace(progress=1)
+        stage = 'online'
+        auth = dict(generation=14, phase='POLICY_CACHED')
+        status = dict(generation=7, desiredOn=True, phase='Online', engineStateKnown=True, engineActive=True,
+                      intentBoot=5, resumeRequired=False, configRevision='config',
+                      policy=dict(managed=True, source='account', activeRevision=2, phase='committed'))
+        events = []
+
+        def adb(*args):
+            nonlocal stage
+            if args == ('emu', 'avd', 'name'):
+                return b'syn443-ci\nOK\n'
+            if args == ('shell', 'getprop', 'ro.hardware'):
+                return b'ranchu'
+            if args == ('shell', 'getprop', 'ro.build.version.sdk'):
+                return b'35'
+            if args == ('shell', 'am', 'force-stop', PACKAGE):
+                self.assertEqual(stage, 'online')
+                stage = 'stopped'
+            elif args == ('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity'):
+                self.assertEqual(stage, 'stopped')
+                stage = 'paused'
+                status.update(resumeRequired=True, phase='NeedsAction', reason='explicit_resume_required', engineActive=False)
+                if fault == 'auth':
+                    auth['generation'] += 1
+                if fault == 'new-device':
+                    fixture.sessions[key[0]]['deviceId'] = 'other'
+                if fault == 'key':
+                    fixture.sessions = {'replacement': {'deviceId': key[1]}}
+                if fault == 'registration':
+                    fixture.registrations += 1
+            else:
+                self.fail('Unexpected ADB operation')
+            events.append(stage)
+
+        def owners(*, ready=False):
+            if stage == 'online':
+                return '11', '12', b'3'
+            if stage == 'stopped':
+                return ('', '', None) if fault != 'restart' else ('21', '', None)
+            if stage == 'paused':
+                return '21', '', None if fault != 'orphan' else b'3'
+            return '21', '22', b'4' if fault != 'old-owner' else b'3'
+
+        def call(operation):
+            nonlocal stage
+            self.assertNotEqual(stage, 'stopped')
+            if operation == 'status':
+                return copy.deepcopy(status)
+            if operation == 'auth-status':
+                return auth.copy()
+            if operation == 'connect':
+                self.assertEqual(stage, 'paused')
+                stage = 'connected'
+                status.update(generation=8, engineActive=True, phase='Online', resumeRequired=False)
+                proxy.progress += 1
+                events.append('connected')
+                return status.copy()
+            self.assertEqual(operation, 'policy-refresh')
+            self.assertEqual(fixture.revision, 3)
+            fixture.policy_requests += 1
+            if fault != 'unsigned':
+                fixture.envelopes[(key[0], 3)] = b'three'
+            status['policy']['activeRevision'] = 3
+            events.append('refresh')
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, GITHUB_ACTIONS='true', SYN443_CI_AVD='syn443-ci'))
+            stack.enter_context(patch.object(driver.time, 'sleep'))
+            for name, fn in [('adb', adb), ('call', call), ('_upgrade_owners', owners),
+                             ('await_condition', lambda predicate, timeout: self.assertTrue(predicate())),
+                             ('exchange_through_proxy', lambda _: events.append('traffic'))]:
+                stack.enter_context(patch.object(driver, name, side_effect=fn))
+            driver.check_enrolled_force_stop(fixture, proxy, 14, key)
+        self.assertEqual(events, ['stopped', 'paused', 'connected', 'refresh', 'traffic'])
+
+    def test_enrolled_stop_defers_provider_and_resumes_once(self):
+        self.exercise()
+
+    def test_enrolled_stop_requires_same_binding_explicit_connect_and_fresh_policy(self):
+        for fault in ['auth', 'new-device', 'key', 'registration', 'restart', 'orphan', 'old-owner', 'unsigned']:
+            with self.subTest(fault=fault), self.assertRaises(AssertionError):
+                self.exercise(fault)
+
+
 class FreshInstallReadinessTest(unittest.TestCase):
     def test_startup_polls_only_reads_and_uses_one_final_signed_out_snapshot(self):
         with patch('run_vpn_process_faults.time.sleep'), patch('run_enrolled_vpn.vpn_stopped', return_value=True), patch('run_enrolled_vpn.call') as invoke:
@@ -1039,3 +1297,264 @@ class StoppedControllerRecoveryTest(unittest.TestCase):
             self.assertEqual('activation_deadline',failure_summary()['policy']['reason'])
         self.assertNotIn('synthetic-secret',json.dumps(result))
         self.assertNotIn('private-fixture',json.dumps(result))
+
+
+class ChatDeliveryDriverTest(unittest.TestCase):
+    def test_interruption_requires_stable_vpn_ownership_and_a_new_network(self):
+        for fault in ('none', 'controller', 'engine', 'policy', 'epoch', 'progress', 'budget',
+                      'intent', 'duplicate', 'registration', 'attachment', 'history', 'session', 'poll'):
+            with self.subTest(fault=fault):
+                self.simulate(fault)
+
+    def test_chat_return_needs_two_consecutive_ready_reads_in_one_epoch(self):
+        for observations in (('unvalidated', 'ready', 'ready'), ('ready', 'new_epoch', 'ready'),
+                             ('ready', 'unavailable', 'ready', 'ready'),
+                             ('ready', 'failed_check', 'ready', 'ready')):
+            with self.subTest(observations=observations):
+                self.simulate('none', observations)
+
+    def test_chat_return_rejects_unconfirmed_wifi_and_stale_or_foreign_checks_before_payload(self):
+        for last, reason in (
+                ('new_epoch', 'waiting_for_confirmation'), ('unavailable', 'control_unavailable'),
+                ('recovering', 'not_committed_online'), ('cellular', 'no_wifi'),
+                ('unvalidated', 'unvalidated_wifi'), ('no_address', 'incomplete_ipv4'),
+                ('no_default', 'incomplete_ipv4'), ('no_health', 'no_current_check'),
+                ('not_current', 'no_current_check'), ('negative_age', 'stale_check'),
+                ('expired', 'stale_check'), ('wrong_epoch', 'wrong_check_owner'),
+                ('wrong_intent', 'wrong_check_owner'), ('wrong_policy', 'wrong_check_owner'),
+                ('empty_checks', 'check_not_passed'), ('failed_check', 'check_not_passed')):
+            with self.subTest(last=last):
+                self.simulate('none', ('ready', last), timeout_reason=reason)
+
+    def test_chat_return_never_polls_past_multiple_process_owners(self):
+        for process in ('engine', 'controller'):
+            with self.subTest(process=process):
+                self.simulate('ambiguous_' + process, ('ready',) * 3)
+
+    def test_chat_return_does_not_retry_failed_payload_or_restore_chat(self):
+        self.simulate('payload')
+
+    def test_chat_return_rechecks_epoch_and_health_immediately_after_payload(self):
+        for fault in ('post_epoch', 'post_check', 'post_unavailable'):
+            with self.subTest(fault=fault):
+                self.simulate(fault)
+
+    def simulate(self, fault, observations=('ready', 'ready'), *, timeout_reason=None):
+        wifi = dict(transport='WIFI', androidValidated=True, ipv4Address=True, ipv4Default=True)
+        state = {'generation': 1, 'desiredOn': True, 'configRevision': 4, 'networkEpoch': 20,
+                 'physicalLink': wifi, 'phase': 'Online', 'engineActive': True,
+                 'policy': {'activationGeneration': 2, 'phase': 'committed', 'activeRevision': 1}}
+        surface = ['main']
+        radio = [True]
+        delivered = []
+        restored = []
+        reads = []
+        post_reads = []
+        payload_error = AssertionError('payload failed')
+        proxy = SimpleNamespace(progress=10)
+        session = {'deviceId': 'synthetic'}
+        scenario = SimpleNamespace(requests=4, dropped=driver.threading.Event(), history=driver.threading.Event())
+        fixture = SimpleNamespace(chat_recovery=scenario, registrations=1, sessions={'fixture': session})
+
+        def call(method):
+            if method == 'auth-status':
+                return {'generation': 3}
+            self.assertEqual(method, 'status')
+            current = copy.deepcopy(state)
+            if 'internetChecks' not in current or restored:
+                return current
+            if len(delivered) == 2:
+                post_reads.append(True)
+                if fault == 'post_unavailable':
+                    raise ControlUnavailable('private-fixture')
+                return current
+            step = observations[len(reads)]
+            reads.append(step)
+            link = current['physicalLink']
+            health = current['internetChecks']
+            batch = health['lastBatch']
+            if step == 'new_epoch':
+                current['networkEpoch'] = state['networkEpoch'] = 23
+                batch['networkEpoch'] = state['internetChecks']['lastBatch']['networkEpoch'] = 23
+            elif step == 'unavailable':
+                raise ControlUnavailable('private-fixture')
+            elif step == 'recovering':
+                current['phase'] = 'Recovering'
+            elif step == 'cellular':
+                link['transport'] = 'CELLULAR'
+            elif step == 'unvalidated':
+                link['androidValidated'] = False
+            elif step == 'no_address':
+                del link['ipv4Address']
+            elif step == 'no_default':
+                link['ipv4Default'] = False
+            elif step == 'no_health':
+                del current['internetChecks']
+            elif step == 'not_current':
+                health['current'] = False
+            elif step in ('negative_age', 'expired'):
+                health['ageMs'] = -1 if step == 'negative_age' else 30_001
+            elif step == 'wrong_epoch':
+                batch['networkEpoch'] -= 1
+            elif step == 'wrong_intent':
+                batch['intentGeneration'] += 1
+            elif step == 'wrong_policy':
+                batch['activationGeneration'] += 1
+            elif step == 'empty_checks':
+                batch['checks'].clear()
+            elif step == 'failed_check':
+                batch['checks'].append(dict(outcome='FAIL', failure='private-fixture'))
+            else:
+                self.assertEqual('ready', step)
+            return current
+
+        def adb(*args):
+            if args[1:4] == ('cmd', 'connectivity', 'airplane-mode'):
+                return b'enabled'
+            if args[1:3] == ('svc', 'wifi'):
+                radio[0] = args[-1] == 'enable'
+                if not radio[0]:
+                    self.assertEqual('home', surface[0])
+                    self.assertTrue(scenario.dropped.is_set())
+                    state.update(phase='NoNetwork', reason='network_unavailable', physicalLink=None, networkEpoch=21)
+                    if fault == 'intent':
+                        state['generation'] += 1
+                    if fault == 'budget':
+                        state['heavyWallMs'] = [42]
+                else:
+                    state.update(phase='Online', physicalLink=wifi, networkEpoch=21 if fault == 'epoch' else 22)
+                    # Both observations can refer to the very same successful batch.
+                    batch = dict(networkEpoch=state['networkEpoch'], intentGeneration=1, activationGeneration=2,
+                                 sampledElapsedMs=500, checks=[dict(outcome='PASS')])
+                    state['internetChecks'] = dict(current=True, ageMs=100, lastBatch=batch)
+                    if fault == 'policy':
+                        state['policy']['activationGeneration'] += 1
+                    if fault != 'progress':
+                        proxy.progress += 1
+                return
+            if args[1:3] == ('am', 'start'):
+                self.assertEqual([True], restored)
+                surface[0] = 'main'
+                return
+            self.assertEqual(('input', 'keyevent'), args[1:3])
+            surface[0] = {'KEYCODE_HOME': 'home', 'KEYCODE_BACK': 'main'}[args[-1]]
+
+        def show():
+            self.assertEqual('main', surface[0])
+            surface[0] = 'chat'
+            if restored:
+                scenario.history.set()
+            else:
+                scenario.dropped.set()
+
+        def restore():
+            self.assertEqual(['Online', 'Online'], delivered)
+            self.assertEqual([True], post_reads)
+            self.assertTrue(radio[0])
+            self.assertEqual('home', surface[0])
+            restored.append(True)
+            if fault == 'registration':
+                fixture.registrations = 2
+            if fault == 'session':
+                session['deviceId'] = 'another'
+
+        def pid(suffix):
+            if fault == 'ambiguous_' + suffix[1:] and len(reads) == 1:
+                raise ControlUnavailable('private-fixture')
+            return 'rotated' if fault == suffix[1:] and not radio[0] else suffix
+
+        def verify():
+            self.assertNotIn(fault, ('duplicate', 'attachment'))
+
+        scenario.restore, scenario.verify = restore, verify
+        def wait(seconds):
+            self.assertGreater(seconds, 10)
+            if fault == 'poll':
+                scenario.requests += 1
+
+        def poll(predicate, timeout):
+            for _ in range(len(observations) if timeout == 90 else 1):
+                try:
+                    if predicate():
+                        return
+                except ControlUnavailable:
+                    pass
+            raise driver.RecoveryTimeout('fixture deadline')
+
+        def exchange(_):
+            delivered.append(state['phase'])
+            if len(delivered) == 2:
+                self.assertEqual(list(observations), reads)
+                if fault == 'payload':
+                    raise payload_error
+                if fault == 'post_epoch':
+                    state['networkEpoch'] = state['internetChecks']['lastBatch']['networkEpoch'] = 23
+                if fault == 'post_check':
+                    state['internetChecks']['current'] = False
+
+        def surface_now():
+            if len(delivered) == 2 and not restored:
+                self.assertEqual([True], post_reads)
+            return surface[0]
+
+        with patch.multiple(driver, time=SimpleNamespace(sleep=wait), _require_diagnostic_avd=lambda: None,
+                            adb=adb, call=call, pid=pid,
+                            _chat_surface=surface_now, _show_chat=show, _chat_received=lambda: fault != 'history',
+                            await_condition=poll, exchange_through_proxy=exchange):
+            if timeout_reason:
+                with self.assertRaises(driver.RecoveryTimeout) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertEqual('Chat Wi-Fi recovery timed out: ' + timeout_reason, str(error.exception))
+                self.assertEqual(['Online'], delivered)
+                self.assertFalse(restored)
+            elif fault == 'payload':
+                with self.assertRaises(AssertionError) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertIs(payload_error, error.exception)
+                self.assertEqual(['Online', 'Online'], delivered)
+                self.assertFalse(restored)
+            elif fault.startswith('ambiguous_'):
+                with self.assertRaises(AssertionError) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertEqual('Chat Wi-Fi recovery failed: ambiguous_process_owner', str(error.exception))
+                self.assertEqual(['ready'], reads)
+                self.assertEqual(['Online'], delivered)
+                self.assertFalse(restored)
+            elif fault.startswith('post_'):
+                with self.assertRaises(AssertionError) as error:
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                reason = {'post_epoch': 'epoch_changed', 'post_check': 'no_current_check',
+                          'post_unavailable': 'control_unavailable'}[fault]
+                self.assertEqual('Chat Wi-Fi recovery failed: ' + reason, str(error.exception))
+                self.assertEqual([True], post_reads)
+                self.assertEqual(['Online', 'Online'], delivered)
+                self.assertFalse(restored)
+            elif fault == 'none':
+                driver.enrolled_chat_recovery(fixture, proxy, 3)
+                self.assertEqual(['Online'] * 3, delivered)
+                self.assertEqual('main', surface[0])
+            else:
+                with self.assertRaises(AssertionError):
+                    driver.enrolled_chat_recovery(fixture, proxy, 3)
+                if fault in ('controller', 'engine', 'policy', 'epoch', 'progress', 'budget', 'intent', 'poll'):
+                    self.assertEqual(['Online'], delivered)
+                    self.assertFalse(restored)
+            self.assertTrue(radio[0])
+
+    def test_enrolled_chat_requires_the_exact_outcome(self):
+        import ast
+        root = driver.Path(driver.__file__).parent
+        source = ast.parse((root / 'check_test_evidence.py').read_text(encoding='utf-8'))
+        required = ('io.syn443.android.EnrolledVpn', 'enrolledChatRestoresMissingPartAcrossWifiLossWithoutRestartingVpn')
+        check, = [node for node in source.body if isinstance(node, ast.If) and
+                  any(isinstance(item, ast.Assert) and required[1] in ast.unparse(item) for item in node.body)]
+        code = compile(ast.Module(body=[check], type_ignores=[]), '<chat-evidence>', 'exec')
+        exec(code, dict(mode='emulator', identities=[required]))
+        for cases in ([], [('other', required[1])], [(required[0], 'other')]):
+            with self.assertRaisesRegex(AssertionError, 'Missing interrupted chat delivery outcome'):
+                exec(code, dict(mode='emulator', identities=cases))
+        suite = ast.parse((root / 'run_enrolled_vpn.py').read_text(encoding='utf-8'))
+        plans = [ast.literal_eval(n.value) for n in ast.walk(suite) if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == 'names' for t in n.targets)
+                 and isinstance(n.value, ast.List)]
+        self.assertEqual(1, sum(plan.count(required[1]) for plan in plans))

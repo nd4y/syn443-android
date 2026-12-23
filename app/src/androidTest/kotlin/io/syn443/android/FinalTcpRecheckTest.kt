@@ -2,6 +2,7 @@ package io.syn443.android
 
 import io.syn443.android.vpn.AssignedPolicyRuntime
 import io.syn443.android.vpn.FinalTcpRecheck
+import io.syn443.android.vpn.FirstWifiConfirmation
 import io.syn443.android.vpn.PolicyCheckSnapshot
 import io.syn443.android.vpn.NetworkApplyTiming
 import io.syn443.android.vpn.RuntimePolicies
@@ -12,6 +13,7 @@ import io.syn443.health.Outcome
 import io.syn443.health.Stage
 import io.syn443.health.TlsFailureDetail
 import io.syn443.policy.Journal
+import io.syn443.recovery.Checkpoint
 import io.syn443.recovery.HandoverRecoveryProbe
 import io.syn443.recovery.PhysicalCandidate
 import io.syn443.recovery.PhysicalTransport
@@ -45,6 +47,125 @@ class FinalTcpRecheckTest {
     private val digest = FinalTcpRecheck.reserveProof(listOf(target))
     private val changed = FinalTcpRecheck.reserveProof(listOf(target.copy(target = target.target + "/other")))
     private val responseTimeout = batch(timeout.copy(stage = Stage.RESPONSE))
+
+    private val connected = Checkpoint(desiredOn = true, generation = 1)
+    private val firstOwner = requireNotNull(gate().owner(route = scope.copy(network = native.epoch)))
+    private fun startup(): FirstWifiConfirmation {
+        val commands = FirstWifiConfirmation.Commands()
+        commands.command(Checkpoint(), connected, 1_000)
+        return checkNotNull(commands.bind(connected, native.epoch, true, 1_100))
+    }
+
+    @Test fun firstWifiOnlyBindsOneExplicitFreshStart() {
+        val commands = FirstWifiConfirmation.Commands()
+        fun start(wifiReady: Boolean = true, elapsed: Long = 1_500) =
+            commands.bind(connected, native.epoch, wifiReady, elapsed)
+        assertNull(start()) // Boot or process recovery.
+        for (previous in listOf(Checkpoint(desiredOn = true), Checkpoint(attempt = 1), Checkpoint(nextWallMs = 1))) {
+            commands.command(previous, connected, 1_000)
+            assertNull(start())
+        }
+        commands.command(Checkpoint(), connected, 1_000)
+        assertNull(start(wifiReady = false))
+        assertNull(start())
+        commands.command(Checkpoint(), connected, 1_000)
+        assertNull(start(elapsed = 999))
+        commands.command(Checkpoint(), connected, 1_000)
+        assertNull(start(elapsed = 31_000))
+        commands.command(Checkpoint(), connected, 1_000)
+        assertNull(commands.bind(connected.copy(generation = 2), native.epoch, true, 1_100))
+        val pending = requireNotNull(start())
+        assertNull(start()) // No new grant on native loss or a failed bind.
+        pending.observe(firstOwner, firstOwner, digest, responseTimeout, 2_000, 2_000, 5_000)
+        commands.command(connected, Checkpoint(generation = 2), 5_500)
+        assertFalse(pending.consume(firstOwner, digest, 2_000, 7_000, 7_000, RequiredHealthBackoff(), HandoverRecoveryProbe()))
+
+        // Stop and start can create a new service. The controller still owns the cooldown.
+        fun repeatedStart(generation: Long, now: Long): Boolean {
+            val next = connected.copy(generation = generation)
+            val owner = firstOwner.copy(applied = native.copy(generation = generation),
+                scope = firstOwner.scope.copy(intent = generation))
+            commands.command(Checkpoint(generation = generation - 1), next, now)
+            val first = requireNotNull(commands.bind(next, native.epoch, true, now))
+            first.observe(owner, owner, digest, responseTimeout, now, now, now + 3_000)
+            return first.consume(owner, digest, now, now + 5_000, now + 5_000, RequiredHealthBackoff(), HandoverRecoveryProbe())
+        }
+        assertTrue(repeatedStart(3, 10_000))
+        assertFalse(repeatedStart(5, 20_000))
+        assertTrue(repeatedStart(7, 40_000))
+    }
+
+    @Test fun firstWifiRetryRequiresOneVerifiedHttpsTimeout() {
+        fun pending(result: Batch, owner: FinalTcpRecheck.Owner? = firstOwner, proof: String = digest,
+                    after: FinalTcpRecheck.Owner? = owner, observed: Long = 5_000): Boolean {
+            val start = startup()
+            start.observe(owner, after, proof, result, 2_000, 2_000, observed)
+            // A later timeout never rescues an ineligible first result.
+            start.observe(firstOwner, firstOwner, digest, responseTimeout, 2_000, 2_000, 5_000)
+            return start.pending
+        }
+        for (stage in Stage.entries + null) {
+            assertEquals(stage == Stage.CONNECT || stage == Stage.TLS || stage == Stage.RESPONSE,
+                pending(batch(timeout.copy(stage = stage))))
+        }
+        for (result in listOf(pass204, doubleEof, batch(timeout, timeout), batch(CheckObservation(Outcome.CANCELLED)),
+            batch(CheckObservation(Outcome.DEADLINE)), Batch(listOf(Outcome.FAIL)),
+            batch(CheckObservation(Outcome.FAIL, Failure.TLS, Stage.TLS, tlsDetail = TlsFailureDetail.TRUST)))) {
+            assertFalse(pending(result))
+        }
+        for (owner in listOf(null, gate().owner(), firstOwner.copy(checks = 2), firstOwner.copy(transport = PhysicalTransport.CELLULAR),
+                gate().owner(path = wifi.copy(validated = false)), gate().owner(path = wifi.copy(captive = true)),
+                gate().owner(debug = true), gate().owner(activating = true))) {
+            assertFalse(pending(responseTimeout, owner))
+        }
+        for (targets in listOf(listOf(target, target), listOf(target.copy(required = false)),
+                listOf(target.copy(type = "tls")), listOf(target.copy(target = "http://probe.example.org/")))) {
+            assertFalse(pending(responseTimeout, proof = FinalTcpRecheck.reserveProof(targets)))
+        }
+        assertFalse(pending(responseTimeout, after = firstOwner.copy(assignment = ticket.copy(reauthRevision = 2))))
+        assertFalse(pending(responseTimeout, observed = 7_001))
+    }
+
+    @Test fun firstWifiRetryRequiresCurrentOwnerAndUnexpiredBudget() {
+        fun waiting() = startup().apply {
+            observe(firstOwner, firstOwner, digest, responseTimeout, 2_000, 2_000, 5_000)
+        }
+        val retry = waiting()
+        val backoff = RequiredHealthBackoff()
+        val budget = HandoverRecoveryProbe()
+        assertFalse(retry.due(2_000, 6_999, 6_999, backoff))
+        assertFalse(retry.due(2_000, 7_000, 12_000, backoff))
+        assertFalse(retry.due(2_000, 12_000, 12_000, backoff))
+        assertFalse(retry.due(2_001, 7_100, 7_100, backoff))
+        assertTrue(retry.due(2_000, 7_000, 7_000, backoff))
+        backoff.failed(6_999, 0.0)
+        assertFalse(retry.due(2_000, 7_000, 7_000, backoff))
+        assertTrue(retry.consume(firstOwner, digest, 2_000, 7_999, 7_999, backoff, budget))
+        assertFalse(retry.consume(firstOwner, digest, 2_000, 8_000, 8_000, backoff, HandoverRecoveryProbe()))
+        for (owner in listOf(null, firstOwner.copy(scope = firstOwner.scope.copy(engine = "next")),
+                firstOwner.copy(scope = firstOwner.scope.copy(intent = 2)), firstOwner.copy(scope = scope),
+                firstOwner.copy(scope = firstOwner.scope.copy(config = "b".repeat(64))),
+                firstOwner.copy(assignment = ticket.copy(receipt = "changed")))) {
+            val stale = waiting()
+            assertFalse(stale.consume(owner, digest, 2_000, 8_000, 8_000, backoff, HandoverRecoveryProbe()))
+            assertFalse(stale.pending)
+        }
+        assertFalse(waiting().consume(firstOwner, changed, 2_000, 8_000, 8_000, backoff, HandoverRecoveryProbe()))
+        assertFalse(waiting().consume(firstOwner, digest, 2_000, 8_000, 8_000, backoff, budget))
+    }
+
+    @Test fun firstWifiRetryCannotAccelerateNativeReserve() {
+        val comparison = gate()
+        assertNull(comparison.admit(firstOwner, firstOwner, 2_000, responseTimeout, 5_000, digest))
+        assertNull(comparison.admit(firstOwner, firstOwner, 7_000, responseTimeout, 10_000, digest, initialWifiRetry = true))
+        assertNull(comparison.admit(firstOwner, firstOwner, 7_000, doubleEof, 8_000, digest, initialWifiRetry = true))
+        assertEquals(native, comparison.admit(firstOwner, firstOwner, 17_000, responseTimeout, 20_000, digest))
+        val recovered = gate()
+        assertNull(recovered.admit(firstOwner, firstOwner, 2_000, responseTimeout, 5_000, digest))
+        assertNull(recovered.admit(firstOwner, firstOwner, 7_000, pass204, 8_000, digest, initialWifiRetry = true))
+        assertEquals(native, recovered.arm(firstOwner, firstOwner, pass204, digest, 8_000))
+        assertNull(recovered.admit(firstOwner, firstOwner, 17_000, responseTimeout, 20_000, digest))
+    }
 
     private fun chargedGate() = gate().apply {
         val current = checkNotNull(owner(cellular))
