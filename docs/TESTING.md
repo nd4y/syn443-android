@@ -1,5 +1,18 @@
 # Testing and release gates
 
+## Cross-origin redirects during route checks
+
+Two local HTTPS servers listen on different ports. The first responds with
+302 and a Location pointing to the second. For an empty 204, a body digest,
+an exit IP, a country and GET or HEAD status checks expecting 200, the
+native test requires a failed check, exactly one dial and no connection to
+the second origin. A refusal by the chosen dialer must reach neither server.
+An explicit request to the second origin must succeed. The ordinary and
+race-enabled suites both require all six cases.
+
+These checks do not authorize redirects or establish that an external
+provider has a stable response format.
+
 ## Automatic UDP checks in URLTest groups
 
 Android checks the configured UDP destination and the effective group exits
