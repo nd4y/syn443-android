@@ -11,7 +11,9 @@ func TestRequiredRouteStatusCannotBorrowProofAtNativePreflight(t *testing.T) {
 	redirect.ExpectedStatus = 302
 	dial := routeCheck{Method: "tcp", Target: "service.example.invalid:443"}
 	empty := routeCheck{Method: "https_204", Target: "https://health.example.invalid/empty"}
-	nodes := []probeOutbound{{Tag: "primary", Kind: "direct"}, {Tag: "other", Kind: "direct"}}
+	// Emit the actual policy fields. The preflight-only probeOutbound
+	// also contains a nil member list that is invalid in a named plan.
+	nodes := []map[string]string{{"tag": "primary", "type": "direct"}, {"tag": "other", "type": "direct"}}
 	other := map[string]any{"outbound": "other", "required": true, "checks": []routeCheck{empty}}
 	check := func(label string, required bool, checks []routeCheck, profile *routeCheckProfile, want bool) {
 		t.Helper()
@@ -22,6 +24,9 @@ func TestRequiredRouteStatusCannotBorrowProofAtNativePreflight(t *testing.T) {
 			row["checks"] = checks
 		}
 		raw := privateAdaptiveMarshal(t, map[string]any{"outbounds": nodes, "route_checks": []any{row, other}})
+		if _, profiles, err := routeProfileMetadata(string(raw)); err != nil || (profile != nil) != (profiles["primary"] != nil) {
+			t.Fatal("invalid signed profile metadata", label, err)
+		}
 		var cfg routeProbeConfig
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			t.Fatal("invalid preflight fixture", label, err)
