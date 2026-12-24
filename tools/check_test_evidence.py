@@ -232,6 +232,9 @@ if mode=="recovery":
     }} <= set(identities), "Missing restoration ownership, freshness or timeout checks"
     assert ("io.syn443.recovery.PhysicalNetworkSelectionTest","captiveCandidateCannotBeSelectedEvenWithPriorProof") in {
         (c.get("classname"),c.get("name")) for c in cases}, "Required captive network case missing"
+    assert ("io.syn443.recovery.PhysicalNetworkSelectionTest",
+            "capabilityChangesInvalidateProbeContextWithoutChangingPhysicalPath") in set(identities), \
+        "Missing transport change with the same network handle and link properties"
     assert {("io.syn443.recovery.HandoverRecoveryProbeTest", name) for name in {
         "initialWifiSharesTheExistingTransportCooldown",
         "initialWifiDoesNotStealPendingOrSuccessfulHandover",

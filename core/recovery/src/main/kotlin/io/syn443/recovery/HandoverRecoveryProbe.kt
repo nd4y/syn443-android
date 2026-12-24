@@ -6,7 +6,7 @@ import java.util.EnumMap
 class HandoverRecoveryProbe {
     data class Scope(val generation: Long, val epoch: Long, val transport: PhysicalTransport)
 
-    // Preserve only an unused Wi-Fi allowance through the first successful check.
+    // Keep an unused allowance only for the current transport's first success.
     // This time is measured on the monotonic elapsed clock, including suspend.
     private var firstSuccessMs: Long? = null
     private var armed: Scope? = null
@@ -19,9 +19,10 @@ class HandoverRecoveryProbe {
         armed = scope
     }
 
-    fun succeeded(scope: Scope?, validated: Boolean, elapsedMs: Long) {
-        if (scope != null && scope == armed && scope.transport == PhysicalTransport.WIFI &&
-            validated && firstSuccessMs == null) {
+    fun succeeded(scope: Scope?, validated: Boolean, elapsedMs: Long, recoveredFirstTls: Boolean = false) {
+        if (scope != null && scope == armed && firstSuccessMs == null &&
+            (scope.transport == PhysicalTransport.WIFI && validated ||
+                scope.transport == PhysicalTransport.CELLULAR && recoveredFirstTls && elapsedMs >= 0)) {
             firstSuccessMs = elapsedMs
         } else {
             pathChanged(null)
@@ -89,14 +90,25 @@ class HandoverRecoveryProbe {
         scope.transport == PhysicalTransport.CELLULAR && armed == scope && firstSuccessMs == null &&
             pending == null && intervalReady(scope, nowMs)
 
-    fun claimFirstCellularResponse(scope: Scope, nowMs: Long, elapsedMs: Long): Boolean =
-        canConfirmFirstCellularResponse(scope, nowMs) && request(scope, nowMs, elapsedMs = elapsedMs) &&
+    fun claimFirstCellularResponse(scope: Scope, nowMs: Long, elapsedMs: Long, recoveredFirstTls: Boolean = false): Boolean {
+        if (recoveredFirstTls) {
+            val first = firstSuccessMs ?: return false
+            if (scope != armed || scope.transport != PhysicalTransport.CELLULAR) return false
+            if (nowMs < 0 || !intervalReady(scope, nowMs) || elapsedMs < first || elapsedMs - first >= PERIODIC_MS) {
+                discardAfterSuccess()
+                return false
+            }
+            // Spend the same handover allowance as a first response timeout.
+            firstSuccessMs = null
+        }
+        return canConfirmFirstCellularResponse(scope, nowMs) && request(scope, nowMs, elapsedMs = elapsedMs) &&
             dispatched(scope, nowMs, elapsedMs)
+    }
 
     fun request(scope: Scope, nowMs: Long, closedHandshake: Boolean = false, elapsedMs: Long = nowMs): Boolean {
         if (armed != scope) return false
         armed = null
-        if (firstSuccessMs != null && (!closedHandshake || !withinWindow(elapsedMs))) {
+        if (firstSuccessMs != null && (scope.transport != PhysicalTransport.WIFI || !closedHandshake || !withinWindow(elapsedMs))) {
             discardAfterSuccess()
             return false
         }

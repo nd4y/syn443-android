@@ -12,8 +12,12 @@ data class PhysicalCandidate(
 
 data class PhysicalProbeContext(val network: PhysicalCandidate, val linkSignature: String) {
     companion object {
+        // A transport change needs a fresh native acknowledgement even if
+        // Android kept the handle and link properties. Validation and metering
+        // invalidate the probe context without replacing the physical path.
         fun pathChanged(previous: PhysicalProbeContext?, current: PhysicalProbeContext?): Boolean =
             previous?.network?.handle != current?.network?.handle ||
+                previous?.network?.transport != current?.network?.transport ||
                 previous?.linkSignature != current?.linkSignature
     }
 }

@@ -3,6 +3,7 @@ package io.syn443.android.vpn
 import io.syn443.health.Batch
 import io.syn443.health.CheckObservation
 import io.syn443.health.Failure
+import io.syn443.health.HandshakeFailure
 import io.syn443.health.Outcome
 import io.syn443.health.Stage
 import io.syn443.health.TlsFailureDetail
@@ -99,7 +100,7 @@ internal class FinalTcpRecheck {
     private var issuedAt = -1L
     private class CellularEvidence(
         val owner: Owner, val proof: String, val at: Long, val firstResponse: Boolean = false,
-        val verifiedAt: Long? = null,
+        val verifiedAt: Long? = null, val recoveredFirstTls: Boolean = false,
     )
     private var verified: CellularEvidence? = null
     private var awaitingAdmission: CellularEvidence? = null
@@ -148,6 +149,7 @@ internal class FinalTcpRecheck {
     // cannot extend that window. Keep the ordinary failure hint independent.
     fun arm(
         before: Owner?, after: Owner?, batch: Batch, proof: String, completedAt: Long = -1L,
+        firstResponseProof: String = "", startedAt: Long = -1L, observedAt: Long = -1L,
     ): NetworkApplyTiming.Owner? {
         verified = null
         awaitingAdmission = null
@@ -162,6 +164,15 @@ internal class FinalTcpRecheck {
         }
         if (before.applied.epoch <= observedEpoch) return null
         observedEpoch = before.applied.epoch
+        // A 204 obtained only on the replacement socket is a real success.
+        // A new cellular owner may use its unspent handover tick to check
+        // another fresh connection. This is not a request to change members.
+        if (before.transport == PhysicalTransport.CELLULAR && before.applied.epoch > issuedEpoch &&
+            firstResponseProof == proof && row.firstHandshakeFailure == HandshakeFailure.EOF &&
+            startedAt >= 0 && completedAt >= startedAt && freshResponse(completedAt, observedAt) &&
+            observedAt - startedAt <= 5_000L) {
+            confirmation = CellularEvidence(before, proof, startedAt, firstResponse = true, recoveredFirstTls = true)
+        }
         return before.applied
     }
 
@@ -227,6 +238,7 @@ internal class FinalTcpRecheck {
     }
 
     val cellularPending: Boolean get() = confirmation != null
+    val recoveredFirstTls: Boolean get() = confirmation?.recoveredFirstTls == true
 
     // Elapsed time includes suspend. Uptime spacing and backoff are checked by the ordinary probe.
     fun cellularDue(now: Long): Boolean = confirmation?.let { cellularDue(it, now) } == true

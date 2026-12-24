@@ -1287,7 +1287,8 @@ class TunnelService : VpnService() {
     private fun firstWifiDue(now: Long) = !internetHealthy && policyJob == null && healthJob == null &&
         firstWifi?.due(lastProbe, now, SystemClock.elapsedRealtime(), requiredHealthBackoff) == true
 
-    private fun cellularTickDue(now: Long) = !internetHealthy && policyJob == null && finalTcpRecheck.cellularPending &&
+    private fun cellularTickDue(now: Long) = policyJob == null && finalTcpRecheck.cellularPending &&
+        internetHealthy == finalTcpRecheck.recoveredFirstTls &&
         requiredHealthBackoff.cellularConfirmationDue(lastProbe, now) &&
         finalTcpRecheck.cellularDue(SystemClock.elapsedRealtime())
 
@@ -2267,6 +2268,7 @@ class TunnelService : VpnService() {
         val firstWifiRetry = firstWifi?.pending == true && nowMs - lastProbe < HandoverRecoveryProbe.PERIODIC_MS
         if (firstWifiRetry && (earlyHandover || !firstWifiDue(nowMs))) return
         val ownedCellularTick = fromTick && cellularTickDue(nowMs)
+        val recoveredFirstTls = ownedCellularTick && finalTcpRecheck.recoveredFirstTls
         if (!earlyHandover && !ownedCellularTick && !requiredHealthBackoff.ready(nowMs)) {
             if (replaceWifiWake) requiredHealthBackoff.capabilityWakeAt(
                 retryScope, probeContext?.network?.validated == true, lastProbe, nowMs,
@@ -2323,11 +2325,13 @@ class TunnelService : VpnService() {
         if (ownedCellularTick || finalTcpRecheck.cellularPending && startedAt - lastProbe < HandoverRecoveryProbe.PERIODIC_MS) {
             // The ordinary tick keeps spacing and backoff even when the first
             // response timeout also needs the unused path allowance.
-            if (earlyHandover || internetHealthy) return
+            if (earlyHandover || internetHealthy != recoveredFirstTls ||
+                recoveredFirstTls != finalTcpRecheck.recoveredFirstTls) return
             val confirmed = requiredHealthBackoff.consumeCellularConfirmation(lastProbe, startedAt) {
                 val elapsed = SystemClock.elapsedRealtime()
                 finalTcpRecheck.consumeCellular(recheckOwner, FinalTcpRecheck.reserveProof(targets), elapsed) {
-                    retryScope != null && handoverRecoveryProbe.claimFirstCellularResponse(retryScope, startedAt, elapsed)
+                    retryScope != null && handoverRecoveryProbe.claimFirstCellularResponse(
+                        retryScope, startedAt, elapsed, recoveredFirstTls)
                 }
             }
             if (!confirmed) return
@@ -2389,9 +2393,11 @@ class TunnelService : VpnService() {
                 }
                 // Request a native comparison. Only a separate mandatory
                 // check can confirm that the route has recovered.
-                val after = if (recheckOwner != null && host === currentHost && result.complete)
+                // A timed-out confirmation on the same owner must still reach
+                // the ordinary incomplete-result path and retire Online.
+                val after = if (recheckOwner != null && host === currentHost && (result.complete || recoveredFirstTls))
                     runCatching { finalTcpOwner(policies.read(), targets.size, synthetic) }.getOrNull() else null
-                if (firstWifiRetry && (recheckOwner == null || recheckOwner != after)) {
+                if ((firstWifiRetry || recoveredFirstTls) && (recheckOwner == null || recheckOwner != after)) {
                     wifiReturn.observe(null)
                     finalTcpRecheck.resetSeries()
                     return@post
@@ -2402,12 +2408,13 @@ class TunnelService : VpnService() {
                 val issuedUptime = SystemClock.uptimeMillis()
                 val proof = if (after != null) FinalTcpRecheck.reserveProof(targets) else ""
                 val fresh = FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)
+                val firstProof = if (fresh && !internetHealthy && retryScope != null &&
+                    handoverRecoveryProbe.canConfirmFirstCellularResponse(retryScope, issuedUptime)) firstResponseProof else ""
                 val admitted = finalTcpRecheck.admit(
                     recheckOwner, after, batchStarted, result, issuedAt, proof,
                     initialWifiRetry = firstWifiRetry,
                     previouslyHealthy = internetHealthy && fresh,
-                    firstResponseProof = if (fresh && !internetHealthy && retryScope != null &&
-                        handoverRecoveryProbe.canConfirmFirstCellularResponse(retryScope, issuedUptime)) firstResponseProof else "",
+                    firstResponseProof = firstProof,
                 )
                 val comparisonSent = admitted?.let { owner ->
                     currentHost != null && runCatching {
@@ -2427,7 +2434,8 @@ class TunnelService : VpnService() {
                 val confirmReserve = pairedReserve && internetHealthy
                 val wifiReserve = pairedReserve && after?.transport == PhysicalTransport.WIFI
                 if (ok && after != null && FinalTcpRecheck.freshResponse(batchCompleted, issuedAt)) {
-                    finalTcpRecheck.arm(recheckOwner, after, result, proof, batchCompleted)?.let { owner ->
+                    finalTcpRecheck.arm(recheckOwner, after, result, proof, batchCompleted,
+                        firstProof, batchStarted, issuedAt)?.let { owner ->
                         runCatching {
                             currentHost?.recheckFinalTcp(owner.session, owner.generation, owner.epoch,
                                 batchCompleted, proof, true)
@@ -2460,7 +2468,8 @@ class TunnelService : VpnService() {
                     ?.adaptiveNetworkMode()?.takeUnless { it == NetworkMode.UNKNOWN }
                     ?.let { ProbeMeasurement(batchDuration, it) }
                 if (ok) {
-                    handoverRecoveryProbe.succeeded(retryScope, probeContext?.network?.validated == true, SystemClock.elapsedRealtime())
+                    handoverRecoveryProbe.succeeded(retryScope, probeContext?.network?.validated == true,
+                        SystemClock.elapsedRealtime(), finalTcpRecheck.recoveredFirstTls)
                     internetHealthy=true
                     val now = SystemClock.uptimeMillis()
                     if (stableSince == 0L) stableSince = now
