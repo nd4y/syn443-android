@@ -190,6 +190,88 @@ class FinalTcpRecheckTest {
         }
     }
 
+    @Test fun lateCellularAdmissionAllowsOneOwnedTickAfterARecent204() {
+        val gate = gate()
+        val owner = requireNotNull(gate.owner(cellular))
+        val health = RequiredHealthBackoff()
+        val path = HandoverRecoveryProbe.Scope(scope.intent, scope.network, PhysicalTransport.CELLULAR)
+        assertEquals(native, gate.arm(owner, owner, pass204, digest, 50_000))
+        assertEquals(native, gate.admit(owner, owner, 60_000, doubleEof, 64_500, digest, previouslyHealthy = true))
+        val request = PolicyCheckSnapshot.ReserveRequest(native, 64_500)
+        val checks = PolicyCheckSnapshot(true) { 64_600L }
+        checks.record(doubleEof, scope.intent, scope.network, scope.activation, request)
+        health.failed(14_550, 0.5)
+        val wake = health.scheduleReserve(10_000, 14_550, 14_500, owner.transport)
+        assertNull(wake)
+        val waiting = FinalTcpRecheck.ReserveWake(request, owner, path, 10_000, 14_500, wake, isHandover = false)
+        assertTrue(waiting.tickOnly)
+        assertFalse(gate.cellularPending)
+        assertFalse(health.ready(20_499))
+        val accepted = requireNotNull(checks.reserveAdmission(native, 64_500, true))
+        fun advance(live: FinalTcpRecheck.Owner = owner, elapsed: Long = 64_600,
+                    receipt: PolicyCheckSnapshot.ReserveRequest = accepted) =
+            waiting.earlier(receipt, live, path, 10_000, elapsed, 14_600, health, handoverPending = false, gate = gate)
+        assertNull(advance(owner.copy(assignment = ticket.copy(receipt = "renewed"))))
+        assertNull(advance(elapsed = 66_501))
+        assertNull(advance(receipt = PolicyCheckSnapshot.ReserveRequest(native, 64_500)))
+        assertFalse(gate.cellularPending)
+        assertEquals(18_601L, advance())
+        assertNull(advance())
+        assertFalse(health.cellularConfirmationDue(10_000, 18_600))
+        assertTrue(health.cellularConfirmationDue(10_000, 19_000))
+        assertFalse(health.ready(19_000))
+        assertTrue(health.consumeCellularConfirmation(10_000, 19_000) { gate.consumeCellular(owner, digest, 69_000) })
+        assertFalse(gate.consumeCellular(owner, digest, 69_001))
+        assertFalse(health.ready(20_499))
+        assertNull(gate.admit(owner, owner, 69_000, doubleEof, 69_500, digest))
+    }
+
+    @Test fun lateCellularTickRejectsMissingReplacedOrExpiredProof() {
+        val afterAck = listOf("dispatch", "expired", "reset-after-ack", "owner-after-ack", "path-after-ack")
+        for (case in listOf("missing", "changed", "stale", "reset", "declined") + afterAck) {
+            val gate = gate()
+            val owner = requireNotNull(gate.owner(cellular))
+            val path = HandoverRecoveryProbe.Scope(scope.intent, scope.network, owner.transport)
+            val proofAt = when (case) {
+                "stale" -> 34_499L
+                "expired" -> 35_000L
+                else -> 50_000L
+            }
+            if (case != "missing") gate.arm(owner, owner, pass204, if (case == "changed") changed else digest, proofAt)
+            assertEquals(native, gate.admit(owner, owner, 60_000, doubleEof, 64_500, digest, previouslyHealthy = true))
+            val request = PolicyCheckSnapshot.ReserveRequest(native, 64_500)
+            val checks = PolicyCheckSnapshot(true) { 64_600L }
+            checks.record(doubleEof, scope.intent, scope.network, scope.activation, request)
+            val health = RequiredHealthBackoff()
+            assertNull(health.scheduleReserve(10_000, 14_550, 14_500, owner.transport))
+            val waiting = FinalTcpRecheck.ReserveWake(request, owner, path, 10_000, 14_500, null, isHandover = false)
+            if (case == "reset") gate.resetSeries()
+            val accepted = checks.reserveAdmission(native, 64_500, case != "declined")
+            val due = accepted?.let {
+                waiting.earlier(it, owner, path, 10_000, 64_600, 14_600, health, handoverPending = false, gate = gate)
+            }
+            if (case in afterAck) {
+                assertEquals(18_601L, due)
+                assertTrue(gate.cellularPending)
+                if (case == "reset-after-ack") gate.resetSeries()
+                if (case == "path-after-ack") gate.pathChanged()
+                val live = if (case == "owner-after-ack") owner.copy(assignment = ticket.copy(receipt = "renewed")) else owner
+                // A capabilities callback invokes probe() directly. The old
+                // tick receipt must never make that independent call ready.
+                assertFalse(case, health.ready(18_700))
+                assertFalse(case, health.consumeCellularConfirmation(10_000, 18_700) {
+                    gate.consumeCellular(live, if (case == "dispatch") changed else digest, 68_700)
+                })
+                assertFalse(case, health.cellularConfirmationDue(10_000, 18_701))
+            } else {
+                assertNull(case, due)
+            }
+            assertFalse(case, health.ready(20_499))
+            assertTrue(case, health.ready(20_500))
+            assertFalse(case, gate.cellularPending)
+        }
+    }
+
     @Test fun firstCellularHandoverCannotSpendAStablePathReceipt() {
         val owner = requireNotNull(gate().owner(cellular))
         val health = RequiredHealthBackoff()

@@ -25,7 +25,7 @@ internal class FinalTcpRecheck {
     }
 
     // A reserve admission only acknowledges delivery. It can shorten the IPC
-    // allowance of an existing reserve wake, never create a new check or mark
+    // allowance of an existing reserve wake or tick fence, never mark
     // the route healthy. The original request object belongs to one batch.
     class ReserveWake(
         private val request: PolicyCheckSnapshot.ReserveRequest,
@@ -33,13 +33,16 @@ internal class FinalTcpRecheck {
         private val handover: HandoverRecoveryProbe.Scope,
         private val started: Long,
         private val issuedUptime: Long,
-        private val scheduled: Long,
+        private val scheduled: Long?,
         val isHandover: Boolean = true,
     ) {
+        val tickOnly: Boolean get() = scheduled == null
+
         fun earlier(
             accepted: PolicyCheckSnapshot.ReserveRequest, live: Owner?,
             pending: HandoverRecoveryProbe.Scope?, lastStart: Long, elapsed: Long,
             uptime: Long, backoff: RequiredHealthBackoff, handoverPending: Boolean = true,
+            gate: FinalTcpRecheck? = null,
         ): Long? {
             if (request !== accepted || request.owner != owner.applied || live != owner ||
                 handoverPending != isHandover || owner.checks != 1 ||
@@ -47,7 +50,18 @@ internal class FinalTcpRecheck {
                 pending != handover || handover.transport != owner.transport ||
                 handover.generation != owner.scope.intent || handover.epoch != owner.scope.network ||
                 started != lastStart || !freshResponse(request.issuedAt, elapsed)) return null
-            return backoff.confirmReserveDelivery(started, issuedUptime, scheduled, uptime, owner.transport)
+            if (!tickOnly) return backoff.confirmReserveDelivery(started, issuedUptime, scheduled, uptime, owner.transport)
+            // Only a previously verified cellular target may use an existing
+            // tick. Neither an unacknowledged one-way IPC nor an earlier
+            // admission can set this flag or spend the confirmation budget.
+            if (isHandover || owner.transport != PhysicalTransport.CELLULAR || gate == null ||
+                gate.issuedAt != request.issuedAt) return null
+            val evidence = gate.awaitingAdmission ?: return null
+            if (evidence.owner != owner || !gate.cellularDue(evidence, elapsed)) return null
+            return backoff.confirmReserveDelivery(started, issuedUptime, null, uptime, owner.transport)?.also {
+                gate.awaitingAdmission = null
+                gate.confirmation = evidence
+            }
         }
     }
 
@@ -83,8 +97,12 @@ internal class FinalTcpRecheck {
     private var observedEpoch = -1L
     private var issuedEpoch = -1L
     private var issuedAt = -1L
-    private class CellularEvidence(val owner: Owner, val proof: String, val at: Long, val firstResponse: Boolean = false)
+    private class CellularEvidence(
+        val owner: Owner, val proof: String, val at: Long, val firstResponse: Boolean = false,
+        val verifiedAt: Long? = null,
+    )
     private var verified: CellularEvidence? = null
+    private var awaitingAdmission: CellularEvidence? = null
     private var confirmation: CellularEvidence? = null
     private var lastConfirmationAt = -1L
 
@@ -94,6 +112,7 @@ internal class FinalTcpRecheck {
         previous = null
         previousStart = -1L
         verified = null
+        awaitingAdmission = null
         confirmation = null
     }
 
@@ -131,6 +150,7 @@ internal class FinalTcpRecheck {
         before: Owner?, after: Owner?, batch: Batch, proof: String, completedAt: Long = -1L,
     ): NetworkApplyTiming.Owner? {
         verified = null
+        awaitingAdmission = null
         confirmation = null
         if (before == null || before != after || before.applied != applied ||
             before.checks != 1 || !isDigest(proof)) return null
@@ -155,6 +175,7 @@ internal class FinalTcpRecheck {
         if (initialWifiRetry && batch.observations.any { it.outcome == Outcome.FAIL }) return null
         val success = verified
         verified = null
+        awaitingAdmission = null
         confirmation = null
         val first = batch.observations.firstOrNull()
         if (before == null || before != after || before.applied != applied || startedAt < 0 ||
@@ -185,11 +206,14 @@ internal class FinalTcpRecheck {
             }
             return null
         }
+        val matching = success?.takeIf {
+            paired && previouslyHealthy && before == it.owner && reserveProof == it.proof &&
+                startedAt > it.at && elapsedMs - it.at <= MIN_INTERVAL_MS
+        }
         if (before.applied.epoch <= issuedEpoch || issuedAt >= 0 && elapsedMs - issuedAt < MIN_INTERVAL_MS) {
             // Only an exhausted comparison budget can offer a normal check.
             // Never race an admitted comparison, even if its Binder call throws.
-            if (paired && previouslyHealthy && success != null && before == success.owner &&
-                reserveProof == success.proof && startedAt > success.at && elapsedMs - success.at <= MIN_INTERVAL_MS) {
+            if (matching != null) {
                 confirmation = CellularEvidence(before, reserveProof, startedAt)
             }
             return null
@@ -198,17 +222,19 @@ internal class FinalTcpRecheck {
         issuedEpoch = before.applied.epoch
         issuedAt = elapsedMs
         resetSeries()
+        if (matching != null) awaitingAdmission = CellularEvidence(before, reserveProof, startedAt, verifiedAt = matching.at)
         return before.applied
     }
 
     val cellularPending: Boolean get() = confirmation != null
 
     // Elapsed time includes suspend. Uptime spacing and backoff are checked by the ordinary probe.
-    fun cellularDue(now: Long): Boolean {
-        val pending = confirmation ?: return false
-        return now >= pending.at && now - pending.at < HandoverRecoveryProbe.PERIODIC_MS &&
+    fun cellularDue(now: Long): Boolean = confirmation?.let { cellularDue(it, now) } == true
+
+    private fun cellularDue(pending: CellularEvidence, now: Long): Boolean =
+        now >= pending.at && now - pending.at < HandoverRecoveryProbe.PERIODIC_MS &&
+            (pending.verifiedAt == null || now - pending.verifiedAt <= MIN_INTERVAL_MS) &&
             (lastConfirmationAt < 0 || now - lastConfirmationAt >= MIN_INTERVAL_MS)
-    }
 
     fun consumeCellular(owner: Owner?, proof: String, now: Long, claimFirstResponse: () -> Boolean = { false }): Boolean {
         val pending = confirmation ?: return false

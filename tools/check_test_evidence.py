@@ -1260,6 +1260,8 @@ WIFI_RESERVE_ACK_REQUIRED = {
         ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckShortensOnlyOneMatchingWake'),
         ('io.syn443.recovery.RequiredHealthBackoffTest', 'acknowledgedSteadyReserveKeepsCellularBackoffIndependent'),
         ('io.syn443.recovery.RequiredHealthBackoffTest', 'acknowledgedSteadyReserveCannotConsumeAnotherPath'),
+        ('io.syn443.recovery.RequiredHealthBackoffTest', 'lateCellularAdmissionReleasesOnlyTheExistingTick'),
+        ('io.syn443.recovery.RequiredHealthBackoffTest', 'lateTickCannotReplaceAnotherReserveOrIndependentBackoff'),
         ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckPreservesProbeGapAndIndependentBackoff'),
         ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckRejectsStaleAndOverflowingTimes'),
         ('io.syn443.recovery.RequiredHealthBackoffTest', 'wifiReserveAckCannotReviveReplacedProtection'),
@@ -1268,6 +1270,8 @@ WIFI_RESERVE_ACK_REQUIRED = {
         ('io.syn443.android.FinalTcpRecheckTest', 'onlyTheOriginalAdmissionMayAdvanceThePendingWifiCheck'),
         ('io.syn443.android.FinalTcpRecheckTest', 'steadyConfirmationRespectsBothTransportsWithoutUsingHandoverAllowance'),
         ('io.syn443.android.FinalTcpRecheckTest', 'firstCellularHandoverCannotSpendAStablePathReceipt'),
+        ('io.syn443.android.FinalTcpRecheckTest', 'lateCellularAdmissionAllowsOneOwnedTickAfterARecent204'),
+        ('io.syn443.android.FinalTcpRecheckTest', 'lateCellularTickRejectsMissingReplacedOrExpiredProof'),
         ('io.syn443.android.FinalTcpRecheckTest', 'reserveAckCannotTransferAcrossOwnersOrCreateANewWake'),
     ],
 }
