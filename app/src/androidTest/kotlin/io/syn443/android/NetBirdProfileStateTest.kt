@@ -79,6 +79,25 @@ class NetBirdProfileStateTest {
             assertEquals(path, report.getString("controlTransport"))
             assertFalse(report.toString().contains("private-fixture"))
         }
+        val peer = overlay.getJSONObject("peer_state")
+        for (field in listOf("selected_proxy", "proxy_group")) {
+            peer.put(field, "private-fixture")
+            val hidden = observed("DIRECT")
+            assertEquals("unknown", hidden.getString("control"))
+            assertEquals("unknown", hidden.getString("controlTransport"))
+            assertFalse(hidden.toString().contains("private-fixture"))
+            peer.put(field, "")
+            assertEquals("direct", observed("DIRECT").getString("controlTransport"))
+        }
+        peer.put("mode", "vless")
+        assertEquals("unknown", observed("DIRECT").getString("controlTransport"))
+        peer.put("mode", "direct")
+        overlay.put("mode", "vless")
+        assertEquals("unknown", observed("DIRECT").getString("controlTransport"))
+        overlay.put("mode", "direct").put("peer_state", JSONObject.NULL)
+        assertEquals("unknown", observed("DIRECT").getString("controlTransport"))
+        overlay.remove("peer_state")
+        assertEquals("direct", observed("DIRECT").getString("controlTransport"))
         overlay.put("configuredInRunningProfile", false)
         assertEquals("unknown", observed("VLESS").getString("control"))
         overlay.remove("configuredInRunningProfile")
@@ -340,6 +359,27 @@ class NetBirdProfileStateTest {
         withdrawn(direct, 25_001)
         state.put("selected_proxy", "edge-a")
         withdrawn(direct)
+        assertNull(read(direct).mode)
+        val freshDirect = fresh()
+        val peer = freshDirect.getJSONObject("peer_state")
+        fun observed() = NetBirdConnectionState.from(freshDirect, 0, now, now - 30_000, 30_000)
+        for (field in listOf("selected_proxy", "proxy_group")) {
+            for (bad in listOf("edge-a", " ", JSONObject.NULL, false, 0, JSONObject(), org.json.JSONArray())) {
+                peer.put(field, bad)
+                assertEquals(NetBirdConnectionState.UNKNOWN, observed())
+                assertEquals(NetBirdConnectionState.UNKNOWN, OverlayProviderHealth.netBirdState(freshDirect))
+                assertNull(read(freshDirect).mode)
+            }
+            peer.put(field, "")
+            assertEquals(NetBirdConnectionState.DIRECT, observed())
+            peer.remove(field)
+            assertEquals(NetBirdConnectionState.DIRECT, observed())
+        }
+        val oldDirect = NetBirdReportFixture.overlay()
+        oldDirect.getJSONObject("peer_state").put("proxy_group", "auto")
+        assertNull(read(oldDirect).mode)
+        oldDirect.getJSONObject("peer_state").put("proxy_group", "")
+        assertEquals("direct", read(oldDirect).mode)
         val legacy = selectedUpstream().put("phase", "Connected").apply {
             remove("configuredInRunningProfile")
             remove("connectionState")
@@ -369,6 +409,16 @@ class NetBirdProfileStateTest {
         transport.assertTextContains("Через VLESS: edge-a")
         relay.assertTextContains("Серверы relay · подключено 1 из 2")
         peer.assertTextContains("подключён · relay", substring = true)
+        fun direct(group: Any) = fresh().also {
+            it.getJSONObject("peer_state").put("sampled_at", Instant.now().toString()).put("proxy_group", group)
+        }
+        compose.runOnIdle { sample.value = direct("auto") }
+        transport.assertTextContains("Способ подключения: неизвестно")
+        peer.assertTextContains("состояние неизвестно · путь н/д", substring = true)
+        compose.runOnIdle { sample.value = direct("") }
+        transport.assertTextContains("Подключение напрямую; relay используется как резерв")
+        compose.runOnIdle { sample.value = live("edge-a", 1) }
+        transport.assertTextContains("Через VLESS: edge-a")
         compose.runOnIdle { sample.value = JSONObject(sample.value.toString()).put("connectionState", "UNKNOWN") }
         transport.assertTextContains("Через VLESS: ожидание")
         relay.assertTextContains("Серверы relay · н/д")
@@ -498,6 +548,12 @@ class NetBirdProfileStateTest {
         fun state(age: Long = 0, since: Long = now - 30_000, elapsed: Long = 30_000) =
             NetBirdConnectionState.from(overlay, age, now, since, elapsed)
         assertEquals(NetBirdConnectionState.DIRECT, state())
+        peer.put("proxy_group", "auto").put("selected_proxy", "edge-a")
+        overlay.put("mode", "vless")
+        peer.put("mode", "vless")
+        assertEquals(NetBirdConnectionState.VLESS, state())
+        peer.put("mode", "direct").put("proxy_group", "").put("selected_proxy", "")
+        overlay.put("mode", "direct")
         peer.put("peers", org.json.JSONArray().put(JSONObject().put("state", "disconnected")))
         overlay.getJSONObject("diagnostics").put("state", "unavailable")
         assertEquals(NetBirdConnectionState.DIRECT, state())
@@ -576,6 +632,17 @@ class NetBirdProfileStateTest {
         overlay.assertTextContains("NetBird · ждём свежие данные")
         compose.runOnIdle { snapshot.value = live(0) }
         overlay.assertTextContains("NetBird напрямую · управление и сигнализация доступны")
+        for (invalid in listOf("edge-a", JSONObject.NULL)) {
+            compose.runOnIdle {
+                snapshot.value = live(0).also {
+                    it.getJSONObject("netbird").getJSONObject("peer_state").put("selected_proxy", invalid)
+                }
+            }
+            overlay.assertTextContains("NetBird · ждём свежие данные")
+            compose.onNodeWithTag("vpn-status").assertTextContains("Работает")
+            compose.runOnIdle { snapshot.value = live(0) }
+            overlay.assertTextContains("NetBird напрямую · управление и сигнализация доступны")
+        }
         compose.runOnIdle { snapshot.value = status(true, "future-state") }
         overlay.assertTextContains("NetBird · ждём свежие данные")
         compose.runOnIdle { snapshot.value = status(false, "DIRECT") }

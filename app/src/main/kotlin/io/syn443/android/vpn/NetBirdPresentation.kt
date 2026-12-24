@@ -229,13 +229,9 @@ internal object NetBirdPresentation {
             ice("local_ice"), ice("remote_ice"))
     }
 
-    private fun conflictingDirectProxy(state: JSONObject, mode: String) =
-        mode == "direct" && listOf("selected_proxy", "proxy_group").any { state.has(it) && state.opt(it) != "" }
-
     private fun legacyPaths(state: JSONObject, mode: String): List<NetBirdPeerPath>? {
         if (state.has("metadata_unknown") && state.opt("metadata_unknown") != false ||
-            state.has("view") && peerView(state) == null ||
-            conflictingDirectProxy(state, mode))
+            state.has("view") && peerView(state) == null)
             return null
         val rows = state.optJSONArray("peers") ?: return null
         return List(minOf(16, rows.length())) { index ->
@@ -327,7 +323,9 @@ internal object NetBirdPresentation {
         val results = section(diagnostics, "results", true, nowWallMs)
         val modeRaw = if (overlay.has("mode")) overlay.opt("mode") else state?.opt("mode")
         val mode = (modeRaw as? String)?.takeIf { it in setOf("direct", "vless") }?.takeUnless {
-            state?.has("mode") == true && state.opt("mode") != it
+            state?.has("mode") == true && state.opt("mode") != it ||
+                it == "direct" && (overlay.has("peer_state") && state == null ||
+                    NetBirdConnectionState.conflictsWithDirect(state))
         }
         val age = boundedLong(overlay, "snapshotAgeMs")
         val recent = !snapshotExpired && snapshotLifetimeMs(overlay) > 0
@@ -347,7 +345,7 @@ internal object NetBirdPresentation {
         // A fresh native sample can still belong to the previous network. The
         // controller's owner check is independent of ICE evidence on this page.
         val currentTransport = when {
-            !activeSample || state == null || mode == null || conflictingDirectProxy(state, mode) -> false
+            !activeSample || state == null || mode == null -> false
             !scoped -> phase == "Started" || phase == "Connected"
             phase != "Started" || overlay.opt("mode") != mode || state.opt("mode") != mode -> false
             else -> {
