@@ -19,6 +19,12 @@ internal enum class NetBirdConnectionState(val label: String) {
     companion object {
         internal const val FRESH_MS = 25_000L
 
+        // A legacy sample may omit these fields. Only an explicit empty string
+        // also means no proxy. Never coerce null or another JSON type to text.
+        fun conflictsWithDirect(peer: JSONObject?): Boolean = peer != null &&
+            (peer.has("selected_proxy") && peer.opt("selected_proxy") != "" ||
+                peer.has("proxy_group") && peer.opt("proxy_group") != "")
+
         fun from(report: JSONObject, receivedAge: Long, nowWall: Long,
                  boundaryWall: Long, boundaryAge: Long): NetBirdConnectionState {
             if (receivedAge !in 0..FRESH_MS || boundaryAge < receivedAge) return UNKNOWN
@@ -36,12 +42,13 @@ internal enum class NetBirdConnectionState(val label: String) {
             val sample = NetBirdPresentation.sampledAt(peer) ?: return UNKNOWN
             if (sample <= boundaryWall || sample > nowWall || nowWall - sample !in 0..minOf(FRESH_MS, boundaryAge) ||
                 peer.opt("active") != true || peer.opt("connection_unknown") != false) return UNKNOWN
+            val mode = peer.opt("mode")
+            if (mode == "direct" && conflictsWithDirect(peer)) return UNKNOWN
             val management = peer.opt("management_connected") as? Boolean ?: return UNKNOWN
             val signal = peer.opt("signal_connected") as? Boolean ?: return UNKNOWN
             if (!management && !signal) return NO_CONTROL
             if (!management) return NO_MANAGEMENT
             if (!signal) return NO_SIGNAL
-            val mode = peer.opt("mode")
             if (mode != report.opt("mode")) return CONTROL
             return when (mode) {
                 "direct" -> DIRECT

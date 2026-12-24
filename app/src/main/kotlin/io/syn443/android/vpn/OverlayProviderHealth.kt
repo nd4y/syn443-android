@@ -83,9 +83,7 @@ internal object OverlayProviderHealth {
             now, 0, Long.MAX_VALUE)
         val peers = overlay.optJSONObject("peer_state")
         val conflictingTransport = peers != null && (peers.opt("mode") != overlay.opt("mode") ||
-            peers.opt("mode") == "direct" && listOf("selected_proxy", "proxy_group").any {
-                peers.has(it) && peers.opt(it) != ""
-            })
+            peers.opt("mode") == "direct" && NetBirdConnectionState.conflictsWithDirect(peers))
         return if (observed == declared && declared != NetBirdConnectionState.CONTROL &&
             !conflictingTransport) declared else NetBirdConnectionState.UNKNOWN
     }
@@ -157,8 +155,18 @@ internal object OverlayProviderHealth {
 
     fun netBirdState(snapshot: JSONObject): NetBirdConnectionState {
         if (snapshot.opt("configuredInRunningProfile") != true) return NetBirdConnectionState.UNKNOWN
-        return NetBirdConnectionState.entries.firstOrNull { it.name == snapshot.opt("connectionState") }
+        val state = NetBirdConnectionState.entries.firstOrNull { it.name == snapshot.opt("connectionState") }
             ?: NetBirdConnectionState.UNKNOWN
+        // A stored summary can predate validation of the current transport.
+        // Keep compact reports without peer fields, but reject contradictions.
+        if (state == NetBirdConnectionState.DIRECT) {
+            val peer = snapshot.optJSONObject("peer_state")
+            if (snapshot.has("mode") && snapshot.opt("mode") != "direct" ||
+                snapshot.has("peer_state") && peer == null ||
+                peer?.has("mode") == true && peer.opt("mode") != "direct" ||
+                NetBirdConnectionState.conflictsWithDirect(peer)) return NetBirdConnectionState.UNKNOWN
+        }
+        return state
     }
 
     fun read(provider: String, snapshot: () -> JSONObject): JSONObject {
