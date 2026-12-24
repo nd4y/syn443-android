@@ -75,6 +75,10 @@ class NetBirdReportTest {
         assertEquals(OverlayTarget.UNKNOWN, stale.target)
         assertTrue(stale.lines.isEmpty())
         assertNull(stale.expiresAtMs)
+        // Summary readers share the screen's timestamp validation.
+        val future = JSONObject(timed.toString()).put("snapshotElapsedMs", Long.MAX_VALUE)
+        assertEquals(OverlayTarget.UNKNOWN, NetBirdPresentation.target(future))
+        assertEquals(OverlayTarget.UNKNOWN.label, NetBirdPresentation.resourceStatus(future))
         for (invalid in listOf(JSONObject.NULL, false, "500000", -1, 119_999, captured + 1, Long.MAX_VALUE)) {
             val invalidView = NetBirdPresentation.resources(timed.put("snapshotElapsedMs", invalid), captured)
             assertEquals(OverlayTarget.UNKNOWN, invalidView.target)

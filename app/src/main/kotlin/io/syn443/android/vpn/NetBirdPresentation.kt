@@ -130,7 +130,7 @@ internal object NetBirdPresentation {
             .singleOrNull { it.opt("type") == "netbird" }
     }
 
-    fun target(health: JSONObject?): OverlayTarget = rowTarget(assignedRow(health))
+    fun target(health: JSONObject?): OverlayTarget = resources(health).target
 
     private fun rowTarget(row: JSONObject?): OverlayTarget {
         val unknown = OverlayTarget.UNKNOWN
