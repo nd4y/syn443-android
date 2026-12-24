@@ -1,5 +1,19 @@
 # Testing and release gates
 
+## NetBird resource freshness
+
+The client uses the monotonic capture time and the age of the check to
+recover the original observation time. A result stays current through
+120,000 ms. At 120,001 ms the resource summary becomes unknown and the
+individual check results disappear. Peer state has a separate deadline.
+
+The emulator suite covers the exact boundary, a delayed or repeated
+snapshot, a new observation, and legacy reports with only a relative
+age. The screen test advances the Compose clock and fails on any command.
+An independent snapshot test verifies that the internal clock stamp stays
+out of the ordinary external report. These checks cover what the screen
+can claim. Verifying a physical peer path still requires live traffic.
+
 ## Cross-origin redirects during route checks
 
 Two local HTTPS servers listen on different ports. The first responds with

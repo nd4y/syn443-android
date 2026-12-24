@@ -149,14 +149,31 @@ internal object NetBirdPresentation {
         }
     }
 
-    class ResourceView(val target: OverlayTarget, val multiple: Boolean, val lines: List<String>)
+    class ResourceView(
+        val target: OverlayTarget, val multiple: Boolean, val lines: List<String>,
+        val expiresAtMs: Long? = null, val legacyLifetimeMs: Long? = null,
+    ) {
+        fun expired() = ResourceView(OverlayTarget.UNKNOWN, multiple, emptyList())
+    }
 
-    fun resources(health: JSONObject?): ResourceView {
+    fun resources(health: JSONObject?, nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()): ResourceView {
         val row = assignedRow(health)
         val target = rowTarget(row)
         val checks = row?.optJSONArray("resourceChecks")
-        if (checks == null || checks.length() !in 2..4) return ResourceView(target, false, emptyList())
-        return ResourceView(target, true, resourceLines(checks, target))
+        val multiple = checks != null && checks.length() in 2..4
+        if (target != OverlayTarget.WORKING && target != OverlayTarget.FAILED && target != OverlayTarget.INCOMPLETE)
+            return ResourceView(target, multiple, emptyList())
+        val age = boundedLong(row, "ageMs") ?: return ResourceView(OverlayTarget.UNKNOWN, multiple, emptyList())
+        // All checks in this ordered batch belong to one observation. Match
+        // RouteEvidence.classify: at exactly 120000 ms the result is still fresh.
+        val lifetime = RouteEvidence.DEFAULT_TTL_MS - age + 1
+        val lines = if (multiple) resourceLines(checkNotNull(checks), target) else emptyList()
+        if (health?.has("snapshotElapsedMs") != true)
+            return ResourceView(target, multiple, lines, legacyLifetimeMs = lifetime)
+        val captured = boundedLong(health, "snapshotElapsedMs")
+        if (captured == null || captured !in age..nowElapsedMs || nowElapsedMs - captured >= lifetime)
+            return ResourceView(OverlayTarget.UNKNOWN, multiple, emptyList())
+        return ResourceView(target, multiple, lines, expiresAtMs = captured + lifetime)
     }
 
     // A complete ordered batch stops at the first failure. Never display a

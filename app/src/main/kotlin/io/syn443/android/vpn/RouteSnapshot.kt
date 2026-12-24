@@ -519,7 +519,11 @@ object RouteSnapshot {
         val on = status.optBoolean("desiredOn")
         val ready = status.optBoolean("engineActive") && live != null
         val sameConfig = live?.config == revision && status.optString("configRevision") == revision
-        return readAt(on,ready,scope,SystemClock.elapsedRealtime(),sameConfig,includeIngressDependencies,includeStability).also { report ->
+        val now = SystemClock.elapsedRealtime()
+        return readAt(on,ready,scope,now,sameConfig,includeIngressDependencies,includeStability).also { report ->
+            // Only the app's own UI receives the clock used to calculate ageMs.
+            // A reserialized status must not renew an old route observation.
+            if (includeManual && rows.any { it.type == "netbird" }) report.put("snapshotElapsedMs", now)
             if (on && ready && scope != null && scope == live && scope.config == revision &&
                  revision == status.optString("configRevision")) {
                 report.put("measurementRevision", revision)

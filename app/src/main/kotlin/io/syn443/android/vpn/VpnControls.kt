@@ -440,7 +440,7 @@ internal fun VpnSnapshotDiagnostics(status: JSONObject, available: Boolean?,
     }
     val cancel = NetBirdCancellation.shared(LocalContext.current).action(status)
     val start = NetBirdStart.shared(LocalContext.current).action(status)
-    status.optJSONObject("netbird")?.let { NetBirdControls(it, cancel, start, status.optJSONObject("routeHealth"), command) }
+    status.optJSONObject("netbird")?.let { NetBirdControls(it, cancel, start, status.optJSONObject("routeHealth"), command = command) }
 }
 
 @Composable
