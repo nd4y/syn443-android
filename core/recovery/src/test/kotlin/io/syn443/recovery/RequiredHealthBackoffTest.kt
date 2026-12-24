@@ -174,6 +174,59 @@ class RequiredHealthBackoffTest {
         }
     }
 
+    @Test fun lateCellularAdmissionReleasesOnlyTheExistingTick() {
+        val health = RequiredHealthBackoff()
+        val mobile = PhysicalTransport.CELLULAR
+        health.failed(14_550, 0.5)
+        assertNull(health.scheduleReserve(10_000, 14_550, 14_500, mobile))
+        assertFalse(health.ready(20_499))
+        assertNull(health.confirmReserveDelivery(10_000, 14_500, 20_500, 14_600, mobile))
+        assertNull(health.confirmReserveDelivery(10_000, 14_500, null, 14_600, PhysicalTransport.WIFI))
+        assertNull(health.confirmReserveDelivery(10_000, 14_501, null, 14_600, mobile))
+        assertEquals(18_601L, health.confirmReserveDelivery(10_000, 14_500, null, 14_600, mobile))
+        assertNull(health.confirmReserveDelivery(10_000, 14_500, null, 14_601, mobile))
+        assertFalse(health.cellularConfirmationDue(10_000, 18_600))
+        assertTrue(health.cellularConfirmationDue(10_000, 18_601))
+        assertFalse(health.cellularConfirmationDue(10_000, 20_000))
+
+        for (issued in listOf(14_000L, 15_000L)) {
+            val edge = RequiredHealthBackoff()
+            assertNull(edge.scheduleReserve(10_000, issued, issued, mobile))
+            assertEquals(19_999L, edge.confirmReserveDelivery(10_000, issued, null, 15_998, mobile))
+            val late = RequiredHealthBackoff()
+            assertNull(late.scheduleReserve(10_000, issued, issued, mobile))
+            assertNull(late.confirmReserveDelivery(10_000, issued, null, 15_999, mobile))
+            assertFalse(late.ready(issued + 5_999))
+        }
+    }
+
+    @Test fun lateTickCannotReplaceAnotherReserveOrIndependentBackoff() {
+        val mobile = PhysicalTransport.CELLULAR
+        val wifi = RequiredHealthBackoff()
+        assertNull(wifi.scheduleReserve(10_000, 14_500, 14_500, PhysicalTransport.WIFI))
+        assertNull(wifi.confirmReserveDelivery(10_000, 14_500, null, 14_600, PhysicalTransport.WIFI))
+        val regular = RequiredHealthBackoff()
+        assertEquals(19_999L, regular.scheduleReserve(10_000, 13_999, 13_999, mobile))
+        assertNull(regular.confirmReserveDelivery(10_000, 13_999, null, 14_100, mobile))
+        assertEquals(18_101L, regular.confirmReserveDelivery(10_000, 13_999, 19_999, 14_100, mobile))
+        for (issued in listOf(15_001L, 20_000L)) {
+            val late = RequiredHealthBackoff()
+            assertNull(late.scheduleReserve(10_000, issued, issued, mobile))
+            assertNull(late.confirmReserveDelivery(10_000, issued, null, issued, mobile))
+            assertFalse(late.ready(issued + 5_999))
+        }
+        val longer = RequiredHealthBackoff()
+        repeat(4) { longer.failed(14_500, 0.5) }
+        assertNull(longer.scheduleReserve(10_000, 14_500, 14_500, mobile))
+        assertNull(longer.confirmReserveDelivery(10_000, 14_500, null, 14_600, mobile))
+        assertFalse(longer.ready(22_499))
+        val edge = RequiredHealthBackoff()
+        val start = Long.MAX_VALUE - 10_000
+        assertNull(edge.scheduleReserve(start, start + 4_500, start + 4_500, mobile))
+        assertNull(edge.confirmReserveDelivery(start, start + 4_500, null, start + 4_600, mobile))
+        assertFalse(edge.ready(Long.MAX_VALUE - 1))
+    }
+
     @Test fun wifiReserveAckShortensOnlyOneMatchingWake() {
         val health = RequiredHealthBackoff()
         val wifi = HandoverRecoveryProbe.Scope(1, 9, PhysicalTransport.WIFI)

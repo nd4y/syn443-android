@@ -1890,11 +1890,13 @@ class TunnelService : VpnService() {
                 val waiting = reserveWake ?: return@post
                 reserveWake = null
                 val callback = if (waiting.isHandover) earlyHandoverProbe else earlyProbe
-                if (healthJob != null || internetHealthy || !handler.hasCallbacks(callback)) return@post
+                if (healthJob != null || internetHealthy || handler.hasCallbacks(callback) == waiting.tickOnly) return@post
                 val pending = handoverRecoveryScope() ?: return@post
                 val current = runCatching { finalTcpOwner(policies.read(), 1, synthetic = false) }.getOrNull()
                 val earlier = waiting.earlier(accepted, current, pending, lastProbe, SystemClock.elapsedRealtime(),
-                    SystemClock.uptimeMillis(), requiredHealthBackoff, handoverRecoveryProbe.isPending(pending)) ?: return@post
+                    SystemClock.uptimeMillis(), requiredHealthBackoff, handoverRecoveryProbe.isPending(pending),
+                    finalTcpRecheck) ?: return@post
+                if (waiting.tickOnly) return@post // The regular controller tick owns this check.
                 handler.removeCallbacks(callback)
                 handler.postAtTime(callback, earlier)
             }
@@ -2499,10 +2501,11 @@ class TunnelService : VpnService() {
                         val transport = if (wifiReserve) PhysicalTransport.WIFI else PhysicalTransport.CELLULAR
                         val wake = requiredHealthBackoff.scheduleReserve(startedAt, now, issuedUptime, transport)
                         val callback = if (handoverRequested) earlyHandoverProbe else earlyProbe
-                        if (wake == null) {
-                            if (handoverRequested) handoverRecoveryProbe.clearPending()
-                        } else if ((handoverRequested || !handler.hasCallbacks(callback)) &&
-                            handler.postAtTime(callback, wake) && request != null && after != null && retryScope != null) {
+                        if (wake == null && handoverRequested) handoverRecoveryProbe.clearPending()
+                        val waiting = if (wake == null) {
+                            confirmReserve && fresh && transport == PhysicalTransport.CELLULAR && !handler.hasCallbacks(callback)
+                        } else (handoverRequested || !handler.hasCallbacks(callback)) && handler.postAtTime(callback, wake)
+                        if (waiting && request != null && after != null && retryScope != null) {
                             reserveWake = FinalTcpRecheck.ReserveWake(
                                 request, after, retryScope, startedAt, issuedUptime, wake, isHandover = handoverRequested,
                             )

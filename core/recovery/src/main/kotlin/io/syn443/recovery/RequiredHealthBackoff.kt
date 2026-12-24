@@ -6,7 +6,7 @@ class RequiredHealthBackoff {
     private var retryAtMs = 0L
     private class PendingReserve(
         val transport: PhysicalTransport,
-        val start: Long, val issued: Long, val wake: Long, val independentRetry: Long,
+        val start: Long, val issued: Long, val wake: Long?, val independentRetry: Long,
     )
     private var reserve: PendingReserve? = null
 
@@ -88,7 +88,12 @@ class RequiredHealthBackoff {
             return null
         }
         val wake = reserveWakeAt(previousStart, nowMs, issuedUptimeMs)
-        if (wake != null) reserve = PendingReserve(transport, previousStart, issuedUptimeMs, wake, retryAtMs)
+        // A late cellular comparison may cover the periodic tick solely
+        // because of the delivery allowance. Retain the fence, not a timer.
+        val periodic = previousStart + HandoverRecoveryProbe.PERIODIC_MS
+        val tickOnly = transport == PhysicalTransport.CELLULAR && retryAtMs < periodic &&
+            issuedUptimeMs - previousStart <= MIN_PROBE_GAP_MS && until >= periodic && until < Long.MAX_VALUE
+        if (wake != null || tickOnly) reserve = PendingReserve(transport, previousStart, issuedUptimeMs, wake, retryAtMs)
         // A change in capabilities can replace the callback on the same
         // physical path. A late issuance can also outlast the periodic tick.
         // Neither event proves that the comparison finished.
@@ -98,24 +103,26 @@ class RequiredHealthBackoff {
 
     /**
      * The native deadline was already set before admission was acknowledged.
-     * Replace only the unused delivery allowance of this existing wake. Keep
+     * Replace only the unused delivery allowance of this existing wake or
+     * cellular tick fence (null wake). A tick fence never posts a callback. Keep
      * the full comparison window plus one millisecond for uptime rounding.
      */
     fun confirmReserveDelivery(
-        previousStart: Long, issuedUptimeMs: Long, previousWakeMs: Long, nowMs: Long,
+        previousStart: Long, issuedUptimeMs: Long, previousWakeMs: Long?, nowMs: Long,
         transport: PhysicalTransport = PhysicalTransport.WIFI,
     ): Long? {
         val pending = reserve ?: return null
         if (pending.start != previousStart || pending.issued != issuedUptimeMs ||
             pending.wake != previousWakeMs || pending.transport != transport) return null
-        if (retryAtMs != previousWakeMs) return null
+        val limit = previousWakeMs ?: (previousStart + HandoverRecoveryProbe.PERIODIC_MS)
+        if (retryAtMs != (previousWakeMs ?: (issuedUptimeMs + RESERVE_DELIVERY_MS + RESERVE_WINDOW_MS))) return null
         reserve = null
         if (nowMs < issuedUptimeMs || nowMs - issuedUptimeMs > RESERVE_DELIVERY_MS ||
-            nowMs >= previousWakeMs || previousWakeMs - nowMs <= RESERVE_WINDOW_MS + 1L) return null
+            nowMs >= limit || limit - nowMs <= RESERVE_WINDOW_MS + 1L) return null
         // Both additions fit. The wake bounds the first, and protection
         // required room for a complete periodic interval after the start.
         val wake = maxOf(nowMs + RESERVE_WINDOW_MS + 1L, previousStart + MIN_PROBE_GAP_MS, pending.independentRetry)
-        if (wake >= previousWakeMs) return null
+        if (wake >= limit) return null
         retryAtMs = wake
         return wake
     }
