@@ -1409,8 +1409,16 @@ rounding remain after receipt. The five-second probe gap and independent
 health backoff still apply. Missing, negative or stale replies preserve the
 original deadline. No additional request or timer is allocated. A Wi-Fi handover cannot schedule a competing early confirmation.
 If the check would run at or after the ordinary tick it creates no extra
-wake. Only a fresh passing batch restores
-Online. A confirmation does not restart the VPN or replay application data.
+wake. On cellular, dispatch four to five seconds after probe start can
+leave the ten-second tick blocked by the delivery allowance. A matching
+positive reply may release only an existing tick before that deadline,
+with the same comparison window, gap, backoff and 30-second confirmation
+limit. The prior 204 must still be recent for that exact owner and target
+at dispatch. The earlier deadline belongs solely to the controller tick.
+Even after admission, a capability update or a changed assignment cannot
+release the general probe deadline. A missing or late reply leaves the
+original fence intact. Only a fresh passing batch restores Online. A confirmation
+does not restart the VPN or replay application data.
 
 A passive stream hint must leave all four seconds for the native check
 inside its 45-second window. A late hint cannot consume the attempt, even

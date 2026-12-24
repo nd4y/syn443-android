@@ -715,6 +715,19 @@ class TransportPathsTest {
     }
 
     private fun probesNeedTcpPayloadAtEveryExit() {
+        // A disabled DNS probe still leaves the group's HTTP check in place.
+        val relay = hop("relay", "socks").put("version", "5")
+        val chooser = group("auto", "local", "relay").put("type", "urltest")
+        val scalar = config(hop("local", "direct"), relay, chooser)
+        for (target in listOf<String?>(null, "")) {
+            if (target == null) chooser.remove("udp_url") else chooser.put("udp_url", target)
+            relay.put("network", "udp")
+            denied(scalar, "urltest_tcp_unavailable")
+            relay.put("network", "tcp")
+            valid(scalar)
+            relay.remove("network")
+            valid(scalar)
+        }
         val vless = hop("packets", "vless").put("network", "udp")
             .put("transport", JSONObject().put("type", "xhttp").put("mode", "stream-one"))
         val socks = hop("socks", "socks").put("version", "5").put("network", JSONArray().put("udp"))
