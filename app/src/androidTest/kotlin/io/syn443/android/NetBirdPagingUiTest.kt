@@ -82,6 +82,7 @@ class NetBirdPagingUiTest {
         val healthy = NetBirdReportFixture.resourceHealth("working", "tcp" to "passed", "tls" to "passed")
         val routes = mutableStateOf(mixed)
         val retired = mutableStateOf(false)
+        var elapsed = 500_000L
         compose.setContent { MaterialTheme(colorScheme = darkColorScheme()) {
             val overlay = NetBirdReportFixture.overlay(total = 1).put("phase", "Started")
                 .put("configuredInRunningProfile", true).put("connectionState", "DIRECT")
@@ -89,7 +90,9 @@ class NetBirdPagingUiTest {
             overlay.getJSONObject("peer_state").put("connection_unknown", false)
                 .put("sampled_at", java.time.Instant.now().toString()).put("ip", "192.0.2.1").put("ip_valid", true)
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                NetBirdControls(overlay, routeHealth = routes.value) { _, _ -> error("unexpected command") }
+                NetBirdControls(overlay, routeHealth = routes.value, resourceClock = { elapsed }) { _, _ ->
+                    error("unexpected command")
+                }
             }
         } }
         val summary = compose.onNodeWithTag("netbird-assigned-target")
@@ -125,6 +128,76 @@ class NetBirdPagingUiTest {
         }
         summary.assertTextEquals("Назначенная цель NetBird · проверка пройдена")
         line(0).assertDoesNotExist()
+        withRestoredClock {
+            compose.mainClock.autoAdvance = false
+            fun display(source: JSONObject, sampled: Long, captured: Long) {
+                compose.runOnIdle {
+                    elapsed = captured
+                    routes.value = JSONObject(source.toString()).put("snapshotElapsedMs", captured).also {
+                        it.getJSONArray("routes").getJSONObject(0).put("ageMs", captured - sampled)
+                    }
+                }
+                advanceRendering()
+            }
+            // Repeated reads at increasing ages must keep the original deadline.
+            display(healthy, 381_000, 500_000)
+            compose.mainClock.advanceTimeBy(400)
+            display(healthy, 381_000, 500_400)
+            compose.mainClock.advanceTimeBy(250)
+            compose.runOnIdle { routes.value = JSONObject(routes.value.toString()) }
+            advanceRendering()
+            summary.assertTextContains("проверка пройдена", substring = true)
+            line(1).assertExists()
+            compose.mainClock.advanceTimeBy(350)
+            advanceRendering()
+            summary.assertTextEquals("Назначенные ресурсы NetBird · нет свежей проверки")
+            line(0).assertDoesNotExist()
+            line(1).assertDoesNotExist()
+            compose.onNodeWithTag("netbird-peer-0").assertTextContains("подключён", substring = true)
+            // A copy must not resurrect the expired result. A new measurement
+            // with the same reported age has its own independent deadline.
+            compose.runOnIdle { routes.value = JSONObject(routes.value.toString()) }
+            advanceRendering()
+            summary.assertTextContains("нет свежей проверки", substring = true)
+            display(mixed, 382_500, 502_000)
+            summary.assertTextContains("проверка не пройдена", substring = true)
+            line(1).assertTextContains("не пройдена", substring = true)
+            compose.mainClock.advanceTimeBy(600)
+            advanceRendering()
+            summary.assertTextContains("нет свежей проверки", substring = true)
+            line(1).assertDoesNotExist()
+            display(healthy, 383_600, 503_000)
+            summary.assertTextContains("проверка пройдена", substring = true)
+            line(1).assertExists()
+            // An incoming JSON snapshot can be obsolete before first render.
+            compose.runOnIdle {
+                elapsed = 504_000
+                routes.value = JSONObject(routes.value.toString())
+            }
+            advanceRendering()
+            summary.assertTextContains("нет свежей проверки", substring = true)
+            line(1).assertDoesNotExist()
+            // Legacy copies have no monotonic stamp. A copy received halfway
+            // through the original budget cannot grant another full interval.
+            compose.runOnIdle {
+                routes.value = JSONObject(healthy.toString()).also {
+                    it.getJSONArray("routes").getJSONObject(0).put("ageMs", 119_000)
+                }
+            }
+            advanceRendering()
+            summary.assertTextContains("проверка пройдена", substring = true)
+            compose.mainClock.advanceTimeBy(600)
+            compose.runOnIdle {
+                elapsed += 600
+                routes.value = JSONObject(routes.value.toString())
+            }
+            advanceRendering()
+            line(1).assertExists()
+            compose.mainClock.advanceTimeBy(450)
+            advanceRendering()
+            summary.assertTextContains("нет свежей проверки", substring = true)
+            line(1).assertDoesNotExist()
+        }
     }
 
     @Test fun onlyCurrentViewResponseCompletesPendingPageWithoutExtraCommands() = withRestoredClock {

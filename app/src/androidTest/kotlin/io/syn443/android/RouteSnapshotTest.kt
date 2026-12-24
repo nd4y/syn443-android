@@ -252,6 +252,14 @@ class RouteSnapshotTest {
             row.put("code", "tls_failed").put("attemptedChecks", 2)
             assertTrue(RouteSnapshot.update(owner, reply.toString()))
             assertEquals(listOf("passed", "failed", "skipped"), completeChecks())
+            val status = JSONObject().put("generation", owner.intent).put("networkEpoch", owner.network)
+                .put("desiredOn", true).put("engineActive", true).put("configRevision", owner.config)
+            assertFalse(RouteSnapshot.view(status).has("snapshotElapsedMs"))
+            repeat(2) {
+                val owned = RouteSnapshot.view(status, includeManual = true)
+                val age = owned.getJSONArray("routes").getJSONObject(1).getLong("ageMs")
+                assertEquals(row.getLong("sampledElapsedMs"), owned.getLong("snapshotElapsedMs") - age)
+            }
             val details = snapshot().getJSONArray("resourceChecks")
             assertEquals("tls", details.getJSONObject(1).getString("method"))
             assertTrue((0 until details.length()).all { details.getJSONObject(it).length() == 2 })

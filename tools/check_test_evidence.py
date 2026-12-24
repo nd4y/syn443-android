@@ -364,6 +364,8 @@ if mode=="emulator":
         "overlayHealthSummaryLimitsClaimsToCurrentPageAndClearsRetiredPeers",
         "currentUpstreamAndRelayRequireMatchingProfileEvidence",
         "upstreamAndRelayWithdrawAndRecoverOnScreen",
+        "mainConnectionUsesFreshScopedControlChannelsWithoutPromotingPeerResults",
+        "primaryScreenShowsOverlayLimitationAlongsideRunningVPN",
     )} <= set(identities), "Missing NetBird profile-presence outcomes"
     assert {
         ("io.syn443.android.TransportPathsTest", "xhttpModesUseNativeWhitespaceAndKeepOriginalValues"),

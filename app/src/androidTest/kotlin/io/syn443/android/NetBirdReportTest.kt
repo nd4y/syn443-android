@@ -64,6 +64,44 @@ class NetBirdReportTest {
         assertTrue(healthy.multiple)
         assertEquals(listOf("1. Соединение TCP · проверка пройдена", "2. Приветствие SSH · проверка пройдена",
             "3. Соединение TLS · проверка пройдена", "4. Ответ HTTPS 204 · проверка пройдена"), healthy.lines)
+        // The entire ordered batch has one observation. The source clock
+        // includes time spent delivering or redisplaying the same JSON.
+        val captured = 500_000L
+        val timed = JSONObject(passing.toString()).put("snapshotElapsedMs", captured)
+        val exact = NetBirdPresentation.resources(timed, captured)
+        assertEquals(healthy.lines, exact.lines)
+        assertEquals(captured + 1, exact.expiresAtMs)
+        val stale = NetBirdPresentation.resources(timed, captured + 1)
+        assertEquals(OverlayTarget.UNKNOWN, stale.target)
+        assertTrue(stale.lines.isEmpty())
+        assertNull(stale.expiresAtMs)
+        // Summary readers share the screen's timestamp validation.
+        val future = JSONObject(timed.toString()).put("snapshotElapsedMs", Long.MAX_VALUE)
+        assertEquals(OverlayTarget.UNKNOWN, NetBirdPresentation.target(future))
+        assertEquals(OverlayTarget.UNKNOWN.label, NetBirdPresentation.resourceStatus(future))
+        for (invalid in listOf(JSONObject.NULL, false, "500000", -1, 119_999, captured + 1, Long.MAX_VALUE)) {
+            val invalidView = NetBirdPresentation.resources(timed.put("snapshotElapsedMs", invalid), captured)
+            assertEquals(OverlayTarget.UNKNOWN, invalidView.target)
+            assertTrue(invalidView.lines.isEmpty())
+            assertNull(invalidView.legacyLifetimeMs)
+        }
+        timed.put("snapshotElapsedMs", captured)
+        val batch = timed.getJSONArray("routes").getJSONObject(0)
+        batch.put("ageMs", 119_000)
+        timed.getJSONArray("routes").put(JSONObject().put("type", "direct").put("ageMs", 0))
+        assertEquals(captured + 1_001, NetBirdPresentation.resources(timed, captured + 999).expiresAtMs)
+        assertEquals(OverlayTarget.WORKING, NetBirdPresentation.resources(timed, captured + 1_000).target)
+        assertEquals(OverlayTarget.UNKNOWN, NetBirdPresentation.resources(timed, captured + 1_001).target)
+        batch.put("state", "incomplete")
+        assertEquals(OverlayTarget.INCOMPLETE, NetBirdPresentation.resources(timed, captured + 1_000).target)
+        assertEquals(OverlayTarget.UNKNOWN, NetBirdPresentation.resources(timed, captured + 1_001).target)
+        batch.put("checkPending", true)
+        val pending = NetBirdPresentation.resources(timed, captured + 1_001)
+        assertEquals(OverlayTarget.PENDING, pending.target)
+        assertNull(pending.expiresAtMs)
+        assertNull(pending.legacyLifetimeMs)
+        // An older report has no source timestamp. Keep only the remaining budget.
+        assertEquals(1L, healthy.legacyLifetimeMs)
         for ((field, value) in listOf("ageMs" to RouteEvidence.DEFAULT_TTL_MS + 1, "ageMs" to -1, "ageMs" to "0",
             "checkPending" to true, "checkPending" to "false", "configured" to false, "type" to "direct",
             "state" to "incomplete", "state" to "checking", "state" to "failed")) {
