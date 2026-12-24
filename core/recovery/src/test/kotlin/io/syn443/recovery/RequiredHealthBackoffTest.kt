@@ -187,7 +187,14 @@ class RequiredHealthBackoffTest {
         assertNull(health.confirmReserveDelivery(10_000, 14_500, null, 14_601, mobile))
         assertFalse(health.cellularConfirmationDue(10_000, 18_600))
         assertTrue(health.cellularConfirmationDue(10_000, 18_601))
+        assertFalse(health.cellularConfirmationDue(10_001, 18_601))
+        assertFalse(health.ready(18_700))
+        assertFalse(health.consumeCellularConfirmation(10_000, 18_600) { error("early claim") })
+        assertTrue(health.consumeCellularConfirmation(10_000, 18_700) { true })
+        assertFalse(health.consumeCellularConfirmation(10_000, 18_701) { error("duplicate claim") })
         assertFalse(health.cellularConfirmationDue(10_000, 20_000))
+        assertFalse(health.ready(20_499))
+        assertTrue(health.ready(20_500))
 
         for (issued in listOf(14_000L, 15_000L)) {
             val edge = RequiredHealthBackoff()
@@ -202,6 +209,17 @@ class RequiredHealthBackoffTest {
 
     @Test fun lateTickCannotReplaceAnotherReserveOrIndependentBackoff() {
         val mobile = PhysicalTransport.CELLULAR
+        fun acknowledged() = RequiredHealthBackoff().apply {
+            assertNull(scheduleReserve(10_000, 14_550, 14_500, mobile))
+            assertEquals(18_601L, confirmReserveDelivery(10_000, 14_500, null, 14_600, mobile))
+        }
+        val missed = acknowledged()
+        assertFalse(missed.consumeCellularConfirmation(10_000, 20_000) { error("periodic boundary") })
+        assertFalse(missed.ready(20_499))
+        val replaced = acknowledged()
+        replaced.failed(18_600, 0.5)
+        assertFalse(replaced.cellularConfirmationDue(10_000, 18_700))
+        assertFalse(replaced.ready(19_599))
         val wifi = RequiredHealthBackoff()
         assertNull(wifi.scheduleReserve(10_000, 14_500, 14_500, PhysicalTransport.WIFI))
         assertNull(wifi.confirmReserveDelivery(10_000, 14_500, null, 14_600, PhysicalTransport.WIFI))

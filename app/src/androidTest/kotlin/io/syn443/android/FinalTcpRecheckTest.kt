@@ -219,13 +219,16 @@ class FinalTcpRecheckTest {
         assertNull(advance())
         assertFalse(health.cellularConfirmationDue(10_000, 18_600))
         assertTrue(health.cellularConfirmationDue(10_000, 19_000))
-        assertTrue(gate.consumeCellular(owner, digest, 69_000))
+        assertFalse(health.ready(19_000))
+        assertTrue(health.consumeCellularConfirmation(10_000, 19_000) { gate.consumeCellular(owner, digest, 69_000) })
         assertFalse(gate.consumeCellular(owner, digest, 69_001))
+        assertFalse(health.ready(20_499))
         assertNull(gate.admit(owner, owner, 69_000, doubleEof, 69_500, digest))
     }
 
     @Test fun lateCellularTickRejectsMissingReplacedOrExpiredProof() {
-        for (case in listOf("missing", "changed", "stale", "reset", "declined", "dispatch", "expired")) {
+        val afterAck = listOf("dispatch", "expired", "reset-after-ack", "owner-after-ack", "path-after-ack")
+        for (case in listOf("missing", "changed", "stale", "reset", "declined") + afterAck) {
             val gate = gate()
             val owner = requireNotNull(gate.owner(cellular))
             val path = HandoverRecoveryProbe.Scope(scope.intent, scope.network, owner.transport)
@@ -247,13 +250,24 @@ class FinalTcpRecheckTest {
             val due = accepted?.let {
                 waiting.earlier(it, owner, path, 10_000, 64_600, 14_600, health, handoverPending = false, gate = gate)
             }
-            if (case == "dispatch" || case == "expired") {
+            if (case in afterAck) {
                 assertEquals(18_601L, due)
-                assertFalse(gate.consumeCellular(owner, if (case == "dispatch") changed else digest, 69_000))
+                assertTrue(gate.cellularPending)
+                if (case == "reset-after-ack") gate.resetSeries()
+                if (case == "path-after-ack") gate.pathChanged()
+                val live = if (case == "owner-after-ack") owner.copy(assignment = ticket.copy(receipt = "renewed")) else owner
+                // A capabilities callback invokes probe() directly. The old
+                // tick receipt must never make that independent call ready.
+                assertFalse(case, health.ready(18_700))
+                assertFalse(case, health.consumeCellularConfirmation(10_000, 18_700) {
+                    gate.consumeCellular(live, if (case == "dispatch") changed else digest, 68_700)
+                })
+                assertFalse(case, health.cellularConfirmationDue(10_000, 18_701))
             } else {
                 assertNull(case, due)
-                assertFalse(health.ready(20_499))
             }
+            assertFalse(case, health.ready(20_499))
+            assertTrue(case, health.ready(20_500))
             assertFalse(case, gate.cellularPending)
         }
     }

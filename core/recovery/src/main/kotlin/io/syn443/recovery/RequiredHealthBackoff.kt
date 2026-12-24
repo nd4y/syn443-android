@@ -7,6 +7,7 @@ class RequiredHealthBackoff {
     private class PendingReserve(
         val transport: PhysicalTransport,
         val start: Long, val issued: Long, val wake: Long?, val independentRetry: Long,
+        var tickAt: Long? = null,
     )
     private var reserve: PendingReserve? = null
 
@@ -47,8 +48,19 @@ class RequiredHealthBackoff {
     }
 
     /** Reuse an existing controller tick. Never wake the device or compete with a due ordinary probe. */
-    fun cellularConfirmationDue(previousStart: Long, nowMs: Long): Boolean =
-        interruptedWakeAt(previousStart, nowMs) == nowMs
+    fun cellularConfirmationDue(previousStart: Long, nowMs: Long): Boolean {
+        val pending = reserve
+        val tickAt = pending?.tickAt ?: return interruptedWakeAt(previousStart, nowMs) == nowMs
+        return pending.start == previousStart && nowMs >= tickAt && nowMs - previousStart < HandoverRecoveryProbe.PERIODIC_MS
+    }
+
+    // A positive ACK permits only this owned tick. Retain the full delivery
+    // fence for every other caller, even if the owner disappears before dispatch.
+    fun consumeCellularConfirmation(previousStart: Long, nowMs: Long, claim: () -> Boolean): Boolean {
+        if (!cellularConfirmationDue(previousStart, nowMs)) return false
+        if (reserve?.tickAt != null) reserve = null
+        return claim()
+    }
 
     /**
      * The one-way IPC can reach the native worker at the end of its delivery
@@ -112,7 +124,7 @@ class RequiredHealthBackoff {
         transport: PhysicalTransport = PhysicalTransport.WIFI,
     ): Long? {
         val pending = reserve ?: return null
-        if (pending.start != previousStart || pending.issued != issuedUptimeMs ||
+        if (pending.tickAt != null || pending.start != previousStart || pending.issued != issuedUptimeMs ||
             pending.wake != previousWakeMs || pending.transport != transport) return null
         val limit = previousWakeMs ?: (previousStart + HandoverRecoveryProbe.PERIODIC_MS)
         if (retryAtMs != (previousWakeMs ?: (issuedUptimeMs + RESERVE_DELIVERY_MS + RESERVE_WINDOW_MS))) return null
@@ -123,7 +135,10 @@ class RequiredHealthBackoff {
         // required room for a complete periodic interval after the start.
         val wake = maxOf(nowMs + RESERVE_WINDOW_MS + 1L, previousStart + MIN_PROBE_GAP_MS, pending.independentRetry)
         if (wake >= limit) return null
-        retryAtMs = wake
+        if (previousWakeMs == null) {
+            pending.tickAt = wake
+            reserve = pending
+        } else retryAtMs = wake
         return wake
     }
 

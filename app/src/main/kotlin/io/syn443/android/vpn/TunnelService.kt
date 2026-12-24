@@ -1287,12 +1287,12 @@ class TunnelService : VpnService() {
     private fun firstWifiDue(now: Long) = !internetHealthy && policyJob == null && healthJob == null &&
         firstWifi?.due(lastProbe, now, SystemClock.elapsedRealtime(), requiredHealthBackoff) == true
 
+    private fun cellularTickDue(now: Long) = !internetHealthy && policyJob == null && finalTcpRecheck.cellularPending &&
+        requiredHealthBackoff.cellularConfirmationDue(lastProbe, now) &&
+        finalTcpRecheck.cellularDue(SystemClock.elapsedRealtime())
+
     private fun periodicProbeDue(now: Long) = ready && network != null &&
-        (now - lastProbe >= HandoverRecoveryProbe.PERIODIC_MS ||
-            firstWifiDue(now) ||
-            !internetHealthy && policyJob == null && finalTcpRecheck.cellularPending &&
-            requiredHealthBackoff.cellularConfirmationDue(lastProbe, now) &&
-            finalTcpRecheck.cellularDue(SystemClock.elapsedRealtime()))
+        (now - lastProbe >= HandoverRecoveryProbe.PERIODIC_MS || firstWifiDue(now) || cellularTickDue(now))
 
     private val tick = object : Runnable {
         override fun run() {
@@ -1310,7 +1310,7 @@ class TunnelService : VpnService() {
             if (host != null) {
                 if ((!ready && now - startAt > 15_000) || (ready && now - lastPulse > 35_000)) failed("native_progress_timeout")
                 else if (now - lastPulse > 8_000) runCatching { host?.pulse(checkNotNull(token)) }.onFailure { failed("native_ipc_failed") }
-                if (periodicProbeDue(now)) probe()
+                if (periodicProbeDue(now)) probe(fromTick = true)
                 if(ready && network!=null)checkRoutes(detectorTick=true)
             } else reconcile()
             if (host == null && (network == null || underlayWaiting(store.checkpoint().generation) ||
@@ -2255,7 +2255,7 @@ class TunnelService : VpnService() {
         phase("Recovering", code, generation)
         retire(true)
     }
-    private fun probe(earlyHandover: Boolean = false, replaceWifiWake: Boolean = false) {
+    private fun probe(earlyHandover: Boolean = false, replaceWifiWake: Boolean = false, fromTick: Boolean = false) {
         if (policyJob != null && internetHealthy) return
         if (healthJob != null || !ready || pendingReadyNetwork != null) return
         val selected = network ?: return
@@ -2266,7 +2266,8 @@ class TunnelService : VpnService() {
         val nowMs = SystemClock.uptimeMillis()
         val firstWifiRetry = firstWifi?.pending == true && nowMs - lastProbe < HandoverRecoveryProbe.PERIODIC_MS
         if (firstWifiRetry && (earlyHandover || !firstWifiDue(nowMs))) return
-        if (!earlyHandover && !requiredHealthBackoff.ready(nowMs)) {
+        val ownedCellularTick = fromTick && cellularTickDue(nowMs)
+        if (!earlyHandover && !ownedCellularTick && !requiredHealthBackoff.ready(nowMs)) {
             if (replaceWifiWake) requiredHealthBackoff.capabilityWakeAt(
                 retryScope, probeContext?.network?.validated == true, lastProbe, nowMs,
             )?.let { handler.postAtTime(earlyProbe, it) }
@@ -2319,13 +2320,15 @@ class TunnelService : VpnService() {
         val firstResponseProof = if (!internetHealthy && recheckOwner?.transport == PhysicalTransport.CELLULAR &&
             retryScope != null && handoverRecoveryProbe.canConfirmFirstCellularResponse(retryScope, startedAt))
             FinalTcpRecheck.reserveProof(targets) else ""
-        if (finalTcpRecheck.cellularPending && startedAt - lastProbe < HandoverRecoveryProbe.PERIODIC_MS) {
+        if (ownedCellularTick || finalTcpRecheck.cellularPending && startedAt - lastProbe < HandoverRecoveryProbe.PERIODIC_MS) {
             // The ordinary tick keeps spacing and backoff even when the first
             // response timeout also needs the unused path allowance.
-            if (earlyHandover || internetHealthy || !requiredHealthBackoff.cellularConfirmationDue(lastProbe, startedAt)) return
-            val elapsed = SystemClock.elapsedRealtime()
-            val confirmed = finalTcpRecheck.consumeCellular(recheckOwner, FinalTcpRecheck.reserveProof(targets), elapsed) {
-                retryScope != null && handoverRecoveryProbe.claimFirstCellularResponse(retryScope, startedAt, elapsed)
+            if (earlyHandover || internetHealthy) return
+            val confirmed = requiredHealthBackoff.consumeCellularConfirmation(lastProbe, startedAt) {
+                val elapsed = SystemClock.elapsedRealtime()
+                finalTcpRecheck.consumeCellular(recheckOwner, FinalTcpRecheck.reserveProof(targets), elapsed) {
+                    retryScope != null && handoverRecoveryProbe.claimFirstCellularResponse(retryScope, startedAt, elapsed)
+                }
             }
             if (!confirmed) return
         }
@@ -2586,7 +2589,7 @@ class TunnelService : VpnService() {
             val now = SystemClock.uptimeMillis()
             val upcoming = host != null && !retiring && periodicProbeDue(now) && pendingReadyNetwork == null &&
                 healthJob == null && (policyJob == null || !internetHealthy) &&
-                requiredHealthBackoff.ready(now) && Recovery.current(current, boundGeneration)
+                (requiredHealthBackoff.ready(now) || cellularTickDue(now)) && Recovery.current(current, boundGeneration)
             val refreshed = LoginController.get(this).admission.beforePeriodicProbe(lastProbe.takeIf { upcoming }) {
                 policies.refreshAssigned(forcePolicyFetch, physical.networkHandle, current.generation)
             }

@@ -1414,8 +1414,10 @@ leave the ten-second tick blocked by the delivery allowance. A matching
 positive reply may release only an existing tick before that deadline,
 with the same comparison window, gap, backoff and 30-second confirmation
 limit. The prior 204 must still be recent for that exact owner and target
-at dispatch. No reply, a changed owner or a late reply leaves the original
-fence intact. Only a fresh passing batch restores Online. A confirmation
+at dispatch. The earlier deadline belongs solely to the controller tick.
+Even after admission, a capability update or a changed assignment cannot
+release the general probe deadline. A missing or late reply leaves the
+original fence intact. Only a fresh passing batch restores Online. A confirmation
 does not restart the VPN or replay application data.
 
 A passive stream hint must leave all four seconds for the native check
