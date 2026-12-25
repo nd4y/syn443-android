@@ -1,6 +1,13 @@
 package io.syn443.android
 
+import android.os.Bundle
 import android.service.quicksettings.Tile
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isEnabled
+import io.syn443.android.vpn.LoginControls
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +18,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import io.syn443.android.vpn.LifecycleAccess
+import io.syn443.android.vpn.SignInEntry
+import io.syn443.android.vpn.vpnStoppedForAccount
 import io.syn443.android.vpn.VpnHomeStatus
 import io.syn443.android.vpn.VpnPortalGuidance
 import io.syn443.android.vpn.VpnPrimaryAction
@@ -21,6 +30,7 @@ import io.syn443.android.vpn.VpnTileStatusRefresh
 import io.syn443.android.vpn.hasBlockedAccountPolicy
 import io.syn443.android.vpn.readyPolicyConnectId
 import io.syn443.android.vpn.reconcileForegroundVpn
+import io.syn443.android.vpn.vpnPhaseLabel
 import io.syn443.android.vpn.vpnStatusLabel
 import io.syn443.android.vpn.vpnTileCommand
 import io.syn443.android.vpn.vpnTileIntent
@@ -36,6 +46,79 @@ import org.junit.Test
 
 class VpnPrimaryActionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun publicAccountPollShowsSetupBeforeConnectWithoutStartingAuthorization() {
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    LoginControls(vpnStopped = true, connection = {
+                        Text("VPN", modifier = Modifier.testTag("connection-slot"))
+                    }) {
+                        Bundle().apply {
+                            putString("json", JSONObject().put("phase", "SIGNED_OUT").put("configured", false)
+                                .put("generation", 0).put("busy", false).toString())
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag("auth-setup") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        val login = compose.onNodeWithTag("auth-setup").fetchSemanticsNode().boundsInWindow
+        val connect = compose.onNodeWithTag("connection-slot").fetchSemanticsNode().boundsInWindow
+        assertTrue(login.height > 0 && login.bottom <= connect.top)
+        compose.onNodeWithTag("auth-start").assertDoesNotExist()
+        compose.onNodeWithTag("auth-open").assertDoesNotExist()
+    }
+
+    @Test fun onlyConfirmedStopOrPristineGenerationAllowsLogin() {
+        val state = JSONObject().put("generation", 0).put("desiredOn", false)
+            .put("engineActive", false).put("engineStateKnown", true)
+        assertTrue(state.vpnStoppedForAccount(true))
+        assertFalse(state.vpnStoppedForAccount(null))
+        assertFalse(state.vpnStoppedForAccount(false))
+        assertFalse(state.put("generation", 1).vpnStoppedForAccount(true))
+        assertTrue(state.put("phase", "Off").vpnStoppedForAccount(true))
+        assertFalse(state.put("desiredOn", true).vpnStoppedForAccount(true))
+        assertFalse(state.put("desiredOn", false).put("engineActive", true).vpnStoppedForAccount(true))
+        assertFalse(state.put("engineActive", JSONObject.NULL).vpnStoppedForAccount(true))
+        assertFalse(state.put("engineActive", false).put("engineStateKnown", false).vpnStoppedForAccount(true))
+        assertFalse(state.put("engineStateKnown", true).put("phase", "NeedsUnlock").vpnStoppedForAccount(true))
+    }
+
+    @Test fun firstLoginSelectsExactlyOnePathAndRequiresAnIdleController() {
+        val configured = mutableStateOf(false)
+        val stopped = mutableStateOf(true)
+        val ready = mutableStateOf(true)
+        var invitations = 0
+        var logins = 0
+        compose.setContent {
+            MaterialTheme {
+                SignInEntry(configured.value, stopped.value, ready.value,
+                    onLogin = { logins++ }, onInvitation = { invitations++ })
+            }
+        }
+        compose.onNodeWithTag("auth-start").assertDoesNotExist()
+        compose.onNodeWithTag("auth-setup").assertTextEquals("Войти через Keycloak").performClick()
+        compose.runOnIdle {
+            assertEquals(1, invitations)
+            assertEquals(0, logins)
+            stopped.value = false
+        }
+        compose.onNodeWithTag("auth-setup").assertIsNotEnabled()
+        compose.runOnIdle { configured.value = true }
+        compose.onNodeWithTag("auth-setup").assertDoesNotExist()
+        compose.onNodeWithTag("auth-start").assertIsNotEnabled()
+        compose.runOnIdle { stopped.value = true; ready.value = false }
+        compose.onNodeWithTag("auth-start").assertIsNotEnabled()
+        compose.runOnIdle { ready.value = true }
+        compose.onNodeWithTag("auth-start").assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(1, invitations)
+            assertEquals(1, logins)
+        }
+    }
 
     @Test fun lateMarkerDenialCannotFenceStopOrItsReplacementConnect() {
         val state = JSONObject().put("generation", 11L).put("desiredOn", true).put("resumeRequired", false)
@@ -126,6 +209,31 @@ class VpnPrimaryActionTest {
         label.assertTextEquals("Ожидаем конфигурацию от сервера")
         compose.runOnIdle { available.value = false }
         label.assertTextEquals("Состояние VPN временно недоступно")
+    }
+
+    @Test fun foregroundLabelsAreReadableAndNeverEchoUnknownReasons() {
+        val expected = mapOf(
+            "Starting" to "Подключаемся",
+            "Connecting" to "Подключаемся",
+            "Online" to "Работает",
+            "Degraded" to "Частично работает",
+            "NoNetwork" to "Ожидание сети",
+            "Recovering" to "Восстанавливаем соединение",
+            "NeedsAction" to "Требуется действие пользователя",
+            "NeedsPermission" to "Нужно разрешение Android на VPN",
+            "BlockedByPolicy" to "Доступ ограничен политикой",
+            "NeedsLogin" to "Требуется вход в аккаунт",
+            "NeedsUnlock" to "Нужно разблокировать телефон",
+            "unknown_phase" to "Проверяем состояние VPN"
+        )
+        val status = JSONObject().put("desiredOn", true).put("engineActive", true)
+            .put("engineStateKnown", true).put("reason", "unknown_reason")
+        for ((phase, label) in expected) {
+            assertEquals(label, vpnPhaseLabel(phase, "unknown_reason"))
+            assertEquals(label, vpnStatusLabel(status.put("phase", phase), true, false))
+        }
+        assertEquals("Войдите в сеть Wi-Fi", vpnPhaseLabel("NoNetwork", "captive_portal"))
+        assertEquals("Проверяем состояние VPN", vpnPhaseLabel(""))
     }
 
     @Test fun tileDistinguishesPortalLoginAndUnknownIntentWithoutACommandGuess() {

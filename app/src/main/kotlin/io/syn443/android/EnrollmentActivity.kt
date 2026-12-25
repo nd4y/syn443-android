@@ -39,6 +39,9 @@ import java.util.UUID
 /** Incoming content is preview-only. No key/code leaves this device before the
  * explicit binding confirmation and installation-root verification. */
 class EnrollmentActivity:ComponentActivity() {
+    internal companion object {
+        const val KEYCLOAK_SETUP = "io.syn443.android.action.KEYCLOAK_SETUP"
+    }
     private val model by lazy {ViewModelProvider(this)[EnrollmentModel::class.java]}
 
     override fun onCreate(savedInstanceState:Bundle?) {
@@ -51,7 +54,7 @@ class EnrollmentActivity:ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     val review=checkNotNull(model.review)
                     key(review) {
-                        EnrollmentScreen(review,model.viewModelScope,lifecycle) { browser ->
+                        EnrollmentScreen(review,model.viewModelScope,lifecycle,model.keycloakSetup) { browser ->
                             startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
                             if(browser!=null)startActivity(Intent(Intent.ACTION_VIEW,browser.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
                             finish()
@@ -75,7 +78,7 @@ class EnrollmentActivity:ComponentActivity() {
             else -> runCatching { BootstrapTrust.unwrapAppLink(raw, BuildConfig.ENROLLMENT_LINK_HOST) }.getOrNull()
         }
         intent = Intent(this, EnrollmentActivity::class.java)
-        model.receive(next)
+        model.receive(next, source.action == KEYCLOAK_SETUP)
     }
 }
 
@@ -124,10 +127,14 @@ internal class EnrollmentModel:ViewModel() {
     var review by mutableStateOf<EnrollmentReview?>(null)
         private set
 
-    fun receive(raw:String?) {
+    var keycloakSetup by mutableStateOf(false)
+        private set
+
+    fun receive(raw:String?, forLogin:Boolean=false) {
         // Messenger redelivery may use a different carrier for the same invitation.
         if(!raw.isNullOrEmpty() && review?.incoming==raw)return
         review?.retire()
+        keycloakSetup=forLogin && raw==""
         review=EnrollmentReview(raw)
     }
 
@@ -262,7 +269,7 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     suspend fun start(id:String,manual:Boolean)=command(if(manual)"auth-invite-start" else "auth-service-start",id)?.getBoolean("ok")==true
 }
 
-@Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,onStarted:(String?)->Unit) {
+@Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,keycloakSetup:Boolean,onStarted:(String?)->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val calls=remember(review){EnrollmentCalls(context,review)}
@@ -325,26 +332,42 @@ private class EnrollmentCalls(context:android.content.Context,private val review
         }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text("Привязка SYN443",style=MaterialTheme.typography.headlineMedium)
-        Text("Для ручной привязки нужен доступ к серверу SYN443 и подтверждение администратора. Для входа через Keycloak нужен также доступ к серверу входа.", Modifier.testTag("invite-network-help"))
-        OutlinedTextField(value=review.link,onValueChange={review.edit(it)},label={Text("Ссылка syn443://")},
-            visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),modifier=Modifier.fillMaxWidth().testTag("invite-link"),enabled=!busy,maxLines=3)
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Button(enabled=!busy,onClick={runCatching {image.launch("image/*")}.onFailure {review.message="Не удалось открыть выбор изображения."}},modifier=Modifier.testTag("invite-image")){Text("QR из фото")}
-            Button(enabled=!busy,onClick={camera.launch(Intent(context,InvitationScannerActivity::class.java))},modifier=Modifier.testTag("invite-camera")){Text("Сканировать QR")}
+        Text(if(keycloakSetup) "Вход через Keycloak" else "Привязка SYN443",
+            style=MaterialTheme.typography.headlineMedium, modifier=Modifier.testTag("invite-title"))
+        if (review.preview == null) {
+            Text(if(keycloakSetup)
+                "Вставьте ссылку или выберите QR-код от администратора. Проверьте приглашение и адрес сервера. Пароль вводится только в браузере."
+            else "Откройте приглашение от администратора. После проверки выберите вход через Keycloak или привязку без пароля.")
+            Text("Нужен доступ к серверу SYN443. Для входа через Keycloak также нужен доступ к серверу входа.",
+                Modifier.testTag("invite-network-help"), style=MaterialTheme.typography.bodySmall)
+            OutlinedTextField(value=review.link,onValueChange={review.edit(it)},label={Text("Ссылка syn443://")},
+                visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),modifier=Modifier.fillMaxWidth().testTag("invite-link"),enabled=!busy,maxLines=3)
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Button(enabled=!busy,onClick={runCatching {image.launch("image/*")}.onFailure {review.message="Не удалось открыть выбор изображения."}},modifier=Modifier.testTag("invite-image")){Text("QR из фото")}
+                Button(enabled=!busy,onClick={camera.launch(Intent(context,InvitationScannerActivity::class.java))},modifier=Modifier.testTag("invite-camera")){Text("Сканировать QR")}
+            }
+            Button(enabled=!busy && review.link.isNotBlank(),onClick={owner.launch {review.request(calls::admit)}},
+                modifier=Modifier.testTag("invite-preview")){Text(if(busy)"Проверка…" else "Проверить приглашение")}
         }
-        Button(enabled=!busy && review.link.isNotBlank(),onClick={owner.launch {review.request(calls::admit)}},
-            modifier=Modifier.testTag("invite-preview")){Text(if(busy)"Проверка…" else "Проверить приглашение")}
         review.preview?.let {verified->
             Text("Сервис: "+verified.service,Modifier.testTag("invite-service"))
             Text("Сервер: "+verified.origin)
-            Text("Подпись сервиса проверена установленным корнем доверия. Код ещё не отправлен.")
-            Button(enabled=!busy,onClick={owner.launch {review.confirm(verified,true,calls::lookup,calls::start)}},
-                modifier=Modifier.testTag("invite-confirm")){Text("Привязать это устройство")}
-            OutlinedButton(enabled=!busy,onClick={owner.launch {review.confirm(verified,false,calls::lookup,calls::start)}},
-                modifier=Modifier.testTag("service-keycloak")){Text("Войти в сервис через Keycloak")}
+            Text("Сервер входа: "+verified.issuer,Modifier.testTag("invite-issuer"))
+            Text("Подпись проверена. Продолжайте, только если узнаёте адреса.")
+            Button(enabled=!busy,onClick={owner.launch {review.confirm(verified,false,calls::lookup,calls::start)}},
+                modifier=Modifier.fillMaxWidth().testTag("service-keycloak")){Text("Войти в сервис через Keycloak")}
+            if(!keycloakSetup) {
+                Text("Без Keycloak привязку должен подтвердить администратор.")
+                OutlinedButton(enabled=!busy,onClick={owner.launch {review.confirm(verified,true,calls::lookup,calls::start)}},
+                    modifier=Modifier.fillMaxWidth().testTag("invite-confirm")){Text("Привязать это устройство")}
+            }
         }
         if(review.message.isNotEmpty())Text(review.message,Modifier.testTag("invite-message"))
+        if (review.preview != null) {
+            TextButton(enabled=!busy, onClick={review.edit("")}, modifier=Modifier.testTag("invite-change")) {
+                Text("Другое приглашение")
+            }
+        }
         TextButton(onClick={showRotation=!showRotation}){Text("Смена корня доверия")}
         if(showRotation){
             Text("Только сертификат перехода с подписями прежнего и нового корня. Новый ключ из ссылки сам по себе не принимается.")

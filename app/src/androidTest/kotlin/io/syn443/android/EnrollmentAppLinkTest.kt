@@ -3,6 +3,7 @@ package io.syn443.android
 import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -20,6 +21,32 @@ import org.junit.Test
 
 class EnrollmentAppLinkTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun keycloakSetupNeedsVerifiedInvitationAndDoesNotAcceptIntentData() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val intent = Intent(context, EnrollmentActivity::class.java)
+        // Launch with the scrubbed component before delivering the action, as for app links.
+        ActivityScenario.launch<EnrollmentActivity>(intent).use { scenario ->
+            scenario.onActivity { activity ->
+                InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(
+                    activity, Intent(context, EnrollmentActivity::class.java)
+                        .setAction(EnrollmentActivity.KEYCLOAK_SETUP)
+                        .setData("https://example.invalid/".toUri()))
+                assertNull(activity.intent.data)
+            }
+            fun awaitLogin() {
+                compose.waitUntil(8_000) {
+                    compose.onAllNodesWithText("Вход через Keycloak").fetchSemanticsNodes().size == 1
+                }
+                compose.onNodeWithTag("invite-preview").assertIsNotEnabled()
+            }
+            awaitLogin()
+            compose.onNodeWithTag("service-keycloak").assertDoesNotExist()
+            compose.onNodeWithTag("invite-confirm").assertDoesNotExist()
+            scenario.recreate()
+            awaitLogin()
+        }
+    }
 
     @Test fun repeatViewIntentsPreviewOnlyAndClearTheirCarrier() {
         val code=Identity.random()

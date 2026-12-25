@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import io.syn443.android.EnrollmentActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -26,11 +28,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-@Composable fun LoginControls(vpnStopped:Boolean) = LoginControls(vpnStopped) { resolver ->
-    resolver.withControllerReader { it.accountStatus() }
-}
-
-@Composable internal fun LoginControls(vpnStopped: Boolean, readAccount: (ContentResolver) -> Bundle?) {
+@Composable
+internal fun LoginControls(
+    vpnStopped: Boolean,
+    connection: @Composable () -> Unit = {},
+    readAccount: (ContentResolver) -> Bundle? = { resolver ->
+        resolver.withControllerReader { it.accountStatus() }
+    },
+) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val uri=remember {"content://io.syn443.control".toUri()}
     var status by remember {mutableStateOf(JSONObject())}
@@ -108,11 +113,35 @@ import org.json.JSONObject
             launchGeneration=null;launchAfterRevision=null
         }
     }
-    if(status.optBoolean("configured") || phase !in setOf("","SIGNED_OUT"))Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text("Вход в SYN443",Modifier.testTag("auth-title"))
+    // A generic installation has no trusted default server. Use the same signed
+    // invitation preview as deep links, never a URL supplied as an identity provider.
+    val signedOut = phase == "SIGNED_OUT"
+    val configured = status.opt("configured") as? Boolean
+    val current = visible && panelForeground && statusVisit == foregroundVisit
+    if (signedOut && configured != null && generation >= 0) {
+        SignInEntry(configured, vpnStopped, current && !status.optBoolean("busy", true),
+            onLogin = {
+                scope.launch {
+                    message = ""
+                    launchAfterRevision = null
+                    if (command("auth-start", generation.toString())?.getBoolean("ok") == true)
+                        launchGeneration = generation + 1
+                    else message = "Не удалось начать вход. Проверьте состояние VPN и повторите попытку."
+                }
+            },
+            onInvitation = {
+                context.startActivity(Intent(context, EnrollmentActivity::class.java)
+                    .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
+            })
+        if (message.isNotEmpty()) Text(message)
+    }
+    // Keep this slot stable when the account changes, including while a VPN
+    // consent request is in flight.
+    connection()
+    if(phase.isNotEmpty())Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        if(!signedOut) Text("Вход в SYN443",Modifier.testTag("auth-title"))
         if(phase=="INVITING" && status.optString("pairCode").isNotEmpty())Text("Код сверки с администратором: "+status.optString("pairCode"),Modifier.testTag("invite-pair-code"))
-        Text(when(phase) {
-            "SIGNED_OUT"->"Выполните вход через Keycloak"
+        if(!signedOut) Text(when(phase) {
             "RESERVED"->"Подготовка защищённого входа"
             "INVITING"->when(status.optString("inviteState")){"pending_approval"->"Ожидается подтверждение администратора";"provisioning"->"Подтверждено. Подготавливается конфигурация";else->"Ручная привязка устройства"}
             "BROWSER"->if(browserExpired) "Срок ссылки для входа истёк. Начните вход заново." else "Вход продолжается в браузере"
@@ -150,10 +179,6 @@ import org.json.JSONObject
                 else "Срок повтора обновления сессии истёк. Войдите снова, чтобы получить действующую политику."
             else->"Операция не завершена."
         })
-        if(phase=="SIGNED_OUT")Button(enabled=!status.optBoolean("busy"),onClick={scope.launch {
-            if(command("auth-start",generation.toString())?.getBoolean("ok")==true)launchGeneration=generation+1
-            else message="Не удалось начать вход. Сначала остановите VPN."
-        }},modifier=Modifier.testTag("auth-start")) {Text("Войти")}
         if(canRestartLogin && !vpnStopped)
             Text("Отключите VPN, чтобы открыть Keycloak. После входа подключите VPN снова.",Modifier.testTag("auth-reauth-stop-required"))
         if(canRestartLogin)Button(enabled=vpnStopped && !status.optBoolean("busy"),onClick={scope.launch {
@@ -217,7 +242,29 @@ import org.json.JSONObject
                 Text(if(telemetryEnabled)"Отключить телеметрию" else "Разрешить телеметрию")
             }
         }
-        if(message.isNotEmpty())Text(message)
+        if(!signedOut && message.isNotEmpty())Text(message)
+    }
+}
+
+@Composable
+internal fun SignInEntry(
+    configured: Boolean,
+    vpnStopped: Boolean,
+    ready: Boolean,
+    onLogin: () -> Unit,
+    onInvitation: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(when {
+            !vpnStopped -> "Для входа сначала отключите VPN в SYN443."
+            configured -> "Войдите в браузере, чтобы получить настройки VPN."
+            else -> "Для первого входа нужна ссылка или QR-код от администратора."
+        }, modifier = Modifier.testTag("auth-sign-in-help"), style = MaterialTheme.typography.bodyMedium)
+        Button(
+            enabled = ready && vpnStopped,
+            onClick = if (configured) onLogin else onInvitation,
+            modifier = Modifier.fillMaxWidth().testTag(if (configured) "auth-start" else "auth-setup"),
+        ) { Text("Войти через Keycloak") }
     }
 }
 

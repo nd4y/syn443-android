@@ -59,8 +59,18 @@ internal class ControllerReader(private val client: ContentProviderClient) {
 internal fun <T> ContentResolver.withControllerReader(read: (ControllerReader) -> T): T? =
     acquireUnstableContentProviderClient(controlUri)?.use { read(ControllerReader(it)) }
 
+// StateStore has no phase before the first VPN command. Only generation zero
+// with positive evidence of an idle engine qualifies as that initial state.
+internal fun JSONObject.vpnStoppedForAccount(available: Boolean?): Boolean =
+    available == true && opt("desiredOn") == false &&
+        (opt("phase") == "Off" || (!has("phase") && vpnIntentGeneration() == 0L)) &&
+        opt("engineStateKnown") == true && opt("engineActive") == false
+
 @Composable
-fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> Unit = {}) {
+fun VpnControls(
+    consentGeneration: Long = -1,
+    account: @Composable (Boolean, @Composable () -> Unit) -> Unit,
+) {
     val context = LocalContext.current
     var homeStatus by remember { mutableStateOf(VpnHomeStatus()) }
     val status = homeStatus.status
@@ -236,41 +246,41 @@ fun VpnControls(consentGeneration: Long = -1, account: @Composable (Boolean) -> 
         val policy = status.optJSONObject("policy")
         val accountPolicyBlocked = status.hasBlockedAccountPolicy()
         val waitingForPolicy = statusAvailable == true && status.pendingPolicyConnectId() != null
-        Text(when (desiredOn) {
-            true -> "VPN включён"
-            false -> "VPN выключен"
-            null -> "VPN"
-        }, Modifier.testTag("vpn-intent"), style = MaterialTheme.typography.titleMedium)
-        VpnStatusSummary(status, statusAvailable, accountPolicyBlocked)
-        if (statusAvailable==true && desiredOn==true) NetworkModeControls(status.optJSONObject("physicalLink")?.optJSONObject("modeSelection")) { stamp, mode, minutes ->
-            command("network-mode","$stamp|$mode|$minutes")
+        account(status.vpnStoppedForAccount(statusAvailable)) {
+            Text(when (desiredOn) {
+                true -> "VPN включён"
+                false -> "VPN выключен"
+                null -> "VPN"
+            }, Modifier.testTag("vpn-intent"), style = MaterialTheme.typography.titleMedium)
+            VpnStatusSummary(status, statusAvailable, accountPolicyBlocked)
+            if (statusAvailable==true && desiredOn==true) NetworkModeControls(status.optJSONObject("physicalLink")?.optJSONObject("modeSelection")) { stamp, mode, minutes ->
+                command("network-mode","$stamp|$mode|$minutes")
+            }
+            VpnPrimaryAction(
+                desiredOn = desiredOn,
+                connectEnabled = statusAvailable == true && (!accountPolicyBlocked || status.optBoolean("policyConnectAvailable")),
+                onConnect = ::requestConnect,
+                onStop = { command("disconnect")?.let(::updateIntent) },
+                waitingForPolicy = waitingForPolicy,
+            )
+            TextButton(onClick = {
+                context.startActivity(android.content.Intent(context, io.syn443.android.chat.SupportActivity::class.java)
+                    .putExtra(io.syn443.android.chat.SupportActivity.REPORT_PROBLEM, true)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }, modifier = Modifier.testTag("report-problem")) { Text("Сообщить о проблеме") }
+            if (statusAvailable == true && desiredOn == true) {
+                if (phase == "NeedsPermission") TextButton(onClick = {
+                    status.vpnIntentGeneration()?.let(::requestConsent)
+                }) { Text("Разрешить VPN") }
+                if (phase == "NeedsAction" && (status.optBoolean("resumeRequired") || reason == "os_start_restricted"))
+                    TextButton(onClick = ::requestConnect) { Text("Возобновить подключение") }
+            }
+            VpnPortalGuidance(status, statusAvailable)
+            val next = maxOf(status.optLong("nextWallMs"), status.optLong("policyRetryAt"))
+            if (statusAvailable == true && desiredOn == true && next > System.currentTimeMillis())
+                Text("Повтор не ранее чем через ${(next - System.currentTimeMillis()) / 1_000} с, при доступной сети")
+            if (message.isNotEmpty()) Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        VpnPrimaryAction(
-            desiredOn = desiredOn,
-            connectEnabled = statusAvailable == true && (!accountPolicyBlocked || status.optBoolean("policyConnectAvailable")),
-            onConnect = ::requestConnect,
-            onStop = { command("disconnect")?.let(::updateIntent) },
-            waitingForPolicy = waitingForPolicy,
-        )
-        TextButton(onClick = {
-            context.startActivity(android.content.Intent(context, io.syn443.android.chat.SupportActivity::class.java)
-                .putExtra(io.syn443.android.chat.SupportActivity.REPORT_PROBLEM, true)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
-        }, modifier = Modifier.testTag("report-problem")) { Text("Сообщить о проблеме") }
-        if (statusAvailable == true && desiredOn == true) {
-            if (phase == "NeedsPermission") TextButton(onClick = {
-                status.vpnIntentGeneration()?.let(::requestConsent)
-            }) { Text("Разрешить VPN") }
-            if (phase == "NeedsAction" && (status.optBoolean("resumeRequired") || reason == "os_start_restricted"))
-                TextButton(onClick = ::requestConnect) { Text("Возобновить подключение") }
-        }
-        VpnPortalGuidance(status, statusAvailable)
-        val next = maxOf(status.optLong("nextWallMs"), status.optLong("policyRetryAt"))
-        if (statusAvailable == true && desiredOn == true && next > System.currentTimeMillis())
-            Text("Повтор не ранее чем через ${(next - System.currentTimeMillis()) / 1_000} с, при доступной сети")
-        if (message.isNotEmpty()) Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        account(statusAvailable==true && phase=="Off" && desiredOn==false &&
-            status.optBoolean("engineStateKnown") && !status.optBoolean("engineActive"))
         TextButton(
             onClick = {
                 revealOnOpen = !detailsOpen

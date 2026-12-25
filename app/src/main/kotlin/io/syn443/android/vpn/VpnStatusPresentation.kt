@@ -65,35 +65,41 @@ internal fun vpnTileCommand(status: JSONObject): String? = vpnTileIntent(status)
     if (status.pendingPolicyConnectId() != null || on && !status.optBoolean("resumeRequired")) "disconnect" else "connect"
 }
 
+private const val CHECKING_VPN = "Проверяем состояние VPN"
+
+/** The service and UI use the same labels. Never show raw controller reasons on the lock screen. */
+internal fun vpnPhaseLabel(phase: String, reason: String = ""): String = when (phase) {
+    "Starting", "Connecting" -> "Подключаемся"
+    "Online" -> "Работает"
+    "Degraded" -> "Частично работает"
+    "BlockedByPolicy", "Blocked" -> "Доступ ограничен политикой"
+    "NoNetwork" -> if (reason == "captive_portal") "Войдите в сеть Wi-Fi" else "Ожидание сети"
+    "Recovering" -> "Восстанавливаем соединение"
+    "NeedsPermission" -> "Нужно разрешение Android на VPN"
+    "NeedsAction" -> if (reason == "os_start_restricted")
+        "Android отложил запуск VPN. Возобновите подключение." else "Требуется действие пользователя"
+    "NeedsLogin" -> "Требуется вход в аккаунт"
+    "NeedsUnlock" -> "Нужно разблокировать телефон"
+    else -> CHECKING_VPN
+}
+
 internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean): String {
     val known = status.optBoolean("engineStateKnown")
     val active = status.optBoolean("engineActive")
     val phase = status.optString("phase")
-    val checking = "Проверяем состояние VPN"
     return when {
-        available == null -> checking
+        available == null -> CHECKING_VPN
         !available -> "Состояние VPN временно недоступно"
-        phase == "NeedsUnlock" -> "Нужно разблокировать телефон"
+        phase == "NeedsUnlock" -> vpnPhaseLabel(phase)
         status.opt("desiredOn") == false && status.pendingPolicyConnectId() != null -> "Обновляем политику VPN"
         status.opt("desiredOn") == false -> when {
             known && active -> "Останавливаем VPN"
-            !known -> checking
+            !known -> CHECKING_VPN
             accountPolicyBlocked -> "Ожидаем конфигурацию от сервера"
             else -> "Отключён"
         }
-        status.opt("desiredOn") != true -> checking
-        else -> when (phase) {
-            "Online" -> if (known && active) "Работает" else checking
-            "Degraded" -> if (known && active) "Частично работает" else checking
-            "BlockedByPolicy", "Blocked" -> "Доступ ограничен политикой"
-            "NoNetwork" -> if (status.optString("reason") == "captive_portal") "Войдите в сеть Wi-Fi" else "Ожидание сети"
-            "Recovering" -> "Восстанавливаем соединение"
-            "Starting", "Connecting" -> "Подключаемся"
-            "NeedsPermission" -> "Нужно разрешение Android на VPN"
-            "NeedsAction" -> if (status.optString("reason") == "os_start_restricted")
-                "Android отложил запуск VPN. Возобновите подключение." else "Требуется действие пользователя"
-            "NeedsLogin" -> "Требуется вход в аккаунт"
-            else -> checking
-        }
+        status.opt("desiredOn") != true -> CHECKING_VPN
+        (phase == "Online" || phase == "Degraded") && !(known && active) -> CHECKING_VPN
+        else -> vpnPhaseLabel(phase, status.optString("reason"))
     }
 }
