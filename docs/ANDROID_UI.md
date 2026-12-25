@@ -17,8 +17,10 @@ activities read this color for their background and surface. The instrumentation
 suite resolves each installed activity's theme in both light and dark resource
 configurations and compares the rendered home surface with the launch color.
 
-The home screen places the current VPN state and one primary action above account and
-support actions. Connect requires a known status. Stop stays available while the user
+The home screen shows a first sign-in action for signed-out users. On generic
+installs it opens signed invitation review. On managed installs it starts browser
+authentication. The VPN state and primary action stay above diagnostic, account
+management and support actions. Connect requires a known status. Stop stays available while the user
 intends the VPN to run, including recovery and permission waits. A rejected Connect does
 not launch the system permission prompt. The last connection state is marked unavailable
 if the controller cannot provide a fresh status.

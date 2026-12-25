@@ -1,6 +1,13 @@
 package io.syn443.android
 
+import android.os.Bundle
 import android.service.quicksettings.Tile
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isEnabled
+import io.syn443.android.vpn.LoginControls
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +46,31 @@ import org.junit.Test
 
 class VpnPrimaryActionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun publicAccountPollShowsSetupBeforeConnectWithoutStartingAuthorization() {
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    LoginControls(vpnStopped = true, connection = {
+                        Text("VPN", modifier = Modifier.testTag("connection-slot"))
+                    }) {
+                        Bundle().apply {
+                            putString("json", JSONObject().put("phase", "SIGNED_OUT").put("configured", false)
+                                .put("generation", 0).put("busy", false).toString())
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag("auth-setup") and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        val login = compose.onNodeWithTag("auth-setup").fetchSemanticsNode().boundsInWindow
+        val connect = compose.onNodeWithTag("connection-slot").fetchSemanticsNode().boundsInWindow
+        assertTrue(login.height > 0 && login.bottom <= connect.top)
+        compose.onNodeWithTag("auth-start").assertDoesNotExist()
+        compose.onNodeWithTag("auth-open").assertDoesNotExist()
+    }
 
     @Test fun onlyConfirmedStopOrPristineGenerationAllowsLogin() {
         val state = JSONObject().put("generation", 0).put("desiredOn", false)

@@ -3,6 +3,7 @@ package io.syn443.android
 import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -33,13 +34,17 @@ class EnrollmentAppLinkTest {
                         .setData("https://example.invalid/".toUri()))
                 assertNull(activity.intent.data)
             }
-            compose.onNodeWithTag("invite-title").assertTextContains("Вход через Keycloak")
-            compose.onNodeWithTag("invite-preview").assertIsNotEnabled()
+            fun awaitLogin() {
+                compose.waitUntil(8_000) {
+                    compose.onAllNodesWithText("Вход через Keycloak").fetchSemanticsNodes().size == 1
+                }
+                compose.onNodeWithTag("invite-preview").assertIsNotEnabled()
+            }
+            awaitLogin()
             compose.onNodeWithTag("service-keycloak").assertDoesNotExist()
             compose.onNodeWithTag("invite-confirm").assertDoesNotExist()
             scenario.recreate()
-            compose.onNodeWithTag("invite-title").assertTextContains("Вход через Keycloak")
-            compose.onNodeWithTag("invite-preview").assertIsNotEnabled()
+            awaitLogin()
         }
     }
 
