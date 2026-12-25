@@ -1,5 +1,15 @@
 # Testing and release gates
 
+## First run and VPN notifications
+
+The emulator checks that the first sign-in action distinguishes a managed
+installation from one requiring a signed invitation. Initial generation zero
+with no VPN phase is accepted only with an observed inactive engine and
+disabled VPN intent. The setup action cannot turn intent data into a trusted
+server, and rotation preserves the review mode. Check both the ongoing
+notification text and its stop action while exercising host retirement.
+Installed release verification on a physical device remains separate.
+
 ## NetBird resource freshness
 
 The client uses the monotonic capture time and the age of the check to

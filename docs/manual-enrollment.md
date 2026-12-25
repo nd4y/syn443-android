@@ -1,5 +1,23 @@
 # Manual managed enrollment
 
+## First sign-in
+
+With SYN443 stopped, choose **Войти через Keycloak** on the home screen.
+A managed installation opens the browser for its verified service. A generic
+installation first needs a signed invitation from an administrator. Paste
+the link, scan a QR code or choose an image. Tap **Проверить приглашение**,
+review the service and sign-in addresses, then **Войти в сервис через Keycloak**.
+Only enter credentials in the browser. The sign-in path never claims an
+invitation manually.
+
+For pairing without a browser, choose **Привязать по приглашению или QR**
+from home instead, verify the invitation, then choose **Привязать это устройство**.
+This method requires administrator approval. A direct link still opens review
+and offers both choices. A web administrator can use the separate panel link
+in a browser. Panel access alone does not enroll the phone.
+
+## Invitation review
+
 Open a `syn443://enroll/v1` link, paste it, import a QR image, or select
 **Сканировать QR** to scan inside SYN443. Only the scanner requests camera
 access. Closing it or declining access leaves the link and image controls

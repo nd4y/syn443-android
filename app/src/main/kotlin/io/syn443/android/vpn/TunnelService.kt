@@ -990,7 +990,7 @@ class TunnelService : VpnService() {
         LifecycleAccess.attach(this)
         // Satisfy every pending startForegroundService request even when a newer
         // Stop arrives before onStartCommand, or a network callback arrives first.
-        notifyForeground("РџРѕРґРєР»СЋС‡Р°РµРјСЃСЏ")
+        notifyForeground(vpnPhaseLabel("Starting"))
         foreground = true
         store = StateStore.get(this)
         policies = RuntimePolicies(this)
@@ -1023,7 +1023,7 @@ class TunnelService : VpnService() {
         store.update { it.put("alwaysOn", isAlwaysOn).put("lockdown", isLockdownEnabled) }
         // A later foreground start may be queued on the same instance after a
         // previous Stop removed its notification. Re-promote before inspecting intent.
-        if (!foreground) { notifyForeground("РџРѕРґРєР»СЋС‡Р°РµРјСЃСЏ"); foreground = true }
+        if (!foreground) { notifyForeground(vpnPhaseLabel("Starting")); foreground = true }
         if (intent?.action == STOP) store.update { store.put(it, Recovery.command(store.checkpoint(it), false)); OsIntentGate.command(this, it, false) }
         if (intent?.action == "fault-revoke" && io.syn443.android.BuildConfig.DEBUG &&
             android.os.Build.HARDWARE in setOf("ranchu", "goldfish")) {
@@ -1085,14 +1085,7 @@ class TunnelService : VpnService() {
         if (decision != null || previous.optString("phase") != name || previous.optString("reason") != reason) {
             if (!store.event(name, reason, epoch, generation ?: previous.optLong("generation"), decision, measurement = measurement)) return
         }
-        val text = when (name) {
-            "Online" -> "Р Р°Р±РѕС‚Р°РµС‚"
-            "NoNetwork" -> if(reason=="captive_portal") "Р’РѕР№РґРёС‚Рµ РІ СЃРµС‚СЊ Wi-Fi" else "РћР¶РёРґР°РЅРёРµ СЃРµС‚Рё"
-            "Recovering" -> "Р’РѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµРј СЃРѕРµРґРёРЅРµРЅРёРµ"
-            "NeedsPermission", "NeedsAction", "BlockedByPolicy" -> "РўСЂРµР±СѓРµС‚СЃСЏ РґРµР№СЃС‚РІРёРµ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ"
-            "Degraded" -> "Р§Р°СЃС‚РёС‡РЅРѕ СЂР°Р±РѕС‚Р°РµС‚"
-            else -> "РџРѕРґРєР»СЋС‡Р°РµРјСЃСЏ"
-        }
+        val text = vpnPhaseLabel(name, reason)
         if (foreground && notificationText != text) notifyForeground(text)
     }
     private fun notifyForeground(text: String) {
@@ -1103,7 +1096,7 @@ class TunnelService : VpnService() {
         val stop = PendingIntent.getService(this, 2, Intent(this, TunnelService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         val notification = android.app.Notification.Builder(this, "vpn").setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("SYN443").setContentText(text).setContentIntent(open).setOngoing(true)
-            .addAction(android.app.Notification.Action.Builder(null, "РћС‚РєР»СЋС‡РёС‚СЊ", stop).build()).build()
+            .addAction(android.app.Notification.Action.Builder(null, "Отключить", stop).build()).build()
         startForeground(443, notification)
     }
     private fun refreshNetwork(linkEvent: Network? = null) {

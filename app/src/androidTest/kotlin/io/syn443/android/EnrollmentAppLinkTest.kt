@@ -21,6 +21,28 @@ import org.junit.Test
 class EnrollmentAppLinkTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    @Test fun keycloakSetupNeedsVerifiedInvitationAndDoesNotAcceptIntentData() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val intent = Intent(context, EnrollmentActivity::class.java)
+        // Launch with the scrubbed component before delivering the action, as for app links.
+        ActivityScenario.launch<EnrollmentActivity>(intent).use { scenario ->
+            scenario.onActivity { activity ->
+                InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(
+                    activity, Intent(context, EnrollmentActivity::class.java)
+                        .setAction(EnrollmentActivity.KEYCLOAK_SETUP)
+                        .setData("https://example.invalid/".toUri()))
+                assertNull(activity.intent.data)
+            }
+            compose.onNodeWithTag("invite-title").assertTextContains("Вход через Keycloak")
+            compose.onNodeWithTag("invite-preview").assertIsNotEnabled()
+            compose.onNodeWithTag("service-keycloak").assertDoesNotExist()
+            compose.onNodeWithTag("invite-confirm").assertDoesNotExist()
+            scenario.recreate()
+            compose.onNodeWithTag("invite-title").assertTextContains("Вход через Keycloak")
+            compose.onNodeWithTag("invite-preview").assertIsNotEnabled()
+        }
+    }
+
     @Test fun repeatViewIntentsPreviewOnlyAndClearTheirCarrier() {
         val code=Identity.random()
         val direct="syn443://enroll/v1?service=service-a&origin=https%3A%2F%2Fapi.example.invalid&code=$code&bootstrap=x.y.z"

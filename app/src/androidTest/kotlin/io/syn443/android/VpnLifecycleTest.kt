@@ -1814,6 +1814,12 @@ class VpnLifecycleTest {
     @Test fun notificationStopRetiresAFullyFrozenNativeHost() {
         connect()
         val owned = checkNotNull(pid())
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        // The controller records Online just before Android publishes the updated notification.
+        await {
+            notifications.activeNotifications.firstOrNull { it.id == 443 }?.notification?.extras
+                ?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString() == "Работает"
+        }
         shell("content call --uri content://io.syn443.control --method fault-hang")
         await {
             pid() == owned && runCatching {
@@ -1821,9 +1827,11 @@ class VpnLifecycleTest {
             }.getOrDefault(false)
         }
         val started = android.os.SystemClock.elapsedRealtime()
-        val notification = context.getSystemService(android.app.NotificationManager::class.java)
-            .activeNotifications.first { it.id == 443 }.notification
-        checkNotNull(notification.actions.first().actionIntent).send()
+        val notification = notifications.activeNotifications.first { it.id == 443 }.notification
+        assertEquals("SYN443", notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString())
+        val stop = notification.actions.single()
+        assertEquals("Отключить", stop.title.toString())
+        checkNotNull(stop.actionIntent).send()
         await { !status().optBoolean("desiredOn") && pid() == null && !status().optBoolean("engineActive") }
         Thread.sleep(4_000)
         assertFalse(status().getBoolean("desiredOn"))

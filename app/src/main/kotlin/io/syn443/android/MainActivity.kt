@@ -45,14 +45,15 @@ private fun Home(consentGeneration: Long) {
     ) {
         Text("SYN443", style = MaterialTheme.typography.headlineLarge)
         Text("Secure Your Network")
-        VpnControls(consentGeneration) { vpnStopped ->
-            // Keep diagnostics above the account controls. Their height changes
-            // during refresh, reauthentication and administrator discovery.
-            TextButton(
-                onClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
-                modifier = Modifier.testTag("support-diagnostics"),
-            ) { Text("Диагностический архив") }
-            LoginControls(vpnStopped)
+        VpnControls(consentGeneration) { vpnStopped, connection ->
+            LoginControls(vpnStopped, connection = {
+                connection()
+                // Diagnostics stay above changing session and administrator details.
+                TextButton(
+                    onClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
+                    modifier = Modifier.testTag("support-diagnostics"),
+                ) { Text("Диагностический архив") }
+            })
             TextButton(
                 onClick = { context.startActivity(Intent(context, EnrollmentActivity::class.java)) },
                 modifier = Modifier.testTag("manual-enrollment"),
