@@ -84,18 +84,27 @@ class PhysicalNetworkSelectionTest {
     }
 
     @Test fun capabilityChangesInvalidateProbeContextWithoutChangingPhysicalPath() {
-        val original = PhysicalProbeContext(wifi.copy(validated = true), "link-a")
-        assertEquals(original, original.copy())
-        for (network in listOf(wifi, original.network.copy(metered = true))) {
-            val changed = original.copy(network = network)
-            assertNotEquals(original, changed)
-            assertFalse(PhysicalProbeContext.pathChanged(original, changed))
-            assertFalse(PhysicalProbeContext.pathChanged(changed, original))
+        for (transport in PhysicalTransport.entries) {
+            val base = wifi.copy(transport = transport, validated = true)
+            val original = PhysicalProbeContext(base, "link-a")
+            assertEquals(original, original.copy())
+            for (network in listOf(base.copy(validated = false), base.copy(metered = true),
+                    base.copy(validated = false, metered = true))) {
+                val changed = original.copy(network = network)
+                assertNotEquals(original, changed)
+                assertFalse(PhysicalProbeContext.pathChanged(original, changed))
+                assertFalse(PhysicalProbeContext.pathChanged(changed, original))
+            }
+            // Hold the handle, link and every capability constant in both directions.
+            for (next in PhysicalTransport.entries) {
+                val changed = original.copy(network = base.copy(transport = next))
+                assertEquals(transport != next, PhysicalProbeContext.pathChanged(original, changed))
+            }
+            assertTrue(PhysicalProbeContext.pathChanged(original, original.copy(linkSignature = "link-b")))
+            assertTrue(PhysicalProbeContext.pathChanged(original, original.copy(network = base.copy(handle = cellular.handle))))
+            assertTrue(PhysicalProbeContext.pathChanged(original, null))
+            assertTrue(PhysicalProbeContext.pathChanged(null, original))
         }
-        assertTrue(PhysicalProbeContext.pathChanged(original, original.copy(linkSignature = "link-b")))
-        assertTrue(PhysicalProbeContext.pathChanged(original, original.copy(network = cellular)))
-        assertTrue(PhysicalProbeContext.pathChanged(original, null))
-        assertTrue(PhysicalProbeContext.pathChanged(null, original))
         assertFalse(PhysicalProbeContext.pathChanged(null, null))
     }
 

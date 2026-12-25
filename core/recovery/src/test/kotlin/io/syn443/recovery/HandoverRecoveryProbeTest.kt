@@ -214,6 +214,35 @@ class HandoverRecoveryProbeTest {
         gate.pathChanged(path)
         gate.succeeded(path, false, 68_000)
         assertFalse(gate.claimFirstCellularResponse(path, 70_000, 70_000))
+        assertFalse(gate.claimFirstCellularResponse(path, 70_000, 70_000, recoveredFirstTls = true))
+
+        fun recovered() = HandoverRecoveryProbe().apply {
+            pathChanged(path)
+            succeeded(path, false, 14_500, recoveredFirstTls = true)
+        }
+        val one = recovered()
+        assertFalse(one.canConfirmFirstCellularResponse(path, 15_000))
+        assertFalse(one.claimFirstCellularResponse(path, 15_000, 15_000))
+        for (other in listOf(next, path.copy(generation = 4), wifi))
+            assertFalse(one.claimFirstCellularResponse(other, 15_000, 15_000, recoveredFirstTls = true))
+        assertTrue(one.claimFirstCellularResponse(path, 15_000, 15_000, recoveredFirstTls = true))
+        assertFalse(one.claimFirstCellularResponse(path, 15_001, 15_001, recoveredFirstTls = true))
+        one.pathChanged(next)
+        assertFalse(one.canConfirmFirstCellularResponse(next, 44_999))
+        assertTrue(one.canConfirmFirstCellularResponse(next, 45_000))
+        assertFalse(recovered().request(path, 15_000, closedHandshake = true))
+        for (stale in listOf(14_499L, 24_500L)) {
+            val expired = recovered()
+            assertFalse(expired.claimFirstCellularResponse(path, 15_000, stale, recoveredFirstTls = true))
+            assertFalse(expired.claimFirstCellularResponse(path, 15_001, 15_001, recoveredFirstTls = true))
+        }
+        val replaced = recovered()
+        replaced.advanceEpoch(next)
+        assertFalse(replaced.claimFirstCellularResponse(next, 15_000, 15_000, recoveredFirstTls = true))
+        assertFalse(replaced.canConfirmFirstCellularResponse(next, 15_000))
+        val repeated = recovered()
+        repeated.succeeded(path, false, 14_700, recoveredFirstTls = true)
+        assertFalse(repeated.claimFirstCellularResponse(path, 15_000, 15_000, recoveredFirstTls = true))
     }
 
     @Test fun repeatedHandoverUsesOneEarlyConfirmationPerThirtySeconds() {

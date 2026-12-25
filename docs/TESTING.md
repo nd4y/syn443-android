@@ -1398,6 +1398,22 @@ hostname handed to a remote carrier adds no local lookup. This check
 does not infer a bootstrap dependency from the default destination for
 application DNS queries. It does not add a resolver or contact the network.
 
+### First cellular response after a TLS retry
+
+A successful mandatory HTTPS 204 after the first socket reported EOF
+can leave one existing handover check available. The next ordinary tick
+may use it from five seconds up to, but excluding, ten seconds after
+the first dispatch. The first observation must have reached the same
+owner within five seconds. Tests require the same single signed target,
+assignment, generation and network epoch, plus both the health backoff
+and the shared thirty-second transport limit. The successful response
+alone never requests a different proxy or replays an application request.
+
+The network selection suite checks all pairs of transports with the
+same handle and link properties. A transport change needs a fresh
+native acknowledgement. Metering and validation changes alone still
+invalidate the observation while preserving the physical path.
+
 ### Recovery after two closed TLS handshakes
 
 The current mandatory internet check distinguishes two observed TLS EOFs
