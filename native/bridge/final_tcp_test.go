@@ -79,7 +79,7 @@ func TestFinalTCPRecheckConfiguration(t *testing.T) {
 
 func TestFinalTCPRecheckRequiresLiveOwner(t *testing.T) {
 	var absent *Runtime
-	if absent.RecheckFinalTcp() || new(Runtime).RecheckFinalTcp() {
+	if absent.RecheckFinalTcp() || new(Runtime).RecheckFinalTcp() || absent.FinalTcpObservation(1) != 0 || new(Runtime).FinalTcpObservation(1) != 0 {
 		t.Fatal("absent engine accepted a signal")
 	}
 	for _, name := range []string{"pre-start", "foreign", "lease-owner", "no-lease", "retired", "expired", "cancelled", "busy", "stopped"} {
@@ -117,7 +117,7 @@ func TestFinalTCPRecheckRequiresLiveOwner(t *testing.T) {
 			case "stopped":
 				r.Cancel()
 			}
-			if r.RecheckFinalTcp() || r.ArmFinalTcp(strings.Repeat("a", 64)) {
+			if r.RecheckFinalTcp() || r.ArmFinalTcp(strings.Repeat("a", 64)) || r.FinalTcpObservation(1) != 0 {
 				t.Fatal("invalid owner accepted TCP recheck")
 			}
 		})
@@ -227,5 +227,22 @@ func TestFinalTCPRecheckSignalsManagedURLTest(t *testing.T) {
 	r.Cancel()
 	if r.RecheckFinalTcp() || r.RecheckFinalTcpReserve(strings.Repeat("a", 64)) {
 		t.Fatal("retired runtime accepted a signal")
+	}
+}
+
+func TestObservedFinalTCPChangesStayInOneEpoch(t *testing.T) {
+	var o finalTCPObservation
+	for i, step := range []struct {
+		epoch  int64
+		member string
+		want   int64
+	}{
+		{0, "a", 0}, {1, "", 0}, {1, "a", 1}, {1, "a", 1},
+		{1, "b", 2}, {1, "", 0}, {1, "b", 2}, {1, "a", 3},
+		{2, "b", 1}, {1, "a", 0}, {2, "b", 1}, {2, "c", 2},
+	} {
+		if got := o.sample(step.epoch, step.member); got != step.want {
+			t.Fatalf("step %d: unexpected observed selection serial %d", i, got)
+		}
 	}
 }

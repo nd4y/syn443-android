@@ -62,7 +62,7 @@ the linked result across all modules. Toolchain and app versions are separate.
 The [compatibility matrix](../native/engine-compatibility.json) lists complete
 combinations. Each row binds the host API, native orchestrator, proxy adapter
 and NetBird adapter to the exact Binder surface and source lock. The current
-matrix uses schema version 1 and declares Engine API 2. Its single row uses
+matrix uses schema version 1 and declares Engine API 4. Its single row uses
 ABI 1 for the orchestrator and both adapters. Every shipped combination
 needs its own complete CI run.
 

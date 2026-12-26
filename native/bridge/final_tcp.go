@@ -13,11 +13,12 @@ import (
 // Owned by one Runtime under routes.mu. Only Start can publish the concrete
 // default outbound. Cancel retires the signal before waiting for routes.mu.
 type finalTCPBinding struct {
-	owner   *Runtime
-	lease   *leaseGuard
-	tag     string
-	target  *group.URLTest
-	retired atomic.Bool
+	owner       *Runtime
+	lease       *leaseGuard
+	tag         string
+	target      *group.URLTest
+	retired     atomic.Bool
+	observation finalTCPObservation
 }
 
 // EngineConfig.render adds exactly this one non-application rule. Any other
@@ -164,19 +165,8 @@ func (e *Runtime) recheckFinalTCP(expected string, armOnly bool) bool {
 		return false
 	}
 	defer e.routes.mu.Unlock()
-	b := e.finalTCP
-	if b == nil || b.retired.Load() || b.owner != e || b.target == nil || e.box == nil || e.adaptive != nil ||
-		e.platform == nil || b.lease == nil || b.lease != e.platform.lease ||
-		e.routes.ctx == nil || e.routes.ctx.Err() != nil || e.routes.lookup == nil {
-		return false
-	}
-	state := b.lease.state.Load()
-	if state == nil || state.deadline <= 1 || !b.lease.allowed() {
-		return false
-	}
-	current, ok := e.routes.lookup(b.tag)
-	if !ok || current != b.target || b.target.Tag() != b.tag || e.box.Outbound().Default() != b.target ||
-		b.retired.Load() || b.lease.state.Load() != state || !b.lease.allowed() || e.routes.ctx.Err() != nil {
+	b, state := e.liveFinalTCPLocked()
+	if b == nil {
 		return false
 	}
 	if armOnly {
@@ -189,4 +179,65 @@ func (e *Runtime) recheckFinalTCP(expected string, armOnly bool) bool {
 		return b.target.RecheckReserveTCP(expected)
 	}
 	return b.target.RecheckSelectedTCP()
+}
+
+// Called only with routes.mu held. Sampling and acting require the same
+// concrete default group, runtime, route context and live lease.
+func (e *Runtime) liveFinalTCPLocked() (*finalTCPBinding, *leaseState) {
+	b := e.finalTCP
+	if b == nil || b.retired.Load() || b.owner != e || b.target == nil || e.box == nil || e.adaptive != nil ||
+		e.platform == nil || b.lease == nil || b.lease != e.platform.lease ||
+		e.routes.ctx == nil || e.routes.ctx.Err() != nil || e.routes.lookup == nil {
+		return nil, nil
+	}
+	state := b.lease.state.Load()
+	if state == nil || state.deadline <= 1 || !b.lease.allowed() {
+		return nil, nil
+	}
+	current, ok := e.routes.lookup(b.tag)
+	if !ok || current != b.target || b.target.Tag() != b.tag || e.box.Outbound().Default() != b.target ||
+		b.retired.Load() || b.lease.state.Load() != state || !b.lease.allowed() || e.routes.ctx.Err() != nil {
+		return nil, nil
+	}
+	return b, state
+}
+
+// Only the last observed member is retained in native memory. A serial is
+// comparable within one applied network epoch of this engine. It does not
+// identify any proxy or prove that a particular request traversed it.
+type finalTCPObservation struct {
+	epoch  int64
+	serial int64
+	member string
+}
+
+func (o *finalTCPObservation) sample(epoch int64, member string) int64 {
+	if epoch <= 0 || epoch < o.epoch || member == "" {
+		return 0
+	}
+	if epoch != o.epoch {
+		*o = finalTCPObservation{epoch: epoch, serial: 1, member: member}
+	} else if member != o.member {
+		o.member = member
+		o.serial++
+	}
+	return o.serial
+}
+
+// FinalTcpObservation is passive. Zero means no current selection was
+// observed. It never schedules a probe and never falls back to UDP.
+func (e *Runtime) FinalTcpObservation(epoch int64) int64 {
+	if epoch <= 0 || e == nil || e.routes == nil || !e.routes.mu.TryLock() {
+		return 0
+	}
+	defer e.routes.mu.Unlock()
+	b, state := e.liveFinalTCPLocked()
+	if b == nil {
+		return 0
+	}
+	member := b.target.NowTCP()
+	if !b.liveWindow(e.routes.ctx, state) {
+		return 0
+	}
+	return b.observation.sample(epoch, member)
 }

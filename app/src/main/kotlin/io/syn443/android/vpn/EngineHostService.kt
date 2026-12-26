@@ -161,6 +161,24 @@ class EngineHostService : Service() {
     private val finalCheckQueued = java.util.concurrent.atomic.AtomicBoolean()
     private val finalArmQueued = java.util.concurrent.atomic.AtomicBoolean()
     private val networkWork = Any()
+
+    /** Debug samples use the existing engine worker and never ask for a probe
+     * or a route change. No outbound tag, position or digest crosses Binder. */
+    private fun sampleFinalTcp(session: String, runtime: Runtime, update: NetworkUpdate, owner: Long) {
+        fun current(now: Long) = session == token && engine === runtime && latestNetwork === update &&
+            update.session == session && update.generation > 0 && update.epoch > 0 &&
+            assignedReady && !assignedNetworkPending && owner == assignedEpoch.get() &&
+            desiredLease > 1 && PeerStartGate.liveLease(desiredLease, now)
+        runCatching {
+            val observedAt = SystemClock.elapsedRealtime()
+            if (!current(observedAt)) return
+            val serial = runtime.finalTcpObservation(update.epoch)
+            if (serial >= 0L && current(SystemClock.elapsedRealtime())) {
+                callback?.finalTcpObservation(session, update.generation, update.epoch, observedAt, serial)
+            }
+        }
+    }
+
     private fun applyNetwork(update: NetworkUpdate) {
         if (update.session != token || latestNetwork !== update) return
         val runtime = engine ?: return
@@ -339,6 +357,12 @@ class EngineHostService : Service() {
             if (session != token) return
             worker.post { if (session == token && engine?.pulse() == 1L) {
                 callback?.event(session, PULSE)
+                if (io.syn443.android.BuildConfig.DEBUG) {
+                    val owner = assignedEpoch.get()
+                    val runtime = engine
+                    val update = latestNetwork
+                    if (runtime != null && update != null) sampleFinalTcp(session, runtime, update, owner)
+                }
                 engine?.netBirdStatus()?.let { callback?.overlayState(session, it) }
                 if(routePoll==null)engine?.routeCheckStatus()?.let { callback?.routeState(session, it) }
                 sampleIdentity(session)
@@ -370,6 +394,10 @@ class EngineHostService : Service() {
                         if (armOnly) runtime.armFinalTcp(targetHash)
                         else if (targetHash.isEmpty()) runtime.recheckFinalTcp()
                         else {
+                            if (io.syn443.android.BuildConfig.DEBUG) {
+                                sampleFinalTcp(session, runtime, update, owner)
+                                if (!current()) return@runCatching
+                            }
                             val admitted = runtime.recheckFinalTcpReserve(targetHash)
                             if (current()) callback?.reserveAdmission(session, generation, epoch, issuedAt, admitted)
                         }

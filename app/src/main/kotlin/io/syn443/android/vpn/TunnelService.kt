@@ -108,7 +108,9 @@ class TunnelService : VpnService() {
     private var firstWifi: FirstWifiConfirmation? = null
     private val finalTcpRecheck = FinalTcpRecheck()
     private var reserveWake: FinalTcpRecheck.ReserveWake? = null
+    private var wifiConfirmation: WifiReserveConfirmation? = null
     private val networkApplyTiming = NetworkApplyTiming()
+    private val finalTcpSamples = FinalTcpObservation()
     private val networkApplyBarrier = NetworkApplyBarrier()
     private var retryHeavy = false
     @Volatile private var retiring = false
@@ -704,12 +706,13 @@ class TunnelService : VpnService() {
     internal fun ownsReadyEngine(generation: Long): Boolean =
         ready && !retiring && !destroyed && token != null && boundGeneration == generation
 
-    private fun networkApplyOwner(now: Long): NetworkApplyTiming.Owner? {
+    private fun networkApplyOwner(now: Long, includeStarted: Boolean = false): NetworkApplyTiming.Owner? {
         val session = token ?: return null
         val generation = boundGeneration
         val currentEpoch = epoch
         val leaseDeadline = appliedLeaseDeadline
-        if (!ownsReadyEngine(generation) || host == null || network == null || currentEpoch != deliveredReadyNetworkEpoch ||
+        if (!ownsReadyEngine(generation) || host == null || network == null ||
+            (currentEpoch != deliveredReadyNetworkEpoch && !(includeStarted && currentEpoch == startNetworkEpoch)) ||
             (leaseDeadline > 0 && now >= leaseDeadline) || !Recovery.current(store.checkpoint(), generation)) return null
         return NetworkApplyTiming.Owner(session, generation, currentEpoch)
     }
@@ -719,6 +722,19 @@ class TunnelService : VpnService() {
         return store.serialized {
             val now = SystemClock.elapsedRealtime()
             networkApplyTiming.read(networkApplyOwner(now), consent, now)
+        }
+    }
+
+    // Initial READY owns the start network without a networkChanged delivery.
+    // Never use that exception for network-apply acknowledgements or timing.
+    private fun tcpSampleOwner(now: Long): NetworkApplyTiming.Owner? =
+        if (pendingReadyNetwork == null) networkApplyOwner(now, includeStarted = true) else null
+
+    internal fun finalTcpObservation(generation: Long, networkEpoch: Long): JSONObject? {
+        if (!io.syn443.android.BuildConfig.DEBUG || !ownsReadyEngine(generation)) return null
+        return store.serialized {
+            val now = SystemClock.elapsedRealtime()
+            finalTcpSamples.read(tcpSampleOwner(now), generation, networkEpoch, now)
         }
     }
 
@@ -1233,6 +1249,7 @@ class TunnelService : VpnService() {
             handler.removeCallbacks(earlyProbe)
             handler.removeCallbacks(earlyHandoverProbe)
             reserveWake = null
+            wifiConfirmation = null
             if (pathChanged || refreshValidated) {
                 finalTcpRecheck.pathChanged()
                 requiredHealthBackoff.reset()
@@ -1285,8 +1302,12 @@ class TunnelService : VpnService() {
         requiredHealthBackoff.cellularConfirmationDue(lastProbe, now) &&
         finalTcpRecheck.cellularDue(SystemClock.elapsedRealtime())
 
+    private fun wifiReserveDue(now: Long) = !internetHealthy && policyJob == null &&
+        wifiConfirmation?.due(lastProbe, now, SystemClock.elapsedRealtime(), requiredHealthBackoff) == true
+
     private fun periodicProbeDue(now: Long) = ready && network != null &&
-        (now - lastProbe >= HandoverRecoveryProbe.PERIODIC_MS || firstWifiDue(now) || cellularTickDue(now))
+        (now - lastProbe >= HandoverRecoveryProbe.PERIODIC_MS || firstWifiDue(now) || cellularTickDue(now) ||
+            wifiReserveDue(now))
 
     private val tick = object : Runnable {
         override fun run() {
@@ -1885,7 +1906,16 @@ class TunnelService : VpnService() {
                 val accepted = PolicyChecks.reserveAdmission(
                     NetworkApplyTiming.Owner(session, generation, reportedEpoch), issuedAt, admitted,
                 ) ?: return@post
-                val waiting = reserveWake ?: return@post
+                val waiting = reserveWake
+                if (waiting == null) {
+                    val retry = wifiConfirmation ?: return@post
+                    if (healthJob != null || internetHealthy || handler.hasCallbacks(earlyProbe) ||
+                        handler.hasCallbacks(earlyHandoverProbe)) return@post
+                    val live = runCatching { finalTcpOwner(policies.read(), 1, synthetic = false) }.getOrNull()
+                    retry.acknowledge(accepted, live, lastProbe, SystemClock.uptimeMillis(),
+                        SystemClock.elapsedRealtime(), requiredHealthBackoff)
+                    return@post
+                }
                 reserveWake = null
                 val callback = if (waiting.isHandover) earlyHandoverProbe else earlyProbe
                 if (healthJob != null || internetHealthy || handler.hasCallbacks(callback) == waiting.tickOnly) return@post
@@ -1910,6 +1940,19 @@ class TunnelService : VpnService() {
                             val now = SystemClock.elapsedRealtime()
                             networkApplyTiming.applied(reported, networkApplyOwner(now), timingConsent, appliedAt, now)
                         }
+                    }
+                }
+            }
+        }
+        override fun finalTcpObservation(session: String, generation: Long, epoch: Long, observedAt: Long, serial: Long) {
+            if (!io.syn443.android.BuildConfig.DEBUG || Binder.getCallingUid() != Process.myUid()) return
+            handler.post {
+                if (!ownsReadyEngine(generation) || session != token) return@post
+                val reported = NetworkApplyTiming.Owner(session, generation, epoch)
+                runCatching {
+                    store.serialized {
+                        val now = SystemClock.elapsedRealtime()
+                        finalTcpSamples.observe(reported, tcpSampleOwner(now), observedAt, serial, now)
                     }
                 }
             }
@@ -2128,6 +2171,7 @@ class TunnelService : VpnService() {
         dispatchReceipt?.let(dispatchOwner::revoke)
         clearReadyNetworkUpdate()
         networkApplyTiming.clear()
+        finalTcpSamples.clear()
         deliveredReadyNetworkEpoch = -1L
         lateWifiValidation.pathChanged(null, SystemClock.elapsedRealtime())
         networkObservations.values.forEach { it.initialWifiProbe.cancel() }
@@ -2146,6 +2190,7 @@ class TunnelService : VpnService() {
         handler.removeCallbacks(earlyProbe)
         handler.removeCallbacks(earlyHandoverProbe)
         reserveWake = null
+        wifiConfirmation = null
         handoverRecoveryProbe.pathChanged(null)
         firstWifi = null
         OverlaySnapshot.clear()
@@ -2265,6 +2310,9 @@ class TunnelService : VpnService() {
         val firstWifiRetry = firstWifi?.pending == true && nowMs - lastProbe < HandoverRecoveryProbe.PERIODIC_MS
         if (firstWifiRetry && (earlyHandover || !firstWifiDue(nowMs))) return
         val ownedCellularTick = fromTick && cellularTickDue(nowMs)
+        val wifiTick = fromTick && nowMs - lastProbe < HandoverRecoveryProbe.PERIODIC_MS &&
+            !firstWifiRetry && !ownedCellularTick
+        if (wifiTick && !wifiReserveDue(nowMs)) return
         val recoveredFirstTls = ownedCellularTick && finalTcpRecheck.recoveredFirstTls
         if (!earlyHandover && !ownedCellularTick && !requiredHealthBackoff.ready(nowMs)) {
             if (replaceWifiWake) requiredHealthBackoff.capabilityWakeAt(
@@ -2313,6 +2361,16 @@ class TunnelService : VpnService() {
         if (earlyHandover) {
             if (!handoverRecoveryProbe.dispatched(checkNotNull(retryScope), startedAt, SystemClock.elapsedRealtime())) return
         } else handoverRecoveryProbe.clearPending()
+        // Detach before dispatch, even if admission later fails. No other check
+        // can inherit a timeout, an accepted comparison or a consumed slot.
+        val wifiTicket = wifiConfirmation
+        wifiConfirmation = null
+        if (wifiTick && wifiTicket?.consume(recheckOwner, FinalTcpRecheck.reserveProof(targets), lastProbe,
+                startedAt, SystemClock.elapsedRealtime(), requiredHealthBackoff) != true) return
+        val timeoutRetry = wifiTicket?.takeIf {
+            earlyHandover && it.retry(recheckOwner, FinalTcpRecheck.reserveProof(targets), lastProbe,
+                startedAt, SystemClock.elapsedRealtime())
+        }
         // Limited to the live tunnel. Activation, enrollment and detector
         // checks retain their original single-handshake behavior.
         val currentHost = host
@@ -2504,7 +2562,13 @@ class TunnelService : VpnService() {
                     if (!handoverRequested) handoverRecoveryProbe.discardAfterSuccess()
                     if (handoverRequested && !wifiReserve) {
                         // The live engine stays owned. Only the mandatory confirmation may run before normal backoff.
-                        handler.postDelayed(earlyHandoverProbe, healthProbeGap().coerceAtLeast(0L))
+                        if (handler.postDelayed(earlyHandoverProbe, healthProbeGap().coerceAtLeast(0L)) && fresh) {
+                            wifiConfirmation = WifiReserveConfirmation.afterTimeout(
+                                recheckOwner, after, proof, result, startedAt, batchStarted,
+                            )
+                        }
+                    } else if (wifiReserve && !confirmReserve && fresh && request != null && timeoutRetry != null) {
+                        if (timeoutRetry.compare(after, proof, request, issuedUptime)) wifiConfirmation = timeoutRetry
                     } else if (handoverRequested || confirmReserve) {
                         val now = SystemClock.uptimeMillis()
                         val transport = if (wifiReserve) PhysicalTransport.WIFI else PhysicalTransport.CELLULAR
@@ -2852,5 +2916,70 @@ class TunnelService : VpnService() {
     companion object {
         const val RECONCILE = "io.syn443.RECONCILE"
         const val STOP = "io.syn443.STOP"
+    }
+}
+
+/** Handler-only. A timeout may already have spent the sole handover retry.
+ * Move the next regular check forward only if that exact retry led to an
+ * acknowledged native comparison. This ticket never selects or verifies a route. */
+internal class WifiReserveConfirmation private constructor(
+    private val owner: FinalTcpRecheck.Owner, private val proof: String,
+    private val firstStart: Long, private val firstElapsed: Long,
+) {
+    companion object {
+        // Called only when the existing handover budget scheduled a retry.
+        fun afterTimeout(before: FinalTcpRecheck.Owner?, after: FinalTcpRecheck.Owner?, proof: String,
+                         result: io.syn443.health.Batch, started: Long, elapsed: Long): WifiReserveConfirmation? {
+            val row = result.observations.singleOrNull() ?: return null
+            if (before == null || before != after || before.transport != PhysicalTransport.WIFI || before.checks != 1 ||
+                !FinalTcpRecheck.isDigest(proof) || !result.complete || row.outcome != io.syn443.health.Outcome.FAIL ||
+                row.failure != io.syn443.health.Failure.TIMEOUT || row.stage != io.syn443.health.Stage.TLS ||
+                started <= 0L || elapsed < 0L) return null
+            return WifiReserveConfirmation(before, proof, started, elapsed)
+        }
+    }
+
+    private var start = -1L
+    private var sampled = -1L
+    private var request: PolicyCheckSnapshot.ReserveRequest? = null
+    private var issued = -1L
+    private var tick = -1L
+
+    fun retry(live: FinalTcpRecheck.Owner?, target: String, previous: Long, now: Long, elapsed: Long): Boolean {
+        if (start >= 0L || live != owner || target != proof || previous != firstStart ||
+            now - previous !in RequiredHealthBackoff.MIN_PROBE_GAP_MS until HandoverRecoveryProbe.PERIODIC_MS ||
+            elapsed - firstElapsed !in 0L until HandoverRecoveryProbe.PERIODIC_MS) return false
+        start = now
+        sampled = elapsed
+        return true
+    }
+
+    // Only the paired EOF path supplies a request, never a Binder dispatch alone.
+    fun compare(live: FinalTcpRecheck.Owner?, target: String, receipt: PolicyCheckSnapshot.ReserveRequest,
+                uptime: Long): Boolean {
+        if (start < 0L || issued >= 0L || live != owner || target != proof || receipt.owner != owner.applied ||
+            uptime < start || receipt.issuedAt - sampled !in 0L until HandoverRecoveryProbe.PERIODIC_MS) return false
+        request = receipt
+        issued = uptime
+        return true
+    }
+
+    fun acknowledge(accepted: PolicyCheckSnapshot.ReserveRequest, live: FinalTcpRecheck.Owner?, previous: Long,
+                    now: Long, elapsed: Long, backoff: RequiredHealthBackoff) {
+        if (accepted !== request) return
+        request = null
+        if (live != owner || previous != start || !FinalTcpRecheck.freshResponse(accepted.issuedAt, elapsed)) return
+        tick = backoff.confirmedWifiTickAt(start, issued, now) ?: return
+    }
+
+    fun due(previous: Long, now: Long, elapsed: Long, backoff: RequiredHealthBackoff): Boolean =
+        tick >= 0L && previous == start && now >= tick && now - start < HandoverRecoveryProbe.PERIODIC_MS &&
+            elapsed - sampled in 0L until HandoverRecoveryProbe.PERIODIC_MS && backoff.ready(now)
+
+    fun consume(live: FinalTcpRecheck.Owner?, target: String, previous: Long, now: Long, elapsed: Long,
+                backoff: RequiredHealthBackoff): Boolean {
+        val allowed = live == owner && target == proof && due(previous, now, elapsed, backoff)
+        tick = -1L
+        return allowed
     }
 }

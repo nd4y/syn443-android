@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	engineAPI        = 3
+	engineAPI        = 4
 	orchestratorABI  = 1
 	proxyAdapterABI  = 1
 	engineLockSHA256 = "92cd5fd6ef0936c371a520f4514b57acca705cbf4ccf6cdc9331375b95ba9438"
