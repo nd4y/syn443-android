@@ -113,6 +113,10 @@ class LoginController private constructor(private val context:android.app.Applic
     private val setup=AtomicFile(File(loginBase,if(namespace=="device-login-v1")"identity-bootstrap.json" else "$namespace-bootstrap.json"))
     private var observedStaleRefresh:Pair<Long,Long>?=null // Login worker only.
     @Volatile private var configured=false
+    private class ServiceEntry(val panel:Boolean,val expires:Long,val ticket:String)
+    @Volatile private var selectedEntry:ServiceEntry?=null
+    private class Portal(val ticket:String,val generation:Long,val until:Long,val origin:String)
+    private var portal:Portal?=null
     @Volatile private var error=""
     // Chat and background telemetry handle their own errors. Their refresh is
     // still shared, so its retry must not depend on the last command's result.
@@ -1030,10 +1034,12 @@ class LoginController private constructor(private val context:android.app.Applic
         val dropped=arrayListOf<Runnable>();worker.queue.drainTo(dropped)
         dropped.forEach {(it as Command).complete()}
     }
-    private fun bootstrap():Bootstrap {
+    private fun hasExplicitSetup():Boolean {
         val path=setup.baseFile
-        if(namespace=="device-login-v1" && !path.exists() && !File(path.path+".bak").exists() && !File(path.path+".new").exists())
-            return bootstrapTrust.defaultBootstrap()
+        return path.exists() || File(path.path+".bak").exists() || File(path.path+".new").exists()
+    }
+    private fun bootstrap():Bootstrap {
+        if(!hasExplicitSetup())return bootstrapTrust.defaultBootstrap()
         val raw=setup.openRead().use {stream->
             val buffer=ByteArray(16_385);var n=0
             while(n<buffer.size) {val count=stream.read(buffer,n,buffer.size-n);if(count<0)break;check(count>0);n+=count}
@@ -1324,7 +1330,15 @@ class LoginController private constructor(private val context:android.app.Applic
         val telemetry=telemetryFor(s)
         val telemetryScope=telemetry?.scope ?: cached?.takeIf {it.first.generation==s.generation &&
             it.first.sessionGeneration==s.sessionGeneration}?.second?.session?.let(::telemetryKey)
-        JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation).put("configured",configured)
+        val selected=selectedEntry
+        val available=selected?.takeIf {it.expires>System.currentTimeMillis()/1000}
+        JSONObject().put("phase",if(stale)LoginPhase.NEEDS_REAUTH.name else s.phase.name).put("method",s.method).put("generation",s.generation)
+            .put("configured",configured && (selected==null || available!=null))
+            .also {
+                if(includeUnlink && available!=null && s.phase==LoginPhase.SIGNED_OUT) {
+                    it.put("profileReady",true).put("profileTicket",available.ticket).put("profilePanel",available.panel)
+                }
+            }
             .put("busy",pendingCommands.get()>0).put("reason",if(stale)AuthFailure.REFRESH_REPLAY_EXPIRED.name else loginFailure(s))
             .put("intentRevision",s.revision).put("canReauthenticate",LoginRecovery.canReauthenticate(s) || stale && s.method=="oidc")
             .put("registrationMayExist",s.maybeRegistered)
@@ -1345,9 +1359,14 @@ class LoginController private constructor(private val context:android.app.Applic
     fun previewInvitation(id:String,raw:String):Boolean {
         require(id.matches(Regex("[0-9a-f]{32}")) && raw.length<=BootstrapTrust.MAX_LINK)
         return submitIfIdle(onAdmission={invitePreview=InvitePreview(id,raw,elapsed()+120_000)},admit={journal.snapshot().phase==LoginPhase.SIGNED_OUT}) {
-            val verified=bootstrapTrust.preview(raw)
-            val result=JSONObject().put("serviceId",verified.descriptor.serviceId).put("origin",verified.descriptor.apiOrigin)
-                .put("issuer",verified.descriptor.issuer).put("revision",verified.descriptor.revision)
+            val profile=raw.startsWith(BootstrapTrust.SERVICE_PREFIX)
+            val d=if(profile) {
+                require(!hasExplicitSetup())
+                bootstrapTrust.previewService(BootstrapTrust.serviceManifest(raw))
+            } else bootstrapTrust.preview(raw).descriptor
+            val result=JSONObject().put("serviceId",d.serviceId).put("origin",d.apiOrigin)
+                .put("issuer",d.issuer).put("revision",d.revision)
+            if(profile)result.put("profile",true).put("panelOrigin",d.controlPanelOrigin)
             synchronized(commands){if(invitePreview?.id==id && workerEpoch==commandEpoch)invitePreview?.result=result}
         }
     }
@@ -1356,13 +1375,65 @@ class LoginController private constructor(private val context:android.app.Applic
         if(preview?.id!=id || preview.until<elapsed())JSONObject().put("state","gone")
         else preview.result?.let {JSONObject(it.toString()).put("state","verified")}?:JSONObject().put("state",if(pendingCommands.get()>0)"pending" else "rejected")
     }
-    fun startInvitation(id:String,manual:Boolean=true) {
+    /** Re-check on the controller worker at each opening. This authorizes only
+     * navigation to the signed portal, never an API operation or a device claim. */
+    internal fun requestPortal(ticket:String,generation:Long):Boolean {
+        require(ticket.matches(Regex("[0-9a-f]{32}")))
+        val deadline=elapsed()+15_000
+        return submitIfIdle(onAdmission={portal=null},admit={
+            val s=journal.snapshot()
+            s.phase==LoginPhase.SIGNED_OUT && s.generation==generation && selectedEntry?.panel==true
+        }) {
+            require(!hasExplicitSetup())
+            val origin=bootstrapTrust.selectedService().controlPanelOrigin
+            AdminPanelBrowser.serviceTarget(origin)
+            synchronized(commands) {
+                if(workerEpoch==commandEpoch)portal=Portal(ticket,generation,deadline,origin)
+            }
+        }
+    }
+    internal fun consumePortal(ticket:String):String?=synchronized(commands) {
+        val entry=portal?:return@synchronized null
+        if(entry.ticket!=ticket || pendingCommands.get()!=0)return@synchronized null
+        portal=null
+        val s=journal.snapshot()
+        entry.origin.takeIf {s.phase==LoginPhase.SIGNED_OUT && s.generation==entry.generation &&
+            elapsed()<entry.until && pendingCommands.get()==0 && selectedEntry?.let { it.panel &&
+                it.expires>System.currentTimeMillis()/1000 }==true}
+    }
+    private fun selectEntry(d:ServiceDescriptor,id:String) {
+        selectedEntry=ServiceEntry(d.controlPanelOrigin.isNotEmpty(),d.expires,id)
+        configured=true
+    }
+    fun startInvitation(id:String,manual:Boolean=true,saveProfile:Boolean=false) {
         val entry=synchronized(commands) {
             val preview=checkNotNull(invitePreview);require(preview.id==id && preview.until>=elapsed() && preview.result!=null)
             require(journal.snapshot().phase==LoginPhase.SIGNED_OUT && pendingCommands.get()==0)
-            commandEpoch++;unlinkObservation=null;invitePreview=null;preview
+            val profile=preview.raw.startsWith(BootstrapTrust.SERVICE_PREFIX)
+            require(!saveProfile || profile)
+            require(!profile || !manual)
+            commandEpoch++;portal=null;unlinkObservation=null;invitePreview=null;preview
         }
         submit {
+            if(entry.raw.startsWith(BootstrapTrust.SERVICE_PREFIX)) {
+                val raw=BootstrapTrust.serviceManifest(entry.raw)
+                state().serialized {synchronized(commands) {
+                    check(workerEpoch==commandEpoch && elapsed()<=entry.until)
+                    noVpn()
+                    val s=journal.snapshot()
+                    require(s.phase==LoginPhase.SIGNED_OUT && !s.maybeRegistered && !hasExplicitSetup())
+                    require(!ManagedPolicyStore.get(context).managed())
+                }}
+                // Only the worker writes trust or setup. Never hold the intent
+                // lock across a Keystore operation. Cancellation fences login.
+                val descriptor=bootstrapTrust.selectService(raw)
+                synchronized(commands) {
+                    check(workerEpoch==commandEpoch)
+                    selectEntry(descriptor,id)
+                }
+                if(!saveProfile)beginBrowser(journal.snapshot().generation,workerEpoch)
+                return@submit
+            }
             val verified=bootstrapTrust.accept(entry.raw);val standard=verified.bootstrap()
             // Only an explicit operator-installed debug loopback CA can supplement
             // a matching signed service. An incoming link never supplies TLS roots.
@@ -1390,7 +1461,7 @@ class LoginController private constructor(private val context:android.app.Applic
         val bytes=Canonical.encode(Canonical.parse(Canonical.json.encodeToString(b))).toByteArray(Charsets.UTF_8)
         val output=setup.startWrite()
         try {output.write(bytes);setup.finishWrite(output)}catch(e:Exception){setup.failWrite(output);throw e}
-        require(Identity.bootstrapAuthority(bootstrap())==Identity.bootstrapAuthority(b));configured=true
+        require(Identity.bootstrapAuthority(bootstrap())==Identity.bootstrapAuthority(b));selectedEntry=null;configured=true
     }
     fun configure(raw:String) {
         require(io.syn443.android.BuildConfig.DEBUG && raw.toByteArray(Charsets.UTF_8).size<=16_384)
@@ -1401,13 +1472,18 @@ class LoginController private constructor(private val context:android.app.Applic
                 check(workerEpoch==commandEpoch);noVpn();require(journal.snapshot().phase==LoginPhase.SIGNED_OUT)
                 val out=setup.startWrite()
                 try {out.write(bytes);setup.finishWrite(out)} catch(e:Exception) {setup.failWrite(out);throw e}
-                require(Identity.bootstrapAuthority(bootstrap())==Identity.bootstrapAuthority(b));configured=true
+                require(Identity.bootstrapAuthority(bootstrap())==Identity.bootstrapAuthority(b));selectedEntry=null;configured=true
                 unlinkObservation=null
             }}
         }
     }
     fun recover() {submit {
-        configured=runCatching {bootstrap();true}.getOrDefault(false)
+        selectedEntry=null
+        configured=runCatching {
+            bootstrap()
+            if(!hasExplicitSetup())runCatching {selectEntry(bootstrapTrust.selectedService(),"")}
+            true
+        }.getOrDefault(false)
         val s=journal.snapshot()
         if(s.generation>0 && s.phase==LoginPhase.RETIRING)synchronized(commands) {
             current(s)
@@ -1427,15 +1503,16 @@ class LoginController private constructor(private val context:android.app.Applic
             unlinkObservation=null
             ++commandEpoch
         }
-        submit {
-            val b=bootstrap();val alias=DeviceKey.newAlias()
-            val s=state().serialized {synchronized(commands) {
-                check(epoch==commandEpoch);noVpn();require(!ManagedPolicyStore.get(context).managed())
-                val old=journal.snapshot();require(old.generation==expectedGeneration)
-                commit(old,LoginRecovery.reserve(old,expectedGeneration,b,alias))
-            }}
-            prepareBrowser(s,b)
-        }
+        submit {beginBrowser(expectedGeneration,epoch)}
+    }
+    private fun beginBrowser(expectedGeneration:Long,epoch:Long) {
+        val b=bootstrap();val alias=DeviceKey.newAlias()
+        val s=state().serialized {synchronized(commands) {
+            check(epoch==commandEpoch);noVpn();require(!ManagedPolicyStore.get(context).managed())
+            val old=journal.snapshot();require(old.generation==expectedGeneration)
+            commit(old,LoginRecovery.reserve(old,expectedGeneration,b,alias))
+        }}
+        prepareBrowser(s,b)
     }
     fun startReauthentication(generation:Long,revision:Long):Boolean {
         lateinit var expected:LoginIntent

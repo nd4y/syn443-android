@@ -705,6 +705,14 @@ object RouteSnapshot {
         receipts = receipts - id
     }
     @Synchronized fun cancelled(resetInterval:Boolean=false){pending="";queued=emptySet();addressedKey=null;current=null;completedReceipt="";requestedMeasurement=null;reserveRecovery=null;confirmingFailure=false;skippedMeteredReserves=false;if(resetInterval)lastStarted=-60_000}
+    @Synchronized internal fun failoverSelectionResult(
+        scope: RouteScope, algorithm: FailoverAlgorithm, receipt: String, selected: Boolean,
+    ): Boolean {
+        if (live != scope || current != scope) return false
+        val admission = failoverAdmission?.takeIf { it.first == algorithm }?.second ?: return false
+        return admission.selectionResult(failoverContext(scope, algorithm), receipt, selected)
+    }
+
     @Synchronized internal fun confirmingFailover(scope:RouteScope):Boolean=live==scope && confirmingFailure
     @Synchronized internal fun hasManagedFailover(scope:RouteScope):Boolean=live==scope && failover!=null && completedReceipt.isNotEmpty()
     /** Preserve only the displayed distribution. Route observations, receipt

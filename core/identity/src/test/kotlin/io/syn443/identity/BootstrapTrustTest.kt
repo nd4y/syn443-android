@@ -13,6 +13,17 @@ import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 class BootstrapTrustTest {
+    @Test fun oneSharedProfileHasNoClaimTokenOrUriOptions() {
+        val link="syn443://service/v1#a.b.c"
+        assertEquals("a.b.c",BootstrapTrust.serviceManifest(link))
+        for(bad in listOf("a.b.c",link+"?code=bad",link+"#x",link+".z",link.replace("#","?"),
+            link.replace("a.","."),link.replace("a.","%61."),link+" ".repeat(2),
+            link+"a".repeat(BootstrapTrust.MAX_MANIFEST),link.replace("v1","v2"))) {
+            assertTrue(runCatching {BootstrapTrust.serviceManifest(bad)}.isFailure)
+        }
+        assertTrue(runCatching {BootstrapTrust.parse(link)}.isFailure)
+    }
+
     @Test fun signedAdminMetadataPreservesLegacyBytesAndDeviceBootstrapAuthority() {
         val legacy=descriptor()
         val bytes=Canonical.encode(Canonical.parse(Canonical.json.encodeToString(legacy)))

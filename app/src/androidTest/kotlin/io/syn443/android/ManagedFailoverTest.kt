@@ -28,6 +28,9 @@ class ManagedFailoverTest {
     @Test fun twoSameScopeBatchesSelectOnlyTheVerifiedConcreteReserve() =
         assertSelection(FailoverAlgorithm.BASELINE)
 
+    @Test fun onlyARejectedCurrentCommandCanRequalifyBeforeTheSwitchInterval() =
+        assertSelection(FailoverAlgorithm.CONFIRMED, rejected = true)
+
     @Test fun conservativeRevisionRequiresThirdCurrentRouteBatch() =
         assertSelection(FailoverAlgorithm.CONFIRMED)
 
@@ -243,7 +246,8 @@ class ManagedFailoverTest {
         } finally {RouteSnapshot.owner(null);RouteSnapshot.configure(null,"")}
     }
 
-    private fun assertSelection(algorithm: FailoverAlgorithm, compare:Boolean=false, reserveCooldown:Boolean=false) {
+    private fun assertSelection(algorithm: FailoverAlgorithm, compare:Boolean=false, reserveCooldown:Boolean=false,
+                                rejected:Boolean=false) {
         EngineConfig.validate(config)
         val scope=RouteScope(10,20,30,"synthetic-engine",Policy.hash(config))
         RouteSnapshot.configure(config,scope.config)
@@ -299,6 +303,26 @@ class ManagedFailoverTest {
                 assertFalse(hidden.has("retryInMs"))
             }
             val changed=scope.copy(network=21)
+            if (rejected) {
+                assertFalse(RouteSnapshot.failoverSelectionResult(changed, algorithm, receipt, false))
+                assertFalse(RouteSnapshot.failoverSelectionResult(scope, FailoverAlgorithm.BASELINE, receipt, false))
+                assertFalse(RouteSnapshot.failoverSelectionResult(scope, algorithm, "wrong", false))
+                assertTrue(RouteSnapshot.failoverSelectionResult(scope, algorithm, receipt, false))
+                assertFalse(RouteSnapshot.failoverSelectionResult(scope, algorithm, receipt, false))
+                assertNull(RouteSnapshot.failoverAdvice(scope, reserveCooldown, algorithm))
+                repeat(algorithm.confirmations - 1) {
+                    batch()
+                    assertNull(RouteSnapshot.failoverAdvice(scope, reserveCooldown, algorithm))
+                    assertTrue(RouteSnapshot.confirmingFailover(scope))
+                }
+                val next = batch()
+                assertNotEquals(receipt, next)
+                val retry = checkNotNull(RouteSnapshot.failoverAdvice(scope, reserveCooldown, algorithm))
+                assertEquals(next, retry.receipt)
+                assertEquals("reserve", retry.candidate)
+                assertTrue(RouteSnapshot.failoverSelectionResult(scope, algorithm, next, true))
+                assertFalse(RouteSnapshot.failoverSelectionResult(scope, algorithm, next, false))
+            }
             RouteSnapshot.owner(changed)
             assertFalse(RouteSnapshot.read(true,true,changed).has("decisionShadow"))
             assertNull(RouteSnapshot.failoverAdvice(scope));assertNull(RouteSnapshot.failoverAdvice(changed))

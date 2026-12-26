@@ -31,9 +31,12 @@ import androidx.lifecycle.viewModelScope
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import io.syn443.identity.BootstrapTrust
+import io.syn443.identity.Identity
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
+import java.nio.ByteBuffer
 import java.util.UUID
 
 /** Incoming content is preview-only. No key/code leaves this device before the
@@ -82,6 +85,32 @@ class EnrollmentActivity:ComponentActivity() {
     }
 }
 
+/** Only the picker grants file access. The file is the same bounded service
+ * link as a QR, without an anchor, a registration code or an alternate parser. */
+internal object ServiceLinkFile {
+    fun decode(context:android.content.Context,uri:Uri):String {
+        require(uri.scheme=="content" && !uri.authority.isNullOrBlank())
+        return requireNotNull(context.contentResolver.openInputStream(uri)).use(::read)
+    }
+
+    fun read(input:InputStream):String {
+        val bytes=ByteArray(BootstrapTrust.SERVICE_PREFIX.length+BootstrapTrust.MAX_MANIFEST+1)
+        return try {
+            var size=0
+            while(size<bytes.size) {
+                val count=input.read(bytes,size,bytes.size-size)
+                if(count<0)break
+                require(count>0)
+                size+=count
+            }
+            require(size in 1 until bytes.size)
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes,0,size)).toString().also {
+                BootstrapTrust.serviceManifest(it)
+            }
+        } finally {bytes.fill(0)}
+    }
+}
+
 internal object InvitationQr {
     fun decode(context:android.content.Context,uri:Uri):String {
         require(uri.scheme=="content")
@@ -116,7 +145,7 @@ internal object InvitationQr {
             // fails. The link still passes the same bounded invitation parser.
             val result=read(source) ?: read(inverted) ?: read(source,true) ?: read(inverted,true)
                 ?: throw NotFoundException.getNotFoundInstance()
-            result.text.also {require(it.length<=BootstrapTrust.MAX_LINK);BootstrapTrust.parse(it)}
+            requireNotNull(scannedInvitation(result.text))
         } finally {bitmap.recycle();bytes.fill(0)}
     }
 }
@@ -143,14 +172,25 @@ internal class EnrollmentModel:ViewModel() {
 
 internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Long=SystemClock::elapsedRealtime) {
     class Ticket(val id:String,val created:Long)
-    class Verified(val ticket:Ticket,val service:String,val origin:String,val issuer:String,val revision:Long) {
+    class Verified(val ticket:Ticket,val service:String,val origin:String,val issuer:String,val revision:Long,
+                   val profile:Boolean=false,val panelOrigin:String="") {
         fun matches(other:Verified)=ticket===other.ticket && service==other.service && origin==other.origin &&
-            issuer==other.issuer && revision==other.revision
+            issuer==other.issuer && revision==other.revision && profile==other.profile && panelOrigin==other.panelOrigin
     }
-    class Handoff(val manual:Boolean,val created:Long)
+    class Handoff(val manual:Boolean,val created:Long,val profileTicket:String?=null) {
+        /** An earlier profile can already be ready. Only this save can acknowledge this review. */
+        fun saved(status:JSONObject):Boolean {
+            check(profileTicket!=null)
+            if(status.opt("busy")==true)return false
+            check(status.opt("busy")==false && status.opt("phase")=="SIGNED_OUT" &&
+                status.opt("profileReady")==true && status.opt("profileTicket")==profileTicket)
+            return true
+        }
+    }
+    private var initialPreview=incoming?.startsWith(BootstrapTrust.SERVICE_PREFIX)==true
     var link by mutableStateOf(incoming.orEmpty())
         private set
-    var message by mutableStateOf(if(incoming==null)"Ссылка приглашения недействительна. Вставьте приглашение или отсканируйте QR-код." else "")
+    var message by mutableStateOf(if(incoming==null)"Ссылка недействительна. Вставьте ссылку SYN443 или отсканируйте QR-код." else "")
     var busy by mutableStateOf(false)
         private set
     var ticket by mutableStateOf<Ticket?>(null)
@@ -168,18 +208,23 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
     }
     fun edit(value:String,note:String="") {
         if(retired || busy || value.length>BootstrapTrust.MAX_LINK)return
+        initialPreview=false
         ticket=null;preview=null;link=value;message=note
     }
     private fun reset(note:String) {
         if(retired)return
         busy=false;ticket=null;preview=null;handoff=null;message=note
     }
-    private fun expired()=reset("Время проверки истекло. Проверьте приглашение ещё раз.")
+    private fun expired()=reset("Время проверки истекло. Проверьте ссылку ещё раз.")
     // Time starts before admission. The controller owns the authoritative deadline.
     private fun current(t:Ticket)=!retired && elapsed()-t.created in 0L until 120_000L
 
+    suspend fun requestInitial(admit:suspend (String,String)->Boolean) {
+        if(initialPreview)request(admit)
+    }
     suspend fun request(admit:suspend (String,String)->Boolean) {
         if(retired || busy || link.isBlank())return
+        initialPreview=false
         busy=true;preview=null;ticket=null;message=""
         val next=Ticket(UUID.randomUUID().toString().replace("-",""),elapsed())
         val ok=try {admit(next.id,link)}catch(e:CancellationException){throw e}catch(_:Exception){false}
@@ -198,8 +243,21 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
             is Long->revision
             else->return null
         }
-        if(service.isBlank() || origin.isBlank() || issuer.isBlank())return null
-        return if(number>0)Verified(t,service,origin,issuer,number)else null
+        if(service.isBlank() || origin.isBlank() || issuer.isBlank() || number<=0)return null
+        val profile=link.startsWith(BootstrapTrust.SERVICE_PREFIX)
+        if(!profile) {
+            if(result.has("profile") || result.has("panelOrigin"))return null
+            return Verified(t,service,origin,issuer,number)
+        }
+        if(result.opt("profile")!=true)return null
+        val panel=result.opt("panelOrigin") as? String ?:return null
+        try {
+            BootstrapTrust.serviceManifest(link)
+            Identity.controlOrigin(origin)
+            Identity.https(issuer)
+            if(panel.isNotEmpty())Identity.controlOrigin(panel)
+        } catch(_:Exception){return null}
+        return Verified(t,service,origin,issuer,number,true,panel)
     }
     /** A verified review is checked once on return. Only initial verification polls. */
     suspend fun verify(t:Ticket,lookup:suspend (String)->JSONObject?) {
@@ -220,7 +278,7 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
                 return
             }
             if(preview!=null || result?.optString("state")!="pending")
-                return reset("Проверка приглашения не пройдена. Проверьте ссылку и повторите попытку.")
+                return reset("Не удалось проверить подпись. Проверьте ссылку и повторите попытку.")
             delay(100)
         }
         reset("Проверка не завершена. Повторите попытку.")
@@ -231,8 +289,16 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
         if(ticket===t && !current(t))expired()
     }
     suspend fun confirm(expected:Verified,manual:Boolean,lookup:suspend (String)->JSONObject?,
-                        start:suspend (String,Boolean)->Boolean) {
+                        start:suspend (String,Boolean)->Boolean) =
+        commit(expected,manual,false,lookup) {id->start(id,manual)}
+
+    suspend fun save(expected:Verified,lookup:suspend (String)->JSONObject?,saveProfile:suspend (String)->Boolean) =
+        commit(expected,false,true,lookup,saveProfile)
+
+    private suspend fun commit(expected:Verified,manual:Boolean,saveOnly:Boolean,lookup:suspend (String)->JSONObject?,
+                               start:suspend (String)->Boolean) {
         if(retired || busy || preview!==expected || ticket!==expected.ticket)return
+        if((manual && expected.profile) || (saveOnly && !expected.profile))return
         val t=expected.ticket
         if(!current(t))return expired()
         // Claim the action before any suspension, including a second button tap.
@@ -242,18 +308,20 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
         if(retired)return
         if(!current(t) || result?.optString("state")=="gone")return expired()
         val verified=proof(t,result)
-        if(verified==null || !expected.matches(verified))return reset("Проверьте приглашение заново.")
+        if(verified==null || !expected.matches(verified))return reset("Проверьте ссылку заново.")
         // The provider still atomically checks and consumes the same opaque ticket.
-        val accepted=try {start(t.id,manual)}catch(e:CancellationException){throw e}catch(_:Exception){false}
+        val accepted=try {start(t.id)}catch(e:CancellationException){throw e}catch(_:Exception){false}
         if(retired)return
-        if(!accepted)return reset("Не удалось подтвердить приглашение. Проверьте статус входа и приглашение ещё раз.")
-        link=""
-        handoff=Handoff(manual,elapsed())
+        if(!accepted)return reset("Не удалось подтвердить действие. Проверьте статус входа и ссылку ещё раз.")
+        if(!saveOnly)link=""
+        handoff=Handoff(manual,elapsed(),if(saveOnly)t.id else null)
     }
     fun finish(expected:Handoff,error:Boolean=false):Boolean {
         if(retired || handoff!==expected)return false
         handoff=null
-        if(error)reset("Не удалось открыть вход. Проверьте статус сессии на главном экране.")
+        if(error)reset(if(expected.profileTicket!=null)"Не удалось подтвердить сохранение сервиса. Проверьте ссылку ещё раз."
+            else "Не удалось открыть вход. Проверьте статус сессии на главном экране.")
+        else link=""
         return true
     }
 }
@@ -267,6 +335,7 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     suspend fun lookup(id:String):JSONObject?=command("auth-invite-result",id)?.getString("json")?.let {JSONObject(it)}
     suspend fun admit(id:String,link:String)=command("auth-invite-preview",id,Bundle().apply {putString("link",link)})?.getBoolean("admitted")==true
     suspend fun start(id:String,manual:Boolean)=command(if(manual)"auth-invite-start" else "auth-service-start",id)?.getBoolean("ok")==true
+    suspend fun save(id:String)=command("auth-profile-save",id)?.getBoolean("ok")==true
 }
 
 @Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,keycloakSetup:Boolean,onStarted:(String?)->Unit) {
@@ -279,19 +348,30 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     var showRotation by remember {mutableStateOf(false)}
     // Older versions captured a photo here. A process death could outlive its cleanup.
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { File(context.cacheDir,"enrollment-camera/frame.jpg").delete() } }
-    fun decode(uri:Uri) {scope.launch {
+    LaunchedEffect(review) {
+        // The controller can preview an incoming signed service locally. Saving,
+        // Keycloak and manual registration always need a second, explicit action.
+        owner.launch {review.requestInitial(calls::admit)}
+    }
+    fun decode(uri:Uri,serviceFile:Boolean=false) {scope.launch {
         decoding=true
-        review.edit(review.link)
-        try {review.edit(withContext(Dispatchers.Default){InvitationQr.decode(context,uri)},"QR прочитан. Проверьте приглашение.")}
+        review.edit("")
+        try {
+            val link=if(serviceFile)withContext(Dispatchers.IO){ServiceLinkFile.decode(context,uri)}
+                else withContext(Dispatchers.Default){InvitationQr.decode(context,uri)}
+            review.edit(link,if(serviceFile)"Файл прочитан. Проверьте сервис." else "QR прочитан. Проверьте ссылку.")
+        }
         catch(e:CancellationException){throw e}
-        catch(_:Exception){review.message="Не удалось прочитать приглашение из QR."}
+        catch(_:Exception){review.message=if(serviceFile)"Выберите файл .syn443 с одной ссылкой на сервис."
+            else "Не удалось прочитать ссылку SYN443 из QR."}
         finally {decoding=false}
     }}
     val image=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->if(uri!=null)decode(uri)}
+    val file=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->if(uri!=null)decode(uri,true)}
     val camera=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
         val scanned=scannedInvitation(result.data?.getStringExtra(InvitationScannerActivity.EXTRA_LINK))
         if(result.resultCode==android.app.Activity.RESULT_OK && scanned!=null) {
-            review.edit(scanned,"QR прочитан. Проверьте приглашение.")
+            review.edit(scanned,"QR прочитан. Проверьте ссылку.")
         } else {
             review.message="Сканирование завершено. Можно вставить ссылку или выбрать QR из фото."
         }
@@ -313,7 +393,10 @@ private class EnrollmentCalls(context:android.content.Context,private val review
                     while(browser==null) {
                         if(review.handoff!==handoff)return@withTimeout
                         val status=JSONObject(calls.command("auth-status")?.getString("json")?:"{}")
-                        if(status.optBoolean("browserReady"))browser=calls.command("auth-browser",status.optLong("generation",-1).toString())?.getString("url")
+                        if(handoff.profileTicket!=null) {
+                            if(handoff.saved(status))break
+                        }
+                        else if(status.optBoolean("browserReady"))browser=calls.command("auth-browser",status.optLong("generation",-1).toString())?.getString("url")
                         else if(!status.optBoolean("busy"))error("browser preparation failed")
                         if(browser==null)delay(100)
                     }
@@ -332,12 +415,15 @@ private class EnrollmentCalls(context:android.content.Context,private val review
         }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text(if(keycloakSetup) "Вход через Keycloak" else "Привязка SYN443",
+        val service=review.link.startsWith(BootstrapTrust.SERVICE_PREFIX)
+        Text(if(keycloakSetup) "Вход через Keycloak" else if(service)"Сервис SYN443" else "Привязка SYN443",
             style=MaterialTheme.typography.headlineMedium, modifier=Modifier.testTag("invite-title"))
-        if (review.preview == null) {
+        if(review.handoff?.profileTicket!=null) {
+            Text("Сохраняем сервис…", Modifier.testTag("service-saving"))
+        } else if (review.preview == null) {
             Text(if(keycloakSetup)
-                "Вставьте ссылку или выберите QR-код от администратора. Проверьте приглашение и адрес сервера. Пароль вводится только в браузере."
-            else "Откройте приглашение от администратора. После проверки выберите вход через Keycloak или привязку без пароля.")
+                "Приглашение не требуется. Выберите файл .syn443, вставьте ссылку на сервис или отсканируйте QR-код. Пароль вводится только в браузере."
+            else "Укажите сервис для входа через Keycloak или откройте приглашение для привязки без пароля.")
             Text("Нужен доступ к серверу SYN443. Для входа через Keycloak также нужен доступ к серверу входа.",
                 Modifier.testTag("invite-network-help"), style=MaterialTheme.typography.bodySmall)
             OutlinedTextField(value=review.link,onValueChange={review.edit(it)},label={Text("Ссылка syn443://")},
@@ -346,26 +432,25 @@ private class EnrollmentCalls(context:android.content.Context,private val review
                 Button(enabled=!busy,onClick={runCatching {image.launch("image/*")}.onFailure {review.message="Не удалось открыть выбор изображения."}},modifier=Modifier.testTag("invite-image")){Text("QR из фото")}
                 Button(enabled=!busy,onClick={camera.launch(Intent(context,InvitationScannerActivity::class.java))},modifier=Modifier.testTag("invite-camera")){Text("Сканировать QR")}
             }
+            OutlinedButton(enabled=!busy,onClick={runCatching {file.launch("*/*")}.onFailure {review.message="Не удалось открыть выбор файла."}},
+                modifier=Modifier.fillMaxWidth().testTag("service-file")){Text("Выбрать файл сервиса")}
             Button(enabled=!busy && review.link.isNotBlank(),onClick={owner.launch {review.request(calls::admit)}},
-                modifier=Modifier.testTag("invite-preview")){Text(if(busy)"Проверка…" else "Проверить приглашение")}
+                modifier=Modifier.fillMaxWidth().testTag("invite-preview")){Text(when {
+                    busy -> "Проверка…"
+                    service || keycloakSetup -> "Проверить сервис"
+                    else -> "Проверить приглашение"
+                })}
         }
         review.preview?.let {verified->
-            Text("Сервис: "+verified.service,Modifier.testTag("invite-service"))
-            Text("Сервер: "+verified.origin)
-            Text("Сервер входа: "+verified.issuer,Modifier.testTag("invite-issuer"))
-            Text("Подпись проверена. Продолжайте, только если узнаёте адреса.")
-            Button(enabled=!busy,onClick={owner.launch {review.confirm(verified,false,calls::lookup,calls::start)}},
-                modifier=Modifier.fillMaxWidth().testTag("service-keycloak")){Text("Войти в сервис через Keycloak")}
-            if(!keycloakSetup) {
-                Text("Без Keycloak привязку должен подтвердить администратор.")
-                OutlinedButton(enabled=!busy,onClick={owner.launch {review.confirm(verified,true,calls::lookup,calls::start)}},
-                    modifier=Modifier.fillMaxWidth().testTag("invite-confirm")){Text("Привязать это устройство")}
-            }
+            EnrollmentVerifiedActions(verified,busy,keycloakSetup,
+                login={owner.launch {review.confirm(verified,false,calls::lookup,calls::start)}},
+                save={owner.launch {review.save(verified,calls::lookup,calls::save)}},
+                manual={owner.launch {review.confirm(verified,true,calls::lookup,calls::start)}})
         }
         if(review.message.isNotEmpty())Text(review.message,Modifier.testTag("invite-message"))
         if (review.preview != null) {
             TextButton(enabled=!busy, onClick={review.edit("")}, modifier=Modifier.testTag("invite-change")) {
-                Text("Другое приглашение")
+                Text(if(service || keycloakSetup)"Другой сервис" else "Другое приглашение")
             }
         }
         TextButton(onClick={showRotation=!showRotation}){Text("Смена корня доверия")}
@@ -377,6 +462,34 @@ private class EnrollmentCalls(context:android.content.Context,private val review
                 review.message=if(result?.getBoolean("ok")==true)"Проверка сертификата запущена. Результат появится в статусе входа." else "Не удалось принять сертификат."
                 rotation=""
             }}){Text("Проверить переход")}
+        }
+    }
+}
+
+@Composable internal fun EnrollmentVerifiedActions(
+    verified:EnrollmentReview.Verified,busy:Boolean,keycloakSetup:Boolean,
+    login:()->Unit,save:()->Unit,manual:()->Unit,
+) {
+    Text("Сервис: "+verified.service,Modifier.testTag("invite-service"))
+    Text("Сервер: "+verified.origin)
+    Text("Сервер входа: "+verified.issuer,Modifier.testTag("invite-issuer"))
+    if(verified.profile && verified.panelOrigin.isNotEmpty())
+        Text("Панель управления: "+verified.panelOrigin,Modifier.testTag("service-panel-origin"))
+    Text("Подпись проверена. Продолжайте, только если узнаёте адреса.")
+    Button(enabled=!busy,onClick=login,modifier=Modifier.fillMaxWidth().testTag("service-keycloak")) {
+        Text(if(verified.profile)"Войти через Keycloak" else "Войти в сервис через Keycloak")
+    }
+    if(verified.profile) {
+        Text(if(verified.panelOrigin.isNotEmpty())
+            "Для администрирования сохраните сервис и откройте панель с главного экрана. Привязывать это устройство к VPN не нужно."
+            else "Можно сохранить сервис и войти позже. Ссылка на панель управления в этом профиле отсутствует.")
+        OutlinedButton(enabled=!busy,onClick=save,modifier=Modifier.fillMaxWidth().testTag("service-save")) {
+            Text("Сохранить сервис")
+        }
+    } else if(!keycloakSetup) {
+        Text("Без Keycloak привязку должен подтвердить администратор.")
+        OutlinedButton(enabled=!busy,onClick=manual,modifier=Modifier.fillMaxWidth().testTag("invite-confirm")) {
+            Text("Привязать это устройство")
         }
     }
 }

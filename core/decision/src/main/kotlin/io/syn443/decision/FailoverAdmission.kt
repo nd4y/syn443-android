@@ -57,6 +57,8 @@ class FailoverAdmission(
     private var lastFailureMember: String? = null
     private var failureStreak = 0
     private var nextSwitch = 0L
+    private var pendingChoice: FailoverChoice? = null
+    private var rejectedPrevious: String? = null
 
     init {
         require(confirmations in algorithm.confirmations..6 && minSwitchIntervalMs in algorithm.switchIntervalMs..300_000L)
@@ -148,6 +150,21 @@ class FailoverAdmission(
     @Synchronized
     fun consumed(sequence: Long): Boolean = sequence > 0 && sequence == lastSequence
 
+    /**
+     * A proposal reserves the switch interval until the engine reports its result.
+     * A rejection is useful only before a newer observation, and only if a fresh
+     * batch still sees the previous path. Missing or ambiguous feedback keeps
+     * the hold-down. Never retry a command or reuse its confirmations.
+     */
+    @Synchronized
+    fun selectionResult(current: Context, receipt: String, selected: Boolean): Boolean {
+        val choice = pendingChoice ?: return false
+        if (current != context || receipt != choice.receipt) return false
+        pendingChoice = null
+        if (!selected) rejectedPrevious = choice.previous
+        return true
+    }
+
     /** A repeated heartbeat cannot count the same batch as two failures. */
     @Synchronized
     fun decide(
@@ -166,6 +183,9 @@ class FailoverAdmission(
             reserves.map { it.pathId }.toSet().size != reserves.size) return null
         lastSequence = sequence
         lastClock = nowMs
+        pendingChoice = null
+        if (selected == rejectedPrevious) nextSwitch = 0L
+        rejectedPrevious = null
         val samples = listOf(active) + reserves
         val accepted = samples.filter { it.verdict == ProbeVerdict.VERIFIED && track(it, sequence, nowMs) }
         for (sample in accepted) {
@@ -201,6 +221,6 @@ class FailoverAdmission(
         ))
         clearFailure()
         nextSwitch = nowMs + minSwitchIntervalMs
-        return FailoverChoice(selected, best.pathId, receipt)
+        return FailoverChoice(selected, best.pathId, receipt).also { pendingChoice = it }
     }
 }

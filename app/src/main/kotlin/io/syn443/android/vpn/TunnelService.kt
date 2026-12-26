@@ -1836,9 +1836,13 @@ class TunnelService : VpnService() {
             if(session!=token || pending.scope!=scope || pending.receipt!=receipt ||
                 !Recovery.current(store.checkpoint(),boundGeneration))return@post
             pendingFailover=null
-            if(!selected || !ready || retiring)return@post
+            if(!ready || retiring)return@post
             val policy=managedFailoverPolicy() ?: return@post
             if(policy.payload.revision!=pending.decision.policyRevision || policy.payload.algorithmRevision!=pending.decision.algorithm.revision)return@post
+            RouteSnapshot.failoverSelectionResult(scope, pending.decision.algorithm, receipt, selected)
+            // A rejected choice must be re-qualified on the ordinary confirmation
+            // schedule. Only a completed switch warrants an immediate recheck.
+            if (!selected) return@post
             RouteSnapshot.cancelled(true)
             phase("Degraded","managed_route_recheck",boundGeneration,pending.decision)
             checkRoutes(force=true)
