@@ -69,6 +69,48 @@ class FailoverAdmissionTest {
         assertEquals("reserve-b", batch(9, 124_000, "reserve-a", "reserve-b")?.candidate)
     }
 
+    @Test fun explicitRejectionRequiresFreshSignedQuorumWithoutChargingForAnUnmadeSwitch() {
+        val algorithm = FailoverAlgorithm.CONFIRMED
+        val scope = context.copy(algorithmRevision = algorithm.revision)
+        val admission = FailoverAdmission(scope, ExitClass.privateRoute, members, "comparison",
+            algorithm = algorithm, confirmations = 4, minSwitchIntervalMs = 120_000)
+        fun batch(n: Int) = admission.decide(scope, n.toLong(), "probe-$n", n * 1_000L, "primary",
+            sample("primary", n, ProbeVerdict.CONFIRMED_PATH_FAILURE),
+            listOf(sample("reserve-a", n, ProbeVerdict.VERIFIED)))
+
+        for (n in 1..3) assertNull(batch(n))
+        val first = checkNotNull(batch(4))
+        assertFalse(admission.selectionResult(context, first.receipt, false))
+        assertFalse(admission.selectionResult(scope, "wrong", false))
+        assertTrue(admission.selectionResult(scope, first.receipt, false))
+        assertFalse(admission.selectionResult(scope, first.receipt, false))
+        for (n in 4..7) assertNull(batch(n))
+        val retry = checkNotNull(batch(8))
+        assertEquals(FailoverChoice("primary", "reserve-a", "probe-8"), retry)
+        assertFalse(admission.selectionResult(scope, first.receipt, false))
+        assertTrue(admission.selectionResult(scope, retry.receipt, true))
+        assertFalse(admission.selectionResult(scope, retry.receipt, false))
+        for (n in 9..13) assertNull(batch(n))
+    }
+
+    @Test fun missingLateOrContradictedRejectionKeepsTheSwitchInterval() {
+        for (feedback in listOf("lost", "late", "contradicted")) {
+            val admission = make()
+            fun batch(n: Int, path: String) = admission.decide(context, n.toLong(), "probe-$n", n * 1_000L, path,
+                sample(path, n, ProbeVerdict.CONFIRMED_PATH_FAILURE),
+                listOf(sample(if (path == "primary") "reserve-a" else "reserve-b", n, ProbeVerdict.VERIFIED)))
+            assertNull(batch(1, "primary"))
+            val choice = checkNotNull(batch(2, "primary"))
+            val current = if (feedback == "contradicted") "reserve-a" else "primary"
+            if (feedback == "contradicted") assertTrue(admission.selectionResult(context, choice.receipt, false))
+            assertNull(batch(3, current))
+            if (feedback == "late") assertFalse(admission.selectionResult(context, choice.receipt, false))
+            assertNull(batch(4, current))
+            assertNull(batch(31, current))
+            assertEquals(current, checkNotNull(batch(32, current)).previous)
+        }
+    }
+
     @Test fun targetFailureAndWrongScopeDoNotCountTowardFailover() {
         val d = make()
         fun decide(n: Int, verdict: ProbeVerdict, current: Context = context, candidate: String = "reserve-a") =

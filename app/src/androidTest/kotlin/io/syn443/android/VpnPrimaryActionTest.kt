@@ -87,6 +87,18 @@ class VpnPrimaryActionTest {
         assertFalse(state.put("engineStateKnown", true).put("phase", "NeedsUnlock").vpnStoppedForAccount(true))
     }
 
+    @Test fun adminPortalUsesASeparateActionWithNoVpnConsent() {
+        var opens=0
+        val enabled=mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {Column {io.syn443.android.vpn.ServicePortalEntry(enabled.value) {opens++}}}
+        }
+        compose.onNodeWithTag("auth-service-panel").assertIsNotEnabled()
+        compose.runOnIdle {enabled.value=true}
+        compose.onNodeWithTag("auth-service-panel").assertIsEnabled().assertTextEquals("Панель администратора").performClick()
+        compose.runOnIdle {assertEquals(1,opens)}
+    }
+
     @Test fun firstLoginSelectsExactlyOnePathAndRequiresAnIdleController() {
         val configured = mutableStateOf(false)
         val stopped = mutableStateOf(true)

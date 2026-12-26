@@ -648,7 +648,11 @@ class EngineHostService : Service() {
             if(session!=token || android.os.Binder.getCallingUid()!=Process.myUid() ||
                 listOf(receipt,checkId,group,previous,candidate).any {it.length !in 1..64})return
             worker.post {if(session==token) {
-                val selected=runCatching {engine?.selectVerifiedRoute(receipt,checkId,group,previous,candidate)==true}.getOrDefault(false)
+                // Only an explicit native false proves rejection. An IPC loss or
+                // exception leaves the controller's switch interval in force.
+                val selected = runCatching {
+                    engine?.selectVerifiedRoute(receipt, checkId, group, previous, candidate)
+                }.getOrNull() ?: return@post
                 runCatching {callback?.routeSelected(session,receipt,selected)}
             }}
         }

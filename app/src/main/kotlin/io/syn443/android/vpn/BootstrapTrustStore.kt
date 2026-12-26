@@ -19,7 +19,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 @Serializable private data class TrustRecord(val revision:Long=0,val anchor:TrustAnchor,
-    val floors:Map<String,ServiceFloor> = emptyMap(),val timeFloor:Long=0,val installationHash:String="")
+    val floors:Map<String,ServiceFloor> = emptyMap(),val timeFloor:Long=0,val installationHash:String="",
+    val selectedService:String="",val selectedAuthority:String="") {
+    override fun toString()="TrustRecord([redacted])"
+}
 @Serializable private data class RetainedAdminDescriptor(val floor:ServiceFloor,val manifest:String) {
     override fun toString()="RetainedAdminDescriptor([redacted])"
 }
@@ -81,6 +84,9 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         if(record.anchor.epoch==installation.epoch)require(record.anchor.copy(lastTransition="")==installation)
         if(record.installationHash.isNotEmpty())require(record.installationHash==installationHash(installation))
         else if(installationProfile!=null)require(record.anchor==installation)
+        require(record.selectedService.length<=BootstrapTrust.MAX_MANIFEST &&
+            if(record.selectedService.isEmpty())record.selectedAuthority.isEmpty()
+            else record.selectedAuthority.matches(Regex("[A-Za-z0-9_-]{43}")))
         record.floors.forEach {(id,floor)->require(id==floor.serviceId && id.matches(Regex("[A-Za-z0-9_-]{1,64}")) &&
             floor.revision in 1..9_007_199_254_740_991L && floor.hash.matches(Regex("[A-Za-z0-9_-]{43}")))}
     }
@@ -201,7 +207,9 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
             val timeFloor=maxOf(state.timeFloor,descriptor.issuedAt)
             if(floor!=state.floors[floor.serviceId] || timeFloor!=state.timeFloor)
                 write(state.copy(revision=Math.addExact(state.revision,1),
-                    floors=state.floors+(floor.serviceId to floor),timeFloor=timeFloor))
+                    floors=state.floors+(floor.serviceId to floor),timeFloor=timeFloor,
+                    selectedService=if(state.selectedAuthority.isNotEmpty() && state.selectedAuthority==authority(descriptor))
+                        raw else state.selectedService))
             retainAdminDescriptor(raw,descriptor,floor)
             true
         }
@@ -218,7 +226,48 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         write(next);retainAdminDescriptor(link.manifest,verified.descriptor,verified.floor);verified
     }}
 
-    fun defaultBootstrap():Bootstrap = acceptDefaultDescriptor(checkNotNull(installationProfile).service)
+    // Keep the signed service and its anti-rollback floor in the same encrypted
+    // transaction. No browser token, claim, new anchor or user identity is imported.
+    private fun authority(descriptor:ServiceDescriptor):String {
+        val b=deviceBootstrap(descriptor)
+        return Identity.hash(Canonical.encode(Canonical.parse(Canonical.json.encodeToString(b)))
+            .toByteArray(Charsets.UTF_8))
+    }
+    private fun profileNow(state:TrustRecord)=maxOf(testAdminNow?.invoke() ?: (System.currentTimeMillis()/1000),state.timeFloor)
+    private fun checkedService(raw:String,state:TrustRecord):Pair<ServiceDescriptor,ServiceFloor> {
+        require(installationProfile==null)
+        val result=defaultDescriptor(raw,state,profileNow(state))
+        require(state.selectedAuthority.isEmpty() || state.selectedAuthority==authority(result.first))
+        return result
+    }
+    internal fun previewService(raw:String):ServiceDescriptor {
+        worker()
+        return synchronized(lock) {checkedService(raw,adminStateWithoutUpgrade()).first}
+    }
+    internal fun selectService(raw:String):ServiceDescriptor {
+        worker()
+        return synchronized(lock) {
+            val state=adminStateWithoutUpgrade()
+            val (descriptor,floor)=checkedService(raw,state)
+            write(state.copy(revision=Math.addExact(state.revision,1),selectedService=raw,
+                selectedAuthority=authority(descriptor),floors=state.floors+(floor.serviceId to floor),
+                timeFloor=maxOf(state.timeFloor,descriptor.issuedAt)))
+            retainAdminDescriptor(raw,descriptor,floor)
+            descriptor
+        }
+    }
+    internal fun selectedService():ServiceDescriptor {
+        worker()
+        return synchronized(lock) {
+            val state=adminStateWithoutUpgrade()
+            require(state.selectedService.isNotEmpty())
+            val (d,floor)=checkedService(state.selectedService,state)
+            require(floor==state.floors[d.serviceId])
+            d
+        }
+    }
+    fun defaultBootstrap():Bootstrap = installationProfile?.let {acceptDefaultDescriptor(it.service)}
+        ?: deviceBootstrap(selectedService())
 
     /** Worker-only semantic root identity. Store revision, descriptor floors
      * and trusted-time refreshes are deliberately not part of this stamp.

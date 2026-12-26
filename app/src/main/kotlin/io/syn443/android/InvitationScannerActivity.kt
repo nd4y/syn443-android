@@ -37,7 +37,11 @@ import io.syn443.identity.BootstrapTrust
 
 internal fun scannedInvitation(text: String?): String? {
     if (text == null || text.length > BootstrapTrust.MAX_LINK) return null
-    return text.takeIf { runCatching { BootstrapTrust.parse(it) }.isSuccess }
+    return try {
+        if (text.startsWith(BootstrapTrust.SERVICE_PREFIX)) BootstrapTrust.serviceManifest(text)
+        else BootstrapTrust.parse(text)
+        text
+    } catch (_: Exception) { null }
 }
 
 internal fun invitationQrDecoder() = DecoderFactory { baseHints ->
@@ -72,7 +76,7 @@ class InvitationScannerActivity : ComponentActivity() {
     private lateinit var camera: BarcodeView
     private var foreground = false
     private var scanning = false
-    private var hint by mutableStateOf("Наведите камеру на QR-код приглашения.")
+    private var hint by mutableStateOf("Наведите камеру на QR-код сервиса или приглашения.")
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startIfReady() else finish()
     }
@@ -123,7 +127,7 @@ class InvitationScannerActivity : ComponentActivity() {
             if (foreground && scanning && !isFinishing) {
                 val link = scannedInvitation(result.text)
                 if (link == null) {
-                    hint = "Нужен QR-код приглашения SYN443."
+                    hint = "Нужен QR-код сервиса или приглашения SYN443."
                 } else {
                     camera.stopDecoding()
                     setResult(RESULT_OK, Intent().putExtra(EXTRA_LINK, link))

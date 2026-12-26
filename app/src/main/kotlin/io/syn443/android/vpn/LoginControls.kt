@@ -113,8 +113,9 @@ internal fun LoginControls(
             launchGeneration=null;launchAfterRevision=null
         }
     }
-    // A generic installation has no trusted default server. Use the same signed
-    // invitation preview as deep links, never a URL supplied as an identity provider.
+    // A deployment profile is reusable by the whole organization. It carries
+    // no invitation or session. The portal has a separate browser identity.
+    var openingPortal by remember(generation,foregroundVisit) {mutableStateOf(false)}
     val signedOut = phase == "SIGNED_OUT"
     val configured = status.opt("configured") as? Boolean
     val current = visible && panelForeground && statusVisit == foregroundVisit
@@ -133,6 +134,38 @@ internal fun LoginControls(
                 context.startActivity(Intent(context, EnrollmentActivity::class.java)
                     .setAction(EnrollmentActivity.KEYCLOAK_SETUP))
             })
+        if(configured && status.optBoolean("profilePanel")) {
+            ServicePortalEntry(current && !loginBusy && !openingPortal) {
+                val visit=foregroundVisit
+                openingPortal=true
+                message=""
+                scope.launch {
+                    val ticket=java.util.UUID.randomUUID().toString().replace("-","")
+                    fun active()=panelForeground && visit==foregroundVisit && status.optString("phase")=="SIGNED_OUT" &&
+                        status.optLong("generation",-1)==generation && status.optBoolean("profilePanel")
+                    try {
+                        val admitted=withContext(Dispatchers.IO) {
+                            context.contentResolver.call(uri,"auth-portal-start",ticket,
+                                Bundle().apply {putLong("generation",generation)})?.getBoolean("admitted")==true
+                        }
+                        check(admitted)
+                        repeat(50) {
+                            if(!active())return@launch
+                            val origin=command("auth-portal-result",ticket)?.getString("origin")
+                            if(origin!=null) {
+                                if(active())AdminPanelBrowser.openService(context as android.app.Activity,origin)
+                                return@launch
+                            }
+                            delay(100)
+                        }
+                        if(active())message="Не удалось проверить адрес панели. Проверьте срок действия настроек сервиса."
+                    } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+                    catch(_:Exception) {
+                        if(active())message="Не удалось открыть панель. Проверьте доступность браузера и повторите попытку."
+                    } finally {openingPortal=false}
+                }
+            }
+        }
         if (message.isNotEmpty()) Text(message)
     }
     // Keep this slot stable when the account changes, including while a VPN
@@ -247,6 +280,15 @@ internal fun LoginControls(
 }
 
 @Composable
+internal fun ServicePortalEntry(enabled:Boolean,onOpen:()->Unit) {
+    androidx.compose.material3.OutlinedButton(
+        onClick=onOpen,enabled=enabled,modifier=Modifier.fillMaxWidth().testTag("auth-service-panel")
+    ) { Text("Панель администратора") }
+    Text("Отдельный вход через Keycloak. Подключать этот телефон к VPN не нужно.",
+        style=MaterialTheme.typography.bodySmall)
+}
+
+@Composable
 internal fun SignInEntry(
     configured: Boolean,
     vpnStopped: Boolean,
@@ -258,7 +300,7 @@ internal fun SignInEntry(
         Text(when {
             !vpnStopped -> "Для входа сначала отключите VPN в SYN443."
             configured -> "Войдите в браузере, чтобы получить настройки VPN."
-            else -> "Для первого входа нужна ссылка или QR-код от администратора."
+            else -> "Выберите сервис один раз по ссылке, файлу или QR-коду. Персональное приглашение не требуется."
         }, modifier = Modifier.testTag("auth-sign-in-help"), style = MaterialTheme.typography.bodyMedium)
         Button(
             enabled = ready && vpnStopped,

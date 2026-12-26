@@ -2,6 +2,30 @@
 
 Public development repository: **android**.
 
+## Sign in without an invitation
+
+A managed installation can open Keycloak immediately. On a generic installation,
+open a shared service link once, or choose **Войти через Keycloak** and select a
+service file or QR code. Check the displayed service and issuer. Choose
+**Войти через Keycloak** to authenticate in the browser. Account eligibility is
+checked by the server. An individual invitation is only needed for manual pairing.
+
+For an administrator phone, choose **Сохранить сервис** on the verified review,
+then **Панель администратора** on the home screen. Sign in to the full web console
+in the browser with the administrator account and its required MFA. The portal
+is independent of the VPN session and does not enroll the administrator phone.
+A service profile grants no access. A deployment without a signed panel origin
+does not display this entry.
+
+Operators distribute a UTF-8 file ending in `.syn443` containing exactly
+`syn443://service/v1#<compact-JWS>` without whitespace. Use the signed service
+field from the installation profile, with the panel origin included in the
+signed payload. Never share credentials, signing keys or invitation codes in it.
+The app verifies the installation root, deployment identity, expiration and
+revision locally, including on reopen. Renew with a newer signed descriptor for
+the same deployment before expiry. The APK contains no private service address.
+
+
 Android client with an embedded source-built engine, isolated native host, durable
 VPN controller, dark Compose UI, route evidence, identity/provisioning pilot and
 SQL support-chat client. Accepted USB Wi-Fi/OS behavior is recorded separately

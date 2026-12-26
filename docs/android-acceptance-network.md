@@ -57,11 +57,21 @@ The signed decision required four successful reserve checks. A request outside
 the selector still reached the unavailable primary. AC12 measures a different
 event, the transition between physical networks.
 
+An engine request reserves the signed minimum switch interval. An explicit
+rejection can release that reservation only when a new batch still observes
+the previous path. Every confirmation must be measured again, and the next
+request uses a different receipt. Accepted switches, missing replies, stale
+replies and a changed path keep the interval in force. The admission and
+Android snapshot tests exercise these cases independently of the AC10 timing.
+
 After those assertions, AC51 delivers four invalid decisions over the same
 enrolled session. The original selector and reserve are already serving
 traffic. Three decisions carry signed, correctly hashed unsupported fields.
 One carries an invalid inner signature under a valid outer signature.
-Each case requires a new successful exchange through the reserve, unchanged
-activation and device identity, and no accepted activation report for the
-rejected revision. JVM tests separately verify the rejection boundary with
-a positive control for the same revision.
+Each case now requires one socket from the separate test APK through the
+same VPN. The peer must read a fresh challenge response and EOF, the reserve
+must confirm the matching write, and the selector must still report that
+measured path. A failed transfer ends the trial without replay. The driver
+also requires unchanged activation and device identity, and no accepted
+activation report for the rejected revision. JVM tests separately verify
+the rejection boundary with a positive control for the same revision.

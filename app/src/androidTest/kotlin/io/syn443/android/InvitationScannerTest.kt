@@ -60,6 +60,9 @@ class InvitationScannerTest {
     }
 
     @Test fun liveDecoderRecognizesBothPolaritiesAndRejectsForeignPayloads() {
+        val service=BootstrapTrust.SERVICE_PREFIX+"a.b.c"
+        readBoth(frame(service,2),service)
+        assertNull(scannedInvitation("$service#untrusted"))
         for(mask in 0..7) {
             val code=Identity.encode(ByteArray(32) { ((mask+1)*(it+1)).toByte() })
             val link=invitation(code)

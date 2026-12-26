@@ -63,6 +63,36 @@ class BootstrapTrustStoreTest {
                 ?.forEach {check(it.delete())}
         }
     }
+    @Test fun reusableServicePinsAuthorityAndRechecksRootFloorAndLifetimeOnReopen() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val d=f.descriptor.copy(controlPanelOrigin="https://panel.example.invalid",adminBootstrap=null)
+            val first=f.manifest(d)
+            assertEquals(d,store.previewService(first))
+            assertTrue(f.trustBytes().isEmpty())
+            assertTrue(runCatching {store.defaultBootstrap()}.isFailure)
+            assertEquals(d,store.selectService(first))
+            assertEquals(d,f.store().selectedService())
+            assertEquals(d.controlPanelOrigin,f.store().defaultBootstrap().controlPanelOrigin)
+            val newer=d.copy(revision=2)
+            store.refreshAdminDescriptor(f.manifest(newer),store.defaultBootstrap())
+            assertEquals(newer,f.store().selectedService())
+            val saved=f.trustBytes()
+            for(bad in listOf(first,f.manifest(d.copy(revision=3,apiOrigin="https://other.example.invalid")),
+                f.manifest(d.copy(revision=3,controlPanelOrigin="https://other.example.invalid")),
+                f.manifest(d.copy(revision=3),pair()),f.manifest(d.copy(revision=3,clientId="other")))) {
+                assertTrue(runCatching {store.selectService(bad)}.isFailure)
+            }
+            f.lookupNow=d.expires
+            assertTrue(runCatching {f.store().defaultBootstrap()}.isFailure)
+            f.unchanged(saved)
+            val renewed=d.copy(revision=3,issuedAt=f.lookupNow,notBefore=f.lookupNow,expires=f.lookupNow+3600)
+            store.selectService(f.manifest(renewed))
+            assertEquals(renewed,f.store().selectedService())
+        }}
+    }
+
     @Test fun signedAdminDescriptorRefreshAddsRemovesAndRepairsMetadataWithoutChangingDeviceAuthority() {
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
         AdminFixture().use {f -> f.worker {

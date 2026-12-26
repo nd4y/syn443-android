@@ -41,10 +41,32 @@ class EnrollmentAppLinkTest {
                 compose.onNodeWithTag("invite-preview").assertIsNotEnabled()
             }
             awaitLogin()
+            compose.onNodeWithTag("service-file").assertIsEnabled().assertTextContains("Выбрать файл сервиса")
             compose.onNodeWithTag("service-keycloak").assertDoesNotExist()
             compose.onNodeWithTag("invite-confirm").assertDoesNotExist()
             scenario.recreate()
             awaitLogin()
+        }
+    }
+
+    @Test fun serviceFilterRoutesOnlyItsVersionAndInvalidSignatureCannotExposeActions() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val context=instrumentation.targetContext
+        fun view(url:String)=Intent(Intent.ACTION_VIEW,url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+            .setPackage(context.packageName)
+        val service=view(BootstrapTrust.SERVICE_PREFIX+"a.b.c")
+        assertEquals(EnrollmentActivity::class.java.name,service.resolveActivity(context.packageManager)?.className)
+        assertNull(view("syn443://service/v2#a.b.c").resolveActivity(context.packageManager))
+        ActivityScenario.launch<EnrollmentActivity>(Intent(context,EnrollmentActivity::class.java)).use {scenario->
+            scenario.onActivity {activity->
+                instrumentation.callActivityOnNewIntent(activity,service)
+                assertNull(activity.intent.data)
+            }
+            compose.waitUntil(15_000){runCatching {compose.onNodeWithTag("invite-message").fetchSemanticsNode()}.isSuccess}
+            compose.onNodeWithTag("invite-preview").assertIsEnabled()
+            compose.onNodeWithTag("service-save").assertDoesNotExist()
+            compose.onNodeWithTag("service-keycloak").assertDoesNotExist()
+            compose.onNodeWithTag("invite-confirm").assertDoesNotExist()
         }
     }
 

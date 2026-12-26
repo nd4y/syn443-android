@@ -768,7 +768,7 @@ def tap_connect_once():
     raise AssertionError('No stable enabled VPN Connect button on the app home screen')
 
 
-class _FailoverReserveProxy(RouteProxy):
+class _FailoverReserveProxy(EnrolledRouteProxy):
     def handle(self):
         # An earlier connection finishing its reply during the outage is not
         # evidence for the signed failover. Never hold a lock during socket I/O.
@@ -780,6 +780,15 @@ class _FailoverReserveProxy(RouteProxy):
         if self._send_ssh_banner() and self._during_outage:
             with self.server.progress_lock:
                 self.server.reserve_replies = min(4, self.server.reserve_replies + 1)
+
+
+def _failover_measured(member):
+    rows = call('routes-status')['routes']
+    by_tag = {row['label']:row for row in rows}
+    if member not in by_tag or 'internal' not in by_tag:
+        return False
+    group = by_tag['internal']
+    return group.get('state') == 'working' and group.get('measuredPath') == [group['id'], by_tag[member]['id']]
 
 
 def signed_program_failover(fixture, primary, generation, case):
@@ -808,14 +817,7 @@ def signed_program_failover(fixture, primary, generation, case):
         call('policy-refresh')
         def active():
             return committed_online(call('status'), 2)
-        def measured(member):
-            rows = call('routes-status')['routes']
-            by_tag = {row['label']:row for row in rows}
-            if member not in by_tag or 'internal' not in by_tag:
-                return False
-            group = by_tag['internal']
-            return group.get('state') == 'working' and group.get('measuredPath') == [group['id'], by_tag[member]['id']]
-        await_condition(lambda: active() and measured(preferred), 100)
+        await_condition(lambda: active() and _failover_measured(preferred), 100)
         exchange_through_proxy(primary)
         original = pid(':engine')
         activation = call('status')['policy']['activationGeneration']
@@ -831,7 +833,7 @@ def signed_program_failover(fixture, primary, generation, case):
             primary.ssh_ok = False
             reserve.reserve_replies = 0
         # No check or switch command is issued after the outage.
-        await_condition(lambda: measured('reserve'), 240)
+        await_condition(lambda: _failover_measured('reserve'), 240)
         with reserve.progress_lock:
             assert reserve.reserve_replies == 4, 'Reserve lacked four completed SSH banner writes'
         exchange_through_proxy(reserve)
@@ -854,6 +856,9 @@ def signed_program_failover(fixture, primary, generation, case):
         finally:
             reserve.shutdown()
             reserve.server_close()
+
+
+_PROGRAM_REJECTIONS = ('decision_signature', 'decision_loop', 'decision_action', 'decision_module')
 
 
 def rejected_program_updates(fixture, reserve, generation, engine, activation, thumb, device):
@@ -881,9 +886,10 @@ def rejected_program_updates(fixture, reserve, generation, engine, activation, t
         candidate = json.loads(decode(example.split('.')[1]))
         assert candidate['contentHash'] == policy['contentHash']
         negatives.append(example)
-    assert len(set(negatives)) == 4
+    assert len(set(negatives)) == len(_PROGRAM_REJECTIONS) == 4
+    peer = _probe_peer_package()
     try:
-        for example in negatives:
+        for stage, example in zip(_PROGRAM_REJECTIONS, negatives, strict=True):
             served = fixture.example_deliveries.get(example, 0)
             fixture.policy_example = example
             last_attempt = None
@@ -899,7 +905,10 @@ def rejected_program_updates(fixture, reserve, generation, engine, activation, t
                 return False
 
             await_condition(received, 75)
-            exchange_through_proxy(reserve)
+            # One independent app socket per rejected decision. Bind the reply
+            # to this reserve and this trial, without a shell pipe or a retry.
+            signed_probe_response(reserve, package=peer, stage=stage)
+            assert _failover_measured('reserve'), 'Selector changed after ' + stage
             state = call('status')
             assert committed_online(state, 2) and state['policy']['activationGeneration'] == activation
             assert pid(':engine') == engine and call('auth-status')['generation'] == generation
@@ -1235,7 +1244,8 @@ def signed_probe_response(proxy, *, package, stage):
     """One test-APK socket through the current VPN, plus the proxy's matching send."""
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('SYN443_CI_AVD') != 'syn443-ci'
             or package != PACKAGE + '.test' or type(stage) is not str or stage not in (
-                'baseline', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed')):
+                'baseline', 'signature', 'recipient', 'old_revision', 'unsupported', 'nested_recipient', 'committed',
+                *_PROGRAM_REJECTIONS)):
         raise ValueError('Invalid signed-policy probe context')
     token = secrets.token_hex(16)
     challenge = token.encode('ascii')
@@ -1273,10 +1283,7 @@ def signed_probe_response(proxy, *, package, stage):
         proxy.start_witness = None
 
 
-def check_rejected_policies(fixture, proxy, generation):
-    """Deliver each negative AC06 example over the normal, authenticated policy endpoint."""
-    from policy_fixture import b64
-
+def _probe_peer_package():
     # The separate test APK has INTERNET and shares neither the VPN owner's
     # UID nor its sockets. A periodic proxy health request cannot answer the
     # fresh challenge read by that client.
@@ -1284,6 +1291,14 @@ def check_rejected_policies(fixture, proxy, generation):
     owner_uid, peer_uid = (int(adb('shell', 'run-as', package, 'id', '-u').strip())
                            for package in (PACKAGE, peer))
     assert owner_uid >= 10000 and peer_uid >= 10000 and peer_uid != owner_uid
+    return peer
+
+
+def check_rejected_policies(fixture, proxy, generation):
+    """Deliver each negative AC06 example over the normal, authenticated policy endpoint."""
+    from policy_fixture import b64
+
+    peer = _probe_peer_package()
 
     def committed(revision):
         return committed_online(call('status'), revision)

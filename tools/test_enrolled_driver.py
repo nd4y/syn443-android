@@ -255,7 +255,7 @@ class SignedProbeTest(unittest.TestCase):
         stack.enter_context(patch.object(driver.secrets, 'token_hex', return_value=self.token))
         self.call = stack.enter_context(patch.object(driver, 'adb'))
 
-    def trial(self, reply, *, send='exact'):
+    def trial(self, reply, *, send='exact', handler=driver.EnrolledRouteProxy, stage='signature'):
         def provider(*args, **kwargs):
             self.assertEqual(self.raw, self.proxy.start_challenge)
             witness = self.proxy.start_witness
@@ -286,7 +286,7 @@ class SignedProbeTest(unittest.TestCase):
             socket = SimpleNamespace(settimeout=lambda _: None, makefile=lambda _: SimpleNamespace(readline=read),
                                      sendall=write)
             try:
-                driver.EnrolledRouteProxy(socket, None, self.proxy)
+                handler(socket, None, self.proxy)
             except OSError:
                 self.assertIn(send, ('broken', 'headers_timeout'))
             if isinstance(reply, Exception):
@@ -296,7 +296,7 @@ class SignedProbeTest(unittest.TestCase):
         self.call.reset_mock()
         self.call.side_effect = provider
         try:
-            driver.signed_probe_response(self.proxy, package=self.peer, stage='signature')
+            driver.signed_probe_response(self.proxy, package=self.peer, stage=stage)
         finally:
             self.call.assert_called_once_with('shell', 'content', 'call', '--uri', 'content://' + self.peer + '.traffic',
                                               '--method', 'signed-probe', '--arg', self.token, timeout=15)
@@ -317,6 +317,17 @@ class SignedProbeTest(unittest.TestCase):
                     self.ok.replace(b'_ok', b'_ready'), self.ok + b'private data'):
             with self.assertRaisesRegex(AssertionError, 'reason=invalid_receipt'):
                 self.trial(raw)
+
+    def test_reserve_requires_a_matching_send_even_with_an_existing_ssh_quorum(self):
+        self.proxy.progress_lock = driver.threading.Lock()
+        self.proxy.reserve_replies = 4
+        for stage in driver._PROGRAM_REJECTIONS:
+            self.trial(self.ok, handler=driver._FailoverReserveProxy, stage=stage)
+            for send in ('foreign', 'health', 'stale_handler', 'broken'):
+                with self.subTest(stage=stage, send=send), patch.object(driver.threading.Event, 'wait', return_value=False), \
+                        self.assertRaisesRegex(AssertionError, f'stage={stage}, .*reason=missing_proxy_send'):
+                    self.trial(self.ok, handler=driver._FailoverReserveProxy, stage=stage, send=send)
+        self.assertEqual(4, self.proxy.reserve_replies)
 
     def test_signed_probe_timeout_stage_and_exact_get_are_independent_of_reply(self):
         for stage in ('before', 'connect', 'write', 'read', 'eof', 'after'):
@@ -705,6 +716,64 @@ class SignedFailoverEvidenceTest(unittest.TestCase):
             driver.signed_program_failover(fixture, primary, 8, self.case)
             self.assertIs(driver._FailoverReserveProxy, server.call_args.args[1])
             next_case.assert_called_once()
+
+    def test_rejected_programs_each_require_a_fresh_peer_exchange_and_the_selected_reserve(self):
+        from policy_fixture import b64
+
+        def encode(header, body):
+            return '.'.join(b64(json.dumps(item).encode()) for item in (header, body, 'test'))
+
+        def sign(_, **options):
+            return encode({}, dict(contentHash='same', decisionBundle=encode({}, options['decision_program'])))
+
+        initial = encode({}, dict(contentHash='same', decisionBundle=encode({}, dict(program={}))))
+        for fault in (None, 'uid', 'socket', 'path', 'activation'):
+            fixture = SimpleNamespace(
+                publisher=SimpleNamespace(sign=sign, signed_document=encode), config={}, revision=2,
+                policy_ttl_seconds=60, extra_capabilities=(), decision_program={}, policy_example=None,
+                sessions={'key': {'deviceId': 'same'}}, envelopes={('key', 2): initial}, registrations=1,
+                activation_reports={}, example_deliveries={})
+            stages = []
+
+            def control(method):
+                if method == 'policy-refresh':
+                    self.assertNotIn(fixture.policy_example, fixture.example_deliveries)
+                    fixture.example_deliveries[fixture.policy_example] = 1
+                elif method == 'auth-status':
+                    return {'generation': 8, 'busy': False}
+                elif method == 'routes-status':
+                    selected = 'other' if fault == 'path' else 'reserve'
+                    return {'routes': [{'id': 'reserve', 'label': 'reserve'},
+                                       {'id': 'group', 'label': 'internal', 'state': 'working',
+                                        'measuredPath': ['group', selected]}]}
+                else:
+                    self.assertEqual('status', method)
+                    return {'phase': 'Online', 'engineActive': True, 'policy': {
+                        'phase': 'committed', 'activeRevision': 2, 'activationGeneration': 1}}
+
+            def wait(predicate, timeout):
+                self.assertFalse(predicate())
+                self.assertTrue(predicate())
+
+            def exchange(server, *, package, stage):
+                self.assertIs(server, self.reserve)
+                self.assertEqual(PACKAGE + '.test', package)
+                stages.append(stage)
+                self.assertEqual(len(fixture.example_deliveries), len(stages))
+                if fault == 'socket':
+                    raise AssertionError('first socket failed')
+                if fault == 'activation':
+                    fixture.activation_reports['key', 3] = {}
+
+            with self.subTest(fault=fault), patch.object(driver, 'call', side_effect=control), \
+                    patch.object(driver, 'adb', side_effect=[b'10001', b'10001' if fault == 'uid' else b'10002']), \
+                    patch.object(driver, 'await_condition', side_effect=wait), patch.object(driver, 'pid', return_value='engine'), \
+                    patch.object(driver, 'signed_probe_response', side_effect=exchange), patch('builtins.print'):
+                with self.assertRaises(AssertionError) if fault else nullcontext():
+                    driver.rejected_program_updates(fixture, self.reserve, 8, 'engine', 1, 'key', 'same')
+                expected = ['decision_signature', 'decision_loop', 'decision_action', 'decision_module']
+                self.assertEqual([] if fault == 'uid' else expected[:1] if fault else expected, stages)
+                self.assertIsNone(fixture.policy_example)
 
     def test_four_sends_and_complete_ac10_publish_one_monotonic_duration_before_ac51(self):
         self.trial()

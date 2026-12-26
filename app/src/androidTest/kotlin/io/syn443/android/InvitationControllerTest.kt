@@ -53,12 +53,15 @@ class InvitationControllerTest {
         private val now=System.currentTimeMillis()/1000
         private val descriptor=ServiceDescriptor(1,"syn443-client-bootstrap",1,1,"synthetic","https://id.example.invalid/realms/test","syn443-android","https://api.example.invalid",
             mapOf("online" to Base64.getEncoder().encodeToString(online.public.encoded)),now,now,now+3600)
-        private val manifest=run {
+        private fun signService(document:ServiceDescriptor):String {
             val header=Canonical.encode(buildJsonObject{put("alg","ES256");put("kid",anchor.id);put("typ","syn443-bootstrap+jws")})
-            val text=Identity.encode(header.toByteArray())+"."+Identity.encode(Canonical.encode(Canonical.json.encodeToJsonElement(descriptor)).toByteArray())
+            val text=Identity.encode(header.toByteArray())+"."+Identity.encode(Canonical.encode(Canonical.json.encodeToJsonElement(document)).toByteArray())
             val der=Signature.getInstance("SHA256withECDSA").run{initSign(root.private);update(text.toByteArray());sign()}
-            text+"."+Identity.encode(Identity.derToRaw(der))
+            return text+"."+Identity.encode(Identity.derToRaw(der))
         }
+        private val manifest=signService(descriptor)
+        val portalLink=BootstrapTrust.SERVICE_PREFIX+signService(descriptor.copy(controlPanelOrigin="https://panel.example.invalid"))
+        val serviceLink=BootstrapTrust.SERVICE_PREFIX+manifest
         private inner class Recipient(pairCode:String) {
             val link="syn443://enroll/v1?service=synthetic&origin="+URLEncoder.encode(descriptor.apiOrigin,"UTF-8")+"&code="+Identity.random()+"&bootstrap="+URLEncoder.encode(manifest,"UTF-8")
             val state=InvitationState(Identity.random(),2,"pending_approval",pairCode,Identity.random(),"",now+600,Identity.random())
@@ -505,6 +508,70 @@ class InvitationControllerTest {
         assertThrows(IllegalStateException::class.java){DeviceKey.open(first.keyAlias)}
         assertFalse(controller.allowsConnect())
     }
+    @Test fun standalonePanelIsSingleUseAndNeverRegistersAnAdminDevice()=fixture {server,controller,journal,_->
+        val state=journal.snapshot()
+        fun ticket()=UUID.randomUUID().toString().replace("-","")
+        fun idle()=until{!controller.status().getBoolean("busy")}
+        val id=ticket()
+        assertTrue(controller.previewInvitation(id,server.portalLink));idle()
+        assertEquals("https://panel.example.invalid",controller.invitationPreview(id).getString("panelOrigin"))
+        controller.startInvitation(id,false,true);idle()
+        controller.recover();idle()
+        assertTrue(controller.accountStatus().getBoolean("profilePanel"))
+        assertFalse(controller.status().has("profilePanel"))
+        val open=ticket()
+        assertFalse(controller.requestPortal(open,state.generation+1))
+        assertTrue(controller.requestPortal(open,state.generation));idle()
+        assertNull(controller.consumePortal(ticket()))
+        assertEquals("https://panel.example.invalid",controller.consumePortal(open))
+        assertNull(controller.consumePortal(open))
+        assertEquals(state,journal.snapshot())
+        val stale=ticket()
+        assertTrue(controller.requestPortal(stale,state.generation));idle()
+        controller.start(state.generation);idle()
+        assertNull(controller.consumePortal(stale))
+        assertTrue(server.paths.isEmpty())
+    }
+
+    @Test fun reusableProfileNeverNeedsOrCreatesAnInvitation()=fixture {server,controller,journal,_->
+        val id=UUID.randomUUID().toString().replace("-","")
+        assertTrue(controller.previewInvitation(id,server.serviceLink))
+        until{!controller.status().getBoolean("busy")}
+        assertTrue(controller.invitationPreview(id).getBoolean("profile"))
+        assertTrue(runCatching {controller.startInvitation(id)}.isFailure)
+        controller.startInvitation(id,false)
+        until{!controller.status().getBoolean("busy")}
+        val state=journal.snapshot()
+        assertEquals(LoginPhase.BROWSER,state.phase)
+        assertEquals("oidc",state.method)
+        assertTrue(controller.browserUrl(state.generation).startsWith("https://id.example.invalid/realms/test/protocol/openid-connect/auth?"))
+        assertFalse(controller.previewInvitation(id,server.serviceLink))
+        assertTrue(server.paths.isEmpty())
+    }
+
+    @Test fun profileSaveLeavesLoginUntouchedAndCannotConsumeAnInvitationAsProfile()=fixture {server,controller,journal,_->
+        val before=journal.snapshot()
+        val id=UUID.randomUUID().toString().replace("-","")
+        assertTrue(controller.previewInvitation(id,server.link))
+        until{!controller.status().getBoolean("busy")}
+        assertTrue(runCatching {controller.startInvitation(id,false,true)}.isFailure)
+        assertTrue(controller.previewInvitation(id,server.serviceLink))
+        until{!controller.status().getBoolean("busy")}
+        controller.startInvitation(id,false,true)
+        until{!controller.status().getBoolean("busy")}
+        assertEquals(before,journal.snapshot())
+        assertEquals(id,controller.accountStatus().getString("profileTicket"))
+        assertFalse(controller.status().has("profileTicket"))
+        assertFalse(controller.requestPortal(id,before.generation))
+        controller.recover()
+        until{!controller.status().getBoolean("busy")}
+        assertTrue(controller.accountStatus().getBoolean("profileReady"))
+        controller.start(before.generation)
+        until{!controller.status().getBoolean("busy")}
+        assertEquals(LoginPhase.BROWSER,journal.snapshot().phase)
+        assertTrue(server.paths.isEmpty())
+    }
+
     @Test fun signedServiceCanPrepareKeycloakWithoutClaimingTheInvitation()=fixture {server,controller,journal,_->
         val id=UUID.randomUUID().toString().replace("-","");assertTrue(controller.previewInvitation(id,server.link));until{!controller.status().getBoolean("busy")}
         controller.startInvitation(id,false);until{!controller.status().getBoolean("busy")}

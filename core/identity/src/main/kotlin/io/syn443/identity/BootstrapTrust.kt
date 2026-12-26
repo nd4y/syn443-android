@@ -67,6 +67,19 @@ class AuthenticatedInvite internal constructor(val descriptor:ServiceDescriptor,
 object BootstrapTrust {
     const val MAX_MANIFEST=6144
     const val MAX_LINK=8192
+    const val SERVICE_PREFIX="syn443://service/v1#"
+
+    /** Public carrier for a deployment, never an invitation or a source of trust.
+     * Parsing is deliberately lexical. Authenticate the JWS before using any field. */
+    fun serviceManifest(raw:String):String {
+        require(raw.startsWith(SERVICE_PREFIX) && raw.length<=SERVICE_PREFIX.length+MAX_MANIFEST)
+        val manifest=raw.substring(SERVICE_PREFIX.length)
+        val parts=manifest.split('.',limit=4)
+        require(parts.size==3 && parts.all { it.isNotEmpty() && it.all { c ->
+            c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c=='_' || c=='-'
+        } })
+        return manifest
+    }
     const val APP_LINK_PATH="/syn443/enroll"
     private const val SAFE=9_007_199_254_740_991L
     private val identifier=Regex("[A-Za-z0-9_-]{1,64}")

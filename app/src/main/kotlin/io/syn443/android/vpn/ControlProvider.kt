@@ -506,6 +506,21 @@ class ControlProvider : ContentProvider() {
                 "auth-invite-result" -> {require(caller==Process.myUid());return Bundle().apply {putString("json",LoginController.get(context).invitationPreview(requireNotNull(arg)).toString())}}
                 "auth-invite-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg))}
                 "auth-service-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg),false)}
+                "auth-profile-save" -> {
+                    require(caller==Process.myUid())
+                    LoginController.get(context).startInvitation(requireNotNull(arg),manual=false,saveProfile=true)
+                }
+                "auth-portal-start" -> {
+                    require(caller==Process.myUid())
+                    val generation=requireNotNull(extras).getLong("generation",-1)
+                    val admitted=LoginController.get(context).requestPortal(requireNotNull(arg),generation)
+                    return Bundle().apply {putBoolean("admitted",admitted)}
+                }
+                "auth-portal-result" -> {
+                    require(caller==Process.myUid())
+                    val origin=LoginController.get(context).consumePortal(requireNotNull(arg))
+                    return Bundle().apply {putString("origin",origin)}
+                }
                 "auth-trust-rotation" -> {require(caller==Process.myUid());LoginController.get(context).rotateBootstrap(requireNotNull(arg))}
                 "auth-status" -> {
                     val login=LoginController.get(context)

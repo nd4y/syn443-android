@@ -1,16 +1,18 @@
 package io.syn443.android.vpn
 
+import android.app.Activity
 import android.content.Context
 import android.provider.Browser
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
+import io.syn443.android.R
 import io.syn443.identity.Identity
 import io.syn443.policy.Policy
 import java.net.URI
 
-/** Navigation only. The caller must supply the current generation-fenced,
- * trusted bootstrap origin and device. The browser owns its independent BFF
+/** Navigation only. The caller supplies the current verified panel origin
+ * or a generation-fenced device URL. The browser owns its independent BFF
  * session, Keycloak login and MFA; no VPN credential becomes browser authority. */
 internal object AdminPanelBrowser {
     private val deviceDigest=Regex("[A-Za-z0-9_-]{43}")
@@ -21,6 +23,24 @@ internal object AdminPanelBrowser {
         try {Identity.controlOrigin(origin)} catch(_: Exception) {throw IllegalArgumentException("invalid_admin_origin")}
         require(deviceDigest.matches(device) && Policy.decode64(device).size==32)
         return "$origin/#$prefix$device"
+    }
+
+    /** A signed controlPanelOrigin only. Never accept a caller-selected path,
+     * a callback, an enrollment link or a device hint as the portal entry. */
+    fun serviceTarget(origin: String): String {
+        try {
+            val uri=Identity.controlOrigin(origin)
+            val port=if(uri.port==-1) "" else ":${uri.port}"
+            require('%' !in origin && origin=="https://${uri.host}$port")
+        } catch(_: Exception) {throw IllegalArgumentException("invalid_admin_origin")}
+        return "$origin/"
+    }
+
+    fun openService(activity: Activity, origin: String) {
+        val target=serviceTarget(origin)
+        val surface=activity.getColor(R.color.syn443_surface)
+        val tab=browserTab(target, surface, surface)
+        tab.launchUrl(activity, checkNotNull(tab.intent.data))
     }
 
     /** This checks the complete canonical navigation shape, not a new origin
@@ -37,8 +57,10 @@ internal object AdminPanelBrowser {
         return raw
     }
 
-    fun customTab(raw: String, toolbarColor: Int, navigationColor: Int): CustomTabsIntent {
-        val target=checkedTarget(raw)
+    fun customTab(raw: String, toolbarColor: Int, navigationColor: Int): CustomTabsIntent =
+        browserTab(checkedTarget(raw), toolbarColor, navigationColor)
+
+    private fun browserTab(target: String, toolbarColor: Int, navigationColor: Int): CustomTabsIntent {
         val colors=CustomTabColorSchemeParams.Builder().setToolbarColor(toolbarColor)
             .setNavigationBarColor(navigationColor).build()
         return CustomTabsIntent.Builder().setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
