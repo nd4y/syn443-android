@@ -79,6 +79,30 @@ class RequiredHealthBackoffTest {
         assertFalse(health.cellularConfirmationDue(50_000, 66_500))
     }
 
+    @Test fun acknowledgedWifiTickKeepsFullComparisonGapAndIndependentBackoff() {
+        val health = RequiredHealthBackoff()
+        assertEquals(15_000L, health.confirmedWifiTickAt(10_000, 10_400, 10_800))
+        assertEquals(16_401L, health.confirmedWifiTickAt(10_000, 10_400, 12_400))
+        assertNull(health.confirmedWifiTickAt(10_000, 10_400, 12_401))
+        assertEquals(19_999L, health.confirmedWifiTickAt(10_000, 14_000, 15_998))
+        assertNull(health.confirmedWifiTickAt(10_000, 14_000, 15_999))
+        assertNull(health.confirmedWifiTickAt(10_000, 9_999, 10_000))
+        assertNull(health.confirmedWifiTickAt(10_000, 11_000, 10_999))
+        assertNull(health.confirmedWifiTickAt(0, 100, 100))
+        assertNull(health.confirmedWifiTickAt(Long.MAX_VALUE - 1, Long.MAX_VALUE, Long.MAX_VALUE))
+        repeat(4) { health.failed(11_000, 0.5) }
+        assertEquals(19_000L, health.confirmedWifiTickAt(10_000, 11_000, 11_001))
+        assertFalse(health.ready(18_999))
+        assertTrue(health.ready(19_000))
+        health.failed(11_100, 0.5)
+        assertNull(health.confirmedWifiTickAt(10_000, 11_100, 11_101))
+        assertFalse(health.ready(20_000))
+        health.reset()
+        assertEquals(17_000L, health.scheduleReserve(10_000, 11_000, 11_000))
+        assertNull(health.confirmedWifiTickAt(10_000, 11_000, 11_050))
+        assertEquals(15_051L, health.confirmReserveDelivery(10_000, 11_000, 17_000, 11_050))
+    }
+
     @Test fun reserveWakePreservesBackoffSpacingAndPeriodicDeadline() {
         val health = RequiredHealthBackoff()
         health.failed(10_200, 0.5)

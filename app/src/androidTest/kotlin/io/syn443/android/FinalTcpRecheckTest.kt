@@ -6,6 +6,7 @@ import io.syn443.android.vpn.FirstWifiConfirmation
 import io.syn443.android.vpn.PolicyCheckSnapshot
 import io.syn443.android.vpn.NetworkApplyTiming
 import io.syn443.android.vpn.RuntimePolicies
+import io.syn443.android.vpn.WifiReserveConfirmation
 import io.syn443.health.Batch
 import io.syn443.health.CheckObservation
 import io.syn443.health.Failure
@@ -168,6 +169,76 @@ class FinalTcpRecheckTest {
         assertNull(recovered.admit(firstOwner, firstOwner, 7_000, pass204, 8_000, digest, initialWifiRetry = true))
         assertEquals(native, recovered.arm(firstOwner, firstOwner, pass204, digest, 8_000))
         assertNull(recovered.admit(firstOwner, firstOwner, 17_000, responseTimeout, 20_000, digest))
+    }
+
+    @Test fun wifiTimeoutThenPairedEofMovesOneOrdinaryTickOnlyAfterMatchingAdmission() {
+        val comparison = gate()
+        val path = checkNotNull(comparison.owner())
+        val budget = HandoverRecoveryProbe()
+        val health = RequiredHealthBackoff()
+        val handover = HandoverRecoveryProbe.Scope(scope.intent, scope.network, PhysicalTransport.WIFI)
+        budget.pathChanged(handover)
+        val first = batch(timeout.copy(stage = Stage.TLS))
+        assertNull(comparison.admit(path, path, 60_000, first, 63_000, digest))
+        health.failed(13_000, 0.5)
+        assertTrue(budget.request(handover, 13_000))
+        val retry = checkNotNull(WifiReserveConfirmation.afterTimeout(path, path, digest, first, 10_000, 60_000))
+        assertTrue(budget.dispatched(handover, 15_000, 65_000))
+        assertTrue(retry.retry(path, digest, 10_000, 15_000, 65_000))
+        assertFalse(retry.retry(path, digest, 10_000, 15_000, 65_000))
+        assertEquals(native, comparison.admit(path, path, 65_000, doubleEof, 66_200, digest))
+        health.failed(16_200, 0.5)
+        assertFalse(budget.request(handover, 16_200, closedHandshake = true))
+        val request = PolicyCheckSnapshot.ReserveRequest(native, 66_200)
+        val snapshot = PolicyCheckSnapshot(true) { 66_300L }
+        snapshot.record(doubleEof, scope.intent, scope.network, scope.activation, request)
+        assertTrue(retry.compare(path, digest, request, 16_200))
+        retry.acknowledge(PolicyCheckSnapshot.ReserveRequest(native, 66_200), path, 15_000, 16_300, 66_300, health)
+        assertFalse(retry.due(15_000, 21_000, 71_000, health))
+        val accepted = checkNotNull(snapshot.reserveAdmission(native, 66_200, true))
+        retry.acknowledge(accepted, path, 15_000, 16_300, 66_300, health)
+        assertFalse(retry.due(15_000, 20_300, 70_300, health))
+        assertFalse(retry.due(15_001, 20_301, 70_301, health))
+        assertFalse(retry.due(15_000, 20_301, 75_000, health))
+        assertFalse(retry.due(15_000, 25_000, 74_999, health))
+        assertTrue(retry.due(15_000, 20_301, 70_301, health))
+        assertTrue(retry.consume(path, digest, 15_000, 21_000, 71_000, health))
+        retry.acknowledge(accepted, path, 15_000, 16_301, 66_301, health)
+        assertFalse(retry.consume(path, digest, 15_000, 21_001, 71_001, health))
+        assertFalse(budget.claimInitialWifi(handover, 21_001))
+    }
+
+    @Test fun wifiReserveTickCannotCrossOwnerDigestAdmissionOrClockBoundaries() {
+        val path = checkNotNull(gate().owner())
+        val other = path.copy(assignment = ticket.copy(receipt = "renewed"))
+        val first = batch(timeout.copy(stage = Stage.TLS))
+        fun waiting() = checkNotNull(WifiReserveConfirmation.afterTimeout(path, path, digest, first, 10_000, 60_000))
+        for (row in listOf(responseTimeout, batch(timeout), pass204, doubleEof, batch(timeout, eof)))
+            assertNull(WifiReserveConfirmation.afterTimeout(path, path, digest, row, 10_000, 60_000))
+        for (owner in listOf(null, gate().owner(cellular), gate().owner(count = 2)))
+            assertNull(WifiReserveConfirmation.afterTimeout(owner, owner, digest, first, 10_000, 60_000))
+        assertNull(WifiReserveConfirmation.afterTimeout(path, other, digest, first, 10_000, 60_000))
+        assertFalse(waiting().retry(path, changed, 10_000, 15_000, 65_000))
+        assertFalse(waiting().retry(path, digest, 10_000, 15_000, 70_000))
+        assertFalse(waiting().retry(path, digest, 10_000, 14_999, 64_999))
+        val health = RequiredHealthBackoff()
+        for (fault in listOf("declined", "old", "owner", "epoch", "target", "backoff")) {
+            val retry = waiting()
+            val request = PolicyCheckSnapshot.ReserveRequest(native, 66_000)
+            assertFalse(retry.compare(path, digest, request, 16_000))
+            assertTrue(retry.retry(path, digest, 10_000, 15_000, 65_000))
+            assertTrue(retry.compare(path, digest, request, 16_000))
+            val snapshot = PolicyCheckSnapshot(true) { 66_100L }
+            snapshot.record(doubleEof, scope.intent, scope.network, scope.activation, request)
+            snapshot.reserveAdmission(native, 66_000, fault != "declined")?.let {
+                retry.acknowledge(it, if (fault == "owner") other else path, 15_000, 16_100,
+                    if (fault == "old") 68_001 else 66_100, health)
+            }
+            if (fault == "backoff") health.failed(20_900, 0.5)
+            val live = if (fault == "epoch") path.copy(scope = scope.copy(network = 6)) else path
+            assertFalse(retry.consume(live, if (fault == "target") changed else digest, 15_000, 21_000, 71_000, health))
+            assertFalse(retry.consume(path, digest, 15_000, 23_000, 73_000, health))
+        }
     }
 
     private fun chargedGate() = gate().apply {

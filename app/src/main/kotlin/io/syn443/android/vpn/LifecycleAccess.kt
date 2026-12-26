@@ -94,6 +94,14 @@ object LifecycleAccess {
         return owner.nativeNetworkApplyTiming(consent)?.takeIf { service?.get() === owner }
     }
 
+    internal fun finalTcpObservation(status: JSONObject): JSONObject? {
+        if (!io.syn443.android.BuildConfig.DEBUG || status.opt("desiredOn") != true ||
+            status.opt("engineActive") != true) return null
+        val owner = service?.get() ?: return null
+        return owner.finalTcpObservation(status.optLong("generation", -1L), status.optLong("networkEpoch", -1L))
+            ?.takeIf { service?.get() === owner }
+    }
+
     internal fun physicalLink(status: JSONObject): JSONObject? =
         if (status.optBoolean("desiredOn")) service?.get()?.physicalLinkReport(
             status.optLong("generation", -1), status.optLong("networkEpoch", -1)) else null

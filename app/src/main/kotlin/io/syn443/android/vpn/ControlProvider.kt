@@ -995,6 +995,11 @@ class ControlProvider : ContentProvider() {
                     }
                 }
                 result.put("physicalLink", LifecycleAccess.physicalLink(result) ?: org.json.JSONObject.NULL)
+                if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) {
+                    runCatching { LifecycleAccess.finalTcpObservation(result) }.getOrNull()?.let {
+                        result.put("finalTcpObservation", it)
+                    }
+                }
                 result.put("netbirdDiagnosticCancellation", true).put("overlayProviderHealth", true)
                 if (io.syn443.android.BuildConfig.DEBUG && caller == 2000) result.put("overlayDetailedHealth", true)
                 result.put("localConfigControl",io.syn443.android.BuildConfig.DEBUG)

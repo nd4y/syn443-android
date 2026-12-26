@@ -12,4 +12,5 @@ interface IPlatform {
     oneway void event(String token, int kind);
     oneway void networkApplied(String token, long intentGeneration, long networkEpoch, long appliedElapsedMs);
     oneway void reserveAdmission(String token, long intentGeneration, long networkEpoch, long issuedAt, boolean admitted);
+    oneway void finalTcpObservation(String session, long generation, long epoch, long observedAt, long serial);
 }

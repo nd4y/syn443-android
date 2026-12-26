@@ -75,3 +75,24 @@ measured path. A failed transfer ends the trial without replay. The driver
 also requires unchanged activation and device identity, and no accepted
 activation report for the rejected revision. JVM tests separately verify
 the rejection boundary with a positive control for the same revision.
+
+## Wi-Fi handover and TCP selection
+
+A validated Wi-Fi handover can spend its early check on a TLS timeout.
+If that retry sees two closed TLS handshakes and the engine acknowledges
+the reserve comparison, the next existing controller tick may confirm
+the connection after the comparison window, minimum spacing and health
+backoff. The check is single use and bound to the same applied network,
+policy, target and engine. Neither a submitted comparison nor its receipt
+changes connection health. Only an owned HTTPS response restores it.
+
+In debug shell status, `finalTcpObservation` samples the live default
+URLTest TCP selection. A positive serial starts at one. Compare increases
+only within one continuously owned engine session and applied network
+epoch. Missing or zero observations have no evidentiary value. The serial
+is a lower bound on observed selections. A change and immediate return
+between samples can be missed. Sampling does not expose a member name,
+fingerprint or endpoint and never launches a probe. No inference about
+UDP, the cause of the switch or the route of a particular connection can
+be made from the counter. Verify independent HTTPS and VPN ownership
+separately, before and after each network change.

@@ -142,6 +142,21 @@ class RequiredHealthBackoff {
         return wake
     }
 
+    /**
+     * Earliest existing tick after an acknowledged comparison on the Wi-Fi
+     * handover retry. This never changes the general backoff, posts a callback
+     * or spends a delivery allowance on an unacknowledged request.
+     */
+    fun confirmedWifiTickAt(previousStart: Long, issuedUptimeMs: Long, nowMs: Long): Long? {
+        if (reserve != null || previousStart <= 0L || issuedUptimeMs < previousStart || nowMs < issuedUptimeMs ||
+            nowMs - issuedUptimeMs > RESERVE_DELIVERY_MS ||
+            previousStart > Long.MAX_VALUE - HandoverRecoveryProbe.PERIODIC_MS) return null
+        val limit = previousStart + HandoverRecoveryProbe.PERIODIC_MS
+        if (nowMs >= limit || limit - nowMs <= RESERVE_WINDOW_MS + 1L) return null
+        return maxOf(nowMs + RESERVE_WINDOW_MS + 1L, previousStart + MIN_PROBE_GAP_MS, retryAtMs)
+            .takeIf { it < limit }
+    }
+
     fun failed(nowMs: Long, jitter: Double) {
         reserve = null
         val delayMs = Recovery.delay(attempt, jitter)
