@@ -7,6 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EngineCompatibilityTest {
+    private companion object {
+        const val TESTED_API = 4
+    }
+
     @Test fun packagedEngineMatchesCurrentHostBeforeOpeningATunnel() {
         assertTrue(EngineCompatibility.verify { Bridge.engineCompatibility() })
     }
@@ -14,8 +18,10 @@ class EngineCompatibilityTest {
     @Test fun missingIdentityOrVersionSubstitutionCannotStartTheEngine() {
         val fields = Bridge.engineCompatibility().split('/')
         assertTrue(fields.size == 6)
-        assertTrue(fields[1] == "3")
-        assertFalse(EngineCompatibility.accepts(fields.toMutableList().apply { set(1, "2") }.joinToString("/")))
+        assertTrue(fields[1] == TESTED_API.toString())
+        for (previous in 1 until TESTED_API) {
+            assertFalse(EngineCompatibility.accepts(fields.toMutableList().apply { set(1, previous.toString()) }.joinToString("/")))
+        }
         for (index in fields.indices) {
             val changed = fields.toMutableList()
             changed[index] = if (index in 1..4) "65535" else fields[index].reversed()

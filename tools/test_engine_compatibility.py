@@ -1,10 +1,20 @@
 import hashlib
+import re
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from check_engine_compatibility import AIDL, COMPONENTS, HOST, MATRIX, aidl_hash, verify
+
+
+class PackagedCompatibilityTest(unittest.TestCase):
+    def test_device_contract_checks_the_reviewed_engine_api(self):
+        root = Path(__file__).resolve().parents[1]
+        api = verify(root).split("/")[1]
+        spec = (root / "app/src/androidTest/kotlin/io/syn443/android/EngineCompatibilityTest.kt").read_text(
+            encoding="utf-8")
+        self.assertEqual([api], re.findall(r"(?m)^\s*const val TESTED_API\s*=\s*(\d+)\s*$", spec))
 
 
 class EngineCompatibilityTest(unittest.TestCase):
