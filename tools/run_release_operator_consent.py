@@ -351,7 +351,7 @@ def _operator_action(root, label, width, height):
                if n.get("visible-to-user", "true") == "true" and _visible_bounds(n, width, height)}
     if label == "Диагностический архив":
         before = {"Secure Your Network", "VPN включён", "VPN выключен", "Сообщить о проблеме"}
-        after = {"Вход в SYN443", "Привязать по приглашению или QR", "Чат с администратором",
+        after = {"Вход в SYN443", "Конфигурация VPN", "Привязать по приглашению или QR", "Чат с администратором",
                  "Обновление приложения", "Маршруты и диагностика"}
     else:
         if visible & {"Проверить доступ", "Разрешить на 15 минут", "Отозвать доступ"}:

@@ -91,7 +91,15 @@ private fun Home(consentGeneration: Long) {
         }
         VpnControls(consentGeneration) { vpnStopped, connection ->
             LoginControls(vpnStopped, connection = {
-                connection()
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        connection()
+                    }
+                }
                 // Diagnostics stay above changing session and administrator details.
                 OutlinedButton(
                     onClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)

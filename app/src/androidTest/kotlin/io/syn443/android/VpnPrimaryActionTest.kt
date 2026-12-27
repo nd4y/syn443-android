@@ -5,6 +5,8 @@ import android.service.quicksettings.Tile
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isEnabled
 import io.syn443.android.vpn.LoginControls
@@ -187,6 +189,51 @@ class VpnPrimaryActionTest {
         assertEquals("Off", current.getString("phase"))
         assertFalse(current.getBoolean("desiredOn"))
         assertFalse(current.has("resumeRequired"))
+    }
+
+    @Test fun homeOffUsesOneLiveHeadingAndKeepsPolicyAndEngineDetails() {
+        fun off() = JSONObject().put("phase", "Off").put("desiredOn", false)
+            .put("engineStateKnown", true).put("engineActive", false)
+        val current = mutableStateOf(off())
+        val blocked = mutableStateOf(false)
+        val available = mutableStateOf(true)
+        compose.setContent {
+            MaterialTheme {
+                Column { VpnStatusSummary(current.value, available.value, blocked.value, showIntent = true) }
+            }
+        }
+        val heading = compose.onNodeWithTag("vpn-intent")
+        val detail = compose.onNodeWithTag("vpn-status")
+        fun expectIdle() {
+            heading.assertTextEquals("VPN выключен")
+            assertEquals(LiveRegionMode.Polite, heading.fetchSemanticsNode().config[SemanticsProperties.LiveRegion])
+            detail.assertDoesNotExist()
+        }
+        fun expectDetail(text: String) {
+            heading.assertTextEquals("VPN выключен")
+            assertFalse(heading.fetchSemanticsNode().config.contains(SemanticsProperties.LiveRegion))
+            detail.assertTextEquals(text)
+            assertEquals(LiveRegionMode.Polite, detail.fetchSemanticsNode().config[SemanticsProperties.LiveRegion])
+        }
+        expectIdle()
+        compose.runOnIdle { blocked.value = true }
+        expectDetail("Ожидаем конфигурацию от сервера")
+        compose.runOnIdle { current.value = off().put("pendingPolicyConnect", "f".repeat(43)) }
+        expectDetail("Обновляем политику VPN")
+        compose.runOnIdle {
+            blocked.value = false
+            current.value = off().put("engineActive", true)
+        }
+        expectDetail("Останавливаем VPN")
+        compose.runOnIdle { current.value = off().put("engineStateKnown", false) }
+        expectDetail("Проверяем состояние VPN")
+        compose.runOnIdle { available.value = false }
+        expectDetail("Состояние VPN временно недоступно")
+        compose.runOnIdle {
+            current.value = off()
+            available.value = true
+        }
+        expectIdle()
     }
 
     @Test fun statusRequiresCurrentEngineProofAndKeepsUnrecognizedIntentVisible() {

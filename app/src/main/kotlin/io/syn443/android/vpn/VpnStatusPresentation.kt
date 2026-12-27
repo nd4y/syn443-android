@@ -83,7 +83,11 @@ internal fun vpnPhaseLabel(phase: String, reason: String = ""): String = when (p
     else -> CHECKING_VPN
 }
 
-internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean): String {
+internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean): String =
+    vpnStatusDetail(status, available, accountPolicyBlocked) ?: "Отключён"
+
+/** A confirmed idle engine adds no detail to the home screen's off heading. */
+internal fun vpnStatusDetail(status: JSONObject, available: Boolean?, accountPolicyBlocked: Boolean): String? {
     val known = status.optBoolean("engineStateKnown")
     val active = status.optBoolean("engineActive")
     val phase = status.optString("phase")
@@ -96,7 +100,7 @@ internal fun vpnStatusLabel(status: JSONObject, available: Boolean?, accountPoli
             known && active -> "Останавливаем VPN"
             !known -> CHECKING_VPN
             accountPolicyBlocked -> "Ожидаем конфигурацию от сервера"
-            else -> "Отключён"
+            else -> null
         }
         status.opt("desiredOn") != true -> CHECKING_VPN
         (phase == "Online" || phase == "Degraded") && !(known && active) -> CHECKING_VPN
