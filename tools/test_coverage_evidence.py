@@ -1464,6 +1464,27 @@ class CoverageEvidenceTest(unittest.TestCase):
                 exec(complete, {**scope, 'identities':list(all_cases-{missing})})
         self.assertRegex(source, r'elif mode=="emulator":\n(?:    [^\n]*\n)*?    minimum=562\n')
 
+    def test_expressive_controls_require_exact_class_and_method_for_each_screen(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / 'tools/check_test_evidence.py').read_text(encoding='utf-8')
+        guard, = [node for node in ast.parse(source).body if isinstance(node, ast.If) and any(
+            isinstance(child, ast.Name) and child.id == 'expressive_controls' for child in ast.walk(node))]
+        gate = compile(ast.Module(body=[guard], type_ignores=[]), '<expressive-gate>', 'exec')
+        tests = root / 'app/src/androidTest/kotlin/io/syn443/android'
+        cases = set()
+        for suite in ('ExpressiveNavigationTest', 'MobileDestinationsTest',
+                      'HomeDestinationRoundTripTest', 'AccountNavigationTest'):
+            code = (tests / (suite + '.kt')).read_text(encoding='utf-8')
+            cases.update(('io.syn443.android.' + suite, name)
+                         for name in re.findall(r'@Test\s+fun\s+(\w+)', code))
+        self.assertEqual(len(cases), 14)
+        scope = {'mode': 'emulator', 'identities': list(cases)}
+        exec(gate, scope)
+        self.assertEqual(scope['expressive_controls'], cases)
+        for missing in cases:
+            with self.assertRaises(AssertionError):
+                exec(gate, {'mode': 'emulator', 'identities': list((cases - {missing}) | {('other', missing[1])})})
+
     def test_large_text_gate_preserves_existing_floor_and_requires_every_scoped_outcome(self):
         root = Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'tools/check_test_evidence.py').read_text(encoding='utf-8'))

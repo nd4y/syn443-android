@@ -82,6 +82,8 @@ if mode == "emulator":
         ("io.syn443.android.AccountNavigationTest", "largeTypePreservesStartCancelAndDisconnectActions"),
     }
     assert expressive_controls <= set(identities), "Missing Material 3 navigation and action outcomes"
+
+if mode == "emulator":
     large_text = {
         "vpnPrimaryActionAtLargeTextKeepsStopReachable",
         "adminInventoryAtLargeTextKeepsExplicitNavigationReachable",
