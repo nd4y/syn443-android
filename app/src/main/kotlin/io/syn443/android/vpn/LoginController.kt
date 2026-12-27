@@ -1545,8 +1545,26 @@ class LoginController private constructor(private val context:android.app.Applic
             true
         }.getOrDefault(false)
         val s=journal.snapshot()
-        if(transferFile.exists() && s.phase==LoginPhase.POLICY_CACHED && s.method=="oidc" && s.reauthRevision>0) {
-            runCatching { completeRealmProfile(s,payload(s)) }
+        if(namespace=="device-login-v1" && transferFile.exists() && hasExplicitSetup() &&
+            context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+            s.phase==LoginPhase.POLICY_CACHED && s.method=="oidc") {
+            val existing=payload(s)
+            if(s.reauthRevision>0)runCatching { completeRealmProfile(s,existing) }
+            // Only a signed request for this exact registration can offer
+            // an early sign-in. Invalid files have no effect on a working VPN.
+            val pending=LoginRecovery.needsReauthentication(s,s.generation)
+            val requested=runCatching {
+                val policy=checkNotNull(journal.readAssignment(s)).journal
+                policy.phase!="applying" && Identity.hash(checkNotNull(policy.desired).toByteArray(Charsets.UTF_8))==s.policyHash &&
+                    handoff(pending,existing.bootstrap)!=null
+            }.getOrDefault(false)
+            if(requested && state().serialized {
+                    synchronized(commands) {
+                        current(s)
+                        if(runCatching { noVpn() }.isFailure)false
+                        else { reauthenticate(s);true }
+                    }
+                })return@submit
         }
         if(s.generation>0 && s.phase==LoginPhase.RETIRING)synchronized(commands) {
             current(s)

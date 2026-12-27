@@ -121,6 +121,11 @@ class BootstrapTrustTest {
             put("targetIssuer",url);put("targetOwner",owner);put("issuedAt",now);put("expires",until)
         },"syn443-registered-realm+jws")
         val raw=permit()
+        val cached=login.copy(phase=LoginPhase.POLICY_CACHED,reauthRevision=0)
+        fail { RegisteredRealm.verify(raw,anchor,original,cached,now) }
+        val pending=LoginRecovery.needsReauthentication(cached,cached.generation)
+        assertEquals(target,RegisteredRealm.verify(raw,anchor,original,pending,now).target(original))
+        fail { RegisteredRealm.verify(raw,anchor,original,pending.copy(deviceId=Identity.random()),now) }
         val request=RegisteredRealm.verify(raw,anchor,original,login,now)
         assertEquals(target,request.target(original))
         for(other in listOf(login.copy(deviceId=Identity.random()),login.copy(thumbprint=Identity.random()),

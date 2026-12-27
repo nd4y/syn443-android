@@ -3,7 +3,9 @@
 A service link can change a reviewed identity provider only on an empty phone.
 The managed debug pilot has a separate operator flow for an existing registration.
 It requires an explicit installation, a stopped VPN, a retained encrypted policy
-and a fresh browser sign-in. There is no exported activity for the transfer.
+and a fresh browser sign-in. On a stopped pilot, a valid transfer file can
+request this sign-in at startup before session expiry. The browser only opens
+when the user chooses to sign in again. There is no exported activity for the transfer.
 
 The operator first reserves the exact new subject and existing proof key on the server.
 The app-private, no-backup file `registered-realm.jws` carries a canonical ES256
