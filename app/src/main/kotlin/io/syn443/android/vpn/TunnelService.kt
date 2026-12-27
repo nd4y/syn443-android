@@ -1691,7 +1691,7 @@ class TunnelService : VpnService() {
             var held = false
             val local = if (LocalRoutePlan.isLocal(raw)) {
                 require(transition == null && !policies.managed())
-                LocalRoutePlan.parse(checkNotNull(raw))
+                store.localRoutePlan(checkNotNull(raw))
             } else null
             val rendered = if (local != null) {
                 val projected = localRoutes.render(local, checkNotNull(network),

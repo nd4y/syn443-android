@@ -128,6 +128,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
                 add(endpoint)
             }
         }
+        require(branches.size <= 64)
         route.fields("rules", "rule_set", "final", "auto_detect_interface", "concurrent_dial", "override_android_vpn")
         require(route.flag("auto_detect_interface") && !route.flag("concurrent_dial") && route.flag("override_android_vpn"))
         if (route.has("final")) require(route.text("final") in branches)
@@ -207,7 +208,7 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
             }
             null -> {
                 require(!has("inbound") && !has("port") && !has("source_ip_cidr") && text("outbound") in branches)
-                require(listOf("domain", "domain_suffix", "ip_cidr", "rule_set", "user_id", "protocol").any(::has))
+                require(listOf("domain", "domain_suffix", "ip_cidr", "rule_set", "user_id", "protocol").any { has(it) })
                 for (field in listOf("domain", "domain_suffix")) if (has(field)) {
                     texts(field).forEach { host(if (field == "domain_suffix") it.removePrefix(".") else it, false) }
                 }
@@ -313,6 +314,30 @@ internal class LocalRoutePlan private constructor(val raw: String, private val i
         val copy = JSONObject(raw)
         copy.getJSONObject("local_routes").put("home_mode", mode)
         return parse(copy.toString())
+    }
+
+    fun positions(): JSONObject = JSONObject().also { state ->
+        for (i in 0 until outputs.length()) {
+            val node = outputs.getJSONObject(i)
+            if (node.text("type") == "selector") {
+                state.put(i.toString(), node.texts("outbounds", 64).indexOf(node.text("default")))
+            }
+        }
+    }
+
+    fun withSelections(positions: JSONObject): LocalRoutePlan {
+        val expected = this.positions()
+        require(positions.keys().asSequence().toSet() == expected.keys().asSequence().toSet())
+        val copy = JSONObject(raw)
+        var changed = false
+        for (key in positions.keys()) {
+            val member = positions.number(key, 0..63)
+            if (member == expected.getInt(key)) continue
+            val node = copy.getJSONArray("outbounds").getJSONObject(key.toInt())
+            node.put("default", node.texts("outbounds", 64)[member])
+            changed = true
+        }
+        return if (changed) parse(copy.toString()) else this
     }
 
     fun select(index: Int, member: Int): LocalRoutePlan {

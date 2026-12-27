@@ -66,6 +66,9 @@ internal class LocalRouteRuntime(
         listen(plan.hasApplications)
         packages = plan.resolve(LocalRoutePlan.packages(context))
         usedProof = proofAvailable(plan, network)
+        // The retiring direct projection was fenced. Its replacement has no
+        // Wi-Fi exceptions until a fresh proof and may dial its tunnel now.
+        if (!usedProof) expiresAt = Long.MAX_VALUE
         return plan.render(context.noBackupFilesDir, type == PhysicalTransport.CELLULAR, usedProof, packages)
     }
 
@@ -80,6 +83,8 @@ internal class LocalRouteRuntime(
         handler.removeCallbacks(refresh)
         if (!plan.matches(ssid)) {
             if (usedProof) expiresAt = 0L
+            // Android can restore location access without a Network callback.
+            handler.postDelayed(refresh, 30_000L)
             return false
         }
         val scope = HomeProofScope(RouteScope(owner, path, 0, "local", plan.digest),

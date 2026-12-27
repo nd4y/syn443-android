@@ -52,10 +52,10 @@ internal object LocalRouteExplanation {
     private val dnsKeys = hostKeys + setOf("query_type", "action", "server")
     private val routeKeys = hostKeys + setOf("ip_cidr", "package_name", "network", "port", "port_range", "action", "method", "outbound")
 
-    private fun values(rule: JSONObject, key: String): List<String> = when (val v = rule.opt(key)) {
+    private fun values(rule: JSONObject, key: String, limit: Int = 256): List<String> = when (val v = rule.opt(key)) {
         null -> emptyList()
         is JSONArray -> {
-            require(v.length() in 1..256)
+            require(v.length() in 1..limit)
             List(v.length()) { v.get(it).let { item -> require(item is String || item is Number); item.toString() } }
         }
         is String, is Number -> listOf(v.toString())
@@ -76,15 +76,15 @@ internal object LocalRouteExplanation {
             ((base[index / 8].toInt() xor address[index / 8].toInt()) and (128 ushr (index % 8))) == 0
         }
     }
-    private fun destination(rule: JSONObject, q: LocalRouteQuery): Match {
+    private fun destination(rule: JSONObject, q: LocalRouteQuery, nameLimit: Int = 256): Match {
         val hasDomain = hostKeys.any(rule::has)
         val prefixes = values(rule, "ip_cidr")
         if (!hasDomain && prefixes.isEmpty()) return Match.YES
         var result = Match.NO
         if (q.domain != null) {
             val host = q.domain
-            if (host in values(rule, "domain") || values(rule, "domain_keyword").any(host::contains) ||
-                values(rule, "domain_suffix").any { host == it || host.endsWith("." + it.removePrefix(".")) }) return Match.YES
+            if (host in values(rule, "domain", nameLimit) || values(rule, "domain_keyword").any(host::contains) ||
+                values(rule, "domain_suffix", nameLimit).any { host == it || host.endsWith("." + it.removePrefix(".")) }) return Match.YES
             val patterns = values(rule, "domain_regex")
             if (patterns.size > 16) result = Match.UNKNOWN else for (pattern in patterns) {
                 if (pattern.length !in 1..512) {
@@ -173,9 +173,190 @@ internal object LocalRouteExplanation {
         selected(selection)
         return "$source · " + path(config, selection)
     }
-    fun describe(raw: String, q: LocalRouteQuery, selected: (String) -> Unit = {}): String {
+    /**
+     * The owner supplies the validated source document, not a live native flow. Rule numbers
+     * refer to this document even when the runtime omits inactive Wi-Fi or UID rows. Never
+     * copy user-defined tags into the answer or the ordinary profile's measurement lookup.
+     */
+    private class Imported(
+        private val config: JSONObject, private val q: LocalRouteQuery, private val lookup: ((String) -> Int?)?,
+    ) {
+        private val options = config.getJSONObject("local_routes")
+        private val packages = mutableMapOf<Int, List<String>>()
+        private val owners = mutableMapOf<String, Int?>()
+
+        init {
+            val bindings = options.getJSONArray("applications")
+            require(bindings.length() <= 128)
+            for (i in 0 until bindings.length()) {
+                val binding = bindings.getJSONObject(i)
+                require(packages.put(binding.getInt("index"), values(binding, "packages", 128)) == null)
+            }
+        }
+
+        private fun uid(name: String): Int? {
+            if (!owners.containsKey(name)) owners[name] = lookup?.invoke(name)?.takeIf { it > 0 }
+            return owners[name]
+        }
+
+        // A package can be reinstalled under a new UID, or share its UID with a second
+        // package. The numeric IDs captured at import are not the current rule predicate.
+        private fun application(index: Int): Match {
+            val names = packages[index] ?: return Match.UNKNOWN
+            if (lookup == null || names.isEmpty()) return Match.UNKNOWN
+            val target = q.application?.let(::uid)
+            var installed = false
+            for (name in names) {
+                val owner = uid(name) ?: continue
+                installed = true
+                if (owner == target) return Match.YES
+            }
+            return if (installed && target == null) Match.UNKNOWN else Match.NO
+        }
+
+        private fun outbound(tag: String): String {
+            val labels = mutableListOf<String>()
+            val visited = mutableSetOf<String>()
+            var next = tag
+            while (next.isNotEmpty()) {
+                require(visited.add(next) && visited.size <= 65)
+                val outputs = config.getJSONArray("outbounds")
+                val endpoints = config.optJSONArray("endpoints")
+                val index = (0 until outputs.length()).firstOrNull { outputs.getJSONObject(it).opt("tag") == next }
+                val node = if (index != null) outputs.getJSONObject(index) else
+                    checkNotNull(endpoints?.optJSONObject(0)?.takeIf { it.opt("tag") == next })
+                val kind = when (node.getString("type")) {
+                    "direct" -> "напрямую"
+                    "vless" -> "VLESS"
+                    "wireguard" -> "WireGuard"
+                    "netbird" -> "NetBird, путь зависит от сети"
+                    "selector" -> "группа с ручным выбором"
+                    "urltest" -> "группа с автоматическим выбором"
+                    else -> return "тип выхода не определён"
+                }
+                labels += if (index != null) "выход №${index + 1} · $kind" else kind
+                next = node.optString("detour")
+            }
+            require(labels.isNotEmpty())
+            return labels.asReversed().joinToString(" → ")
+        }
+
+        private fun dnsServer(tag: String, strategy: String?): String {
+            val servers = config.getJSONObject("dns").getJSONArray("servers")
+            require(servers.length() in 1..64)
+            val index = (0 until servers.length()).single { servers.getJSONObject(it).opt("tag") == tag }
+            val server = servers.getJSONObject(index)
+            if (server.opt("address") == "rcode://success") return "заданный пустой ответ DNS"
+            val filtered = when (strategy ?: server.opt("strategy")) {
+                "ipv4_only" -> "AAAA"
+                "ipv6_only" -> "A"
+                else -> null
+            }
+            if (filtered != null && q.dnsType == filtered) return "пустой ответ по ограничению семейства адресов"
+            val kind = when (server.opt("type")) {
+                "udp" -> "UDP"
+                "https" -> "HTTPS"
+                "netbird" -> "NetBird"
+                null -> when {
+                    server.opt("address") == "local" -> "системный DNS"
+                    server.optString("address").startsWith("https://") -> "HTTPS"
+                    else -> return "тип сервера не определён"
+                }
+                else -> return "тип сервера не определён"
+            }
+            val note = if (filtered != null && q.dnsType == null) ", для $filtered возвращается пустой ответ" else ""
+            return "сервер №${index + 1} · $kind$note"
+        }
+
+        fun choice(dns: Boolean): String {
+            if (dns && q.domain == null) return if (q.ip != null) "для IP-адреса не требуется" else "для проверки нужен домен"
+            val section = config.getJSONObject(if (dns) "dns" else "route")
+            val rules = section.getJSONArray("rules")
+            require(rules.length() <= (if (dns) 256 else 512))
+            val fields = if (dns) setOf("domain", "domain_suffix", "outbound", "rule_set", "network_type",
+                "wifi_ssid", "server", "strategy") else setOf("domain", "domain_suffix", "ip_cidr", "source_ip_cidr",
+                "user_id", "network_type", "wifi_ssid", "rule_set", "inbound", "port", "protocol", "outbound", "action")
+            // These are independent of the requested DNS record type. When a DNS interception
+            // cannot be decided, only describe the ordinary application's path conditionally.
+            var missingPort: Int? = null
+            var missingProtocol: Int? = null
+            fun result(text: String): String {
+                if (missingPort == null && missingProtocol == null) return text
+                val limits = listOfNotNull(missingPort?.let { "правило №$it требует порт назначения" },
+                    missingProtocol?.let { "правило №$it требует распознанный протокол" })
+                return "Перехват DNS не определён, " + limits.joinToString(", ") + ".\nЕсли перехвата нет, $text"
+            }
+            for (i in 0 until rules.length()) {
+                val row = rules.getJSONObject(i)
+                val source = "Правило №${i + 1}"
+                fun unknown(reason: String) = result("$source · недостаточно данных для решения. $reason")
+                if (row.keys().asSequence().any { it !in fields }) return unknown("Условие не поддерживается.")
+                // DNS here is the application's incoming question, not a proxy hostname lookup.
+                if (dns && row.has("outbound")) {
+                    if (values(row, "outbound") == listOf("any")) continue
+                    return unknown("Неизвестен контекст исходящего запроса.")
+                }
+                if (row.has("inbound")) {
+                    val tun = options.optJSONObject("tun")?.opt("tag") as? String
+                        ?: return unknown("Неизвестен входной интерфейс.")
+                    if (tun !in values(row, "inbound")) continue
+                }
+                if (row.opt("action") == "sniff") continue
+                if (row.opt("action") == "hijack-dns") {
+                    if (row.has("port")) {
+                        when (port(row, q.port)) {
+                            Match.YES -> return "$source · перехват DNS"
+                            Match.UNKNOWN -> if (missingPort == null) missingPort = i + 1
+                            Match.NO -> Unit
+                        }
+                    } else if (values(row, "protocol") == listOf("dns")) {
+                        if (missingProtocol == null) missingProtocol = i + 1
+                    } else return unknown("Неизвестно условие перехвата DNS.")
+                    continue
+                }
+                // NetBird's synthetic network selectors belong to its own underlay.
+                if (values(row, "protocol") == listOf("netbird")) continue
+                if (row.has("protocol") || row.has("port")) return unknown("Неизвестен протокол или порт.")
+                if (row.has("rule_set")) return unknown("Содержимое внешнего набора правил недоступно.")
+                val destination = destination(row, q, if (dns) 2048 else 256)
+                if (destination != Match.YES && q.domain == null && hostKeys.any(row::has))
+                    return unknown("Неизвестен домен после распознавания трафика.")
+                if (destination == Match.NO) continue
+                if (destination == Match.UNKNOWN) return unknown("Нужен IP-адрес назначения.")
+                if (row.has("source_ip_cidr")) return unknown("Неизвестен исходный IP-адрес.")
+                if (row.has("user_id")) when (application(i)) {
+                    Match.NO -> continue
+                    Match.UNKNOWN -> return unknown(if (q.application == null) "Укажите пакет приложения."
+                        else "Не удалось подтвердить текущий UID приложения.")
+                    Match.YES -> Unit
+                }
+                if (row.has("wifi_ssid") || row.has("network_type")) return unknown(
+                    if (options.opt("home_mode") == "tls") "Нужно подтверждение домашней сети по TLS."
+                    else "Неизвестны тип сети и имя Wi-Fi.")
+                val description = when {
+                    dns -> dnsServer(row.getString("server"), row.opt("strategy") as? String)
+                    row.opt("action") == "reject" -> "блокировка"
+                    !row.has("action") -> outbound(row.getString("outbound"))
+                    else -> return unknown("Действие не поддерживается.")
+                }
+                return result("$source · $description")
+            }
+            if (dns) return "По умолчанию · " + dnsServer(section.getString("final"), null)
+            val tag = if (section.has("final")) section.getString("final")
+                else config.getJSONArray("outbounds").getJSONObject(0).getString("tag")
+            return result("По умолчанию · " + outbound(tag))
+        }
+    }
+
+    fun describe(raw: String, q: LocalRouteQuery, uid: ((String) -> Int?)? = null, selected: (String) -> Unit = {}): String {
         require(raw.length <= 1_048_576)
         val config = JSONObject(raw)
+        if (config.has("local_routes")) {
+            val profile = Imported(config, q, uid)
+            fun explain(dns: Boolean) = try { profile.choice(dns) }
+                catch (_: Exception) { "Недостаточно данных для проверки настроек." }
+            return "Маршрут: " + explain(false) + "\nDNS: " + explain(true)
+        }
         return "Маршрут: " + choice(config, q, false, selected) + "\nDNS: " + choice(config, q, true)
     }
 }

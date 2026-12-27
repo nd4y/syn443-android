@@ -1,6 +1,11 @@
 package io.syn443.android
 
 import io.syn443.android.vpn.LocalRoutePlan
+import io.syn443.android.vpn.LocalSelectorState
+import javax.crypto.spec.SecretKeySpec
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import io.syn443.android.vpn.RouteSnapshot
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -74,6 +79,63 @@ class LocalRoutePlanTest {
     private fun LocalRoutePlan.view(cellular: Boolean = false, verified: Boolean = false) =
         render(root, cellular, verified, resolve({ 12001 }))
 
+    @Test fun localSnapshotIncludesTunnelAndHidesPrivateLabels() {
+        val source = document()
+        val endpoint = "Тестовый туннель 🛰"
+        val selector = "Тестовый выбор"
+        source.getJSONArray("endpoints").getJSONObject(0).put("tag", endpoint)
+        source.getJSONArray("outbounds").getJSONObject(6).put("tag", selector)
+        val route = source.getJSONObject("route")
+        val rules = route.getJSONArray("rules")
+        rules.getJSONObject(5).put("outbound", endpoint)
+        for (i in 6..7) rules.getJSONObject(i).put("outbound", selector)
+        source.getJSONObject("dns").getJSONArray("servers").getJSONObject(1).put("detour", endpoint)
+        val status = JSONObject().put("desiredOn", false).put("engineActive", false)
+        fun configure() {
+            val checked = LocalRoutePlan.parse(source.toString())
+            RouteSnapshot.configure(checked.raw, checked.digest)
+            status.put("configRevision", checked.digest)
+        }
+        RouteSnapshot.owner(null)
+        try {
+            configure()
+            for (ownStatus in listOf(false, true)) {
+                val report = RouteSnapshot.view(status, includeManual = ownStatus,
+                    includeIngressDependencies = ownStatus, includeStability = ownStatus)
+                assertFalse(report.toString().contains(endpoint) || report.toString().contains(selector))
+                val rows = report.getJSONArray("routes")
+                assertEquals(8, rows.length())
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    assertEquals("route-" + (i + 1), row.getString("id"))
+                    assertEquals(row.getString("id"), row.getString("label"))
+                    assertFalse(row.getBoolean("configured"))
+                }
+                assertEquals(1, rows.getJSONObject(0).getInt("routingRules"))
+                assertEquals(2, rows.getJSONObject(6).getInt("routingRules"))
+                val tunnel = rows.getJSONObject(7)
+                assertEquals("wireguard", tunnel.getString("type"))
+                assertEquals(1, tunnel.getInt("routingRules"))
+                assertEquals(array("route-8", "route-2").toString(), tunnel.getJSONArray("chain").toString())
+            }
+            route.put("final", endpoint)
+            configure()
+            val changed = RouteSnapshot.view(status).getJSONArray("routes")
+            assertEquals(0, changed.getJSONObject(0).getInt("routingRules"))
+            assertEquals(2, changed.getJSONObject(7).getInt("routingRules"))
+
+            val ordinary = JSONObject().put("outbounds", array(node("direct", "standard"))).toString()
+            RouteSnapshot.configure(ordinary, LocalRoutePlan.sha256(ordinary))
+            val original = RouteSnapshot.view(status).getJSONArray("routes")
+            assertEquals(1, original.length())
+            assertEquals("standard", original.getJSONObject(0).getString("label"))
+            assertEquals(0, original.getJSONObject(0).getInt("routingRules"))
+        } finally {
+            RouteSnapshot.owner(null)
+            RouteSnapshot.configure(null, "")
+        }
+    }
+
     @Test fun preservesOrderAndBothPaths() {
         val source = document()
         val p = LocalRoutePlan.parse(source.toString())
@@ -125,6 +187,25 @@ class LocalRoutePlanTest {
             assertEquals("lan", enabled.getJSONObject("route").getJSONArray("rules").getJSONObject(4).getString("outbound"))
             assertEquals("physical", enabled.getJSONObject("dns").getJSONArray("rules").getJSONObject(0).getString("server"))
         }
+    }
+
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun selectionsAreRevisionScopedAndEncrypted() {
+        val p = plan()
+        val root = folder.newFolder()
+        val state = LocalSelectorState(root) { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        val selection = p.select(6, 1)
+        assertEquals(p.digest, state.apply(p).digest)
+        state.save(p, selection)
+        assertEquals(selection.digest, state.apply(p).digest)
+        assertEquals(p.home("tls").digest, state.apply(p.home("tls")).digest)
+        val file = requireNotNull(root.listFiles()).single()
+        val bytes = file.readBytes()
+        assertFalse(bytes.decodeToString().contains(p.digest))
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        file.writeBytes(bytes)
+        assertThrows(Exception::class.java) { state.apply(p) }
     }
 
     @Test fun onlySelectorsAcceptChanges() {

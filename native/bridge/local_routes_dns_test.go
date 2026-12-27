@@ -58,9 +58,11 @@ func localDNSAnswer(request *mdns.Msg, id byte) (*mdns.Msg, error) {
 		return nil, errors.New("unexpected fixture question")
 	}
 	answer := new(mdns.Msg).SetReply(request)
+	// UDP and HTTPS decode an A record as four bytes. net.IPv4 alone
+	// returns a 16-byte mapped address, a different reverse-cache key.
 	answer.Answer = []mdns.RR{&mdns.A{
 		Hdr: mdns.RR_Header{Name: request.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60},
-		A:   net.IPv4(192, 0, 2, id),
+		A:   net.IPv4(192, 0, 2, id).To4(),
 	}}
 	return answer, nil
 }
@@ -263,7 +265,7 @@ func TestLocalRoutesMixedDNSRouting(t *testing.T) {
 					t.Fatal("unexpected DNS result", query.name, err)
 				}
 				address, ok := reply.Answer[0].(*mdns.A)
-				if !ok || !address.A.Equal(net.IPv4(192, 0, 2, query.want)) {
+				if !ok || len(address.A) != net.IPv4len || !address.A.Equal(net.IPv4(192, 0, 2, query.want)) {
 					t.Fatal("wrong DNS transport", query.name)
 				}
 			}

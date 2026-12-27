@@ -50,12 +50,12 @@ internal class LocalRouteController(private val context: Context) {
             if (policies.managed()) throw Failure("managed")
             val state = store.read()
             val checkpoint = store.checkpoint(state)
-            Triple(checkpoint, store.originalConfig(), !checkpoint.desiredOn && !state.optBoolean("engineActive"))
+            Triple(checkpoint, store.originalConfig(), store.localRoutesWritable())
         }
         val generation = cp.generation
         val owner = if (cp.desiredOn) LifecycleAccess.localRouteOwner(generation) else null
-        val previous = stored?.let(LocalRoutePlan::sha256) ?: "none"
-        val current = if (LocalRoutePlan.isLocal(stored)) LocalRoutePlan.parse(requireNotNull(stored)) else null
+        val previous = stored?.let { LocalRoutePlan.sha256(it) } ?: "none"
+        val current = if (LocalRoutePlan.isLocal(stored)) store.localRoutePlan(requireNotNull(stored)) else null
         fun response(plan: LocalRoutePlan?, pending: Boolean = false): JSONObject {
             val snapshot = if (pending || writable || plan == null) null else JSONArray(owner?.localGroupStatus() ?: "[]")
             if (policies.managed() || generation != store.checkpoint().generation) throw Failure("stale")
@@ -98,14 +98,14 @@ internal class LocalRouteController(private val context: Context) {
         }
         val index = args.getInt("index", -1)
         val member = args.getInt("member", -1)
-        val next = current.select(index, member)
+        current.select(index, member) // Validate both positions before crossing the process boundary.
         // Do not hold the StateStore lock across a binder call. Only persist an
         // acknowledged choice for the same, still-current engine owner.
         val before = if (owner == null) -1 else selected(owner, index)
         if (owner != null && (before < 0 || !owner.selectLocalGroup(index, member) ||
                 selected(owner, index) != member)) throw Failure("selection_failed")
-        try {
-            store.saveLocalRoutes(next, previous, generation, index to member)
+        val next = try {
+            store.chooseLocalGroup(current.digest, generation, index, member, owner)
         } catch (_: Exception) {
             if (owner != null && LifecycleAccess.localRouteOwner(generation) === owner &&
                 selected(owner, index) == member) owner.selectLocalGroup(index, before)

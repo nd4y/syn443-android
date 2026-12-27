@@ -3121,12 +3121,23 @@ if mode == 'emulator':
             'opensMaximumOnceAndPreservesOnlyPublicIdentity',
             'rejectsForeignOrTamperedEnvelopeWithoutDetail',
         },
+        'LocalRouteExplanationTest': {
+            'skipsSniffAndUsesFirstOutboundWhenFinalIsImplicit',
+            'explainsDnsInterceptionWithoutGuessingSniffedProtocol',
+            'bindsApplicationsByCurrentUidIncludingSharedPackages',
+            'keepsUnobservedHomeAndSourceConditionsIndeterminate',
+            'separatesTypedDnsFromOutboundLookupsAndPredefinedAnswers',
+            'honorsRuleAndMatcherBoundsWithoutFallingThrough',
+            'preservesOrdinaryProfilesAndRedactsImportedAliases',
+        },
         'LocalRoutePlanTest': {
             'bindsOnlyConfiguredPackages',
             'onlySelectorsAcceptChanges',
             'preservesOrderAndBothPaths',
             'protectsHomeAndKeepsWireGuardFallback',
             'refusesUntrustedOptionsAndMalformedInput',
+            'localSnapshotIncludesTunnelAndHidesPrivateLabels',
+            'selectionsAreRevisionScopedAndEncrypted',
         },
         'LocalWireGuardTest': {
             'addressesAndAllowedNetworksBothConstrainWireGuardFamilies',

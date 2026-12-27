@@ -87,7 +87,7 @@ internal class HomeWiFiMonitor(private val elapsed: () -> Long) {
 
     companion object {
         const val VALID_MS = 180_000L
-        private const val REFRESH_MS = 120_000L
+        const val REFRESH_MS = 120_000L
     }
 }
 

@@ -108,6 +108,7 @@ class StateStore private constructor(private val application: Application) {
     private val policyStore = RuntimePolicies(application)
     private val state = AtomicFile(File(directory, "vpn-intent.json"))
     private val config = AtomicFile(File(directory, "vpn-config.enc"))
+    private val localSelectorState = LocalSelectorState(directory, ::key)
     @Synchronized fun read(): JSONObject = if (!state.baseFile.exists()) JSONObject().put("desiredOn", false).put("generation", 0) else
         JSONObject(state.openRead().bufferedReader().use { it.readText() })
     @Synchronized fun update(block: (JSONObject) -> Unit): JSONObject {
@@ -240,20 +241,37 @@ class StateStore private constructor(private val application: Application) {
         writeLocalConfig(raw)
     }
 
-    /** Selector commits are the only live edits and may change just one checked group. */
-    @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long,
-                                               selection: Pair<Int, Int>? = null) {
+    @Synchronized internal fun localRoutesWritable(): Boolean {
+        val state = read()
+        return !checkpoint(state).desiredOn && !policyStore.managed() &&
+            LifecycleAccess.engineStatus(application, state).opt("engineActive") == false
+    }
+
+    @Synchronized internal fun localRoutePlan(raw: String): LocalRoutePlan {
         require(!policyStore.managed())
-        val current = originalConfig()
-        val cp = checkpoint()
-        require(cp.generation == generation && (current?.let(::revision) ?: "none") == previous)
-        if (cp.desiredOn || read().optBoolean("engineActive")) {
-            require(cp.desiredOn && LifecycleAccess.ownsReadyEngine(generation))
-            val (index, member) = requireNotNull(selection)
-            require(LocalRoutePlan.parse(requireNotNull(current)).select(index, member).digest == plan.digest)
-        }
+        return localSelectorState.apply(LocalRoutePlan.parse(raw))
+    }
+
+    @Synchronized internal fun saveLocalRoutes(plan: LocalRoutePlan, previous: String, generation: Long) {
+        require(localRoutesWritable() && checkpoint().generation == generation)
+        require((originalConfig()?.let(::revision) ?: "none") == previous)
         if (previous != plan.digest) writeLocalConfig(plan.raw)
         require(revision(requireNotNull(originalConfig())) == plan.digest)
+        localSelectorState.save(plan, plan)
+    }
+
+    @Synchronized internal fun chooseLocalGroup(previous: String, generation: Long, index: Int, member: Int,
+                                                owner: TunnelService?): LocalRoutePlan {
+        val cp = checkpoint()
+        require(!policyStore.managed() && cp.generation == generation)
+        if (owner == null) require(localRoutesWritable())
+        else require(cp.desiredOn && LifecycleAccess.localRouteOwner(generation) === owner)
+        val base = LocalRoutePlan.parse(requireNotNull(originalConfig()))
+        val current = localSelectorState.apply(base)
+        require(current.digest == previous)
+        val next = current.select(index, member)
+        localSelectorState.save(base, next)
+        return localSelectorState.apply(base)
     }
 
     private fun writeLocalConfig(raw: String) {

@@ -244,7 +244,7 @@ class ControlProvider : ContentProvider() {
                 val store = StateStore.get(context)
                 val raw = checkNotNull(store.config())
                 var selected: String? = null
-                val result = LocalRouteExplanation.describe(raw, query) { selected = it }
+                val result = LocalRouteExplanation.describe(raw, query, LocalRoutePlan.packages(context)) { selected = it }
                 val revision = io.syn443.policy.Policy.hash(raw)
                 // A revocation or replacement concurrent with evaluation invalidates the answer.
                 require(store.config() == raw)
