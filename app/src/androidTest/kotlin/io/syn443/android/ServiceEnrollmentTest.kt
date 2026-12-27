@@ -63,10 +63,60 @@ class ServiceEnrollmentTest {
         }
         compose.onNodeWithTag("service-panel-origin").assertTextContains(panel,substring=true)
         compose.onNodeWithTag("invite-confirm").assertDoesNotExist()
+        compose.onNodeWithTag("service-change-realm").assertDoesNotExist()
+        compose.onNodeWithTag("service-previous-issuer").assertDoesNotExist()
         compose.onNodeWithTag("service-save").performScrollTo().performClick()
         compose.runOnIdle {assertEquals(1,saved);assertEquals(0,logins)}
         compose.onNodeWithTag("service-keycloak").performScrollTo().performClick()
         compose.runOnIdle {assertEquals(1,saved);assertEquals(1,logins)}
+    }
+
+    private fun realmProof()=proof().put("previousIssuer","https://login.example.invalid/realms/original")
+        .put("realmConfirmation","a".repeat(43))
+
+    @Test fun changedRealmShowsBothIssuersAndOnlyExplicitConfirmation() {
+        val verified=runBlocking {reviewed(EnrollmentReview(link),realmProof())}
+        var approvals=0
+        compose.setContent {
+            Syn443Theme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    EnrollmentVerifiedActions(verified,false,true,login={error("login")},save={error("normal save")},
+                        manual={error("enrollment")},changeRealm={approvals++})
+                }
+            }
+        }
+        compose.onNodeWithTag("service-previous-issuer").assertTextContains(verified.previousIssuer,substring=true)
+        compose.onNodeWithTag("invite-issuer").assertTextContains(verified.issuer,substring=true)
+        for(tag in listOf("service-save","service-keycloak","invite-confirm"))compose.onNodeWithTag(tag).assertDoesNotExist()
+        compose.runOnIdle {assertEquals(0,approvals)}
+        compose.onNodeWithTag("service-change-realm").performScrollTo().performClick()
+        compose.runOnIdle {assertEquals(1,approvals)}
+    }
+
+    @Test fun realmConfirmationCannotUseAnOrdinaryOrStaleReview():Unit=runBlocking {
+        val review=EnrollmentReview(link)
+        val expected=reviewed(review,realmProof())
+        review.save(expected,{realmProof()}) {error("ordinary save")}
+        review.confirm(expected,false,{realmProof()}) {_,_->error("login")}
+        var approvals=0
+        repeat(2){review.changeRealm(expected,{realmProof()}) {id,proof->
+            assertEquals(expected.ticket.id,id)
+            assertEquals(expected.realmConfirmation,proof)
+            approvals++
+            true
+        }}
+        assertEquals(1,approvals)
+        assertEquals(expected.ticket.id,checkNotNull(review.handoff).profileTicket)
+        for(response in listOf(proof(),realmProof().put("realmConfirmation","b".repeat(43)),
+            realmProof().put("previousIssuer","https://login.example.invalid/realms/other"),
+            realmProof().put("previousIssuer","https://foreign.example.invalid/realms/original"),
+            realmProof().apply {remove("realmConfirmation")},realmProof().apply {remove("previousIssuer")})) {
+            val changed=EnrollmentReview(link)
+            val previous=reviewed(changed,realmProof())
+            changed.changeRealm(previous,{response}) {_,_->error("stale confirmation")}
+            assertNull(changed.preview)
+            assertNull(changed.handoff)
+        }
     }
 
     @Test fun saveRequiresTheSameReviewAndExactCompletedSignedOutReceipt():Unit=runBlocking {

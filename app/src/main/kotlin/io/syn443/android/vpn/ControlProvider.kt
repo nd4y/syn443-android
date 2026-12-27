@@ -506,6 +506,12 @@ class ControlProvider : ContentProvider() {
                 "auth-invite-result" -> {require(caller==Process.myUid());return Bundle().apply {putString("json",LoginController.get(context).invitationPreview(requireNotNull(arg)).toString())}}
                 "auth-invite-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg))}
                 "auth-service-start" -> {require(caller==Process.myUid());LoginController.get(context).startInvitation(requireNotNull(arg),false)}
+                "auth-profile-change-realm" -> {
+                    require(caller==Process.myUid())
+                    val accepted=LoginController.get(context).confirmRealmChange(requireNotNull(arg),
+                        requireNotNull(extras?.getString("confirmation")))
+                    return Bundle().apply {putBoolean("ok",accepted)}
+                }
                 "auth-profile-save" -> {
                     require(caller==Process.myUid())
                     LoginController.get(context).startInvitation(requireNotNull(arg),manual=false,saveProfile=true)

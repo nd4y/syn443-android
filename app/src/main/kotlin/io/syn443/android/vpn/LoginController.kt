@@ -56,6 +56,10 @@ class LoginController private constructor(private val context:android.app.Applic
         internal fun operatorLoginStatus(): JSONObject = instance?.loginReadStatus()
             ?: JSONObject().put("schemaVersion", 1).put("phase", "unknown").put("reason", "unknown")
 
+        // An empty journal after logout still records a generation. It is not a never-bound phone.
+        internal fun canChangeRealm(login:LoginIntent,setup:Boolean,managed:Boolean,hasKey:Boolean,vpnOff:Boolean)=
+            login==LoginIntent() && !setup && !managed && !hasKey && vpnOff
+
         internal fun physicalRequestLimit(method:String,path:String):Int = when {
             method=="POST" && path==SupportArchiveDelivery.UPLOAD_PATH -> SupportArchiveDelivery.MAX_UPLOAD_BYTES
             method=="POST" && SupportArchiveDelivery.path(path) -> 2
@@ -87,6 +91,7 @@ class LoginController private constructor(private val context:android.app.Applic
     private val routeFailureHistory = RouteFailureHistory.open(context, namespace)
     private val bootstrapTrust=BootstrapTrustStore(context,if(namespace=="device-login-v1")"installation-trust-v1" else "$namespace-trust",testTrustAnchor)
     private class InvitePreview(val id:String,val raw:String,val until:Long,var result:JSONObject?=null) {
+        var realm:BootstrapTrustStore.RealmChange?=null
         // A preview temporarily holds the full URI, including the invitation code.
         override fun toString() = "InvitePreview([redacted])"
     }
@@ -1360,14 +1365,31 @@ class LoginController private constructor(private val context:android.app.Applic
         require(id.matches(Regex("[0-9a-f]{32}")) && raw.length<=BootstrapTrust.MAX_LINK)
         return submitIfIdle(onAdmission={invitePreview=InvitePreview(id,raw,elapsed()+120_000)},admit={journal.snapshot().phase==LoginPhase.SIGNED_OUT}) {
             val profile=raw.startsWith(BootstrapTrust.SERVICE_PREFIX)
+            var realm:BootstrapTrustStore.RealmChange?=null
             val d=if(profile) {
                 require(!hasExplicitSetup())
-                bootstrapTrust.previewService(BootstrapTrust.serviceManifest(raw))
+                val manifest=BootstrapTrust.serviceManifest(raw)
+                try { bootstrapTrust.previewService(manifest) }
+                catch(_:IllegalArgumentException) {
+                    // Both signed profiles, including the current pin and floor, are verified again.
+                    val change=bootstrapTrust.previewRealmChange(manifest)
+                    requireNoDeviceKey()
+                    state().serialized {synchronized(commands){requireUnboundPhone()}}
+                    realm=change
+                    change.next
+                }
             } else bootstrapTrust.preview(raw).descriptor
             val result=JSONObject().put("serviceId",d.serviceId).put("origin",d.apiOrigin)
                 .put("issuer",d.issuer).put("revision",d.revision)
             if(profile)result.put("profile",true).put("panelOrigin",d.controlPanelOrigin)
-            synchronized(commands){if(invitePreview?.id==id && workerEpoch==commandEpoch)invitePreview?.result=result}
+            realm?.let {result.put("previousIssuer",it.previous.issuer).put("realmConfirmation",Identity.random())}
+            synchronized(commands) {
+                val entry=invitePreview
+                if(entry?.id==id && workerEpoch==commandEpoch) {
+                    entry.realm=realm
+                    entry.result=result
+                }
+            }
         }
     }
     fun invitationPreview(id:String):JSONObject=synchronized(commands) {
@@ -1405,10 +1427,48 @@ class LoginController private constructor(private val context:android.app.Applic
         selectedEntry=ServiceEntry(d.controlPanelOrigin.isNotEmpty(),d.expires,id)
         configured=true
     }
+    private fun requireNoDeviceKey() {
+        // Device enrollment has one writer. No new key can be created while its worker owns this command.
+        check(workingAlias.isEmpty() && (testExchange!=null || !DeviceKey.hasDeviceKey()))
+    }
+    private fun requireUnboundPhone() {
+        val stopped=testVpnStopped?.invoke() ?: state().read().let {
+            it.opt("desiredOn")==false && (!it.has("engineActive") || it.opt("engineActive")==false) &&
+                (!it.has("phase") || it.opt("phase")=="Off")
+        }
+        check(canChangeRealm(journal.snapshot(),hasExplicitSetup(),ManagedPolicyStore.get(context).managed(),
+            workingAlias.isNotEmpty(),stopped))
+    }
+    internal fun confirmRealmChange(id:String,confirmation:String):Boolean {
+        lateinit var reviewed:InvitePreview
+        return submitIfIdle(admit={
+            val entry=invitePreview
+            if(entry==null || entry.id!=id || entry.realm==null || entry.until<=elapsed() ||
+                entry.result?.opt("realmConfirmation")!=confirmation || journal.snapshot()!=LoginIntent())false
+            else {reviewed=entry;true}
+        },onAdmission={
+            commandEpoch++;portal=null;invitePreview=null;unlinkObservation=null
+        }) {
+            requireNoDeviceKey()
+            val manifest=BootstrapTrust.serviceManifest(reviewed.raw)
+            val descriptor=bootstrapTrust.confirmRealmChange(manifest,checkNotNull(reviewed.realm)) {publish->
+                state().serialized {synchronized(commands) {
+                    requireUnboundPhone()
+                    check(workerEpoch==commandEpoch && elapsed()<reviewed.until && pendingCommands.get()==1)
+                    publish()
+                }}
+            }
+            synchronized(commands) {
+                check(workerEpoch==commandEpoch)
+                selectEntry(descriptor,id)
+            }
+        }
+    }
     fun startInvitation(id:String,manual:Boolean=true,saveProfile:Boolean=false) {
         val entry=synchronized(commands) {
             val preview=checkNotNull(invitePreview);require(preview.id==id && preview.until>=elapsed() && preview.result!=null)
             require(journal.snapshot().phase==LoginPhase.SIGNED_OUT && pendingCommands.get()==0)
+            require(preview.realm==null)
             val profile=preview.raw.startsWith(BootstrapTrust.SERVICE_PREFIX)
             require(!saveProfile || profile)
             require(!profile || !manual)

@@ -84,6 +84,17 @@ if mode == "emulator":
     assert expressive_controls <= set(identities), "Missing Material 3 navigation and action outcomes"
 
 if mode == "emulator":
+    realm_transitions = {
+        ("io.syn443.android.ServiceEnrollmentTest", "changedRealmShowsBothIssuersAndOnlyExplicitConfirmation"),
+        ("io.syn443.android.ServiceEnrollmentTest", "realmConfirmationCannotUseAnOrdinaryOrStaleReview"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "realmChangeRequiresAnExactNewerSignatureAndCannotUseNormalSelection"),
+        ("io.syn443.android.BootstrapTrustStoreTest", "realmChangeExpiryAtCommitDoesNotAdvanceTheFloor"),
+        ("io.syn443.android.InvitationControllerTest", "realmEligibilityRejectsAnyDeviceHistoryOrActivePolicy"),
+        ("io.syn443.android.InvitationControllerTest", "signedRealmSwitchUsesOneFreshApprovalWithoutEnrollingOrOpeningTheBrowser"),
+    }
+    assert realm_transitions <= set(identities), "Missing signed realm transition checks"
+
+if mode == "emulator":
     large_text = {
         "vpnPrimaryActionAtLargeTextKeepsStopReachable",
         "adminInventoryAtLargeTextKeepsExplicitNavigationReachable",

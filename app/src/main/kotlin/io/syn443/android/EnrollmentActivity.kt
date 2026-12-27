@@ -35,6 +35,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
+import io.syn443.android.vpn.BootstrapTrustStore
 import io.syn443.identity.BootstrapTrust
 import io.syn443.identity.Identity
 import kotlinx.coroutines.*
@@ -178,9 +179,11 @@ internal class EnrollmentModel:ViewModel() {
 internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Long=SystemClock::elapsedRealtime) {
     class Ticket(val id:String,val created:Long)
     class Verified(val ticket:Ticket,val service:String,val origin:String,val issuer:String,val revision:Long,
-                   val profile:Boolean=false,val panelOrigin:String="") {
+                   val profile:Boolean=false,val panelOrigin:String="",val previousIssuer:String="",
+                   val realmConfirmation:String="") {
         fun matches(other:Verified)=ticket===other.ticket && service==other.service && origin==other.origin &&
-            issuer==other.issuer && revision==other.revision && profile==other.profile && panelOrigin==other.panelOrigin
+            issuer==other.issuer && revision==other.revision && profile==other.profile && panelOrigin==other.panelOrigin &&
+            previousIssuer==other.previousIssuer && realmConfirmation==other.realmConfirmation
     }
     class Handoff(val manual:Boolean,val created:Long,val profileTicket:String?=null) {
         /** An earlier profile can already be ready. Only this save can acknowledge this review. */
@@ -250,19 +253,24 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
         }
         if(service.isBlank() || origin.isBlank() || issuer.isBlank() || number<=0)return null
         val profile=link.startsWith(BootstrapTrust.SERVICE_PREFIX)
+        val change=result.has("previousIssuer") || result.has("realmConfirmation")
         if(!profile) {
-            if(result.has("profile") || result.has("panelOrigin"))return null
+            if(change || result.has("profile") || result.has("panelOrigin"))return null
             return Verified(t,service,origin,issuer,number)
         }
         if(result.opt("profile")!=true)return null
         val panel=result.opt("panelOrigin") as? String ?:return null
+        val previous=if(change) (result.opt("previousIssuer") as? String ?:return null) else ""
+        val confirmation=if(change) (result.opt("realmConfirmation") as? String ?:return null) else ""
         try {
             BootstrapTrust.serviceManifest(link)
             Identity.controlOrigin(origin)
             Identity.https(issuer)
             if(panel.isNotEmpty())Identity.controlOrigin(panel)
+            if(change && (!confirmation.matches(Regex("[A-Za-z0-9_-]{43}")) ||
+                !BootstrapTrustStore.sameOriginRealmChange(previous,issuer)))return null
         } catch(_:Exception){return null}
-        return Verified(t,service,origin,issuer,number,true,panel)
+        return Verified(t,service,origin,issuer,number,true,panel,previous,confirmation)
     }
     /** A verified review is checked once on return. Only initial verification polls. */
     suspend fun verify(t:Ticket,lookup:suspend (String)->JSONObject?) {
@@ -298,11 +306,16 @@ internal class EnrollmentReview(val incoming:String?,private val elapsed:()->Lon
         commit(expected,manual,false,lookup) {id->start(id,manual)}
 
     suspend fun save(expected:Verified,lookup:suspend (String)->JSONObject?,saveProfile:suspend (String)->Boolean) =
-        commit(expected,false,true,lookup,saveProfile)
+        commit(expected,false,true,lookup,start=saveProfile)
+
+    suspend fun changeRealm(expected:Verified,lookup:suspend (String)->JSONObject?,
+                            confirm:suspend (String,String)->Boolean) =
+        commit(expected,false,true,lookup,changingRealm=true) {id->confirm(id,expected.realmConfirmation)}
 
     private suspend fun commit(expected:Verified,manual:Boolean,saveOnly:Boolean,lookup:suspend (String)->JSONObject?,
-                               start:suspend (String)->Boolean) {
+                               changingRealm:Boolean=false,start:suspend (String)->Boolean) {
         if(retired || busy || preview!==expected || ticket!==expected.ticket)return
+        if(changingRealm!=expected.previousIssuer.isNotEmpty())return
         if((manual && expected.profile) || (saveOnly && !expected.profile))return
         val t=expected.ticket
         if(!current(t))return expired()
@@ -341,6 +354,8 @@ private class EnrollmentCalls(context:android.content.Context,private val review
     suspend fun admit(id:String,link:String)=command("auth-invite-preview",id,Bundle().apply {putString("link",link)})?.getBoolean("admitted")==true
     suspend fun start(id:String,manual:Boolean)=command(if(manual)"auth-invite-start" else "auth-service-start",id)?.getBoolean("ok")==true
     suspend fun save(id:String)=command("auth-profile-save",id)?.getBoolean("ok")==true
+    suspend fun changeRealm(id:String,confirmation:String)=command("auth-profile-change-realm",id,
+        Bundle().apply {putString("confirmation",confirmation)})?.getBoolean("ok")==true
 }
 
 @Composable private fun EnrollmentScreen(review:EnrollmentReview,owner:CoroutineScope,lifecycle:Lifecycle,keycloakSetup:Boolean,onExit:()->Unit,onStarted:(String?)->Unit) {
@@ -468,6 +483,7 @@ private class EnrollmentCalls(context:android.content.Context,private val review
             EnrollmentVerifiedActions(verified,busy,keycloakSetup,
                 login={owner.launch {review.confirm(verified,false,calls::lookup,calls::start)}},
                 save={owner.launch {review.save(verified,calls::lookup,calls::save)}},
+                changeRealm={owner.launch {review.changeRealm(verified,calls::lookup,calls::changeRealm)}},
                 manual={owner.launch {review.confirm(verified,true,calls::lookup,calls::start)}})
         }
         if(review.message.isNotEmpty())Text(review.message,Modifier.testTag("invite-message").semantics { liveRegion=LiveRegionMode.Polite })
@@ -500,14 +516,28 @@ private class EnrollmentCalls(context:android.content.Context,private val review
 
 @Composable internal fun EnrollmentVerifiedActions(
     verified:EnrollmentReview.Verified,busy:Boolean,keycloakSetup:Boolean,
-    login:()->Unit,save:()->Unit,manual:()->Unit,
+    login:()->Unit,save:()->Unit,manual:()->Unit,changeRealm:(()->Unit)?=null,
 ) {
     Text("Сервис: "+verified.service,Modifier.testTag("invite-service"),style=MaterialTheme.typography.titleLargeEmphasized)
     Text("Сервер: "+verified.origin)
-    Text("Сервер входа: "+verified.issuer,Modifier.testTag("invite-issuer"))
+    val changingRealm=verified.previousIssuer.isNotEmpty()
+    if(changingRealm) {
+        Text("Изменение входа через Keycloak",style=MaterialTheme.typography.titleMediumEmphasized)
+        Text("Прежний адрес входа: "+verified.previousIssuer,Modifier.testTag("service-previous-issuer"))
+    }
+    val issuerLabel=if(changingRealm)"Новый адрес входа" else "Сервер входа"
+    Text("$issuerLabel: "+verified.issuer,Modifier.testTag("invite-issuer"))
     if(verified.profile && verified.panelOrigin.isNotEmpty())
         Text("Панель управления: "+verified.panelOrigin,Modifier.testTag("service-panel-origin"))
     Text("Подпись проверена. Продолжайте, только если узнаёте адреса.")
+    if(changingRealm) {
+        Text("Изменится только адрес входа в сервис. Вход в аккаунт и подключение VPN не начнутся.")
+        Button(shapes=ButtonDefaults.shapes(),enabled=!busy && changeRealm!=null,onClick={changeRealm?.invoke()},
+            modifier=Modifier.fillMaxWidth().testTag("service-change-realm")) {
+            Text("Подтвердить смену адреса входа")
+        }
+        return
+    }
     Button(shapes = ButtonDefaults.shapes(), enabled=!busy,onClick=login,modifier=Modifier.fillMaxWidth().testTag("service-keycloak")) {
         Text(if(verified.profile)"Войти через Keycloak" else "Войти в сервис через Keycloak")
     }

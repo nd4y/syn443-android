@@ -93,6 +93,71 @@ class BootstrapTrustStoreTest {
         }}
     }
 
+    @Test fun realmChangeRequiresAnExactNewerSignatureAndCannotUseNormalSelection() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            val old=f.descriptor.copy(controlPanelOrigin="https://panel.example.invalid")
+            val next=old.copy(revision=3,issuer="https://id.example.invalid/realms/member")
+            val raw=f.manifest(next)
+            assertTrue(runCatching {store.previewRealmChange(raw)}.isFailure)
+            store.selectService(f.manifest(old))
+            val saved=f.trustBytes()
+            assertTrue(runCatching {store.previewService(raw)}.isFailure)
+            assertTrue(runCatching {store.selectService(raw)}.isFailure)
+            val change=store.previewRealmChange(raw)
+            assertEquals(old,change.previous)
+            assertEquals(next,change.next)
+            for(bad in listOf(
+                next.copy(issuer=old.issuer),next.copy(revision=1),next.copy(rootEpoch=2),
+                next.copy(serviceId="another"),next.copy(apiOrigin="https://other.example.invalid"),
+                next.copy(clientId="other"),next.copy(controlPanelOrigin=""),next.copy(adminBootstrap=null),
+                next.copy(roots=mapOf("replacement" to old.roots.values.single())),
+                next.copy(issuer="https://other.example.invalid/realms/member"),
+                next.copy(issuer="https://id.example.invalid:8443/realms/member"),
+                next.copy(issuer="https://id.example.invalid/realms/member/extra"),
+                next.copy(issuer="https://id.example.invalid/authorize"),
+                next.copy(issuer="http://id.example.invalid/realms/member"),
+                next.copy(notBefore=f.now+1),next.copy(expires=f.now))) {
+                assertTrue(runCatching {store.previewRealmChange(f.manifest(bad))}.isFailure)
+            }
+            assertTrue(runCatching {store.previewRealmChange(f.manifest(next,pair()))}.isFailure)
+            assertTrue(runCatching {store.confirmRealmChange(raw,change){error("VPN resumed")}}.isFailure)
+            val alternate=f.manifest(next.copy(revision=4))
+            assertTrue(runCatching {store.confirmRealmChange(alternate,change){it()}}.isFailure)
+            f.unchanged(saved)
+            store.selectService(f.manifest(old.copy(revision=2)))
+            val updated=f.trustBytes()
+            assertTrue(runCatching {store.confirmRealmChange(raw,change){it()}}.isFailure)
+            f.unchanged(updated)
+            val fresh=store.previewRealmChange(raw)
+            assertEquals(next,store.confirmRealmChange(raw,fresh){it()})
+            assertEquals(next,f.store().selectedService())
+            assertTrue(runCatching {store.confirmRealmChange(raw,fresh){it()}}.isFailure)
+            assertTrue(runCatching {store.selectService(f.manifest(old))}.isFailure)
+            assertTrue(runCatching {store.selectService(f.manifest(old.copy(revision=4)))}.isFailure)
+            assertEquals(next,f.store().selectedService())
+        }}
+    }
+
+    @Test fun realmChangeExpiryAtCommitDoesNotAdvanceTheFloor() {
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        AdminFixture().use {f -> f.worker {
+            val store=f.store()
+            store.selectService(f.manifest())
+            val before=f.trustBytes()
+            val next=f.descriptor.copy(revision=2,issuer="https://id.example.invalid/realms/new",expires=f.now+10)
+            val raw=f.manifest(next)
+            val review=store.previewRealmChange(raw)
+            assertTrue(runCatching {store.confirmRealmChange(raw,review){commit->
+                f.lookupNow=next.expires
+                commit()
+            }}.isFailure)
+            assertEquals(f.descriptor,f.store().selectedService())
+            f.unchanged(before)
+        }}
+    }
+
     @Test fun signedAdminDescriptorRefreshAddsRemovesAndRepairsMetadataWithoutChangingDeviceAuthority() {
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
         AdminFixture().use {f -> f.worker {

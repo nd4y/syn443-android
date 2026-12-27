@@ -47,6 +47,13 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         private val lock=Any()
         private const val alias="syn443-bootstrap-trust-v1"
         private const val adminCacheLimit=8192
+        private val realmPath=Regex("/realms/[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+        internal fun sameOriginRealmChange(previous:String,next:String):Boolean {
+            val a=Identity.https(previous)
+            val b=Identity.https(next)
+            return a.rawAuthority==b.rawAuthority && a.rawPath!=b.rawPath &&
+                realmPath.matches(a.rawPath) && realmPath.matches(b.rawPath)
+        }
     }
     private val installationProfile by lazy {
         testProfile?:io.syn443.android.BuildConfig.INSTALLATION_PROFILE.takeIf {testAnchor==null && it.isNotEmpty()}
@@ -117,15 +124,20 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
         }}finally {bytes.fill(0)}
         return try {Canonical.json.decodeFromString<TrustRecord>(Policy.utf8(plain))}finally{plain.fill(0)}
     }
-    private fun write(record:TrustRecord):TrustRecord {
+    private fun write(record:TrustRecord,guard:((()->Unit)->Unit)={it()}):TrustRecord {
         val installation=installed()
         val bound=record.copy(installationHash=installationHash(installation))
         validate(bound,installation)
         val plain=Canonical.encode(Canonical.parse(Canonical.json.encodeToString(bound))).toByteArray(Charsets.UTF_8)
         require(plain.size<=65_000)
         val data=try {Cipher.getInstance("AES/GCM/NoPadding").run {init(Cipher.ENCRYPT_MODE,key(true));updateAAD(aad());byteArrayOf(1)+iv+doFinal(plain)}}finally{plain.fill(0)}
-        val output=file.startWrite()
-        try {output.write(data);file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}finally{data.fill(0)}
+        // Keep Keystore operations outside the short controller admission fence.
+        try {
+            guard {
+                val output=file.startWrite()
+                try {output.write(data);file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}
+            }
+        }finally{data.fill(0)}
         require(readRecord()==bound)
         return bound
     }
@@ -254,6 +266,47 @@ class BootstrapTrustStore(private val context:Context,private val namespace:Stri
                 timeFloor=maxOf(state.timeFloor,descriptor.issuedAt)))
             retainAdminDescriptor(raw,descriptor,floor)
             descriptor
+        }
+    }
+    internal data class RealmChange(
+        val previous:ServiceDescriptor,val next:ServiceDescriptor,val floor:ServiceFloor,
+        val previousFloor:ServiceFloor,val trustRevision:Long,val anchor:TrustAnchor,
+    ) {
+        override fun toString()="RealmChange([redacted])"
+    }
+    // A strict alternative to ordinary selection, never an exception to its authority pin.
+    private fun checkedRealmChange(raw:String,state:TrustRecord):RealmChange {
+        require(installationProfile==null && state.selectedService.isNotEmpty())
+        val (old,prior)=checkedService(state.selectedService,state)
+        require(prior==state.floors[old.serviceId] && state.selectedAuthority==authority(old))
+        val (next,floor)=defaultDescriptor(raw,state,profileNow(state))
+        require(next.revision>old.revision && sameOriginRealmChange(old.issuer,next.issuer))
+        require(old.copy(issuer=next.issuer,revision=next.revision,issuedAt=next.issuedAt,
+            notBefore=next.notBefore,expires=next.expires)==next)
+        return RealmChange(old,next,floor,prior,state.revision,state.anchor)
+    }
+    internal fun previewRealmChange(raw:String):RealmChange {
+        worker()
+        return synchronized(lock) {checkedRealmChange(raw,adminStateWithoutUpgrade())}
+    }
+    internal fun confirmRealmChange(raw:String,expected:RealmChange,guard:((()->Unit)->Unit)):ServiceDescriptor {
+        worker()
+        return synchronized(lock) {
+            val state=adminStateWithoutUpgrade()
+            val change=checkedRealmChange(raw,state)
+            require(expected==change)
+            val next=change.next
+            write(state.copy(revision=Math.addExact(state.revision,1),selectedService=raw,
+                selectedAuthority=authority(next),floors=state.floors+(next.serviceId to change.floor),
+                timeFloor=maxOf(state.timeFloor,next.issuedAt))) {commit->
+                guard {
+                    val now=profileNow(state)
+                    require(now in next.notBefore until next.expires && now in change.previous.notBefore until change.previous.expires)
+                    commit()
+                }
+            }
+            retainAdminDescriptor(raw,next,change.floor)
+            next
         }
     }
     internal fun selectedService():ServiceDescriptor {
